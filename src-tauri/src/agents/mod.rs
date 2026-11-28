@@ -119,12 +119,22 @@ pub(crate) struct InboxAgentConfig {
     pub include_starred: bool,
     pub account_id: Option<String>,
     pub schedule_hours: Option<i64>,
-    pub last_run_at: Option<i64>,
-    pub last_run_status: Option<String>,
-    pub last_run_error: Option<String>,
-    pub last_run_scanned: i64,
-    pub last_run_proposed: i64,
+    /// The assistant's most recently finished run, derived from its run rows.
+    pub last_run: Option<InboxAgentLastRun>,
     pub updated_at: i64,
+}
+
+/// A finished (completed or failed) run, with the account it covered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InboxAgentLastRun {
+    /// `None` means the run covered all accounts.
+    pub account_id: Option<String>,
+    pub state: RunState,
+    pub error: Option<String>,
+    pub scanned: i64,
+    pub proposed: i64,
+    pub finished_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

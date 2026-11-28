@@ -31,11 +31,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     includeStarred: false,
     accountId: null,
     scheduleHours: null,
-    lastRunAt: null,
-    lastRunStatus: null,
-    lastRunError: null,
-    lastRunScanned: 0,
-    lastRunProposed: 0,
+    lastRun: null,
   },
   resolved_and_expired: {
     agentId: "resolved_and_expired",
@@ -47,11 +43,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     includeStarred: false,
     accountId: null,
     scheduleHours: null,
-    lastRunAt: null,
-    lastRunStatus: null,
-    lastRunError: null,
-    lastRunScanned: 0,
-    lastRunProposed: 0,
+    lastRun: null,
   },
   aging_replies: {
     agentId: "aging_replies",
@@ -63,11 +55,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     includeStarred: true,
     accountId: null,
     scheduleHours: null,
-    lastRunAt: null,
-    lastRunStatus: null,
-    lastRunError: null,
-    lastRunScanned: 0,
-    lastRunProposed: 0,
+    lastRun: null,
   },
   sender_hygiene: {
     agentId: "sender_hygiene",
@@ -79,11 +67,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     includeStarred: false,
     accountId: null,
     scheduleHours: null,
-    lastRunAt: null,
-    lastRunStatus: null,
-    lastRunError: null,
-    lastRunScanned: 0,
-    lastRunProposed: 0,
+    lastRun: null,
   },
   stale_reads_digest: {
     agentId: "stale_reads_digest",
@@ -95,11 +79,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     includeStarred: false,
     accountId: null,
     scheduleHours: 168,
-    lastRunAt: null,
-    lastRunStatus: null,
-    lastRunError: null,
-    lastRunScanned: 0,
-    lastRunProposed: 0,
+    lastRun: null,
   },
 };
 
@@ -241,11 +221,14 @@ export function createDemoInboxAgents(readState: () => DemoState) {
       }
       configs[agentId] = {
         ...cfg,
-        lastRunAt: now,
-        lastRunStatus: "completed",
-        lastRunError: null,
-        lastRunScanned: scanned,
-        lastRunProposed: proposed,
+        lastRun: {
+        accountId: accountId && accountId !== "all" ? accountId : null,
+        state: "completed",
+        error: null,
+        scanned,
+        proposed,
+        finishedAt: now,
+      },
         updatedAt: now,
       };
       return;
@@ -303,11 +286,14 @@ export function createDemoInboxAgents(readState: () => DemoState) {
       }
       configs[agentId] = {
         ...cfg,
-        lastRunAt: now,
-        lastRunStatus: "completed",
-        lastRunError: null,
-        lastRunScanned: scanned,
-        lastRunProposed: proposed,
+        lastRun: {
+        accountId: accountId && accountId !== "all" ? accountId : null,
+        state: "completed",
+        error: null,
+        scanned,
+        proposed,
+        finishedAt: now,
+      },
         updatedAt: now,
       };
       return;
@@ -432,11 +418,14 @@ export function createDemoInboxAgents(readState: () => DemoState) {
 
     configs[agentId] = {
       ...cfg,
-      lastRunAt: now,
-      lastRunStatus: "completed",
-      lastRunError: null,
-      lastRunScanned: scanned,
-      lastRunProposed: proposed,
+      lastRun: {
+        accountId: accountId && accountId !== "all" ? accountId : null,
+        state: "completed",
+        error: null,
+        scanned,
+        proposed,
+        finishedAt: now,
+      },
       updatedAt: now,
     };
   }

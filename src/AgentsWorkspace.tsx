@@ -458,17 +458,18 @@ export function AgentsWorkspace({
                 {snapshot.agents.map((agent) => {
                   const running = snapshot.activeRuns.some((r) => r.agentId === agent.agentId);
                   const count = snapshot.proposals.filter((p) => p.agentId === agent.agentId).length;
-                  const failed = agent.lastRunStatus === "failed";
-                  const runDotState = running ? "running" : failed ? "failed" : agent.lastRunAt ? "ok" : "idle";
+                  const lastRun = agent.lastRun;
+                  const failed = lastRun?.state === "failed";
+                  const runDotState = running ? "running" : failed ? "failed" : lastRun ? "ok" : "idle";
                   const runStatusText = running
                     ? "Running…"
-                    : agent.lastRunAt
+                    : lastRun
                       ? failed
-                        ? `Failed: ${agent.lastRunError || "Run failed"}`
-                        : `Ran ${formatRelativeRunTime(agent.lastRunAt)} · ${agent.lastRunProposed} suggested`
+                        ? `Failed: ${lastRun.error || "Run failed"}`
+                        : `Ran ${formatRelativeRunTime(lastRun.finishedAt)} · ${lastRun.proposed} suggested`
                       : "Not run yet";
-                  const runStatusTitle = agent.lastRunAt
-                    ? `Last run ${formatDateTime(new Date(agent.lastRunAt * 1000))}: ${agent.lastRunScanned} scanned, ${agent.lastRunProposed} suggested`
+                  const runStatusTitle = lastRun
+                    ? `Last run ${formatDateTime(new Date(lastRun.finishedAt * 1000))}, on ${lastRun.accountId ?? "all accounts"}: ${lastRun.scanned} scanned, ${lastRun.proposed} suggested`
                     : undefined;
 
                   return (

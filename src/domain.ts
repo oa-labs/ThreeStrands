@@ -1778,12 +1778,19 @@ export type InboxAgentConfig = {
   includeStarred: boolean;
   accountId: string | null;
   scheduleHours: number | null;
-  lastRunAt: number | null;
-  lastRunStatus: string | null;
-  lastRunError: string | null;
-  lastRunScanned: number;
-  lastRunProposed: number;
+  lastRun: InboxAgentLastRun | null;
   updatedAt: number;
+};
+
+/** A finished run. `accountId` null means the run covered all accounts. */
+export type InboxAgentLastRun = {
+  accountId: string | null;
+  state: "completed" | "failed";
+  error: string | null;
+  scanned: number;
+  proposed: number;
+  /** Unix seconds. */
+  finishedAt: number;
 };
 
 export type UpdateInboxAgentConfig = {

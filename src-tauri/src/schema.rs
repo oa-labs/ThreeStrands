@@ -76,6 +76,7 @@ const MIGRATIONS: &[Migration] = &[
     (129, to_v129),
     (130, to_v130),
     (131, to_v131),
+    (132, to_v132),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1610,6 +1611,39 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     Ok(())
 }
 
+fn to_v132(tx: &rusqlite::Transaction) -> Result<(), String> {
+    // An assistant's last run now comes from its finished rows in
+    // inbox_agent_runs, which know their account. The per-assistant summary
+    // columns were overwritten by every run and are dropped.
+    for column in [
+        "last_run_at",
+        "last_run_status",
+        "last_run_error",
+        "last_run_scanned",
+        "last_run_proposed",
+    ] {
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inbox_agent_configs') WHERE name=?1)",
+                [column],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if exists {
+            tx.execute_batch(&format!(
+                "ALTER TABLE inbox_agent_configs DROP COLUMN {column};"
+            ))
+            .map_err(error)?;
+        }
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS inbox_agent_runs_finished
+             ON inbox_agent_runs(agent_id, state, finished_at);",
+    )
+    .map_err(error)?;
+    Ok(())
+}
+
 fn to_v131(tx: &rusqlite::Transaction) -> Result<(), String> {
     // Unanswered suggestions expire. SQLite cannot change a CHECK constraint in
     // place, so the table is rebuilt with its rows and indexes, and the unique
@@ -2460,6 +2494,7 @@ mod tests {
         "table:inbox_agent_configs",
         "table:inbox_agent_runs",
         "index:inbox_agent_runs_runnable",
+        "index:inbox_agent_runs_finished",
         "table:inbox_agent_proposals",
         "index:inbox_agent_proposals_state",
         "index:inbox_agent_proposals_thread",
@@ -2771,6 +2806,52 @@ mod tests {
                 .unwrap();
             assert!(exists, "{index}");
         }
+        super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v132_drops_the_assistant_last_run_columns_and_indexes_finished_runs() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE inbox_agent_configs ADD COLUMN last_run_at INTEGER;
+                 ALTER TABLE inbox_agent_configs ADD COLUMN last_run_status TEXT;
+                 ALTER TABLE inbox_agent_configs ADD COLUMN last_run_error TEXT;
+                 ALTER TABLE inbox_agent_configs ADD COLUMN last_run_scanned INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE inbox_agent_configs ADD COLUMN last_run_proposed INTEGER NOT NULL DEFAULT 0;
+                 DROP INDEX inbox_agent_runs_finished;
+                 INSERT INTO inbox_agent_configs(agent_id, enabled, age_days, max_threads_per_run, include_starred, updated_at)
+                     VALUES('stale_reads', 1, 9, 10, 0, 5);
+                 PRAGMA user_version=131;",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        let (enabled, age_days): (i64, i64) = connection
+            .query_row(
+                "SELECT enabled, age_days FROM inbox_agent_configs WHERE agent_id='stale_reads'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((enabled, age_days), (1, 9));
+        let columns: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('inbox_agent_configs') WHERE name LIKE 'last_run%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(columns, 0);
+        let index: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='inbox_agent_runs_finished')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(index);
         super::migrate(&mut connection).unwrap();
     }
 

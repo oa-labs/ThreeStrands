@@ -381,7 +381,7 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::{AgentId, ProposalKind, ProposalPayload};
+    use crate::agents::{AgentId, ProposalKind, ProposalPayload, RunState};
     use crate::models::MailProviderKind;
 
     struct MockExecutor;
@@ -449,8 +449,9 @@ mod tests {
             .iter()
             .find(|a| a.agent_id == AgentId::ResolvedAndExpired)
             .unwrap();
-        assert_eq!(cfg.last_run_status.as_deref(), Some("completed"));
-        assert_eq!(cfg.last_run_proposed, 1);
+        let last_run = cfg.last_run.as_ref().unwrap();
+        assert_eq!(last_run.state, RunState::Completed);
+        assert_eq!(last_run.proposed, 1);
     }
 
     #[tokio::test]
@@ -491,8 +492,9 @@ mod tests {
             .iter()
             .find(|a| a.agent_id == AgentId::SenderHygiene)
             .unwrap();
-        assert_eq!(cfg.last_run_status.as_deref(), Some("completed"));
-        assert_eq!(cfg.last_run_proposed, 1);
+        let last_run = cfg.last_run.as_ref().unwrap();
+        assert_eq!(last_run.state, RunState::Completed);
+        assert_eq!(last_run.proposed, 1);
     }
 
     fn digest_db() -> Arc<Database> {
@@ -546,8 +548,9 @@ mod tests {
             .iter()
             .find(|a| a.agent_id == AgentId::StaleReadsDigest)
             .unwrap();
-        assert_eq!(cfg.last_run_status.as_deref(), Some("completed"));
-        assert_eq!(cfg.last_run_proposed, 2);
+        let last_run = cfg.last_run.as_ref().unwrap();
+        assert_eq!(last_run.state, RunState::Completed);
+        assert_eq!(last_run.proposed, 2);
     }
 
     #[test]

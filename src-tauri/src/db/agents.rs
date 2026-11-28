@@ -11,8 +11,8 @@ use crate::agents::candidates::CandidateBatch;
 use crate::agents::policy::*;
 use crate::agents::runner::RunExecutionReport;
 use crate::agents::{
-    AgentId, AiRunConfig, InboxAgentConfig, InboxAgentProposal, InboxAgentRun, InboxAgentsSnapshot,
-    ProposalEvidence, ProposalKind, ProposalPayload, ProposalState, RunState,
+    AgentId, AiRunConfig, InboxAgentConfig, InboxAgentLastRun, InboxAgentProposal, InboxAgentRun,
+    InboxAgentsSnapshot, ProposalEvidence, ProposalKind, ProposalPayload, ProposalState, RunState,
     UpdateInboxAgentConfig,
 };
 
@@ -65,11 +65,7 @@ fn default_config(agent_id: AgentId) -> InboxAgentConfig {
         include_starred: entry.default_include_starred,
         account_id: None,
         schedule_hours: entry.default_schedule_hours,
-        last_run_at: None,
-        last_run_status: None,
-        last_run_error: None,
-        last_run_scanned: 0,
-        last_run_proposed: 0,
+        last_run: None,
         updated_at: 0,
     }
 }
@@ -81,8 +77,7 @@ fn load_configs_conn(conn: &Connection) -> DbResult<Vec<InboxAgentConfig>> {
         .collect();
     let mut stmt = conn.prepare(
         "SELECT agent_id, enabled, age_days, max_threads_per_run, include_starred,
-                account_id, schedule_hours, last_run_at, last_run_status, last_run_error,
-                last_run_scanned, last_run_proposed, updated_at
+                account_id, schedule_hours, updated_at
          FROM inbox_agent_configs",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -94,12 +89,7 @@ fn load_configs_conn(conn: &Connection) -> DbResult<Vec<InboxAgentConfig>> {
             row.get::<_, i64>(4)? != 0,
             row.get::<_, Option<String>>(5)?,
             row.get::<_, Option<i64>>(6)?,
-            row.get::<_, Option<i64>>(7)?,
-            row.get::<_, Option<String>>(8)?,
-            row.get::<_, Option<String>>(9)?,
-            row.get::<_, i64>(10)?,
-            row.get::<_, i64>(11)?,
-            row.get::<_, i64>(12)?,
+            row.get::<_, i64>(7)?,
         ))
     })?;
     for row in rows {
@@ -111,11 +101,6 @@ fn load_configs_conn(conn: &Connection) -> DbResult<Vec<InboxAgentConfig>> {
             include_starred,
             account_id,
             schedule_hours,
-            last_run_at,
-            last_run_status,
-            last_run_error,
-            last_run_scanned,
-            last_run_proposed,
             updated_at,
         ) = row?;
         let Some(agent_id) = AgentId::parse(&raw_id) else {
@@ -128,18 +113,59 @@ fn load_configs_conn(conn: &Connection) -> DbResult<Vec<InboxAgentConfig>> {
             cfg.include_starred = include_starred;
             cfg.account_id = account_id;
             cfg.schedule_hours = schedule_hours;
-            cfg.last_run_at = last_run_at;
-            cfg.last_run_status = last_run_status;
-            cfg.last_run_error = last_run_error;
-            cfg.last_run_scanned = last_run_scanned;
-            cfg.last_run_proposed = last_run_proposed;
             cfg.updated_at = updated_at;
         }
     }
-    Ok(AgentId::ALL
-        .into_iter()
-        .map(|id| map.remove(&id).unwrap())
-        .collect())
+    let mut configs = Vec::new();
+    for id in AgentId::ALL {
+        let mut cfg = map.remove(&id).unwrap();
+        cfg.last_run = last_run_conn(conn, id)?;
+        configs.push(cfg);
+    }
+    Ok(configs)
+}
+
+/// The assistant's most recently finished run. Paused, cancelled, queued and
+/// running runs don't count.
+fn last_run_conn(conn: &Connection, agent_id: AgentId) -> DbResult<Option<InboxAgentLastRun>> {
+    Ok(conn
+        .query_row(
+            "SELECT account_id, state, reason, scanned_count, proposed_count, finished_at
+             FROM inbox_agent_runs
+             WHERE agent_id = ?1 AND state IN ('completed', 'failed') AND finished_at IS NOT NULL
+             ORDER BY finished_at DESC, created_at DESC, id DESC
+             LIMIT 1",
+            [agent_id.as_str()],
+            |r| {
+                Ok(InboxAgentLastRun {
+                    account_id: r.get(0)?,
+                    state: parse_run_state(&r.get::<_, String>(1)?),
+                    error: r.get(2)?,
+                    scanned: r.get(3)?,
+                    proposed: r.get(4)?,
+                    finished_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// When the assistant last finished a run covering exactly this scope: `None`
+/// matches only all-accounts runs, an email matches case-insensitively.
+fn last_finished_in_scope_conn(
+    conn: &Connection,
+    agent_id: AgentId,
+    account_id: Option<&str>,
+) -> DbResult<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MAX(finished_at) FROM inbox_agent_runs
+             WHERE agent_id = ?1 AND state IN ('completed', 'failed')
+               AND finished_at IS NOT NULL
+               AND ((?2 IS NULL AND account_id IS NULL)
+                    OR lower(account_id) = lower(?2))",
+        params![agent_id.as_str(), account_id],
+        |r| r.get::<_, Option<i64>>(0),
+    )?)
 }
 
 fn ensure_config_row(conn: &Connection, agent_id: AgentId, now: i64) -> DbResult<()> {
@@ -147,8 +173,8 @@ fn ensure_config_row(conn: &Connection, agent_id: AgentId, now: i64) -> DbResult
     conn.execute(
         "INSERT OR IGNORE INTO inbox_agent_configs(
             agent_id, enabled, age_days, max_threads_per_run, include_starred,
-            account_id, schedule_hours, last_run_scanned, last_run_proposed, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, ?8)",
+            account_id, schedule_hours, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             agent_id.as_str(),
             i64::from(def.enabled),
@@ -613,9 +639,9 @@ impl Database {
                 if !cfg.enabled {
                     continue;
                 }
-                let due = cfg
-                    .last_run_at
-                    .is_none_or(|last| last.saturating_add(hours.saturating_mul(3600)) <= now);
+                let due =
+                    last_finished_in_scope_conn(conn, cfg.agent_id, cfg.account_id.as_deref())?
+                        .is_none_or(|last| last.saturating_add(hours.saturating_mul(3600)) <= now);
                 if due {
                     let _ =
                         enqueue_run_conn(conn, cfg.agent_id, None, cfg.account_id.as_deref(), now)?;
@@ -737,23 +763,16 @@ impl Database {
         now: i64,
     ) -> DbResult<()> {
         self.with_transaction(|conn| {
-            let row: Option<(String, String)> = conn
+            let state_str: Option<String> = conn
                 .query_row(
-                    "SELECT agent_id, state FROM inbox_agent_runs WHERE id = ?1 AND owner = ?2",
+                    "SELECT state FROM inbox_agent_runs WHERE id = ?1 AND owner = ?2",
                     params![run_id, owner],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| r.get(0),
                 )
                 .optional()?;
-            let Some((raw_agent, state_str)) = row else {
-                return Ok(());
-            };
-            if state_str != "running" {
+            if state_str.as_deref() != Some("running") {
                 return Ok(());
             }
-            let Some(agent_id) = AgentId::parse(&raw_agent) else {
-                return Ok(());
-            };
-            ensure_config_row(conn, agent_id, now)?;
             match result {
                 Ok(report) => {
                     conn.execute(
@@ -763,13 +782,6 @@ impl Database {
                          WHERE id = ?1",
                         params![run_id, report.scanned, report.proposed, now],
                     )?;
-                    conn.execute(
-                        "UPDATE inbox_agent_configs
-                         SET last_run_at = ?2, last_run_status = 'completed', last_run_error = NULL,
-                             last_run_scanned = ?3, last_run_proposed = ?4, updated_at = ?2
-                         WHERE agent_id = ?1",
-                        params![agent_id.as_str(), now, report.scanned, report.proposed],
-                    )?;
                 }
                 Err(error) => {
                     conn.execute(
@@ -777,12 +789,6 @@ impl Database {
                          SET state = 'failed', reason = ?2, owner = NULL, lease_until = NULL, finished_at = ?3
                          WHERE id = ?1",
                         params![run_id, error, now],
-                    )?;
-                    conn.execute(
-                        "UPDATE inbox_agent_configs
-                         SET last_run_at = ?2, last_run_status = 'failed', last_run_error = ?3, updated_at = ?2
-                         WHERE agent_id = ?1",
-                        params![agent_id.as_str(), now, error],
                     )?;
                 }
             }
@@ -2397,5 +2403,299 @@ mod tests {
             .unwrap();
         let later = db.with_inbox_agent_candidates(&cfg, now).unwrap();
         assert_eq!(later.deterministic.len(), 1);
+    }
+
+    fn insert_run(
+        db: &Database,
+        id: &str,
+        account: Option<&str>,
+        state: &str,
+        reason: Option<&str>,
+        counts: (i64, i64),
+        created_at: i64,
+        finished_at: Option<i64>,
+    ) {
+        db.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO inbox_agent_runs(id, agent_id, account_id, state, reason, scanned_count, proposed_count, created_at, finished_at)
+                 VALUES (?1, 'stale_reads', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, account, state, reason, counts.0, counts.1, created_at, finished_at],
+            )
+            .unwrap();
+    }
+
+    fn last_run(db: &Database) -> Option<InboxAgentLastRun> {
+        db.get_inbox_agent_config(AgentId::StaleReads)
+            .unwrap()
+            .last_run
+    }
+
+    fn schedule_stale_reads(db: &Database, account: Option<&str>) {
+        db.update_inbox_agent_config(
+            &UpdateInboxAgentConfig {
+                agent_id: AgentId::StaleReads,
+                enabled: true,
+                age_days: 7,
+                max_threads_per_run: 10,
+                include_starred: false,
+                account_id: account.map(str::to_string),
+                schedule_hours: Some(24),
+            },
+            0,
+        )
+        .unwrap();
+    }
+
+    fn queued_runs(db: &Database) -> i64 {
+        db.connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM inbox_agent_runs WHERE state = 'queued'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn last_run_is_the_newest_finished_run_with_its_account_and_counts() {
+        let db = Database::open_memory();
+        assert_eq!(last_run(&db), None);
+        insert_run(
+            &db,
+            "a",
+            Some("a@example.com"),
+            "completed",
+            None,
+            (5, 2),
+            100,
+            Some(110),
+        );
+        insert_run(&db, "b", None, "completed", None, (9, 3), 200, Some(210));
+        // Older than "b" even though created last: the newer finish wins.
+        insert_run(
+            &db,
+            "c",
+            Some("a@example.com"),
+            "completed",
+            None,
+            (1, 1),
+            300,
+            Some(150),
+        );
+        assert_eq!(
+            last_run(&db),
+            Some(InboxAgentLastRun {
+                account_id: None,
+                state: RunState::Completed,
+                error: None,
+                scanned: 9,
+                proposed: 3,
+                finished_at: 210,
+            })
+        );
+        insert_run(
+            &db,
+            "d",
+            Some("b@example.com"),
+            "failed",
+            Some("Provider timeout"),
+            (0, 0),
+            400,
+            Some(410),
+        );
+        let failed = last_run(&db).unwrap();
+        assert_eq!(failed.account_id.as_deref(), Some("b@example.com"));
+        assert_eq!(failed.state, RunState::Failed);
+        assert_eq!(failed.error.as_deref(), Some("Provider timeout"));
+        // Two accounts, two finishes: the newer one wins.
+        insert_run(
+            &db,
+            "e",
+            Some("a@example.com"),
+            "completed",
+            None,
+            (7, 4),
+            500,
+            Some(510),
+        );
+        let newest = last_run(&db).unwrap();
+        assert_eq!(newest.account_id.as_deref(), Some("a@example.com"));
+        assert_eq!((newest.scanned, newest.proposed), (7, 4));
+    }
+
+    #[test]
+    fn last_run_ignores_runs_that_did_not_finish_and_breaks_ties_deterministically() {
+        let db = Database::open_memory();
+        insert_run(
+            &db,
+            "done",
+            Some("a@example.com"),
+            "completed",
+            None,
+            (5, 2),
+            100,
+            Some(110),
+        );
+        insert_run(
+            &db,
+            "paused",
+            None,
+            "paused",
+            Some("Paused"),
+            (0, 0),
+            200,
+            Some(210),
+        );
+        insert_run(
+            &db,
+            "cancelled",
+            None,
+            "cancelled",
+            Some("Cancelled"),
+            (0, 0),
+            300,
+            Some(310),
+        );
+        insert_run(&db, "queued", None, "queued", None, (0, 0), 400, None);
+        assert_eq!(last_run(&db).unwrap().finished_at, 110);
+        // Same finish time: the later-created run wins, then the larger id.
+        insert_run(
+            &db,
+            "tie-a",
+            Some("x@example.com"),
+            "completed",
+            None,
+            (1, 1),
+            120,
+            Some(500),
+        );
+        insert_run(
+            &db,
+            "tie-b",
+            Some("y@example.com"),
+            "completed",
+            None,
+            (2, 2),
+            130,
+            Some(500),
+        );
+        assert_eq!(
+            last_run(&db).unwrap().account_id.as_deref(),
+            Some("y@example.com")
+        );
+    }
+
+    #[test]
+    fn a_manual_run_on_one_account_does_not_delay_an_all_accounts_schedule() {
+        let db = Database::open_memory();
+        schedule_stale_reads(&db, None);
+        let now = 1_000_000;
+        insert_run(
+            &db,
+            "all",
+            None,
+            "completed",
+            None,
+            (3, 1),
+            now - 26 * 3600,
+            Some(now - 25 * 3600),
+        );
+        insert_run(
+            &db,
+            "manual",
+            Some("a@example.com"),
+            "completed",
+            None,
+            (3, 1),
+            now - 3600,
+            Some(now - 3600),
+        );
+        db.enqueue_due_scheduled_inbox_agents(now).unwrap();
+        assert_eq!(queued_runs(&db), 1);
+    }
+
+    #[test]
+    fn a_recent_run_in_the_scheduled_scope_keeps_the_assistant_not_due() {
+        let db = Database::open_memory();
+        schedule_stale_reads(&db, None);
+        let now = 1_000_000;
+        insert_run(
+            &db,
+            "all",
+            None,
+            "failed",
+            Some("boom"),
+            (0, 0),
+            now - 3600,
+            Some(now - 3600),
+        );
+        db.enqueue_due_scheduled_inbox_agents(now).unwrap();
+        assert_eq!(queued_runs(&db), 0);
+        // Exactly at the interval it is due.
+        db.enqueue_due_scheduled_inbox_agents(now - 3600 + 24 * 3600)
+            .unwrap();
+        assert_eq!(queued_runs(&db), 1);
+    }
+
+    #[test]
+    fn an_account_schedule_matches_its_account_case_insensitively() {
+        let db = hygiene_db();
+        schedule_stale_reads(&db, Some("me@example.com"));
+        let now = 1_000_000;
+        // A recent all-accounts run does not count for an account schedule.
+        insert_run(
+            &db,
+            "all",
+            None,
+            "completed",
+            None,
+            (1, 1),
+            now - 600,
+            Some(now - 600),
+        );
+        // A recent run on the same account in another case does.
+        insert_run(
+            &db,
+            "same",
+            Some("me@example.com"),
+            "completed",
+            None,
+            (1, 1),
+            now - 3600,
+            Some(now - 3600),
+        );
+        db.enqueue_due_scheduled_inbox_agents(now).unwrap();
+        assert_eq!(queued_runs(&db), 0);
+    }
+
+    #[test]
+    fn an_assistant_that_never_ran_in_its_scope_is_due() {
+        let db = hygiene_db();
+        schedule_stale_reads(&db, Some("me@example.com"));
+        let now = 1_000_000;
+        insert_run(
+            &db,
+            "other",
+            Some("other@example.com"),
+            "completed",
+            None,
+            (1, 1),
+            now - 60,
+            Some(now - 60),
+        );
+        insert_run(
+            &db,
+            "all",
+            None,
+            "completed",
+            None,
+            (1, 1),
+            now - 60,
+            Some(now - 60),
+        );
+        db.enqueue_due_scheduled_inbox_agents(now).unwrap();
+        assert_eq!(queued_runs(&db), 1);
     }
 }

@@ -36,11 +36,7 @@ function makeSnapshot(overrides?: Partial<InboxAgentsSnapshot>): InboxAgentsSnap
         includeStarred: false,
         accountId: null,
         scheduleHours: null,
-        lastRunAt: null,
-        lastRunStatus: null,
-        lastRunError: null,
-        lastRunScanned: 0,
-        lastRunProposed: 0,
+        lastRun: null,
         updatedAt: 0,
       },
       {
@@ -53,11 +49,7 @@ function makeSnapshot(overrides?: Partial<InboxAgentsSnapshot>): InboxAgentsSnap
         includeStarred: false,
         accountId: null,
         scheduleHours: null,
-        lastRunAt: null,
-        lastRunStatus: null,
-        lastRunError: null,
-        lastRunScanned: 0,
-        lastRunProposed: 0,
+        lastRun: null,
         updatedAt: 0,
       },
       {
@@ -70,11 +62,7 @@ function makeSnapshot(overrides?: Partial<InboxAgentsSnapshot>): InboxAgentsSnap
         includeStarred: true,
         accountId: null,
         scheduleHours: 24,
-        lastRunAt: null,
-        lastRunStatus: null,
-        lastRunError: null,
-        lastRunScanned: 0,
-        lastRunProposed: 0,
+        lastRun: null,
         updatedAt: 0,
       },
     ],
@@ -767,8 +755,8 @@ describe("AgentsWorkspace", () => {
       const nowSec = Math.floor(Date.now() / 1000);
       const base = makeSnapshot();
       const agents = base.agents.map((agent, index) => {
-        if (index === 0) return { ...agent, lastRunAt: nowSec - 1800, lastRunStatus: "ok" as const, lastRunScanned: 4, lastRunProposed: 1 };
-        if (index === 1) return { ...agent, lastRunAt: nowSec - 60, lastRunStatus: "failed" as const, lastRunError: "Provider timeout" };
+        if (index === 0) return { ...agent, lastRun: { accountId: "alice@example.com", state: "completed" as const, error: null, scanned: 4, proposed: 1, finishedAt: nowSec - 1800 } };
+        if (index === 1) return { ...agent, lastRun: { accountId: null, state: "failed" as const, error: "Provider timeout", scanned: 0, proposed: 0, finishedAt: nowSec - 60 } };
         return agent;
       });
       const { controller } = renderWorkspace({ ...base, agents });
@@ -778,6 +766,11 @@ describe("AgentsWorkspace", () => {
       expect(within(staleCard).getByText(">7d")).toBeInTheDocument();
       expect(within(staleCard).getByText("≤15")).toBeInTheDocument();
       expect(within(staleCard).getByText(/Ran 30m ago · 1 suggested/)).toBeInTheDocument();
+      // The tooltip names the account the run covered.
+      expect(within(staleCard).getByText(/Ran 30m ago/).closest("p")).toHaveAttribute(
+        "title",
+        expect.stringMatching(/^Last run .+, on alice@example\.com: 4 scanned, 1 suggested$/),
+      );
 
       const toggle = within(staleCard).getByRole("switch", { name: "Disable Stale Reads Summarizer" });
       expect(toggle).toHaveAttribute("aria-checked", "true");
@@ -786,12 +779,31 @@ describe("AgentsWorkspace", () => {
 
       const sweeperCard = screen.getByRole("article", { name: "Expired & Already-Handled Sweeper" });
       expect(within(sweeperCard).getByText("Failed: Provider timeout")).toBeInTheDocument();
+      expect(within(sweeperCard).getByText("Failed: Provider timeout").closest("p")).toHaveAttribute(
+        "title",
+        expect.stringMatching(/, on all accounts: 0 scanned, 0 suggested$/),
+      );
 
       // Collapse and expand the Assistants right rail.
       fireEvent.click(screen.getAllByRole("button", { name: "Hide Assistants" })[0]);
       expect(screen.queryByRole("complementary", { name: "Assistants" })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Show Assistants" }));
       expect(screen.getByRole("complementary", { name: "Assistants" })).toBeInTheDocument();
+    });
+
+    it("says all accounts in the last-run tooltip for an all-accounts run", () => {
+      const base = makeSnapshot();
+      const agents = base.agents.map((agent, index) =>
+        index === 0
+          ? { ...agent, lastRun: { accountId: null, state: "completed" as const, error: null, scanned: 2, proposed: 2, finishedAt: Math.floor(Date.now() / 1000) - 60 } }
+          : agent,
+      );
+      renderWorkspace({ ...base, agents });
+      const staleCard = screen.getByRole("article", { name: "Stale Reads Summarizer" });
+      expect(within(staleCard).getByText(/Ran 1m ago/).closest("p")).toHaveAttribute(
+        "title",
+        expect.stringMatching(/, on all accounts: 2 scanned, 2 suggested$/),
+      );
     });
 
     it("switches between Full Reply and Quick Check-In drafts and supports Create Task on replies", () => {
