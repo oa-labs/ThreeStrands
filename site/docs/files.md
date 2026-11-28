@@ -2,7 +2,7 @@
 title: Find an Attachment
 nav: Files
 summary: Browse attachments from synced mail and files in your notes, filter by source, and return to the original conversation or note.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Open Files {#open-files}

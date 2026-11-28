@@ -2,7 +2,7 @@
 title: Privacy and Local Storage
 nav: Privacy and Local Storage
 summary: Understand cached mail, remote images, meeting recordings, Mac Contacts, credentials, and what leaves your computer.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Keep Mail on This Device {#keep-mail-on-this-device}

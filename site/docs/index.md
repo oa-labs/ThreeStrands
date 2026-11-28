@@ -2,7 +2,7 @@
 title: ThreeStrands Docs
 nav: Overview
 summary: Guides for setup, daily work, privacy, data transfer, and troubleshooting in ThreeStrands.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ThreeStrands is a keyboard-first desktop email client (with an [Android companion app](android.html)) that keeps your follow-ups, notes, and schedule beside your mail. Everything runs on your computer or phone: there is no ThreeStrands account or server.

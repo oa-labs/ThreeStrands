@@ -2,7 +2,7 @@
 title: Getting Started
 nav: Getting Started
 summary: Install ThreeStrands, connect Gmail or an IMAP account, and set up the few things worth changing on day one.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Install the App {#install-the-app}

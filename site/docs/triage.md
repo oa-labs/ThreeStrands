@@ -2,7 +2,7 @@
 title: Reading and Triage
 nav: Reading and Triage
 summary: Work through your inbox from the keyboard — archive what's done, label and filter the rest, and split high-volume mail into its own tabs.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## The Triage Loop {#the-triage-loop}

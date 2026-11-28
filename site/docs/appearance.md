@@ -2,7 +2,7 @@
 title: Make Mail Easier to Read
 nav: Appearance and Accessibility
 summary: Adjust appearance, email zoom, text size, and keyboard navigation on this computer.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Appearance and Reading {#appearance-and-reading}

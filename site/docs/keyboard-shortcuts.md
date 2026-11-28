@@ -2,7 +2,7 @@
 title: Keyboard Shortcuts
 nav: Keyboard Shortcuts
 summary: Every shortcut in ThreeStrands, generated from the same list the app's own Keyboard Shortcuts window uses.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 Single-letter shortcuts work whenever you're reading and no text field has focus; press <kbd>Escape</kbd> to leave an editing or search field and return to keyboard navigation. Press <kbd>?</kbd> in the app to see this list, or <kbd>⌘/Ctrl + k</kbd> to search commands and open [notes](notes.html#find-a-note) by name. On macOS, <kbd>⌘/Ctrl</kbd> means <kbd>⌘</kbd> and <kbd>Alt</kbd> means <kbd>Option</kbd>; on Linux and Windows it means <kbd>Ctrl</kbd> and <kbd>Alt</kbd>.

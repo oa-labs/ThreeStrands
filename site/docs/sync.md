@@ -2,7 +2,7 @@
 title: Sync Across Computers
 nav: Sync Across Computers
 summary: Set up encrypted sync, pair another computer or Android phone, and understand what stays local.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Before You Start {#before-you-start}

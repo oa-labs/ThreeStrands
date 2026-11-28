@@ -2,7 +2,7 @@
 title: Contacts
 nav: Contacts
 summary: Keep profiles, groups, and Keep in Touch reminders for the people you write to, and bring your address book in or out with CSV or vCard.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## The Address Book {#the-address-book}

@@ -2,7 +2,7 @@
 title: Manage Mail Accounts
 nav: Mail Accounts
 summary: Connect, recognize, reconnect, and remove accounts without confusing local setup with other devices.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Connect an Account {#connect-an-account}

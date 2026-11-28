@@ -2,7 +2,7 @@
 title: Tasks and Goals
 nav: Tasks and Goals
 summary: Turn conversations into actions, follow-ups, and waiting-fors, then link them to the quarterly or yearly goals they move forward.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Create a Task {#create-a-task}

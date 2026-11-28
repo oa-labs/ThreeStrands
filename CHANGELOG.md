@@ -4,6 +4,110 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.212.0 — 2026-11-28
+
+### New
+- Press <kbd>W</kbd> or choose **⋯ → Add to Note…** while reading a conversation to copy a passage of an email, a link to it, and its attachments and images into any note, including an upcoming meeting's note. This replaces **Add to Today's Note**, which is now one of the notes you can pick.
+- ThreeStrands for Android lets you write Daily Notes, search and edit notes, and manage tasks offline. Pair it with desktop through an HTTPS S3 sync connector to keep your Notes and Tasks in step.
+- **Write Email** on a task in **Today** opens a message that finishes the task once it is sent, and the task then shows which email finished it as **Done by email**. On a check-in, it opens a new message to the contact. After you send or schedule a message, ThreeStrands offers to mark the one task that clearly matches it done, and does nothing until you click **Mark Done**.
+- Contacts now include a **Phone** field, searchable in the address book, displayed on contact cards with quick call and copy actions, and preserved across CSV, vCard, Mac Contacts, sync, and encrypted settings transfer.
+- **Profile Suggestions → Enhance With AI** can now suggest phone numbers from a contact's emails when the Phone field is empty.
+- **Inbox Assistants** in **Agents** help clear aging email with configurable enable/disable controls, age thresholds, and optional daily or weekly schedules. **Stale Reads Summarizer** presents key takeaways and deadlines for older newsletters and long unread messages so you can archive them, save to **Notes**, or create a task; **Expired & Already-Handled Sweeper** flags emails whose dates or follow-ups have passed or whose linked tasks you marked done (with direct **Reopen Task** or **Create Task** options); and **Aging Reply Drafter** prepares review-before-send reply drafts (and gentle check-ins on older threads) for unanswered conversations.
+- On macOS, the menu bar now has Settings (⌘,), Check for Updates, new message and event, navigation between views and mailboxes, and message actions such as Reply, Archive, and Snooze, with the usual Edit, Window, and Help menus.
+- You can now generate an on-demand, source-cited **Suggested Agenda** in the **Preparation** sidebar panel after enabling **Meeting preparation** in **Settings → AI**, reviewing pre-selected local notes, emails, promises, commitments, and files before anything is sent, and inserting chosen items into your meeting note with **Undo**.
+- Each note now has an **Exclude from AI** toggle in **Note Details** (synced across devices and preserved in Markdown export and import) that keeps the note out of AI requests.
+- On a Mac, ThreeStrands can record a meeting's microphone and your computer's audio from the menu bar, a meeting's details, or Today, stopping cleanly if your Mac goes to sleep. Turn it on and choose your microphone in **Settings → Meeting Recording → Recording & Menu Bar**; saved audio is compressed after transcription, stays on your Mac, and follows your retention choice.
+- With **Offer to Record Meetings** on in **Settings → Meeting Recording → Recording & Menu Bar**, the menu bar shows a three-strands icon that offers the current or upcoming meeting before it begins, badges when a conferencing app or in-meeting browser uses your microphone so unscheduled calls are easy to start, and gently nudges if a recording continues silently after a call ends.
+- Recordings are transcribed on your Mac using **Apple On-Device** on macOS 26 and later or downloadable Whisper models (**Whisper Fast** and **Whisper Accurate**) in **Settings → Meeting Recording → Transcription & Vocabulary**, with a **Transcription Language** choice, a **Custom Vocabulary** list supporting comma-separated entry and **Suggest from Sent Mail** (excluding your own name and email signature, with suggestions unselected by default), and a switch in **Transcribe During Meetings** to run during the meeting or only after you stop.
+- Optionally turn on **Cloud Transcription** in **Settings → Meeting Recording → Transcription & Vocabulary** (after reviewing the privacy notice) to transcribe or **Re-transcribe with Cloud** from **Show Transcript** using OpenRouter (such as Microsoft's MAI-Transcribe-2 model with remote speaker labels) or an OpenAI-compatible audio provider within your daily AI budget.
+- Finished recordings can be reviewed from the menu bar, a meeting's recordings, or **Review Last Recording**: add structured meeting notes, decisions, tasks, actions, and open questions, attach the full Markdown transcript to the note, and default to creating a dedicated meeting note linked from your daily note (including for ad-hoc recordings).
+- When an AI provider is configured, you can summarize a recording transcript into scannable topic-grouped meeting notes and grounded suggestions (turning **Include My Notes** on per session for notes not excluded from AI, or enabling automatic summaries and customizing **Summary Instructions** across devices in **Settings → Meeting Recording → Summaries**).
+- **Sender Hygiene Advisor**, a fourth assistant in **Agents**, spots senders you keep ignoring or dismiss within a second of opening. It suggests **Unsubscribe**, **Mute…**, a **New Split…**, or **Archive N in Inbox** for that sender. It runs on your computer without an AI provider, and nothing changes until you choose.
+- **Mark Spam** now also blocks the sender, so their future mail goes straight to Spam. Blocked senders who stop emailing are forgotten after six months. Review or unblock them in **Settings → Muted Senders**.
+  **Not spam** on a conversation in Spam, from its toolbar, the batch actions, the sender warning, or <kbd>!</kbd>, moves it back to the Inbox and unblocks its sender, and **Undo** blocks them again.
+- **Stale Reads Digest** is a new Inbox Assistant that rolls unread newsletters and articles older than a week into one list in **Agents**. Clear it all with **Archive All**, or save any item to **Notes**. It works without an AI provider, and with one it writes a one-sentence gist for each email.
+- Switch an existing Gmail account to IMAP from **Settings → Mail Accounts**. ThreeStrands keeps your tasks, goals, and account settings, and lets you review which labels to use for your Split Inboxes.
+- Drag cards up and down on the task board to put them in your own order, or press Option-↑/↓ (Alt-↑/↓ on Windows and Linux) to move the selected card. Your order syncs across your devices.
+- Open **Commitments** in Today’s Planning Inbox to review promises, follow-ups that are due, and possible replies to starred conversations. Open the source, draft a reply, or dismiss a suggestion from its row.
+- See today's upcoming meetings (or tomorrow's first meeting when today is free) in the menu bar alongside a countdown for the next meeting, and click any meeting with a call link to join in one click.
+
+### Improved
+- **Ask About This Conversation** finds relevant passages in older mail. Choose which accounts to search and open cited messages from the answer.
+- **Brief** shows the messages behind its status and next steps. **Reply Assist** identifies the message you’re answering, and **Draft Review** can apply individual edits while preserving formatting.
+- Android uses the desktop accent colors and day-to-night backdrop. Daily Notes, Notes, and Tasks have simpler controls, and switching tabs remembers your place.
+- Android note previews and checklists are easier to scan. Undo is available after completing a task or moving a note to Trash.
+- Inbox Assistant suggestions you leave unanswered now expire on their own, so **Agents** and the Inbox Assistant panel in Mail stay current. They are not suggested again unless new mail arrives in that conversation.
+- The Brief no longer shows technical generation details, says which messages it focused on, and its sources no longer repeat lines already in the brief.
+- The month in the **Calendars** panel now looks and works like the Notes calendar, with keyboard navigation and a **Jump to Today** button between the month arrows. The **Calendars** and **Goals** panels close when you click outside them or press Escape.
+- The shortcut hints under a draft, the shortcut list, and the command palette now show <kbd>⌘ Shift P</kbd> for moving between a draft and the panel beside it, for keyboards where <kbd>F6</kbd> is taken. <kbd>F6</kbd> still works.
+- **Done Today** now has a **Meetings** filter listing meetings you set up that day with other people, even when the meeting is later on, including ones you created on the Google Calendar website.
+- An event you added from an email now lists that email first under **Conversations**, and **Event Details** has an **Open Source Email** button to jump to it.
+- **Switch to Gmail via IMAP** works one device at a time while your devices stay enrolled in Replicated Sync. Shared tasks, goals, snoozes, and Split Inbox rules stay in place. Each device uses the labels you choose for its connection.
+- Connect Gmail with an app password from **Settings → Mail Accounts**. ThreeStrands fills in the server settings and lets you review which mailboxes to sync.
+- Choose a default sending address and set Reply-To addresses for IMAP accounts.
+- ThreeStrands can check Sent Mail after an interrupted send on IMAP accounts where the server keeps its own Sent copy.
+- Gmail accounts connected over IMAP use Gmail’s conversation grouping when the server supplies it.
+- IMAP label and folder edits keep Split Inboxes linked across your synced devices. Choose the account’s editing device in **Settings → Mail Accounts**.
+- Create IMAP folders, rename folder trees, and safely delete individual folders without children from **Settings → Mail Accounts → Manage Folders**. Renames keep their Split Inboxes, and ThreeStrands checks for surviving mail copies before deleting a folder.
+- In **Manage Labels**, rename labels stored in IMAP folders or apply and remove labels stored as IMAP keywords when the server supports them.
+- Rename or delete Gmail labels from **Manage Labels** when connected over IMAP. Renaming a parent also renames its nested labels and keeps their Split Inboxes. Deleting a parent keeps its nested labels and messages in Gmail, and you can choose a replacement for any Split Inbox that used the deleted label.
+- In **Settings → Mail Accounts**, IMAP accounts show clearer Reply-To, Sent folder, and server settings. **Default From address** appears when you have more than one sending address.
+- The three-dot menu in **Settings → Mail Accounts** keeps Signature Defaults, sending addresses (for both Gmail and IMAP accounts), and Switch to Gmail via IMAP together.
+- Meeting **Preparation** now resolves attendee names from Contacts, displays the calendar invite description, surfaces open promises, shared files, related notes, and carried-over tasks from earlier meetings in the series, promotes multi-attendee threads, and automatically expands attendee mail when no direct threads match.
+- **Follow-through** now sits below preparation context before a meeting ends and moves to the top afterward, and **Reserve Prep Time** has been removed.
+- In a daily note's sidebar, **Links** now shows the resolved meeting title instead of a bare start time, hides the duplicate **Prepare** button when that meeting is already listed in **Agenda**, and top-aligns row action icons with row content.
+- Trust warnings now catch emails whose sender name doesn't match the address they were sent from, and new senders get a closer look, including a "New sender" note on newsletters and other bulk mail.
+- **Files** and **Tasks** now keep note attachments and note tasks visible when viewing a single mail account, matching how **Contacts** handles account-independent items.
+- The **Agenda** section in a daily note's sidebar now has a calendar filter so you can choose which calendars to show there, remembered until you change it.
+- Each meeting in a daily note's **Agenda** now offers a **Prepare** button right next to **Add Note**, so you can open meeting preparation directly from the agenda.
+- The **Preparation** sidebar panel now separates the meeting title, time, and attendees into a cleaner summary and moves **Review Follow-through** and **Draft Follow-up** out of the cramped section heading into the **Follow-through** section body.
+- When you add recipients, the people you usually email alongside them, marked **Often emailed with**, now appear at the top of the suggestions, ahead of pinned contacts.
+- Search now lists the best matches first, with newer mail favored, so a recent email can outrank an older one that mentions your words more often.
+- Trusting a sender now remembers the sites their links open, and each time you trust a message it adds any new sites, so a trusted sender no longer warns every time they link somewhere new you've already approved.
+- Trust for a sender's link sites now lasts a year from when you last confirmed it, after which the app asks again.
+- The "Different delivery pattern" warning now names the new sites or the different address instead of a general message.
+- **Drive Time Buffer** is now a single setting under **Settings → Availability → Shared Settings**, used by every profile. If your profiles had different buffers, the largest one is kept.
+- **Show More** in the availability card now offers open times on other days, including days after the range, before extra times on days already listed.
+- Task board cards now have a status button next to the title. Click it, or right-click the card, to move the task to any column in one step, replacing the per-card move buttons.
+- The **Tasks** heading now counts open tasks and always matches the **All** count. Done and cancelled tasks no longer show a due date, and the email icon names the conversation a task came from.
+- Task details are tidier. Source conversations and related emails share one **Conversations** list, notes have their own **Notes** section, and **Repeat** is a simple choice of Never, Daily, Weekly, every 2 or 4 weeks, or a custom number of days.
+- Search and the view filters now share one row at the top of **Tasks**.
+- Navigate Today's **Planning Inbox** from the keyboard: switch filter tabs with <kbd>←</kbd> / <kbd>→</kbd> or <kbd>[</kbd> / <kbd>]</kbd>, move across items with <kbd>j</kbd> / <kbd>k</kbd> or <kbd>↑</kbd> / <kbd>↓</kbd>, clear selection with <kbd>Esc</kbd>, open items with <kbd>Enter</kbd> or their source with <kbd>o</kbd>, complete with <kbd>e</kbd>, schedule with <kbd>s</kbd>, add to today's plan with <kbd>a</kbd>, remove from the plan or dismiss with <kbd>#</kbd>, and jump to quick-add with <kbd>d</kbd>.
+- Press <kbd>t</kbd> in **Today** to return to today's date and <kbd>b</kbd> or <kbd>Shift</kbd>+<kbd>N</kbd> to create a new event.
+- The sender warning above a message now has a **Mark Spam** button and a tidier layout.
+
+### Fixed
+- Aligned the account badge next to the heading in **Inbox Assistants** and matched the spacing between the title and account badge in **Tasks**, **Contacts**, and **Files** to **Inbox**.
+- If **Add to Note** fails while creating a meeting note, it tells you when it also couldn't undo the meeting note setup.
+- The **Cancel AI Request** button no longer sits flush against the status line above it, such as "Reading the conversation…" under **Availability**.
+- ThreeStrands for Android keeps the header and navigation tabs clear of the system bars.
+- Long note titles wrap on Android, and the note body and bottom tabs stay within the screen.
+- A check-in on Today's plan now shows as done once you email that person that day, without also choosing **Mark Contacted**.
+- A check-in marked contacted early in the morning now counts for that day in time zones ahead of UTC.
+- Undoing a send no longer moves a repeating follow-up forward; it advances when the message actually leaves.
+- Inline embedded images (`data:`) in messages now display directly without showing a false "Images are blocked" notice.
+- A single failed outbox item no longer stops scheduled sends for other messages or accounts.
+- Exporting notes to a folder now applies macOS quarantine and Windows download marks to exported attachments.
+- Join codes in **Settings → Sync** are now hidden like passwords by default with a **Show** / **Hide** toggle and state clearly that a code grants access to your sync history.
+- IMAP sync no longer forces a full mailbox re-download when a server omits a mailbox identifier, and stuck changes no longer keep an account polling every 15 seconds.
+- The suggestions that appear after typing <kbd>[[</kbd> or <kbd>@</kbd> in a note no longer show empty strips above and below the list, and a long list now scrolls.
+- Opening macOS shortcut attachments (`.webloc`, `.inetloc`, `.fileloc`) and Windows launcher or shortcut attachments (`.rdp`, `.searchConnector-ms`, `.theme`, `.website`) now warns and asks for confirmation first, and remote image loading refuses redirects to local or private network addresses.
+- If a goal fails to save when you close it, the editor stays open with your changes so you can try again.
+- Images in **Notes** retry after sync if they couldn't load the first time.
+- Date-only meeting suggestions clear earlier calendar matches when the meeting or date changes and offer **Try Again** if the calendar can't be checked.
+- A message with unusual or malformed formatting can no longer crash ThreeStrands or stall mail sync and search.
+- Changing how sent messages are saved or scheduling a re-check now preserves unsaved sending address edits.
+- A damaged or malicious PDF shared with **Thread Chat** can no longer slow down or crash ThreeStrands. If a PDF cannot be read, asking again about the same file no longer retries it.
+- The **Link to…** dialog in Notes now lists each match on one tidy row, with its sender and date underneath, and scrolls instead of cutting off the bottom of the list.
+- Selecting **Signature Defaults** or **Switch to Gmail via IMAP** from the Mail Accounts menu opens its dialog on macOS.
+- A conversation your mail server can't send right away, such as one with a very large message, no longer disappears from ThreeStrands. It stays where it is and is tried again on the next sync.
+- A draft written from an alias on another domain is now removed from your mail server when you delete it, so it no longer comes back as a draft on your other devices.
+- Joining a sync group with its recovery phrase can no longer be hijacked by someone who can only write to the group's sync storage. After updating, each device leaves its current sync group, so set sync up again and write down the new group's recovery phrase.
+- Older Gmail conversations connected over IMAP now split or merge to match Gmail when ThreeStrands can verify the grouping. Tasks and drafts linked to a message follow that message.
+- Breakfast, lunch, dinner, and coffee suggestions now leave your drive time buffer free before and after, even next to virtual meetings.
+- Pressing <kbd>d</kbd> or <kbd>Shift</kbd>+<kbd>A</kbd> outside **Mail** no longer acts on the last selected email conversation in the background.
+- Tooltips on links inside section labels, such as **Show All** beside the calendar heading, now show in normal text instead of large uppercase letters.
+
 ## 0.211.0 — 2026-11-19
 
 ### New

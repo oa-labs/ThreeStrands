@@ -2,7 +2,7 @@
 title: Writing Mail
 nav: Writing Mail
 summary: Write with rich text and snippets, keep context beside your draft, catch mistakes before you send, and undo or schedule delivery.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Start a Message {#start-a-message}

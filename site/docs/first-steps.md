@@ -2,7 +2,7 @@
 title: Your First Ten Minutes
 nav: Your First Ten Minutes
 summary: Read, reply, and plan a follow-up after connecting your first account.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Read and Organize {#read-and-organize}

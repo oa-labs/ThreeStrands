@@ -2,7 +2,7 @@
 title: Inbox Assistants
 nav: Inbox Assistants
 summary: Configure standing assistants in Agents to summarize unread newsletters, roll old unread reads into a weekly digest, sweep handled or expired emails, draft replies, and spot senders you keep ignoring, all for your review.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Open Inbox Assistants {#open-inbox-assistants}

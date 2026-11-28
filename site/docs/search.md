@@ -2,7 +2,7 @@
 title: Search Your Mail
 nav: Search
 summary: Find messages locally and on the server with examples, operators, and search suggestions.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Start a Search {#start-a-search}

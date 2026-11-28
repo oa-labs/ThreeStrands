@@ -2,7 +2,7 @@
 title: Plan Your Day with Today
 nav: Today
 summary: Plan from an inbox of tasks, emails, contacts, commitments, and meetings beside the day's agenda or daily note, and prepare for meetings alongside their notes.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Open Today {#open-today}

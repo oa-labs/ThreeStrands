@@ -2,7 +2,7 @@
 title: Connect Proton Mail Bridge
 nav: Proton Mail Bridge
 summary: Use the local Bridge servers and review their certificates before connecting.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Before You Start {#before-you-start}

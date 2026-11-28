@@ -2,7 +2,7 @@
 title: Meeting Recording (macOS)
 nav: Meeting Recording
 summary: Record meeting audio locally on your Mac from the menu bar, Calendar, or Today, and choose how long recordings are kept.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## Requirements and Setup {#requirements-and-setup}

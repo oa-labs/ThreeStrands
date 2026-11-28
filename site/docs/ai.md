@@ -2,7 +2,7 @@
 title: AI Assistance
 nav: AI Assistance
 summary: Optional summaries, suggestions, thread chat, reply drafts, draft review, meeting agendas, and Inbox Assistants, using your own provider and API key. Requests need your action unless you opt into Automatic Briefs or scheduled assistants.
-reviewed: next
+reviewed: 0.212.0
 ---
 
 ## How It Works {#how-it-works}
