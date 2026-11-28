@@ -32,11 +32,12 @@ const AI_BUTTONS: { file: string; label: string }[] = [
   { file: "MeetingPrepBrief.tsx", label: `"Generate Agenda"` },
   { file: "MeetingFollowThroughDialog.tsx", label: `"Summarize"` },
   { file: "TranscriptDialog.tsx", label: "Re-transcribe with Cloud" },
+  { file: "AssistantThreadPreview.tsx", label: `"Summarize Thread"` },
 ];
 
 /** Files that start AI requests; a new one must add its buttons above. */
 const AI_CALL_SITES = [
-  "useThreadIntelligence.ts", "Composer.tsx", "DraftReviewSection.tsx", "ContactsWorkspace.tsx", "FindTimesCard.tsx", "MeetingPrepBrief.tsx", "MeetingFollowThroughDialog.tsx", "TranscriptDialog.tsx", "useMeetingRecording.ts",
+  "useThreadIntelligence.ts", "AssistantThreadPreview.tsx", "Composer.tsx", "DraftReviewSection.tsx", "ContactsWorkspace.tsx", "FindTimesCard.tsx", "MeetingPrepBrief.tsx", "MeetingFollowThroughDialog.tsx", "TranscriptDialog.tsx", "useMeetingRecording.ts",
 ];
 
 /** The `<button …>…</button>` element around `index`, or null when it isn't inside one. */

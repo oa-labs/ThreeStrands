@@ -1,26 +1,47 @@
-import { useEffect, useState } from "react";
-import { PauseCircle, Play, Settings2, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { PanelRightClose, PauseCircle, Play, Settings2, Sparkles } from "lucide-react";
 import { AccountScopeChip } from "./AccountScope";
+import { AssistantProposalDetail } from "./AssistantProposalDetail";
 import { isEditableTarget } from "./commands";
 import { formatDateTime } from "./dateFormatting";
 import type { Account, InboxAgentConfig, InboxAgentId, InboxAgentProposal } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
 import {
   ASSISTANT_KIND_LABELS,
-  formatAgeDays,
-  formatEvidenceExcerpt,
+  ASSISTANT_SORT_OPTIONS,
+  digestGist,
   formatProposalSender,
+  formatRelativeRunTime,
+  formatScheduleLabel,
+  formatShortAge,
   isSafeForBatchArchive,
   proposalTakeaways,
-  shouldShowSubjectSubline,
+  sortProposals,
+  type AssistantSortOrder,
 } from "./inboxAssistantCard";
 import { InboxAgentConfigModal } from "./InboxAgentConfigModal";
+import { PanelResizeHandle, useResizableWidth } from "./PanelResizeHandle";
+import { type SenderHygieneHandlers } from "./SenderHygieneActions";
 import { DIGEST_ENTRY_ID, sortDigestItems, StaleReadsDigestCard, type DigestHandlers } from "./StaleReadsDigestCard";
-import { SenderHygieneActions, type SenderHygieneHandlers } from "./SenderHygieneActions";
+import { useLocalStorageState } from "./useLocalStorageState";
 import { readCurrentAiRunConfig, type InboxAgentsController } from "./useInboxAgents";
+import { WorkspaceContextRail } from "./WorkspaceContextRail";
 import { useWorkspaceCommands } from "./workspaceCommands";
 
 type QueueEntry = { id: string; proposal: InboxAgentProposal | null };
+
+const SORT_STORAGE_KEY = "threestrands.agentsSortOrder";
+
+function readSortOrder(raw: string): AssistantSortOrder {
+  return raw === "oldest" || raw === "newest" || raw === "recent" ? raw : "priority";
+}
+
+function queueRowPreview(proposal: InboxAgentProposal): string {
+  if (proposal.kind === "archive_with_summary") {
+    return proposalTakeaways(proposal)[0] || proposal.reason || proposal.threadSnippet;
+  }
+  return proposal.reason || proposal.threadSnippet;
+}
 
 export function AgentsWorkspace({
   controller,
@@ -53,17 +74,40 @@ export function AgentsWorkspace({
 }) {
   const { snapshot, loaded, busy, error } = controller;
   const [filterAgent, setFilterAgent] = useState<InboxAgentId | "all">("all");
+  const [sortOrder, setSortOrder] = useLocalStorageState<AssistantSortOrder>(
+    SORT_STORAGE_KEY,
+    () => {
+      try {
+        return readSortOrder(localStorage.getItem(SORT_STORAGE_KEY) ?? "");
+      } catch {
+        return "priority";
+      }
+    },
+    (value) => value,
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingConfig, setEditingConfig] = useState<InboxAgentConfig | null>(null);
+  const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  const queueSize = useResizableWidth({
+    storageKey: "threestrands.agentsQueueWidth",
+    minimumWidth: 260,
+    defaultWidth: 320,
+    maximumWidth: 480,
+    reservedWidth: 58 + 340 + 420,
+  });
 
   const visibleProposals = snapshot.proposals.filter(
     (p) => filterAgent === "all" || p.agentId === filterAgent,
   );
-  const safeBatch = visibleProposals.filter(isSafeForBatchArchive);
-  const digestItems = visibleProposals.filter((p) => p.kind === "digest_item");
-  // Every digest item shares one card, placed where its newest item sits in the queue.
+  const sortedProposals = sortProposals(visibleProposals, sortOrder);
+  const safeBatch = sortedProposals.filter(isSafeForBatchArchive);
+  const digestItems = sortedProposals.filter((p) => p.kind === "digest_item");
+  const sortedDigestRows = sortDigestItems(digestItems);
+
+  // Every digest item shares one entry, placed where its highest-sorted item sits in the queue.
   const entries: QueueEntry[] = [];
-  for (const proposal of visibleProposals) {
+  for (const proposal of sortedProposals) {
     if (proposal.kind !== "digest_item") entries.push({ id: proposal.id, proposal });
     else if (!entries.some((e) => e.id === DIGEST_ENTRY_ID)) entries.push({ id: DIGEST_ENTRY_ID, proposal: null });
   }
@@ -80,6 +124,15 @@ export function AgentsWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, entryKey]);
 
+  const selectEntry = useCallback((id: string) => {
+    setSelectedId(id);
+    rowRefs.current.get(id)?.scrollIntoView?.({ block: "nearest" });
+  }, []);
+
+  const focusActiveRow = useCallback(() => {
+    if (activeEntry) rowRefs.current.get(activeEntry.id)?.focus();
+  }, [activeEntry]);
+
   const digestHandlers: DigestHandlers = {
     onArchiveAll: onArchiveBatch,
     onDismissAll: (items) => {
@@ -95,7 +148,8 @@ export function AgentsWorkspace({
   });
 
   const aiConfigured = Boolean(readCurrentAiRunConfig());
-  const anyEnabled = snapshot.agents.some((a) => a.enabled);
+  const enabledCount = snapshot.agents.filter((a) => a.enabled).length;
+  const anyEnabled = enabledCount > 0;
   const anyRunning = snapshot.activeRuns.length > 0;
   const showAccount = accountId === null && accounts.filter((a) => a.onThisDevice !== false).length > 1;
 
@@ -109,7 +163,7 @@ export function AgentsWorkspace({
           e.preventDefault();
           const idx = entries.findIndex((entry) => entry.id === activeEntry?.id);
           const next = entries[Math.min(entries.length - 1, Math.max(0, Math.max(0, idx) + delta))];
-          if (next) setSelectedId(next.id);
+          if (next) selectEntry(next.id);
         };
         if (e.key === "j" || e.key === "ArrowDown") {
           stepTo(1);
@@ -120,17 +174,16 @@ export function AgentsWorkspace({
           return;
         }
         if (activeEntry?.id === DIGEST_ENTRY_ID) {
-          const rows = sortDigestItems(digestItems);
           if (e.key === "e") {
             e.preventDefault();
-            digestHandlers.onArchiveAll(rows);
+            digestHandlers.onArchiveAll(sortedDigestRows);
           } else if (e.key === "x") {
             e.preventDefault();
-            digestHandlers.onDismissAll(rows);
-          } else if ((e.key === "o" || e.key === "Enter") && rows[0]) {
+            digestHandlers.onDismissAll(sortedDigestRows);
+          } else if ((e.key === "o" || e.key === "Enter") && sortedDigestRows[0]) {
             if (e.target instanceof HTMLButtonElement) return;
             e.preventDefault();
-            onOpenThread(rows[0].threadId);
+            onOpenThread(sortedDigestRows[0].threadId);
           }
           return;
         }
@@ -212,108 +265,49 @@ export function AgentsWorkspace({
         </p>
       ) : null}
 
-      <div className="agents-layout">
-        <aside className="agent-list" aria-label="Assistants and filters">
-          <div className="assistant-filter-group" role="group" aria-label="Filter suggestions">
-            <button
-              type="button"
-              className={`assistant-filter-btn ${filterAgent === "all" ? "selected" : ""}`}
-              aria-pressed={filterAgent === "all"}
-              onClick={() => setFilterAgent("all")}
+      <div className="agents-layout" style={{ "--agents-queue-width": `${queueSize.width}px` } as CSSProperties}>
+        <PanelResizeHandle
+          {...queueSize}
+          label="Resize suggestions list"
+          controlsId="agents-queue-pane"
+          title="Drag to resize the suggestions list. Use arrow keys to adjust; double-click to reset."
+        />
+
+        <div id="agents-queue-pane" className="assistant-queue-pane">
+          <div className="assistant-queue-controls">
+            <select
+              className="assistant-queue-select"
+              aria-label="Filter by assistant"
+              value={filterAgent}
+              onChange={(e) => setFilterAgent(e.target.value as InboxAgentId | "all")}
             >
-              <span>All Suggestions</span>
-              <span className="assistant-count-badge">{snapshot.proposals.length}</span>
-            </button>
-            {snapshot.agents.map((agent) => {
-              const count = snapshot.proposals.filter((p) => p.agentId === agent.agentId).length;
-              return (
-                <button
-                  key={agent.agentId}
-                  type="button"
-                  className={`assistant-filter-btn ${filterAgent === agent.agentId ? "selected" : ""}`}
-                  aria-pressed={filterAgent === agent.agentId}
-                  onClick={() => setFilterAgent(agent.agentId)}
-                >
-                  <span>{agent.name}</span>
-                  <span className="assistant-count-badge">{count}</span>
-                </button>
-              );
-            })}
+              <option value="all">All Suggestions ({snapshot.proposals.length})</option>
+              {snapshot.agents.map((agent) => {
+                const count = snapshot.proposals.filter((p) => p.agentId === agent.agentId).length;
+                return (
+                  <option key={agent.agentId} value={agent.agentId}>
+                    {agent.name} ({count})
+                  </option>
+                );
+              })}
+            </select>
+            <select
+              className="assistant-queue-select"
+              aria-label="Sort suggestions"
+              value={sortOrder}
+              onChange={(e) => setSortOrder(readSortOrder(e.target.value))}
+            >
+              {ASSISTANT_SORT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <h2 className="eyebrow assistant-section-heading">Assistants</h2>
-          <div className="assistant-config-list">
-            {snapshot.agents.map((agent) => {
-              const running = snapshot.activeRuns.some((r) => r.agentId === agent.agentId);
-              return (
-                <article className="assistant-config-card" key={agent.agentId} aria-label={agent.name}>
-                  <div className="assistant-config-head">
-                    <strong>{agent.name}</strong>
-                    <span className={`assistant-status-pill ${agent.enabled ? "enabled" : ""}`}>
-                      {running ? "Running…" : agent.enabled ? "Enabled" : "Off"}
-                    </span>
-                  </div>
-                  <p className="agent-hint">{agent.description}</p>
-                  <p className="assistant-config-meta">
-                    Older than {agent.ageDays}d · Up to {agent.maxThreadsPerRun} emails
-                    {agent.scheduleHours === 24 ? " · Daily" : agent.scheduleHours === 168 ? " · Weekly" : " · Manual"}
-                  </p>
-                  {agent.lastRunAt ? (
-                    <p className="assistant-config-meta">
-                      Last run {formatDateTime(new Date(agent.lastRunAt * 1000))}:{" "}
-                      {agent.lastRunStatus === "failed"
-                        ? agent.lastRunError || "Failed"
-                        : `${agent.lastRunScanned} scanned, ${agent.lastRunProposed} suggested`}
-                    </p>
-                  ) : null}
-                  <div className="assistant-config-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busy}
-                      onClick={() =>
-                        void controller.updateConfig({
-                          agentId: agent.agentId,
-                          enabled: !agent.enabled,
-                          ageDays: agent.ageDays,
-                          maxThreadsPerRun: agent.maxThreadsPerRun,
-                          includeStarred: agent.includeStarred,
-                          accountId: agent.accountId,
-                          scheduleHours: agent.scheduleHours,
-                        })
-                      }
-                    >
-                      {agent.enabled ? "Disable" : "Enable"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busy || !snapshot.runnerEnabled || running}
-                      onClick={() => void controller.runAgent(agent.agentId)}
-                    >
-                      {running ? "Running…" : "Run Now"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busy}
-                      aria-label={`Configure ${agent.name}`}
-                      onClick={() => setEditingConfig(agent)}
-                    >
-                      <Settings2 size={ICON_SIZE.xs} aria-hidden="true" />
-                      Configure…
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </aside>
-
-        <div className="assistant-queue" role="region" aria-label="Inbox suggestions">
           {safeBatch.length >= 2 ? (
             <div className="assistant-batch-bar">
-              <span>{safeBatch.length} expired or already-handled emails ready to clear</span>
+              <span>{safeBatch.length} expired or already-handled ready to clear</span>
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
@@ -325,188 +319,241 @@ export function AgentsWorkspace({
             </div>
           ) : null}
 
+          {entries.length > 0 ? (
+            <div className="assistant-queue-list" role="listbox" aria-label="Inbox suggestions">
+              {entries.map((entry) => {
+                const isSelected = activeEntry?.id === entry.id;
+                const proposal = entry.proposal;
+                if (!proposal) {
+                  const firstRow = sortedDigestRows[0];
+                  const digestCount = digestItems.length;
+                  return (
+                    <button
+                      key={entry.id}
+                      ref={(el) => {
+                        if (el) rowRefs.current.set(entry.id, el);
+                        else rowRefs.current.delete(entry.id);
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`assistant-queue-row${isSelected ? " selected" : ""}`}
+                      onClick={() => selectEntry(entry.id)}
+                    >
+                      <div className="assistant-queue-row-top">
+                        <span className="assistant-kind-badge">Digest</span>
+                        <span className="assistant-queue-age">{digestCount} unread</span>
+                      </div>
+                      <span className="assistant-queue-subject">
+                        Stale Reads Digest ({digestCount})
+                      </span>
+                      {firstRow ? (
+                        <span className="assistant-queue-preview">
+                          {firstRow.threadSubject || digestGist(firstRow)}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                }
+
+                const sender = formatProposalSender(proposal.threadSender);
+                const shortAge = formatShortAge(proposal.threadLastReceivedAt);
+                const deadline = proposal.payload.deadline?.trim();
+                const subject = proposal.headline || proposal.threadSubject || "(No subject)";
+                const preview = queueRowPreview(proposal);
+
+                return (
+                  <button
+                    key={proposal.id}
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(proposal.id, el);
+                      else rowRefs.current.delete(proposal.id);
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`assistant-queue-row${isSelected ? " selected" : ""}`}
+                    onClick={() => selectEntry(proposal.id)}
+                  >
+                    <div className="assistant-queue-row-top">
+                      <span className="assistant-kind-badge">{ASSISTANT_KIND_LABELS[proposal.kind]}</span>
+                      {deadline ? <span className="assistant-deadline-badge">{deadline}</span> : null}
+                      {shortAge ? <span className="assistant-queue-age">{shortAge}</span> : null}
+                    </div>
+                    <span className="assistant-queue-subject">{subject}</span>
+                    <span className="assistant-queue-sender">
+                      {sender.label}
+                      {showAccount ? ` · ${proposal.accountId}` : ""}
+                    </span>
+                    {preview ? <span className="assistant-queue-preview">{preview}</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="assistant-queue-empty">
+              {!loaded ? "Loading…" : "No matching suggestions"}
+            </p>
+          )}
+        </div>
+
+        <div className="assistant-detail-pane" role="region" aria-label="Suggestion details">
           {!loaded ? (
             <p className="assistant-empty" role="status">Loading inbox assistants…</p>
           ) : visibleProposals.length === 0 ? (
             <div className="agent-empty">
               <h2>No pending suggestions</h2>
               <p>
-                Enable one or more assistants on the left and choose <strong>Run Now</strong> (or set a schedule) to review aging reads, handled threads, and unanswered emails. Nothing is archived or sent without your review.
+                Enable one or more assistants in the <strong>Assistants</strong> panel on the right and choose <strong>Run Now</strong> (or set a schedule) to review aging reads, handled threads, and unanswered emails. Nothing is archived or sent without your review.
               </p>
             </div>
-          ) : (
-            <div className="assistant-proposal-list">
-              {entries.map((entry) => {
-                const proposal = entry.proposal;
-                if (!proposal) {
-                  return (
-                    <StaleReadsDigestCard
-                      key={entry.id}
-                      items={digestItems}
-                      selected={activeEntry?.id === entry.id}
-                      busy={busy}
-                      showAccount={showAccount}
-                      handlers={digestHandlers}
-                      onSelect={() => setSelectedId(entry.id)}
-                    />
-                  );
-                }
-                const isSelected = activeEntry?.id === proposal.id;
-                const linkedThread = proposal.evidence.find((e) => e.kind === "thread");
-                const linkedTask = proposal.evidence.find((e) => e.kind === "task");
-                const evidenceExcerpt = proposal.evidence.find((e) => e.excerpt)?.excerpt;
-                const isSummary = proposal.kind === "archive_with_summary";
-                const isHygiene = proposal.kind === "sender_hygiene";
-                const sender = formatProposalSender(proposal.threadSender);
-                const ageLabel = formatAgeDays(proposal.threadLastReceivedAt);
-                const deadline = proposal.payload.deadline?.trim();
-                const takeaways = isSummary ? proposalTakeaways(proposal) : [];
-                const primaryHeading = proposal.headline || proposal.threadSubject || "(No subject)";
-                return (
-                  <article
-                    key={proposal.id}
-                    className={`assistant-proposal-card ${isSelected ? "selected" : ""}`}
-                    aria-label={proposal.threadSubject || primaryHeading}
-                    onClick={() => setSelectedId(proposal.id)}
+          ) : activeEntry?.id === DIGEST_ENTRY_ID ? (
+            <StaleReadsDigestCard
+              items={digestItems}
+              selected
+              busy={busy}
+              showAccount={showAccount}
+              handlers={digestHandlers}
+              onSelect={() => setSelectedId(DIGEST_ENTRY_ID)}
+            />
+          ) : activeProposal ? (
+            <AssistantProposalDetail
+              proposal={activeProposal}
+              busy={busy}
+              showAccount={showAccount}
+              aiConfigured={aiConfigured}
+              onOpenThread={onOpenThread}
+              onOpenTask={onOpenTask}
+              onArchiveProposal={onArchiveProposal}
+              onSaveToNoteAndArchive={onSaveToNoteAndArchive}
+              onCreateTask={onCreateTask}
+              onReopenTask={onReopenTask}
+              onReviewDraft={onReviewDraft}
+              onDismiss={(p) => { void controller.resolveProposal(p.id, "dismissed"); }}
+              senderHygiene={senderHygiene}
+            />
+          ) : null}
+        </div>
+
+        <WorkspaceContextRail label="Assistants" onReturn={focusActiveRow}>
+          {({ collapse }) => (
+            <>
+              <div className="context-section-header">
+                <h2>Assistants</h2>
+                <div className="assistant-rail-header-actions">
+                  <span className="context-count">{enabledCount}/{snapshot.agents.length}</span>
+                  <button
+                    type="button"
+                    className="btn-icon btn-icon-sm assistant-rail-collapse"
+                    aria-label="Hide Assistants"
+                    title="Hide Assistants (\)"
+                    onClick={collapse}
                   >
-                    <header className="assistant-proposal-header">
-                      <span className="assistant-kind-badge">{ASSISTANT_KIND_LABELS[proposal.kind]}</span>
-                      <span className="assistant-meta-sep" aria-hidden="true">·</span>
-                      <span className="assistant-sender-label" title={sender.title}>{sender.label}</span>
-                      {ageLabel ? (
-                        <>
-                          <span className="assistant-meta-sep" aria-hidden="true">·</span>
-                          <span className="assistant-age-label">{ageLabel}</span>
-                        </>
-                      ) : null}
-                      {showAccount ? (
-                        <>
-                          <span className="assistant-meta-sep" aria-hidden="true">·</span>
-                          <span className="assistant-account-label">{proposal.accountId}</span>
-                        </>
-                      ) : null}
-                      {deadline ? <span className="assistant-deadline-badge">Deadline: {deadline}</span> : null}
-                    </header>
-                    <h3 className="assistant-proposal-subject">{primaryHeading}</h3>
-                    {shouldShowSubjectSubline(proposal.headline, proposal.threadSubject) ? (
-                      <p className="assistant-proposal-subline">{proposal.threadSubject}</p>
-                    ) : null}
-                    {isSummary ? (
-                      takeaways.length > 0 ? (
-                        <ul className="assistant-takeaways">
-                          {takeaways.map((item, idx) => (
-                            <li key={idx}>{item}</li>
-                          ))}
-                        </ul>
-                      ) : null
-                    ) : (
-                      <>
-                        <p className="assistant-card-reason">{proposal.reason}</p>
-                        {isHygiene ? (
-                          <ul className="assistant-takeaways">
-                            {proposal.evidence.filter((e) => e.kind === "thread").map((e) => (
-                              <li key={e.id}>{e.label}</li>
-                            ))}
-                          </ul>
-                        ) : evidenceExcerpt ? (
-                          <blockquote className="assistant-evidence-quote">{formatEvidenceExcerpt(evidenceExcerpt)}</blockquote>
-                        ) : null}
-                      </>
-                    )}
-                    {proposal.payload.replyDraft ? (
-                      <div className="assistant-card-preview">
-                        <span className="assistant-preview-label">Suggested reply:</span>
-                        {proposal.payload.replyDraft}
+                    <PanelRightClose size={ICON_SIZE.sm} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="assistant-config-list">
+                {snapshot.agents.map((agent) => {
+                  const running = snapshot.activeRuns.some((r) => r.agentId === agent.agentId);
+                  const count = snapshot.proposals.filter((p) => p.agentId === agent.agentId).length;
+                  const failed = agent.lastRunStatus === "failed";
+                  const runDotState = running ? "running" : failed ? "failed" : agent.lastRunAt ? "ok" : "idle";
+                  const runStatusText = running
+                    ? "Running…"
+                    : agent.lastRunAt
+                      ? failed
+                        ? `Failed: ${agent.lastRunError || "Run failed"}`
+                        : `Ran ${formatRelativeRunTime(agent.lastRunAt)} · ${agent.lastRunProposed} suggested`
+                      : "Not run yet";
+                  const runStatusTitle = agent.lastRunAt
+                    ? `Last run ${formatDateTime(new Date(agent.lastRunAt * 1000))}: ${agent.lastRunScanned} scanned, ${agent.lastRunProposed} suggested`
+                    : undefined;
+
+                  return (
+                    <article
+                      className={`assistant-config-card${agent.enabled ? " enabled" : ""}`}
+                      key={agent.agentId}
+                      aria-label={agent.name}
+                    >
+                      <div className="assistant-config-head">
+                        <strong>{agent.name}</strong>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={agent.enabled}
+                          aria-label={`${agent.enabled ? "Disable" : "Enable"} ${agent.name}`}
+                          className={`assistant-switch${agent.enabled ? " checked" : ""}`}
+                          disabled={busy}
+                          onClick={() =>
+                            void controller.updateConfig({
+                              agentId: agent.agentId,
+                              enabled: !agent.enabled,
+                              ageDays: agent.ageDays,
+                              maxThreadsPerRun: agent.maxThreadsPerRun,
+                              includeStarred: agent.includeStarred,
+                              accountId: agent.accountId,
+                              scheduleHours: agent.scheduleHours,
+                            })
+                          }
+                        >
+                          <span className="assistant-switch-thumb" aria-hidden="true" />
+                        </button>
                       </div>
-                    ) : null}
-                    <div className="assistant-card-actions">
-                      {proposal.kind === "archive_with_summary" ? (
-                        <>
-                          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => onArchiveProposal(proposal)}>
-                            Archive
-                          </button>
-                          {proposal.payload.suggestSaveToNote === true ? (
-                            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onSaveToNoteAndArchive(proposal)}>
-                              Save to Notes &amp; Archive
-                            </button>
-                          ) : null}
-                          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onCreateTask(proposal)}>
-                            Create Task
-                          </button>
-                        </>
-                      ) : null}
-                      {(proposal.kind === "archive_as_resolved" || proposal.kind === "archive_as_expired") ? (
-                        <>
-                          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => onArchiveProposal(proposal)}>
-                            Archive
-                          </button>
-                          {linkedThread ? (
-                            <button type="button" className="btn btn-sm" onClick={() => onOpenThread(linkedThread.id)}>
-                              View Resolving Thread
-                            </button>
-                          ) : null}
-                          {linkedTask ? (
-                            <>
-                              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onReopenTask(proposal, linkedTask.id)}>
-                                Reopen Task
-                              </button>
-                              <button type="button" className="btn btn-sm" onClick={() => onOpenTask(linkedTask.id)}>
-                                View Completed Task
-                              </button>
-                            </>
-                          ) : (
-                            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onCreateTask(proposal)}>
-                              Create Task
-                            </button>
-                          )}
-                        </>
-                      ) : null}
-                      {isHygiene ? (
-                        <SenderHygieneActions proposal={proposal} busy={busy} handlers={senderHygiene} />
-                      ) : null}
-                      {proposal.kind === "draft_reply" && proposal.payload.replyDraft ? (
-                        <>
+
+                      <p className="agent-hint">{agent.description}</p>
+
+                      <div className="assistant-config-chips">
+                        <span className="assistant-config-chip">{formatScheduleLabel(agent.scheduleHours)}</span>
+                        <span className="assistant-config-chip">&gt;{agent.ageDays}d</span>
+                        <span className="assistant-config-chip">&le;{agent.maxThreadsPerRun}</span>
+                        {count > 0 ? (
                           <button
                             type="button"
-                            className="btn btn-sm btn-primary"
-                            disabled={busy}
-                            onClick={() => onReviewDraft(proposal, proposal.payload.replyDraft!)}
+                            className={`assistant-count-badge assistant-count-filter${filterAgent === agent.agentId ? " selected" : ""}`}
+                            aria-pressed={filterAgent === agent.agentId}
+                            aria-label={`Filter by ${agent.name} (${count} suggestions)`}
+                            onClick={() => setFilterAgent((curr) => (curr === agent.agentId ? "all" : agent.agentId))}
                           >
-                            Review Draft
+                            {count} pending
                           </button>
-                          {proposal.payload.gentleOutDraft ? (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              disabled={busy}
-                              onClick={() => onReviewDraft(proposal, proposal.payload.gentleOutDraft!)}
-                            >
-                              Quick Check-In
-                            </button>
-                          ) : null}
-                          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onArchiveProposal(proposal)}>
-                            Archive
-                          </button>
-                        </>
-                      ) : null}
-                      <button type="button" className="btn btn-sm" onClick={() => onOpenThread(proposal.threadId)}>
-                        Open Conversation
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-link assistant-dismiss-btn"
-                        disabled={busy}
-                        onClick={() => void controller.resolveProposal(proposal.id, "dismissed")}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                        ) : null}
+                      </div>
+
+                      <p className={`assistant-run-status${failed ? " failed" : ""}`} title={runStatusTitle}>
+                        <span className={`assistant-run-dot ${runDotState}`} aria-hidden="true" />
+                        <span>{runStatusText}</span>
+                      </p>
+
+                      <div className="assistant-config-actions">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busy || !snapshot.runnerEnabled || running}
+                          aria-label={`Run ${agent.name} now`}
+                          onClick={() => void controller.runAgent(agent.agentId)}
+                        >
+                          {running ? "Running…" : "Run Now"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busy}
+                          aria-label={`Configure ${agent.name}`}
+                          onClick={() => setEditingConfig(agent)}
+                        >
+                          <Settings2 size={ICON_SIZE.xs} aria-hidden="true" />
+                          Configure…
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </>
           )}
-        </div>
+        </WorkspaceContextRail>
       </div>
 
       {editingConfig ? (

@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentsWorkspace } from "./AgentsWorkspace";
+import { mailClient } from "./data/client";
 import { formatFullDate } from "./dateFormatting";
-import type { Account, InboxAgentProposal, InboxAgentsSnapshot } from "./domain";
+import type { Account, InboxAgentProposal, InboxAgentsSnapshot, ThreadDetail } from "./domain";
 import type { SenderHygieneHandlers } from "./SenderHygieneActions";
 import type { InboxAgentsController } from "./useInboxAgents";
 
@@ -259,14 +260,15 @@ describe("AgentsWorkspace", () => {
     expect(onArchiveBatch).toHaveBeenCalledTimes(1);
     expect(onArchiveBatch.mock.calls[0][0]).toHaveLength(2);
 
-    // Keyboard shortcuts on the first selected card (`p1`, Stale Read Summary)
+    // Default sort is Priority: Already Handled (p3, Nov 3) -> Expired (p2, Nov 2) -> Stale Read (p1, Nov 1).
     const section = screen.getByRole("region", { name: "Inbox Assistants" });
-    fireEvent.keyDown(section, { key: "n" });
-    expect(onSaveToNoteAndArchive).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }));
+    fireEvent.keyDown(section, { key: "e" });
+    expect(onArchiveProposal).toHaveBeenCalledWith(expect.objectContaining({ id: "p3" }));
 
     fireEvent.keyDown(section, { key: "j" });
-    fireEvent.keyDown(section, { key: "e" });
-    expect(onArchiveProposal).toHaveBeenCalledWith(expect.objectContaining({ id: "p2" }));
+    fireEvent.keyDown(section, { key: "j" });
+    fireEvent.keyDown(section, { key: "n" });
+    expect(onSaveToNoteAndArchive).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }));
 
     // Configure modal layout, initial focus, validation, and save
     const configureBtn = screen.getByRole("button", { name: "Configure Stale Reads Summarizer" });
@@ -410,7 +412,8 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(within(eoCard).getByRole("button", { name: "Create Task" }));
     expect(onCreateTask).toHaveBeenCalledWith(expect.objectContaining({ id: "p-eo" }));
 
-    // Non-summary cards still show reason and verbatim evidence.
+    // Selecting the handled item in the queue displays its reason and verbatim evidence in the detail pane.
+    fireEvent.click(screen.getByRole("option", { name: /Contract already confirmed/ }));
     const handledCard = screen.getByRole("article", { name: "Contract confirmation" });
     expect(within(handledCard).getByText("You replied on another thread.")).toBeInTheDocument();
     expect(within(handledCard).getByText("Received, thank you.")).toBeInTheDocument();
@@ -576,7 +579,7 @@ describe("AgentsWorkspace", () => {
       />,
     );
 
-    // Task-linked card formats completion timestamp cleanly and offers Reopen Task (not duplicate Create Task).
+    // Task-linked card is selected first (newest rank-2 item); formats completion timestamp cleanly and offers Reopen Task.
     const taskCard = screen.getByRole("article", { name: "Re: Data Quality Resources" });
     expect(within(taskCard).getByText(expectedDone)).toBeInTheDocument();
     expect(within(taskCard).queryByText(/T18:17:01/)).not.toBeInTheDocument();
@@ -584,11 +587,13 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(within(taskCard).getByRole("button", { name: "Reopen Task" }));
     expect(onReopenTask).toHaveBeenCalledWith(expect.objectContaining({ id: "p-task" }), "task-99");
 
-    // Non-task cards offer Create Task.
+    // Non-task cards offer Create Task when selected from the queue.
+    fireEvent.click(screen.getByRole("option", { name: /Handled in another thread/ }));
     const threadCard = screen.getByRole("article", { name: "Water system quote" });
     fireEvent.click(within(threadCard).getByRole("button", { name: "Create Task" }));
     expect(onCreateTask).toHaveBeenCalledWith(expect.objectContaining({ id: "p-thread-resolved" }));
 
+    fireEvent.click(screen.getByRole("option", { name: /Workshop already passed/ }));
     const expiredCard = screen.getByRole("article", { name: "Past workshop" });
     fireEvent.click(within(expiredCard).getByRole("button", { name: "Create Task" }));
     expect(onCreateTask).toHaveBeenCalledWith(expect.objectContaining({ id: "p-expired" }));
@@ -688,6 +693,230 @@ describe("AgentsWorkspace", () => {
       expect(screen.queryByRole("button", { name: /Archive All/ })).toBeNull();
       fireEvent.keyDown(screen.getByRole("region", { name: "Inbox Assistants" }), { key: "e" });
       expect(onArchiveProposal).toHaveBeenCalledWith(first);
+    });
+  });
+
+  describe("3-column layout, sorting, rail, reply workbench, and thread preview", () => {
+    function renderWorkspace(snapshot: InboxAgentsSnapshot, overrides: Partial<Parameters<typeof AgentsWorkspace>[0]> = {}) {
+      const controller = makeController(snapshot);
+      render(
+        <AgentsWorkspace
+          controller={controller}
+          accounts={ACCOUNTS}
+          accountId={null}
+          onOpenThread={vi.fn()}
+          onOpenTask={vi.fn()}
+          onArchiveProposal={vi.fn()}
+          onArchiveBatch={vi.fn()}
+          onSaveToNoteAndArchive={vi.fn()}
+          onCreateTask={vi.fn()}
+          onReopenTask={vi.fn()}
+          onReviewDraft={vi.fn()}
+          onOpenAiSettings={vi.fn()}
+          senderHygiene={hygieneHandlers()}
+          {...overrides}
+        />,
+      );
+      return { controller };
+    }
+
+    it("supports sort order switching and filtering via queue select and right-rail pending pill", () => {
+      const replyProposal: InboxAgentProposal = {
+        ...makeSnapshot().proposals[0],
+        id: "p-reply",
+        agentId: "aging_replies",
+        threadId: "t-reply",
+        threadSubject: "Re: Proposal",
+        threadSender: "Alex <alex@example.com>",
+        threadLastReceivedAt: "2026-11-04T00:00:00Z",
+        kind: "draft_reply",
+        headline: "Reply to Alex",
+        reason: "Waiting on your answer.",
+        payload: { replyDraft: "Hi Alex, sounds good." },
+        createdAt: 50,
+        updatedAt: 50,
+      };
+      const base = makeSnapshot();
+      renderWorkspace({ ...base, proposals: [...base.proposals, replyProposal] });
+
+      const queue = screen.getByRole("listbox", { name: "Inbox suggestions" });
+      const sortSelect = screen.getByRole("combobox", { name: "Sort suggestions" });
+      expect(sortSelect).toHaveValue("priority");
+      expect(within(queue).getAllByRole("option").map((o) => o.textContent ?? "")[0]).toContain("Reply to Alex");
+
+      fireEvent.change(sortSelect, { target: { value: "oldest" } });
+      expect(within(queue).getAllByRole("option").map((o) => o.textContent ?? "")[0]).toContain("Summary of Engineering Weekly");
+
+      fireEvent.change(sortSelect, { target: { value: "recent" } });
+      expect(within(queue).getAllByRole("option").map((o) => o.textContent ?? "")[0]).toContain("Summary of Engineering Weekly");
+
+      // Filter using the queue dropdown.
+      const filterSelect = screen.getByRole("combobox", { name: "Filter by assistant" });
+      fireEvent.change(filterSelect, { target: { value: "aging_replies" } });
+      expect(within(queue).getAllByRole("option")).toHaveLength(1);
+
+      // Reset to all, then filter via the right-rail pending pill.
+      fireEvent.change(filterSelect, { target: { value: "all" } });
+      expect(within(queue).getAllByRole("option")).toHaveLength(4);
+      fireEvent.click(screen.getByRole("button", { name: "Filter by Stale Reads Summarizer (1 suggestions)" }));
+      expect(within(queue).getAllByRole("option")).toHaveLength(1);
+      expect(within(queue).getByRole("option")).toHaveTextContent("Summary of Engineering Weekly");
+    });
+
+    it("renders right-rail switches, chips, run status, and collapses/expands the rail", () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const base = makeSnapshot();
+      const agents = base.agents.map((agent, index) => {
+        if (index === 0) return { ...agent, lastRunAt: nowSec - 1800, lastRunStatus: "ok" as const, lastRunScanned: 4, lastRunProposed: 1 };
+        if (index === 1) return { ...agent, lastRunAt: nowSec - 60, lastRunStatus: "failed" as const, lastRunError: "Provider timeout" };
+        return agent;
+      });
+      const { controller } = renderWorkspace({ ...base, agents });
+
+      const staleCard = screen.getByRole("article", { name: "Stale Reads Summarizer" });
+      expect(within(staleCard).getByText("Manual")).toBeInTheDocument();
+      expect(within(staleCard).getByText(">7d")).toBeInTheDocument();
+      expect(within(staleCard).getByText("≤15")).toBeInTheDocument();
+      expect(within(staleCard).getByText(/Ran 30m ago · 1 suggested/)).toBeInTheDocument();
+
+      const toggle = within(staleCard).getByRole("switch", { name: "Disable Stale Reads Summarizer" });
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(toggle);
+      expect(controller.updateConfig).toHaveBeenCalledWith(expect.objectContaining({ agentId: "stale_reads", enabled: false }));
+
+      const sweeperCard = screen.getByRole("article", { name: "Expired & Already-Handled Sweeper" });
+      expect(within(sweeperCard).getByText("Failed: Provider timeout")).toBeInTheDocument();
+
+      // Collapse and expand the Assistants right rail.
+      fireEvent.click(screen.getAllByRole("button", { name: "Hide Assistants" })[0]);
+      expect(screen.queryByRole("complementary", { name: "Assistants" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Show Assistants" }));
+      expect(screen.getByRole("complementary", { name: "Assistants" })).toBeInTheDocument();
+    });
+
+    it("switches between Full Reply and Quick Check-In drafts and supports Create Task on replies", () => {
+      const onReviewDraft = vi.fn();
+      const onCreateTask = vi.fn();
+      const replyProposal: InboxAgentProposal = {
+        ...makeSnapshot().proposals[0],
+        id: "p-reply-2",
+        agentId: "aging_replies",
+        threadId: "t-reply-2",
+        threadSubject: "Re: AI Log Insights",
+        threadSender: "Brian Anderson <brian@example.com>",
+        threadLastReceivedAt: "2026-10-20T00:00:00Z",
+        kind: "draft_reply",
+        headline: "Re: AI Log Insights",
+        reason: "Brian asked for a sample summary.",
+        payload: {
+          replyDraft: "Hi Brian, I will send the sample summary today.",
+          gentleOutDraft: "Hi Brian, sorry for the delay — is this still on your radar?",
+        },
+        createdAt: 200,
+        updatedAt: 200,
+      };
+      renderWorkspace(makeSnapshot({ proposals: [replyProposal] }), { onReviewDraft, onCreateTask });
+
+      expect(screen.getByText("Hi Brian, I will send the sample summary today.")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Quick Check-In" }));
+      expect(screen.getByText("Hi Brian, sorry for the delay — is this still on your radar?")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Review Quick Check-In" }));
+      expect(onReviewDraft).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "p-reply-2" }),
+        "Hi Brian, sorry for the delay — is this still on your radar?",
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+      expect(onCreateTask).toHaveBeenCalledWith(expect.objectContaining({ id: "p-reply-2" }));
+    });
+
+    it("renders inline conversation preview, expands older messages, summarizes on demand, and handles getThread errors", async () => {
+      localStorage.setItem("threestrands.settings.ai.provider", "openai");
+      localStorage.setItem("threestrands.settings.ai.model", "gpt-4o");
+      const detail: ThreadDetail = {
+        thread: {
+          id: "t-preview",
+          providerThreadId: "pt-preview",
+          subject: "Q4 Planning",
+          snippet: "Let's finalize dates",
+          participants: ["Alice <alice@example.com>", "You <you@example.com>"],
+          lastMessageAt: "2026-11-20T12:00:00Z",
+          lastReceivedAt: "2026-11-20T12:00:00Z",
+          unread: true,
+          starred: false,
+          archived: false,
+          trashed: false,
+          labels: ["INBOX"],
+          accountId: "you@example.com",
+          summary: null,
+          summaryGeneratedAt: null,
+          summaryRevision: null,
+          hasAttachments: false,
+        },
+        messages: [
+          {
+            id: "m1",
+            threadId: "t-preview",
+            sender: "You <you@example.com>",
+            recipients: ["Alice <alice@example.com>"],
+            sentAt: "2026-11-18T10:00:00Z",
+            bodyHtml: "",
+            bodyText: "Initial Q4 timeline proposal.",
+            unread: false,
+            attachments: [],
+          },
+          {
+            id: "m2",
+            threadId: "t-preview",
+            sender: "Alice <alice@example.com>",
+            recipients: ["You <you@example.com>"],
+            sentAt: "2026-11-20T12:00:00Z",
+            bodyHtml: "",
+            bodyText: "Looks good — can we move kickoff to Monday?",
+            unread: true,
+            attachments: [],
+          },
+        ],
+      };
+
+      const getThreadSpy = vi.spyOn(mailClient, "getThread").mockResolvedValue(detail);
+      const summarizeSpy = vi.spyOn(mailClient, "summarizeThread").mockResolvedValue({
+        summary: "You proposed a Q4 timeline; Alice asked to move kickoff to Monday.",
+        generatedAt: "2026-11-28T12:00:00Z",
+        revision: "2026-11-20T12:00:00Z",
+      });
+
+      const proposal: InboxAgentProposal = {
+        ...makeSnapshot().proposals[0],
+        id: "p-preview",
+        threadId: "t-preview",
+        threadSubject: "Q4 Planning",
+        threadSnippet: "Fallback snippet",
+      };
+      renderWorkspace(makeSnapshot({ proposals: [proposal] }));
+
+      const preview = await screen.findByRole("region", { name: "Conversation Preview" });
+      expect(within(preview).getByText("2 messages · 1:1")).toBeInTheDocument();
+      expect(within(preview).getByText("Looks good — can we move kickoff to Monday?")).toBeInTheDocument();
+
+      // Earlier message starts collapsed and expands on click.
+      const earlierBtn = within(preview).getByRole("button", { name: /You.*Initial Q4 timeline proposal\./ });
+      expect(earlierBtn).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(earlierBtn);
+      expect(within(preview).getByText("Initial Q4 timeline proposal.")).toBeInTheDocument();
+
+      // On-demand summary populates the summary callout.
+      fireEvent.click(within(preview).getByRole("button", { name: "Summarize Thread" }));
+      await waitFor(() => expect(summarizeSpy).toHaveBeenCalledWith("t-preview", "openai", "gpt-4o", null, "default"));
+      expect(await within(preview).findByText("You proposed a Q4 timeline; Alice asked to move kickoff to Monday.")).toBeInTheDocument();
+
+      // Graceful fallback when getThread rejects: no alert, shows fallback snippet.
+      cleanup();
+      getThreadSpy.mockRejectedValueOnce(new Error("Thread not found"));
+      renderWorkspace(makeSnapshot({ proposals: [proposal] }));
+      await waitFor(() => expect(screen.getByText("Fallback snippet")).toBeInTheDocument());
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
   });
 });

@@ -18,7 +18,21 @@ const NARROW_LAYOUT = 900;
  * narrow window the panel opens over the view, without a divider, and closes
  * from its own button or Escape.
  */
-export function WorkspaceContextRail({ label, children, onReturn, onVisibilityChange }: { label: string; children: ReactNode; onReturn?(): void; onVisibilityChange?(visible: boolean): void }) {
+export type WorkspaceContextRailControls = {
+  collapse(): void;
+};
+
+export function WorkspaceContextRail({
+  label,
+  children,
+  onReturn,
+  onVisibilityChange,
+}: {
+  label: string;
+  children: ReactNode | ((controls: WorkspaceContextRailControls) => ReactNode);
+  onReturn?(): void;
+  onVisibilityChange?(visible: boolean): void;
+}) {
   const panel = useRef<HTMLElement>(null);
   const side = useSidePanel({ view: label, panel: useCallback(() => panel.current, []), onReturn });
   const { collapsed, setCollapsed, setHidden, size } = side;
@@ -37,6 +51,7 @@ export function WorkspaceContextRail({ label, children, onReturn, onVisibilityCh
   }, [label, setCollapsed]);
   const id = `workspace-${label.replaceAll(" ", "-")}`;
   const shortcut = formatShortcut("\\");
+  const content = typeof children === "function" ? children({ collapse: () => setHidden(true) }) : children;
   return <div className={`workspace-context-container${collapsed ? " collapsed" : ""}`} style={{ "--workspace-context-width": `${size.width}px` } as CSSProperties}>
     {collapsed
       ? <button type="button" className="btn-icon workspace-context-toggle" aria-label={`Show ${label}`} title={`Show ${label} (${shortcut})`} aria-keyshortcuts="\" aria-expanded={false} aria-controls={id} onClick={() => setHidden(false)}>
@@ -53,6 +68,6 @@ export function WorkspaceContextRail({ label, children, onReturn, onVisibilityCh
       onKeyDown={(event) => {
         if (event.key === "Escape" && (event.defaultPrevented || escapeDismissPending())) return;
         handleContextPanelKeyDown(event, () => { if (window.innerWidth<=NARROW_LAYOUT) setCollapsed(true); onReturn?.(); });
-      }}>{children}</aside>
+      }}>{content}</aside>
   </div>;
 }

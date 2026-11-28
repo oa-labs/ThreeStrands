@@ -20,7 +20,7 @@ describe("Inbox Assistants wiring", () => {
 
     // Run the Aging Reply Drafter directly from Agents
     const agingCard = within(workspace).getByRole("article", { name: "Aging Reply Drafter" });
-    fireEvent.click(within(agingCard).getByRole("button", { name: "Run Now" }));
+    fireEvent.click(within(agingCard).getByRole("button", { name: "Run Aging Reply Drafter now" }));
 
     // A reply suggestion card appears in the queue
     const welcomeSuggestion = await within(workspace).findByRole("article", { name: "Welcome to ThreeStrands" });

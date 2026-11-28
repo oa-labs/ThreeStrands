@@ -153,9 +153,8 @@ describe("Stale Reads Digest in the Agents workspace", () => {
 
   it("groups every digest item into one card with a count, oldest first, and per-row details", () => {
     setup([OTHER, ...items]);
-    const cards = screen.getAllByRole("article").filter((el) => el.classList.contains("assistant-proposal-card"));
-    // One card for the digest plus one for the other proposal.
-    expect(cards).toHaveLength(2);
+    // One entry in the queue for the digest plus one for the other proposal.
+    expect(within(screen.getByRole("listbox", { name: "Inbox suggestions" })).getAllByRole("option")).toHaveLength(2);
     const digest = screen.getByRole("article", { name: "Digest of 3 unread reads" });
     expect(within(digest).getByRole("heading", { name: /^Stale Reads Digest\s*3 unread reads$/ })).toBeInTheDocument();
     const rows = within(digest).getAllByRole("listitem");
@@ -169,17 +168,23 @@ describe("Stale Reads Digest in the Agents workspace", () => {
     for (const row of rows) expect(within(row).getByRole("button", { name: "Save to Notes & Archive" })).toBeInTheDocument();
     expect(within(rows[0]).getByRole("button", { name: "Save to Notes & Archive" })).toHaveClass("assistant-digest-save-suggested");
     expect(within(rows[1]).getByRole("button", { name: "Save to Notes & Archive" })).not.toHaveClass("assistant-digest-save-suggested");
-    // The assistant's sidebar badge counts items.
-    expect(screen.getByRole("button", { name: /Stale Reads Digest\s*3/ })).toBeInTheDocument();
+    // The assistant's pending filter button counts items.
+    expect(screen.getByRole("button", { name: /Stale Reads Digest.*3/ })).toBeInTheDocument();
   });
 
-  it("places the digest where its newest item sits in the queue", () => {
+  it("sorts the digest by priority by default and places it by newest item when sorted newest-first", () => {
     setup([digestItem("d1", "Issue 41", 9), OTHER, digestItem("d3", "Issue 43", 8)]);
-    const labels = screen
-      .getAllByRole("article")
-      .filter((el) => el.classList.contains("assistant-proposal-card"))
-      .map((el) => el.getAttribute("aria-label"));
-    expect(labels).toEqual(["Digest of 2 unread reads", "Old Webinar"]);
+    const queue = screen.getByRole("listbox", { name: "Inbox suggestions" });
+    const priorityLabels = within(queue).getAllByRole("option").map((el) => el.textContent ?? "");
+    // Priority puts Expired (rank 2) before Digest (rank 4).
+    expect(priorityLabels[0]).toContain("Webinar already passed");
+    expect(priorityLabels[1]).toContain("Stale Reads Digest (2)");
+
+    // Switching to Newest email first places the digest where its newest item (8d) sits.
+    fireEvent.change(screen.getByRole("combobox", { name: "Sort suggestions" }), { target: { value: "newest" } });
+    const newestLabels = within(queue).getAllByRole("option").map((el) => el.textContent ?? "");
+    expect(newestLabels[0]).toContain("Stale Reads Digest (2)");
+    expect(newestLabels[1]).toContain("Webinar already passed");
   });
 
   it("archives every item with Archive All and never offers it as a safe batch", () => {

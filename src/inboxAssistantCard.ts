@@ -96,3 +96,128 @@ export function formatAgeDays(iso: string): string {
 export function digestGist(proposal: InboxAgentProposal): string {
   return proposal.payload.summary?.trim() || proposalTakeaways(proposal)[0] || proposal.reason;
 }
+
+export type AssistantSortOrder = "priority" | "oldest" | "newest" | "recent";
+
+export const ASSISTANT_SORT_OPTIONS: readonly { value: AssistantSortOrder; label: string }[] = [
+  { value: "priority", label: "Priority" },
+  { value: "oldest", label: "Oldest email first" },
+  { value: "newest", label: "Newest email first" },
+  { value: "recent", label: "Recently suggested" },
+];
+
+export function proposalPriorityRank(proposal: InboxAgentProposal): number {
+  if (proposal.payload.deadline?.trim()) return 0;
+  switch (proposal.kind) {
+    case "draft_reply":
+      return 1;
+    case "archive_as_resolved":
+    case "archive_as_expired":
+      return 2;
+    case "archive_with_summary":
+      return 3;
+    case "digest_item":
+      return 4;
+    case "sender_hygiene":
+      return 5;
+  }
+}
+
+function receivedTimestamp(proposal: InboxAgentProposal): number {
+  const ts = Date.parse(proposal.threadLastReceivedAt);
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+export function sortProposals(
+  proposals: readonly InboxAgentProposal[],
+  order: AssistantSortOrder,
+): InboxAgentProposal[] {
+  return [...proposals].sort((a, b) => {
+    switch (order) {
+      case "priority":
+        return (
+          proposalPriorityRank(a) - proposalPriorityRank(b) ||
+          receivedTimestamp(b) - receivedTimestamp(a) ||
+          b.createdAt - a.createdAt ||
+          a.id.localeCompare(b.id)
+        );
+      case "oldest":
+        return (
+          receivedTimestamp(a) - receivedTimestamp(b) ||
+          b.createdAt - a.createdAt ||
+          a.id.localeCompare(b.id)
+        );
+      case "newest":
+        return (
+          receivedTimestamp(b) - receivedTimestamp(a) ||
+          b.createdAt - a.createdAt ||
+          a.id.localeCompare(b.id)
+        );
+      case "recent":
+        return (
+          b.createdAt - a.createdAt ||
+          receivedTimestamp(b) - receivedTimestamp(a) ||
+          a.id.localeCompare(b.id)
+        );
+    }
+  });
+}
+
+/** Compact age label for dense suggestion list rows ("Today", "1d", "17d"). */
+export function formatShortAge(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const days = Math.max(0, Math.floor((Date.now() - ts) / 86_400_000));
+  if (days === 0) return "Today";
+  return `${days}d`;
+}
+
+export function formatScheduleLabel(scheduleHours: number | null): string {
+  if (scheduleHours === 24) return "Daily";
+  if (scheduleHours === 168) return "Weekly";
+  return "Manual";
+}
+
+export function formatRelativeRunTime(unixSeconds: number, nowMs = Date.now()): string {
+  const diffSecs = Math.max(0, Math.floor(nowMs / 1000 - unixSeconds));
+  if (diffSecs < 60) return "Just now";
+  const diffMins = Math.floor(diffSecs / 60);
+  if (diffMins < 60) return `${diffMins}m ago`;
+  const diffHours = Math.floor(diffMins / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 14) return `${diffDays}d ago`;
+  return formatFullDate(new Date(unixSeconds * 1000));
+}
+
+function stripHtmlTags(html: string): string {
+  return html
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<(br|\/p|\/div|\/li|\/tr|\/h[1-6])\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+}
+
+/** Plain-text excerpt normalized and bounded for inline thread previews. */
+export function formatMessageExcerpt(
+  bodyText: string,
+  bodyHtml?: string,
+  maxChars = 600,
+): { text: string; truncated: boolean } {
+  const raw = bodyText.trim() ? bodyText : bodyHtml ? stripHtmlTags(bodyHtml) : "";
+  const normalized = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!normalized) return { text: "", truncated: false };
+  if (normalized.length <= maxChars) return { text: normalized, truncated: false };
+  const slice = normalized.slice(0, maxChars).trimEnd();
+  return { text: `${slice}…`, truncated: true };
+}
