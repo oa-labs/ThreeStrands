@@ -12,8 +12,8 @@ use crate::agents::policy::*;
 use crate::agents::runner::RunExecutionReport;
 use crate::agents::{
     AgentId, AiRunConfig, InboxAgentConfig, InboxAgentLastRun, InboxAgentProposal, InboxAgentRun,
-    InboxAgentsSnapshot, ProposalEvidence, ProposalKind, ProposalPayload, ProposalState, RunState,
-    UpdateInboxAgentConfig,
+    InboxAgentRunCost, InboxAgentRunUsage, InboxAgentsSnapshot, ProposalEvidence, ProposalKind,
+    ProposalPayload, ProposalState, RunState, UpdateInboxAgentConfig,
 };
 
 #[path = "agents/candidates.rs"]
@@ -66,6 +66,7 @@ fn default_config(agent_id: AgentId) -> InboxAgentConfig {
         account_id: None,
         schedule_hours: entry.default_schedule_hours,
         last_run: None,
+        recent_runs: Vec::new(),
         updated_at: 0,
     }
 }
@@ -120,6 +121,7 @@ fn load_configs_conn(conn: &Connection) -> DbResult<Vec<InboxAgentConfig>> {
     for id in AgentId::ALL {
         let mut cfg = map.remove(&id).unwrap();
         cfg.last_run = last_run_conn(conn, id)?;
+        cfg.recent_runs = recent_runs_conn(conn, id)?;
         configs.push(cfg);
     }
     Ok(configs)
@@ -128,26 +130,95 @@ fn load_configs_conn(conn: &Connection) -> DbResult<Vec<InboxAgentConfig>> {
 /// The assistant's most recently finished run. Paused, cancelled, queued and
 /// running runs don't count.
 fn last_run_conn(conn: &Connection, agent_id: AgentId) -> DbResult<Option<InboxAgentLastRun>> {
-    Ok(conn
+    let found = conn
         .query_row(
-            "SELECT account_id, state, reason, scanned_count, proposed_count, finished_at
+            "SELECT id, account_id, state, reason, scanned_count, proposed_count, finished_at,
+                    usage_recorded
              FROM inbox_agent_runs
              WHERE agent_id = ?1 AND state IN ('completed', 'failed') AND finished_at IS NOT NULL
              ORDER BY finished_at DESC, created_at DESC, id DESC
              LIMIT 1",
             [agent_id.as_str()],
             |r| {
-                Ok(InboxAgentLastRun {
-                    account_id: r.get(0)?,
-                    state: parse_run_state(&r.get::<_, String>(1)?),
-                    error: r.get(2)?,
-                    scanned: r.get(3)?,
-                    proposed: r.get(4)?,
-                    finished_at: r.get(5)?,
-                })
+                Ok((
+                    r.get::<_, String>(0)?,
+                    InboxAgentLastRun {
+                        account_id: r.get(1)?,
+                        state: parse_run_state(&r.get::<_, String>(2)?),
+                        error: r.get(3)?,
+                        scanned: r.get(4)?,
+                        proposed: r.get(5)?,
+                        finished_at: r.get(6)?,
+                        usage_recorded: r.get::<_, i64>(7)? != 0,
+                        usage: Vec::new(),
+                    },
+                ))
             },
         )
-        .optional()?)
+        .optional()?;
+    let Some((run_id, mut last_run)) = found else {
+        return Ok(None);
+    };
+    last_run.usage = run_usage_conn(conn, &run_id)?;
+    Ok(Some(last_run))
+}
+
+fn usage_from_row(r: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<InboxAgentRunUsage> {
+    Ok(InboxAgentRunUsage {
+        provider: r.get(offset)?,
+        model: r.get(offset + 1)?,
+        requests: r.get(offset + 2)?,
+        input_tokens: r.get(offset + 3)?,
+        output_tokens: r.get(offset + 4)?,
+        reported_cost_requests: r.get(offset + 5)?,
+        reported_cost_usd: r.get(offset + 6)?,
+    })
+}
+
+fn run_usage_conn(conn: &Connection, run_id: &str) -> DbResult<Vec<InboxAgentRunUsage>> {
+    let mut stmt = conn.prepare(
+        "SELECT provider, model, requests, input_tokens, output_tokens,
+                reported_cost_requests, reported_cost_usd
+         FROM inbox_agent_run_usage WHERE run_id = ?1 ORDER BY provider, model",
+    )?;
+    let rows = stmt.query_map([run_id], |r| usage_from_row(r, 0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The assistant's 10 newest completed runs with measured usage, with their
+/// usage rows, in one query.
+fn recent_runs_conn(conn: &Connection, agent_id: AgentId) -> DbResult<Vec<InboxAgentRunCost>> {
+    let mut stmt = conn.prepare(
+        "SELECT r.id, r.finished_at, r.account_id,
+                u.provider, u.model, u.requests, u.input_tokens, u.output_tokens,
+                u.reported_cost_requests, u.reported_cost_usd
+         FROM (SELECT id, finished_at, account_id, created_at FROM inbox_agent_runs
+               WHERE agent_id = ?1 AND state = 'completed' AND usage_recorded = 1
+                 AND finished_at IS NOT NULL
+               ORDER BY finished_at DESC, created_at DESC, id DESC
+               LIMIT 10) r
+         LEFT JOIN inbox_agent_run_usage u ON u.run_id = r.id
+         ORDER BY r.finished_at DESC, r.created_at DESC, r.id DESC, u.provider, u.model",
+    )?;
+    let mut runs: Vec<InboxAgentRunCost> = Vec::new();
+    let mut rows = stmt.query([agent_id.as_str()])?;
+    while let Some(r) = rows.next()? {
+        let id: String = r.get(0)?;
+        if runs.last().map(|run| run.run_id.as_str()) != Some(id.as_str()) {
+            runs.push(InboxAgentRunCost {
+                run_id: id,
+                finished_at: r.get(1)?,
+                account_id: r.get(2)?,
+                usage: Vec::new(),
+            });
+        }
+        if r.get::<_, Option<String>>(3)?.is_some() {
+            if let Some(run) = runs.last_mut() {
+                run.usage.push(usage_from_row(r, 3)?);
+            }
+        }
+    }
+    Ok(runs)
 }
 
 /// When the assistant last finished a run covering exactly this scope: `None`
@@ -760,6 +831,7 @@ impl Database {
         run_id: &str,
         owner: &str,
         result: Result<RunExecutionReport, String>,
+        usage: &[InboxAgentRunUsage],
         now: i64,
     ) -> DbResult<()> {
         self.with_transaction(|conn| {
@@ -791,6 +863,32 @@ impl Database {
                         params![run_id, error, now],
                     )?;
                 }
+            }
+            conn.execute(
+                "UPDATE inbox_agent_runs SET usage_recorded = 1 WHERE id = ?1",
+                [run_id],
+            )?;
+            conn.execute(
+                "DELETE FROM inbox_agent_run_usage WHERE run_id = ?1",
+                [run_id],
+            )?;
+            for row in usage {
+                conn.execute(
+                    "INSERT INTO inbox_agent_run_usage(
+                        run_id, provider, model, requests, input_tokens, output_tokens,
+                        reported_cost_requests, reported_cost_usd)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        run_id,
+                        row.provider,
+                        row.model,
+                        row.requests,
+                        row.input_tokens,
+                        row.output_tokens,
+                        row.reported_cost_requests,
+                        row.reported_cost_usd
+                    ],
+                )?;
             }
             Ok(())
         })
@@ -2493,6 +2591,8 @@ mod tests {
                 scanned: 9,
                 proposed: 3,
                 finished_at: 210,
+                usage_recorded: false,
+                usage: Vec::new(),
             })
         );
         insert_run(
@@ -2523,6 +2623,109 @@ mod tests {
         let newest = last_run(&db).unwrap();
         assert_eq!(newest.account_id.as_deref(), Some("a@example.com"));
         assert_eq!((newest.scanned, newest.proposed), (7, 4));
+    }
+
+    fn record_usage(db: &Database, run_id: &str, recorded: bool, models: &[(&str, i64)]) {
+        let conn = db.connection().unwrap();
+        conn.execute(
+            "UPDATE inbox_agent_runs SET usage_recorded = ?2 WHERE id = ?1",
+            params![run_id, recorded],
+        )
+        .unwrap();
+        for (model, requests) in models {
+            conn.execute(
+                "INSERT INTO inbox_agent_run_usage VALUES (?1, 'custom', ?2, ?3, 100, 10, 1, 0.5)",
+                params![run_id, model, requests],
+            )
+            .unwrap();
+        }
+    }
+
+    fn usage_rows(db: &Database) -> i64 {
+        db.connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM inbox_agent_run_usage", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn last_run_reports_usage_and_whether_it_was_recorded() {
+        let db = Database::open_memory();
+        insert_run(&db, "old", None, "completed", None, (1, 0), 100, Some(110));
+        let old = last_run(&db).unwrap();
+        assert!(!old.usage_recorded);
+        assert!(old.usage.is_empty());
+        insert_run(&db, "new", None, "completed", None, (1, 0), 200, Some(210));
+        record_usage(&db, "new", true, &[("m2", 3), ("m1", 1)]);
+        let new = last_run(&db).unwrap();
+        assert!(new.usage_recorded);
+        assert_eq!(new.usage.len(), 2);
+        assert_eq!(new.usage[0].model, "m1");
+        assert_eq!(new.usage[1].requests, 3);
+        assert_eq!(new.usage[1].reported_cost_usd, 0.5);
+    }
+
+    #[test]
+    fn recent_runs_are_recorded_completed_runs_newest_first_capped_at_ten() {
+        let db = Database::open_memory();
+        let recent = |db: &Database| {
+            db.get_inbox_agent_config(AgentId::StaleReads)
+                .unwrap()
+                .recent_runs
+        };
+        assert!(recent(&db).is_empty());
+        insert_run(&db, "legacy", None, "completed", None, (1, 0), 1, Some(2));
+        insert_run(&db, "failed", None, "failed", Some("x"), (0, 0), 3, Some(4));
+        record_usage(&db, "failed", true, &[("m", 1)]);
+        assert!(recent(&db).is_empty());
+        for index in 0..12 {
+            let id = format!("r{index:02}");
+            insert_run(
+                &db,
+                &id,
+                Some("a@example.com"),
+                "completed",
+                None,
+                (1, 0),
+                100 + index,
+                Some(200 + index),
+            );
+            let models: &[(&str, i64)] = if index == 11 { &[] } else { &[("m", 1)] };
+            record_usage(&db, &id, true, models);
+        }
+        let runs = recent(&db);
+        assert_eq!(runs.len(), 10);
+        assert_eq!(runs[0].run_id, "r11");
+        assert!(runs[0].usage.is_empty());
+        assert_eq!(runs[0].account_id.as_deref(), Some("a@example.com"));
+        assert_eq!(runs[1].run_id, "r10");
+        assert_eq!(runs[1].usage.len(), 1);
+        assert_eq!(runs[9].run_id, "r02");
+    }
+
+    #[test]
+    fn removing_or_disconnecting_an_account_removes_its_runs_usage() {
+        let db = Database::open_memory();
+        for (id, account) in [("mine", "a@example.com"), ("other", "b@example.com")] {
+            db.adopt_account(account).unwrap();
+            insert_run(
+                &db,
+                id,
+                Some(account),
+                "completed",
+                None,
+                (1, 0),
+                1,
+                Some(2),
+            );
+            record_usage(&db, id, true, &[("m", 1)]);
+        }
+        db.disconnect_account_locally("a@example.com").unwrap();
+        assert_eq!(usage_rows(&db), 1);
+        db.remove_account("b@example.com").unwrap();
+        assert_eq!(usage_rows(&db), 0);
     }
 
     #[test]

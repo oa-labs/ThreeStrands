@@ -1,5 +1,7 @@
 import { formatFullDate } from "./dateFormatting";
-import type { InboxAgentProposal } from "./domain";
+import type { AiModelPrice } from "./aiSettings";
+import { aiUsageTotals, formatTokens, formatUsd } from "./aiUsage";
+import type { InboxAgentRunCost, InboxAgentRunUsage, InboxAgentProposal } from "./domain";
 import { formatDisplayName, parseAddress } from "./emailAddress";
 
 export const ASSISTANT_KIND_LABELS: Record<InboxAgentProposal["kind"], string> = {
@@ -220,4 +222,82 @@ export function formatMessageExcerpt(
   if (normalized.length <= maxChars) return { text: normalized, truncated: false };
   const slice = normalized.slice(0, maxChars).trimEnd();
   return { text: `${slice}…`, truncated: true };
+}
+
+export type RunCost = {
+  requests: number;
+  tokens: number;
+  /** Null when there were requests but none could be priced; never shown as $0.00. */
+  costUsd: number | null;
+  /** Part of the cost is missing, so `costUsd` is a lower bound. */
+  partlyUnpriced: boolean;
+};
+
+function usageAsDay(row: InboxAgentRunUsage) {
+  return { day: "", ...row };
+}
+
+/** Prices one run's usage rows with the same rules as the AI usage summary. */
+export function priceRunUsage(usage: readonly InboxAgentRunUsage[], prices: Record<string, AiModelPrice>): RunCost {
+  const totals = aiUsageTotals(usage.map(usageAsDay), prices);
+  const allUnpriced = totals.requests > 0 && totals.unpricedRequests >= totals.requests;
+  return {
+    requests: totals.requests,
+    tokens: totals.inputTokens + totals.outputTokens,
+    costUsd: allUnpriced ? null : totals.costUsd,
+    partlyUnpriced: totals.unpricedRequests > 0,
+  };
+}
+
+const RUNS_PER_MONTH: Record<number, number> = { 24: 30, 168: 52 / 12 };
+
+export type CostProjection = {
+  /** Average over the recorded runs; null when none of their requests could be priced. */
+  perRunUsd: number | null;
+  /** Per-run average times the schedule's runs per month; null for a manual schedule or unknown cost. */
+  monthlyUsd: number | null;
+  partlyUnpriced: boolean;
+  /** Every recorded run made no AI calls. */
+  noAiCalls: boolean;
+};
+
+/** Average cost per completed run and what a schedule would cost per month; null without recorded runs. */
+export function projectedMonthlyCost(
+  recentRuns: readonly InboxAgentRunCost[],
+  prices: Record<string, AiModelPrice>,
+  scheduleHours: number | null,
+): CostProjection | null {
+  if (recentRuns.length === 0) return null;
+  const totals = aiUsageTotals(recentRuns.flatMap((run) => run.usage.map(usageAsDay)), prices);
+  const noAiCalls = totals.requests === 0;
+  const allUnpriced = !noAiCalls && totals.unpricedRequests >= totals.requests;
+  const perRunUsd = allUnpriced ? null : totals.costUsd / recentRuns.length;
+  const runsPerMonth = scheduleHours === null ? undefined : RUNS_PER_MONTH[scheduleHours];
+  return {
+    perRunUsd,
+    monthlyUsd: perRunUsd !== null && runsPerMonth !== undefined ? perRunUsd * runsPerMonth : null,
+    partlyUnpriced: totals.unpricedRequests > 0,
+    noAiCalls,
+  };
+}
+
+/** The "$0.03" or "<$0.01+" part of a cost line; "+" marks a lower bound. */
+export function formatCostUsd(costUsd: number, lowerBound: boolean): string {
+  return `${formatUsd(costUsd)}${lowerBound ? "+" : ""}`;
+}
+
+/** What a finished run cost, for the card's status line and its hover text; null when it was not measured. */
+export function describeRunCost(
+  run: { usageRecorded: boolean; usage: readonly InboxAgentRunUsage[] },
+  prices: Record<string, AiModelPrice>,
+): { line: string; title: string } | null {
+  if (!run.usageRecorded) return null;
+  const cost = priceRunUsage(run.usage, prices);
+  if (cost.requests === 0) return { line: "No AI cost", title: "No AI cost" };
+  const tokens = `${formatTokens(cost.tokens)} tokens`;
+  if (cost.costUsd === null) {
+    return { line: tokens, title: `${tokens} · no price yet; enter the model's price in Settings → AI Provider` };
+  }
+  const money = formatCostUsd(cost.costUsd, cost.partlyUnpriced);
+  return { line: money, title: `${tokens} · ${money}` };
 }

@@ -353,6 +353,11 @@ impl Database {
                 [email],
             )?;
             transaction.execute(
+                "DELETE FROM inbox_agent_run_usage
+                 WHERE run_id IN (SELECT id FROM inbox_agent_runs WHERE account_id = ?1)",
+                [email],
+            )?;
+            transaction.execute(
                 "DELETE FROM inbox_agent_runs WHERE account_id = ?1",
                 [email],
             )?;
@@ -376,6 +381,11 @@ impl Database {
         self.with_transaction(|transaction| {
             transaction.execute(
                 "DELETE FROM inbox_agent_proposals WHERE account_id=?1",
+                [email],
+            )?;
+            transaction.execute(
+                "DELETE FROM inbox_agent_run_usage
+                 WHERE run_id IN (SELECT id FROM inbox_agent_runs WHERE account_id = ?1)",
                 [email],
             )?;
             transaction.execute("DELETE FROM inbox_agent_runs WHERE account_id=?1", [email])?;

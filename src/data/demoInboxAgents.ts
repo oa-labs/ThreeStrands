@@ -5,6 +5,7 @@ import type {
   InboxAgentConfig,
   InboxAgentId,
   InboxAgentProposal,
+  InboxAgentRunUsage,
   InboxAgentsSnapshot,
   Message,
   ProposalState,
@@ -32,6 +33,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     accountId: null,
     scheduleHours: null,
     lastRun: null,
+    recentRuns: [],
   },
   resolved_and_expired: {
     agentId: "resolved_and_expired",
@@ -44,6 +46,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     accountId: null,
     scheduleHours: null,
     lastRun: null,
+    recentRuns: [],
   },
   aging_replies: {
     agentId: "aging_replies",
@@ -56,6 +59,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     accountId: null,
     scheduleHours: null,
     lastRun: null,
+    recentRuns: [],
   },
   sender_hygiene: {
     agentId: "sender_hygiene",
@@ -68,6 +72,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     accountId: null,
     scheduleHours: null,
     lastRun: null,
+    recentRuns: [],
   },
   stale_reads_digest: {
     agentId: "stale_reads_digest",
@@ -80,6 +85,7 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     accountId: null,
     scheduleHours: 168,
     lastRun: null,
+    recentRuns: [],
   },
 };
 
@@ -142,6 +148,37 @@ export function createDemoInboxAgents(readState: () => DemoState) {
       proposals: structuredClone(
         proposals.filter((p) => p.state === "pending" && (!accountId || accountId === "all" || p.accountId === accountId)),
       ),
+    };
+  }
+
+  /** The agent's new last run and recent runs. Assistants that use no model in the demo record no AI calls; the others a plausible reported cost. */
+  function finishedRun(
+    cfg: InboxAgentConfig,
+    agentId: InboxAgentId,
+    accountId: string | undefined,
+    scanned: number,
+    proposed: number,
+    now: number,
+  ): Pick<InboxAgentConfig, "lastRun" | "recentRuns"> {
+    const usesModel = agentId !== "sender_hygiene" && agentId !== "stale_reads_digest";
+    const usage: InboxAgentRunUsage[] =
+      usesModel && scanned > 0
+        ? [
+            {
+              provider: "openrouter",
+              model: "demo-model",
+              requests: scanned,
+              inputTokens: scanned * 900,
+              outputTokens: scanned * 120,
+              reportedCostRequests: scanned,
+              reportedCostUsd: scanned * 0.0004,
+            },
+          ]
+        : [];
+    const runAccount = accountId && accountId !== "all" ? accountId : null;
+    return {
+      lastRun: { accountId: runAccount, state: "completed", error: null, scanned, proposed, finishedAt: now, usageRecorded: true, usage },
+      recentRuns: [{ runId: `demo-run-${crypto.randomUUID()}`, finishedAt: now, accountId: runAccount, usage }, ...cfg.recentRuns].slice(0, 10),
     };
   }
 
@@ -221,14 +258,7 @@ export function createDemoInboxAgents(readState: () => DemoState) {
       }
       configs[agentId] = {
         ...cfg,
-        lastRun: {
-        accountId: accountId && accountId !== "all" ? accountId : null,
-        state: "completed",
-        error: null,
-        scanned,
-        proposed,
-        finishedAt: now,
-      },
+      ...finishedRun(cfg, agentId, accountId, scanned, proposed, now),
         updatedAt: now,
       };
       return;
@@ -286,14 +316,7 @@ export function createDemoInboxAgents(readState: () => DemoState) {
       }
       configs[agentId] = {
         ...cfg,
-        lastRun: {
-        accountId: accountId && accountId !== "all" ? accountId : null,
-        state: "completed",
-        error: null,
-        scanned,
-        proposed,
-        finishedAt: now,
-      },
+      ...finishedRun(cfg, agentId, accountId, scanned, proposed, now),
         updatedAt: now,
       };
       return;
@@ -418,14 +441,7 @@ export function createDemoInboxAgents(readState: () => DemoState) {
 
     configs[agentId] = {
       ...cfg,
-      lastRun: {
-        accountId: accountId && accountId !== "all" ? accountId : null,
-        state: "completed",
-        error: null,
-        scanned,
-        proposed,
-        finishedAt: now,
-      },
+      ...finishedRun(cfg, agentId, accountId, scanned, proposed, now),
       updatedAt: now,
     };
   }

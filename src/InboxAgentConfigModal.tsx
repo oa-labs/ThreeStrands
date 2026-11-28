@@ -1,12 +1,27 @@
-import { useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
+import { effectiveAiPrices } from "./aiSettings";
 import { Modal } from "./AppChrome";
 import type { Account, InboxAgentConfig, UpdateInboxAgentConfig } from "./domain";
+import { formatCostUsd, projectedMonthlyCost } from "./inboxAssistantCard";
 
 const SCHEDULE_OPTIONS: { value: string; label: string; hours: number | null }[] = [
   { value: "manual", label: "Manual Only", hours: null },
   { value: "daily", label: "Daily", hours: 24 },
   { value: "weekly", label: "Weekly", hours: 168 },
 ];
+
+/** What the assistant's recorded runs say about its cost, as one sentence for the schedule field. */
+function scheduleCostText(config: InboxAgentConfig, prices: ReturnType<typeof effectiveAiPrices>): string {
+  const daily = projectedMonthlyCost(config.recentRuns, prices, 24);
+  if (!daily) return "The cost estimate appears after this assistant has run.";
+  if (daily.noAiCalls) return "This assistant runs without AI cost.";
+  if (daily.perRunUsd === null) {
+    return "No price yet for this assistant's AI model. Enter it in Settings → AI Provider to estimate the cost.";
+  }
+  const weekly = projectedMonthlyCost(config.recentRuns, prices, 168);
+  const mark = daily.partlyUnpriced;
+  return `About ${formatCostUsd(daily.perRunUsd, mark)} per run · ≈ ${formatCostUsd(daily.monthlyUsd ?? 0, mark)}/month daily · ≈ ${formatCostUsd(weekly?.monthlyUsd ?? 0, mark)}/month weekly`;
+}
 
 export function InboxAgentConfigModal({
   config,
@@ -31,6 +46,9 @@ export function InboxAgentConfigModal({
     config.scheduleHours === 24 ? "daily" : config.scheduleHours === 168 ? "weekly" : "manual",
   );
   const [validationError, setValidationError] = useState("");
+  const prices = useMemo(() => effectiveAiPrices(), []);
+  const costText = scheduleCostText(config, prices);
+  const costId = useId();
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -124,12 +142,13 @@ export function InboxAgentConfigModal({
 
         <label>
           Run Schedule
-          <select value={schedule} onChange={(e) => setSchedule(e.target.value)}>
+          <select value={schedule} aria-describedby={costId} onChange={(e) => setSchedule(e.target.value)}>
             {SCHEDULE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
           </select>
         </label>
+        <p id={costId} className="modal-form-hint">{costText}</p>
 
         <label className="modal-form-check">
           <input

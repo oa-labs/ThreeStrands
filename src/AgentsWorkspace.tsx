@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { PanelRightClose, PauseCircle, Play, Settings2, Sparkles } from "lucide-react";
+import { effectiveAiPrices } from "./aiSettings";
 import { AccountScopeChip } from "./AccountScope";
 import { AssistantProposalDetail } from "./AssistantProposalDetail";
 import { isEditableTarget } from "./commands";
@@ -9,6 +10,7 @@ import { ICON_SIZE } from "./iconSizes";
 import {
   ASSISTANT_KIND_LABELS,
   ASSISTANT_SORT_OPTIONS,
+  describeRunCost,
   digestGist,
   formatProposalSender,
   formatRelativeRunTime,
@@ -73,6 +75,9 @@ export function AgentsWorkspace({
   senderHygiene: SenderHygieneHandlers;
 }) {
   const { snapshot, loaded, busy, error } = controller;
+  // Entered and catalog prices, re-read whenever the assistants refresh.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const aiPrices = useMemo(() => effectiveAiPrices(), [snapshot]);
   const [filterAgent, setFilterAgent] = useState<InboxAgentId | "all">("all");
   const [sortOrder, setSortOrder] = useLocalStorageState<AssistantSortOrder>(
     SORT_STORAGE_KEY,
@@ -461,15 +466,16 @@ export function AgentsWorkspace({
                   const lastRun = agent.lastRun;
                   const failed = lastRun?.state === "failed";
                   const runDotState = running ? "running" : failed ? "failed" : lastRun ? "ok" : "idle";
+                  const runCost = lastRun ? describeRunCost(lastRun, aiPrices) : null;
                   const runStatusText = running
                     ? "Running…"
                     : lastRun
                       ? failed
                         ? `Failed: ${lastRun.error || "Run failed"}`
-                        : `Ran ${formatRelativeRunTime(lastRun.finishedAt)} · ${lastRun.proposed} suggested`
+                        : `Ran ${formatRelativeRunTime(lastRun.finishedAt)} · ${lastRun.proposed} suggested${runCost ? ` · ${runCost.line}` : ""}`
                       : "Not run yet";
                   const runStatusTitle = lastRun
-                    ? `Last run ${formatDateTime(new Date(lastRun.finishedAt * 1000))}, on ${lastRun.accountId ?? "all accounts"}: ${lastRun.scanned} scanned, ${lastRun.proposed} suggested`
+                    ? `Last run ${formatDateTime(new Date(lastRun.finishedAt * 1000))}, on ${lastRun.accountId ?? "all accounts"}: ${lastRun.scanned} scanned, ${lastRun.proposed} suggested${runCost ? ` · ${runCost.title}` : ""}`
                     : undefined;
 
                   return (

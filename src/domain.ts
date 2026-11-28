@@ -1779,6 +1779,8 @@ export type InboxAgentConfig = {
   accountId: string | null;
   scheduleHours: number | null;
   lastRun: InboxAgentLastRun | null;
+  /** Up to 10 recent completed runs with measured AI usage, newest first; for projecting what a schedule costs. */
+  recentRuns: InboxAgentRunCost[];
   updatedAt: number;
 };
 
@@ -1791,6 +1793,29 @@ export type InboxAgentLastRun = {
   proposed: number;
   /** Unix seconds. */
   finishedAt: number;
+  /** False for runs that finished before usage was tracked; `usage` is then empty and unknown. */
+  usageRecorded: boolean;
+  /** What the run asked of each AI model; empty with `usageRecorded` means it made no AI calls. */
+  usage: InboxAgentRunUsage[];
+};
+
+/** One run's requests to one AI model. Same shape as the priced fields of `AiUsageDay`. */
+export type InboxAgentRunUsage = {
+  provider: string;
+  model: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  reportedCostRequests: number;
+  reportedCostUsd: number;
+};
+
+export type InboxAgentRunCost = {
+  runId: string;
+  /** Unix seconds. */
+  finishedAt: number;
+  accountId: string | null;
+  usage: InboxAgentRunUsage[];
 };
 
 export type UpdateInboxAgentConfig = {

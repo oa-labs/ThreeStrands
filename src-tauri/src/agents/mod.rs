@@ -121,11 +121,15 @@ pub(crate) struct InboxAgentConfig {
     pub schedule_hours: Option<i64>,
     /// The assistant's most recently finished run, derived from its run rows.
     pub last_run: Option<InboxAgentLastRun>,
+    /// Up to 10 recent completed runs whose AI usage was measured, newest
+    /// first, for projecting what a schedule would cost.
+    #[serde(default)]
+    pub recent_runs: Vec<InboxAgentRunCost>,
     pub updated_at: i64,
 }
 
 /// A finished (completed or failed) run, with the account it covered.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InboxAgentLastRun {
     /// `None` means the run covered all accounts.
@@ -135,6 +139,32 @@ pub(crate) struct InboxAgentLastRun {
     pub scanned: i64,
     pub proposed: i64,
     pub finished_at: i64,
+    /// False for runs that finished before usage was tracked.
+    pub usage_recorded: bool,
+    pub usage: Vec<InboxAgentRunUsage>,
+}
+
+/// What one run asked of one AI model.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InboxAgentRunUsage {
+    pub provider: String,
+    pub model: String,
+    pub requests: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub reported_cost_requests: i64,
+    pub reported_cost_usd: f64,
+}
+
+/// A completed run's measured AI usage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InboxAgentRunCost {
+    pub run_id: String,
+    pub finished_at: i64,
+    pub account_id: Option<String>,
+    pub usage: Vec<InboxAgentRunUsage>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

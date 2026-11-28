@@ -19,6 +19,7 @@ function sampleSnapshot(): InboxAgentsSnapshot {
         accountId: null,
         scheduleHours: null,
         lastRun: null,
+        recentRuns: [],
         updatedAt: 0,
       },
     ],

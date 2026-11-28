@@ -37,6 +37,7 @@ function makeSnapshot(overrides?: Partial<InboxAgentsSnapshot>): InboxAgentsSnap
         accountId: null,
         scheduleHours: null,
         lastRun: null,
+        recentRuns: [],
         updatedAt: 0,
       },
       {
@@ -50,6 +51,7 @@ function makeSnapshot(overrides?: Partial<InboxAgentsSnapshot>): InboxAgentsSnap
         accountId: null,
         scheduleHours: null,
         lastRun: null,
+        recentRuns: [],
         updatedAt: 0,
       },
       {
@@ -63,6 +65,7 @@ function makeSnapshot(overrides?: Partial<InboxAgentsSnapshot>): InboxAgentsSnap
         accountId: null,
         scheduleHours: 24,
         lastRun: null,
+        recentRuns: [],
         updatedAt: 0,
       },
     ],
@@ -687,7 +690,7 @@ describe("AgentsWorkspace", () => {
   describe("3-column layout, sorting, rail, reply workbench, and thread preview", () => {
     function renderWorkspace(snapshot: InboxAgentsSnapshot, overrides: Partial<Parameters<typeof AgentsWorkspace>[0]> = {}) {
       const controller = makeController(snapshot);
-      render(
+      const { unmount } = render(
         <AgentsWorkspace
           controller={controller}
           accounts={ACCOUNTS}
@@ -705,7 +708,7 @@ describe("AgentsWorkspace", () => {
           {...overrides}
         />,
       );
-      return { controller };
+      return { controller, unmount };
     }
 
     it("supports sort order switching and filtering via queue select and right-rail pending pill", () => {
@@ -755,8 +758,8 @@ describe("AgentsWorkspace", () => {
       const nowSec = Math.floor(Date.now() / 1000);
       const base = makeSnapshot();
       const agents = base.agents.map((agent, index) => {
-        if (index === 0) return { ...agent, lastRun: { accountId: "alice@example.com", state: "completed" as const, error: null, scanned: 4, proposed: 1, finishedAt: nowSec - 1800 } };
-        if (index === 1) return { ...agent, lastRun: { accountId: null, state: "failed" as const, error: "Provider timeout", scanned: 0, proposed: 0, finishedAt: nowSec - 60 } };
+        if (index === 0) return { ...agent, lastRun: { accountId: "alice@example.com", state: "completed" as const, error: null, scanned: 4, proposed: 1, finishedAt: nowSec - 1800, usageRecorded: false, usage: [] } };
+        if (index === 1) return { ...agent, lastRun: { accountId: null, state: "failed" as const, error: "Provider timeout", scanned: 0, proposed: 0, finishedAt: nowSec - 60, usageRecorded: false, usage: [] } };
         return agent;
       });
       const { controller } = renderWorkspace({ ...base, agents });
@@ -791,11 +794,37 @@ describe("AgentsWorkspace", () => {
       expect(screen.getByRole("complementary", { name: "Assistants" })).toBeInTheDocument();
     });
 
+    it("shows what the last run cost, says No AI cost, and shows nothing for runs before usage was tracked", () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const run = { accountId: null, state: "completed" as const, error: null, scanned: 4, proposed: 1, finishedAt: nowSec - 1800 };
+      const row = { provider: "openrouter", model: "m", requests: 2, inputTokens: 10_000, outputTokens: 2_300, reportedCostRequests: 2, reportedCostUsd: 0.03 };
+      const base = makeSnapshot();
+      const agents = base.agents.map((agent, index) => {
+        if (index === 0) return { ...agent, lastRun: { ...run, usageRecorded: true, usage: [row] } };
+        if (index === 1) return { ...agent, lastRun: { ...run, usageRecorded: true, usage: [] } };
+        if (index === 2) return { ...agent, lastRun: { ...run, usageRecorded: true, usage: [{ ...row, provider: "custom", reportedCostRequests: 0, reportedCostUsd: 0 }] } };
+        return agent;
+      });
+      const { unmount } = renderWorkspace({ ...base, agents });
+      const status = (name: string) => within(screen.getByRole("article", { name })).getByText(/^Ran /).closest("p")!;
+      expect(status("Stale Reads Summarizer")).toHaveTextContent("Ran 30m ago · 1 suggested · $0.03");
+      expect(status("Stale Reads Summarizer")).toHaveAttribute("title", expect.stringMatching(/ · 12\.3K tokens · \$0\.03$/));
+      expect(status("Expired & Already-Handled Sweeper")).toHaveTextContent("Ran 30m ago · 1 suggested · No AI cost");
+      // No price: tokens only, never $0.00, and the hover text says where to enter one.
+      expect(status("Aging Reply Drafter")).toHaveTextContent("Ran 30m ago · 1 suggested · 12.3K tokens");
+      expect(status("Aging Reply Drafter")).not.toHaveTextContent("$");
+      expect(status("Aging Reply Drafter")).toHaveAttribute("title", expect.stringContaining("Settings → AI Provider"));
+      // A run from before usage was tracked shows no cost at all.
+      unmount();
+      renderWorkspace({ ...base, agents: base.agents.map((agent, index) => (index === 0 ? { ...agent, lastRun: { ...run, usageRecorded: false, usage: [] } } : agent)) });
+      expect(status("Stale Reads Summarizer").textContent).toBe("Ran 30m ago · 1 suggested");
+    });
+
     it("says all accounts in the last-run tooltip for an all-accounts run", () => {
       const base = makeSnapshot();
       const agents = base.agents.map((agent, index) =>
         index === 0
-          ? { ...agent, lastRun: { accountId: null, state: "completed" as const, error: null, scanned: 2, proposed: 2, finishedAt: Math.floor(Date.now() / 1000) - 60 } }
+          ? { ...agent, lastRun: { accountId: null, state: "completed" as const, error: null, scanned: 2, proposed: 2, finishedAt: Math.floor(Date.now() / 1000) - 60, usageRecorded: false, usage: [] } }
           : agent,
       );
       renderWorkspace({ ...base, agents });

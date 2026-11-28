@@ -77,6 +77,7 @@ const MIGRATIONS: &[Migration] = &[
     (130, to_v130),
     (131, to_v131),
     (132, to_v132),
+    (133, to_v133),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1611,6 +1612,41 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     Ok(())
 }
 
+fn to_v133(tx: &rusqlite::Transaction) -> Result<(), String> {
+    // What each finished assistant run asked of the AI provider, per model, so
+    // the card can show a run's cost and the settings can project a month.
+    // `usage_recorded` tells "measured, made no AI calls" from "ran before
+    // this was tracked".
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inbox_agent_runs') WHERE name='usage_recorded')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !exists {
+        tx.execute_batch(
+            "ALTER TABLE inbox_agent_runs ADD COLUMN usage_recorded INTEGER NOT NULL DEFAULT 0;",
+        )
+        .map_err(error)?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS inbox_agent_run_usage (
+             run_id TEXT NOT NULL REFERENCES inbox_agent_runs(id) ON DELETE CASCADE,
+             provider TEXT NOT NULL,
+             model TEXT NOT NULL,
+             requests INTEGER NOT NULL,
+             input_tokens INTEGER NOT NULL,
+             output_tokens INTEGER NOT NULL,
+             reported_cost_requests INTEGER NOT NULL,
+             reported_cost_usd REAL NOT NULL,
+             PRIMARY KEY(run_id, provider, model)
+         );",
+    )
+    .map_err(error)?;
+    Ok(())
+}
+
 fn to_v132(tx: &rusqlite::Transaction) -> Result<(), String> {
     // An assistant's last run now comes from its finished rows in
     // inbox_agent_runs, which know their account. The per-assistant summary
@@ -2495,6 +2531,7 @@ mod tests {
         "table:inbox_agent_runs",
         "index:inbox_agent_runs_runnable",
         "index:inbox_agent_runs_finished",
+        "table:inbox_agent_run_usage",
         "table:inbox_agent_proposals",
         "index:inbox_agent_proposals_state",
         "index:inbox_agent_proposals_thread",
@@ -2806,6 +2843,48 @@ mod tests {
                 .unwrap();
             assert!(exists, "{index}");
         }
+        super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v133_adds_run_usage_and_keeps_existing_runs_unrecorded() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE inbox_agent_run_usage;
+                 ALTER TABLE inbox_agent_runs DROP COLUMN usage_recorded;
+                 INSERT INTO inbox_agent_runs(id, agent_id, state, created_at, finished_at)
+                     VALUES('old', 'stale_reads', 'completed', 1, 2);
+                 PRAGMA user_version=132;",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        let recorded: i64 = connection
+            .query_row(
+                "SELECT usage_recorded FROM inbox_agent_runs WHERE id='old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, 0);
+        connection
+            .execute(
+                "INSERT INTO inbox_agent_run_usage VALUES('old','openai','m',1,2,3,0,0.0)",
+                [],
+            )
+            .unwrap();
+        // Usage rows follow their run.
+        connection
+            .execute("DELETE FROM inbox_agent_runs WHERE id='old'", [])
+            .unwrap();
+        let left: i64 = connection
+            .query_row("SELECT COUNT(*) FROM inbox_agent_run_usage", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
         super::migrate(&mut connection).unwrap();
     }
 

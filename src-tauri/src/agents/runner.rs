@@ -1,8 +1,9 @@
 //! Durable background runner for standing Inbox Assistants.
 
+use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use chrono::{DateTime, Utc};
@@ -11,7 +12,7 @@ use tokio::sync::Notify;
 use super::analyzer::{analyze_candidate, analyze_digest_chunk, DigestGist};
 use super::candidates::{CandidateBatch, DeterministicProposal};
 use super::policy::*;
-use super::{AgentId, AiRunConfig, InboxAgentRun};
+use super::{AgentId, AiRunConfig, InboxAgentRun, InboxAgentRunUsage};
 use crate::ai::{get_key, AiProvider};
 use crate::db::Database;
 
@@ -352,23 +353,53 @@ impl Runner {
             return Ok(false);
         }
 
-        let exec_result = executor
-            .execute(
+        // Sum what this run asked of each model. The tap also forwards every
+        // event, so the AI activity log and daily usage still count them.
+        let totals: Arc<Mutex<BTreeMap<(String, String), InboxAgentRunUsage>>> = Arc::default();
+        let tap_totals = Arc::clone(&totals);
+        let tap: crate::ai::usage::UsageRecorder = Arc::new(move |event| {
+            let mut totals = tap_totals.lock().unwrap_or_else(|e| e.into_inner());
+            let provider = event.provider.id().to_string();
+            let row = totals
+                .entry((provider.clone(), event.model.clone()))
+                .or_insert_with(|| InboxAgentRunUsage {
+                    provider,
+                    model: event.model.clone(),
+                    ..Default::default()
+                });
+            row.requests += 1;
+            row.input_tokens = row.input_tokens.saturating_add(event.input_tokens as i64);
+            row.output_tokens = row.output_tokens.saturating_add(event.output_tokens as i64);
+            if let Some(cost) = event.cost_usd {
+                row.reported_cost_requests += 1;
+                row.reported_cost_usd += cost;
+            }
+        });
+        let exec_result = crate::ai::with_usage_tap(
+            tap,
+            executor.execute(
                 &self.database,
                 &run,
                 ai.as_ref(),
                 &self.owner,
                 now,
                 &self.stopped,
-            )
-            .await;
+            ),
+        )
+        .await;
+        let usage: Vec<InboxAgentRunUsage> = totals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
 
         let db = self.database.clone();
         let owner = self.owner.clone();
         let finish_now = clock();
         let run_id = run.id.clone();
         tokio::task::spawn_blocking(move || {
-            db.finish_inbox_agent_run(&run_id, &owner, exec_result, finish_now)
+            db.finish_inbox_agent_run(&run_id, &owner, exec_result, &usage, finish_now)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -418,6 +449,119 @@ mod tests {
                 proposed: 1,
             })
         }
+    }
+
+    /// Makes the given AI requests, then succeeds or fails.
+    struct UsageExecutor {
+        events: Vec<(&'static str, u64, u64, Option<f64>)>,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Executor for UsageExecutor {
+        async fn execute(
+            &self,
+            _db: &Database,
+            _run: &InboxAgentRun,
+            _ai: Option<&AiRunConfig>,
+            _owner: &str,
+            _now: i64,
+            _stopped: &AtomicBool,
+        ) -> Result<RunExecutionReport, String> {
+            for (model, input, output, cost) in &self.events {
+                crate::ai::usage::record_event(crate::ai::usage::UsageEvent {
+                    provider: AiProvider::Custom,
+                    model: model.to_string(),
+                    input_tokens: *input,
+                    output_tokens: *output,
+                    cost_usd: *cost,
+                    purpose: None,
+                });
+            }
+            if self.fail {
+                Err("Provider timeout".into())
+            } else {
+                Ok(RunExecutionReport {
+                    scanned: 2,
+                    proposed: 0,
+                })
+            }
+        }
+    }
+
+    fn run_with(executor: UsageExecutor) -> (Arc<Database>, super::super::InboxAgentConfig) {
+        let db = Arc::new(Database::open_memory());
+        db.enqueue_inbox_agent_run(AgentId::StaleReads, None, None, 1000)
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let runner = Runner::new(db.clone());
+        assert!(runtime.block_on(runner.tick(&executor, || 1001)).unwrap());
+        let config = db.get_inbox_agent_config(AgentId::StaleReads).unwrap();
+        (db, config)
+    }
+
+    #[test]
+    fn a_run_stores_its_ai_usage_summed_per_model() {
+        let (_db, config) = run_with(UsageExecutor {
+            events: vec![
+                ("model-a", 100, 10, Some(0.01)),
+                ("model-b", 50, 5, None),
+                ("model-a", 200, 20, Some(0.02)),
+            ],
+            fail: false,
+        });
+        let last = config.last_run.unwrap();
+        assert!(last.usage_recorded);
+        assert_eq!(last.usage.len(), 2);
+        let a = &last.usage[0];
+        assert_eq!(
+            (
+                a.model.as_str(),
+                a.requests,
+                a.input_tokens,
+                a.output_tokens
+            ),
+            ("model-a", 2, 300, 30)
+        );
+        assert_eq!(a.reported_cost_requests, 2);
+        assert!((a.reported_cost_usd - 0.03).abs() < 1e-9);
+        let b = &last.usage[1];
+        assert_eq!(
+            (b.model.as_str(), b.requests, b.reported_cost_requests),
+            ("model-b", 1, 0)
+        );
+        assert_eq!(config.recent_runs.len(), 1);
+        assert_eq!(config.recent_runs[0].usage, last.usage);
+    }
+
+    #[test]
+    fn a_failed_run_keeps_the_usage_it_incurred() {
+        let (_db, config) = run_with(UsageExecutor {
+            events: vec![("model-a", 10, 1, None)],
+            fail: true,
+        });
+        let last = config.last_run.unwrap();
+        assert_eq!(last.state, RunState::Failed);
+        assert!(last.usage_recorded);
+        assert_eq!(last.usage.len(), 1);
+        assert_eq!(last.usage[0].requests, 1);
+        // Projections only use completed runs.
+        assert!(config.recent_runs.is_empty());
+    }
+
+    #[test]
+    fn a_run_without_ai_requests_is_recorded_as_costing_nothing() {
+        let (_db, config) = run_with(UsageExecutor {
+            events: vec![],
+            fail: false,
+        });
+        let last = config.last_run.unwrap();
+        assert!(last.usage_recorded);
+        assert!(last.usage.is_empty());
+        assert_eq!(config.recent_runs.len(), 1);
+        assert!(config.recent_runs[0].usage.is_empty());
     }
 
     #[tokio::test]

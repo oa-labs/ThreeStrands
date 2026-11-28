@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { InboxAgentProposal } from "./domain";
+import type { InboxAgentRunCost, InboxAgentRunUsage, InboxAgentProposal } from "./domain";
 import {
   formatMessageExcerpt,
   formatRelativeRunTime,
   formatScheduleLabel,
+  describeRunCost,
   formatShortAge,
+  priceRunUsage,
+  projectedMonthlyCost,
   proposalPriorityRank,
   sortProposals,
 } from "./inboxAssistantCard";
@@ -109,5 +112,64 @@ describe("inboxAssistantCard sorting and formatting helpers", () => {
     expect(truncated.truncated).toBe(true);
     expect(truncated.text.length).toBe(601);
     expect(truncated.text.endsWith("…")).toBe(true);
+  });
+});
+
+describe("assistant run cost", () => {
+  const row = (overrides: Partial<InboxAgentRunUsage> = {}): InboxAgentRunUsage => ({
+    provider: "openai",
+    model: "gpt-x",
+    requests: 2,
+    inputTokens: 1_000_000,
+    outputTokens: 500_000,
+    reportedCostRequests: 0,
+    reportedCostUsd: 0,
+    ...overrides,
+  });
+  const run = (usage: InboxAgentRunUsage[], id = "r"): InboxAgentRunCost => ({ runId: id, finishedAt: 1, accountId: null, usage });
+  const prices = { "openai:gpt-x": { inputPerMillion: 1, outputPerMillion: 2 } };
+
+  it("uses the reported cost when every request reported one", () => {
+    const cost = priceRunUsage([row({ reportedCostRequests: 2, reportedCostUsd: 0.04 })], {});
+    expect(cost).toEqual({ requests: 2, tokens: 1_500_000, costUsd: 0.04, partlyUnpriced: false });
+  });
+
+  it("estimates from the entered price when the provider reported none", () => {
+    expect(priceRunUsage([row()], prices)).toMatchObject({ costUsd: 2, partlyUnpriced: false });
+  });
+
+  it("marks a lower bound when only part of the usage can be priced", () => {
+    const cost = priceRunUsage([row({ reportedCostRequests: 1, reportedCostUsd: 0.5 }), row({ model: "other", requests: 1 })], {});
+    expect(cost).toMatchObject({ costUsd: 0.5, partlyUnpriced: true });
+    expect(describeRunCost({ usageRecorded: true, usage: [row({ reportedCostRequests: 1, reportedCostUsd: 0.5 })] }, {})?.line).toBe("$0.50+");
+  });
+
+  it("has no cost, but keeps tokens, when nothing can be priced", () => {
+    expect(priceRunUsage([row()], {})).toEqual({ requests: 2, tokens: 1_500_000, costUsd: null, partlyUnpriced: true });
+    const described = describeRunCost({ usageRecorded: true, usage: [row()] }, {});
+    expect(described?.line).toBe("1.5M tokens");
+    expect(described?.title).toContain("Settings → AI Provider");
+  });
+
+  it("says no AI cost for a measured run without requests and nothing for an unmeasured one", () => {
+    expect(priceRunUsage([], {})).toEqual({ requests: 0, tokens: 0, costUsd: 0, partlyUnpriced: false });
+    expect(describeRunCost({ usageRecorded: true, usage: [] }, {})?.line).toBe("No AI cost");
+    expect(describeRunCost({ usageRecorded: false, usage: [] }, {})).toBeNull();
+    expect(describeRunCost({ usageRecorded: true, usage: [row()] }, prices)?.line).toBe("$2.00");
+  });
+
+  it("projects the monthly cost from the average run", () => {
+    const runs = [run([row()], "a"), run([row({ requests: 1, inputTokens: 0, outputTokens: 0 })], "b")];
+    // $2 and $0 average to $1 per run.
+    expect(projectedMonthlyCost(runs, prices, 24)).toMatchObject({ perRunUsd: 1, monthlyUsd: 30, noAiCalls: false });
+    expect(projectedMonthlyCost(runs, prices, 168)?.monthlyUsd).toBeCloseTo(52 / 12);
+    expect(projectedMonthlyCost(runs, prices, null)).toMatchObject({ perRunUsd: 1, monthlyUsd: null });
+  });
+
+  it("projects nothing without recorded runs, zero without AI calls, and unknown without prices", () => {
+    expect(projectedMonthlyCost([], prices, 24)).toBeNull();
+    expect(projectedMonthlyCost([run([])], prices, 24)).toMatchObject({ perRunUsd: 0, monthlyUsd: 0, noAiCalls: true });
+    expect(projectedMonthlyCost([run([row()])], {}, 24)).toMatchObject({ perRunUsd: null, monthlyUsd: null, partlyUnpriced: true });
+    expect(projectedMonthlyCost([run([row()]), run([row({ reportedCostRequests: 2, reportedCostUsd: 1 })])], {}, 24)).toMatchObject({ partlyUnpriced: true });
   });
 });

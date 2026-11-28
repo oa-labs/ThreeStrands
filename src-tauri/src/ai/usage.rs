@@ -99,6 +99,30 @@ pub(super) async fn with_recorder<T>(
     REQUEST_RECORDER.scope(recorder, future).await
 }
 
+/// Runs `future` with `tap` seeing every provider request it records. Each
+/// event is then forwarded to the recorder that applied outside this call (an
+/// enclosing task-local one, else the global one), so the activity log and
+/// daily usage keep counting these requests.
+pub async fn with_usage_tap<T>(
+    tap: UsageRecorder,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    let outer = REQUEST_RECORDER.try_with(Clone::clone).ok();
+    let combined: UsageRecorder = Arc::new(move |event| {
+        tap(event);
+        match &outer {
+            Some(recorder) => recorder(event),
+            None => {
+                let recorder = USAGE_RECORDER.read().ok().and_then(|slot| slot.clone());
+                if let Some(recorder) = recorder {
+                    recorder(event);
+                }
+            }
+        }
+    });
+    REQUEST_RECORDER.scope(combined, future).await
+}
+
 pub type UsageRecorder = Arc<dyn Fn(&UsageEvent) + Send + Sync>;
 
 static USAGE_RECORDER: RwLock<Option<UsageRecorder>> = RwLock::new(None);
@@ -225,6 +249,57 @@ mod tests {
         );
     }
 
+    /// The global recorder is process-wide; tests that replace it take turns.
+    static GLOBAL_RECORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn tap_event(model: &str) -> UsageEvent {
+        UsageEvent {
+            provider: AiProvider::Custom,
+            model: model.to_string(),
+            input_tokens: 1,
+            output_tokens: 2,
+            cost_usd: None,
+            purpose: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn usage_tap_sees_events_and_forwards_to_the_global_or_enclosing_recorder() {
+        let _turn = GLOBAL_RECORDER.lock().await;
+        let tapped: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let global: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let outer: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let global_sink = Arc::clone(&global);
+        set_usage_recorder(Arc::new(move |event| {
+            if event.model.starts_with("tap-test-") {
+                global_sink.lock().unwrap().push(event.model.clone());
+            }
+        }));
+        let make_tap = |sink: &Arc<Mutex<Vec<String>>>| -> UsageRecorder {
+            let sink = Arc::clone(sink);
+            Arc::new(move |event| sink.lock().unwrap().push(event.model.clone()))
+        };
+        with_usage_tap(make_tap(&tapped), async {
+            record_event(tap_event("tap-test-a"));
+        })
+        .await;
+        assert_eq!(*tapped.lock().unwrap(), vec!["tap-test-a"]);
+        assert_eq!(*global.lock().unwrap(), vec!["tap-test-a"]);
+
+        // With an enclosing task-local recorder, that one gets the event
+        // instead of the global recorder.
+        with_recorder(make_tap(&outer), async {
+            with_usage_tap(make_tap(&tapped), async {
+                record_event(tap_event("tap-test-b"));
+            })
+            .await;
+        })
+        .await;
+        assert_eq!(*tapped.lock().unwrap(), vec!["tap-test-a", "tap-test-b"]);
+        assert_eq!(*outer.lock().unwrap(), vec!["tap-test-b"]);
+        assert_eq!(*global.lock().unwrap(), vec!["tap-test-a"]);
+    }
+
     #[tokio::test]
     async fn usage_is_recorded_for_successful_responses_even_when_the_content_is_unusable() {
         async fn respond() -> Json<serde_json::Value> {
@@ -232,6 +307,7 @@ mod tests {
                 json!({"choices":[{"message":{"content":"not json"}}],"usage":{"prompt_tokens":77,"completion_tokens":11}}),
             )
         }
+        let _turn = GLOBAL_RECORDER.lock().await;
         let recorded: Arc<Mutex<Vec<UsageEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&recorded);
         // The recorder is process-wide; keep only this test's model.

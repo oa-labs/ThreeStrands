@@ -85,6 +85,7 @@ function snapshotWith(proposals: InboxAgentProposal[]): InboxAgentsSnapshot {
         accountId: null,
         scheduleHours: 168,
         lastRun: null,
+        recentRuns: [],
         updatedAt: 0,
       },
     ],

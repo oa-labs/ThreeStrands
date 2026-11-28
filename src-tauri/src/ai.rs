@@ -45,7 +45,9 @@ pub use meeting_recap::{
 pub use provider::{
     configured, get_key, list_models, set, test_connection, AiProvider, ModelInfo, Reasoning,
 };
-pub use usage::{set_usage_recorder, with_purpose, with_purpose_recorded, RequestPurpose};
+pub use usage::{
+    set_usage_recorder, with_purpose, with_purpose_recorded, with_usage_tap, RequestPurpose,
+};
 
 #[cfg(test)]
 mod tests {
