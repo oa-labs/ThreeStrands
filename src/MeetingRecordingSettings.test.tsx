@@ -244,11 +244,11 @@ describe("Transcription Model", () => {
     setupTranscription();
     const download = vi.spyOn(mailClient, "downloadTranscriptionModel").mockResolvedValue(undefined);
     const fast = await group("Whisper Fast model");
-    await waitFor(() => expect(fast.getByText("190 MB · English only")).toBeInTheDocument());
+    await waitFor(() => expect(fast.getByText("190 MB · Lighter Whisper for English only")).toBeInTheDocument());
     expect(fast.getByText("Needs download")).toBeInTheDocument();
     expect(fast.getByText("Active")).toBeInTheDocument();
     const accurate = await group("Whisper Accurate model");
-    expect(accurate.getByText("574 MB · Many languages")).toBeInTheDocument();
+    expect(accurate.getByText("574 MB · Most accurate for accents, noise & auto-detected languages")).toBeInTheDocument();
     expect(accurate.getByText("Not downloaded")).toBeInTheDocument();
     expect(download).not.toHaveBeenCalled();
     fireEvent.click(accurate.getByRole("radio", { name: "Whisper Accurate" }));
@@ -356,7 +356,7 @@ describe("Transcription Model", () => {
     const field = await screen.findByRole("combobox", { name: "Transcription Language" });
     await waitFor(() => expect(field).toBeEnabled());
     expect(field).toHaveValue("");
-    expect(field).toHaveAccessibleDescription();
+    expect(field).toHaveAccessibleDescription("Auto detects the spoken language once near the start of each recording.");
     fireEvent.change(field, { target: { value: "es" } });
     await waitFor(() => expect(save).toHaveBeenLastCalledWith({ ...defaults, transcriptionModel: "accurate", transcriptionLanguage: "es" }));
     fireEvent.change(field, { target: { value: "" } });
@@ -385,6 +385,16 @@ describe("Transcription Model", () => {
     await waitFor(() => expect(field).toBeEnabled());
     expect(field).toHaveValue("es");
     expect(screen.getByRole("note")).toHaveTextContent("applies to Cloud Transcription");
+  });
+
+  it("explains Auto language behavior for Apple On-Device vs Whisper Accurate", async () => {
+    setupTranscription({ ...available, speechAnalyzer: true });
+    const field = await screen.findByRole("combobox", { name: "Transcription Language" });
+    await waitFor(() => expect(field).toBeEnabled());
+    expect(field).toHaveAccessibleDescription("Auto uses your Mac's system language for Apple On-Device. Choose a specific language if the meeting is in another language.");
+
+    fireEvent.click(screen.getByRole("radio", { name: "Whisper Accurate" }));
+    await waitFor(() => expect(field).toHaveAccessibleDescription("Auto detects the spoken language once near the start of each recording."));
   });
 
   it("marks the selected on-device model as Fallback when Use Cloud by Default is on", async () => {
