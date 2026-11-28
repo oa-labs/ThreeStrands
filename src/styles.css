@@ -4351,7 +4351,7 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .assistant-queue-empty { margin:0; padding:var(--space-4); font-size:var(--text-secondary); color:var(--muted); }
 
 .assistant-detail-pane { min-width:0; min-height:0; overflow:auto; padding:var(--space-4) var(--space-5); display:grid; align-content:start; gap:var(--space-3); }
-.assistant-detail-stack { display:grid; gap:var(--space-4); max-width:780px; width:100%; }
+.assistant-detail-stack { display:grid; gap:var(--space-4); max-width:840px; width:100%; justify-self:center; }
 
 .assistant-rail-header-actions { display:flex; align-items:center; gap:var(--space-1-5); }
 .assistant-config-list { display:grid; gap:var(--space-2-5); padding-bottom:var(--space-4); }
@@ -4377,7 +4377,7 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .assistant-config-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1-5); }
 
 .assistant-batch-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--space-2); margin:var(--space-2) var(--space-2) 0; padding:var(--space-2) var(--space-2-5); border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--raised); font-size:var(--text-secondary); }
-.assistant-proposal-card { display:grid; gap:var(--space-2-5); padding:var(--space-4); border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--surface); max-width:780px; }
+.assistant-proposal-card { display:grid; gap:var(--space-2-5); padding:var(--space-4); border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--surface); max-width:840px; }
 .assistant-proposal-card.selected { border-color:var(--border-strong); background:var(--surface); }
 .assistant-proposal-header { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1-5); font-size:var(--text-meta); color:var(--muted); }
 .assistant-kind-badge { font-size:var(--text-meta); font-weight:var(--weight-medium); color:var(--accent); background:color-mix(in srgb, var(--accent) 10%, transparent); border-radius:var(--radius-sm); padding:var(--space-0-5) var(--space-1-5); white-space:nowrap; }
