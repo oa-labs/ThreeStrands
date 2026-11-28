@@ -37,8 +37,8 @@ const TRAY_COUNTDOWN_OPTIONS: { value: TrayNextMeetingTitle; label: string }[] =
 ];
 
 const MODELS: { value: TranscriptionModelName; label: string; note: string }[] = [
-  { value: "fast", label: "Whisper Fast", note: "English only" },
-  { value: "accurate", label: "Whisper Accurate", note: "Many languages" },
+  { value: "fast", label: "Whisper Fast", note: "Lighter Whisper for English only" },
+  { value: "accurate", label: "Whisper Accurate", note: "Most accurate for accents, noise & auto-detected languages" },
 ];
 
 const LANGUAGES: { value: string; label: string }[] = [
@@ -601,7 +601,7 @@ export function MeetingTranscriptionSettings({ capabilities, onOpenAiSettings }:
               radioGroupName={radioGroupName}
               value="apple"
               label="Apple On-Device"
-              meta="Built into macOS · No download needed"
+              meta="Fastest & lowest battery · Good for clear speech · Built into macOS"
               status="Ready"
               statusTone="ready"
               selected={selectedEngineValue === "apple"}
@@ -673,7 +673,9 @@ export function MeetingTranscriptionSettings({ capabilities, onOpenAiSettings }:
           </select>
         </div>
         <p className="settings-hint" id={ids.language}>
-          Auto detects the spoken language once near the start of each recording.
+          {selectedEngineValue === "apple"
+            ? "Auto uses your Mac's system language for Apple On-Device. Choose a specific language if the meeting is in another language."
+            : "Auto detects the spoken language once near the start of each recording."}
         </p>
         {languageLocked ? (
           <p className="settings-inline-note" role="note">
