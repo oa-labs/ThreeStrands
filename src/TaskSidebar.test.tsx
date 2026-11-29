@@ -1645,6 +1645,67 @@ describe("TaskSidebar goals", () => {
     expect(onTasksChanged).toHaveBeenCalled();
   });
 
+  it("keeps a new goal's dialog and text open when adding it fails, and adds it on a second try", async () => {
+    const { createGoal } = setup([], []);
+    createGoal.mockRejectedValueOnce(new Error("Could not add goal"));
+    renderGoals(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
+    fireEvent.click(await within(await screen.findByRole("complementary", { name: "Goals" })).findByRole("button", { name: "Add goal" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Add goal" }));
+    fireEvent.change(dialog.getByRole("textbox", { name: "Goal" }), { target: { value: "Ship IMAP" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Add goal" }));
+
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Could not add goal");
+    expect(dialog.getByRole("textbox", { name: "Goal" })).toHaveValue("Ship IMAP");
+    expect(dialog.getByRole("button", { name: "Add goal" })).toBeEnabled();
+    fireEvent.click(dialog.getByRole("button", { name: "Add goal" }));
+    await waitFor(() => expect(createGoal).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("keeps the goal and its dialog when deleting fails", async () => {
+    const { deleteGoal } = setup([], [workspaceGoal("ship", { title: "Ship" })]);
+    deleteGoal.mockRejectedValueOnce(new Error("Could not delete goal"));
+    renderGoals(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit goal Ship" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Goal" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Delete goal" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
+
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Could not delete goal");
+    expect(screen.getByRole("dialog", { name: "Goal" })).toBeInTheDocument();
+    expect(dialog.getByRole("textbox", { name: "Goal" })).toHaveValue("Ship");
+    expect(screen.getByRole("button", { name: "Edit goal Ship", hidden: true })).toBeInTheDocument();
+  });
+
+  it.each(["link to a goal", "create a goal and link"])("shows an alert and keeps the picker open when the picker fails to %s, so it can be retried", async (action) => {
+    const { updateTask, createGoal } = setup([workspaceTask("plan", { title: "Plan launch" })], [workspaceGoal("ship", { title: "Ship IMAP" })]);
+    if (action === "link to a goal") updateTask.mockRejectedValueOnce(new Error("Could not link task"));
+    else createGoal.mockRejectedValueOnce(new Error("Could not link task"));
+    const ref = createRef<TaskWorkspaceHandle>();
+    renderGoals(<TaskSidebar ref={ref} accountId="you@example.com" onOpenThread={vi.fn()} />);
+    await screen.findByRole("button", { name: /^Ship IMAP/ });
+    await waitFor(() => expect(screen.getByText("Plan launch", { selector: "strong" }).closest("article")).toHaveAttribute("aria-current", "true"));
+
+    act(() => ref.current!.linkSelectedToGoal());
+    const picker = within(screen.getByRole("dialog", { name: "Link “Plan launch” to a goal" }));
+    const input = picker.getByRole("combobox", { name: "Find or create a goal" });
+    if (action === "link to a goal") {
+      fireEvent.change(input, { target: { value: "ship" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    } else {
+      fireEvent.change(input, { target: { value: "Hire a designer" } });
+      fireEvent.click(picker.getByText(`Create ${formatPeriod(quarter)} goal “Hire a designer”`));
+    }
+    expect(await picker.findByRole("alert")).toHaveTextContent("Could not link task");
+    expect(screen.getByRole("dialog", { name: "Link “Plan launch” to a goal" })).toBeInTheDocument();
+
+    // Trying again works and closes the picker.
+    if (action === "link to a goal") fireEvent.keyDown(input, { key: "Enter" });
+    else fireEvent.click(picker.getByText(`Create ${formatPeriod(quarter)} goal “Hire a designer”`));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(updateTask).toHaveBeenLastCalledWith({ id: "plan", goalId: action === "link to a goal" ? "ship" : "created-goal" });
+  });
+
   it("resizes the shared task context rail and remembers the width", async () => {
     setup([workspaceTask("todo", { title: "Draft agenda" })], []);
     const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
