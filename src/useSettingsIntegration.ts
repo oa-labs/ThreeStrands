@@ -6,7 +6,7 @@ import type { useMailboxThreads } from "./useMailboxThreads";
 import type { MailAccountSettings, SettingsSection } from "./settingsPanelTypes";
 import type { SettingsImportResult } from "./userPreferences";
 import { mailClient } from "./data/client";
-import { DEFAULT_AFTER_TRIAGE, DEFAULT_AVAILABILITY_PROFILES } from "./settings";
+import { DEFAULT_AFTER_TRIAGE, DEFAULT_AVAILABILITY_PROFILES, sharedDriveTimeBuffer } from "./settings";
 
 type Options = {
   mailAccounts: ReturnType<typeof useAccounts>;
@@ -84,7 +84,11 @@ export function useSettingsIntegration({
     setAfterTriage(imported.afterTriage ?? DEFAULT_AFTER_TRIAGE);
     setAutoReadDelaySeconds(imported.autoReadDelaySeconds);
     setLoadRemoteImages(imported.loadRemoteImages);
-    setAvailabilityProfiles(imported.availabilityProfiles ?? DEFAULT_AVAILABILITY_PROFILES, imported.availabilityPreferences);
+    // Same rule as applyExportablePreferences: exports from before the buffer was shared keep the largest per-profile one.
+    setAvailabilityProfiles(imported.availabilityProfiles ?? DEFAULT_AVAILABILITY_PROFILES, {
+      ...imported.availabilityPreferences,
+      driveTimeBufferMinutes: sharedDriveTimeBuffer(imported.availabilityPreferences.driveTimeBufferMinutes, imported.availabilityProfiles),
+    });
     setActiveAccountId(imported.selectedAccountId);
     await Promise.all([
       refreshAccounts(),
