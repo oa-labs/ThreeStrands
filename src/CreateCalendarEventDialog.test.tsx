@@ -560,7 +560,7 @@ describe("CreateCalendarEventDialog", () => {
   });
 
   it("defaults to a visible writable calendar ahead of a hidden primary", () => {
-    render(<CreateCalendarEventDialog start={new Date()} end={new Date(Date.now() + 3600000)} accounts={accounts}
+    render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts}
       calendars={[{ ...calendars[0], selected: false }, { ...calendars[0], id: "classes", primary: false }]}
       onClose={vi.fn()} onCreated={vi.fn()} />);
     expect(screen.getByLabelText("Calendar")).toHaveValue("you@example.com\nclasses");
@@ -568,7 +568,7 @@ describe("CreateCalendarEventDialog", () => {
 
   it("defaults to the preferred account's calendar and lists each account's primary calendar first", () => {
     const twoAccounts: CalendarAccount[] = [...accounts, { email: "work@example.com", connectedAt: "2026-09-01T00:00:00Z", status: "connected" }];
-    render(<CreateCalendarEventDialog start={new Date()} end={new Date(Date.now() + 3600000)} accounts={twoAccounts}
+    render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={twoAccounts}
       calendars={[
         { ...calendars[0], id: "family", name: "Family", primary: false },
         calendars[0],
@@ -585,7 +585,7 @@ describe("CreateCalendarEventDialog", () => {
   });
 
   it("lists calendars without headings when none or all are primary", () => {
-    render(<CreateCalendarEventDialog start={new Date()} end={new Date(Date.now() + 3600000)} accounts={accounts}
+    render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts}
       calendars={calendars} onClose={vi.fn()} onCreated={vi.fn()} />);
     expect(within(screen.getByLabelText("Calendar")).queryByRole("group")).not.toBeInTheDocument();
   });
@@ -597,7 +597,7 @@ describe("CreateCalendarEventDialog", () => {
     }));
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({} as ScheduleEvent);
     const onCreated = vi.fn();
-    render(<CreateCalendarEventDialog start={new Date()} end={new Date(Date.now() + 3600000)} accounts={accounts}
+    render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts}
       calendars={[...calendars, { ...calendars[0], id: "classes", primary: false, selected: false },
         { ...calendars[0], id: "other-account", accountId: "someone@example.com" }]}
       initialTitle="Class" onClose={vi.fn()} onCreated={onCreated} />);
@@ -615,7 +615,7 @@ describe("CreateCalendarEventDialog", () => {
     vi.spyOn(mailClient, "setCalendarSelection").mockRejectedValue(new Error("Calendar selection failed"));
     const create = vi.spyOn(mailClient, "createCalendarEvent");
     const onCreated = vi.fn();
-    render(<CreateCalendarEventDialog start={new Date()} end={new Date(Date.now() + 3600000)} accounts={accounts}
+    render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts}
       calendars={[{ ...calendars[0], selected: false }]} initialTitle="Class" onClose={vi.fn()} onCreated={onCreated} />);
     fireEvent.click(screen.getByRole("button", { name: "Create event" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Calendar selection failed");
