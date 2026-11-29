@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, Trash } from "lucide-react";
 import { Modal } from "./AppChrome";
 import type { Snippet } from "./domain";
@@ -8,6 +8,8 @@ import { snippetBodyPreview } from "./snippets";
 import { FindOrCreatePicker } from "./FindOrCreatePicker";
 import { htmlToPlainText } from "./htmlPlainText";
 import { ICON_SIZE } from "./iconSizes";
+import { InlineConfirm } from "./InlineConfirm";
+import { useEscapeDismiss } from "./useEscapeDismiss";
 
 export function SnippetPicker({
   snippets,
@@ -26,6 +28,45 @@ export function SnippetPicker({
 }) {
   const [editorTarget, setEditorTarget] = useState<Snippet | "new" | null>(null);
   const [newSnippetName, setNewSnippetName] = useState("");
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [refocusId, setRefocusId] = useState<string | null>(null);
+  const deleteButtons = useRef(new Map<string, HTMLButtonElement>());
+  const deleteInFlight = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const cancelDelete = () => {
+    if (deleteInFlight.current) return;
+    setRefocusId(confirmingId);
+    setConfirmingId(null);
+  };
+  // Registered above the modal's own entry, so Escape cancels the confirmation first.
+  useEscapeDismiss(cancelDelete, confirmingId !== null);
+  useEffect(() => {
+    if (refocusId === null) return;
+    deleteButtons.current.get(refocusId)?.focus();
+    setRefocusId(null);
+  }, [refocusId]);
+
+  const confirmDelete = async (id: string, searchInput: HTMLInputElement | null | undefined) => {
+    if (deleteInFlight.current) return;
+    deleteInFlight.current = true;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDelete(id);
+      setConfirmingId(null);
+      searchInput?.focus();
+    } catch (caught) {
+      setDeleteError(caught instanceof Error && caught.message ? caught.message : "Could not delete the snippet");
+      setRefocusId(id);
+      setConfirmingId(null);
+    } finally {
+      deleteInFlight.current = false;
+      setDeleting(false);
+    }
+  };
 
   const orderedSnippets = useMemo(() => {
     const usage = readSnippetUsage();
@@ -68,7 +109,25 @@ export function SnippetPicker({
         createLabel={(name) => <><Plus size={ICON_SIZE.sm} /> Create snippet "{name}"</>}
         onSelect={onInsert}
         onCreate={(name) => { setNewSnippetName(name); setEditorTarget("new"); }}
-        renderItem={(snippet, option) => (
+        renderItem={(snippet, option) => confirmingId === snippet.id ? (
+          <div key={snippet.id} id={option.id} role="option" aria-selected={option.active} ref={(node) => { searchInputRef.current = node?.closest<HTMLElement>(".snippet-picker")?.querySelector("input") ?? null; }} onClick={(event) => event.stopPropagation()}>
+            <InlineConfirm
+              ariaLabel={`Confirm Delete ${snippet.name}`}
+              title="Delete this snippet?"
+              cancelLabel="Cancel"
+              onCancel={cancelDelete}
+              disabled={deleting}
+              focusCancel
+              actions={[{
+                label: "Delete Snippet",
+                className: "btn-danger",
+                onClick: () => void confirmDelete(snippet.id, searchInputRef.current),
+              }]}
+            >
+              {`"${snippet.name}" is removed from your snippets. This can't be undone.`}
+            </InlineConfirm>
+          </div>
+        ) : (
           <div
             key={snippet.id}
             id={option.id}
@@ -94,11 +153,13 @@ export function SnippetPicker({
                 <Pencil size={ICON_SIZE.sm} />
               </button>
               <button
+                ref={(node) => { if (node) deleteButtons.current.set(snippet.id, node); else deleteButtons.current.delete(snippet.id); }}
                 className="btn-icon btn-icon-sm"
                 aria-label={`Delete ${snippet.name}`}
                 onClick={(event) => {
                   event.stopPropagation();
-                  void onDelete(snippet.id);
+                  setDeleteError(null);
+                  setConfirmingId(snippet.id);
                 }}
               >
                 <Trash size={ICON_SIZE.sm} />
@@ -113,6 +174,7 @@ export function SnippetPicker({
           </div>
         )}
       />
+      {deleteError ? <p className="form-error" role="alert">{deleteError}</p> : null}
     </Modal>
   );
 }
