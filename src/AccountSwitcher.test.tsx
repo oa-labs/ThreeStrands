@@ -90,42 +90,42 @@ describe("AccountSwitcher", () => {
     const [account] = await mailClient.listAccounts();
     const onSwitch = vi.fn();
     const accounts = [
-      { ...account!, email: "joel@openarc.net", displayName: "Joel Reed", nickname: "Work" },
-      { ...account!, email: "joelreed@gmail.com", displayName: "Joel Reed", nickname: "Personal", status: "needs_reauth" as const },
+      { ...account!, email: "work@example.com", displayName: "Sam Rivera", nickname: "Work" },
+      { ...account!, email: "sam.personal@example.net", displayName: "Sam Rivera", nickname: "Personal", status: "needs_reauth" as const },
     ];
-    const { rerender } = render(<AccountSwitcher accounts={accounts} unreadCounts={{ "joel@openarc.net": 10 }}
-      activeAccountId="joel@openarc.net" onSwitch={onSwitch} onShowAll={vi.fn()} onReselect={vi.fn()} onReorder={vi.fn()} />);
+    const { rerender } = render(<AccountSwitcher accounts={accounts} unreadCounts={{ "work@example.com": 10 }}
+      activeAccountId="work@example.com" onSwitch={onSwitch} onShowAll={vi.fn()} onReselect={vi.fn()} onReorder={vi.fn()} />);
     const work = screen.getByRole("radio", { name: "Work, 10 unread" });
     expect(work).toHaveTextContent("W10");
     expect(work).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("radio", { name: "Personal, Needs reconnect" })).toHaveTextContent("P");
-    expect(screen.getByRole("tooltip", { name: "Work (joel@openarc.net)", hidden: true })).toBeInTheDocument();
-    expect(screen.getByRole("tooltip", { name: "Personal (joelreed@gmail.com) · Needs reconnect in Mail Accounts", hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole("tooltip", { name: "Work (work@example.com)", hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole("tooltip", { name: "Personal (sam.personal@example.net) · Needs reconnect in Mail Accounts", hidden: true })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "Personal, Needs reconnect" }));
-    expect(onSwitch).toHaveBeenCalledWith("joelreed@gmail.com");
+    expect(onSwitch).toHaveBeenCalledWith("sam.personal@example.net");
     rerender(<AccountSwitcher accounts={[{ ...accounts[0]!, nickname: null }]} unreadCounts={{}}
       activeAccountId={null} onSwitch={onSwitch} onShowAll={vi.fn()} onReselect={vi.fn()} onReorder={vi.fn()} />);
-    expect(screen.getByRole("radio", { name: "Joel Reed" })).toHaveTextContent("J");
+    expect(screen.getByRole("radio", { name: "Sam Rivera" })).toHaveTextContent("S");
   });
 
   describe("clicking the selected account", () => {
     const accounts = async () => {
       const [account] = await mailClient.listAccounts();
       return [
-        { ...account!, email: "joel@openarc.net", displayName: "Joel", nickname: "Work" },
-        { ...account!, email: "joelreed@gmail.com", displayName: "Joel", nickname: "Personal", sortOrder: 1 },
+        { ...account!, email: "work@example.com", displayName: "Sam", nickname: "Work" },
+        { ...account!, email: "sam.personal@example.net", displayName: "Sam", nickname: "Personal", sortOrder: 1 },
       ];
     };
     const handlers = () => ({ onSwitch: vi.fn(), onShowAll: vi.fn(), onReselect: vi.fn(), onReorder: vi.fn() });
 
     it("reselects instead of switching, and switches without reselecting for another account", async () => {
       const h = handlers();
-      render(<AccountSwitcher accounts={await accounts()} unreadCounts={{}} activeAccountId="joel@openarc.net" {...h} />);
+      render(<AccountSwitcher accounts={await accounts()} unreadCounts={{}} activeAccountId="work@example.com" {...h} />);
       fireEvent.click(screen.getByRole("radio", { name: "Work" }));
       expect(h.onReselect).toHaveBeenCalledOnce();
       expect(h.onSwitch).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole("radio", { name: "Personal" }));
-      expect(h.onSwitch).toHaveBeenCalledWith("joelreed@gmail.com");
+      expect(h.onSwitch).toHaveBeenCalledWith("sam.personal@example.net");
       expect(h.onReselect).toHaveBeenCalledOnce();
     });
 
@@ -135,7 +135,7 @@ describe("AccountSwitcher", () => {
       fireEvent.click(screen.getByRole("radio", { name: /^All accounts/i }));
       expect(h.onReselect).toHaveBeenCalledOnce();
       expect(h.onShowAll).not.toHaveBeenCalled();
-      rerender(<AccountSwitcher accounts={await accounts()} unreadCounts={{}} activeAccountId="joel@openarc.net" {...h} />);
+      rerender(<AccountSwitcher accounts={await accounts()} unreadCounts={{}} activeAccountId="work@example.com" {...h} />);
       fireEvent.click(screen.getByRole("radio", { name: /^All accounts/i }));
       expect(h.onShowAll).toHaveBeenCalledOnce();
       expect(h.onReselect).toHaveBeenCalledOnce();
@@ -151,7 +151,7 @@ describe("AccountSwitcher", () => {
 
     it("describes the click-again hint only on the selected account outside Mail", async () => {
       const h = handlers();
-      const props = { accounts: await accounts(), unreadCounts: {}, activeAccountId: "joel@openarc.net", ...h };
+      const props = { accounts: await accounts(), unreadCounts: {}, activeAccountId: "work@example.com", ...h };
       const { rerender } = render(<AccountSwitcher {...props} mailInView={false} />);
       expect(screen.getByRole("radio", { name: "Work" })).toHaveAccessibleDescription();
       expect(screen.getByRole("radio", { name: "Personal" })).not.toHaveAccessibleDescription();
@@ -165,9 +165,9 @@ describe("AccountSwitcher", () => {
     it("pops the newly selected avatar only after the selection changes", async () => {
       const h = handlers();
       const props = { accounts: await accounts(), unreadCounts: {}, ...h };
-      const { rerender } = render(<AccountSwitcher {...props} activeAccountId="joel@openarc.net" />);
+      const { rerender } = render(<AccountSwitcher {...props} activeAccountId="work@example.com" />);
       expect(screen.getByRole("radio", { name: "Work" })).not.toHaveClass("just-selected");
-      rerender(<AccountSwitcher {...props} activeAccountId="joelreed@gmail.com" />);
+      rerender(<AccountSwitcher {...props} activeAccountId="sam.personal@example.net" />);
       expect(screen.getByRole("radio", { name: "Personal" })).toHaveClass("just-selected");
       expect(screen.getByRole("radio", { name: "Work" })).not.toHaveClass("just-selected");
     });

@@ -1275,8 +1275,8 @@ describe("SafeMessage", () => {
   });
 
   describe("repeated thread text", () => {
-    const signature = "Joel Reed<br>Engineering Lead, Example Co<br>555-0100";
-    const earlier = "Can you check the feed?\n\nJoel Reed\nEngineering Lead, Example Co\n555-0100";
+    const signature = "Sam Rivera<br>Engineering Lead, Example Co<br>555-0100";
+    const earlier = "Can you check the feed?\n\nSam Rivera\nEngineering Lead, Example Co\n555-0100";
     const priorTo = (...texts: string[]) => buildThreadTextIndex(texts).before(texts.length);
     const reply = (sig: string) => `Fixed now.<br><br>${sig}<br><br>On Mon, A. Sender wrote:<blockquote>Is the feed fixed?</blockquote>`;
 
@@ -1470,7 +1470,7 @@ describe("SafeMessage", () => {
 
     it("applies the same evidence to plain-text messages", () => {
       const prior = priorTo(earlier);
-      const text = "Fixed now.\n\nJoel Reed\nEngineering Lead, Example Co\n555-0100\n\nOn Mon, A. Sender wrote:\n> Is the feed fixed?";
+      const text = "Fixed now.\n\nSam Rivera\nEngineering Lead, Example Co\n555-0100\n\nOn Mon, A. Sender wrote:\n> Is the feed fixed?";
       expect(collapseQuotedHistoryText(text, prior)).toBe("Fixed now.");
       expect(collapseQuotedHistoryText(text)).toContain("Engineering Lead");
 

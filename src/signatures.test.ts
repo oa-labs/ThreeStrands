@@ -111,10 +111,10 @@ describe("signature content and portability", () => {
   });
 
   it.each([
-    ['<p><a href="tel:4122128417">(c) 412-212-8417</a></p>', "(c) 412-212-8417"],
-    ['<table><tr><td><a href="tel:+14122128417">+1 (412) 212-8417</a></td></tr></table>', "+1 (412) 212-8417"],
-    ['<a href="tel:4122128417">Call</a>', "Call (4122128417)"],
-    ['<a href="tel:4122128417">212-555-1000</a>', "212-555-1000 (4122128417)"],
+    ['<p><a href="tel:4125550147">(c) 412-555-0147</a></p>', "(c) 412-555-0147"],
+    ['<table><tr><td><a href="tel:+14125550147">+1 (412) 555-0147</a></td></tr></table>', "+1 (412) 555-0147"],
+    ['<a href="tel:4125550147">Call</a>', "Call (4125550147)"],
+    ['<a href="tel:4125550147">212-555-0100</a>', "212-555-0100 (4125550147)"],
   ])("omits a telephone destination only when its displayed number is equivalent: %s", (html, text) => {
     expect(readSignatureHtml(html).text).toBe(text);
   });

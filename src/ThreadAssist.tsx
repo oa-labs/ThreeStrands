@@ -208,7 +208,7 @@ export function participantsText(participants: string[], ownEmails: string[], ow
   return new Intl.ListFormat(undefined, { type: "conjunction" }).format(participants.some(isOwn) ? [...others, "you"] : others);
 }
 
-/** The names the user's own addresses carry in a conversation, such as "Joel Reed". */
+/** The names the user's own addresses carry in a conversation, such as "Sam Rivera". */
 export function ownNamesIn(messages: readonly Pick<Message, "sender" | "recipients" | "cc">[], ownEmails: string[]): string[] {
   const own = new Set(ownEmails.map((email) => email.trim().toLowerCase()));
   const names = messages.flatMap((message) => [message.sender, ...message.recipients, ...(message.cc ?? [])])

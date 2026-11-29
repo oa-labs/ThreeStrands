@@ -9,8 +9,8 @@ describe("AccountScopeChip", () => {
   const accounts = async () => {
     const [account] = await mailClient.listAccounts();
     return [
-      { ...account!, email: "joel@openarc.net", displayName: "Joel", nickname: "Work", color: "#34A853" },
-      { ...account!, email: "joelreed@gmail.com", displayName: "Joel Reed", nickname: null, color: "#4285F4", sortOrder: 1 },
+      { ...account!, email: "work@example.com", displayName: "Sam", nickname: "Work", color: "#34A853" },
+      { ...account!, email: "sam.personal@example.net", displayName: "Sam Rivera", nickname: null, color: "#4285F4", sortOrder: 1 },
     ];
   };
 
@@ -21,11 +21,11 @@ describe("AccountScopeChip", () => {
 
   it("shows the nickname, then the display name, in the account's colour", async () => {
     const list = await accounts();
-    const { container, rerender } = render(<AccountScopeProvider accounts={list} activeAccountId="joel@openarc.net"><AccountScopeChip accountId="joel@openarc.net" /></AccountScopeProvider>);
+    const { container, rerender } = render(<AccountScopeProvider accounts={list} activeAccountId="work@example.com"><AccountScopeChip accountId="work@example.com" /></AccountScopeProvider>);
     expect(screen.getByText("Work")).toBeInTheDocument();
     expect(container.querySelector<HTMLElement>(".account-scope-chip")!.style.getPropertyValue("--scope-color")).toBe("#34A853");
-    rerender(<AccountScopeProvider accounts={list} activeAccountId="joelreed@gmail.com"><AccountScopeChip accountId="joelreed@gmail.com" /></AccountScopeProvider>);
-    expect(screen.getByText("Joel Reed")).toBeInTheDocument();
+    rerender(<AccountScopeProvider accounts={list} activeAccountId="sam.personal@example.net"><AccountScopeChip accountId="sam.personal@example.net" /></AccountScopeProvider>);
+    expect(screen.getByText("Sam Rivera")).toBeInTheDocument();
   });
 
   it("falls back to the address without a provider", () => {
@@ -36,9 +36,9 @@ describe("AccountScopeChip", () => {
   it("pulses when the account changes, but not on first mount or when mounted long after", async () => {
     const list = await accounts();
     const tree = (id: string | null) => <AccountScopeProvider accounts={list} activeAccountId={id}><AccountScopeChip accountId={id} /></AccountScopeProvider>;
-    const { container, rerender } = render(tree("joel@openarc.net"));
+    const { container, rerender } = render(tree("work@example.com"));
     expect(container.querySelector(".account-scope-chip")).not.toHaveClass("pulse");
-    await act(async () => { rerender(tree("joelreed@gmail.com")); });
+    await act(async () => { rerender(tree("sam.personal@example.net")); });
     expect(container.querySelector(".account-scope-chip")).toHaveClass("pulse");
   });
 });

@@ -176,7 +176,7 @@ describe("demo notes", () => {
     const reference = { version: 1 as const, kind: "event" as const, id: "occurrence", account: "you@example.com", calendar: "work", series: "series" };
     const notes = createDemoNotes();
     const meeting = await notes.createNote("My EO Software Consultancy Forum - November 18th, 2026", "Meeting notes");
-    const day = (await notes.saveDailyNote("2026-11-18", `## Meetings\n\n- [10:00 am](${noteReferenceHref(reference)}) met with chris@pagepro.co, hector@codehesion.co.za, Ciapka, Mark, Nils Löwe, Miguel Muñoz, harley@coderpush.com, Hector Beyers, MEng for [[${meeting.title}|Forum]]\n`, null)).note!;
+    const day = (await notes.saveDailyNote("2026-11-18", `## Meetings\n\n- [10:00 am](${noteReferenceHref(reference)}) met with chris@alpha.example, hector@beta.example, Alder, Mark, Nora Löwen, Marco Muñiz, harley@gamma.example, Hana Beck, MEng for [[${meeting.title}|Forum]]\n`, null)).note!;
     const rows = await notes.noteBacklinks(reference);
     expect(rows.map((row) => row.noteId).sort()).toEqual([day.id, meeting.id].sort());
     expect(primaryMeetingNote(rows)?.noteId).toBe(meeting.id);

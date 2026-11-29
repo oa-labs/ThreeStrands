@@ -76,16 +76,16 @@ describe("formatDisplayName", () => {
 
 describe("splitAddressList", () => {
   it("does not split on a comma inside a quoted display name", () => {
-    expect(splitAddressList('"Bates, Daniel R" <daniel@example.com>, bethgold@gmail.com')).toEqual([
-      '"Bates, Daniel R" <daniel@example.com>',
-      "bethgold@gmail.com",
+    expect(splitAddressList('"Moss, Dana R" <daniel@example.com>, beth.gold@example.net')).toEqual([
+      '"Moss, Dana R" <daniel@example.com>',
+      "beth.gold@example.net",
     ]);
   });
 
   it("keeps an unquoted comma in a display name with its address", () => {
-    expect(splitAddressList("Daniel O'Connor, CFA® <doconnor@wealth.example>, bethgold@gmail.com")).toEqual([
+    expect(splitAddressList("Daniel O'Connor, CFA® <doconnor@wealth.example>, beth.gold@example.net")).toEqual([
       "Daniel O'Connor, CFA® <doconnor@wealth.example>",
-      "bethgold@gmail.com",
+      "beth.gold@example.net",
     ]);
     expect(splitAddressList("Jane Roe <jane@example.com>, Smith, Pat, PhD <pat@lab.example>").map(parseAddress)).toEqual([
       { name: "Jane Roe", email: "jane@example.com" },

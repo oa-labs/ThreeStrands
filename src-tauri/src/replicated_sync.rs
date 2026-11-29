@@ -2512,7 +2512,7 @@ mod tests {
         let source = Database::open_memory();
         source.adopt_account("you@example.com").unwrap();
         source
-            .set_account_display_name("you@example.com", Some("Joel Reed"))
+            .set_account_display_name("you@example.com", Some("Sam Rivera"))
             .unwrap();
         source
             .set_account_nickname("you@example.com", Some("Work"))
@@ -2526,7 +2526,7 @@ mod tests {
         );
 
         let destination = Database::open_memory();
-        let mut payload = json!({"email":"you@example.com","displayName":"Joel Reed","nickname":"Work","color":"#123456","provider":"gmail","sortOrder":0});
+        let mut payload = json!({"email":"you@example.com","displayName":"Sam Rivera","nickname":"Work","color":"#123456","provider":"gmail","sortOrder":0});
         destination
             .materialize_entity(
                 EntityType::MailAccount,
@@ -2537,7 +2537,7 @@ mod tests {
             .unwrap();
         let account = destination.get_account("you@example.com").unwrap().unwrap();
         assert_eq!(account.nickname.as_deref(), Some("Work"));
-        assert_eq!(account.display_name.as_deref(), Some("Joel Reed"));
+        assert_eq!(account.display_name.as_deref(), Some("Sam Rivera"));
         assert_eq!(account.status, "needs_reauth");
         destination.adopt_account("you@example.com").unwrap();
         payload["nickname"] = Value::Null;
@@ -2551,7 +2551,7 @@ mod tests {
             .unwrap();
         let account = destination.get_account("you@example.com").unwrap().unwrap();
         assert!(account.nickname.is_none());
-        assert_eq!(account.display_name.as_deref(), Some("Joel Reed"));
+        assert_eq!(account.display_name.as_deref(), Some("Sam Rivera"));
         assert_eq!(account.status, "connected");
         // A payload produced before this field existed remains readable.
         payload.as_object_mut().unwrap().remove("nickname");

@@ -505,7 +505,7 @@ fn header_block(lines: &[&str]) -> Option<(usize, usize)> {
 mod tests {
     use super::*;
 
-    const SIGNATURE: &str = "Joel Reed\nEngineering Lead, Example Co\n555-0100";
+    const SIGNATURE: &str = "Sam Rivera\nEngineering Lead, Example Co\n555-0100";
 
     fn history(texts: &[&str]) -> ThreadHistory {
         let mut history = ThreadHistory::default();
@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn the_earliest_quote_structure_ends_the_preview() {
         // A header block above an older "On … wrote:" further down.
-        let body = "See you then!\nLisa\n________________________________\nFrom: Joel Reed <joel@example.com>\nSent: Thursday, 17 September 2026 13:25:16\nTo: Lisa <lisa@example.com>\nSubject: Re: See you soon\n\nThank you Lisa.\n\nOn 2026-09-17T17:20:42+00:00, Lisa <lisa@example.com> wrote:\n> Thanks for the treat!";
+        let body = "See you then!\nLisa\n________________________________\nFrom: Sam Rivera <joel@example.com>\nSent: Thursday, 17 September 2026 13:25:16\nTo: Lisa <lisa@example.com>\nSubject: Re: See you soon\n\nThank you Lisa.\n\nOn 2026-09-17T17:20:42+00:00, Lisa <lisa@example.com> wrote:\n> Thanks for the treat!";
         assert_eq!(preview(&[body]), "See you then! Lisa");
         // A `>` run above a later separator.
         let body =
@@ -875,7 +875,7 @@ mod tests {
         assert_eq!((MAX_SIGNATURE_LINES, MAX_SIGNATURE_LINE_WORDS), (8, 6));
         let forwarded = "---------- Forwarded message ---------\nFrom: Andrew <andrew@example.com>\nDate: Thu, Aug 27, 2026, 1:27 PM\nSubject: Hiring report\nTo: Cara <cara@example.com>, Everyone <\neveryone@example.com>\n\n\nTeam, here's a competitors report.\n\nOn Wed, Cara <cara@example.com> wrote:\n> Can someone pull the report?";
         for above in [
-            "Joel Reed\nCEO | OpenArc\n412.212.8417\n\nHelping clients build great software\nand hire great people.\n\n",
+            "Sam Rivera\nCEO | Example Co\n412.555.0147\n\nMaking small teams faster\nand their work calmer.\n\n",
             "Ann Lee\nann@example.com\n",
             "",
         ] {
@@ -917,7 +917,7 @@ mod tests {
         assert_eq!(preview(&[quoted]), "SHOP Pack your bags.");
         // A forward under an earlier quote cut is not reached.
         let body = format!(
-            "Thanks!\n\nOn Mon, A <a@example.com> wrote:\n> Joel Reed\n> 412.212.8417\n{forwarded}"
+            "Thanks!\n\nOn Mon, A <a@example.com> wrote:\n> Sam Rivera\n> 412.555.0147\n{forwarded}"
         );
         assert_eq!(preview(&[&body]), "Thanks!");
     }

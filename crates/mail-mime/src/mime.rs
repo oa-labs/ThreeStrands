@@ -1285,8 +1285,8 @@ mod tests {
     #[test]
     fn keeps_quoted_display_name_commas_inside_one_address() {
         assert_eq!(
-            split_addresses("\"Bates, Daniel R\" <daniel@example.com>, bethgold@gmail.com"),
-            vec!["Bates, Daniel R <daniel@example.com>", "bethgold@gmail.com",]
+            split_addresses("\"Moss, Dana R\" <daniel@example.com>, beth.gold@example.net"),
+            vec!["Moss, Dana R <daniel@example.com>", "beth.gold@example.net",]
         );
     }
 

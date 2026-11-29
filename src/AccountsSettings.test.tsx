@@ -50,7 +50,7 @@ describe("mail account settings", () => {
   it("saves a trimmed nickname separately from the outgoing sender name", async () => {
     const onSetNickname = vi.fn().mockResolvedValue(undefined);
     const onSetDisplayName = vi.fn();
-    renderAccounts(vi.fn(), { onSetNickname, onSetDisplayName, accounts: [{ ...account, displayName: "Joel Reed" }] });
+    renderAccounts(vi.fn(), { onSetNickname, onSetDisplayName, accounts: [{ ...account, displayName: "Sam Rivera" }] });
     const input = screen.getByRole("textbox", { name: `Account Nickname for ${account.email}` });
     expect(input).toHaveAccessibleDescription();
     expect(input).toHaveAttribute("placeholder", "Work, Personal…");
@@ -61,12 +61,12 @@ describe("mail account settings", () => {
     await act(async () => { fireEvent.submit(input.closest("form")!); });
     expect(onSetNickname).toHaveBeenCalledWith(account.email, "Work");
     expect(onSetDisplayName).not.toHaveBeenCalled();
-    expect(screen.getByRole("textbox", { name: `Sender Name for ${account.email}` })).toHaveValue("Joel Reed");
+    expect(screen.getByRole("textbox", { name: `Sender Name for ${account.email}` })).toHaveValue("Sam Rivera");
   });
 
   it("autosaves a changed field on blur, confirms inline, and skips unchanged fields", async () => {
     const onSetDisplayName = vi.fn().mockResolvedValue(undefined);
-    renderAccounts(vi.fn(), { onSetDisplayName, accounts: [{ ...account, displayName: "Joel Reed" }] });
+    renderAccounts(vi.fn(), { onSetDisplayName, accounts: [{ ...account, displayName: "Sam Rivera" }] });
     const input = screen.getByRole("textbox", { name: `Sender Name for ${account.email}` });
     const status = within(input.closest("form")!).getByRole("status");
 
@@ -85,7 +85,7 @@ describe("mail account settings", () => {
   it("shows the nickname and its initial while retaining the email and allows clearing it", async () => {
     const onSetNickname = vi.fn().mockResolvedValue(undefined);
     const { container } = renderAccounts(vi.fn(), {
-      onSetNickname, accounts: [{ ...account, nickname: "Personal", displayName: "Joel Reed" }],
+      onSetNickname, accounts: [{ ...account, nickname: "Personal", displayName: "Sam Rivera" }],
     });
     expect(screen.getByText("Personal", { selector: "strong" })).toBeVisible();
     expect(container.querySelector(".account-card-avatar")).toHaveTextContent("P");

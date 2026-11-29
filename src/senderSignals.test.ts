@@ -554,12 +554,12 @@ describe("trust signals from the user's own history", () => {
 
   describe("a name that doesn't match the address it was sent from", () => {
     const link = (url: string) => analyzeLinks(`<p><a href="${url}">Open</a></p>`);
-    const unsafe = (overrides: Partial<TrustInput>) => input({ trust: { ...verified, fromDomain: "botmd.io" }, ...overrides });
+    const unsafe = (overrides: Partial<TrustInput>) => input({ trust: { ...verified, fromDomain: "mailer.example" }, ...overrides });
     const nameLinks = (value: TrustInput) => trustReport(value).rows.filter((finding) => finding.key === "name-sender");
     const fixtureA = (overrides: Partial<TrustInput> = {}) => unsafe({
-      sender: "SendGrid <noreply@botmd.io>",
+      sender: "SendGrid <noreply@mailer.example>",
       bulk: true,
-      links: link("http://url1106.botmd.io/ls/click?upn=abc"),
+      links: link("http://url1106.mailer.example/ls/click?upn=abc"),
       ...overrides,
     });
 
@@ -568,7 +568,7 @@ describe("trust signals from the user's own history", () => {
       expect(report.summary).toBe("careful");
       expect(nameLinks(fixtureA())).toMatchObject([{
         tone: "warning", kind: "impersonation", strong: true, title: "Name doesn't match the sender",
-        detail: "“SendGrid” · sent from botmd.io",
+        detail: "“SendGrid” · sent from mailer.example",
       }]);
       expect(report.rows.some((finding) => finding.kind === "history" && finding.title === "First email from this address")).toBe(true);
     });
@@ -585,7 +585,7 @@ describe("trust signals from the user's own history", () => {
 
     it("caps the sites listed", () => {
       const html = ["a", "b", "c", "d", "e"].map((name) => `<a href="https://${name}.example/">x</a>`).join("");
-      expect(nameLinks(fixtureA({ links: analyzeLinks(html) }))[0].detail).toBe("“SendGrid” · sent from botmd.io, links open a.example, b.example, c.example (and 2 more)");
+      expect(nameLinks(fixtureA({ links: analyzeLinks(html) }))[0].detail).toBe("“SendGrid” · sent from mailer.example, links open a.example, b.example, c.example (and 2 more)");
     });
 
     it("stays quiet when the name relates to the address or any link host", () => {
@@ -607,8 +607,8 @@ describe("trust signals from the user's own history", () => {
       expect(nameLinks(platformer)).toMatchObject([{ detail: "“Platformer” · sent from substack.example, links open platformer.example" }]);
       const local = input({ sender: "Platformer <platformer@substack.example>", trust: { ...verified, fromDomain: "substack.example" }, links: link("https://platformer.example/p/1") });
       expect(nameLinks(local)).toEqual([]);
-      const footer = fixtureA({ links: analyzeLinks('<a href="http://url1106.botmd.io/ls/click?upn=abc">Confirm</a><a href="https://sendgrid.example/unsub">Unsubscribe</a>') });
-      expect(nameLinks(footer)).toMatchObject([{ detail: "“SendGrid” · sent from botmd.io, links open sendgrid.example" }]);
+      const footer = fixtureA({ links: analyzeLinks('<a href="http://url1106.mailer.example/ls/click?upn=abc">Confirm</a><a href="https://sendgrid.example/unsub">Unsubscribe</a>') });
+      expect(nameLinks(footer)).toMatchObject([{ detail: "“SendGrid” · sent from mailer.example, links open sendgrid.example" }]);
     });
 
     it("stays quiet for an established, acquainted, or confirmed sender", () => {
@@ -616,17 +616,17 @@ describe("trust signals from the user's own history", () => {
       expect(nameLinks(fixtureA({ familiarity: { ...stranger, sentCount: 2 } }))).toEqual([]);
       expect(nameLinks(fixtureA({ familiarity: { ...stranger, contactName: "SendGrid" } }))).toEqual([]);
       expect(nameLinks(fixtureA({ familiarity: null }))).toEqual([]);
-      const pattern: SenderDeliveryPattern = { ...confirmedPattern, senderEmail: "noreply@botmd.io", replyTo: null, linkOrigins: ["http://url1106.botmd.io"] };
+      const pattern: SenderDeliveryPattern = { ...confirmedPattern, senderEmail: "noreply@mailer.example", replyTo: null, linkOrigins: ["http://url1106.mailer.example"] };
       const confirmed = fixtureA({ messageId: "m1", familiarity: { ...stranger, deliveryPatterns: [pattern] } });
       expect(nameLinks(confirmed)).toEqual([]);
       expect(nameLinks({ ...confirmed, messageId: pattern.sourceMessageId })).toEqual([]);
     });
 
     it("skips names with nothing to compare and messages with no links", () => {
-      expect(nameLinks(fixtureA({ sender: "山田太郎 <noreply@botmd.io>" }))).toEqual([]);
-      expect(nameLinks(fixtureA({ sender: "J R <noreply@botmd.io>" }))).toEqual([]);
-      expect(nameLinks(fixtureA({ sender: "Support Team <noreply@botmd.io>" }))).toEqual([]);
-      expect(nameLinks(fixtureA({ sender: "<noreply@botmd.io>" }))).toEqual([]);
+      expect(nameLinks(fixtureA({ sender: "山田太郎 <noreply@mailer.example>" }))).toEqual([]);
+      expect(nameLinks(fixtureA({ sender: "J R <noreply@mailer.example>" }))).toEqual([]);
+      expect(nameLinks(fixtureA({ sender: "Support Team <noreply@mailer.example>" }))).toEqual([]);
+      expect(nameLinks(fixtureA({ sender: "<noreply@mailer.example>" }))).toEqual([]);
       expect(nameLinks(fixtureA({ links: analyzeLinks("<p>No links</p>") }))).toEqual([]);
     });
   });

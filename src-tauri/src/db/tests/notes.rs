@@ -2053,7 +2053,7 @@ fn existing_daily_meeting_links_resolve_the_meeting_note_without_rewriting_notes
         )
         .unwrap();
     let body = format!(
-        "## Meetings\n\n- [10:00 am]({}) met with chris@pagepro.co, hector@codehesion.co.za, Ciapka, Mark, Nils Löwe, Miguel Muñoz, harley@coderpush.com, Hector Beyers, MEng for [[{}|Forum]]\n",
+        "## Meetings\n\n- [10:00 am]({}) met with chris@alpha.example, hector@beta.example, Alder, Mark, Nora Löwen, Marco Muñiz, harley@gamma.example, Hana Beck, MEng for [[{}|Forum]]\n",
         event.href().unwrap(),
         meeting.title
     );

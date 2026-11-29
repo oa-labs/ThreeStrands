@@ -472,7 +472,7 @@ describe("AgentsWorkspace", () => {
           threadId: "t-task",
           threadRevision: "2026-11-15T00:00:00Z",
           threadSubject: "Re: Data Quality Resources",
-          threadSender: "Carolyn Casavan <carolyn@example.com>",
+          threadSender: "Carol Vance <carolyn@example.com>",
           threadLastReceivedAt: "2026-11-15T00:00:00Z",
           threadSnippet: "Guidance attached",
           threadUnread: true,

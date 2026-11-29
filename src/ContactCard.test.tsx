@@ -90,15 +90,15 @@ describe("ContactCard",()=>{
   });
 
   it("shows the contact URL as a text hyperlink after the address and leaves out the about text",()=>{
-    const brian:ContactProfile={...bob,displayName:"Brian Anderson",role:"Vice President of IT",location:"3443 N. Central Ave., Phoenix, AZ 85012",links:["https://upwardprojects.com"],bio:"Runs the quarterly IT steering review."};
+    const brian:ContactProfile={...bob,displayName:"Pat Morgan",role:"Vice President of IT",location:"100 Main St., Springfield, ZZ 00000",links:["https://client.example"],bio:"Runs the quarterly IT steering review."};
     render(<Host initial={brian}/>);
     expect(screen.queryByText("Runs the quarterly IT steering review.")).not.toBeInTheDocument();
-    const address=screen.getByText("3443 N. Central Ave., Phoenix, AZ 85012");
-    const link=screen.getByRole("link",{name:"upwardprojects.com"});
-    expect(link).toHaveAttribute("href","https://upwardprojects.com");
+    const address=screen.getByText("100 Main St., Springfield, ZZ 00000");
+    const link=screen.getByRole("link",{name:"client.example"});
+    expect(link).toHaveAttribute("href","https://client.example");
     expect(address.compareDocumentPosition(link)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(link);
-    expect(openUrl).toHaveBeenCalledWith("https://upwardprojects.com");
+    expect(openUrl).toHaveBeenCalledWith("https://client.example");
   });
 
   it("says when a keep-in-touch reminder is due and stays quiet otherwise",()=>{

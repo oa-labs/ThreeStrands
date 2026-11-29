@@ -789,7 +789,7 @@ fn sender_display_name_can_be_saved_cleared_and_cannot_inject_headers() {
     let database = database();
     database.adopt_account("you@gmail.com").unwrap();
     database
-        .set_account_display_name("you@gmail.com", Some("  Joel Reed  "))
+        .set_account_display_name("you@gmail.com", Some("  Sam Rivera  "))
         .unwrap();
     assert_eq!(
         database
@@ -798,7 +798,7 @@ fn sender_display_name_can_be_saved_cleared_and_cannot_inject_headers() {
             .unwrap()
             .display_name
             .as_deref(),
-        Some("Joel Reed")
+        Some("Sam Rivera")
     );
 
     assert!(database
@@ -829,14 +829,14 @@ fn account_nicknames_are_optional_validated_and_independent_of_sender_names() {
         .nickname
         .is_none());
     database
-        .set_account_display_name("you@gmail.com", Some("Joel Reed"))
+        .set_account_display_name("you@gmail.com", Some("Sam Rivera"))
         .unwrap();
     database
         .set_account_nickname("you@gmail.com", Some("  Work  "))
         .unwrap();
     let account = database.get_account("you@gmail.com").unwrap().unwrap();
     assert_eq!(account.nickname.as_deref(), Some("Work"));
-    assert_eq!(account.display_name.as_deref(), Some("Joel Reed"));
+    assert_eq!(account.display_name.as_deref(), Some("Sam Rivera"));
     // Reconnecting preserves the private label.
     assert_eq!(
         database

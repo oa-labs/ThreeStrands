@@ -11,8 +11,8 @@ const splitInbox: SplitInbox = {
   id: "upward",
   name: "Upward",
   matchKind: "domain",
-  matchValue: "upwardprojects.com",
-  accountId: "joelreed@openarc.net",
+  matchValue: "client.example",
+  accountId: "work@example.com",
   sortOrder: 0,
   createdAt: "2026-09-30T12:00:00Z",
 };
@@ -58,7 +58,7 @@ describe("split inbox settings cards", () => {
     expect(content?.firstElementChild).toHaveClass("account-card-identity");
     expect(card.querySelector(".account-card-avatar")).toBeNull();
     expect(within(card).getByRole("textbox", { name: "Name for Upward" })).toHaveValue("Upward");
-    expect(card).toHaveTextContent("Sending domain: upwardprojects.com — joelreed@openarc.net");
+    expect(card).toHaveTextContent("Sending domain: client.example — work@example.com");
     expect(within(card).getByRole("button", { name: "Delete" })).toBeInTheDocument();
   });
 

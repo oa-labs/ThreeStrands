@@ -475,7 +475,7 @@ fn stored_addresses_yield_nothing_for_values_without_one_clear_address() {
 #[test]
 fn queue_is_durable_unique_and_cancel_restores_the_snapshot() {
     let db = database();
-    db.set_account_display_name("you@example.com", Some("Joel Reed"))
+    db.set_account_display_name("you@example.com", Some("Sam Rivera"))
         .unwrap();
     let d = saved(&db);
     let item = db
@@ -496,7 +496,7 @@ fn queue_is_durable_unique_and_cancel_restores_the_snapshot() {
             .from()
             .and_then(|from| from.first())
             .and_then(|from| from.name()),
-        Some("Joel Reed")
+        Some("Sam Rivera")
     );
     assert!(item.deadline > unix_millis());
     assert_eq!(
@@ -2401,7 +2401,7 @@ fn mime_preserves_unicode_attachments_and_reply_headers() {
         inline: false,
         content_id: None,
     });
-    let raw = build_mime(&d, &[], Some("Joel Reed"), None, "test-id", &root).unwrap();
+    let raw = build_mime(&d, &[], Some("Sam Rivera"), None, "test-id", &root).unwrap();
     let parsed = MessageParser::default().parse(&raw).unwrap();
     assert_eq!(parsed.message_id(), Some("test-id@threestrands.local"));
     assert_eq!(
@@ -2409,7 +2409,7 @@ fn mime_preserves_unicode_attachments_and_reply_headers() {
             .from()
             .and_then(|from| from.first())
             .and_then(|from| from.name()),
-        Some("Joel Reed")
+        Some("Sam Rivera")
     );
     assert_eq!(
         parsed
@@ -2583,7 +2583,7 @@ fn build_mime_defaults_to_the_account_address_and_threestrands_domain() {
     let raw = build_mime(
         &d,
         &identities,
-        Some("Joel Reed"),
+        Some("Sam Rivera"),
         None,
         "op-2",
         Path::new("/unused"),
@@ -2592,7 +2592,7 @@ fn build_mime_defaults_to_the_account_address_and_threestrands_domain() {
     let parsed = MessageParser::default().parse(&raw).unwrap();
     let from = parsed.from().and_then(|f| f.first()).unwrap();
     assert_eq!(from.address(), Some(d.account.as_str()));
-    assert_eq!(from.name(), Some("Joel Reed"));
+    assert_eq!(from.name(), Some("Sam Rivera"));
     assert_eq!(parsed.message_id(), Some("op-2@threestrands.local"));
 }
 

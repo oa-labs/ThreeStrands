@@ -1162,7 +1162,7 @@ it("refreshes the open conversation when its inbox row receives a sent reply", a
   });
   vi.spyOn(mailClient, "listAccounts").mockImplementation(async () =>
     (await originalListAccounts()).map((account) => account.email === "demo@example.com"
-      ? { ...account, displayName: "Joel Reed" }
+      ? { ...account, displayName: "Sam Rivera" }
       : account),
   );
   vi.spyOn(mailClient, "listThreadsPage").mockImplementation(async (...args) => {
@@ -1210,7 +1210,7 @@ it("refreshes the open conversation when its inbox row receives a sent reply", a
     const bodies = screen.getAllByTestId("message-body") as HTMLIFrameElement[];
     expect(bodies.some((body) => body.srcdoc.includes("Sent reply body"))).toBe(true);
   });
-  expect(screen.getByText("Joel Reed", { selector: ".address-name" })).toBeInTheDocument();
+  expect(screen.getByText("Sam Rivera", { selector: ".address-name" })).toBeInTheDocument();
 });
 
 it("keeps an unsaved reply mounted when a refresh changes its conversation placement", async () => {

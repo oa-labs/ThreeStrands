@@ -950,17 +950,17 @@ describe("ThreadAssist", () => {
     // A meeting with only the user names no one.
     expect(participantsText(["joel@example.com"], ["joel@example.com"])).toBe("");
     // The AI may name the user as the conversation does, without an address.
-    expect(participantsText(["Carolyn Casavan", "Joel Reed"], ["joel@example.com"], ["joel reed"])).toBe("Carolyn Casavan and you");
+    expect(participantsText(["Carol Vance", "Sam Rivera"], ["joel@example.com"], ["sam rivera"])).toBe("Carol Vance and you");
     // A bare name only matches a whole name; an address is matched by address alone.
-    expect(participantsText(["Joel Reedy", "joel.reed@other.example"], ["joel@example.com"], ["Joel Reed"])).toBe("Joel Reedy and joel.reed@other.example");
+    expect(participantsText(["Sam Riveras", "sam.rivera@other.example"], ["joel@example.com"], ["Sam Rivera"])).toBe("Sam Riveras and sam.rivera@other.example");
   });
 
   it("learns the user's names from their own addresses in the conversation", () => {
     expect(ownNamesIn([
-      { sender: "Carolyn Casavan <carolyn@example.com>", recipients: ["Joel Reed <JOEL@example.com>"], cc: ["Sam <sam@example.com>"] },
-      { sender: "joel@example.com", recipients: ["Carolyn Casavan <carolyn@example.com>"] },
-      { sender: "Joel R. <joel@example.com>", recipients: [] },
-    ], ["joel@example.com"])).toEqual(["Joel Reed", "Joel R."]);
+      { sender: "Carol Vance <carolyn@example.com>", recipients: ["Sam Rivera <JOEL@example.com>"], cc: ["Sam <sam@example.com>"] },
+      { sender: "joel@example.com", recipients: ["Carol Vance <carolyn@example.com>"] },
+      { sender: "Sam R. <joel@example.com>", recipients: [] },
+    ], ["joel@example.com"])).toEqual(["Sam Rivera", "Sam R."]);
   });
 
   it("says what a suggestion may have wrong, from the AI's note or what the app can tell", () => {

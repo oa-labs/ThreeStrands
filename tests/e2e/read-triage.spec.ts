@@ -595,7 +595,7 @@ test("saves an independent sender name for each account", async ({ page }) => {
   await settings.getByRole("button", { name: "Gmail", exact: true }).click();
 
   const personalName = settings.getByRole("textbox", { name: "Sender name for demo@example.com" });
-  await personalName.fill("Joel Reed");
+  await personalName.fill("Sam Rivera");
   await personalName.press("Enter");
   await expect(personalName.locator("xpath=ancestor::form").getByRole("status")).toHaveText(/Saved/);
 
@@ -605,12 +605,12 @@ test("saves an independent sender name for each account", async ({ page }) => {
   await workName.blur();
   await expect(workName.locator("xpath=ancestor::form").getByRole("status")).toHaveText(/Saved/);
 
-  await expect(personalName).toHaveValue("Joel Reed");
+  await expect(personalName).toHaveValue("Sam Rivera");
   await expect(workName).toHaveValue("Joel at Work");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
   await settings.getByRole("button", { name: "Mail Accounts", exact: true }).click();
-  await expect(settings.getByRole("textbox", { name: "Sender name for demo@example.com" })).toHaveValue("Joel Reed");
+  await expect(settings.getByRole("textbox", { name: "Sender name for demo@example.com" })).toHaveValue("Sam Rivera");
   await expect(settings.getByRole("textbox", { name: "Sender name for demo-2@example.com" })).toHaveValue("Joel at Work");
 });
 

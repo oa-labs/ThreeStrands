@@ -100,15 +100,15 @@ fn contact_suggestions_match_email_prefixes_display_names_and_domains() {
         "body",
     );
     sent.from = "you@example.com".into();
-    sent.to = vec!["Kristen Hammett <khammett@carsonwealth.com>".into()];
+    sent.to = vec!["Kendra Hallett <khallett@cascadewealth.example>".into()];
     database.upsert_thread("you@example.com", &[sent]).unwrap();
 
-    for query in ["kham", "Kristen", "hammett", "CARS", "wealth"] {
+    for query in ["khal", "Kendra", "hallett", "CASC", "wealth"] {
         let matches = database
             .list_contact_suggestions("you@example.com", query, 10)
             .unwrap();
         assert_eq!(matches.len(), 1, "query {query:?} should match");
-        assert_eq!(matches[0].email, "khammett@carsonwealth.com");
+        assert_eq!(matches[0].email, "khallett@cascadewealth.example");
     }
 }
 

@@ -155,14 +155,14 @@ describe("MessageCard", () => {
     it("puts 'and' before the final recipient and rejoins a display name split at its comma", () => {
       const { container } = render(<MessageCard
         message={{ ...message, recipients: [
-          "Joel Reed <joel@example.com>",
-          '"Bates',
-          'Daniel R" <daniel@example.com>',
-          "Cara Cenfetelli <cara@example.com>",
+          "Sam Rivera <joel@example.com>",
+          '"Moss',
+          'Dana R" <daniel@example.com>',
+          "Cara Fenwick <cara@example.com>",
         ] }}
         isExpanded {...stableProps}
       />);
-      expect(names(container)).toEqual(["Joel Reed", "Bates, Daniel R", "Cara Cenfetelli"]);
+      expect(names(container)).toEqual(["Sam Rivera", "Moss, Dana R", "Cara Fenwick"]);
       expect(Array.from(line(container).children).map((recipient) =>
         Array.from(recipient.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)?.textContent ?? "",
       )).toEqual(["", ", ", ", and "]);
@@ -576,18 +576,18 @@ describe("MessageCard", () => {
 
     it("shows a name that doesn't match the sender in the banner and trusts the exact delivery from it", async () => {
       let patterns: SenderDeliveryPattern[] = [];
-      const unmatched = { ...message, sender: "SendGrid <noreply@botmd.io>", bodyHtml: '<p><a href="http://url1106.botmd.io/ls/click?upn=1">Confirm My Industry</a></p>' };
-      const trust = { ...verified, fromDomain: "botmd.io" };
+      const unmatched = { ...message, sender: "SendGrid <noreply@mailer.example>", bodyHtml: '<p><a href="http://url1106.mailer.example/ls/click?upn=1">Confirm My Industry</a></p>' };
+      const trust = { ...verified, fromDomain: "mailer.example" };
       const familiarity = { ...stranger, receivedBefore: false, firstReceivedAt: null };
       reads({ ...familiarity, deliveryPatterns: [] }, trust).familiarity.mockImplementation(async () => ({ ...familiarity, deliveryPatterns: patterns }));
       const confirm = vi.spyOn(mailClient, "confirmSenderDelivery").mockImplementation(async () => {
-        patterns = [{ id: "feedback", senderEmail: "noreply@botmd.io", replyTo: null, linkOrigins: ["http://url1106.botmd.io"], authenticated: true, sourceMessageId: message.id, confirmedAt: "2026-10-27T12:00:00Z" }];
+        patterns = [{ id: "feedback", senderEmail: "noreply@mailer.example", replyTo: null, linkOrigins: ["http://url1106.mailer.example"], authenticated: true, sourceMessageId: message.id, confirmedAt: "2026-10-27T12:00:00Z" }];
       });
       render(<MessageCard message={unmatched} isExpanded {...stableProps} subject="Hello" />);
       const banner = await screen.findByRole("note", { name: "Be careful" });
       expect(banner).toHaveTextContent("Name doesn't match the sender");
       fireEvent.click(within(banner).getByRole("button", { name: "Trust this sender" }));
-      expect(confirm).toHaveBeenCalledWith("m1", ["http://url1106.botmd.io"]);
+      expect(confirm).toHaveBeenCalledWith("m1", ["http://url1106.mailer.example"]);
       await waitFor(() => expect(screen.queryByRole("note", { name: "Be careful" })).not.toBeInTheDocument());
     });
 

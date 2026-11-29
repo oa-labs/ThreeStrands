@@ -1557,15 +1557,15 @@ mod tests {
     fn user_names_come_from_the_account_then_the_users_own_messages() {
         let mine = vec!["joel@example.com".to_string()];
         let names = user_names(
-            ["Joel Reed", " ", "joel@example.com", "joel reed"],
+            ["Sam Rivera", " ", "joel@example.com", "sam rivera"],
             [
-                "Joel R. <JOEL@example.com>",
+                "Sam R. <JOEL@example.com>",
                 "Ashlyn Park <ashlyn@example.com>",
-                "\"Reed, Joel\" <joel@example.com>",
+                "\"Rivera, Sam\" <joel@example.com>",
             ],
             &mine,
         );
-        assert_eq!(names, vec!["Joel Reed", "Joel R.", "Reed, Joel"]);
+        assert_eq!(names, vec!["Sam Rivera", "Sam R.", "Rivera, Sam"]);
         let many: Vec<String> = (0..MAX_PROMPT_USER_NAMES + 3)
             .map(|index| format!("Name {index}"))
             .collect();
