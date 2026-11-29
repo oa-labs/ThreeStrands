@@ -136,9 +136,9 @@ describe("MeetingScheduler", () => {
       rangeStart: range.query!.start, rangeEnd: searchedRange(range.query!).end, maxPerDay: SLOTS_PER_DAY,
       preferences: { ...preferences, defaultDurationMinutes: 45 },
     });
-    expect(screen.getByText("Eastern Time · assumed")).toHaveAccessibleDescription("The email didn’t specify a time zone, so these times use your availability time zone.");
+    expect(screen.queryByText(/assumed/i)).not.toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Meeting Length" })).toHaveValue("45");
-    // The time zone and the ways to narrow the times come before the times; the reply is the main action.
+    // The ways to narrow the times come before the times; the reply is the main action.
     const hours = screen.getByRole("group", { name: "Part of the day" });
     expect(hours.compareDocumentPosition(screen.getByRole("group", { name: "Open times" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(hours).getByRole("button", { name: "Any Time" })).toHaveAttribute("aria-pressed", "true");
@@ -165,6 +165,14 @@ describe("MeetingScheduler", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Meeting Length" }), { target: { value: "60" } });
     await waitFor(() => expect(find).toHaveBeenLastCalledWith(expect.objectContaining({ preferences: { ...preferences, defaultDurationMinutes: 60 } })));
     expect(screen.getByRole("combobox", { name: "Meeting Length" })).toHaveValue("60");
+  });
+
+  it("does not show an assumed time zone line on a specific-time suggestion", async () => {
+    vi.spyOn(mailClient, "checkProposedTime").mockResolvedValue({ status: "free", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    renderScheduler({ ...specific, timeZoneAssumed: true });
+    expect(await screen.findByText("You’re free")).toBeInTheDocument();
+    expect(screen.queryByText(/assumed/i)).not.toBeInTheDocument();
   });
 
   it("does not check anything without a connected calendar", () => {
@@ -335,7 +343,12 @@ describe("MeetingScheduler", () => {
       expect(screen.getByRole("combobox", { name: "Hours" })).toHaveValue("lunch");
       fireEvent.change(screen.getByRole("combobox", { name: "Hours" }), { target: { value: "work" } });
       await waitFor(() => expect(find).toHaveBeenLastCalledWith(expect.objectContaining({ preferences: expect.objectContaining({ workingWindows: preferences.workingWindows }) })));
-      fireEvent.click(screen.getByRole("button", { name: "Use Automatic Hours" }));
+      const resetButton = screen.getByRole("button", { name: "Use Automatic Hours" });
+      expect(resetButton).toHaveAccessibleDescription(/Clears your manual choice for this message/);
+      const tooltipAnchor = resetButton.closest(".tooltip-anchor");
+      expect(tooltipAnchor).toHaveClass("tooltip-bottom-start");
+      expect(within(tooltipAnchor as HTMLElement).getByRole("tooltip")).toHaveTextContent("Return to automatic hours");
+      fireEvent.click(resetButton);
       await waitFor(() => expect(find).toHaveBeenLastCalledWith(expect.objectContaining({ preferences: expect.objectContaining({ defaultDurationMinutes: 60 }) })));
       expect(screen.getByRole("combobox", { name: "Hours" })).toHaveValue("lunch");
     });

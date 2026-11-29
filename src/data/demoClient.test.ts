@@ -1056,7 +1056,7 @@ describe("demoClient offered-time holds", () => {
     const created = await client.createDraft("new", undefined, DEMO_ACCOUNT_ID);
     const saved = await client.saveDraft({ ...created, to: "Stan <stan@example.com>", subject: "Lunch", threadId: "stan-thread", offeredTimes: [lunch] });
     await client.queueDraft(saved.id, saved.revision);
-    expect(await client.listOfferedHolds("stan-thread")).toEqual([], "nothing is held before it leaves");
+    expect(await client.listOfferedHolds("stan-thread"), "nothing is held before it leaves").toEqual([]);
     vi.setSystemTime(new Date("2099-09-20T12:01:00-04:00"));
     await client.listOutbox();
     const [hold] = await client.listOfferedHolds("stan-thread");
