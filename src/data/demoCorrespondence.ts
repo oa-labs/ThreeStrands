@@ -4,13 +4,13 @@ import { defaultSignature } from "../signatures";
 import { previewScheduleChoices } from "../scheduleTimes";
 import type { CorrespondenceClient, Draft, OutboxItem, ScheduledSendReport, ScheduleSelection } from "../correspondence";
 import { plainTextToHtml } from "../richText";
-import type { DraftHandoff, SendingIdentity, ThreadDetail } from "../domain";
+import type { DraftHandoff, OfferedTimeHold, ReleaseOfferedHoldsRequest, SendingIdentity, ThreadDetail } from "../domain";
 import { queuedMessage } from "../queuedReplies";
 import { parseAddress, splitAddressList } from "../emailAddress";
 
 const key = "threestrands.demoCorrespondence";
 const inlineImages = new Map<string, string>();
-type Store = { drafts: Draft[]; outbox: OutboxItem[]; summaries?: ScheduledSendReport[]; discarded?: Draft[]; handoffs?: Record<string, string> };
+type Store = { drafts: Draft[]; outbox: OutboxItem[]; summaries?: ScheduledSendReport[]; discarded?: Draft[]; handoffs?: Record<string, string>; holds?: OfferedTimeHold[] };
 const previewOwner = "00000000-0000-4000-8000-000000000001";
 function read(): Store {
   const saved = localStorage.getItem(key);
@@ -30,18 +30,71 @@ function draft(store: Store, id: string) {
   if (!result) throw new Error("Draft no longer exists");
   return result;
 }
+/** How long a sent reply's offered times stay held, as natively. */
+const HOLD_DAYS = 7;
+/** Holds a sent message's offered times, as the native send does. */
+function recordHolds(store: Store, item: OutboxItem) {
+  const times = item.draft.offeredTimes ?? [];
+  const conversation = item.draft.threadId ?? `outbox-${item.id}`;
+  const recipients = splitAddressList(item.draft.to).map(parseAddress)
+    .filter((person) => person.email)
+    .map((person) => ({ email: person.email.toLowerCase(), name: person.name && person.name !== person.email ? person.name : null }));
+  const offeredAt = Date.now();
+  for (const time of times) {
+    const id = `${item.id}|${time.start}|${time.end}`;
+    if (!recipients.length || Date.parse(time.end) <= offeredAt || store.holds?.some((hold) => hold.id === id)) continue;
+    store.holds = [...(store.holds ?? []), {
+      id, accountId: item.draft.account, threadId: conversation, recipients, start: time.start, end: time.end,
+      offeredAt: new Date(offeredAt).toISOString(), expiresAt: new Date(offeredAt + HOLD_DAYS * 86_400_000).toISOString(),
+    }];
+  }
+}
+function leaves(store: Store, item: OutboxItem) {
+  item.state = "sent";
+  recordHolds(store, item);
+}
 function tick(store: Store) {
   store.outbox.forEach((item) => {
     if (item.state === "scheduled" && item.deadline < Date.now() - 60_000) item.state = "overdue";
-    if (item.state === "scheduled" && item.deadline <= Date.now() && navigator.onLine) item.state = "sent";
+    if (item.state === "scheduled" && item.deadline <= Date.now() && navigator.onLine) leaves(store, item);
     if (item.schedule && item.schedule.report.state !== item.state) {
       item.schedule.report.state = item.state; item.schedule.report.reportRevision++; item.schedule.report.statusChangedAt = Date.now();
     }
   });
   if (navigator.onLine) store.outbox.forEach((item) => {
-    if (item.state === "undo_pending" && item.deadline <= Date.now()) item.state = "sent";
+    if (item.state === "undo_pending" && item.deadline <= Date.now()) leaves(store, item);
   });
   write(store);
+}
+
+const activeHold = (hold: OfferedTimeHold, now = Date.now()) =>
+  !hold.releasedAt && Date.parse(hold.expiresAt) > now && Date.parse(hold.end) > now;
+
+/** The preview's active offered-time holds, earliest first. */
+export function demoActiveHolds(): OfferedTimeHold[] {
+  const store = read(); tick(store);
+  return (store.holds ?? []).filter((hold) => activeHold(hold)).sort((left, right) => left.start.localeCompare(right.start));
+}
+
+/** Releases a conversation's holds, marking overlaps elsewhere on a booking, as natively. */
+export function demoReleaseHolds(request: ReleaseOfferedHoldsRequest): OfferedTimeHold[] {
+  const store = read();
+  const now = Date.now();
+  const released: OfferedTimeHold[] = [];
+  for (const hold of store.holds ?? []) {
+    if (!activeHold(hold, now)) continue;
+    if (hold.threadId === request.threadId) {
+      if (request.holdIds && !request.holdIds.includes(hold.id)) continue;
+      hold.releasedAt = new Date(now).toISOString();
+      hold.releaseReason = request.reason;
+      released.push(structuredClone(hold));
+    } else if (request.reason === "booked" && request.event
+      && Date.parse(hold.start) < Date.parse(request.event.end) && Date.parse(hold.end) > Date.parse(request.event.start)) {
+      hold.conflict = { ...request.event };
+    }
+  }
+  write(store);
+  return released;
 }
 function cancel(id: string, recover = false) {
   const store = read(); tick(store);

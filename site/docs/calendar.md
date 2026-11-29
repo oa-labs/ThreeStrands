@@ -34,6 +34,8 @@ Find Times works without AI, using your calendar and working hours. Connect a ca
 4. While reading, click **Draft Reply With N Times** (matching the number of checked options) to start a reply. While composing, use **Insert N Times**.
 5. Review the wording and recipients before sending.
 
+Once the reply is sent, ThreeStrands holds the times it offered for seven days. Holds stay in ThreeStrands, and on your other devices when sync is on; they are never added to your calendar. When you find times in another conversation, a held time shows **Offered to** and who you offered it to, and other times are suggested first; you can still check it and offer it again. The conversation you offered the times in shows **Holding N times for …** with **Release**, and its ⋯ menu releases one time at a time. Adding the meeting to your calendar from the conversation releases its held times. If another meeting now overlaps a held time, the card says so and offers to release it.
+
 ### Adjust Dates and Times {#adjust-dates-and-times}
 
 Choose **Mornings** or **Afternoons** to narrow the slots, **Later** for the following week, or **Show N More** for additional times (including later days) from the same search. When the email names days, such as "Tuesday or Thursday", only those days are offered; **Show All Days** shows the rest. With an AI provider and **Writing** enabled under **Show AI In**, Find Times reads the conversation and draft to understand requests such as “next week.” Type “Thursday or Friday afternoon” and click **Adjust** to change the search.

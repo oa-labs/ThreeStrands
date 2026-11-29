@@ -21,6 +21,7 @@ export function SlotDayToggle({
   slot,
   timeZone,
   warning = null,
+  held = null,
   open,
   onToggle,
   leading,
@@ -34,6 +35,8 @@ export function SlotDayToggle({
   slot: DaySlot | null;
   timeZone: string;
   warning?: string | null;
+  /** The time was already offered in another conversation: a short chip, with everyone in its description. */
+  held?: { label: string; description: string } | null;
   open: boolean;
   onToggle(): void;
   leading?: ReactNode;
@@ -53,14 +56,17 @@ export function SlotDayToggle({
         className="meeting-slot-day"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
+        aria-describedby={held ? `${id}-held` : undefined}
         title="Show this day on your calendar"
         onClick={onToggle}
       >
         <span>{label}</span>
         {warning ? <span className="meeting-slot-warning">{warning}</span> : null}
+        {held ? <span className="meeting-slot-warning" title={held.description}>{held.label}</span> : null}
         <ChevronDown className="meeting-slot-chevron" size={ICON_SIZE.sm} aria-hidden="true" />
       </button> : <span className="meeting-slot-day meeting-slot-day-static"><span>{label}</span></span>}
     </div>
+    {held ? <span id={`${id}-held`} className="sr-only">{held.description}</span> : null}
     {children}
     {slot && open ? <SlotDayPreview id={id} slot={slot} timeZone={timeZone} events={events} context={context} /> : null}
   </div>;

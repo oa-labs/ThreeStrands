@@ -172,6 +172,9 @@ pub struct AvailabilityCandidate {
     pub start: String,
     pub end: String,
     pub status: String,
+    /// Other conversations this time was already offered in, while held.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<crate::db::offered_holds::HeldBy>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,6 +342,10 @@ pub struct FindAvailabilityRequest {
     /// beside every busy interval, not only beside events with a location.
     #[serde(default)]
     pub in_person: bool,
+    /// The conversation the search is for. Its own offered times are not
+    /// marked as held.
+    #[serde(default)]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

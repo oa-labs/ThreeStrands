@@ -28,6 +28,47 @@ pub struct Attachment {
     #[serde(default)]
     pub content_id: Option<String>,
 }
+/// A meeting time a draft offers, as RFC 3339 instants. Recorded when the
+/// draft's times are drafted or inserted from the meeting card; a hold is
+/// created for each only once the message is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedTime {
+    pub start: String,
+    pub end: String,
+}
+
+/// Validates, normalizes to UTC, and de-duplicates offered times, keeping
+/// the first `MAX_OFFERED_TIMES_PER_DRAFT`.
+pub(crate) fn normalized_offered_times(times: &[OfferedTime]) -> Result<Vec<OfferedTime>, String> {
+    use crate::meeting_policy::MAX_OFFERED_TIMES_PER_DRAFT;
+    let mut result: Vec<OfferedTime> = Vec::new();
+    for time in times {
+        let parse = |value: &str| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .map(|value| value.with_timezone(&chrono::Utc))
+                .map_err(|_| "Offered times must be RFC 3339 timestamps".to_string())
+        };
+        let (start, end) = (parse(&time.start)?, parse(&time.end)?);
+        if end <= start {
+            return Err("An offered time must end after it starts".into());
+        }
+        let time = OfferedTime {
+            start: start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            end: end.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        };
+        if !result.contains(&time) {
+            result.push(time);
+        }
+    }
+    if result.len() > MAX_OFFERED_TIMES_PER_DRAFT {
+        return Err(format!(
+            "A message can offer at most {MAX_OFFERED_TIMES_PER_DRAFT} times"
+        ));
+    }
+    Ok(result)
+}
+
 /// A body-free projection for Drafts and Outbox lists. Never used to save or send.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +161,11 @@ pub struct Draft {
     /// when the outbox row becomes `sent` (`Database::finish_linked_task`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completes_task_id: Option<String>,
+    /// Meeting times this draft offers. Each becomes a hold once the message
+    /// is sent (`Database::record_offered_holds_on`), never before, so a
+    /// discarded draft holds nothing. Absent from drafts written before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offered_times: Vec<OfferedTime>,
     pub attachments: Vec<Attachment>,
     pub updated_at: i64,
     /// Set on a draft a save returns, never stored or synced: where its copy
@@ -395,6 +441,7 @@ impl Database {
             forwarded_edit: None,
             follow_up_task_id: None,
             completes_task_id: None,
+            offered_times: vec![],
             attachments: vec![],
             updated_at: unix_millis(),
             server_draft: None,
@@ -637,6 +684,7 @@ impl Database {
             forwarded_edit: None,
             follow_up_task_id: None,
             completes_task_id: None,
+            offered_times: vec![],
             attachments: forward_attachments(&source, &normalized)?,
             updated_at: unix_millis(),
             server_draft: None,
@@ -684,6 +732,11 @@ impl Database {
             draft.forwarded_edit = None;
         }
         draft.follow_up_task_id = draft.follow_up_task_id.or(old.follow_up_task_id);
+        // Offered times only grow: a save from a composer that hasn't seen
+        // them yet must not drop the ones already recorded.
+        let mut offered = old.offered_times;
+        offered.extend(draft.offered_times);
+        draft.offered_times = normalized_offered_times(&offered)?;
         // Unlinking is a deliberate save: the composer clears the field and the
         // clear must stick, so unlike the follow-up link it isn't kept from `old`.
         if draft.subject != old.subject {

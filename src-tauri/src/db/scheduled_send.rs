@@ -354,6 +354,7 @@ impl Database {
                     .optional()?;
                 if after.as_deref() == Some("sent") && before.as_deref() != Some("sent") {
                     Database::finish_linked_tasks_on(tx, id, at)?;
+                    Database::record_offered_holds_on(tx, id, at)?;
                 }
                 record_schedule_report(tx, id, owner, at)?;
             }

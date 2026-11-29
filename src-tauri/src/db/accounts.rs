@@ -325,6 +325,10 @@ impl Database {
                 "DELETE FROM conversation_snoozes WHERE account_id = ?1",
                 [email],
             )?;
+            transaction.execute(
+                "DELETE FROM offered_time_holds WHERE account_id = ?1",
+                [email],
+            )?;
             transaction.execute("DELETE FROM tasks WHERE account_id = ?1", [email])?;
             transaction.execute("DELETE FROM goals WHERE account_id = ?1", [email])?;
             transaction.execute("DELETE FROM sync_state WHERE account_id = ?1", [email])?;

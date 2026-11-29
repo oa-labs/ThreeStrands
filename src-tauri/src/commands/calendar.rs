@@ -563,6 +563,25 @@ pub(crate) async fn create_calendar_event(
         return Err("Choose a calendar where you can create events".into());
     }
     let event = calendar::create_event(config.calendar_account(&account.email), &request).await?;
+    // An event from a conversation books it: its other offered times are
+    // released. The event already exists, so a hold problem never fails it.
+    if let Some(message_id) = request.source_message_id.as_deref() {
+        // Only a timed event can overlap another conversation's held time.
+        let timed = !event.all_day
+            && chrono::DateTime::parse_from_rfc3339(&event.start).is_ok()
+            && chrono::DateTime::parse_from_rfc3339(&event.end).is_ok();
+        let booked = timed.then(|| crate::db::offered_holds::HoldConflict {
+            title: event.title.clone(),
+            start: event.start.clone(),
+            end: event.end.clone(),
+        });
+        if let Err(error) = state
+            .database
+            .release_offered_holds_for_message(message_id, booked.as_ref())
+        {
+            log::warn!(target: "offered_holds", "booking did not release offered times: {error}");
+        }
+    }
     state.database.cache_note_events(
         &event.account_id,
         &[],
@@ -1576,6 +1595,15 @@ pub(crate) async fn find_availability(
         unchecked,
         errors,
     } = coverage;
+    // Times offered in other conversations stay candidates, marked and
+    // ranked after the unheld ones; a hold problem never stops the search.
+    let holds = state
+        .database
+        .held_slots(request.thread_id.as_deref())
+        .unwrap_or_else(|error| {
+            log::warn!(target: "offered_holds", "offered-time holds could not be read: {error}");
+            Vec::new()
+        });
     let candidates = availability::find_candidates_for(
         &request.range_start,
         &request.range_end,
@@ -1585,6 +1613,7 @@ pub(crate) async fn find_availability(
         total,
         request.max_per_day,
         request.in_person,
+        &holds,
     )?;
     Ok(models::AvailabilityResult {
         candidates,
@@ -1593,6 +1622,55 @@ pub(crate) async fn find_availability(
         unchecked_calendars: unchecked,
         errors,
     })
+}
+
+/// Asks to release a conversation's offered-time holds.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReleaseOfferedHoldsRequest {
+    /// The local conversation the holds belong to.
+    pub thread_id: String,
+    /// Only these holds; all of the conversation's when absent.
+    #[serde(default)]
+    pub hold_ids: Option<Vec<String>>,
+    /// `booked` or `manual`.
+    pub reason: String,
+    /// For a booking: the event now on the calendar.
+    #[serde(default)]
+    pub event: Option<crate::db::offered_holds::HoldConflict>,
+}
+
+/// The conversation's active offered-time holds, earliest first. Lapsed holds
+/// are pruned first, so they never show.
+#[tauri::command]
+pub(crate) async fn list_offered_holds(
+    thread_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::db::offered_holds::OfferedTimeHold>> {
+    let database = state.database.clone();
+    crate::run_database_task(move || {
+        database.prune_offered_holds(chrono::Utc::now())?;
+        database.conversation_offered_holds(&thread_id)
+    })
+    .await
+}
+
+/// Releases a conversation's holds and returns the ones released.
+#[tauri::command]
+pub(crate) async fn release_offered_holds(
+    request: ReleaseOfferedHoldsRequest,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::db::offered_holds::OfferedTimeHold>> {
+    let database = state.database.clone();
+    crate::run_database_task(move || {
+        database.release_offered_holds(
+            &request.thread_id,
+            request.hold_ids.as_deref(),
+            &request.reason,
+            request.event.as_ref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]

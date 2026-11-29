@@ -78,6 +78,7 @@ const MIGRATIONS: &[Migration] = &[
     (131, to_v131),
     (132, to_v132),
     (133, to_v133),
+    (134, to_v134),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1612,6 +1613,35 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     Ok(())
 }
 
+fn to_v134(tx: &rusqlite::Transaction) -> Result<(), String> {
+    // Times a sent reply offered, held in ThreeStrands only so the meeting
+    // card can mark them for other conversations. Never written to a calendar.
+    // `thread_id` is the draft's conversation; a new message has none and
+    // keeps the sent message's provider id instead. `replica_dirty` marks a
+    // change made while sync was off, published when it resumes.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS offered_time_holds (
+             id TEXT PRIMARY KEY,
+             account_id TEXT NOT NULL,
+             thread_id TEXT,
+             sent_message_id TEXT,
+             recipients_json TEXT NOT NULL,
+             start_at TEXT NOT NULL,
+             end_at TEXT NOT NULL,
+             offered_at TEXT NOT NULL,
+             expires_at TEXT NOT NULL,
+             released_at TEXT,
+             release_reason TEXT,
+             conflict_json TEXT,
+             replica_dirty INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE INDEX IF NOT EXISTS offered_time_holds_by_thread
+             ON offered_time_holds(account_id, thread_id);",
+    )
+    .map_err(error)?;
+    Ok(())
+}
+
 fn to_v133(tx: &rusqlite::Transaction) -> Result<(), String> {
     // What each finished assistant run asked of the AI provider, per model, so
     // the card can show a run's cost and the settings can project a month.
@@ -2585,6 +2615,8 @@ mod tests {
         "table:meeting_recording_tracks",
         "table:meeting_recording_segments",
         "table:meeting_recording_settings",
+        "table:offered_time_holds",
+        "index:offered_time_holds_by_thread",
     ];
 
     #[test]

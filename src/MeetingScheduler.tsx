@@ -4,7 +4,8 @@ import { CalendarCheck, CalendarPlus, ChevronLeft, ChevronRight, CircleCheck, Ci
 import { type ReactNode, useContext, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { useStableValue } from "./useStableValue";
 import { availabilityKey, readAvailability, rememberAvailabilityView, sameAvailability, storeAvailability, type AvailabilityView } from "./availabilityCache";
-import { IN_PERSON_MEETING_TYPES, type AvailabilityCandidate, type AvailabilityPreferences, type AvailabilityResult, type CoworkerCalendars, type ProposedTimeCheck, type ScheduleEvent } from "./domain";
+import { IN_PERSON_MEETING_TYPES, type AvailabilityCandidate, type AvailabilityPreferences, type AvailabilityResult, type CoworkerCalendars, type OfferedTimeHold, type ProposedTimeCheck, type ReleaseOfferedHoldsRequest, type ScheduleEvent } from "./domain";
+import { announceOfferedHoldsChanged, heldChip, holdPeople, OFFERED_HOLDS_CHANGED, peopleFull, peopleShort } from "./offeredHolds";
 import { findCalendarMatch, findDayMatch, SAME_EVENT_START_TOLERANCE_MINUTES, type CalendarMatch, type EventIdentity } from "./eventMatching";
 import { mailClient } from "./data/client";
 import { breakWarning, cachedEventsInRange, eventsInRange, eventsOnDay } from "./SlotDayPreview";
@@ -104,6 +105,22 @@ function overlaps(event: ScheduleEvent, slot: ScheduleSlot): boolean {
   return !event.allDay && Date.parse(event.start) < Date.parse(slot.end) && Date.parse(event.end) > Date.parse(slot.start);
 }
 
+/** When a held time starts, such as "Thu, Dec 3 · 1:00 PM". */
+function formatHoldTime(hold: Pick<OfferedTimeHold, "start">, timeZone: string): string {
+  const start = new Date(hold.start);
+  const day = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone }).format(start);
+  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone }).format(start);
+  return `${day} · ${time}`;
+}
+
+/** What now sits over a held time: the booking another conversation recorded, or a timed event on the loaded schedule. */
+function heldTimeBooking(hold: OfferedTimeHold, events: readonly ScheduleEvent[], matched: ScheduleEvent | null): string | null {
+  if (hold.conflict) return hold.conflict.title;
+  const event = events.find((candidate) => overlaps(candidate, hold) && candidate.responseStatus !== "declined"
+    && !(matched && sameEvent(candidate, matched)));
+  return event?.title ?? null;
+}
+
 /** "Already on your calendar", with the time when the event sits at another one that day. */
 function addedText(match: CalendarMatch, slot: ScheduleSlot, timeZone: string): string {
   const moved = !match.event.allDay
@@ -167,6 +184,7 @@ export function MeetingScheduler({
   moreActions = [],
   extraActions,
   intoDraft = false,
+  threadId,
 }: {
   plan: SchedulePlan;
   preferences: AvailabilityPreferences;
@@ -194,6 +212,11 @@ export function MeetingScheduler({
   moreActions?: MoreAction[];
   /** The caller's own actions, after the scheduler's, while the event is not on the calendar. */
   extraActions?: ReactNode;
+  /**
+   * The conversation the card is for. Its own offered times are not marked
+   * as held, and the card shows and releases the times it holds.
+   */
+  threadId?: string;
 }) {
   // Searches computed from "now" differ on every render. A date-only
   // invitation names an explicit day and follows any change to that day.
@@ -230,8 +253,38 @@ export function MeetingScheduler({
   useEffect(() => {
     const refresh = () => setAttempt((value) => value + 1);
     window.addEventListener(CALENDAR_AVAILABILITY_CHANGED, refresh);
-    return () => window.removeEventListener(CALENDAR_AVAILABILITY_CHANGED, refresh);
+    // A send, booking, or release changes which times are held.
+    window.addEventListener(OFFERED_HOLDS_CHANGED, refresh);
+    return () => {
+      window.removeEventListener(CALENDAR_AVAILABILITY_CHANGED, refresh);
+      window.removeEventListener(OFFERED_HOLDS_CHANGED, refresh);
+    };
   }, []);
+  // The times this conversation's sent replies offered and still hold.
+  const [holds, setHolds] = useState<OfferedTimeHold[]>([]);
+  const [holdError, setHoldError] = useState("");
+  useEffect(() => {
+    if (!threadId || !calendarConnected) {
+      setHolds([]);
+      return;
+    }
+    let current = true;
+    mailClient.listOfferedHolds(threadId)
+      .then((found) => { if (current) setHolds(found); })
+      // Without them the card still works, just without the held times.
+      .catch(() => { if (current) setHolds([]); });
+    return () => { current = false; };
+  }, [threadId, calendarConnected, attempt]);
+  const releaseHolds = useCallback(async (request: Omit<ReleaseOfferedHoldsRequest, "threadId">) => {
+    if (!threadId) return;
+    setHoldError("");
+    try {
+      await mailClient.releaseOfferedHolds({ threadId, ...request });
+      announceOfferedHoldsChanged();
+    } catch (reason) {
+      setHoldError(`Couldn’t release the held times. ${errorMessage(reason)}`);
+    }
+  }, [threadId]);
   // Callers build the identity on each render; re-check only when its values change.
   const identity = useStableValue(latestIdentity, sameIdentity);
   // Stable across draft edits that do not change the selected calendars.
@@ -297,6 +350,8 @@ export function MeetingScheduler({
           maxPerDay: SLOTS_PER_DAY,
           ...(inPerson ? { inPerson } : {}),
           ...(coworkers ? { coworkers } : {}),
+          // This conversation's own offered times show plainly.
+          ...(threadId ? { threadId } : {}),
         };
         const key = availabilityKey(request);
         rangeKey.current = key;
@@ -313,7 +368,7 @@ export function MeetingScheduler({
     } catch (reason) {
       if (isCurrent()) setState({ phase: "error", message: errorMessage(reason) });
     }
-  }, [bounds, coworkers, identity, durationMinutes, inPerson, preferences, timeZone]);
+  }, [bounds, coworkers, identity, durationMinutes, inPerson, preferences, timeZone, threadId]);
 
   // The user's choices among the shown times outlast the card.
   useEffect(() => {
@@ -373,11 +428,51 @@ export function MeetingScheduler({
   // Reported when the matched event changes, not when the caller's callback does.
   const reportMatch = useEffectEvent((event: ScheduleEvent | null) => onMatchChange?.(event));
   useEffect(() => { reportMatch(matchedEvent); }, [matchedEvent]);
+  // The conversation's event is on the calendar, so it is booked: its held times are released.
+  const releaseBooked = useEffectEvent((event: ScheduleEvent) => {
+    void releaseHolds({ reason: "booked", event: event.allDay ? null : { title: event.title, start: event.start, end: event.end } });
+  });
+  // Once per event and set of holds, so a re-check that finds it again asks nothing more.
+  const bookedRelease = useRef<string | null>(null);
+  const holding = holds.length > 0;
+  const holdIds = holds.map((hold) => hold.id).join("|");
+  useEffect(() => {
+    if (!matchedEvent || !holdIds) return;
+    const key = `${matchedEvent.accountId}|${matchedEvent.id}|${holdIds}`;
+    if (bookedRelease.current === key) return;
+    bookedRelease.current = key;
+    releaseBooked(matchedEvent);
+  }, [matchedEvent, holdIds]);
   // Reported once per distinct search and length, not when the caller's callback changes.
   const reportSearch = useEffectEvent((search: EffectiveSearch) => onSearchChange?.(search));
   useEffect(() => {
     if (query?.kind === "range") reportSearch({ query, durationMinutes, bounds });
   }, [query, durationMinutes, bounds]);
+
+  // Each held time can be released from the ⋯ menu, or all at once from the note.
+  const holdActions = holds.map((hold) => ({ label: `Release ${formatHoldTime(hold, timeZone)}`, onSelect: () => void releaseHolds({ reason: "manual", holdIds: [hold.id] }) }));
+  const loadedEvents = [...(rangeEvents ?? []), ...(state.phase === "specific" ? state.dayEvents ?? [] : [])];
+  const holdNotes = holding || holdError ? <>
+    {holding ? <p className="meeting-scheduler-note" role="note">
+      {(() => {
+        const until = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone })
+          .format(new Date(Math.max(...holds.map((hold) => Date.parse(hold.expiresAt)))));
+        const people = holdPeople(holds);
+        return <span title={`Offered to ${peopleFull(people)}`}>Holding {holds.length === 1 ? "1 time" : `${holds.length} times`} for {peopleShort(people)} until {until}</span>;
+      })()}{" "}
+      <button type="button" className="btn-link" aria-label="Release Held Times" onClick={() => void releaseHolds({ reason: "manual" })}>Release</button>
+    </p> : null}
+    {holds.map((hold) => {
+      const booking = heldTimeBooking(hold, loadedEvents, matchedEvent);
+      if (!booking) return null;
+      const when = formatHoldTime(hold, timeZone);
+      return <p key={hold.id} className="meeting-scheduler-note meeting-slot-conflicting" role="note">
+        <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" /> {when}, which you offered {peopleShort(hold.recipients)}, is now booked: {booking}.{" "}
+        <button type="button" className="btn-link" aria-label={`Release ${when}`} onClick={() => void releaseHolds({ reason: "manual", holdIds: [hold.id] })}>Release</button>
+      </p>;
+    })}
+    {holdError ? <p className="meeting-scheduler-note" role="alert">{holdError}</p> : null}
+  </> : null;
 
   const findOtherTimes = (start: string) => {
     const day = new Date(start);
@@ -450,7 +545,7 @@ export function MeetingScheduler({
       {dayMatch ? <div className="meeting-scheduler-actions">
         {onOpenCalendarEvent ? <button type="button" className="btn btn-sm btn-primary" onClick={() => onOpenCalendarEvent(dayMatch.event)}><CalendarCheck size={ICON_SIZE.sm} /> Open in Calendar</button> : null}
         {matchedActions}
-        <MoreActionsMenu label="More actions" actions={[{ label: "Add Again", onSelect: () => onAddToCalendar({ start: day, end: day, allDay: false, timeUnspecified: true }) }, ...moreActions]} />
+        <MoreActionsMenu label="More actions" actions={[{ label: "Add Again", onSelect: () => onAddToCalendar({ start: day, end: day, allDay: false, timeUnspecified: true }) }, ...moreActions, ...holdActions]} />
       </div> : <div className="meeting-scheduler-actions">
         <button type="button" className={`btn btn-sm${announced ? " btn-primary" : ""}`} onClick={() => onAddToCalendar({ start: day, end: day, allDay: false, timeUnspecified: true })}><CalendarPlus size={ICON_SIZE.sm} /> Add to Calendar</button>
       </div>}
@@ -514,8 +609,8 @@ export function MeetingScheduler({
         {matched ? null : extraActions}
         {matched ? <>
           {matchedActions}
-          <MoreActionsMenu label="More actions" actions={[{ label: "Add Again", onSelect: () => onAddToCalendar(query) }, ...moreActions]} />
-        </> : null}
+          <MoreActionsMenu label="More actions" actions={[{ label: "Add Again", onSelect: () => onAddToCalendar(query) }, ...moreActions, ...holdActions]} />
+        </> : holdActions.length ? <MoreActionsMenu label="More actions" actions={holdActions} /> : null}
       </div>
     </> : null}
     {state.phase === "range" && query.kind === "range" ? <>
@@ -529,7 +624,10 @@ export function MeetingScheduler({
       {adjust}
       {state.candidates.length === 0 ? <>
         <p className="context-status">No open times within the selected hours for this range.</p>
-        {extraActions ? <div className="meeting-scheduler-actions">{extraActions}</div> : null}
+        {extraActions || holdActions.length ? <div className="meeting-scheduler-actions">
+          {extraActions}
+          {holdActions.length ? <MoreActionsMenu label="More actions" actions={holdActions} /> : null}
+        </div> : null}
       </> : <>
         <div className="meeting-slots" role="group" aria-label="Open times">
           {state.candidates.slice(0, visibleCount)
@@ -541,6 +639,8 @@ export function MeetingScheduler({
               const label = formatSlot(candidate, timeZone);
               const id = `${previewId}-${index}`;
               const warning = rangeEvents ? breakWarning(rangeEvents, candidate, {}, inPerson ? preferences.driveTimeBufferMinutes : 0) : null;
+              // Offered in another conversation: still offered here, but marked.
+              const held = heldChip(candidate.heldBy);
               // Including a time and looking at its day are separate choices.
               return <SlotDayToggle
                 key={key}
@@ -549,6 +649,7 @@ export function MeetingScheduler({
                 slot={candidate}
                 timeZone={timeZone}
                 warning={warning}
+                held={held}
                 open={open}
                 onToggle={() => setPreviewing(open ? null : key)}
                 checked={checked}
@@ -574,6 +675,7 @@ export function MeetingScheduler({
               ? <button type="button" className="btn btn-sm" onClick={() => setVisibleCount((current) => current + SUGGESTED_SLOT_COUNT)}>Show {Math.min(SUGGESTED_SLOT_COUNT, state.candidates.length - visibleCount)} More</button>
               : null}
             {extraActions}
+            {holdActions.length ? <MoreActionsMenu label="More actions" actions={holdActions} /> : null}
           </div>;
         })()}
       </>}
@@ -585,6 +687,7 @@ export function MeetingScheduler({
         <ul>{state.errors.map((error, index) => <li key={index}>{error}</li>)}</ul>
       </details> : null}
     </> : null}
+    {holdNotes}
     {state.phase === "range" ? null : assumedZone}
   </div>;
 }

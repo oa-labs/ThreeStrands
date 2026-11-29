@@ -1128,6 +1128,13 @@ pub(crate) async fn remove_synced_mail_account(
         )?;
         state.database.delete_synced_snooze(&snooze.id)?;
     }
+    for id in state.database.offered_hold_ids_for_account(&email)? {
+        state.database.record_local_entity_deletion(
+            threestrands_sync_protocol::EntityType::OfferedTimeHold,
+            &id,
+        )?;
+        state.database.delete_synced_offered_hold(&id)?;
+    }
     for defaults in state
         .database
         .signature_library()?

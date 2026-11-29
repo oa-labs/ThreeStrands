@@ -177,6 +177,9 @@ pub(crate) fn draft_from_server_copy(
         forwarded_edit: None,
         follow_up_task_id: base.and_then(|base| base.follow_up_task_id.clone()),
         completes_task_id: base.and_then(|base| base.completes_task_id.clone()),
+        offered_times: base
+            .map(|base| base.offered_times.clone())
+            .unwrap_or_default(),
         attachments,
         updated_at: unix_millis(),
         server_draft: None,
@@ -608,6 +611,11 @@ mod tests {
         let mut draft = harness.new_draft();
         draft.follow_up_task_id = Some("task-1".into());
         draft.completes_task_id = Some("task-2".into());
+        let offered = crate::correspondence::OfferedTime {
+            start: "2099-12-03T18:00:00Z".into(),
+            end: "2099-12-03T19:00:00Z".into(),
+        };
+        draft.offered_times = vec![offered.clone()];
         let draft = harness.edit(draft, "Mine");
         harness.run_after(PAST_DELAY).await;
         let message_id = format!("draft-{}@threestrands.local", draft.id);
@@ -630,6 +638,7 @@ mod tests {
             "ThreeStrands-only fields survive"
         );
         assert_eq!(pulled.completes_task_id.as_deref(), Some("task-2"));
+        assert_eq!(pulled.offered_times, vec![offered], "offered times survive");
         assert!(
             pulled.signature.is_none(),
             "the server copy's signature is part of its body"

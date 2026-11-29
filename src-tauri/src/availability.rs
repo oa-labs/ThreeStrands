@@ -3,6 +3,7 @@ use chrono::{
 };
 use chrono_tz::Tz;
 
+use crate::db::offered_holds::{HeldBy, HeldSlot};
 use crate::models::{AvailabilityCandidate, AvailabilityPreferences, BusyInterval};
 
 fn parse_range(value: &str) -> Result<DateTime<Utc>, String> {
@@ -168,11 +169,29 @@ pub fn find_candidates(
         total_calendar_count,
         max_per_day,
         false,
+        &[],
     )
+}
+
+/// Who has been offered a time that overlaps the slot, one entry per hold
+/// owner, in the order the holds were given.
+fn held_by(start: DateTime<Utc>, end: DateTime<Utc>, holds: &[HeldSlot]) -> Vec<HeldBy> {
+    let mut result: Vec<HeldBy> = Vec::new();
+    for hold in holds {
+        if hold.start < end && hold.end > start && !result.contains(&hold.held_by) {
+            result.push(hold.held_by.clone());
+        }
+    }
+    result
 }
 
 /// `find_candidates`, where an in-person meeting also keeps the drive time
 /// buffer free on both sides of the slot against every busy interval.
+///
+/// `holds` are times already offered in other conversations. A held slot
+/// stays a candidate and says who it was offered to. When a day has more
+/// slots than `max_per_day`, its unheld slots are kept ahead of its held
+/// ones; the kept slots still come back in time order.
 #[allow(clippy::too_many_arguments)]
 pub fn find_candidates_for(
     range_start: &str,
@@ -183,6 +202,7 @@ pub fn find_candidates_for(
     total_calendar_count: usize,
     max_per_day: Option<usize>,
     in_person: bool,
+    holds: &[HeldSlot],
 ) -> Result<Vec<AvailabilityCandidate>, String> {
     let padding = meeting_padding(in_person, preferences.drive_time_buffer_minutes);
     if max_per_day.is_some_and(|limit| !(1..=MAX_CANDIDATES).contains(&limit)) {
@@ -212,7 +232,7 @@ pub fn find_candidates_for(
         let mut candidates = Vec::new();
         for (start, end) in merged_windows(preferences, weekday)? {
             let mut cursor = start;
-            while cursor + duration <= end && candidates.len() < per_day {
+            while cursor + duration <= end {
                 let Some(slot_start) = local_datetime(zone, date, cursor) else {
                     cursor += increment;
                     continue;
@@ -237,11 +257,18 @@ pub fn find_candidates_for(
                         start: slot_start.to_rfc3339(),
                         end: slot_end.to_rfc3339(),
                         status: status.to_string(),
+                        held_by: held_by(slot_start, slot_end, holds),
                     });
                 }
                 cursor += increment;
             }
         }
+        // Unheld slots rank first within the day, so the per-day cap and the
+        // overall cap drop held slots before unheld ones.
+        let (unheld, held): (Vec<_>, Vec<_>) = candidates
+            .into_iter()
+            .partition(|candidate| candidate.held_by.is_empty());
+        let candidates: Vec<_> = unheld.into_iter().chain(held).take(per_day).collect();
         total += candidates.len();
         by_day.push(candidates);
         date += Duration::days(1);
@@ -426,11 +453,21 @@ mod tests {
         }];
         let range = ("2099-09-21T04:00:00Z", "2099-09-22T04:00:00Z");
         let starts = |preferences: &AvailabilityPreferences, in_person| {
-            find_candidates_for(range.0, range.1, preferences, &busy, 1, 1, None, in_person)
-                .unwrap()
-                .into_iter()
-                .map(|candidate| candidate.start)
-                .collect::<Vec<_>>()
+            find_candidates_for(
+                range.0,
+                range.1,
+                preferences,
+                &busy,
+                1,
+                1,
+                None,
+                in_person,
+                &[],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|candidate| candidate.start)
+            .collect::<Vec<_>>()
         };
         // Not in person, 9:30 is offered right after it.
         assert_eq!(starts(&preferences, false)[0], "2099-09-21T13:30:00+00:00");
@@ -449,8 +486,18 @@ mod tests {
             start: "2099-09-21T14:00:00Z".to_string(),
             end: "2099-09-21T14:30:00Z".to_string(),
         }];
-        let before =
-            find_candidates_for(range.0, range.1, &preferences, &early, 1, 1, None, true).unwrap();
+        let before = find_candidates_for(
+            range.0,
+            range.1,
+            &preferences,
+            &early,
+            1,
+            1,
+            None,
+            true,
+            &[],
+        )
+        .unwrap();
         assert!(before
             .iter()
             .all(|c| c.start != "2099-09-21T13:30:00+00:00"));
@@ -620,6 +667,108 @@ mod tests {
             Some(MAX_CANDIDATES + 1)
         )
         .is_err());
+    }
+
+    fn held(start: &str, end: &str, name: &str) -> HeldSlot {
+        let time = |value: &str| {
+            DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        HeldSlot {
+            start: time(start),
+            end: time(end),
+            held_by: HeldBy {
+                thread_id: Some(format!("me@example.com:{name}")),
+                recipients: vec![crate::db::offered_holds::HoldRecipientView {
+                    email: format!("{name}@example.com"),
+                    name: Some(name.to_string()),
+                }],
+            },
+        }
+    }
+
+    #[test]
+    fn held_slots_stay_candidates_but_yield_to_unheld_ones_under_the_per_day_cap() {
+        let mut preferences = preferences();
+        preferences.working_windows = (1..=2)
+            .map(|weekday| AvailabilityWindow {
+                weekday,
+                start: "09:00".to_string(),
+                end: "11:00".to_string(),
+            })
+            .collect();
+        // Monday 2099-09-21 and Tuesday 2099-09-22, New York time (UTC-4).
+        let range = ("2099-09-21T04:00:00Z", "2099-09-23T04:00:00Z");
+        let holds = [
+            // Stan holds Monday 9:00 and 9:30; Ana holds 9:15–9:45 too.
+            held("2099-09-21T13:00:00Z", "2099-09-21T14:00:00Z", "stan"),
+            held("2099-09-21T13:15:00Z", "2099-09-21T13:45:00Z", "ana"),
+            // Tuesday is held all morning.
+            held("2099-09-22T13:00:00Z", "2099-09-22T15:00:00Z", "bo"),
+        ];
+        let search = |per_day| {
+            find_candidates_for(
+                range.0,
+                range.1,
+                &preferences,
+                &[],
+                1,
+                1,
+                per_day,
+                false,
+                &holds,
+            )
+            .unwrap()
+        };
+        let starts = |found: &[AvailabilityCandidate]| {
+            found
+                .iter()
+                .map(|candidate| candidate.start.clone())
+                .collect::<Vec<_>>()
+        };
+
+        // One a day: Monday's first unheld slot; Tuesday has only held ones.
+        let one = search(Some(1));
+        assert_eq!(
+            starts(&one),
+            vec!["2099-09-21T14:00:00+00:00", "2099-09-22T13:00:00+00:00"]
+        );
+        assert!(one[0].held_by.is_empty());
+        assert_eq!(one[1].held_by[0].recipients[0].name.as_deref(), Some("bo"));
+
+        // Three a day: Monday's two unheld slots come before a held one, and
+        // the kept slots return in time order.
+        let three = search(Some(3));
+        assert_eq!(
+            starts(&three),
+            vec![
+                "2099-09-21T13:00:00+00:00",
+                "2099-09-21T14:00:00+00:00",
+                "2099-09-21T14:30:00+00:00",
+                "2099-09-22T13:00:00+00:00",
+                "2099-09-22T13:30:00+00:00",
+                "2099-09-22T14:00:00+00:00",
+            ]
+        );
+        assert_eq!(
+            three[0]
+                .held_by
+                .iter()
+                .map(|by| by.thread_id.clone().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["me@example.com:stan", "me@example.com:ana"],
+            "each conversation the time was offered in"
+        );
+        assert!(three[1].held_by.is_empty() && three[2].held_by.is_empty());
+
+        // Without holds, nothing changes.
+        let plain = find_candidates(range.0, range.1, &preferences, &[], 1, 1, Some(1)).unwrap();
+        assert_eq!(
+            starts(&plain),
+            vec!["2099-09-21T13:00:00+00:00", "2099-09-22T13:00:00+00:00"]
+        );
+        assert!(plain.iter().all(|candidate| candidate.held_by.is_empty()));
     }
 
     fn window(weekday: u8, start: &str, end: &str) -> AvailabilityWindow {

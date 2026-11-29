@@ -11,7 +11,8 @@ import { Composer, type ComposerHandle } from "./Composer";
 import type { DraftReviewAvailability } from "./DraftReviewSection";
 import { mailClient } from "./data/client";
 import { summarizeDraft, summarizeOutbox, type DraftSummary, type OutboxSummary, type OutboxMetadata, type ComposeMode, type Draft, type OutboxItem, type ScheduledSendReport } from "./correspondence";
-import type { Account, DraftHandoff, DraftHandoffRequest, Snippet } from "./domain";
+import type { Account, DraftHandoff, DraftHandoffRequest, OfferedSlot, Snippet } from "./domain";
+import { announceOfferedHoldsChanged, mergeOfferedTimes } from "./offeredHolds";
 import { logBackgroundFailure } from "./errors";
 import { draftWithSelectedQuote } from "./selectedMessageQuote";
 import { sanitizeComposeHtml } from "./richText";
@@ -48,6 +49,8 @@ type ComposeOptions = {
   followUpTaskId?: string;
   /** Sending the draft finishes this task, or records a follow-up when it repeats. */
   completesTaskId?: string;
+  /** Meeting times the reply offers; each is held once the message is sent. */
+  offeredTimes?: OfferedSlot[];
   prefill?: Partial<MailtoRequest>;
   /** The account a new message is written from, when it isn't the one in view. */
   account?: string;
@@ -181,15 +184,22 @@ export function useCorrespondence(
   // Counts those departures, so task lists and Today read the tasks again.
   const [linkedSendRevision, setLinkedSendRevision] = useState(0);
   const linkedSendStates = useRef(new Map<string, string>());
+  const sendStates = useRef(new Map<string, string>());
   useEffect(() => {
     let left = false;
+    let anyLeft = false;
     for (const item of outbox) {
+      // Any send that leaves may have held the times it offered.
+      const sent = sendStates.current.get(item.id);
+      if (item.state === "sent" && sent !== undefined && sent !== "sent") anyLeft = true;
+      sendStates.current.set(item.id, item.state);
       if (!item.draft.followUpTaskId && !item.draft.completesTaskId) continue;
       const before = linkedSendStates.current.get(item.id);
       if (item.state === "sent" && before !== undefined && before !== "sent") left = true;
       linkedSendStates.current.set(item.id, item.state);
     }
     if (left) setLinkedSendRevision((value) => value + 1);
+    if (anyLeft) announceOfferedHoldsChanged();
   }, [outbox]);
   // Drafts arrive from the account's server drafts; each pull that changed
   // them says so.
@@ -230,11 +240,12 @@ export function useCorrespondence(
       const quoted = options?.selectedQuote ? draftWithSelectedQuote(created, options.selectedQuote) : null;
       const filled = quoted ?? (options?.prefill ? { ...created, ...options.prefill } : null);
       const prepared = filled ? await mailClient.saveDraft(filled) : created;
-      const d = options?.followUpTaskId || options?.completesTaskId
+      const d = options?.followUpTaskId || options?.completesTaskId || options?.offeredTimes?.length
         ? await mailClient.saveDraft({
           ...prepared,
           ...(options.followUpTaskId ? { followUpTaskId: options.followUpTaskId } : {}),
           ...(options.completesTaskId ? { completesTaskId: options.completesTaskId } : {}),
+          ...(options.offeredTimes?.length ? { offeredTimes: mergeOfferedTimes(prepared.offeredTimes, options.offeredTimes) } : {}),
         })
         : prepared;
       setSelectedQuoteDraftId(quoted ? d.id : null);
@@ -370,8 +381,9 @@ export function useCorrespondence(
   }, [start]);
   const reply = useCallback((messageId?: string, selectedQuote?: string) => { void start("reply", messageId, { selectedQuote }); }, [start]);
   const replyAll = useCallback((messageId?: string, selectedQuote?: string) => { void start("replyAll", messageId, { selectedQuote }); }, [start]);
-  const replyWithAvailability = useCallback((text: string, messageId?: string) => {
-    void start("reply", messageId, { availabilityText: text });
+  /** Opens a reply offering `text`; `offeredTimes` are held once it is sent. */
+  const replyWithAvailability = useCallback((text: string, messageId?: string, offeredTimes?: OfferedSlot[]) => {
+    void start("reply", messageId, { availabilityText: text, ...(offeredTimes?.length ? { offeredTimes } : {}) });
   }, [start]);
   /** Opens a reply with `text` as its starting body, for the user to review. */
   const replyWithText = useCallback((text: string, messageId?: string) => {
@@ -407,7 +419,11 @@ export function useCorrespondence(
   const undoSend = useCallback(() => { void undo(); }, [undo]);
   const composerActive = Boolean(active);
   const flushDraft = useCallback(async () => { await editor.current?.flush(); }, []);
-  const insertIntoDraft = useCallback((text: string) => editor.current?.insertText(text), []);
+  /** Inserts `text` at the caret; `offeredTimes` join the draft's offered times, held once it is sent. */
+  const insertIntoDraft = useCallback((text: string, offeredTimes?: OfferedSlot[]) => {
+    editor.current?.insertText(text);
+    if (offeredTimes?.length) editor.current?.offerTimes(offeredTimes);
+  }, []);
   const replaceDraftRecipient = useCallback((from: string, to: string) => editor.current?.replaceRecipient(from, to), []);
   const switchDraftAccount = useCallback((email: string) => editor.current?.switchAccount(email), []);
   const moveDraftRecipientsToBcc = useCallback((emails: string[]) => editor.current?.moveRecipientsToBcc(emails), []);

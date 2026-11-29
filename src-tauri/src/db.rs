@@ -55,6 +55,7 @@ pub(crate) mod plan_save;
 pub(crate) mod plan_sources;
 pub(crate) use note_additions::{AddToNoteRequest, NoteAddition};
 pub(crate) use note_entities::{MeetingCapture, NoteDocument, NoteTask};
+pub(crate) mod offered_holds;
 mod outbox;
 pub(crate) mod receipts;
 pub(crate) mod recordings;

@@ -8,7 +8,8 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import { Paperclip, Sparkles, Trash, X } from "lucide-react";
 import { mailClient } from "./data/client";
 import type { Draft, OutboxItem, SendingIdentity } from "./correspondence";
-import type { Account, ReplyAssistContext, Snippet, ThreadTask } from "./domain";
+import type { Account, OfferedSlot, ReplyAssistContext, Snippet, ThreadTask } from "./domain";
+import { mergeOfferedTimes } from "./offeredHolds";
 import { isActiveTaskStatus } from "./taskViews";
 import {
   readAiProvider,
@@ -37,6 +38,8 @@ export type ComposerHandle = {
   schedule(): void; flush(): Promise<Draft>; prepareExit(): Promise<void>; send(afterQueued?: () => void, archiveOnSend?: boolean): void; attach(): void; close(): void; discard(): void; draftReplyWithAI(): void;
   /** Inserts plain text where the caret last was in the body, or at the top when it never was. */
   insertText(text: string): void;
+  /** Adds meeting times the draft offers, held once it is sent. Not parsed from the body: times later deleted from it stay held. */
+  offerTimes(times: OfferedSlot[]): void;
   /** Swaps one recipient address for another, in whichever field holds it. */
   replaceRecipient(from: string, to: string): void;
   /** Changes a new message's sending account. */
@@ -228,6 +231,14 @@ export const Composer = forwardRef<ComposerHandle, {
   }
   function insertText(text: string) {
     if (!busyRef.current) bodyEditor.current?.insertText(text);
+  }
+  function offerTimes(times: OfferedSlot[]) {
+    if (busyRef.current || times.length === 0) return;
+    const current = latest.current.offeredTimes ?? [];
+    const merged = mergeOfferedTimes(current, times);
+    if (merged.length === current.length) return;
+    replaceDraft({ ...latest.current, offeredTimes: merged });
+    markChanged();
   }
   function focusBody() { bodyEditor.current?.focusBody(); }
   useLayoutEffect(() => {
@@ -432,7 +443,7 @@ export const Composer = forwardRef<ComposerHandle, {
       else onRemoteVersion(next);
     })().catch(logBackgroundFailure("Draft sync check"));
   }
-  useImperativeHandle(ref, () => ({ draftReview, flush, send, remoteChanged, schedule: openSchedule, attach, close, discard, draftReplyWithAI, insertText, replaceRecipient, moveRecipientsToBcc, switchAccount: changeAccount, focusBody, prepareExit: async () => {
+  useImperativeHandle(ref, () => ({ draftReview, flush, send, remoteChanged, schedule: openSchedule, attach, close, discard, draftReplyWithAI, insertText, offerTimes, replaceRecipient, moveRecipientsToBcc, switchAccount: changeAccount, focusBody, prepareExit: async () => {
     if (busyRef.current) throw new Error("Finish the current composer action before closing.");
     busyRef.current = true; setBusy(true);
     try { await flush(); }

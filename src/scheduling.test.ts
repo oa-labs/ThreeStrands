@@ -264,6 +264,28 @@ describe("adjusting open-time searches", () => {
     expect(spreadAcrossDays(candidates, "UTC").slice(0, 3).map((candidate) => candidate.start)).toContain("2027-01-18T11:00:00Z");
   });
 
+  it("leads with unheld times and falls back to held ones only when there aren't enough", () => {
+    const stan = [{ threadId: "stan", recipients: [{ email: "stan@example.com", name: "Stan" }] }];
+    const slot = (start: string, held = false) => ({ start, ...(held ? { heldBy: stan } : {}) });
+    // Three days; the 1st's morning and all of the 3rd are already offered to Stan.
+    const candidates = [
+      slot("2026-12-01T09:00:00Z", true), slot("2026-12-01T14:00:00Z"),
+      slot("2026-12-02T09:00:00Z"), slot("2026-12-02T14:00:00Z"),
+      slot("2026-12-03T09:00:00Z", true), slot("2026-12-03T14:00:00Z", true),
+    ];
+    const ordered = spreadAcrossDays(candidates, "UTC", 3).map((candidate) => candidate.start);
+    // Two days have unheld times, so two lead unheld and one held time fills the third place.
+    expect(ordered.slice(0, 2)).toEqual(["2026-12-01T14:00:00Z", "2026-12-02T14:00:00Z"]);
+    expect(candidates.find((candidate) => candidate.start === ordered[2])?.heldBy).toBe(stan);
+    // After the leading times, every unheld one comes before any held one, and none is dropped.
+    expect(ordered.slice(3, 4)).toEqual(["2026-12-02T09:00:00Z"]);
+    expect(ordered.slice(4).every((start) => candidates.find((candidate) => candidate.start === start)?.heldBy)).toBe(true);
+    expect(new Set(ordered).size).toBe(candidates.length);
+    // With enough unheld times, no held one leads.
+    expect(spreadAcrossDays(candidates, "UTC", 2).slice(0, 2).map((candidate) => candidate.start))
+      .toEqual(["2026-12-01T14:00:00Z", "2026-12-02T14:00:00Z"]);
+  });
+
   it("searches one more span past the shown range", () => {
     const week = { kind: "range" as const, start: "2026-10-12T04:00:00.000Z", end: "2026-10-19T04:00:00.000Z" };
     expect(searchedRange(week)).toEqual({ kind: "range", start: week.start, end: "2026-10-26T04:00:00.000Z" });

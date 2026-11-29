@@ -8,7 +8,8 @@ import { availabilityWithProfile, meetingAvailabilityProfileId } from "./setting
 import { MeetingScheduler, uncheckedNote, zoneName } from "./MeetingScheduler";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
-import type { AvailabilityCandidate, AvailabilityPreferences } from "./domain";
+import type { AvailabilityCandidate, AvailabilityPreferences, OfferedTimeHold } from "./domain";
+import { OFFERED_HOLDS_CHANGED } from "./offeredHolds";
 import { searchedRange, SLOTS_PER_DAY, TIGHT_BREAK_MINUTES, type SchedulePlan } from "./scheduling";
 
 const preferences: AvailabilityPreferences = {
@@ -981,5 +982,118 @@ describe("MeetingScheduler", () => {
       expect(await screen.findByText("Wed, Sep 30 – Tue, Oct 6")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Earlier" })).toBeDisabled();
     });
+  });
+});
+
+describe("MeetingScheduler offered-time holds", () => {
+  beforeEach(clearScheduleCache);
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  const found = (candidates: AvailabilityCandidate[]) => ({ candidates, checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
+  const stan = { email: "stan@example.com", name: "Stan" };
+  const ana = { email: "ana@example.com", name: "Ana" };
+  const hold = (id: string, hours: number, recipients = [stan], extra: Partial<OfferedTimeHold> = {}): OfferedTimeHold => ({
+    id, accountId: "me@example.com", threadId: "stan-thread", recipients, start: later(hours), end: later(hours + 1),
+    offeredAt: later(-24), expiresAt: later(6 * 24), ...extra,
+  });
+
+  it("leads with times nobody holds and marks a held time with who it was offered to", async () => {
+    const held = { ...candidate(20), heldBy: [{ threadId: "me@example.com:stan", recipients: [stan] }] };
+    const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue(found([held, candidate(44), candidate(68), candidate(92)]));
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    const handlers = renderScheduler(range, { threadId: "me@example.com:ana" });
+    const times = await screen.findByRole("group", { name: "Open times" });
+    // The search leaves this conversation's own offered times unmarked.
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({ threadId: "me@example.com:ana" }));
+    // The three suggested times are the unheld ones; the held time waits behind Show More.
+    expect(within(times).getAllByRole("checkbox")).toHaveLength(3);
+    expect(within(times).queryByText("Offered to Stan")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 More" }));
+    const chip = await within(times).findByText("Offered to Stan");
+    const row = chip.closest("button")!;
+    expect(row).toHaveAccessibleDescription(/stan@example\.com/);
+    // Still offered: it can be checked and sent on purpose.
+    const boxes = within(times).getAllByRole("checkbox") as HTMLInputElement[];
+    const heldBox = boxes.find((box) => !box.checked)!;
+    fireEvent.click(heldBox);
+    fireEvent.click(screen.getByRole("button", { name: "Draft Reply With 4 Times" }));
+    expect(handlers.onReplyWithTimes).toHaveBeenCalledWith(expect.arrayContaining([held]));
+  });
+
+  it("says what this conversation holds and releases one time or all of them", async () => {
+    vi.spyOn(mailClient, "findAvailability").mockResolvedValue(found([candidate(44)]));
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    const holds = [hold("one", 30), hold("two", 54)];
+    const list = vi.spyOn(mailClient, "listOfferedHolds").mockResolvedValue(holds);
+    const release = vi.spyOn(mailClient, "releaseOfferedHolds").mockResolvedValue([]);
+    const changed = vi.fn();
+    window.addEventListener(OFFERED_HOLDS_CHANGED, changed);
+    renderScheduler(range, { threadId: "me@example.com:stan" });
+    expect(await screen.findByText(/^Holding 2 times for Stan until /)).toBeInTheDocument();
+    expect(list).toHaveBeenCalledWith("me@example.com:stan");
+
+    fireEvent.click(screen.getByRole("button", { name: "Release Held Times" }));
+    await waitFor(() => expect(release).toHaveBeenCalledWith({ threadId: "me@example.com:stan", reason: "manual" }));
+    await waitFor(() => expect(changed).toHaveBeenCalled());
+
+    fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
+    const items = within(screen.getByRole("menu", { name: "More actions" })).getAllByRole("menuitem");
+    expect(items).toHaveLength(2);
+    fireEvent.click(items[1]);
+    await waitFor(() => expect(release).toHaveBeenLastCalledWith({ threadId: "me@example.com:stan", reason: "manual", holdIds: ["two"] }));
+    window.removeEventListener(OFFERED_HOLDS_CHANGED, changed);
+  });
+
+  it("warns when a held time is now booked, from another conversation's booking or the calendar, and offers to release it", async () => {
+    vi.spyOn(mailClient, "findAvailability").mockResolvedValue(found([candidate(44)]));
+    const lunch = hold("lunch", 30, [ana], { conflict: { title: "Lunch with Stan", start: later(30), end: later(31) } });
+    const dentist = hold("dentist", 54, [ana]);
+    const unaffected = hold("free", 78, [ana]);
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({
+      events: [
+        { id: "dentist", accountId: "me@example.com", title: "Dentist", allDay: false, start: later(54.5), end: later(55.5) },
+        { id: "holiday", accountId: "me@example.com", title: "Holiday", allDay: true, start: later(78).slice(0, 10), end: later(102).slice(0, 10) },
+      ],
+      errors: [],
+    });
+    vi.spyOn(mailClient, "listOfferedHolds").mockResolvedValue([lunch, dentist, unaffected]);
+    const release = vi.spyOn(mailClient, "releaseOfferedHolds").mockResolvedValue([]);
+    renderScheduler(range, { threadId: "me@example.com:ana" });
+    const booked = await screen.findByText(/which you offered Ana, is now booked: Lunch with Stan\./);
+    expect(await screen.findByText(/which you offered Ana, is now booked: Dentist\./)).toBeInTheDocument();
+    expect(screen.queryByText(/is now booked: Holiday/)).not.toBeInTheDocument();
+    fireEvent.click(within(booked).getByRole("button", { name: /^Release / }));
+    await waitFor(() => expect(release).toHaveBeenCalledWith({ threadId: "me@example.com:ana", reason: "manual", holdIds: ["lunch"] }));
+  });
+
+  it("releases the conversation's held times as booked once its event is on the calendar", async () => {
+    const start = later(26);
+    const end = later(26.5);
+    const check = vi.spyOn(mailClient, "checkProposedTime").mockResolvedValue({ status: "conflicting", conflicts: [{ start, end }], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
+    const event = { id: "lunch", accountId: "me@example.com", title: "Lunch with Stan", allDay: false, start, end };
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [event], errors: [] });
+    vi.spyOn(mailClient, "listOfferedHolds").mockResolvedValue([hold("one", 26), hold("two", 50)]);
+    const release = vi.spyOn(mailClient, "releaseOfferedHolds").mockResolvedValue([]);
+    renderScheduler({ query: { kind: "specific", start, end }, durationMinutes: 30, timeZoneAssumed: false }, { identity: { title: "Lunch with Stan" }, threadId: "me@example.com:stan" });
+    await waitFor(() => expect(release).toHaveBeenCalledWith({
+      threadId: "me@example.com:stan", reason: "booked", event: { title: "Lunch with Stan", start, end },
+    }));
+    // Its own event never reads as a booking over its held time.
+    expect(screen.queryByText(/is now booked/)).not.toBeInTheDocument();
+    // Checking again after the release finds the same event and asks nothing more.
+    await act(async () => { window.dispatchEvent(new Event(OFFERED_HOLDS_CHANGED)); });
+    await waitFor(() => expect(check.mock.calls.length).toBeGreaterThanOrEqual(3));
+    expect(await screen.findByText("Already on your calendar")).toBeInTheDocument();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows and releases nothing without a conversation", async () => {
+    vi.spyOn(mailClient, "findAvailability").mockResolvedValue(found([candidate(44)]));
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    const list = vi.spyOn(mailClient, "listOfferedHolds");
+    renderScheduler(range);
+    await screen.findByRole("group", { name: "Open times" });
+    expect(list).not.toHaveBeenCalled();
+    expect(screen.queryByText(/^Holding /)).not.toBeInTheDocument();
   });
 });

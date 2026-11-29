@@ -11,7 +11,7 @@ import { createDemoMeetings } from "./demoMeetings";
 import { createDemoPlans } from "./demoPlans";
 import type { WorkspaceFile } from "../domain";
 import { attachmentKind } from "../attachmentKind";
-import { demoCorrespondence } from "./demoCorrespondence";
+import { demoActiveHolds, demoCorrespondence, demoReleaseHolds } from "./demoCorrespondence";
 import { isActiveTaskStatus } from "../taskViews";
 import { planBoardRanks } from "../taskBoardRank";
 import { goalPeriodMatches, parentCandidates } from "../goals";
@@ -1790,6 +1790,15 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         sourcePlanKey: request.sourcePlanKey ?? null,
       };
       scheduleEvents.push(created);
+      // An event from a conversation books it, releasing its offered times.
+      const message = request.sourceMessageId ? findMessage(request.sourceMessageId) : null;
+      if (message) {
+        demoReleaseHolds({
+          threadId: message.threadId,
+          reason: "booked",
+          event: created.allDay ? null : { title: created.title, start: created.start, end: created.end },
+        });
+      }
       return structuredClone(created);
     },
     async updateCalendarEvent(request) {
@@ -1812,6 +1821,12 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       if (index === -1 || !scheduleEvents[index].canEdit) throw new Error("Only events you organize can be changed");
       scheduleEvents.splice(index, 1);
     },
+    async listOfferedHolds(threadId) {
+      return demoActiveHolds().filter((hold) => hold.threadId === threadId);
+    },
+    async releaseOfferedHolds(request) {
+      return demoReleaseHolds(request);
+    },
     async findAvailability(request: FindAvailabilityRequest): Promise<AvailabilityResult> {
       const start = new Date(request.rangeStart);
       const end = new Date(request.rangeEnd);
@@ -1820,6 +1835,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const perDay = new Map<string, number>();
       const busy = demoBusyIntervals(request.preferences.driveTimeBufferMinutes);
       const now = Date.now();
+      // Times offered in other conversations stay candidates, marked as held.
+      const holds = demoActiveHolds().filter((hold) => hold.threadId !== request.threadId);
       for (let cursor = new Date(start); cursor < end && candidates.length < 20; cursor.setMinutes(cursor.getMinutes() + request.preferences.slotIncrementMinutes)) {
         const weekday = cursor.getDay();
         const minutes = cursor.getHours() * 60 + cursor.getMinutes();
@@ -1835,10 +1852,14 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         const day = cursor.toDateString();
         if ((perDay.get(day) ?? 0) >= (request.maxPerDay ?? 20)) continue;
         perDay.set(day, (perDay.get(day) ?? 0) + 1);
+        const heldBy = holds
+          .filter((hold) => Date.parse(hold.start) < slotEnd.getTime() && Date.parse(hold.end) > cursor.getTime())
+          .map((hold) => ({ threadId: hold.threadId ?? null, recipients: hold.recipients }));
         candidates.push({
           start: cursor.toISOString(),
           end: slotEnd.toISOString(),
           status: total > 0 ? (request.coworkers?.emails.length ? "partiallyChecked" : "verified") : "unverified",
+          ...(heldBy.length ? { heldBy } : {}),
         });
       }
       return { candidates, checkedCalendarCount: total, totalCalendarCount: total + (request.coworkers?.emails.length ?? 0), uncheckedCalendars: request.coworkers?.emails ?? [], errors: [] };

@@ -24,6 +24,8 @@ export type Draft = {
   followUpTaskId?: string | null;
   /** A task sending this draft completes (or, if it repeats, records a follow-up for); separate from `followUpTaskId` so a version without it never records a follow-up on a one-off task. */
   completesTaskId?: string | null;
+  /** Meeting times this draft offers; each is held once the message is sent. */
+  offeredTimes?: import("./domain").OfferedSlot[];
   /** Set on a saved draft whose account keeps drafts on the server: where its server copy stands. */
   serverDraft?: ServerDraftStatus | null;
   attachments: Attachment[]; updatedAt: number;

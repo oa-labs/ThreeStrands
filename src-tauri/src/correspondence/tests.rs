@@ -146,6 +146,7 @@ fn set_draft_from_is_allowed_for_a_reply_mode_draft() {
         forwarded_edit: None,
         follow_up_task_id: None,
         completes_task_id: None,
+        offered_times: vec![],
         attachments: vec![],
         updated_at: unix_millis(),
         server_draft: None,
@@ -362,6 +363,61 @@ fn the_task_a_draft_completes_survives_saves_until_the_user_unlinks_it() {
     unlinked.completes_task_id = None;
     let unlinked = db.save_draft(unlinked).unwrap();
     assert_eq!(db.draft(&unlinked.id).unwrap().completes_task_id, None);
+}
+#[test]
+fn offered_times_are_normalized_deduplicated_kept_across_saves_and_bounded() {
+    use crate::correspondence::OfferedTime;
+    let db = database();
+    let mut draft = saved(&db);
+    let slot = |start: &str, end: &str| OfferedTime {
+        start: start.into(),
+        end: end.into(),
+    };
+    draft.offered_times = vec![
+        slot("2099-12-03T13:00:00-05:00", "2099-12-03T14:00:00-05:00"),
+        slot("2099-12-03T18:00:00Z", "2099-12-03T19:00:00Z"),
+    ];
+    let draft = db.save_draft(draft).unwrap();
+    assert_eq!(
+        draft.offered_times,
+        vec![slot("2099-12-03T18:00:00Z", "2099-12-03T19:00:00Z")]
+    );
+    // A save that doesn't carry them (an older composer) keeps them; a new one adds.
+    let mut later = draft.clone();
+    later.offered_times = vec![slot("2099-12-04T18:00:00Z", "2099-12-04T19:00:00Z")];
+    let later = db.save_draft(later).unwrap();
+    let mut plain = later.clone();
+    plain.offered_times = vec![];
+    let plain = db.save_draft(plain).unwrap();
+    assert_eq!(plain.offered_times.len(), 2);
+    // An older stored draft without the field still reads.
+    let mut stored = serde_json::to_value(&plain).unwrap();
+    stored.as_object_mut().unwrap().remove("offeredTimes");
+    assert!(serde_json::from_value::<Draft>(stored)
+        .unwrap()
+        .offered_times
+        .is_empty());
+    // Invalid and too many times are refused.
+    let mut invalid = plain.clone();
+    invalid.offered_times = vec![slot("2099-12-04T19:00:00Z", "2099-12-04T18:00:00Z")];
+    assert!(db.save_draft(invalid).is_err());
+    let limit = crate::meeting_policy::MAX_OFFERED_TIMES_PER_DRAFT;
+    let many = |count: usize| {
+        (0..count)
+            .map(|day| {
+                slot(
+                    &format!("2099-01-{:02}T18:00:00Z", day + 1),
+                    &format!("2099-01-{:02}T19:00:00Z", day + 1),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut at_limit = saved(&db);
+    at_limit.offered_times = many(limit);
+    assert_eq!(db.save_draft(at_limit).unwrap().offered_times.len(), limit);
+    let mut above = saved(&db);
+    above.offered_times = many(limit + 1);
+    assert!(db.save_draft(above).is_err());
 }
 #[test]
 fn addresses_accept_a_quoted_display_name_holding_a_comma() {

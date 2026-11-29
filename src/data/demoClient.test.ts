@@ -1040,3 +1040,36 @@ describe("demo co-recipient suggestions", () => {
     expect(await client.listInviteeSuggestions("sam.saved@elsewhere.test", "sam", 8, ["sam.busy@example.com"])).toEqual([]);
   });
 });
+
+describe("demoClient offered-time holds", () => {
+  afterEach(() => { vi.useRealTimers(); localStorage.clear(); });
+
+  it("holds a sent reply's offered times, marks them elsewhere, and releases them", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2099-09-20T12:00:00-04:00"));
+    localStorage.clear();
+    const dataset = defaultDemoDataset();
+    dataset.calendarOptions = [{ id: DEMO_ACCOUNT_ID, accountId: DEMO_ACCOUNT_ID, name: "Personal", primary: true, selected: true, writable: true }];
+    dataset.scheduleEvents = [];
+    const client = createDemoClient(dataset);
+    const lunch = { start: "2099-09-21T17:00:00.000Z", end: "2099-09-21T17:30:00.000Z" };
+    const created = await client.createDraft("new", undefined, DEMO_ACCOUNT_ID);
+    const saved = await client.saveDraft({ ...created, to: "Stan <stan@example.com>", subject: "Lunch", threadId: "stan-thread", offeredTimes: [lunch] });
+    await client.queueDraft(saved.id, saved.revision);
+    expect(await client.listOfferedHolds("stan-thread")).toEqual([], "nothing is held before it leaves");
+    vi.setSystemTime(new Date("2099-09-20T12:01:00-04:00"));
+    await client.listOutbox();
+    const [hold] = await client.listOfferedHolds("stan-thread");
+    expect(hold).toMatchObject({ ...lunch, recipients: [{ email: "stan@example.com", name: "Stan" }] });
+
+    const preferences = { ...DEFAULT_AVAILABILITY_PREFERENCES, timeZone: "America/New_York", workingWindows: [{ weekday: 1, start: "13:00", end: "14:00" }], slotIncrementMinutes: 30, defaultDurationMinutes: 30 };
+    const request = { rangeStart: "2099-09-21T13:00:00-04:00", rangeEnd: "2099-09-21T14:00:00-04:00", preferences };
+    const elsewhere = await client.findAvailability({ ...request, threadId: "ana-thread" });
+    expect(elsewhere.candidates[0].heldBy).toEqual([{ threadId: "stan-thread", recipients: hold.recipients }]);
+    const own = await client.findAvailability({ ...request, threadId: "stan-thread" });
+    expect(own.candidates.every((slot) => !slot.heldBy)).toBe(true);
+
+    expect(await client.releaseOfferedHolds({ threadId: "stan-thread", reason: "manual" })).toHaveLength(1);
+    expect(await client.listOfferedHolds("stan-thread")).toEqual([]);
+  });
+});

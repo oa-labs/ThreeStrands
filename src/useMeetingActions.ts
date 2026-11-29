@@ -17,6 +17,7 @@ import { calendarDescriptionText } from "./calendarDescription";
 import { revalidateScheduleCache } from "./calendarScheduleCache";
 import { eventDate } from "./calendarTime";
 import { logBackgroundFailure } from "./errors";
+import { announceOfferedHoldsChanged } from "./offeredHolds";
 import type { useWorkspaces } from "./useWorkspaces";
 import type { useCorrespondence } from "./useCorrespondence";
 import type { useAppPreferences } from "./useAppPreferences";
@@ -52,9 +53,11 @@ export function useMeetingActions({
   const draftAvailabilityReply = useCallback((candidates: AvailabilityCandidate[], sourceMessageId?: string) => {
     if (candidates.length === 0) return;
     const text = formatAvailabilityText(candidates, availabilityPreferences.timeZone);
+    // The draft records the times it offers; they are held only once it is sent.
+    const offered = candidates.map(({ start, end }) => ({ start, end }));
     // An open draft, new or a reply, takes the times at the caret.
-    if (correspondence.activeDraft) correspondence.insertIntoDraft(text);
-    else correspondence.replyWithAvailability(text, sourceMessageId ?? visibleDetail?.messages.at(-1)?.id);
+    if (correspondence.activeDraft) correspondence.insertIntoDraft(text, offered);
+    else correspondence.replyWithAvailability(text, sourceMessageId ?? visibleDetail?.messages.at(-1)?.id, offered);
     setRightWorkspace(null);
   }, [availabilityPreferences.timeZone, correspondence, setRightWorkspace, visibleDetail?.messages]);
 
@@ -115,6 +118,8 @@ export function useMeetingActions({
     meeting: { title: string; participants: string[]; excerpt: string | null; location?: string | null; announced?: boolean },
     source: { from: ProposalSource; proposal: ActionProposal } | null,
     afterCreated?: () => void,
+    /** The email the event comes from, when no suggestion names it. */
+    fromMessageId?: string,
   ) => {
     if (!visibleDetail) return;
     const invitees = meeting.participants.filter((participant) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(participant.trim())).map((participant) => participant.trim());
@@ -131,7 +136,7 @@ export function useMeetingActions({
       invitees: invitees.length > 0 ? invitees : sender ? [sender] : [],
       description: [`Scheduled from “${visibleDetail.thread.subject}”.`, meeting.excerpt ? `“${meeting.excerpt}”` : null].filter(Boolean).join("\n\n"),
       source,
-      sourceMessageId: source?.proposal.evidence.sourceMessageId,
+      sourceMessageId: source?.proposal.evidence.sourceMessageId ?? fromMessageId,
       accountId: visibleDetail.thread.accountId,
       afterCreated,
     });
@@ -141,6 +146,8 @@ export function useMeetingActions({
     if (source) removeActionProposal(source.from, source.proposal, event);
     setMeetingEventDraft(null);
     revalidateScheduleCache();
+    // An event from a conversation books it, which released its held times.
+    if (meetingEventDraft?.sourceMessageId) announceOfferedHoldsChanged();
     if (meetingEventDraft?.afterCreated) {
       // The reply comes next, so stay with the conversation instead of showing the calendar.
       setRightWorkspace(null);
@@ -173,6 +180,8 @@ export function useMeetingActions({
         : { title: visibleDetail.thread.subject, participants: [], excerpt: null },
       source,
       () => correspondence.replyWithText(formatConfirmationText(slot, availabilityPreferences.timeZone), sourceMessageId ?? visibleDetail.messages.at(-1)?.id),
+      // Tagged with the email that offered the time, so booking it releases this conversation's held times.
+      sourceMessageId ?? visibleDetail.messages.at(-1)?.id,
     );
   }, [addMeetingToCalendar, availabilityPreferences.timeZone, correspondence, visibleDetail]);
   const meetingScheduling = {
@@ -181,6 +190,7 @@ export function useMeetingActions({
     onReplyWithTimes: draftAvailabilityReply,
     onConfirmTime: confirmMeetingTime,
     onOpenCalendarSettings: () => openSettingsAt("calendarAccounts"),
+    threadId: visibleDetail?.thread.id,
   };
 
   return {

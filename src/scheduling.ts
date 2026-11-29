@@ -247,10 +247,16 @@ export function searchedRange(query: ScheduleQuery): ScheduleQuery {
  * With `rangeEnd`, the leading times come only from days inside the shown
  * range; times after it, found by searching beyond it, follow in the same
  * order and so come before any day's second time.
+ *
+ * A time already offered in another conversation (`heldBy`) is still shown,
+ * but the leading times come from unheld ones, and held times follow the
+ * unheld ones after them. Held times lead only when there aren't enough
+ * unheld ones.
  */
-export function spreadAcrossDays<T extends Pick<AvailabilityCandidate, "start">>(candidates: T[], timeZone: string, leading = SUGGESTED_SLOT_COUNT, rangeEnd?: string): T[] {
+export function spreadAcrossDays<T extends Pick<AvailabilityCandidate, "start"> & { heldBy?: readonly unknown[] }>(candidates: T[], timeZone: string, leading = SUGGESTED_SLOT_COUNT, rangeEnd?: string): T[] {
   const dayOf = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone });
   const hourOf = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hourCycle: "h23", timeZone });
+  const held = (candidate: T) => Boolean(candidate.heldBy?.length);
   const chronological = [...candidates].sort((left, right) => Date.parse(left.start) - Date.parse(right.start));
   const days = new Map<string, T[]>();
   for (const candidate of chronological) {
@@ -269,7 +275,7 @@ export function spreadAcrossDays<T extends Pick<AvailabilityCandidate, "start">>
     .map(({ candidate }) => candidate);
   const end = rangeEnd === undefined ? Infinity : Date.parse(rangeEnd);
   const slotsByDay = [...days.values()]
-    .map((slots) => slots.filter((slot) => Date.parse(slot.start) < end))
+    .map((slots) => slots.filter((slot) => Date.parse(slot.start) < end && !held(slot)))
     .filter((slots) => slots.length > 0);
   const count = Math.min(leading, slotsByDay.length);
   const picks: T[] = [];
@@ -278,5 +284,9 @@ export function spreadAcrossDays<T extends Pick<AvailabilityCandidate, "start">>
     const afternoon = index % 2 === 1 ? daySlots.find((slot) => Number(hourOf.format(new Date(slot.start))) >= Number(MIDDAY.slice(0, 2))) : undefined;
     picks.push(afternoon ?? daySlots[0]);
   }
-  return [...picks, ...byRank.filter((candidate) => !picks.includes(candidate))];
+  // Too few unheld times in the range: held ones fill the leading places.
+  const fallback = byRank.filter((candidate) => held(candidate) && Date.parse(candidate.start) < end).slice(0, leading - picks.length);
+  picks.push(...fallback);
+  const rest = byRank.filter((candidate) => !picks.includes(candidate));
+  return [...picks, ...rest.filter((candidate) => !held(candidate)), ...rest.filter(held)];
 }

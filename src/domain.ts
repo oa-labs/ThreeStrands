@@ -274,6 +274,51 @@ export type AvailabilityCandidate = {
   start: string;
   end: string;
   status: "verified" | "partiallyChecked" | "unverified";
+  /** Other conversations this time was already offered in, while the offer is held. */
+  heldBy?: HeldBy[];
+};
+
+/** A time a draft offers; held once the message is sent. */
+export type OfferedSlot = { start: string; end: string };
+
+/** Someone a held time went to. */
+export type HoldRecipient = { email: string; name?: string | null };
+
+/** The conversation a held time was offered in, and to whom. */
+export type HeldBy = {
+  /** The local conversation, when it is known on this device. */
+  threadId?: string | null;
+  recipients: HoldRecipient[];
+};
+
+/**
+ * A time a sent reply offered, held in ThreeStrands only (never on a
+ * calendar) until it is booked, released, or lapses after seven days.
+ */
+export type OfferedTimeHold = {
+  id: string;
+  accountId: string;
+  threadId?: string | null;
+  sentMessageId?: string | null;
+  recipients: HoldRecipient[];
+  start: string;
+  end: string;
+  offeredAt: string;
+  expiresAt: string;
+  releasedAt?: string | null;
+  releaseReason?: "booked" | "manual" | null;
+  /** An event booked in another conversation over this time. */
+  conflict?: { title: string; start: string; end: string } | null;
+};
+
+export type ReleaseOfferedHoldsRequest = {
+  /** The local conversation whose holds to release. */
+  threadId: string;
+  /** Only these; all of the conversation's when absent. */
+  holdIds?: string[] | null;
+  reason: "booked" | "manual";
+  /** For a booking, the event now on the calendar. */
+  event?: { title: string; start: string; end: string } | null;
 };
 
 /** Explicitly selected recipients, checked using the sending account's calendar connection. */
@@ -287,6 +332,8 @@ export type FindAvailabilityRequest = {
   coworkers?: CoworkerCalendars;
   /** An in-person meeting, whose time needs the drive time buffer free beside every other event. */
   inPerson?: boolean;
+  /** The conversation the search is for; its own held times are not marked. */
+  threadId?: string;
 };
 
 export type AvailabilityResult = {

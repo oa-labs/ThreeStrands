@@ -301,3 +301,15 @@ connected, running installation that received a schedule can return due mail
 after checking current provider state. Update all devices before sharing this
 entity; older versions cannot open snapshots containing it. See
 [snooze design](snooze-design.md) for persistence and recovery behavior.
+
+## Offered-time holds
+
+Encrypted sync carries offered-time holds: the times a sent reply offered from
+the meeting card, with the account, conversation reference (or, for a new
+message, the sent message's provider id), the `To` recipients' addresses and
+display names, when the times were offered and lapse, any release, and an
+event title another conversation booked over a held time. It does not carry
+the message. Holds are not part of the encrypted settings export. Update all
+devices before sharing this entity; older versions cannot open snapshots
+containing it, as with snoozes. See
+[offered-time holds design](offered-time-holds-design.md).

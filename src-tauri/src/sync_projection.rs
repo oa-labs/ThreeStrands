@@ -96,6 +96,7 @@ impl Database {
                 EntityType::SenderConfirmation => self.forget_sender_delivery(entity_id)?,
                 EntityType::SenderRule => self.delete_synced_sender_rule(entity_id)?,
                 EntityType::ConversationSnooze => self.delete_synced_snooze(entity_id)?,
+                EntityType::OfferedTimeHold => self.delete_synced_offered_hold(entity_id)?,
                 EntityType::Contact => self.delete_contact_profile(entity_id)?,
                 // Unlinks local tasks and goals the same way the deleting device did.
                 EntityType::Goal => {
@@ -186,6 +187,20 @@ impl Database {
                         return Err(DatabaseError::invalid("Snooze identity mismatch"));
                     }
                     self.upsert_synced_snooze(&record)?;
+                }
+                EntityType::OfferedTimeHold => {
+                    entity_type
+                        .validate_payload(payload)
+                        .map_err(DatabaseError::invalid)?;
+                    let record: crate::db::offered_holds::OfferedTimeHold =
+                        serde_json::from_value(payload["hold"].clone())
+                            .map_err(serialization_error)?;
+                    if record.id != entity_id {
+                        return Err(DatabaseError::invalid(
+                            "Offered-time hold identity mismatch",
+                        ));
+                    }
+                    self.upsert_synced_offered_hold(&record)?;
                 }
                 EntityType::SenderRule => {
                     entity_type

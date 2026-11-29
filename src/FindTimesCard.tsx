@@ -48,7 +48,7 @@ export function askFindTimes(
 export function FindTimesCard({
   requestOwner, plan, reason = null, reasonAction = null, preferences, calendarConnected, ai, intoDraft,
   onAddToCalendar, onReplyWithTimes, onAcceptTime, onConfirmTime, onOpenCalendarSettings, identity, onOpenCalendarEvent,
-  onMatchChange, matchedActions, moreActions, extraActions, coworkers, sender,
+  onMatchChange, matchedActions, moreActions, extraActions, coworkers, sender, threadId,
 }: {
   requestOwner?: string | null;
   plan: SchedulePlan;
@@ -79,6 +79,8 @@ export function FindTimesCard({
   moreActions?: MoreAction[];
   /** The caller's own actions, beside the scheduler's while the event is not on the calendar. */
   extraActions?: ReactNode;
+  /** The conversation the times are for; see MeetingScheduler. */
+  threadId?: string;
 }) {
   const [adjusted, setAdjusted] = useState<{ key: number; plan: SchedulePlan; reason: string } | null>(null);
   const [instruction, setInstruction] = useState("");
@@ -161,6 +163,7 @@ export function FindTimesCard({
       matchedActions={matchedActions}
       moreActions={moreActions}
       extraActions={extraActions}
+      threadId={threadId}
       onSearchChange={(effective) => { shown.current = effective; }}
       adjustInput={adjustInput}
     />

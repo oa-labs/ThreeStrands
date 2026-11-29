@@ -437,6 +437,35 @@ describe("useCorrespondence", () => {
     }
   });
 
+  it("records the times a reply offers on its draft, for a new reply and for the open draft", async () => {
+    const lunch = { start: "2099-12-03T18:00:00Z", end: "2099-12-03T19:00:00Z" };
+    const dinner = { start: "2099-12-04T23:00:00Z", end: "2099-12-05T00:00:00Z" };
+    vi.spyOn(mailClient, "listDrafts").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listOutbox").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listScheduledSummaries").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([]);
+    vi.spyOn(mailClient, "createDraft").mockResolvedValue({ ...draft, mode: "reply", sourceId: "stan-message", to: "stan@example.com" });
+    const save = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (value) => ({ ...value, revision: value.revision + 1 }));
+    let state: ReturnType<typeof useCorrespondence>;
+    function Harness() {
+      state = useCorrespondence([], "stan-message", "me@example.com", ...snippetArgs, "stan-thread");
+      return <>{state.renderComposer()}</>;
+    }
+    try {
+      render(<Harness />);
+      await act(async () => { state.replyWithAvailability("Thu, Dec 3 · 1:00 – 2:00 PM", "stan-message", [lunch]); });
+      await waitFor(() => expect(state.activeDraft?.offeredTimes).toEqual([lunch]));
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ offeredTimes: [lunch] }));
+      // Inserting more times into the open draft adds them, without repeating the first.
+      await screen.findByRole("textbox", { name: "Message Body" });
+      act(() => state.insertIntoDraft("Fri, Dec 4 · 6:00 – 7:00 PM", [lunch, dinner]));
+      await act(async () => { await state.flushDraft(); });
+      expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ offeredTimes: [lunch, dinner] }));
+    } finally {
+      cleanup();
+    }
+  });
+
   it("hands each message the composer queues to the send suggestion", async () => {
     const written = { ...draft, to: "ann@example.org", subject: "Plans", body: "Hello" };
     const queued = { ...outbox, draft: written };

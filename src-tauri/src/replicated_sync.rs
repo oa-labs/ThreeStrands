@@ -268,6 +268,16 @@ impl Database {
                 repaired += 1;
             }
         }
+        self.publish_dirty_offered_holds()?;
+        for record in self.list_offered_hold_records()? {
+            if self.reconcile_one_entity(
+                EntityType::OfferedTimeHold,
+                &record.id,
+                json!({"hold": record}),
+            )? {
+                repaired += 1;
+            }
+        }
         for rule in self.list_sender_rules()? {
             if self.reconcile_one_entity(EntityType::SenderRule, &rule.id, rule.sync_payload())? {
                 repaired += 1;

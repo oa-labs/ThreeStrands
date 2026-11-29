@@ -83,7 +83,15 @@ pub enum EntityType {
     /// A file attached to a note: its name, type, size, hash, and where its
     /// sealed bytes are. An earlier build cannot open a snapshot that holds one.
     NoteAttachment,
+    /// A meeting time a sent reply offered, held in ThreeStrands only (never
+    /// on a calendar). An earlier build cannot open a snapshot that holds one.
+    OfferedTimeHold,
 }
+
+/// Most `To` recipients one offered-time hold records.
+pub const MAX_OFFERED_TIME_HOLD_RECIPIENTS: usize = 20;
+/// Longest calendar event title an offered-time hold's conflict keeps.
+pub const MAX_OFFERED_TIME_HOLD_CONFLICT_TITLE_CHARS: usize = 300;
 
 /// Most web origins one remembered delivery pattern may contain.
 pub const MAX_SENDER_CONFIRMATION_ORIGINS: usize = 500;
@@ -117,6 +125,7 @@ impl EntityType {
             Self::ConversationSnooze => "conversation_snooze",
             Self::Note => "note",
             Self::NoteAttachment => "note_attachment",
+            Self::OfferedTimeHold => "offered_time_hold",
         }
     }
 
@@ -345,6 +354,7 @@ impl EntityType {
                     return Err("Invalid snooze message reference".into());
                 }
             }
+            Self::OfferedTimeHold => validate_offered_time_hold(object)?,
             Self::SenderRule => {
                 required_string(object, "id", 128)?;
                 required_string(object, "accountId", 320)?;
@@ -647,6 +657,7 @@ impl std::str::FromStr for EntityType {
             "draft" => Ok(Self::Draft),
             "note" => Ok(Self::Note),
             "note_attachment" => Ok(Self::NoteAttachment),
+            "offered_time_hold" => Ok(Self::OfferedTimeHold),
             _ => Err("Unknown synchronized entity type".to_string()),
         }
     }
@@ -838,6 +849,100 @@ fn validate_note_attachment(object: &Map<String, Value>) -> Result<(), String> {
     optional_string(object, "createdAt", 64)
 }
 
+/// An offered-time hold carries references and times only: the account, the
+/// conversation, who the times went to, and when. Never the message itself.
+fn validate_offered_time_hold(object: &Map<String, Value>) -> Result<(), String> {
+    // One atomic field, so a release and a conflict on two devices cannot
+    // combine halves of two different records.
+    if object.len() != 1 {
+        return Err("An offered-time hold contains only a hold".into());
+    }
+    let hold = object
+        .get("hold")
+        .and_then(Value::as_object)
+        .ok_or("Missing offered-time hold")?;
+    if hold.keys().any(|key| {
+        ![
+            "id",
+            "accountId",
+            "threadId",
+            "sentMessageId",
+            "recipients",
+            "start",
+            "end",
+            "offeredAt",
+            "expiresAt",
+            "releasedAt",
+            "releaseReason",
+            "conflict",
+        ]
+        .contains(&key.as_str())
+    }) {
+        return Err("Unknown offered-time hold detail".into());
+    }
+    required_string(hold, "id", 2048)?;
+    required_string(hold, "accountId", 320)?;
+    for field in ["threadId", "sentMessageId"] {
+        optional_string(hold, field, 2048)?;
+    }
+    if !hold.get("threadId").is_some_and(Value::is_string)
+        && !hold.get("sentMessageId").is_some_and(Value::is_string)
+    {
+        return Err("An offered-time hold needs its conversation".into());
+    }
+    for field in ["start", "end", "offeredAt", "expiresAt"] {
+        required_string(hold, field, 64)?;
+    }
+    optional_string(hold, "releasedAt", 64)?;
+    if !matches!(hold.get("releaseReason"), None | Some(Value::Null)) {
+        enum_string(hold, "releaseReason", &["booked", "manual"])?;
+    }
+    let recipients = hold
+        .get("recipients")
+        .and_then(Value::as_array)
+        .ok_or("Missing offered-time hold recipients")?;
+    if recipients.len() > MAX_OFFERED_TIME_HOLD_RECIPIENTS {
+        return Err("Too many offered-time hold recipients".into());
+    }
+    for recipient in recipients {
+        let recipient = recipient
+            .as_object()
+            .ok_or("Invalid offered-time hold recipient")?;
+        if recipient
+            .keys()
+            .any(|key| !["email", "name"].contains(&key.as_str()))
+        {
+            return Err("Unknown offered-time hold recipient detail".into());
+        }
+        required_string(recipient, "email", 320)?;
+        optional_string(recipient, "name", 200)?;
+    }
+    match hold.get("conflict") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(conflict)) => {
+            if conflict
+                .keys()
+                .any(|key| !["title", "start", "end"].contains(&key.as_str()))
+            {
+                return Err("Unknown offered-time hold conflict detail".into());
+            }
+            optional_string(
+                conflict,
+                "title",
+                MAX_OFFERED_TIME_HOLD_CONFLICT_TITLE_CHARS,
+            )?;
+            if !conflict.get("title").is_some_and(Value::is_string) {
+                return Err("title is invalid".into());
+            }
+            for field in ["start", "end"] {
+                required_string(conflict, field, 64)?;
+            }
+        }
+        Some(_) => return Err("Invalid offered-time hold conflict".into()),
+    }
+    Ok(())
+}
+
 fn required_string(object: &Map<String, Value>, key: &str, max: usize) -> Result<(), String> {
     let value = object.get(key).and_then(Value::as_str).unwrap_or_default();
     if value.trim().is_empty() || value.chars().count() > max {
@@ -1012,7 +1117,8 @@ mod tests {
             | EntityType::SenderConfirmation
             | EntityType::ConversationSnooze
             | EntityType::Note
-            | EntityType::NoteAttachment => entity_type,
+            | EntityType::NoteAttachment
+            | EntityType::OfferedTimeHold => entity_type,
         };
         for entity_type in [
             EntityType::Task,
@@ -1035,6 +1141,7 @@ mod tests {
             EntityType::ConversationSnooze,
             EntityType::Note,
             EntityType::NoteAttachment,
+            EntityType::OfferedTimeHold,
         ] {
             let entity_type = listed(entity_type);
             assert_eq!(entity_type.as_str().parse::<EntityType>(), Ok(entity_type));
@@ -1714,5 +1821,109 @@ mod note_tests {
         let mut undated = note("x");
         undated["id"] = json!("daily:2026-11-09");
         assert!(EntityType::Note.validate_payload(&undated).is_err());
+    }
+}
+
+#[cfg(test)]
+mod offered_time_hold_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn valid() -> Value {
+        json!({"hold": {
+            "id": "send-1:1",
+            "accountId": "me@example.com",
+            "threadId": "thread-1",
+            "recipients": [{"email": "stan@example.com", "name": "Stan"}, {"email": "ana@example.com"}],
+            "start": "2099-12-03T18:00:00Z",
+            "end": "2099-12-03T19:00:00Z",
+            "offeredAt": "2099-11-28T12:00:00Z",
+            "expiresAt": "2099-12-05T12:00:00Z"
+        }})
+    }
+
+    #[test]
+    fn hold_snapshots_accept_references_and_reject_content_and_unbounded_lists() {
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&valid())
+            .is_ok());
+        let mut released = valid();
+        released["hold"]["releasedAt"] = json!("2099-11-29T12:00:00Z");
+        released["hold"]["releaseReason"] = json!("booked");
+        released["hold"]["conflict"] = json!({"title": "Lunch with Stan", "start": "2099-12-03T18:00:00Z", "end": "2099-12-03T19:00:00Z"});
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&released)
+            .is_ok());
+        // A new message has no conversation yet; its sent message stands in.
+        let mut new_message = valid();
+        new_message["hold"]
+            .as_object_mut()
+            .unwrap()
+            .remove("threadId");
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&new_message)
+            .is_err());
+        new_message["hold"]["sentMessageId"] = json!("provider-1");
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&new_message)
+            .is_ok());
+
+        for key in ["body", "subject", "accessToken"] {
+            let mut extra = valid();
+            extra["hold"][key] = json!("private");
+            assert!(
+                EntityType::OfferedTimeHold
+                    .validate_payload(&extra)
+                    .is_err(),
+                "{key}"
+            );
+        }
+        let mut outside = valid();
+        outside["body"] = json!("private");
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&outside)
+            .is_err());
+        let mut reason = valid();
+        reason["hold"]["releaseReason"] = json!("deleted");
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&reason)
+            .is_err());
+        let mut crowd = valid();
+        crowd["hold"]["recipients"] = json!(vec![
+            json!({"email": "x@example.com"});
+            MAX_OFFERED_TIME_HOLD_RECIPIENTS + 1
+        ]);
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&crowd)
+            .is_err());
+        let mut at_limit = valid();
+        at_limit["hold"]["recipients"] = json!(vec![
+            json!({"email": "x@example.com"});
+            MAX_OFFERED_TIME_HOLD_RECIPIENTS
+        ]);
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&at_limit)
+            .is_ok());
+        let mut long_title = released.clone();
+        long_title["hold"]["conflict"]["title"] =
+            json!("x".repeat(MAX_OFFERED_TIME_HOLD_CONFLICT_TITLE_CHARS + 1));
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&long_title)
+            .is_err());
+        let mut recipient_extra = valid();
+        recipient_extra["hold"]["recipients"][0]["body"] = json!("private");
+        assert!(EntityType::OfferedTimeHold
+            .validate_payload(&recipient_extra)
+            .is_err());
+    }
+
+    #[test]
+    fn draft_payloads_with_and_without_offered_times_both_validate() {
+        let hash = "a".repeat(64);
+        let draft = |content: &str| json!({"id": "draft-1", "contentHash": hash, format!("content:{hash}:0"): content});
+        let older = r#"{"id":"draft-1","subject":"Lunch"}"#;
+        let newer = r#"{"id":"draft-1","subject":"Lunch","offeredTimes":[{"start":"2099-12-03T18:00:00Z","end":"2099-12-03T19:00:00Z"}]}"#;
+        assert!(EntityType::Draft.validate_payload(&draft(older)).is_ok());
+        assert!(EntityType::Draft.validate_payload(&draft(newer)).is_ok());
     }
 }

@@ -433,6 +433,10 @@ export interface MailClient extends CorrespondenceClient {
   deleteCalendarEvent(event: ScheduleEvent): Promise<void>;
   /** `maxPerDay` spreads the candidates across days instead of the earliest slots of one day. */
   findAvailability(request: FindAvailabilityRequest): Promise<AvailabilityResult>;
+  /** The conversation's active offered-time holds, earliest first. */
+  listOfferedHolds(threadId: string): Promise<import("../domain").OfferedTimeHold[]>;
+  /** Releases a conversation's holds; resolves to the ones released. */
+  releaseOfferedHolds(request: import("../domain").ReleaseOfferedHoldsRequest): Promise<import("../domain").OfferedTimeHold[]>;
   meetingAvailability(request: MeetingAvailabilityRequest): Promise<MeetingAvailabilityResult>;
   checkProposedTimes(request: CheckProposedTimesRequest): Promise<CheckedProposedTime[]>;
   checkProposedTime(request: { start: string; end: string; timeZone: string; driveTimeBufferMinutes?: number; inPerson?: boolean }): Promise<ProposedTimeCheck>;
@@ -835,6 +839,8 @@ const tauriClient: MailClient = {
   deleteCalendarEvent: (event) =>
     complete("delete_calendar_event", { accountId: event.accountId, calendarId: event.calendarId, eventId: event.id }),
   findAvailability: (request) => complete("find_availability", { request }),
+  listOfferedHolds: (threadId) => read("list_offered_holds", { threadId }),
+  releaseOfferedHolds: (request) => complete("release_offered_holds", { request }),
   meetingAvailability: (request) => complete("meeting_availability", { request }),
   checkProposedTimes: (request) => complete("check_proposed_times", { request }),
   checkProposedTime: (request) => complete("check_proposed_time", { request }),

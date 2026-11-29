@@ -335,6 +335,30 @@ describe("Composer linked task", () => {
   });
 });
 
+describe("Composer offered times", () => {
+  beforeEach(() => {
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it("adds the times inserted from the meeting card to the draft's offered times, once each", async () => {
+    const save = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (value) => ({ ...value, revision: value.revision + 1 }));
+    const ref = createRef<ComposerHandle>();
+    const lunch = { start: "2099-12-03T18:00:00Z", end: "2099-12-03T19:00:00Z" };
+    const earlier = { start: "2099-12-02T18:00:00Z", end: "2099-12-02T19:00:00Z" };
+    render(<Composer ref={ref} draft={{ ...draft, body: "Hi Stan,", offeredTimes: [earlier] }} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    act(() => {
+      ref.current!.insertText("Thu, Dec 3 · 1:00 – 2:00 PM");
+      // The same instant written with another offset counts once.
+      ref.current!.offerTimes([lunch, { start: "2099-12-02T13:00:00-05:00", end: "2099-12-02T14:00:00-05:00" }]);
+    });
+    let saved!: Draft;
+    await act(async () => { saved = await ref.current!.flush(); });
+    expect(saved.offeredTimes).toEqual([earlier, lunch]);
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ offeredTimes: [earlier, lunch] }));
+  });
+});
+
 describe("Composer From selector", () => {
   afterEach(() => {
     cleanup();

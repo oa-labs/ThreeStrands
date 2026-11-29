@@ -2044,6 +2044,7 @@ export function App() {
             // While reading, Find Times reads the conversation, and choosing times starts a reply.
             <AvailabilitySection
               key={`${visibleDetail.thread.id}:${visibleDetail.thread.lastMessageAt}`}
+              threadId={visibleDetail.thread.id}
               compact
               offeredTimes={offeredTimes}
               offeredSender={(() => {

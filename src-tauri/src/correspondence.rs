@@ -8,12 +8,14 @@ mod tests;
 
 pub use mime::{addresses, stored_addresses};
 pub(crate) use mime::{build_draft_mime, build_mime};
+pub(crate) use model::normalized_offered_times;
 #[cfg(test)]
 pub(crate) use model::BuiltDraft;
 #[cfg(test)]
 pub(crate) use model::ForwardedContent;
 pub use model::{
-    Attachment, Draft, DraftSummary, OutboxItem, OutboxSummary, Request, SentCopyStatus,
+    Attachment, Draft, DraftSummary, OfferedTime, OutboxItem, OutboxSummary, Request,
+    SentCopyStatus,
 };
 pub use service::Correspondence;
 

@@ -103,3 +103,18 @@ pub const MAX_AI_PREP_TOTAL_CHARS: usize = 36_000;
 /// Most agenda items saved into a note in one operation.
 pub const MAX_AGENDA_ITEMS: usize = 30;
 pub const MAX_AGENDA_ITEM_CHARS: usize = 500;
+
+/// How long a time offered in a sent reply stays held, from when it was
+/// offered. Only the fallback: a booking or the user releases it sooner.
+pub const OFFERED_TIME_HOLD_DAYS: i64 = 7;
+/// Most offered times one draft records; matches the most times a search
+/// returns (`availability::MAX_CANDIDATES`).
+pub const MAX_OFFERED_TIMES_PER_DRAFT: usize = 20;
+/// Most `To` recipients one hold names.
+pub const MAX_HOLD_RECIPIENTS: usize = threestrands_sync_protocol::MAX_OFFERED_TIME_HOLD_RECIPIENTS;
+/// Longest calendar event title a hold's conflict keeps, in characters.
+pub const MAX_HOLD_CONFLICT_TITLE_CHARS: usize =
+    threestrands_sync_protocol::MAX_OFFERED_TIME_HOLD_CONFLICT_TITLE_CHARS;
+/// Most active holds read for one availability search or conversation; the
+/// soonest-ending are kept.
+pub const MAX_ACTIVE_HOLDS: usize = 500;

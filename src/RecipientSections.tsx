@@ -43,7 +43,7 @@ export const AVAILABILITY_SECTION_ID = "availability-section";
  * changed, Re-read reads them afresh; before that it could only repeat the
  * same search, so it is not offered. The provider never sees the calendar.
  */
-export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], suggest, intoDraft = true, compact = false, offered = true, offeredTimes = null, offeredSender = null, offeredTimesError = null, onRetryOfferedTimes, onInsertTimes, onAcceptTime, onOpenCalendarSettings }: {
+export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], suggest, intoDraft = true, compact = false, offered = true, offeredTimes = null, offeredSender = null, offeredTimesError = null, onRetryOfferedTimes, onInsertTimes, onAcceptTime, onOpenCalendarSettings, threadId }: {
   preferences: AvailabilityPreferences;
   /** Draft Assist is on and an AI provider is ready. */
   ai: boolean;
@@ -71,6 +71,8 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
   /** Re-read the Brief using its own enabled feature and model. */
   onRetryOfferedTimes?(): Promise<void>;
   onInsertTimes(candidates: AvailabilityCandidate[]): void;
+  /** The conversation the times are for, when reading one; see MeetingScheduler. */
+  threadId?: string;
   /** Takes one of the times the conversation offered, when not writing a draft. */
   onAcceptTime?(slot: ScheduleSlot): void;
   onOpenCalendarSettings(): void;
@@ -224,6 +226,7 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
           onAcceptTime={onAcceptTime}
           onConfirmTime={() => undefined}
           onOpenCalendarSettings={onOpenCalendarSettings}
+          threadId={threadId}
         />
       </> : reading ? null : <p className="context-status">{explanation}</p>}
     </section>

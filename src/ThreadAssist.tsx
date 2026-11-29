@@ -89,6 +89,8 @@ export type ThreadAssistProps = {
      * Calendar or a second, different set of times.
      */
     offeredTimesShown?: boolean;
+    /** The conversation, whose own offered times the card shows and can release. */
+    threadId?: string;
   };
   loading: boolean;
   /**
@@ -387,6 +389,7 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
       identity={{ title: proposal.title, location: proposal.location, sourceMessageId: proposal.evidence.sourceMessageId, people: conversation }}
       onOpenCalendarEvent={scheduling.onOpenCalendarEvent}
       onMatchChange={setMatchedEvent}
+      threadId={scheduling.threadId}
       matchedActions={dismiss}
       moreActions={[{ label: "Edit", onSelect: edit }]}
     /> : null}
