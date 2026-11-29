@@ -36,6 +36,15 @@ describe("split inbox search shortcuts", () => {
     vi.useRealTimers();
   });
 
+  it("shows a split inbox's tab for the only account before any account is selected", async () => {
+    vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([{
+      id: "work-split", name: "Work", matchKind: "label", matchValue: "work", sortOrder: 0,
+      createdAt: "2026-03-01T00:00:00Z", accountId: "demo@example.com",
+    }]);
+    render(<App />);
+    expect(await screen.findByRole("tab", { name: "Work" })).toBeInTheDocument();
+  });
+
   it("parks a reply all in a split, shows it on return, and opens Drafts with g then d", async () => {
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
     const threads = await mailClient.listThreads();
