@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { mailClient } from "./data/client";
@@ -7,9 +7,17 @@ import { RECENT_SEARCHES_KEY } from "./recentSearches";
 import { saveSearch, SAVED_SEARCHES_KEY } from "./savedSearches";
 import { REMOTE_SEARCH_DELAY_MS } from "./useMailboxThreads";
 
-// Server search starts only after the query holds still, so waits for it
-// allow for the typing debounce plus that pause.
-const SERVER_SEARCH_WAIT = { timeout: REMOTE_SEARCH_DELAY_MS + 2000 };
+// Server search starts only after the query holds still. Tests that wait for it
+// run on advanceable fake timers and move the clock past that pause.
+function startAdvanceableTimers() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+}
+
+async function advancePastServerSearchDelay() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_DELAY_MS + 200);
+  });
+}
 
 function selectFolder(name: string) {
   fireEvent.click(screen.getByRole("button", { name: /Choose folder, current folder/ }));
@@ -25,6 +33,7 @@ describe("split inbox search shortcuts", () => {
     localStorage.removeItem(SAVED_SEARCHES_KEY);
     localStorage.removeItem(RECENT_SEARCHES_KEY);
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("parks a reply all in a split, shows it on return, and opens Drafts with g then d", async () => {
@@ -224,6 +233,7 @@ describe("split inbox search shortcuts", () => {
   });
 
   it("keeps the search query while cycling or clicking between mailbox tabs", async () => {
+    startAdvanceableTimers();
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
     const searchThreads = vi.spyOn(mailClient, "searchThreads");
     const backfillSearchThreads = vi.spyOn(mailClient, "backfillSearchThreads");
@@ -254,10 +264,8 @@ describe("split inbox search shortcuts", () => {
       expect.objectContaining({ query: "roadmap" }),
       "demo@example.com",
     ));
-    await waitFor(
-      () => expect(backfillSearchThreads).toHaveBeenCalledWith("roadmap", "demo@example.com"),
-      SERVER_SEARCH_WAIT,
-    );
+    await advancePastServerSearchDelay();
+    await waitFor(() => expect(backfillSearchThreads).toHaveBeenCalledWith("roadmap", "demo@example.com"));
 
     fireEvent.keyDown(search, { key: "Tab" });
     await waitFor(() => expect(screen.getByRole("tab", { name: /^Main/ })).toHaveAttribute("aria-selected", "true"));
@@ -509,6 +517,7 @@ describe("split inbox search shortcuts", () => {
   });
 
   it("shows when the Gmail backfill is still running", async () => {
+    startAdvanceableTimers();
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
     let finishBackfill!: () => void;
     const backfillSearchThreads = vi.spyOn(mailClient, "backfillSearchThreads").mockImplementation(
@@ -522,7 +531,8 @@ describe("split inbox search shortcuts", () => {
     const search = await screen.findByRole("textbox", { name: "Search Mail" });
     fireEvent.change(search, { target: { value: "126" } });
 
-    await waitFor(() => expect(backfillSearchThreads).toHaveBeenCalledWith("126", "demo@example.com"), SERVER_SEARCH_WAIT);
+    await advancePastServerSearchDelay();
+    await waitFor(() => expect(backfillSearchThreads).toHaveBeenCalledWith("126", "demo@example.com"));
     expect(await screen.findByText("Searching mail on the server…")).toBeVisible();
     finishBackfill();
     await waitFor(() => expect(screen.queryByText("Searching mail on the server…")).not.toBeInTheDocument());
@@ -535,6 +545,7 @@ describe("server-search status toast (Phase 5 run 5)", () => {
     cleanup();
     localStorage.removeItem("threestrands.settings.selectedAccountId");
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   const partialDeadline: SearchReport = { status: { kind: "partial", reasons: [{ code: "deadline" }] }, unsyncedMailboxes: 0, skippedOverCap: 0, serverSearchedAccounts: 1 };
@@ -542,13 +553,15 @@ describe("server-search status toast (Phase 5 run 5)", () => {
   // The toast's wording and states are covered by SearchStatusToast and
   // useMailboxThreads; this checks that the App shows and dismisses it.
   async function searchWithReport(report: SearchReport, query = "roadmap") {
+    startAdvanceableTimers();
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
     const backfill = vi.spyOn(mailClient, "backfillSearchThreads").mockResolvedValue(report);
     render(<App />);
     fireEvent.keyDown(window, { key: "/" });
     const search = await screen.findByRole("textbox", { name: "Search Mail" });
     fireEvent.change(search, { target: { value: query } });
-    await waitFor(() => expect(backfill).toHaveBeenCalledWith(query, "demo@example.com"), SERVER_SEARCH_WAIT);
+    await advancePastServerSearchDelay();
+    await waitFor(() => expect(backfill).toHaveBeenCalledWith(query, "demo@example.com"));
   }
 
   it("is dismissible", async () => {

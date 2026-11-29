@@ -1,11 +1,10 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import postcss from "postcss";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ContactManagement, MergeContactsDialog } from "./ContactManagement";
 import { mailClient } from "./data/client";
 import type { ContactProfile, SaveContactRequest } from "./domain";
+import { readStylesheet } from "./test/readStylesheet";
 
 vi.mock("./data/client", () => ({ mailClient: {
   previewContactImport: vi.fn(), importContacts: vi.fn(), exportContacts: vi.fn(),
@@ -29,7 +28,7 @@ describe("contact management", () => {
 
     // jsdom does not lay out dialogs; guard against edge-flush actions and
     // clipped content using the rules applied to the rendered structure.
-    const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+    const css = postcss.parse(readStylesheet("src/styles.css"));
     const declaration = (selector: string, property: string) => {
       let value: string | undefined;
       css.walkRules(selector, rule => {

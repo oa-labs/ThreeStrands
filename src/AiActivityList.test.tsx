@@ -4,9 +4,8 @@ import { AI_ACTIVITY_LIMIT, AiActivityList, aiActivityFeatureLabel } from "./AiA
 import { mailClient } from "./data/client";
 import type { AiActivity } from "./domain";
 import { formatDateTime } from "./dateFormatting";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import postcss from "postcss";
+import { readStylesheet } from "./test/readStylesheet";
 
 function entry(overrides: Partial<AiActivity>): AiActivity {
   return {
@@ -73,7 +72,7 @@ describe("AiActivityList", () => {
   });
 
   it("wraps long activity details and contains narrow-width overflow within the table", () => {
-    const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+    const css = postcss.parse(readStylesheet("src/styles.css"));
     const value = (selector: string, property: string) => {
       let result: string | undefined;
       css.walkRules(selector, (rule) => rule.walkDecls(property, (declaration) => { result = declaration.value; }));

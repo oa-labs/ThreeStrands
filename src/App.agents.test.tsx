@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { mailClient } from "./data/client";
@@ -34,7 +34,9 @@ describe("Inbox Assistants wiring", () => {
 
     // Draft opens for review in compose without creating personal tasks
     const composer = await screen.findByRole("dialog", { name: "Reply Message" });
-    expect(composer.querySelector('[aria-label="Message Body"]')?.textContent).toContain("Welcome to ThreeStrands");
-    await waitFor(() => expect(createTask).not.toHaveBeenCalled());
+    // Wait for the draft body itself, so the check below runs after the draft is in place.
+    const body = await within(composer).findByRole("textbox", { name: "Message Body" });
+    expect(body.textContent).toContain("Welcome to ThreeStrands");
+    expect(createTask).not.toHaveBeenCalled();
   });
 });

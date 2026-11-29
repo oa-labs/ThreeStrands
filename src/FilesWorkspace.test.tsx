@@ -364,13 +364,15 @@ describe("Files workspace", () => {
     expect(within(actions).getByRole("button",{name:"Open"})).toHaveClass("btn","btn-primary");
     for (const name of ["Save as…","Star forecast.pdf"]) expect(within(actions).getByRole("button",{name})).not.toHaveClass("btn-primary");
   });
+  // The risky-file warning is the one unnamed note; the Files help panel is a named note.
+  const riskWarnings=()=>screen.queryAllByRole("note").filter((note)=>!note.hasAttribute("aria-label"));
   it("warns about a risky file and leaves confirmation to the native open", async () => {
     const risky={...report,attachment:{...report.attachment,id:"risky",filename:"Secure Message.html",mimeType:"text/html"}};
     vi.spyOn(mailClient,"listFiles").mockResolvedValue({files:[risky],total:1});
     const open=vi.spyOn(mailClient,"openAttachment").mockResolvedValue();
-    const {container}=render(<FilesWorkspace accountId={report.accountId} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
-    await waitFor(() => expect(container.querySelector(".file-detail-risk")).toHaveTextContent("imitate sign-in forms"));
-    expect(container.querySelector(".file-detail-risk")).toHaveAttribute("role","note");
+    render(<FilesWorkspace accountId={report.accountId} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
+    await waitFor(() => expect(riskWarnings()).toHaveLength(1));
+    expect(riskWarnings()[0]).toHaveTextContent("imitate sign-in forms");
     fireEvent.click(screen.getByRole("button",{name:"Open"}));
     expect(open).toHaveBeenCalledWith(risky.messageId,"risky");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -378,11 +380,11 @@ describe("Files workspace", () => {
   it("shows no warning for an ordinary file", async () => {
     vi.spyOn(mailClient,"listFiles").mockResolvedValue({files:[report],total:1});
     const open=vi.spyOn(mailClient,"openAttachment").mockResolvedValue();
-    const {container}=render(<FilesWorkspace accountId={report.accountId} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
+    render(<FilesWorkspace accountId={report.accountId} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button",{name:"Open"}));
     expect(open).toHaveBeenCalledWith(report.messageId,"report");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(container.querySelector(".file-detail-risk")).toBeNull();
+    expect(riskWarnings()).toHaveLength(0);
   });
   it("marks a received file's source conversation as spam, and offers no spam action for sent files", async () => {
     vi.spyOn(mailClient,"listFiles").mockResolvedValue({files:[report],total:1});

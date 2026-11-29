@@ -2,7 +2,7 @@ import { markdownEntityLink } from "./noteEntities";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Draft, OutboxItem } from "./correspondence";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { App, NOTICE_TIMEOUT_MS } from "./App";
 import { mailClient } from "./data/client";
 import type { ThreadTask } from "./domain";
@@ -31,12 +31,13 @@ async function advance(ms: number) {
   });
 }
 
-async function resetDemoThreads({ labels = false }: { labels?: boolean } = {}) {
+async function resetDemoThreads({ labels = false, stars = false }: { labels?: boolean; stars?: boolean } = {}) {
   localStorage.removeItem("threestrands.demoCorrespondence");
   for (const threadId of demoThreadIds) {
     await mailClient.mutateThread({ kind: "archive", threadId, value: false });
     await mailClient.mutateThread({ kind: "spam", threadId, value: false });
     await mailClient.mutateThread({ kind: "trash", threadId, value: false });
+    if (stars) await mailClient.mutateThread({ kind: "star", threadId, value: false });
     if (labels) await mailClient.mutateThread({ kind: "label", threadId, labelId: "work", value: false });
   }
 }
@@ -1143,6 +1144,7 @@ describe("keyboard-first task and action workspaces", () => {
   it("opens Notes with 4, and on today's note from the palette after another note was open", async () => {
     const note = await mailClient.createNote("Wiring check", "Earlier text");
     localStorage.setItem("threestrands.notes.last", note.id);
+    onTestFinished(() => localStorage.removeItem("threestrands.notes.last"));
     render(<App />);
     await screen.findByRole("region", { name: "Inbox" });
     fireEvent.keyDown(window, { key: "4" });
@@ -1302,15 +1304,7 @@ describe("keyboard-first task and action workspaces", () => {
 });
 
 describe("trash and batch actions", () => {
-  beforeEach(async () => {
-    for (const threadId of demoThreadIds) {
-      await mailClient.mutateThread({ kind: "archive", threadId, value: false });
-      await mailClient.mutateThread({ kind: "trash", threadId, value: false });
-      await mailClient.mutateThread({ kind: "spam", threadId, value: false });
-      await mailClient.mutateThread({ kind: "star", threadId, value: false });
-      await mailClient.mutateThread({ kind: "label", threadId, labelId: "work", value: false });
-    }
-  });
+  beforeEach(() => resetDemoThreads({ labels: true, stars: true }));
 
   afterEach(cleanup);
 
@@ -1911,6 +1905,10 @@ describe("Drafts folder", () => {
 describe("search debounce", () => {
   useConversationFixture();
 
+  afterEach(() => {
+    localStorage.removeItem("threestrands.demoCorrespondence");
+  });
+
   it("stays debounced once the outbox holds delivered history", async () => {
     const sentDraft = {
       id: "sent-draft", revision: 1, account: "demo@example.com", mode: "new", sourceId: null, threadId: null,
@@ -1943,6 +1941,8 @@ describe("search debounce", () => {
 });
 
 describe("account selection persistence", () => {
+  beforeEach(() => resetDemoThreads());
+
   afterEach(() => {
     cleanup();
     localStorage.removeItem("threestrands.settings.selectedAccountId");
@@ -2249,6 +2249,8 @@ describe("getting started checklist", () => {
 });
 
 describe("empty mail states", () => {
+  beforeEach(() => resetDemoThreads());
+
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();

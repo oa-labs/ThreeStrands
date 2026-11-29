@@ -4,6 +4,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reportCaughtError } from "./crashReporting";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { readStylesheet } from "./test/readStylesheet";
 
 vi.mock("./crashReporting", () => ({ reportCaughtError: vi.fn() }));
 
@@ -99,7 +100,7 @@ describe("ErrorBoundary", () => {
   });
 
   it("styles each variant from the shared fallback recipe", () => {
-    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    const css = readStylesheet("src/styles.css");
     for (const variant of ["side", "floating", "app"]) expect(css, variant).toContain(`.pane-error.${variant} {`);
   });
 });

@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
 import postcss from "postcss";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "./domain";
 import { HighlightedSnippet, ThreadList, ThreadRow } from "./ThreadList";
+import { readStylesheet } from "./test/readStylesheet";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -32,7 +32,7 @@ describe("ThreadList", () => {
   it("suppresses a parked pointer's hover background during keyboard use and restores it on pointer input", () => {
     // Resolve the real background rules with a simulated hover state; jsdom
     // does not provide a physical pointer for the :hover pseudo-class.
-    const css = postcss.parse(readFileSync("src/styles.css", "utf8"));
+    const css = postcss.parse(readStylesheet("src/styles.css"));
     const background = (row: HTMLElement) => {
       let value = "";
       css.walkRules((rule) => {

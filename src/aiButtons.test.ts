@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readStylesheet } from "./test/readStylesheet";
 
 /**
  * The sparkles icon means "this click sends something to your AI provider".
@@ -72,7 +73,7 @@ describe("AI buttons", () => {
   });
 
   it("draws the sparkles mark in one color on every AI button, not per section", () => {
-    const styles = source("styles.css");
+    const styles = readStylesheet("src/styles.css");
     expect(styles).toContain(".btn:not(.btn-primary) > .lucide-sparkles { color:var(--accent); }");
     // A section-specific tint would let one AI button drift from the others.
     const tints = [...styles.matchAll(/^([^{}\n]*)\{[^}]*\bcolor:/gm)]

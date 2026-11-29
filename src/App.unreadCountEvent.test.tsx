@@ -52,6 +52,8 @@ describe("background unread count updates", () => {
         listenIdsByEvent.set(event, [...(listenIdsByEvent.get(event) ?? []), handlerId]);
         return Promise.resolve(handlerId);
       }
+      // Queued mail links are a list; any other command may answer with a bare value.
+      if (cmd === "take_pending_mail_links") return Promise.resolve([]);
       return Promise.resolve(1);
     });
 

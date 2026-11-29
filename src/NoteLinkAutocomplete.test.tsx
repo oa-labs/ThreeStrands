@@ -1,5 +1,4 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { readFileSync } from "node:fs";
 import postcss from "postcss";
 import { createRef } from "react";
 import { MarkdownEditor, type EditorHandle } from "@meowdown/react";
@@ -7,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteLinkAutocomplete, NOTE_LINK_TRIGGER } from "./NoteLinkAutocomplete";
 import { markdownEntityLink } from "./noteEntities";
 import type { NoteLinkChoice } from "./NoteLinkPicker";
+import { readStylesheet } from "./test/readStylesheet";
 
 const contact: NoteLinkChoice = { label: "Ada [Work]", detail: "ada@example.com", reference: { version: 1, kind: "contact", id: "ada@example.com", contact: "c-ada" } };
 const conversation: NoteLinkChoice = { label: "Project review", detail: "Ada · me@example.com", sentAt: "2026-11-10T15:00:00Z", reference: { version: 1, kind: "conversation", id: "thread-review", account: "me@example.com" } };
@@ -47,7 +47,7 @@ describe("note link autocomplete", () => {
   it("lays the popup out as a block, so its frame wraps the rows and its height limit applies", () => {
     // The popup is a custom element, inline unless styled otherwise.
     const display: string[] = [];
-    postcss.parse(readFileSync("src/styles.css", "utf8")).walkRules((rule) => {
+    postcss.parse(readStylesheet("src/styles.css")).walkRules((rule) => {
       if (rule.selectors.includes(".note-autocomplete-popup")) rule.walkDecls("display", (declaration) => { display.push(declaration.value); });
     });
     expect(display).toEqual(["block"]);
