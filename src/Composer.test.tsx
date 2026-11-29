@@ -2782,6 +2782,65 @@ describe("Composer send options", () => {
   });
 });
 
+describe("Composer send, discard and schedule failures", () => {
+  beforeEach(() => {
+    vi.spyOn(mailClient, "saveDraft").mockImplementation(async (value) => ({ ...value, revision: value.revision + 1 }));
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  const ready = { ...draft, to: "client@example.com", subject: "Quarterly numbers" };
+
+  it("keeps the draft open with its content and shows an error when sending fails", async () => {
+    vi.spyOn(mailClient, "queueDraft").mockRejectedValue(new Error("Outbox is unavailable"));
+    const onClose = vi.fn(), onQueued = vi.fn();
+    render(<Composer draft={ready} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={onQueued} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Outbox is unavailable");
+    expect(onQueued).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "New Message" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Subject" })).toHaveValue("Quarterly numbers");
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+
+  it("discards the draft and closes", async () => {
+    const discard = vi.spyOn(mailClient, "discardDraft").mockResolvedValue(undefined as never);
+    const onClose = vi.fn();
+    render(<Composer draft={ready} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Discard Draft" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(discard).toHaveBeenCalledWith("draft-1");
+  });
+
+  it("keeps the draft open and says so when discarding fails", async () => {
+    vi.spyOn(mailClient, "discardDraft").mockRejectedValue(new Error("Could not delete the draft"));
+    const onClose = vi.fn();
+    render(<Composer draft={ready} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Discard Draft" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not delete the draft");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Subject" })).toHaveValue("Quarterly numbers");
+  });
+
+  it("keeps the draft and the picker open and shows the error when scheduling fails", async () => {
+    vi.spyOn(mailClient, "schedulingInfo").mockResolvedValue({ deviceName: "MacBook", sharing: false });
+    vi.spyOn(mailClient, "scheduleChoices").mockResolvedValue([{ scheduledAt: Date.now() + 3600000, offsetSeconds: 0 }]);
+    vi.spyOn(mailClient, "scheduleDraft").mockRejectedValue(new Error("Could not schedule"));
+    const onClose = vi.fn(), onQueued = vi.fn();
+    render(<Composer draft={ready} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={onQueued} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send Options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Send Later…" }));
+    const dialog = screen.getByRole("dialog", { name: "Send Later" });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send Later" })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send Later" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not schedule");
+    expect(onQueued).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole("button", { name: "Send Later" })).toBeEnabled();
+    expect(screen.getByRole("textbox", { name: "Subject", hidden: true })).toHaveValue("Quarterly numbers");
+  });
+});
+
 describe("Composer sending-address picker", () => {
   afterEach(() => {
     cleanup();
