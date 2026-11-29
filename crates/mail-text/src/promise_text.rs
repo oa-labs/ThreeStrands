@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn finds_a_promise_and_quotes_its_sentence() {
-        let text = "Hi Jill,\n\nThanks for the note. I'll reconnect your server to the AI stream, run the report and send it over.\n\nJoel";
+        let text = "Hi Jill,\n\nThanks for the note. I'll reconnect your server to the AI stream, run the report and send it over.\n\nJody";
         assert_eq!(
             promise_sentence(text).as_deref(),
             Some("I'll reconnect your server to the AI stream, run the report and send it over")

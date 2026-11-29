@@ -713,7 +713,7 @@ mod tests {
         // A copied option above a 5-line `>` quote run or attribution stays intact.
         let offered = "Stan, here are some times that work for me:\n\n- Thursday, December 10, 2026 · 11:45 AM–12:45 PM EST\n- Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\nDo either of those work for you?";
         let with_attribution = format!(
-            "We could try\n Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\nOn Mon, Joel wrote:\n> {}",
+            "We could try\n Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\nOn Mon, Jody wrote:\n> {}",
             offered.replace('\n', "\n> ")
         );
         assert_eq!(
@@ -787,11 +787,11 @@ mod tests {
 
     #[test]
     fn search_preview_drops_markdown_and_urls_but_body_keeps_them() {
-        let body = "Hey Joel I'm [Amit](https://www.example.com/in/amit/) and **this** is the list:\nhttps://example.com/list?id=1";
+        let body = "Hey Jody I'm [Amit](https://www.example.com/in/amit/) and **this** is the list:\nhttps://example.com/list?id=1";
         let text = searchable_thread_text([body]);
         assert_eq!(
             text.latest_preview,
-            "Hey Joel I'm Amit and this is the list:"
+            "Hey Jody I'm Amit and this is the list:"
         );
         assert!(text.body.contains("https://example.com/list?id=1"));
         // Nothing but a link still previews as the link.
@@ -841,27 +841,27 @@ mod tests {
     #[test]
     fn the_earliest_quote_structure_ends_the_preview() {
         // A header block above an older "On … wrote:" further down.
-        let body = "See you then!\nLisa\n________________________________\nFrom: Sam Rivera <joel@example.com>\nSent: Thursday, 17 September 2026 13:25:16\nTo: Lisa <lisa@example.com>\nSubject: Re: See you soon\n\nThank you Lisa.\n\nOn 2026-09-17T17:20:42+00:00, Lisa <lisa@example.com> wrote:\n> Thanks for the treat!";
+        let body = "See you then!\nLisa\n________________________________\nFrom: Sam Rivera <jody@example.com>\nSent: Thursday, 17 September 2026 13:25:16\nTo: Lisa <lisa@example.com>\nSubject: Re: See you soon\n\nThank you Lisa.\n\nOn 2026-09-17T17:20:42+00:00, Lisa <lisa@example.com> wrote:\n> Thanks for the treat!";
         assert_eq!(preview(&[body]), "See you then! Lisa");
         // A `>` run above a later separator.
         let body =
             "Agreed.\n> one\n> two\n> three\n> four\n> five\n\n-----Original Message-----\nolder";
         assert_eq!(preview(&[body]), "Agreed.");
         // An attribution wrapped with a bracketed address.
-        let body = "Half an hour, I promise.\n\nOn Tue, September 15, 2026 1:00 PM, Colin <c@example.com>\n[c@example.com]> wrote:\n\n> Joel,\n> Interested in coming on as a guest?";
+        let body = "Half an hour, I promise.\n\nOn Tue, September 15, 2026 1:00 PM, Colin <c@example.com>\n[c@example.com]> wrote:\n\n> Jody,\n> Interested in coming on as a guest?";
         assert_eq!(preview(&[body]), "Half an hour, I promise.");
     }
 
     #[test]
     fn a_header_block_without_a_separator_needs_a_date_and_an_addressee() {
         let block = |fields: &str| {
-            format!("Following up on the below.\n{fields}\n\nJoel, in light of your success I am writing to you.")
+            format!("Following up on the below.\n{fields}\n\nJody, in light of your success I am writing to you.")
         };
         for (fields, cut) in [
-            ("From: A <a@example.com>\nSent: Monday, September 14, 2026 at 10:40 AM\nTo: joel@example.com", true),
+            ("From: A <a@example.com>\nSent: Monday, September 14, 2026 at 10:40 AM\nTo: jody@example.com", true),
             ("From: A <a@example.com>\nDate: Mon, Sep 14, 2026 at 10:40 AM\nSubject: Intro", true),
             // Three fields, but no date or no addressee.
-            ("From: A <a@example.com>\nTo: joel@example.com\nCc: b@example.com", false),
+            ("From: A <a@example.com>\nTo: jody@example.com\nCc: b@example.com", false),
             ("From: A <a@example.com>\nSent: Monday 10:40 AM\nCc: b@example.com", false),
             // A date and an addressee, but only two fields.
             ("From: A <a@example.com>\nSent: Monday 10:40 AM", false),

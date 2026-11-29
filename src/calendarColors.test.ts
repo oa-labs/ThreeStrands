@@ -33,47 +33,47 @@ describe("calendar colors", () => {
   });
 
   it("stores a palette id per account and calendar", () => {
-    setCalendarColor("joel@example.com", "primary", "teal");
-    setCalendarColor("joel@example.com", "team", "red");
+    setCalendarColor("jody@example.com", "primary", "teal");
+    setCalendarColor("jody@example.com", "team", "red");
     setCalendarColor("other@example.com", "primary", "gray");
 
     expect(JSON.parse(localStorage.getItem(CALENDAR_COLORS_KEY)!)).toEqual({
-      "joel@example.com": { primary: "teal", team: "red" },
+      "jody@example.com": { primary: "teal", team: "red" },
       "other@example.com": { primary: "gray" },
     });
-    expect(calendarColorStyle(readCalendarColors(), "joel@example.com", "primary")).toEqual({ "--calendar-color": "#1f9a8f" });
+    expect(calendarColorStyle(readCalendarColors(), "jody@example.com", "primary")).toEqual({ "--calendar-color": "#1f9a8f" });
     expect(calendarColorStyle(readCalendarColors(), "other@example.com", "team")).toBeUndefined();
   });
 
   it("replaces a calendar's earlier color", () => {
-    setCalendarColor("joel@example.com", "primary", "teal");
-    setCalendarColor("joel@example.com", "primary", "pink");
-    expect(readCalendarColors()).toEqual({ "joel@example.com": { primary: "pink" } });
+    setCalendarColor("jody@example.com", "primary", "teal");
+    setCalendarColor("jody@example.com", "primary", "pink");
+    expect(readCalendarColors()).toEqual({ "jody@example.com": { primary: "pink" } });
   });
 
   it("returns a calendar to the default color and forgets an account with none left", () => {
-    setCalendarColor("joel@example.com", "primary", "teal");
-    setCalendarColor("joel@example.com", "team", "red");
+    setCalendarColor("jody@example.com", "primary", "teal");
+    setCalendarColor("jody@example.com", "team", "red");
     setCalendarColor("other@example.com", "primary", "gray");
 
-    setCalendarColor("joel@example.com", "primary", null);
-    expect(readCalendarColors()).toEqual({ "joel@example.com": { team: "red" }, "other@example.com": { primary: "gray" } });
+    setCalendarColor("jody@example.com", "primary", null);
+    expect(readCalendarColors()).toEqual({ "jody@example.com": { team: "red" }, "other@example.com": { primary: "gray" } });
 
     setCalendarColor("other@example.com", "primary", null);
-    expect(readCalendarColors()).toEqual({ "joel@example.com": { team: "red" } });
+    expect(readCalendarColors()).toEqual({ "jody@example.com": { team: "red" } });
 
-    setCalendarColor("joel@example.com", "team", null);
+    setCalendarColor("jody@example.com", "team", null);
     expect(localStorage.getItem(CALENDAR_COLORS_KEY)).toBeNull();
-    expect(calendarColorStyle(readCalendarColors(), "joel@example.com", "team")).toBeUndefined();
+    expect(calendarColorStyle(readCalendarColors(), "jody@example.com", "team")).toBeUndefined();
   });
 
   it("resetting a calendar without a color changes nothing", () => {
-    setCalendarColor("joel@example.com", "primary", null);
+    setCalendarColor("jody@example.com", "primary", null);
     expect(readCalendarColors()).toEqual({});
   });
 
   it("replaces every color at once when importing or syncing", () => {
-    setCalendarColor("joel@example.com", "primary", "teal");
+    setCalendarColor("jody@example.com", "primary", "teal");
     saveCalendarColors({ "other@example.com": { primary: "sky", bad: "#000000" }, "x@example.com": "teal" });
     expect(readCalendarColors()).toEqual({ "other@example.com": { primary: "sky" } });
     saveCalendarColors({});
@@ -82,7 +82,7 @@ describe("calendar colors", () => {
 
   it("never reads a stored value outside the palette into a style", () => {
     localStorage.setItem(CALENDAR_COLORS_KEY, JSON.stringify({
-      "joel@example.com": {
+      "jody@example.com": {
         primary: "teal",
         injected: "red; background-image: url(https://tracker.example/pixel)",
         hex: "#123456",
@@ -92,11 +92,11 @@ describe("calendar colors", () => {
       "text@example.com": "teal",
     }));
     resetCalendarColorsForTests();
-    expect(readCalendarColors()).toEqual({ "joel@example.com": { primary: "teal" } });
+    expect(readCalendarColors()).toEqual({ "jody@example.com": { primary: "teal" } });
   });
 
   it("ignores ids that are not in the palette when saving", () => {
-    setCalendarColor("joel@example.com", "primary", "url(x)" as never);
+    setCalendarColor("jody@example.com", "primary", "url(x)" as never);
     expect(localStorage.getItem(CALENDAR_COLORS_KEY)).toBeNull();
   });
 
@@ -108,7 +108,7 @@ describe("calendar colors", () => {
   });
 
   it("leaves events without a calendar id on the default color", () => {
-    setCalendarColor("joel@example.com", "primary", "teal");
-    expect(calendarColorStyle(readCalendarColors(), "joel@example.com", undefined)).toBeUndefined();
+    setCalendarColor("jody@example.com", "primary", "teal");
+    expect(calendarColorStyle(readCalendarColors(), "jody@example.com", undefined)).toBeUndefined();
   });
 });

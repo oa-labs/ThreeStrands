@@ -66,7 +66,7 @@ describe("attachmentRisk", () => {
       ["Slides Intro to EO (1).pdf", "application/pdf"],
       ["notes.v2.txt", "text/plain"],
       ["forecast.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
-      ["Joel.png", "image/png"],
+      ["Jody.png", "image/png"],
       ["photos.zip", "application/zip"],
       ["README", "application/octet-stream"],
       [".htaccess", ""],

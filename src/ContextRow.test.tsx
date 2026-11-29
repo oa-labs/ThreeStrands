@@ -78,7 +78,7 @@ describe("ContextRow", () => {
   });
 
   it("keeps two small actions together under the date, in order, and leaves the detail line room for both", () => {
-    const { container } = render(<ContextRow title="Joel.png" date="Oct 13" detail="135 KB" onActivate={() => {}}
+    const { container } = render(<ContextRow title="Jody.png" date="Oct 13" detail="135 KB" onActivate={() => {}}
       actions={[
         <button key="show" type="button" className="btn-icon btn-icon-sm" aria-label="Show email" />,
         <button key="star" type="button" className="btn-icon btn-icon-sm" aria-label="Star" />,

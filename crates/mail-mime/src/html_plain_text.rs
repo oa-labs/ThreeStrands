@@ -430,7 +430,7 @@ mod tests {
                 "Delivered 1 item: Drinkware",
             ),
             // Clipped to zero height, then the hidden attribute, then transparency.
-            ("<div style=\"max-height: 0px; overflow: hidden\">Your weekly performance</div><p hidden>and tips</p><span style=\"opacity:0.0\">to reach more people</span><p>Hi Joel</p>", "Your weekly performance and tips to reach more people"),
+            ("<div style=\"max-height: 0px; overflow: hidden\">Your weekly performance</div><p hidden>and tips</p><span style=\"opacity:0.0\">to reach more people</span><p>Hi Jody</p>", "Your weekly performance and tips to reach more people"),
         ] {
             assert_eq!(preheader(html).as_deref(), Some(expected), "{html}");
         }

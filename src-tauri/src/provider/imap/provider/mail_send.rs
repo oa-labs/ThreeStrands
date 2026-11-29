@@ -27,7 +27,7 @@ impl MailSend for ImapProvider {
         // login. The tick pauses every item whose `draft.account` differs from
         // this value, so returning the login would silently pause ALL sends
         // for an account whose login differs from its address (e.g. Proton
-        // Bridge login `joel` for `joel@proton.me`). `docs/imap-design.md`
+        // Bridge login `jody` for `jody@proton.me`). `docs/imap-design.md`
         // ("Identities"), brief fact 6. The login is still what IMAP LOGIN and
         // SMTP AUTH use — that is unchanged, it just is not the identity.
         Ok(self.account_id.clone())

@@ -1555,13 +1555,13 @@ mod tests {
 
     #[test]
     fn user_names_come_from_the_account_then_the_users_own_messages() {
-        let mine = vec!["joel@example.com".to_string()];
+        let mine = vec!["jody@example.com".to_string()];
         let names = user_names(
-            ["Sam Rivera", " ", "joel@example.com", "sam rivera"],
+            ["Sam Rivera", " ", "jody@example.com", "sam rivera"],
             [
-                "Sam R. <JOEL@example.com>",
+                "Sam R. <JODY@example.com>",
                 "Ashlyn Park <ashlyn@example.com>",
-                "\"Rivera, Sam\" <joel@example.com>",
+                "\"Rivera, Sam\" <jody@example.com>",
             ],
             &mine,
         );

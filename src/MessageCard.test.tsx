@@ -117,7 +117,7 @@ describe("MessageCard", () => {
 
     it("shows Cc after To and calls the user's own address me", () => {
       const { container } = render(<MessageCard
-        message={{ ...message, recipients: ["David Martinez <david@example.com>"], cc: ["Joel <ME@example.com>", "Jane Doe <jane@example.com>"] }}
+        message={{ ...message, recipients: ["David Martinez <david@example.com>"], cc: ["Jody <ME@example.com>", "Jane Doe <jane@example.com>"] }}
         isExpanded {...stableProps} accounts={own}
       />);
       expect(names(container)).toEqual(["David Martinez", "me", "Jane Doe"]);
@@ -155,7 +155,7 @@ describe("MessageCard", () => {
     it("puts 'and' before the final recipient and rejoins a display name split at its comma", () => {
       const { container } = render(<MessageCard
         message={{ ...message, recipients: [
-          "Sam Rivera <joel@example.com>",
+          "Sam Rivera <jody@example.com>",
           '"Moss',
           'Dana R" <daniel@example.com>',
           "Cara Fenwick <cara@example.com>",
@@ -246,7 +246,7 @@ describe("MessageCard", () => {
   });
 
   describe("attachment chips", () => {
-    const photo = { id: "a-photo", filename: "Joel.png", mimeType: "image/png", size: 135_000 };
+    const photo = { id: "a-photo", filename: "Jody.png", mimeType: "image/png", size: 135_000 };
     const vector = { id: "a-vector", filename: "logo.svg", mimeType: "image/svg+xml", size: 4_000 };
     const report = { id: "a-report", filename: "report.pdf", mimeType: "application/pdf", size: 90_000 };
     const withAttachments = (attachments: Message["attachments"]): Message => ({ ...message, attachments });
@@ -313,7 +313,7 @@ describe("MessageCard", () => {
       vi.spyOn(mailClient, "fileStars").mockResolvedValue([]);
       const fetch = vi.spyOn(mailClient, "fetchAttachmentThumbnail").mockResolvedValue({ dataUri: "data:image/png;base64,AAAA", needsResize: false });
       render(<MessageCard message={withAttachments([photo, vector, report])} isExpanded {...stableProps} />);
-      const photoButton = screen.getByRole("button", { name: "Open Joel.png" });
+      const photoButton = screen.getByRole("button", { name: "Open Jody.png" });
       await waitFor(() => expect(photoButton.querySelector("img.attachment-thumbnail")).toHaveAttribute("src", "data:image/png;base64,AAAA"));
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith("m1", "a-photo");
@@ -333,7 +333,7 @@ describe("MessageCard", () => {
       render(<MessageCard message={withAttachments([photo, second])} isExpanded {...stableProps} />);
       await waitFor(() => expect(mailClient.fetchAttachmentThumbnail).toHaveBeenCalledTimes(2));
       await act(async () => {});
-      for (const name of ["Open Joel.png", "Open Greg.jpg"]) {
+      for (const name of ["Open Jody.png", "Open Greg.jpg"]) {
         const button = screen.getByRole("button", { name });
         expect(button.querySelector("img")).toBeNull();
         expect(button.querySelector("[data-attachment-kind]")).toHaveAttribute("data-attachment-kind", "image");

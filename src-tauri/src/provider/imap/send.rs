@@ -590,7 +590,7 @@ mod tests {
 
     #[test]
     fn empty_smtp_host_is_an_invalid_operation_before_any_network() {
-        let s = settings_with("", 587, "", "joel");
+        let s = settings_with("", 587, "", "jody");
         assert!(matches!(
             smtp_endpoint_from_settings(&s).unwrap_err(),
             ProviderError::InvalidOperation(_)
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn zero_smtp_port_is_an_invalid_operation() {
-        let s = settings_with("smtp.example", 0, "", "joel");
+        let s = settings_with("smtp.example", 0, "", "jody");
         assert!(matches!(
             smtp_endpoint_from_settings(&s).unwrap_err(),
             ProviderError::InvalidOperation(_)
@@ -1202,23 +1202,23 @@ mod provider_level_tests {
     #[tokio::test]
     async fn sender_identity_is_the_account_address_not_the_login() {
         let srv = start(Script::Accept).await;
-        // Proton Bridge style: login `joel`, account `joel@proton.me`.
-        let provider = provider_for(&srv, "joel@proton.me", "joel", vec![]);
+        // Proton Bridge style: login `jody`, account `jody@proton.me`.
+        let provider = provider_for(&srv, "jody@proton.me", "jody", vec![]);
         assert_eq!(
             provider.sender_identity().await.unwrap(),
-            "joel@proton.me",
+            "jody@proton.me",
             "the tick compares draft.account to this; it must be the address"
         );
-        let identities = provider.identities("joel@proton.me").await.unwrap();
+        let identities = provider.identities("jody@proton.me").await.unwrap();
         assert_eq!(
-            identities[0].address, "joel@proton.me",
+            identities[0].address, "jody@proton.me",
             "identities[0] is the account address, not the login"
         );
         // And a send from the account address still goes out (the login is
         // still what SMTP AUTH used, unchanged).
-        let raw = b"From: joel@proton.me\r\nTo: a@x.test\r\n\r\nbody\r\n";
+        let raw = b"From: jody@proton.me\r\nTo: a@x.test\r\n\r\nbody\r\n";
         permit(&provider).await.send_once(raw, None).await.unwrap();
-        assert!(srv.saw("MAIL FROM:<joel@proton.me>"));
+        assert!(srv.saw("MAIL FROM:<jody@proton.me>"));
     }
 
     // ---- Gated live test (skipped without the env vars) --------------

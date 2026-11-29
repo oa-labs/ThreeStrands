@@ -241,18 +241,18 @@ mod tests {
 
     #[test]
     fn thread_payloads_keep_a_copied_time_slot_in_a_reply() {
-        let offered = "Stan, here are some times that work for me:\n\n- Thursday, December 10, 2026 · 11:45 AM–12:45 PM EST\n- Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\nDo either of those work for you? December is always a little bit tough, but hopefully we can make something work!\n\nJoel";
+        let offered = "Stan, here are some times that work for me:\n\n- Thursday, December 10, 2026 · 11:45 AM–12:45 PM EST\n- Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\nDo either of those work for you? December is always a little bit tough, but hopefully we can make something work!\n\nJody";
         let chosen = "Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST";
         let standalone = format!("We could try\n {chosen}");
         let with_quote = format!(
-            "We could try\n {chosen}\n\nOn Sun, Nov 29, 2026, Joel wrote:\n> {}",
+            "We could try\n {chosen}\n\nOn Sun, Nov 29, 2026, Jody wrote:\n> {}",
             offered.replace('\n', "\n> ")
         );
 
         for (reply_body, expect_exact) in [(&standalone, true), (&with_quote, false)] {
             let thread = vec![
                 ThreadMessageInput {
-                    sender: "joel@example.com".into(),
+                    sender: "jody@example.com".into(),
                     sent_at: "2026-11-29T01:00:00Z".into(),
                     body_text: offered.into(),
                 },

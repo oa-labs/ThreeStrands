@@ -272,8 +272,8 @@ pub struct ImapProvider {
     store: ImapStateStore,
     cache: BodyCache,
     /// The account KEY (the email address entered at setup). May DIFFER from
-    /// the IMAP LOGIN username — e.g. Proton Bridge login `joel` for the
-    /// account `joel@proton.me`. This is the account's own sending address and
+    /// the IMAP LOGIN username — e.g. Proton Bridge login `jody` for the
+    /// account `jody@proton.me`. This is the account's own sending address and
     /// the value `sender_identity()` / `identities()[0]` must report so the
     /// outbox tick does not pause every send whose `draft.account` is the
     /// address rather than the login. See `docs/imap-design.md` ("Identities")

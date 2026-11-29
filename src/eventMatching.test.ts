@@ -96,7 +96,7 @@ describe("events with people from the conversation", () => {
 
     // A one-to-one lunch arranged by reply, with an address cased differently on the calendar.
     const lunch = { title: "Lunch to talk about the grant", location: "Café Luna", people: ["dana@example.com"] };
-    const booked = event({ id: "booked", title: "Dana / Joel", location: "Downtown", attendees: ["Dana@Example.com"], start: minutes(START, 10), end: minutes(START, 70) });
+    const booked = event({ id: "booked", title: "Dana / Jody", location: "Downtown", attendees: ["Dana@Example.com"], start: minutes(START, 10), end: minutes(START, 70) });
     expect(findCalendarMatch(lunch, slot, [booked])).toEqual({ kind: "same", event: booked });
   });
 

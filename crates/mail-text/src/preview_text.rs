@@ -601,8 +601,8 @@ mod tests {
     #[test]
     fn markdown_links_keep_their_label_and_drop_the_target() {
         assert_eq!(
-            preview("Hey Joel I'm [Amit](https://www.example.com/in/amit-1234/) from **Acme**."),
-            "Hey Joel I'm Amit from Acme."
+            preview("Hey Jody I'm [Amit](https://www.example.com/in/amit-1234/) from **Acme**."),
+            "Hey Jody I'm Amit from Acme."
         );
         assert_eq!(preview("See ![chart](https://example.com/c.png) and [https://example.com](https://example.com)"), "See chart and");
         assert_eq!(
@@ -812,10 +812,10 @@ mod tests {
         );
         assert_eq!(
             with_context(
-                "Hi Joel\nSue paid you $250.00\nThanks",
+                "Hi Jody\nSue paid you $250.00\nThanks",
                 &context("Sue paid you $250.00")
             ),
-            "Hi Joel Sue paid you $250.00 Thanks"
+            "Hi Jody Sue paid you $250.00 Thanks"
         );
         assert_eq!(
             with_context(
@@ -859,12 +859,12 @@ mod tests {
         assert!(full("Details at https://example.com/page, then reply.")
             .starts_with("Details at, then reply."));
         assert_eq!(
-            preview_of("Here's the doc: https://docs.example.com/d/1\n\nJoel"),
-            "Here's the doc: Joel"
+            preview_of("Here's the doc: https://docs.example.com/d/1\n\nJody"),
+            "Here's the doc: Jody"
         );
         assert!(
-            full("Hey Joel I'm [Amit](https://example.com/amit) from Acme.")
-                .starts_with("Hey Joel I'm Amit")
+            full("Hey Jody I'm [Amit](https://example.com/amit) from Acme.")
+                .starts_with("Hey Jody I'm Amit")
         );
         // A list item's words are content.
         for item in [

@@ -277,7 +277,7 @@ type RepeatedLine = { kind: "neutral" | "seen" | "new"; matched: number };
 
 /**
  * Classifies each line against earlier thread text. Shingles run across line
- * breaks, so a short line ("Joel") or a rewrapped quote still matches. A line
+ * breaks, so a short line ("Jody") or a rewrapped quote still matches. A line
  * with no words is neutral; otherwise it is seen when matched shingles cover
  * at least `minSeenLineCoverage` of its words.
  */

@@ -12,14 +12,14 @@ const withLunch: AvailabilityProfiles = {
   meetingTypeProfiles: { lunch: "lunch" },
 };
 const named: Account = { ...settingsAccount, email: "work@example.com", nickname: "Work" };
-const displayNamed: Account = { ...settingsAccount, email: "joel@example.com", displayName: "Joel", nickname: null };
+const displayNamed: Account = { ...settingsAccount, email: "jody@example.com", displayName: "Jody", nickname: null };
 const unnamed: Account = { ...settingsAccount, email: "home@example.com", nickname: null, displayName: null };
 
 describe("AvailabilityAccountDefaultsSettings", () => {
   it("names each account first, with its address beneath, and says what the default resolves to", () => {
     render(<AvailabilityAccountDefaultsSettings profiles={withLunch} onProfilesChange={vi.fn()} accounts={[named, displayNamed, unnamed]} />);
     expect(screen.getByRole("combobox", { name: "Work work@example.com" })).toHaveDisplayValue("Use default · Meetings");
-    expect(screen.getByRole("combobox", { name: "Joel joel@example.com" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Jody jody@example.com" })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "home@example.com" })).toBeInTheDocument();
   });
 

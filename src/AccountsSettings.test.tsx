@@ -73,9 +73,9 @@ describe("mail account settings", () => {
     fireEvent.blur(input);
     expect(onSetDisplayName).not.toHaveBeenCalled();
 
-    fireEvent.change(input, { target: { value: "Joel at Work" } });
+    fireEvent.change(input, { target: { value: "Jody at Work" } });
     await act(async () => { fireEvent.blur(input); });
-    expect(onSetDisplayName).toHaveBeenCalledWith(account.email, "Joel at Work");
+    expect(onSetDisplayName).toHaveBeenCalledWith(account.email, "Jody at Work");
     expect(status).toHaveTextContent("Saved");
 
     act(() => vi.advanceTimersByTime(2000));

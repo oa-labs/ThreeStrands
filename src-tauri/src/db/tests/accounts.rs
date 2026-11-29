@@ -45,20 +45,20 @@ fn adopting_the_same_account_twice_does_not_duplicate_it() {
 #[test]
 fn the_catalogued_spelling_of_an_address_is_found_without_regard_to_case() {
     let database = database();
-    database.adopt_account("Joel@Proton.me").unwrap();
+    database.adopt_account("Jody@Proton.me").unwrap();
     assert_eq!(
         database
-            .catalogued_account_email("joel@proton.me")
+            .catalogued_account_email("jody@proton.me")
             .unwrap()
             .as_deref(),
-        Some("Joel@Proton.me")
+        Some("Jody@Proton.me")
     );
     assert_eq!(
         database
-            .catalogued_account_email("JOEL@PROTON.ME")
+            .catalogued_account_email("JODY@PROTON.ME")
             .unwrap()
             .as_deref(),
-        Some("Joel@Proton.me")
+        Some("Jody@Proton.me")
     );
     assert_eq!(
         database
@@ -68,20 +68,20 @@ fn the_catalogued_spelling_of_an_address_is_found_without_regard_to_case() {
     );
 
     // Two rows differing only in case: the exact spelling wins.
-    database.adopt_account("joel@proton.me").unwrap();
+    database.adopt_account("jody@proton.me").unwrap();
     assert_eq!(
         database
-            .catalogued_account_email("joel@proton.me")
+            .catalogued_account_email("jody@proton.me")
             .unwrap()
             .as_deref(),
-        Some("joel@proton.me")
+        Some("jody@proton.me")
     );
     assert_eq!(
         database
-            .catalogued_account_email("Joel@Proton.me")
+            .catalogued_account_email("Jody@Proton.me")
             .unwrap()
             .as_deref(),
-        Some("Joel@Proton.me")
+        Some("Jody@Proton.me")
     );
 }
 
@@ -802,7 +802,7 @@ fn sender_display_name_can_be_saved_cleared_and_cannot_inject_headers() {
     );
 
     assert!(database
-        .set_account_display_name("you@gmail.com", Some("Joel\r\nBcc: attacker@example.com"))
+        .set_account_display_name("you@gmail.com", Some("Jody\r\nBcc: attacker@example.com"))
         .is_err());
     database
         .set_account_display_name("you@gmail.com", Some("  "))

@@ -467,20 +467,20 @@ mod tests {
     #[test]
     fn a_synced_mail_account_deletion_removes_an_address_typed_with_capitals() {
         let db = Database::open_memory();
-        db.adopt_account("Joel@Proton.me").unwrap();
-        db.create_split_inbox("Mine", "domain", "acme.com", "Joel@Proton.me")
+        db.adopt_account("Jody@Proton.me").unwrap();
+        db.create_split_inbox("Mine", "domain", "acme.com", "Jody@Proton.me")
             .unwrap();
         db.adopt_account("other@proton.me").unwrap();
         let cleared = std::cell::RefCell::new(Vec::new());
 
         // The synced id is the lowercased address.
-        db.remove_synced_mail_account("joel@proton.me", |key| {
+        db.remove_synced_mail_account("jody@proton.me", |key| {
             cleared.borrow_mut().push(key.to_string());
             Ok(())
         })
         .unwrap();
 
-        assert_eq!(cleared.into_inner(), ["joel@proton.me", "Joel@Proton.me"]);
+        assert_eq!(cleared.into_inner(), ["jody@proton.me", "Jody@Proton.me"]);
         let left = db
             .list_accounts()
             .unwrap()
@@ -517,16 +517,16 @@ mod tests {
     #[test]
     fn a_failed_credential_clear_keeps_the_account_for_the_retry() {
         let db = Database::open_memory();
-        db.adopt_account("Joel@Proton.me").unwrap();
-        let result = db.remove_synced_mail_account("joel@proton.me", |key| {
-            if key == "Joel@Proton.me" {
+        db.adopt_account("Jody@Proton.me").unwrap();
+        let result = db.remove_synced_mail_account("jody@proton.me", |key| {
+            if key == "Jody@Proton.me" {
                 Err(DatabaseError::Keychain("locked".into()))
             } else {
                 Ok(())
             }
         });
         assert!(result.is_err());
-        assert!(db.get_account("Joel@Proton.me").unwrap().is_some());
+        assert!(db.get_account("Jody@Proton.me").unwrap().is_some());
     }
 
     #[test]

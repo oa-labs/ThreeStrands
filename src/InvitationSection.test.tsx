@@ -131,9 +131,9 @@ describe("invitation card responses", () => {
   });
 
   it("lists real overlaps and excludes the invitation itself", async () => {
-    vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [event, { ...event, id: "other", title: "Josh / Joel" }, { ...event, id: "later", title: "Later", start: event.end, end: "2030-01-08T21:00:00Z" }], errors: [] });
+    vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [event, { ...event, id: "other", title: "Josh / Jody" }, { ...event, id: "later", title: "Later", start: event.end, end: "2030-01-08T21:00:00Z" }], errors: [] });
     render(<InvitationCard {...props()} />);
-    expect(await screen.findByText("Conflicts with “Josh / Joel”")).toBeInTheDocument();
+    expect(await screen.findByText("Conflicts with “Josh / Jody”")).toBeInTheDocument();
     expect(screen.queryByText(/Conflicts with “Building Tours”|Conflicts with “Later”/)).not.toBeInTheDocument();
   });
 
@@ -143,10 +143,10 @@ describe("invitation card responses", () => {
   ])("excludes the same invitation with a different calendar identity: %j", async (identity) => {
     vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [
       { ...event, ...identity, uid: invitation.uid },
-      { ...event, id: "real-conflict", uid: "another-meeting@example.com", title: "Josh / Joel" },
+      { ...event, id: "real-conflict", uid: "another-meeting@example.com", title: "Josh / Jody" },
     ], errors: [] });
     render(<InvitationCard {...props()} />);
-    expect(await screen.findByText("Conflicts with “Josh / Joel”")).toBeInTheDocument();
+    expect(await screen.findByText("Conflicts with “Josh / Jody”")).toBeInTheDocument();
     expect(screen.queryByText(/Conflicts with.*Building Tours/)).not.toBeInTheDocument();
   });
 
@@ -162,12 +162,12 @@ describe("invitation card responses", () => {
 
   it("quotes each distinct title when multiple meetings conflict", async () => {
     vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [
-      event, { ...event, id: "other", title: "Josh / Joel" },
+      event, { ...event, id: "other", title: "Josh / Jody" },
       { ...event, id: "another", title: "Design & Planning" },
       { ...event, id: "duplicate", title: "Design & Planning" },
     ], errors: [] });
     render(<InvitationCard {...props()} />);
-    expect(await screen.findByText("Conflicts with “Josh / Joel” and “Design & Planning”")).toBeInTheDocument();
+    expect(await screen.findByText("Conflicts with “Josh / Jody” and “Design & Planning”")).toBeInTheDocument();
   });
 
   it("does not report a self-conflict when the invitation is the only event", async () => {

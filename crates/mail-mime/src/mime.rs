@@ -999,10 +999,10 @@ mod tests {
             label_ids: vec![],
             snippet: String::new(),
             internal_date: "0".into(),
-            payload: part("text/html", "<p>Joel, this is the math.</p>"),
+            payload: part("text/html", "<p>Jody, this is the math.</p>"),
         };
         let normalized = normalize(&message).unwrap();
-        assert_eq!(normalized.body_text.trim(), "Joel, this is the math.");
+        assert_eq!(normalized.body_text.trim(), "Jody, this is the math.");
     }
 
     #[test]

@@ -119,6 +119,6 @@ describe("diffLines", () => {
   });
 
   it("keeps characters a title can't hold out of the kept version's name", () => {
-    expect(keptBothTitle("Plan", "Joel's [Mac] | home")).toBe("Plan (from Joel's -Mac- - home)");
+    expect(keptBothTitle("Plan", "Jody's [Mac] | home")).toBe("Plan (from Jody's -Mac- - home)");
   });
 });

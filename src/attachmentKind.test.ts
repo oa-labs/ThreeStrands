@@ -34,7 +34,7 @@ describe("attachmentKind", () => {
   });
   it("uses readable file details for specific formats and falls back without exposing raw MIME identifiers", () => {
     expect(fileTypeLabel("invoice.PDF","application/octet-stream")).toBe("PDF document");
-    expect(fileTypeLabel("Joel.png","image/png")).toBe("PNG image");
+    expect(fileTypeLabel("Jody.png","image/png")).toBe("PNG image");
     expect(fileTypeLabel("report.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")).toBe("Excel spreadsheet");
     expect(fileTypeLabel("scan","application/pdf; name=scan")).toBe("PDF document");
     expect(fileTypeLabel("invite.ics","text/calendar")).toBe("Calendar invitation");

@@ -10,7 +10,7 @@ const today = new Date(2026, 8, 22);
 const now = new Date(2026, 8, 22, 14, 30);
 
 function event(id: string, start: string, end: string, overrides: Partial<ScheduleEvent> = {}): ScheduleEvent {
-  return { id, accountId: "joel@example.com", calendarId: "primary", title: id, start, end, allDay: false, ...overrides };
+  return { id, accountId: "jody@example.com", calendarId: "primary", title: id, start, end, allDay: false, ...overrides };
 }
 
 const standup = event("Standup", "2026-09-22T09:00:00", "2026-09-22T09:30:00");

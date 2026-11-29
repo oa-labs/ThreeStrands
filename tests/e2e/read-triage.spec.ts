@@ -213,7 +213,7 @@ test("keeps meeting titles and recent email subjects on one line in the context 
     meetings.innerHTML = header("Upcoming meetings") + "<div>" + row({ icon: '<svg width="14" height="14"></svg>', title: "Momentum Prep Call - EO Pittsburgh - Week 7 and 8 ".repeat(3), date: "Mon, Oct 5", detail: `<span class="context-meeting-details">with ${"Beth Goldstein ".repeat(8)}</span><span class="context-meeting-response"> · Going</span>`, extra: "context-meeting" }) + "</div>";
     const history = document.createElement("section");
     history.className = "context-section context-collapsible context-history";
-    history.innerHTML = header("Recent emails") + '<div><p class="context-section-note"><span>Sep 28 – Oct 7</span></p>' + row({ title: "Invitation: Call with Joel and McKenzie on Tuesday ".repeat(3), date: "Sep 21", detail: "beth@example.com" }) + '<button class="btn-link context-link-button">Show 2 more</button></div>';
+    history.innerHTML = header("Recent emails") + '<div><p class="context-section-note"><span>Sep 28 – Oct 7</span></p>' + row({ title: "Invitation: Call with Jody and McKenzie on Tuesday ".repeat(3), date: "Sep 21", detail: "beth@example.com" }) + '<button class="btn-link context-link-button">Show 2 more</button></div>';
     const tasks = document.createElement("section");
     tasks.className = "context-section context-collapsible context-tasks";
     tasks.innerHTML = header("Tasks") + "<div>" + row({ control: '<input type="checkbox" class="context-task-checkbox">', title: "Email the sync errors", date: "Due Tomorrow", detail: "Re: Data quality" }) + "</div>";
@@ -600,18 +600,18 @@ test("saves an independent sender name for each account", async ({ page }) => {
   await expect(personalName.locator("xpath=ancestor::form").getByRole("status")).toHaveText(/Saved/);
 
   const workName = settings.getByRole("textbox", { name: "Sender name for demo-2@example.com" });
-  await workName.fill("Joel at Work");
+  await workName.fill("Jody at Work");
   // Leaving the field saves it too.
   await workName.blur();
   await expect(workName.locator("xpath=ancestor::form").getByRole("status")).toHaveText(/Saved/);
 
   await expect(personalName).toHaveValue("Sam Rivera");
-  await expect(workName).toHaveValue("Joel at Work");
+  await expect(workName).toHaveValue("Jody at Work");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
   await settings.getByRole("button", { name: "Mail Accounts", exact: true }).click();
   await expect(settings.getByRole("textbox", { name: "Sender name for demo@example.com" })).toHaveValue("Sam Rivera");
-  await expect(settings.getByRole("textbox", { name: "Sender name for demo-2@example.com" })).toHaveValue("Joel at Work");
+  await expect(settings.getByRole("textbox", { name: "Sender name for demo-2@example.com" })).toHaveValue("Jody at Work");
 });
 
 test("reorders navbar accounts by dragging their icons", async ({ page }) => {

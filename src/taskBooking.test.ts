@@ -9,13 +9,13 @@ function calendar(id: string, accountId: string, overrides: Partial<CalendarOpti
 
 function task(id: string, overrides: Partial<ThreadTask> = {}): ThreadTask {
   return {
-    id, accountId: "joel@example.com", threadId: null, subjectSnapshot: null, title: id, kind: "action",
+    id, accountId: "jody@example.com", threadId: null, subjectSnapshot: null, title: id, kind: "action",
     dueKind: "none", status: "open", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z", ...overrides,
   };
 }
 
 function block(id: string, start: string, end: string, sourceTaskId: string | null = "proposal"): ScheduleEvent {
-  return { id, accountId: "joel@example.com", title: id, start, end, allDay: false, sourceTaskId };
+  return { id, accountId: "jody@example.com", title: id, start, end, allDay: false, sourceTaskId };
 }
 
 function noteTask(title: string, overrides: { checked?: boolean; markerId?: string } = {}): ThreadTask {
@@ -26,36 +26,36 @@ function noteTask(title: string, overrides: { checked?: boolean; markerId?: stri
 describe("task booking", () => {
   it("only offers writable calendars on connected accounts", () => {
     const accounts: CalendarAccount[] = [
-      { email: "joel@example.com", connectedAt: "2026-01-01T00:00:00Z", status: "connected" },
+      { email: "jody@example.com", connectedAt: "2026-01-01T00:00:00Z", status: "connected" },
       { email: "old@example.com", connectedAt: "2026-01-01T00:00:00Z", status: "needs_reauth" },
     ];
-    const calendars = [calendar("primary", "joel@example.com"), calendar("holidays", "joel@example.com", { writable: false }), calendar("old", "old@example.com")];
+    const calendars = [calendar("primary", "jody@example.com"), calendar("holidays", "jody@example.com", { writable: false }), calendar("old", "old@example.com")];
     expect(writableCalendars(accounts, calendars).map((option) => option.id)).toEqual(["primary"]);
   });
 
   it("prefers the task's account, then a visible primary calendar, falling back to any writable one", () => {
     const writable = [
-      calendar("team", "joel@example.com"),
-      calendar("joel", "joel@example.com", { primary: true }),
+      calendar("team", "jody@example.com"),
+      calendar("jody", "jody@example.com", { primary: true }),
       calendar("work-team", "work@example.com", { selected: false }),
       calendar("work", "work@example.com", { primary: true, selected: false }),
     ];
-    expect(defaultEventCalendar(writable)?.id).toBe("joel");
+    expect(defaultEventCalendar(writable)?.id).toBe("jody");
     expect(defaultEventCalendar(writable, "work@example.com")?.id).toBe("work");
     expect(defaultEventCalendar([writable[2]!, writable[0]!], "work@example.com")?.id).toBe("work-team");
     // An account without a writable calendar books on the usual default.
-    expect(defaultEventCalendar(writable, "imap:home")?.id).toBe("joel");
+    expect(defaultEventCalendar(writable, "imap:home")?.id).toBe("jody");
     expect(defaultEventCalendar([])).toBeUndefined();
   });
 
   it("lists each account's primary calendar ahead of the rest, keeping the listed order otherwise", () => {
     const listed = [
-      calendar("family", "joel@example.com"),
-      calendar("joel", "joel@example.com", { primary: true }),
+      calendar("family", "jody@example.com"),
+      calendar("jody", "jody@example.com", { primary: true }),
       calendar("team", "work@example.com"),
       calendar("work", "work@example.com", { primary: true }),
     ];
-    expect(primaryCalendarsFirst(listed).map((option) => option.id)).toEqual(["joel", "work", "family", "team"]);
+    expect(primaryCalendarsFirst(listed).map((option) => option.id)).toEqual(["jody", "work", "family", "team"]);
     expect(primaryCalendarsFirst([])).toEqual([]);
   });
 
@@ -68,7 +68,7 @@ describe("task booking", () => {
       task("cancelled", { status: "cancelled" }),
       task("elsewhere", { accountId: "work@example.com" }),
     ];
-    expect(openTasksFor(tasks, ["joel@example.com"]).map((item) => item.id)).toEqual(["doing", "later", "undated"]);
+    expect(openTasksFor(tasks, ["jody@example.com"]).map((item) => item.id)).toEqual(["doing", "later", "undated"]);
     expect(openTasksFor(tasks, [])).toEqual([]);
   });
 
@@ -76,15 +76,15 @@ describe("task booking", () => {
     const chore = noteTask("Draft memo");
     const done = noteTask("Filed", { checked: true, markerId: "m2" });
     const tasks = [task("undated"), chore, done];
-    expect(openTasksFor(tasks, ["joel@example.com"]).map((item) => item.title)).toEqual(["undated"]);
-    expect(openTasksFor(tasks, ["joel@example.com"], { includeNoteTasks: true }).map((item) => item.title).sort()).toEqual(["Draft memo", "undated"]);
+    expect(openTasksFor(tasks, ["jody@example.com"]).map((item) => item.title)).toEqual(["undated"]);
+    expect(openTasksFor(tasks, ["jody@example.com"], { includeNoteTasks: true }).map((item) => item.title).sort()).toEqual(["Draft memo", "undated"]);
     expect(openTasksFor(tasks, [], { includeNoteTasks: true }).map((item) => item.title)).toEqual(["Draft memo"]);
   });
 
   it("books a note task under its Tasks id and finds its block and task again", () => {
     const chore = noteTask("Draft memo");
     const start = new Date(2026, 10, 16, 10, 0);
-    const request = taskBlockRequest(chore, calendar("primary", "joel@example.com"), start);
+    const request = taskBlockRequest(chore, calendar("primary", "jody@example.com"), start);
     expect(request.sourceTaskId).toBe("note:daily:2026-11-16:m1");
     expect(bookedSource(request.sourceTaskId)).toEqual({ kind: "noteTask", noteId: "daily:2026-11-16", markerId: "m1" });
     const booked = block("chore", "2026-11-16T15:00:00Z", "2026-11-16T15:30:00Z", request.sourceTaskId);
@@ -108,8 +108,8 @@ describe("task booking", () => {
   it("asks for a thirty-minute block tagged with the task", () => {
     const start = new Date(2026, 9, 27, 14, 0);
     expect(TASK_BLOCK_MINUTES).toBe(30);
-    expect(taskBlockRequest(task("proposal", { title: " Write proposal " }), calendar("primary", "joel@example.com"), start)).toEqual({
-      accountId: "joel@example.com", calendarId: "primary", title: "Write proposal",
+    expect(taskBlockRequest(task("proposal", { title: " Write proposal " }), calendar("primary", "jody@example.com"), start)).toEqual({
+      accountId: "jody@example.com", calendarId: "primary", title: "Write proposal",
       start: start.toISOString(), end: new Date(2026, 9, 27, 14, 30).toISOString(),
       description: "", attendees: [], sourceTaskId: "proposal",
     });
