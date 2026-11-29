@@ -695,7 +695,7 @@ describe("ContextPanel",()=>{
     });
 
     it("retains a place to forget a confirmed request, and hands the warning back to the reader when forgotten",async()=>{
-      const pattern:SenderDeliveryPattern={id:"feedback-1",senderEmail:"bob@example.com",replyTo:"requester@customer.example",linkOrigins:[],authenticated:true,sourceMessageId:"2",confirmedAt:"2026-10-26T12:00:00Z"};
+      const pattern:SenderDeliveryPattern={id:"feedback-1",senderEmail:"bob@example.com",replyTo:"requester@customer.example",linkOrigins:[],authenticated:true,sourceMessageId:"2",confirmedAt: new Date(Date.now() - 86_400_000).toISOString()};
       let patterns:SenderDeliveryPattern[]=[pattern];
       vi.mocked(mailClient.messageTrust).mockResolvedValue({...verified,fromDomain:"example.com",replyTo:pattern.replyTo});
       vi.mocked(mailClient.senderFamiliarity).mockImplementation(async()=>({...unfamiliar,deliveryPatterns:patterns}));

@@ -35,6 +35,17 @@ describe("Notes settings", () => {
     }
     const summary = { path: "/Users/me/Reflect", notes: 406, dailyNotes: 67, files: 44, alreadyHere: 2, problems: [{ file: "person/bethany.md~other device", reason: "A copy Reflect kept of conflicting edits." }] };
 
+    // First in the file: React warns about invalid nesting once per page, so an earlier test would hide a regression here.
+    it("lists unimportable files without nesting block elements inside a paragraph", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(mailClient, "chooseNotesImportFolder").mockResolvedValue(summary);
+      const section = await openImport();
+      fireEvent.click(section.getByRole("button", { name: "Import Markdown Folder…" }));
+      const confirm = within(await section.findByRole("group", { name: "Import notes" }));
+      expect(confirm.getByText("person/bethany.md~other device")).toBeInTheDocument();
+      expect(error.mock.calls.filter((call) => /descendant of <p>|cannot contain a nested/.test(String(call[0]) + String(call[1]) + String(call[2])))).toEqual([]);
+    });
+
     it("shows what a folder holds and imports only after confirming, starting on Cancel", async () => {
       vi.spyOn(mailClient, "chooseNotesImportFolder").mockResolvedValue(summary);
       const run = vi.spyOn(mailClient, "importNotes").mockResolvedValue({ notes: 473, files: 44, problems: [] });

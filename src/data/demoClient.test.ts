@@ -88,21 +88,29 @@ describe("demoClient meeting recording", () => {
   });
 
   it("deletes one recording's audio, one recording, then everything", async () => {
-    const client = createDemoClient(defaultDemoDataset());
-    for (const title of ["One", "Two"]) {
-      await client.startRecording({ eventRef, title });
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      await client.stopRecording();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-27T15:00:00Z"));
+      const client = createDemoClient(defaultDemoDataset());
+      for (const title of ["One", "Two"]) {
+        await client.startRecording({ eventRef, title });
+        // Each recording starts at a distinct instant, so "newer" is well defined.
+        vi.setSystemTime(new Date(Date.now() + 60_000));
+        await client.stopRecording();
+        vi.setSystemTime(new Date(Date.now() + 60_000));
+      }
+      const [newer] = await client.listRecordings(eventRef);
+      await client.deleteRecordingAudio(newer!.id);
+      expect(await client.listRecordings(eventRef)).toHaveLength(2);
+      await client.deleteRecording(newer!.id);
+      expect(await client.listRecordings(eventRef)).toHaveLength(1);
+      await client.deleteAllRecordingAudio();
+      expect(await client.recordingsUsage()).toEqual({ recordings: 1, audioBytes: 0 });
+      await client.deleteAllRecordings();
+      expect(await client.recordingsUsage()).toEqual({ recordings: 0, audioBytes: 0 });
+    } finally {
+      vi.useRealTimers();
     }
-    const [newer] = await client.listRecordings(eventRef);
-    await client.deleteRecordingAudio(newer!.id);
-    expect(await client.listRecordings(eventRef)).toHaveLength(2);
-    await client.deleteRecording(newer!.id);
-    expect(await client.listRecordings(eventRef)).toHaveLength(1);
-    await client.deleteAllRecordingAudio();
-    expect(await client.recordingsUsage()).toEqual({ recordings: 1, audioBytes: 0 });
-    await client.deleteAllRecordings();
-    expect(await client.recordingsUsage()).toEqual({ recordings: 0, audioBytes: 0 });
   });
 
   it("grants the microphone and stops on quit", async () => {

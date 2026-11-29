@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SIDE_BY_SIDE_START_MINUTES, STACK_INSET, addDays, eventColumnBox, eventDayBounds, formatUpcomingDate, friendlyZoneName, layOutDayEvents, localDayStart, occursOnDay, startOfWeek, timeZoneChoices } from "./calendarTime";
 import type { ScheduleEvent } from "./domain";
 
@@ -203,7 +203,12 @@ describe("timezone names", () => {
     expect(friendlyZoneName("Not/AZone")).toBe("Not/AZone");
   });
 
+  afterEach(() => { vi.useRealTimers(); });
+
   it("lists common zones first and every other zone once by city, keeping an unlisted current zone", () => {
+    // The zone label is read at the real date, which is ambiguous in the repeated hour when clocks go back, so pin a plain autumn day.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 10, 17, 10, 0));
     const { common, all } = timeZoneChoices("Etc/GMT+5");
     expect(common[0]).toEqual({ value: "America/New_York", label: "Eastern Time (ET)" });
     expect(all.some((choice) => choice.value === "America/New_York")).toBe(false);

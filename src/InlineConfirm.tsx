@@ -39,9 +39,9 @@ export function InlineConfirm({
       {title ? (
         <div className="settings-inline-confirm-text">
           <p className="settings-inline-confirm-title">{title}</p>
-          <p className="settings-inline-confirm-detail">{children}</p>
+          <div className="settings-inline-confirm-detail">{children}</div>
         </div>
-      ) : <p>{children}</p>}
+      ) : <div className="settings-inline-confirm-body">{children}</div>}
       <span className="settings-inline-confirm-actions">
         <button ref={cancelRef} className="btn" type="button" disabled={disabled} onClick={onCancel}>{cancelLabel}</button>
         {actions.map((action) => (

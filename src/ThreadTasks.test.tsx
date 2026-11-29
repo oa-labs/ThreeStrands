@@ -23,7 +23,7 @@ function renderTasks(overrides: Partial<Parameters<typeof ThreadTasks>[0]> = {})
 }
 
 describe("ThreadTasks", () => {
-  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
   it("names its region apart from the Tasks workspace", async () => {
     vi.spyOn(mailClient, "listTasks").mockResolvedValue([task("mine")]);
@@ -48,6 +48,8 @@ describe("ThreadTasks", () => {
   });
 
   it("lists open tasks linked to this conversation and those marked done today", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 10, 17, 10, 0));
     const today = new Date();
     const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 12).toISOString();
     const listTasks = vi.spyOn(mailClient, "listTasks").mockResolvedValue([
