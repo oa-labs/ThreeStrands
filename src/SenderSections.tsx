@@ -310,7 +310,7 @@ export function TrustSection({ message, subject, bulk, prior, onShowLink }: {
       label="Sender checks"
       limit={report.rows.length}
       rows={report.rows.map((finding) => trustRow(finding, onShowLink))}
-      closing={<><TrustDetails key={message.id} details={report.details} />{report.feedback ? <SenderFeedback key={message.id} messageId={message.id} feedback={report.feedback} /> : null}</>}
+      closing={<><TrustDetails key={`details-${message.id}`} details={report.details} />{report.feedback ? <SenderFeedback key={`feedback-${message.id}`} messageId={message.id} feedback={report.feedback} /> : null}</>}
     />
   );
 }

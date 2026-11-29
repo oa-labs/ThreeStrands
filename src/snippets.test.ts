@@ -17,6 +17,30 @@ describe("renderSnippetBody", () => {
   it("replaces every occurrence of a token", () => {
     expect(renderSnippetBody("{first_name}, hi {first_name}", { firstName: "Jane" })).toBe("Jane, hi Jane");
   });
+
+  describe("with a sender-controlled value", () => {
+    const parse = (html: string) => {
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      return template.content;
+    };
+
+    it.each(["<a/href=https://x>", "<img/src=x/onerror=alert(1)>", "</b><script>alert(1)</script>"])("keeps %s as text", (name) => {
+      const html = renderSnippetBody("<b>Hi {first_name}</b>", { firstName: name });
+      expect(html).not.toContain(name);
+      const content = parse(html);
+      expect(content.querySelectorAll("*")).toHaveLength(1);
+      expect(content.querySelector("b")!.textContent).toBe(`Hi ${name}`);
+    });
+
+    it("escapes entities and quotes so they read back as typed", () => {
+      const html = renderSnippetBody('<p title="{first_name}">{first_name}</p>', { firstName: `A&amp;B "C" 'D'` });
+      const p = parse(html).querySelector("p")!;
+      expect(p.textContent).toBe(`A&amp;B "C" 'D'`);
+      expect(p.getAttribute("title")).toBe(`A&amp;B "C" 'D'`);
+      expect(p.attributes).toHaveLength(1);
+    });
+  });
 });
 
 describe("firstNameFromRecipient", () => {

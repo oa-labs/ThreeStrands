@@ -2587,6 +2587,19 @@ describe("Composer context panel actions", () => {
     expect(savedBody.innerHTML).toBe(`${quoted ? "Hello world" : "<b>Ann</b> world"}<br><br>On Monday, Sender wrote:`);
   });
 
+  it("inserts a hostile recipient name as text, not markup", () => {
+    const name = "<img/src=x/onerror=alert(1)>";
+    const initial: Draft = { ...draft, to: `"${name}" <ann@example.com>`, bodyHtml: "Hello" };
+    render(<Composer draft={initial} accounts={accounts} {...snippetProps} snippets={[{ id: "greeting", name: "Greeting", body: "<b>{first_name}</b>", createdAt: "2026-01-01" }]} onClose={() => {}} onQueued={() => {}} />);
+    const editor = screen.getByRole("textbox", { name: "Message Body" });
+    editor.focus();
+    fireEvent.keyDown(editor, { key: ";", ctrlKey: true });
+    fireEvent.click(screen.getByRole("option", { name: /Greeting/ }));
+    expect(editor.querySelector("b")).toHaveTextContent(name);
+    expect(editor.querySelector("img")).toBeNull();
+    expect(editor.querySelectorAll("*:not(b, br, div, p)")).toHaveLength(0);
+  });
+
   it("reports recipient edits as they happen and body text at autosave", async () => {
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const onDraftChange = vi.fn();

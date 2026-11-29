@@ -512,6 +512,21 @@ describe("MessageCard", () => {
       expect(screen.queryByRole("button", { name: "Known sender. Show sender details" })).not.toBeInTheDocument();
     });
 
+    it("renders the sender checks' details and feedback side by side without duplicate React keys", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      let patterns: SenderDeliveryPattern[] = [];
+      const { familiarity } = reads({ ...stranger, deliveryPatterns: [] }, { ...verified, replyTo: "person@customer.example" });
+      familiarity.mockImplementation(async () => ({ ...stranger, deliveryPatterns: patterns }));
+      vi.spyOn(mailClient, "confirmSenderDelivery").mockImplementation(async () => {
+        patterns = [{ id: "feedback", senderEmail: "ada@example.com", replyTo: "person@customer.example", linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: "2026-10-26T12:00:00Z" }];
+      });
+      render(<><MessageCard message={message} isExpanded {...stableProps} subject="Hello" /><TrustSection message={message} subject="Hello" bulk={false} /></>);
+      fireEvent.click(await screen.findByRole("button", { name: /^Be careful: Replies go elsewhere/ }));
+      fireEvent.click(within(screen.getByRole("group", { name: "Sender details: Be careful" })).getByRole("button", { name: "Trust this address for this account" }));
+      expect(await screen.findByRole("region", { name: "Sender checks" })).toHaveTextContent("You confirmed this email is legitimate");
+      expect(error.mock.calls.filter((call) => String(call[0]).includes("two children with the same key"))).toEqual([]);
+    });
+
     it("refreshes confirmations and forgetting from another device and removes its sync listener", async () => {
       Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
       const stop = vi.fn(); vi.mocked(listen).mockResolvedValue(stop);

@@ -6,11 +6,18 @@ const SNIPPET_TOKENS: Record<string, (vars: SnippetVariables) => string | undefi
   first_name: (vars) => vars.firstName,
 };
 
-/** Replaces `{token}` placeholders with resolved values; an unresolved or unknown token is left as-is rather than silently stripped. */
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
+}
+
+/**
+ * Replaces `{token}` placeholders with resolved values; an unresolved or unknown token is left as-is rather than silently stripped.
+ * The snippet body is HTML and so is the result: values come from message headers a sender controls, so they are escaped to stay text.
+ */
 export function renderSnippetBody(body: string, vars: SnippetVariables): string {
   return body.replace(/\{(\w+)\}/g, (match, token: string) => {
     const resolved = SNIPPET_TOKENS[token]?.(vars);
-    return resolved ?? match;
+    return resolved === undefined ? match : escapeHtml(resolved);
   });
 }
 

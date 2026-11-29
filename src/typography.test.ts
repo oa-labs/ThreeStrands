@@ -208,6 +208,12 @@ describe("component typography", () => {
     let margin: string | undefined;
     css.walkRules(".settings-inline-confirm p", (rule) => rule.walkDecls("margin", (declaration) => { margin = declaration.value; }));
     expect(margin).toBe("0");
+    // Block content (a list, details) can't sit in a p, so detail and body text are divs that get the same text and margin.
+    for (const selector of [".settings-inline-confirm-body", ".settings-inline-confirm-detail"]) {
+      let divMargin: string | undefined;
+      css.walkRules((rule) => { if (rule.selector.includes(selector)) rule.walkDecls("margin", (declaration) => { divMargin = declaration.value; }); });
+      expect(divMargin, selector).toBe("0");
+    }
   });
 
   it("keeps file browsing at the email list's UI size with quieter metadata and the shared section label", () => {
