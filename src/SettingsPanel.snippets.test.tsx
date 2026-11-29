@@ -11,7 +11,7 @@ describe("snippet settings cards", () => {
     const snippet: Snippet = {
       id: "meet",
       name: "Meet",
-      body: "<p>https://cal.com/joelreed/meet</p>",
+      body: "<p>https://calendar.example/sam-rivera/meet</p>",
       createdAt: "2026-09-30T12:00:00Z",
     };
     render(
@@ -28,7 +28,7 @@ describe("snippet settings cards", () => {
     expect(content?.firstElementChild).toHaveClass("account-card-identity");
     expect(card.querySelector(".account-card-avatar")).toBeNull();
     expect(within(card).getByText("Meet")).toBeInTheDocument();
-    expect(within(card).getByText("https://cal.com/joelreed/meet")).toBeInTheDocument();
+    expect(within(card).getByText("https://calendar.example/sam-rivera/meet")).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "Edit" })).toBeInTheDocument();
   });
 });
