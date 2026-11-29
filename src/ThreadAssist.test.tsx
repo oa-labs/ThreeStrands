@@ -706,7 +706,7 @@ describe("ThreadAssist", () => {
     expect(screen.queryByText(/%/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Find Times" })).not.toBeInTheDocument();
     const schedule = screen.getByRole("group", { name: "Schedule" });
-    expect(within(schedule).getByText("Eastern Time · assumed")).toBeInTheDocument();
+    expect(within(schedule).queryByText(/assumed/i)).not.toBeInTheDocument();
     await waitFor(() => expect(find).toHaveBeenCalledWith(expect.objectContaining({ maxPerDay: SLOTS_PER_DAY })));
     expect(await within(schedule).findByText("No open times within the selected hours for this range.")).toBeInTheDocument();
     // The quote is the way into the evidence, so the card has no second "From the email".

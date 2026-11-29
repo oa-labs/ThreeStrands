@@ -114,7 +114,7 @@ export function HoverTooltip({
   children: ReactNode;
   label?: string;
   title?: string;
-  placement?: "right" | "bottom";
+  placement?: "right" | "bottom" | "bottom-start";
   shortcut?: string;
   /** A secondary line under the label; give `hintId` so a control can reference it with aria-describedby. */
   hint?: string;

@@ -270,6 +270,7 @@ describe("form controls", () => {
     });
     expect(base.get("height")).toBe("var(--control-h)");
     expect(base.get("box-sizing")).toBe("border-box");
+    expect(base.get("margin")).toBe("0");
     expect(base.get("appearance")).toBe("none");
     expect(base.get("background-color")).toBe("var(--input)");
     expect(base.get("background-image")).toMatch(/^url\("data:image\/svg\+xml/);
@@ -636,6 +637,15 @@ describe("component sizes", () => {
     const clipped: string[] = [];
     css.walkRules(".message-attachment", (rule) => rule.walkDecls(/^overflow/, (declaration) => { clipped.push(declaration.toString()); }));
     expect(clipped).toEqual([]);
+  });
+
+  it("anchors bottom-start tooltips to the left edge and wraps text so narrow panels do not clip them", () => {
+    const props: Record<string, string> = {};
+    css.walkRules(".tooltip-bottom-start .hover-tooltip", (rule) => {
+      rule.walkDecls((declaration) => { props[declaration.prop] = declaration.value; });
+    });
+    expect(props.left).toBe("0");
+    expect(props["white-space"]).toBe("normal");
   });
 
   it("gives count badges, dots, checks, and swatches one size each", () => {

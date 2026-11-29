@@ -158,7 +158,8 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 900px; min-height: 100vh; overflow: hidden; }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
+button, select, textarea, input:not([type="checkbox"]):not([type="radio"]) { margin: 0; }
 button { color: inherit; cursor: pointer; }
 button:disabled { cursor: default; }
 /* Every dropdown starts from this one control: the shared height and border
@@ -170,6 +171,7 @@ select {
   box-sizing: border-box;
   height: var(--control-h);
   min-width: 0;
+  margin: 0;
   padding: 0 var(--space-8) 0 var(--space-2-5);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -480,6 +482,15 @@ select:disabled { opacity: var(--opacity-disabled); cursor: default; }
 .tooltip-bottom .hover-tooltip {
   top: calc(100% + 8px);
   right: 0;
+}
+
+.tooltip-bottom-start .hover-tooltip {
+  top: calc(100% + 8px);
+  left: 0;
+  min-width: 0;
+  width: max-content;
+  max-width: min(220px, calc(100vw - var(--space-8)));
+  white-space: normal;
 }
 
 .tooltip-anchor:hover .hover-tooltip,
@@ -4310,7 +4321,8 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
   .availability-choice-row, .availability-choice-list.has-actions .availability-choice-row { grid-template-columns: minmax(0, 1fr); }
 }
 .availability-hours { display: grid; gap: var(--space-1); min-width: 0; }
-.availability-hours > .btn-link { justify-self: start; }
+.availability-hours > .btn-link,
+.availability-hours > .tooltip-anchor { justify-self: start; }
 .availability-profile-select { display: grid; gap: var(--space-1); font-weight: var(--weight-medium); }
 .availability-profile-select select { min-width: 0; max-width: 100%; }
 

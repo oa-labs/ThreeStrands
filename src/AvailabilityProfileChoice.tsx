@@ -1,4 +1,5 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useId } from "react";
+import { HoverTooltip } from "./AppChrome";
 import type { AvailabilityPreferences, MeetingType } from "./domain";
 
 /** Which availability profile one conversation's or draft's cards use. */
@@ -22,6 +23,7 @@ export const AvailabilityProfileChoiceContext = createContext<AvailabilityProfil
  */
 export function AvailabilityProfileSelect({ disabled = false, meetingType }: { disabled?: boolean; meetingType?: MeetingType | null }) {
   const choice = useContext(AvailabilityProfileChoiceContext);
+  const automaticHoursHelpId = useId();
   if (!choice) return null;
   const meetingHours = choice.forMeetingType?.(meetingType);
   const selectedId = meetingHours ? meetingHours.selectedId : choice.selectedId;
@@ -36,6 +38,13 @@ export function AvailabilityProfileSelect({ disabled = false, meetingType }: { d
       {choice.profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
     </select>
   </label>
-    {choice.manual && choice.onReset ? <button type="button" className="btn-link" disabled={disabled} onClick={choice.onReset}>Use Automatic Hours</button> : null}
+    {choice.manual && choice.onReset ? <HoverTooltip
+      label="Return to automatic hours"
+      hint={`Clears your manual choice for this ${choice.scope} and uses the profile set for this meeting type or account in Settings → Availability.`}
+      hintId={automaticHoursHelpId}
+      placement="bottom-start"
+    >
+      <button type="button" className="btn-link" disabled={disabled} aria-describedby={automaticHoursHelpId} onClick={choice.onReset}>Use Automatic Hours</button>
+    </HoverTooltip> : null}
   </div>;
 }

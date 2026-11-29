@@ -1,4 +1,3 @@
-import { HoverTooltip } from "./AppChrome";
 import { CALENDAR_AVAILABILITY_CHANGED } from "./calendarAvailability";
 import { CalendarCheck, CalendarPlus, ChevronLeft, ChevronRight, CircleCheck, CircleAlert, RotateCcw } from "lucide-react";
 import { type ReactNode, useContext, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from "react";
@@ -225,7 +224,6 @@ export function MeetingScheduler({
   const [specificOpen, setSpecificOpen] = useState(true);
   const specificSlotSeen = useRef<string | null>(null);
   const previewId = useId();
-  const timeZoneHelpId = useId();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const refresh = () => setAttempt((value) => value + 1);
@@ -417,12 +415,6 @@ export function MeetingScheduler({
   const coverageNote = (text: string) => <p className="meeting-scheduler-note" role="note">
     {text} <button type="button" className="btn-link" onClick={onOpenCalendarSettings}>Calendar Settings</button>
   </p>;
-  const assumedZone = plan.timeZoneAssumed ? <small className="meeting-scheduler-note">
-    <HoverTooltip label="The email didn’t specify a time zone, so these times use your availability time zone." placement="bottom">
-      <span tabIndex={0} aria-describedby={timeZoneHelpId}>{zoneName(timeZone)} · assumed</span>
-    </HoverTooltip>
-    <span id={timeZoneHelpId} className="sr-only">The email didn’t specify a time zone, so these times use your availability time zone.</span>
-  </small> : null;
 
   if (calendarConnected && needsHours && query?.kind === "range") return <div className="meeting-scheduler" role="group" aria-label="Schedule">
     {adjust}
@@ -524,8 +516,7 @@ export function MeetingScheduler({
         <p>{[formatRange(query, timeZone), formatHours(bounds)].filter(Boolean).join(" · ")}</p>
         <button type="button" className="btn-icon btn-icon-sm" aria-label="Later" title="Later days" onClick={() => setShift((current) => current + 1)}><ChevronRight size={ICON_SIZE.sm} /></button>
       </div>
-      {/* What the times mean comes before the times, and so do the ways to change them. */}
-      {assumedZone}
+      {/* Ways to change the times come before the times. */}
       {adjust}
       {state.candidates.length === 0 ? <>
         <p className="context-status">No open times within the selected hours for this range.</p>
@@ -585,6 +576,5 @@ export function MeetingScheduler({
         <ul>{state.errors.map((error, index) => <li key={index}>{error}</li>)}</ul>
       </details> : null}
     </> : null}
-    {state.phase === "range" ? null : assumedZone}
   </div>;
 }
