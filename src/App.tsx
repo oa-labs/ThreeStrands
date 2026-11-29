@@ -148,6 +148,7 @@ import { UpdateNotice, announceAppUpdate } from "./UpdateNotice";
 import { useAppMenu } from "./useAppMenu";
 import { checkForAppUpdate } from "./appUpdate";
 import { useAccounts } from "./useAccounts";
+import { useGoogleOAuthClients } from "./useGoogleOAuthClients";
 import { useAiAvailability } from "./useAiAvailability";
 import { useAppCommandContext } from "./useAppCommandContext";
 import { useAppPreferences } from "./useAppPreferences";
@@ -239,6 +240,8 @@ export function App() {
   }, []);
 
   const mailAccounts = useAccounts(settingsOpen);
+  const googleOAuthClients = useGoogleOAuthClients(settingsOpen);
+  const refreshGoogleOAuthClients = googleOAuthClients.refresh;
   const {
     accounts,
     syncStatus,
@@ -467,6 +470,10 @@ export function App() {
   const {
     mailAccountSettings, applyImportedSettings,
   } = useSettingsIntegration({ mailAccounts, preferences, mailboxThreads, refreshSplitInboxes, refreshAiAvailability, setSettingsSection });
+  useEffect(() => {
+    if (!settingsOpen) return;
+    void refreshGoogleOAuthClients().catch(logBackgroundFailure("Google OAuth client listing"));
+  }, [settingsOpen, accounts, calendar.accounts, refreshGoogleOAuthClients]);
   const {
     labelsByAccount, createLabel, deleteLabel, renameLabel,
   } = useLabelCatalog(accounts, detail?.thread.accountId, labelTargetAccountId, () => loadThreads(query));
@@ -2447,6 +2454,7 @@ export function App() {
             onClose={() => setSettingsOpen(false)}
             preferences={preferences}
             mailAccounts={mailAccountSettings}
+            oauthClients={googleOAuthClients}
             onManageFolders={setFolderAccountId}
             calendarAccounts={calendar}
             splitInboxes={{

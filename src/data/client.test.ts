@@ -221,6 +221,35 @@ describe("native account requests", () => {
   it("names the mail provider a new account signs in through", async () => {
     await client.addAccount("gmail");
     expect(vi.mocked(invoke).mock.calls.find(([name]) => name === "add_account")?.[1]).toEqual({ provider: "gmail" });
+    await client.addAccount("gmail", "org-client-1");
+    expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "add_account")[1]?.[1]).toEqual({
+      provider: "gmail",
+      oauthClientId: "org-client-1",
+    });
+  });
+
+  it("routes Google OAuth client management and calendar client bindings to native commands", async () => {
+    vi.mocked(invoke).mockClear();
+    await client.listGoogleOAuthClients();
+    await client.pickGoogleOAuthClientFile();
+    await client.saveStagedGoogleOAuthClient("Acme");
+    await client.cancelStagedGoogleOAuthClient();
+    await client.renameGoogleOAuthClient("cid", "Acme 2");
+    await client.deleteGoogleOAuthClient("cid");
+    await client.addCalendarAccount("cid");
+    await client.reconnectCalendarAccount("me@example.com", { useDefaultClient: true });
+
+    expect(invoke).toHaveBeenCalledWith("list_google_oauth_clients", undefined);
+    expect(invoke).toHaveBeenCalledWith("pick_google_oauth_client_file", undefined);
+    expect(invoke).toHaveBeenCalledWith("save_staged_google_oauth_client", { displayName: "Acme" });
+    expect(invoke).toHaveBeenCalledWith("cancel_staged_google_oauth_client", undefined);
+    expect(invoke).toHaveBeenCalledWith("rename_google_oauth_client", { clientId: "cid", displayName: "Acme 2" });
+    expect(invoke).toHaveBeenCalledWith("delete_google_oauth_client", { clientId: "cid" });
+    expect(invoke).toHaveBeenCalledWith("add_calendar_account", { oauthClientId: "cid" });
+    expect(invoke).toHaveBeenCalledWith("reconnect_calendar_account", {
+      email: "me@example.com",
+      useDefaultClient: true,
+    });
   });
 
   it("activates the saved IMAP account through its setup completion command", async () => {

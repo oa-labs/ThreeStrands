@@ -190,9 +190,10 @@ cmd_build() {
   if [[ "$profile" == debug ]]; then
     build_args=(--debug "${build_args[@]}")
   else
-    for name in THREESTRANDS_GOOGLE_CLIENT_ID THREESTRANDS_GOOGLE_CLIENT_SECRET; do
-      [[ -n "${!name:-}" ]] || die "$name is required for --release (set it in this shell)"
-      env_lines+="export $name=$(printf '%q' "${!name}")"$'\n'
+    for name in THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET; do
+      if [[ -n "${!name:-}" ]]; then
+        env_lines+="export $name=$(printf '%q' "${!name}")"$'\n'
+      fi
     done
   fi
 

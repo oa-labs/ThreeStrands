@@ -33,6 +33,7 @@ mod enrollment;
 mod files;
 pub(crate) mod gmail_identities;
 mod goals;
+pub(crate) mod google_oauth_clients;
 pub(crate) mod imap;
 mod ingestion;
 mod join_codes;

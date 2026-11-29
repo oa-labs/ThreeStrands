@@ -8,6 +8,8 @@ import type {
   AvailabilityProfiles,
   CalendarAccount,
   CalendarOption,
+  GoogleOAuthClientSummary,
+  ParsedGoogleOAuthFile,
   SenderRule,
   Snippet,
   SplitInbox,
@@ -70,6 +72,16 @@ export type SettingsPreferences = {
   setAvailabilityProfiles(value: AvailabilityProfiles, preferences?: AvailabilityPreferences): void;
 };
 
+export type GoogleOAuthClientsState = {
+  clients: GoogleOAuthClientSummary[];
+  refresh(): Promise<GoogleOAuthClientSummary[]>;
+  pickFile(): Promise<ParsedGoogleOAuthFile | null>;
+  saveStaged(displayName: string): Promise<GoogleOAuthClientSummary>;
+  cancelStaged(): Promise<void>;
+  rename(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
+  remove(clientId: string): Promise<void>;
+};
+
 export type MailAccountSettings = {
   authStatus: AuthStatus | null;
   accounts: Account[];
@@ -78,10 +90,10 @@ export type MailAccountSettings = {
   activeAccountId: string | null;
   refresh?(): Promise<void>;
   refreshAfterGmailSwitch?(): Promise<void>;
-  add(): Promise<void>;
+  add(oauthClientId?: string): Promise<void>;
   remove(email: string): Promise<void>;
   removeEverywhere(email: string): Promise<void>;
-  reconnect(email: string): Promise<void>;
+  reconnect(email: string, oauthClientId?: string): Promise<void>;
   setDisplayName(email: string, displayName: string | null): Promise<void>;
   setNickname(email: string, nickname: string | null): Promise<void>;
   setColor(email: string, color: string): Promise<void>;
@@ -94,8 +106,11 @@ export type CalendarAccountSettingsState = {
   calendarsError: string | null;
   /** True once the calendar list has loaded at least once. */
   calendarsLoaded: boolean;
-  add(): Promise<void>;
-  reconnect(email: string): Promise<void>;
+  add(oauthClientId?: string): Promise<void>;
+  reconnect(
+    email: string,
+    options?: { oauthClientId?: string; useDefaultClient?: boolean },
+  ): Promise<void>;
   remove(email: string): Promise<void>;
   removeEverywhere(email: string): Promise<void>;
   reorder(emails: string[]): Promise<void>;

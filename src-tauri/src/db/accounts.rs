@@ -68,8 +68,10 @@ impl Database {
     pub fn list_accounts(&self) -> DbResult<Vec<Account>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare(
-                "SELECT email, display_name, color, status, provider, sort_order, connected_at, last_synced_at, nickname, on_this_device
-                 FROM accounts ORDER BY sort_order",
+                "SELECT a.email, a.display_name, a.color, a.status, a.provider, a.sort_order, a.connected_at, a.last_synced_at, a.nickname, a.on_this_device, a.oauth_client_id, c.display_name
+                 FROM accounts a
+                 LEFT JOIN google_oauth_clients c ON c.client_id = a.oauth_client_id
+                 ORDER BY a.sort_order",
             )?;
             let rows = statement.query_map([], account_from_row)?;
             let mut accounts = rows.collect::<Result<Vec<_>, _>>()?;
@@ -85,9 +87,58 @@ impl Database {
     /// `provider` is the service the account just authorized through. Setup
     /// and reconnect keep the existing provider's mailbox identity namespace.
     pub fn adopt_mail_account(&self, email: &str, provider: MailProviderKind) -> DbResult<Account> {
-        self.with_transaction(|transaction| adopt_mail_account_on(transaction, email, provider))?;
+        self.with_transaction(|transaction| {
+            adopt_mail_account_on(transaction, email, provider, None)
+        })?;
         self.get_account(email)?
             .ok_or(DatabaseError::NotFound("Account"))
+    }
+
+    /// Like [`Self::adopt_mail_account`], additionally recording an explicit
+    /// device-local Google OAuth client binding.
+    pub fn adopt_mail_account_with_client(
+        &self,
+        email: &str,
+        provider: MailProviderKind,
+        oauth_client_id: Option<&str>,
+    ) -> DbResult<Account> {
+        let binding = oauth_client_id.map(|id| Some(id));
+        self.with_transaction(|transaction| {
+            adopt_mail_account_on(transaction, email, provider, binding)
+        })?;
+        self.get_account(email)?
+            .ok_or(DatabaseError::NotFound("Account"))
+    }
+
+    pub fn account_oauth_client_id(&self, email: &str) -> DbResult<Option<String>> {
+        self.with_connection(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT oauth_client_id FROM accounts WHERE email = ?1",
+                    [email],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten())
+        })
+    }
+
+    #[cfg(test)]
+    pub fn set_account_oauth_client(
+        &self,
+        email: &str,
+        oauth_client_id: Option<&str>,
+    ) -> DbResult<()> {
+        let changed = self.with_connection(|connection| {
+            Ok(connection.execute(
+                "UPDATE accounts SET oauth_client_id = ?1 WHERE email = ?2",
+                params![oauth_client_id, email],
+            )?)
+        })?;
+        if changed == 0 {
+            return Err(DatabaseError::NotFound("Account"));
+        }
+        Ok(())
     }
 
     /// Persist a tested new IMAP connection and its server settings together.
@@ -97,7 +148,7 @@ impl Database {
         settings: &crate::provider::imap::ImapAccountSettings,
     ) -> DbResult<Account> {
         self.with_transaction(|transaction| {
-            adopt_mail_account_on(transaction, email, MailProviderKind::Imap)?;
+            adopt_mail_account_on(transaction, email, MailProviderKind::Imap, None)?;
             super::imap::label_edits::retire_changed_connection_bindings(
                 transaction,
                 email,
@@ -221,8 +272,10 @@ impl Database {
         self.with_connection(|connection| {
             let account = connection
                 .query_row(
-                    "SELECT email, display_name, color, status, provider, sort_order, connected_at, last_synced_at, nickname, on_this_device
-                     FROM accounts WHERE email = ?1",
+                    "SELECT a.email, a.display_name, a.color, a.status, a.provider, a.sort_order, a.connected_at, a.last_synced_at, a.nickname, a.on_this_device, a.oauth_client_id, c.display_name
+                     FROM accounts a
+                     LEFT JOIN google_oauth_clients c ON c.client_id = a.oauth_client_id
+                     WHERE a.email = ?1",
                     [email],
                     account_from_row,
                 )
@@ -494,6 +547,7 @@ fn adopt_mail_account_on(
     transaction: &rusqlite::Transaction<'_>,
     email: &str,
     provider: MailProviderKind,
+    oauth_client_id: Option<Option<&str>>,
 ) -> DbResult<()> {
     let existing_provider: Option<String> = transaction
         .query_row(
@@ -508,10 +562,20 @@ fn adopt_mail_account_on(
                 "This address is already set up with a different mail connection.",
             ));
         }
-        transaction.execute(
-            "UPDATE accounts SET status = 'connected', on_this_device = 1 WHERE email = ?1",
-            [email],
-        )?;
+        match oauth_client_id {
+            Some(client_id) => {
+                transaction.execute(
+                    "UPDATE accounts SET status = 'connected', on_this_device = 1, oauth_client_id = ?2 WHERE email = ?1",
+                    params![email, client_id],
+                )?;
+            }
+            None => {
+                transaction.execute(
+                    "UPDATE accounts SET status = 'connected', on_this_device = 1 WHERE email = ?1",
+                    [email],
+                )?;
+            }
+        }
     } else {
         let sort_order: i64 = transaction.query_row(
             "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM accounts",
@@ -520,14 +584,15 @@ fn adopt_mail_account_on(
         )?;
         let color = ACCOUNT_COLORS[(sort_order as usize) % ACCOUNT_COLORS.len()];
         transaction.execute(
-            "INSERT INTO accounts(email, color, status, provider, sort_order, connected_at)
-             VALUES (?1, ?2, 'connected', ?3, ?4, ?5)",
+            "INSERT INTO accounts(email, color, status, provider, sort_order, connected_at, oauth_client_id)
+             VALUES (?1, ?2, 'connected', ?3, ?4, ?5, ?6)",
             params![
                 email,
                 color,
                 provider.as_str(),
                 sort_order,
-                Utc::now().to_rfc3339()
+                Utc::now().to_rfc3339(),
+                oauth_client_id.flatten(),
             ],
         )?;
     }
@@ -677,6 +742,9 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         connected_at: row.get(6)?,
         last_synced_at: row.get(7)?,
         on_this_device: row.get(9)?,
+        oauth_client_id: row.get(10)?,
+        oauth_client_name: row.get(11)?,
+        oauth_client_missing: false,
     })
 }
 

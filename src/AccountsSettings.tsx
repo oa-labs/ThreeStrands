@@ -1,6 +1,5 @@
 import {
   Check,
-  CircleAlert,
   ChevronDown,
   ChevronUp,
   Mail,
@@ -8,6 +7,9 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Account, AuthStatus } from "./domain";
+import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
+import { GoogleOAuthClientPicker } from "./GoogleOAuthClientPicker";
+import { GoogleOAuthClientsSection } from "./GoogleOAuthClientsSection";
 import { formatTimeOnly } from "./threadPresentation";
 import { moveItem, useSettingsOperation } from "./settingsOperations";
 import { errorMessage, logBackgroundFailure } from "./errors";
@@ -31,6 +33,7 @@ export function AccountsSettings({
   authStatus,
   accounts,
   availableAccounts = [],
+  oauthClients,
   onAdd,
   onRemove,
   onRemoveEverywhere,
@@ -48,10 +51,11 @@ export function AccountsSettings({
   accounts: Account[];
   /** Accounts set up on another device but not this one. */
   availableAccounts?: Account[];
-  onAdd(): Promise<void>;
+  oauthClients?: GoogleOAuthClientsState;
+  onAdd(oauthClientId?: string): Promise<void>;
   onRemove(email: string): Promise<void>;
   onRemoveEverywhere(email: string): Promise<void>;
-  onReconnect(email: string): Promise<void>;
+  onReconnect(email: string, oauthClientId?: string): Promise<void>;
   onSetDisplayName(email: string, displayName: string | null): Promise<void>;
   onSetNickname(email: string, nickname: string | null): Promise<void>;
   onSetColor(email: string, color: string): Promise<void>;
@@ -62,7 +66,9 @@ export function AccountsSettings({
   onManageFolders?(email: string): void;
 }) {
   const { pending: busyEmail, error, setError, runFor } = useSettingsOperation();
-  const [accountSetup, setAccountSetup] = useState<"provider" | "imap" | "gmail-app-password" | null>(null);
+  const [accountSetup, setAccountSetup] = useState<
+    "provider" | "gmail-oauth" | "imap" | "gmail-app-password" | null
+  >(null);
   const accountSetupId = useId();
   const addButton = useRef<HTMLButtonElement>(null);
   const restoreAddFocus = useRef(false);
@@ -72,6 +78,7 @@ export function AccountsSettings({
   const [editingDeviceEmail, setEditingDeviceEmail] = useState<string | null>(null);
   const [syncEnabled, setSyncEnabled] = useState(false);
   const [switchingEmail, setSwitchingEmail] = useState<string | null>(null);
+  const [changingClientEmail, setChangingClientEmail] = useState<string | null>(null);
   // IMAP reconnects happen in the account's Server editor (a password, not a
   // browser sign-in); the header button bumps this to open and focus it.
   const [imapReconnect, setImapReconnect] = useState<{ email: string; request: number } | null>(null);
@@ -130,11 +137,7 @@ export function AccountsSettings({
           <div className="account-provider-picker" role="group" aria-label="Choose an account type">
             <span>Choose an account type:</span>
             <button type="button" className="btn" disabled={busyEmail !== null}
-              onClick={() => runFor("__add__", async () => {
-                await onAdd();
-                restoreAddFocus.current = true;
-                setAccountSetup(null);
-              })}>
+              onClick={() => setAccountSetup("gmail-oauth")}>
               Gmail
             </button>
             <button type="button" className="btn" disabled={busyEmail !== null}
@@ -145,6 +148,60 @@ export function AccountsSettings({
               onClick={() => setAccountSetup("imap")}>
               IMAP
             </button>
+          </div>
+        )}
+        {accountSetup === "gmail-oauth" && oauthClients && (
+          <GoogleOAuthClientPicker
+            clients={oauthClients.clients}
+            authStatus={authStatus}
+            mode="mail"
+            allowDefaultOption={Boolean(authStatus?.envOverride)}
+            defaultOptionLabel="Environment OAuth client"
+            submitLabel={busyEmail === "__add__" ? "Waiting for Google…" : "Sign in with Google"}
+            busy={busyEmail !== null}
+            onPickFile={oauthClients.pickFile}
+            onSaveStaged={oauthClients.saveStaged}
+            onCancelStaged={oauthClients.cancelStaged}
+            onCancel={() => {
+              setAccountSetup(null);
+              addButton.current?.focus();
+            }}
+            onSubmit={async ({ oauthClientId }) => {
+              await runFor("__add__", async () => {
+                await onAdd(oauthClientId);
+                restoreAddFocus.current = true;
+                setAccountSetup(null);
+              });
+            }}
+          />
+        )}
+        {accountSetup === "gmail-oauth" && !oauthClients && (
+          <div className="oauth-client-picker">
+            <div className="oauth-client-picker-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busyEmail !== null}
+                onClick={() => runFor("__add__", async () => {
+                  await onAdd();
+                  restoreAddFocus.current = true;
+                  setAccountSetup(null);
+                })}
+              >
+                {busyEmail === "__add__" ? "Waiting for Google…" : "Sign in with Google"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busyEmail !== null}
+                onClick={() => {
+                  setAccountSetup(null);
+                  addButton.current?.focus();
+                }}
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         )}
         {(accountSetup === "imap" || accountSetup === "gmail-app-password") && <div>
@@ -160,19 +217,6 @@ export function AccountsSettings({
         </div>}
       </div>
       {imapSaved && <p role="status">Account connected. Syncing mail…</p>}
-      {accounts.length === 0 && authStatus && !authStatus.configured ? (
-        <div className="notice accounts-config-notice">
-          <CircleAlert size={ICON_SIZE.md} />
-          <div>
-            <strong>Google OAuth is not configured</strong>
-            <p>
-              Set <code>THREESTRANDS_GOOGLE_CLIENT_ID</code> and{" "}
-              <code>THREESTRANDS_GOOGLE_CLIENT_SECRET</code> from a Google Desktop
-              app credential, then restart ThreeStrands.
-            </p>
-          </div>
-        </div>
-      ) : null}
       {accounts.length === 0 ? (
         <div className="accounts-empty">
           <span className="accounts-empty-icon"><Mail size={ICON_SIZE.lg} /></span>
@@ -183,8 +227,14 @@ export function AccountsSettings({
         <ul className="accounts-list">
           {accounts.map((account, index) => {
             const name = account.nickname?.trim() || account.displayName || account.email;
+            const clientLabel = account.provider === "gmail"
+              ? account.oauthClientMissing
+                ? "OAuth client missing"
+                : account.oauthClientName
+              : null;
             const secondaryLine = [
               name !== account.email ? account.email : null,
+              clientLabel ? `OAuth: ${clientLabel}` : null,
               account.lastSyncedAt ? `Last synced ${formatTimeOnly(account.lastSyncedAt)}` : "Not synced yet",
             ].filter(Boolean).join(" · ");
             const actions: MoreAction[] = [];
@@ -200,11 +250,20 @@ export function AccountsSettings({
             if (account.provider === "gmail") {
               actions.push(
                 { label: "Aliases…", onSelect: () => setSendingAddressesEmail(account.email) },
+                ...(oauthClients ? [{
+                  label: "Change OAuth client…",
+                  disabled: busyEmail !== null || switchingEmail !== null,
+                  onSelect: () => {
+                    setConfirmEmail(null);
+                    setChangingClientEmail((current) => current === account.email ? null : account.email);
+                  },
+                }] : []),
                 {
                   label: "Switch to Gmail via IMAP…",
                   disabled: busyEmail !== null || switchingEmail !== null,
                   onSelect: () => {
                     setConfirmEmail(null);
+                    setChangingClientEmail(null);
                     setSwitchingEmail(account.email);
                   },
                 },
@@ -247,7 +306,13 @@ export function AccountsSettings({
                     type="button"
                     className="btn btn-sm btn-primary account-reconnect"
                     disabled={busyEmail !== null || switchingEmail === account.email}
-                    onClick={() => runFor(`reconnect:${account.email}`, () => onReconnect(account.email))}
+                    onClick={() => {
+                      if (account.oauthClientMissing && oauthClients) {
+                        setChangingClientEmail(account.email);
+                      } else {
+                        void runFor(`reconnect:${account.email}`, () => onReconnect(account.email));
+                      }
+                    }}
                   >
                     {busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Reconnect"}
                   </button>
@@ -351,6 +416,28 @@ export function AccountsSettings({
                   }
                 }}
               />}
+              {changingClientEmail === account.email && oauthClients ? (
+                <GoogleOAuthClientPicker
+                  clients={oauthClients.clients}
+                  authStatus={authStatus}
+                  mode="mail"
+                  allowDefaultOption={Boolean(authStatus?.envOverride)}
+                  defaultOptionLabel="Environment OAuth client"
+                  initialClientId={account.oauthClientId}
+                  submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Sign in with Google"}
+                  busy={busyEmail !== null}
+                  onPickFile={oauthClients.pickFile}
+                  onSaveStaged={oauthClients.saveStaged}
+                  onCancelStaged={oauthClients.cancelStaged}
+                  onCancel={() => setChangingClientEmail(null)}
+                  onSubmit={async ({ oauthClientId }) => {
+                    await runFor(`reconnect:${account.email}`, async () => {
+                      await onReconnect(account.email, oauthClientId);
+                      setChangingClientEmail(null);
+                    });
+                  }}
+                />
+              ) : null}
               {confirmEmail === account.email ? (
                 <AccountDisconnectConfirm
                   kind="mail"
@@ -397,9 +484,15 @@ export function AccountsSettings({
                       disabled={busyEmail !== null}
                       aria-expanded={account.provider === "imap" ? settingUpImap === account.email : undefined}
                       aria-label={`Set up ${account.email} on this device`}
-                      onClick={() => account.provider === "imap"
-                        ? setSettingUpImap((current) => current === account.email ? null : account.email)
-                        : runFor(`reconnect:${account.email}`, () => onReconnect(account.email))}
+                      onClick={() => {
+                        if (account.provider === "imap") {
+                          setSettingUpImap((current) => current === account.email ? null : account.email);
+                        } else if (oauthClients && (oauthClients.clients.length > 0 || !authStatus?.envOverride)) {
+                          setChangingClientEmail((current) => current === account.email ? null : account.email);
+                        } else {
+                          void runFor(`reconnect:${account.email}`, () => onReconnect(account.email));
+                        }
+                      }}
                     >
                       {busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Set Up Here"}
                     </button>
@@ -423,6 +516,28 @@ export function AccountsSettings({
                       }}
                     />
                   ) : null}
+                  {changingClientEmail === account.email && oauthClients ? (
+                    <GoogleOAuthClientPicker
+                      clients={oauthClients.clients}
+                      authStatus={authStatus}
+                      mode="mail"
+                      allowDefaultOption={Boolean(authStatus?.envOverride)}
+                      defaultOptionLabel="Environment OAuth client"
+                      initialClientId={account.oauthClientId}
+                      submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Sign in with Google"}
+                      busy={busyEmail !== null}
+                      onPickFile={oauthClients.pickFile}
+                      onSaveStaged={oauthClients.saveStaged}
+                      onCancelStaged={oauthClients.cancelStaged}
+                      onCancel={() => setChangingClientEmail(null)}
+                      onSubmit={async ({ oauthClientId }) => {
+                        await runFor(`reconnect:${account.email}`, async () => {
+                          await onReconnect(account.email, oauthClientId);
+                          setChangingClientEmail(null);
+                        });
+                      }}
+                    />
+                  ) : null}
                 </li>
               );
             })}
@@ -430,6 +545,16 @@ export function AccountsSettings({
         </section>
       ) : null}
       {editingDeviceEmail ? <ImapLabelEditorSettings accountId={editingDeviceEmail} onClose={() => setEditingDeviceEmail(null)} /> : null}
+      {oauthClients ? (
+        <GoogleOAuthClientsSection
+          clients={oauthClients.clients}
+          onPickFile={oauthClients.pickFile}
+          onSaveStaged={oauthClients.saveStaged}
+          onCancelStaged={oauthClients.cancelStaged}
+          onRename={oauthClients.rename}
+          onDelete={oauthClients.remove}
+        />
+      ) : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
     </section>
   );

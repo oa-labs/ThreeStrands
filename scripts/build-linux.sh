@@ -35,14 +35,6 @@ if [[ "$release_build" == "1" && "$bundle_selection" != "deb,rpm,appimage" ]]; t
 fi
 
 if [[ "$release_build" == "1" ]]; then
-  if [[ -z "${THREESTRANDS_GOOGLE_CLIENT_ID:-}" ]]; then
-    echo "error: THREESTRANDS_GOOGLE_CLIENT_ID is required for a release build" >&2
-    exit 1
-  fi
-  if [[ -z "${THREESTRANDS_GOOGLE_CLIENT_SECRET:-}" ]]; then
-    echo "error: THREESTRANDS_GOOGLE_CLIENT_SECRET is required for a release build" >&2
-    exit 1
-  fi
   if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
     echo "error: TAURI_SIGNING_PRIVATE_KEY is required to sign the AppImage update" >&2
     exit 1

@@ -59,6 +59,7 @@ pub(crate) async fn switch_gmail_to_imap(
     app: tauri::AppHandle,
 ) -> AppResult<Account> {
     state.database.require_gmail_imap_switch(&email)?;
+    let old_client_id = state.database.account_oauth_client_id(&email)?;
     let (settings, labels) = test_connection(&email, &password).await?;
     let _guard = state.correspondence.gate.lock().await;
     state.database.require_gmail_imap_switch(&email)?;
@@ -120,11 +121,20 @@ pub(crate) async fn switch_gmail_to_imap(
 
     // Clear this app's old mail credential only after a successful switch.
     // Revoking the Google grant could also invalidate Calendar access.
-    if let Ok(old_auth) = state
-        .auth_config
-        .mail_account(MailProviderKind::Gmail, &email)
-    {
-        log_failure("clearing the old Gmail credential", old_auth.disconnect());
+    match state.auth_config.mail_account_with_client(
+        MailProviderKind::Gmail,
+        &email,
+        old_client_id.as_deref(),
+    ) {
+        Ok(old_auth) => {
+            log_failure("clearing the old Gmail credential", old_auth.disconnect());
+        }
+        Err(_) => {
+            log_failure(
+                "clearing the old Gmail credential",
+                crate::auth::delete_mail_oauth_keychain_entry(&email, old_client_id.as_deref()),
+            );
+        }
     }
     log_failure(
         "clearing unused outgoing attachments",

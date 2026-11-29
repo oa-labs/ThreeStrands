@@ -7,27 +7,66 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 
+fn calendar_account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarAccount> {
+    Ok(CalendarAccount {
+        email: row.get(0)?,
+        connected_at: row.get(1)?,
+        status: row.get(2)?,
+        sort_order: row.get(3)?,
+        provider: row.get(4)?,
+        oauth_client_id: row.get(5)?,
+        oauth_client_name: row.get(6)?,
+        oauth_client_missing: false,
+    })
+}
+
 impl Database {
     pub fn list_calendar_accounts(&self) -> DbResult<Vec<CalendarAccount>> {
         self.with_connection(|connection| {
-            let mut statement = connection
-                .prepare("SELECT email, connected_at, status, sort_order FROM calendar_accounts ORDER BY sort_order, email")?;
-            let rows = statement.query_map([], |row| {
-                Ok(CalendarAccount {
-                    email: row.get(0)?,
-                    connected_at: row.get(1)?,
-                    status: row.get(2)?,
-                    sort_order: row.get(3)?,
-                })
-            })?;
+            let mut statement = connection.prepare(
+                "SELECT ca.email, ca.connected_at, ca.status, ca.sort_order, ca.provider, ca.oauth_client_id, c.display_name
+                 FROM calendar_accounts ca
+                 LEFT JOIN google_oauth_clients c ON c.client_id = ca.oauth_client_id
+                 ORDER BY ca.sort_order, ca.email",
+            )?;
+            let rows = statement.query_map([], calendar_account_from_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn get_calendar_account(&self, email: &str) -> DbResult<Option<CalendarAccount>> {
+        self.with_connection(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT ca.email, ca.connected_at, ca.status, ca.sort_order, ca.provider, ca.oauth_client_id, c.display_name
+                     FROM calendar_accounts ca
+                     LEFT JOIN google_oauth_clients c ON c.client_id = ca.oauth_client_id
+                     WHERE ca.email = ?1",
+                    [email],
+                    calendar_account_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn calendar_account_oauth_client_id(&self, email: &str) -> DbResult<Option<String>> {
+        self.with_connection(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT oauth_client_id FROM calendar_accounts WHERE email = ?1",
+                    [email],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten())
         })
     }
 
     pub fn adopt_calendar_account(&self, email: &str) -> DbResult<()> {
         self.with_connection(|connection| {
             connection.execute(
-                // A new account goes last; reconnecting one keeps its place.
+                // A new account goes last; reconnecting one keeps its place and
+                // preserves any existing OAuth client binding.
                 "INSERT INTO calendar_accounts(email, connected_at, status, sort_order)
                  VALUES (?1, ?2, 'connected', (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM calendar_accounts))
                  ON CONFLICT(email) DO UPDATE SET connected_at = excluded.connected_at, status='connected'",
@@ -35,6 +74,43 @@ impl Database {
             )?;
             Ok(())
         })
+    }
+
+    pub fn adopt_calendar_account_with_client(
+        &self,
+        email: &str,
+        oauth_client_id: Option<&str>,
+    ) -> DbResult<()> {
+        self.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO calendar_accounts(email, connected_at, status, sort_order, oauth_client_id)
+                 VALUES (?1, ?2, 'connected', (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM calendar_accounts), ?3)
+                 ON CONFLICT(email) DO UPDATE SET
+                     connected_at = excluded.connected_at,
+                     status = 'connected',
+                     oauth_client_id = excluded.oauth_client_id",
+                params![email, Utc::now().to_rfc3339(), oauth_client_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    #[cfg(test)]
+    pub fn set_calendar_account_oauth_client(
+        &self,
+        email: &str,
+        oauth_client_id: Option<&str>,
+    ) -> DbResult<()> {
+        let changed = self.with_connection(|connection| {
+            Ok(connection.execute(
+                "UPDATE calendar_accounts SET oauth_client_id = ?1 WHERE email = ?2",
+                params![oauth_client_id, email],
+            )?)
+        })?;
+        if changed == 0 {
+            return Err(DatabaseError::NotFound("Calendar account"));
+        }
+        Ok(())
     }
 
     pub fn reorder_calendar_accounts(&self, ordered_emails: &[String]) -> DbResult<()> {

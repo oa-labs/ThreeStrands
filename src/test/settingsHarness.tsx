@@ -32,11 +32,27 @@ export function SettingsHarness({ initialSection = "appearance" }: { initialSect
     onClose={vi.fn()}
     preferences={preferences}
     mailAccounts={{
-      authStatus: { configured: true, connected: true },
+      authStatus: {
+        configured: true,
+        connected: true,
+        gmailConfigured: true,
+        calendarConfigured: true,
+        bundledCalendar: true,
+        envOverride: true,
+      },
       accounts: [settingsAccount],
       activeAccountId: settingsAccount.email,
       add: vi.fn(), remove: vi.fn(), removeEverywhere: vi.fn(), reconnect: vi.fn(),
       setDisplayName: vi.fn(), setNickname: vi.fn(), setColor: vi.fn(), reorder: vi.fn(),
+    }}
+    oauthClients={{
+      clients: [],
+      refresh: vi.fn().mockResolvedValue([]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      saveStaged: vi.fn(),
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
     }}
     calendarAccounts={{
       accounts: [], calendars: [], calendarsError: null, calendarsLoaded: true,

@@ -29,6 +29,7 @@ mod error;
 mod error_text;
 mod file_preview;
 mod gmail_signatures;
+mod google_oauth_json;
 mod http_client;
 mod image_format;
 mod image_proxy;
@@ -247,6 +248,9 @@ struct AppState {
     recovery: Option<db::RecoveryOutcome>,
     /// A decrypted settings import awaiting the user's account choices.
     staged_import: transfer::StagedImport,
+    /// A parsed Google Desktop OAuth JSON awaiting the user's display name.
+    #[cfg(desktop)]
+    staged_oauth_client: commands::oauth_clients::StagedGoogleOAuthClient,
     /// The folder last chosen for Export to Markdown Folder.
     notes_export_folder: notes_export::ChosenFolder,
     notes_import: notes_import::PendingImport,
@@ -1182,7 +1186,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if recovery.is_some() {
         force_full_resync(&database);
     }
-    let auth_config = AuthConfig::from_environment();
+    let auth_config = AuthConfig::load(&database);
     // Managed before any account's sync service is built, since each one
     // reports to it.
     let activity_handle = app.handle().clone();
@@ -1289,6 +1293,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         attachment_text: attachment_text::ExtractCache::default(),
         recovery,
         staged_import: transfer::StagedImport::default(),
+        staged_oauth_client: commands::oauth_clients::StagedGoogleOAuthClient::default(),
         notes_export_folder: notes_export::ChosenFolder::default(),
         notes_import: notes_import::PendingImport::default(),
         recording,
@@ -1613,7 +1618,11 @@ fn startup_account_credentials(
             }
             let auth = log_failure(
                 "starting a catalogued account",
-                auth_config.mail_account(provider, &account.email),
+                auth_config.mail_account_with_client(
+                    provider,
+                    &account.email,
+                    account.oauth_client_id.as_deref(),
+                ),
             )?;
             Some((account.email, auth))
         })
@@ -1808,6 +1817,13 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::accounts::set_account_nickname,
         commands::accounts::set_account_color,
         commands::accounts::reorder_accounts,
+        // Google OAuth clients
+        commands::oauth_clients::list_google_oauth_clients,
+        commands::oauth_clients::pick_google_oauth_client_file,
+        commands::oauth_clients::save_staged_google_oauth_client,
+        commands::oauth_clients::cancel_staged_google_oauth_client,
+        commands::oauth_clients::rename_google_oauth_client,
+        commands::oauth_clients::delete_google_oauth_client,
         // Calendar and scheduling
         commands::calendar::list_calendar_accounts,
         commands::calendar::add_calendar_account,

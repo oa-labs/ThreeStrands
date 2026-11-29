@@ -3,12 +3,15 @@ import { CircleAlert, CalendarDays, ChevronDown, ChevronUp, Plus } from "lucide-
 import { CalendarColorRow } from "./CalendarColorMenu";
 import { useState } from "react";
 import type { AuthStatus, CalendarAccount, CalendarOption } from "./domain";
+import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
+import { GoogleOAuthClientPicker } from "./GoogleOAuthClientPicker";
 import { moveItem, useSettingsOperation } from "./settingsOperations";
 import { ICON_SIZE } from "./iconSizes";
 import { AccountStatusBadge, AccountDisconnectConfirm } from "./accountSettingsParts";
 
 export function CalendarAccountsSettings({
   authStatus,
+  oauthClients,
   accounts,
   calendars,
   calendarsError,
@@ -22,12 +25,16 @@ export function CalendarAccountsSettings({
   onSetAvailabilitySelection,
 }: {
   authStatus: AuthStatus | null;
+  oauthClients?: GoogleOAuthClientsState;
   accounts: CalendarAccount[];
   calendars: CalendarOption[];
   calendarsError: string | null;
   calendarsLoaded: boolean;
-  onAdd(): Promise<void>;
-  onReconnect(email: string): Promise<void>;
+  onAdd(oauthClientId?: string): Promise<void>;
+  onReconnect(
+    email: string,
+    options?: { oauthClientId?: string; useDefaultClient?: boolean },
+  ): Promise<void>;
   onRemove(email: string): Promise<void>;
   onRemoveEverywhere(email: string): Promise<void>;
   onReorder(emails: string[]): Promise<void>;
@@ -36,6 +43,14 @@ export function CalendarAccountsSettings({
 }) {
   const { pending: busyEmail, error, runFor } = useSettingsOperation();
   const [confirmEmail, setConfirmEmail] = useState<string | null>(null);
+  const [addingWithPicker, setAddingWithPicker] = useState(false);
+  const [changingClientEmail, setChangingClientEmail] = useState<string | null>(null);
+
+  const hasImportedClients = (oauthClients?.clients.length ?? 0) > 0;
+  const hasDefaultClient = Boolean(authStatus?.bundledCalendar || authStatus?.envOverride);
+  const defaultClientLabel = authStatus?.bundledCalendar
+    ? "Personal Google Calendar (built-in)"
+    : "Environment OAuth client";
 
   const move = (index: number, direction: -1 | 1) => {
     const account = accounts[index];
@@ -53,22 +68,65 @@ export function CalendarAccountsSettings({
             Each account gets its own Calendar consent and keychain credential.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary settings-add-account"
-          disabled={busyEmail !== null}
-          onClick={() => runFor("__add__", onAdd)}
-        >
-          <Plus size={ICON_SIZE.md} />
-          {busyEmail === "__add__" ? "Waiting for Google…" : "Connect Calendar"}
-        </button>
+        <div className="calendar-connect-actions">
+          <button
+            type="button"
+            className="btn btn-primary settings-add-account"
+            disabled={busyEmail !== null}
+            aria-expanded={oauthClients && (!hasDefaultClient || hasImportedClients) ? addingWithPicker : undefined}
+            onClick={() => {
+              if (!oauthClients || (hasDefaultClient && !hasImportedClients)) {
+                void runFor("__add__", () => onAdd());
+              } else {
+                setAddingWithPicker((current) => !current);
+              }
+            }}
+          >
+            <Plus size={ICON_SIZE.md} />
+            {busyEmail === "__add__" ? "Waiting for Google…" : "Connect Calendar"}
+          </button>
+          {oauthClients && hasDefaultClient && !hasImportedClients ? (
+            <button
+              type="button"
+              className="btn"
+              disabled={busyEmail !== null}
+              aria-expanded={addingWithPicker}
+              onClick={() => setAddingWithPicker((current) => !current)}
+            >
+              Use Workspace OAuth JSON…
+            </button>
+          ) : null}
+        </div>
       </div>
-      {accounts.length === 0 && authStatus && !authStatus.configured ? (
+      {addingWithPicker && oauthClients ? (
+        <div className="account-setup-panel">
+          <GoogleOAuthClientPicker
+            clients={oauthClients.clients}
+            authStatus={authStatus}
+            mode="calendar"
+            allowDefaultOption={hasDefaultClient}
+            defaultOptionLabel={defaultClientLabel}
+            submitLabel={busyEmail === "__add__" ? "Waiting for Google…" : "Connect Calendar"}
+            busy={busyEmail !== null}
+            onPickFile={oauthClients.pickFile}
+            onSaveStaged={oauthClients.saveStaged}
+            onCancelStaged={oauthClients.cancelStaged}
+            onCancel={() => setAddingWithPicker(false)}
+            onSubmit={async ({ oauthClientId }) => {
+              await runFor("__add__", async () => {
+                await onAdd(oauthClientId);
+                setAddingWithPicker(false);
+              });
+            }}
+          />
+        </div>
+      ) : null}
+      {accounts.length === 0 && authStatus && !authStatus.calendarConfigured && !hasImportedClients ? (
         <div className="notice accounts-config-notice">
           <CircleAlert size={ICON_SIZE.md} />
           <div>
-            <strong>Google OAuth is not configured</strong>
-            <p>Configure the Google Desktop app credentials used for mail, then restart ThreeStrands.</p>
+            <strong>No Google Calendar OAuth client is configured</strong>
+            <p>Import a Google Cloud Desktop OAuth JSON file when connecting a Workspace calendar.</p>
           </div>
         </div>
       ) : null}
@@ -93,19 +151,46 @@ export function CalendarAccountsSettings({
                     <strong title={account.email}>{account.email}</strong>
                     <AccountStatusBadge status={account.status} />
                   </div>
-                  <span className="account-card-email">Calendar events and availability</span>
+                  <span className="account-card-email">
+                    {[
+                      "Calendar events and availability",
+                      account.oauthClientMissing
+                        ? "OAuth client missing"
+                        : account.oauthClientName
+                          ? `OAuth: ${account.oauthClientName}`
+                          : null,
+                    ].filter(Boolean).join(" · ")}
+                  </span>
                 </div>
                 {account.status === "needs_reauth" ? (
                   <button
                     type="button"
                     className="btn btn-sm btn-primary account-reconnect"
                     disabled={busyEmail !== null}
-                    onClick={() => runFor(`reconnect:${account.email}`, () => onReconnect(account.email))}
+                    onClick={() => {
+                      if (account.oauthClientMissing && oauthClients) {
+                        setChangingClientEmail(account.email);
+                      } else {
+                        void runFor(`reconnect:${account.email}`, () => onReconnect(account.email));
+                      }
+                    }}
                   >
                     {busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Reconnect"}
                   </button>
                 ) : null}
                 <span className="accounts-list-actions">
+                  {oauthClients ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busyEmail !== null}
+                      onClick={() =>
+                        setChangingClientEmail((current) => current === account.email ? null : account.email)
+                      }
+                    >
+                      Change OAuth client…
+                    </button>
+                  ) : null}
                   {accounts.length > 1 ? (
                     <span className="account-reorder" role="group" aria-label={`Order for ${account.email}`}>
                       <button className="btn-icon btn-icon-sm"
@@ -139,6 +224,28 @@ export function CalendarAccountsSettings({
                   </button>
                 </span>
               </div>
+              {changingClientEmail === account.email && oauthClients ? (
+                <GoogleOAuthClientPicker
+                  clients={oauthClients.clients}
+                  authStatus={authStatus}
+                  mode="calendar"
+                  allowDefaultOption={hasDefaultClient}
+                  defaultOptionLabel={defaultClientLabel}
+                  initialClientId={account.oauthClientId}
+                  submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Connect Calendar"}
+                  busy={busyEmail !== null}
+                  onPickFile={oauthClients.pickFile}
+                  onSaveStaged={oauthClients.saveStaged}
+                  onCancelStaged={oauthClients.cancelStaged}
+                  onCancel={() => setChangingClientEmail(null)}
+                  onSubmit={async ({ oauthClientId, useDefaultClient }) => {
+                    await runFor(`reconnect:${account.email}`, async () => {
+                      await onReconnect(account.email, { oauthClientId, useDefaultClient });
+                      setChangingClientEmail(null);
+                    });
+                  }}
+                />
+              ) : null}
               {confirmEmail === account.email ? (
                 <AccountDisconnectConfirm
                   kind="calendar"

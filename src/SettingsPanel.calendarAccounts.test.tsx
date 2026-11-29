@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CALENDAR_COLORS_KEY, resetCalendarColorsForTests } from "./calendarColors";
@@ -232,5 +232,88 @@ describe("calendar account order", () => {
     renderAccounts([home, work], vi.fn().mockRejectedValue(new Error("database locked")));
     fireEvent.click(screen.getByRole("button", { name: "Move work@example.com up" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("database locked");
+  });
+
+  it("connects Personal Google Calendar in one click when bundled and offers Workspace OAuth JSON", async () => {
+    const onAdd = vi.fn().mockResolvedValue(undefined);
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const orgClient = {
+      clientId: "org.apps.googleusercontent.com",
+      displayName: "Acme Org",
+      projectId: "acme-cal",
+      createdAt: "2026-11-29T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const oauthClients = {
+      clients: [] as typeof orgClient[],
+      refresh: vi.fn().mockResolvedValue([]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      saveStaged: vi.fn(),
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+    };
+    const authStatus = {
+      configured: true,
+      connected: false,
+      gmailConfigured: false,
+      calendarConfigured: true,
+      bundledCalendar: true,
+      envOverride: false,
+    };
+
+    const { rerender } = render(
+      <CalendarAccountsSettings
+        authStatus={authStatus}
+        oauthClients={oauthClients}
+        accounts={[]}
+        calendars={[]}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={onAdd}
+        onReconnect={onReconnect}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Connect Calendar" }));
+    });
+    expect(onAdd).toHaveBeenCalledWith();
+    expect(screen.getByRole("button", { name: "Use Workspace OAuth JSON…" })).toBeVisible();
+
+    // When an imported client exists, Connect Calendar opens the picker with Personal + Org options,
+    // and Change OAuth client… switches an existing calendar account to another client.
+    rerender(
+      <CalendarAccountsSettings
+        authStatus={authStatus}
+        oauthClients={{ ...oauthClients, clients: [orgClient] }}
+        accounts={[work]}
+        calendars={[]}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={onAdd}
+        onReconnect={onReconnect}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Change OAuth client…" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Acme Org/ }));
+    await act(async () => {
+      const buttons = screen.getAllByRole("button", { name: "Connect Calendar" });
+      fireEvent.click(buttons[buttons.length - 1]!);
+    });
+    expect(onReconnect).toHaveBeenCalledWith(work.email, { oauthClientId: orgClient.clientId });
   });
 });

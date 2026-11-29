@@ -79,6 +79,7 @@ const MIGRATIONS: &[Migration] = &[
     (132, to_v132),
     (133, to_v133),
     (134, to_v134),
+    (135, to_v135),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1613,6 +1614,44 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     Ok(())
 }
 
+fn to_v135(tx: &rusqlite::Transaction) -> Result<(), String> {
+    // Device-local Google OAuth client catalog (non-secret metadata only; the
+    // client_secret lives strictly in the OS keychain) and per-account client
+    // bindings. `calendar_accounts.provider` prepares for future CalDAV support.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS google_oauth_clients (
+             client_id TEXT PRIMARY KEY,
+             display_name TEXT NOT NULL,
+             project_id TEXT,
+             created_at TEXT NOT NULL
+         );",
+    )
+    .map_err(error)?;
+    let has_column = |table: &str, column: &str| -> Result<bool, String> {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            rusqlite::params![table, column],
+            |row| row.get(0),
+        )
+        .map_err(error)
+    };
+    if !has_column("accounts", "oauth_client_id")? {
+        tx.execute_batch("ALTER TABLE accounts ADD COLUMN oauth_client_id TEXT;")
+            .map_err(error)?;
+    }
+    if !has_column("calendar_accounts", "provider")? {
+        tx.execute_batch(
+            "ALTER TABLE calendar_accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'google';",
+        )
+        .map_err(error)?;
+    }
+    if !has_column("calendar_accounts", "oauth_client_id")? {
+        tx.execute_batch("ALTER TABLE calendar_accounts ADD COLUMN oauth_client_id TEXT;")
+            .map_err(error)?;
+    }
+    Ok(())
+}
+
 fn to_v134(tx: &rusqlite::Transaction) -> Result<(), String> {
     // Times a sent reply offered, held in ThreeStrands only so the meeting
     // card can mark them for other conversations. Never written to a calendar.
@@ -2617,6 +2656,7 @@ mod tests {
         "table:meeting_recording_settings",
         "table:offered_time_holds",
         "index:offered_time_holds_by_thread",
+        "table:google_oauth_clients",
     ];
 
     #[test]
@@ -2875,6 +2915,56 @@ mod tests {
                 .unwrap();
             assert!(exists, "{index}");
         }
+        super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v135_adds_google_oauth_clients_and_account_bindings_while_keeping_rows() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE google_oauth_clients;
+                 ALTER TABLE accounts DROP COLUMN oauth_client_id;
+                 ALTER TABLE calendar_accounts DROP COLUMN provider;
+                 ALTER TABLE calendar_accounts DROP COLUMN oauth_client_id;
+                 INSERT INTO accounts(email, color, status, sort_order, connected_at, provider)
+                     VALUES('mail@example.com', '#000000', 'connected', 0, '2026-11-01T00:00:00Z', 'gmail');
+                 INSERT INTO calendar_accounts(email, connected_at, status, sort_order)
+                     VALUES('cal@example.com', '2026-11-01T00:00:00Z', 'connected', 0);
+                 PRAGMA user_version=134;",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+
+        let mail_client: Option<String> = connection
+            .query_row(
+                "SELECT oauth_client_id FROM accounts WHERE email='mail@example.com'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(mail_client, None);
+
+        let (cal_provider, cal_client): (String, Option<String>) = connection
+            .query_row(
+                "SELECT provider, oauth_client_id FROM calendar_accounts WHERE email='cal@example.com'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cal_provider, "google");
+        assert_eq!(cal_client, None);
+
+        let table_exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='google_oauth_clients')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(table_exists);
         super::migrate(&mut connection).unwrap();
     }
 

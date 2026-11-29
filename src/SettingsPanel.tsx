@@ -59,6 +59,7 @@ import type {
   SettingsSection,
   SyncDiagnosticsActions,
   SettingsPreferences,
+  GoogleOAuthClientsState,
   MailAccountSettings,
   CalendarAccountSettingsState,
   SplitInboxSettingsState,
@@ -114,6 +115,7 @@ export function Settings({
   onClose,
   preferences,
   mailAccounts,
+  oauthClients,
   onManageFolders,
   calendarAccounts,
   splitInboxes,
@@ -133,6 +135,7 @@ export function Settings({
   onClose(): void;
   preferences: SettingsPreferences;
   mailAccounts: MailAccountSettings;
+  oauthClients?: GoogleOAuthClientsState;
   onManageFolders?(account: string): void;
   calendarAccounts: CalendarAccountSettingsState;
   splitInboxes: SplitInboxSettingsState;
@@ -316,6 +319,7 @@ export function Settings({
               authStatus={mailAccounts.authStatus}
               accounts={mailAccounts.accounts}
               availableAccounts={mailAccounts.availableAccounts}
+              oauthClients={oauthClients}
               onSignatureDefaults={signatures ? setSignatureAccount : undefined}
               onManageFolders={onManageFolders}
               onAdd={mailAccounts.add}
@@ -333,6 +337,7 @@ export function Settings({
           {section === "calendarAccounts" ? (
             <CalendarAccountsSettings
               authStatus={mailAccounts.authStatus}
+              oauthClients={oauthClients}
               accounts={calendarAccounts.accounts}
               calendars={calendarAccounts.calendars}
               calendarsError={calendarAccounts.calendarsError}

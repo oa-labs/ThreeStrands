@@ -61,15 +61,18 @@ export function useCalendarAccounts({ onLastAccountRemoved }: { onLastAccountRem
     if (hasConnectedAccount && !calendarsLoaded) void refreshCalendars().catch(logBackgroundFailure("Calendar listing"));
   }, [hasConnectedAccount, calendarsLoaded, refreshCalendars]);
 
-  const add = useCallback(async () => {
-    await mailClient.addCalendarAccount();
+  const add = useCallback(async (oauthClientId?: string) => {
+    await mailClient.addCalendarAccount(oauthClientId);
     clearScheduleCache();
     await refreshAccounts();
     await refreshCalendars();
   }, [refreshAccounts, refreshCalendars]);
 
-  const reconnect = useCallback(async (email: string) => {
-    await mailClient.reconnectCalendarAccount(email);
+  const reconnect = useCallback(async (
+    email: string,
+    options?: { oauthClientId?: string; useDefaultClient?: boolean },
+  ) => {
+    await mailClient.reconnectCalendarAccount(email, options);
     clearScheduleCache();
     await refreshAccounts();
     await refreshCalendars();

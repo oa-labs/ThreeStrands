@@ -1,6 +1,6 @@
 # Gmail connection implementation plan
 
-**Status** · Phase 1 largely implemented (`0.211.0`); Phase 2 proposed.
+**Status** · Phase 1 (Gmail IMAP/SMTP) largely implemented; Phase 2 (Organization-supplied OAuth clients + Option B Calendar split) implemented; Phase 3 (Enterprise MDM discovery) and Phase 4 (CalDAV) proposed.
 
 Start with Gmail over IMAP/SMTP using an app password, close the gaps that
 affect everyday mail, and give existing Gmail API users a way to switch without

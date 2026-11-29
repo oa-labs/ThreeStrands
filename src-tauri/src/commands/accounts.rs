@@ -51,9 +51,15 @@ fn record_mail_account(state: &State<'_, AppState>, account: &Account) -> AppRes
 pub(crate) async fn google_auth_status(state: State<'_, AppState>) -> AppResult<AuthStatus> {
     let primary = state.database.primary_account_id();
     let auth = resolve_account(&state, Some(&primary), |account| account.auth.clone()).await;
+    let gmail_configured = state.auth_config.has_gmail_oauth();
+    let calendar_configured = state.auth_config.has_calendar_oauth();
     Ok(AuthStatus {
-        configured: auth.is_ok(),
+        configured: gmail_configured || calendar_configured,
         connected: auth.is_ok_and(|auth| auth.available()),
+        gmail_configured,
+        calendar_configured,
+        bundled_calendar: state.auth_config.has_bundled_calendar(),
+        env_override: state.auth_config.has_env_override(),
     })
 }
 
@@ -87,7 +93,26 @@ pub(crate) async fn disconnect_google(
 #[tauri::command]
 pub(crate) async fn list_accounts(state: State<'_, AppState>) -> AppResult<Vec<Account>> {
     let database = state.database.clone();
-    run_database_task(move || database.list_accounts()).await
+    let auth_config = state.auth_config.clone();
+    run_database_task(move || {
+        let mut accounts = database.list_accounts()?;
+        for account in &mut accounts {
+            if MailProviderKind::parse(&account.provider) == Some(MailProviderKind::Gmail) {
+                let missing = auth_config
+                    .gmail_app_for(account.oauth_client_id.as_deref())
+                    .is_err();
+                account.oauth_client_missing = missing;
+                if account.oauth_client_id.is_none() && auth_config.has_env_override() {
+                    account.oauth_client_name = Some("Environment OAuth client".to_string());
+                }
+                if missing && account.on_this_device {
+                    account.status = "needs_reauth".to_string();
+                }
+            }
+        }
+        Ok::<_, crate::db::DatabaseError>(accounts)
+    })
+    .await
 }
 
 /// Signs in a new mail account through `provider`'s OAuth flow. Callers
@@ -96,15 +121,26 @@ pub(crate) async fn list_accounts(state: State<'_, AppState>) -> AppResult<Vec<A
 #[tauri::command]
 pub(crate) async fn add_account(
     provider: Option<MailProviderKind>,
+    oauth_client_id: Option<String>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<Account> {
     let provider = provider.unwrap_or(MailProviderKind::Gmail);
-    let auth = state.auth_config.pending_mail_account(provider)?;
+    let client_id = oauth_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let auth = state
+        .auth_config
+        .pending_mail_account_with_client(provider, client_id)?;
     let email = authorize_interactively(&state, auth.require_oauth_credential()?).await?;
-    let account = state.database.adopt_mail_account(&email, provider)?;
+    let account = state
+        .database
+        .adopt_mail_account_with_client(&email, provider, client_id)?;
     let connected = spawn_synced_account(state.database.clone(), auth, true, app);
-    state.accounts.lock().await.insert(email, connected);
+    if let Some(previous) = state.accounts.lock().await.insert(email, connected) {
+        previous.poll_task.abort();
+    }
     record_mail_account(&state, &account)?;
     Ok(account)
 }
@@ -976,10 +1012,13 @@ async fn remove_account_internal(
     remove_catalog: bool,
 ) -> AppResult<()> {
     let _guard = state.correspondence.gate.lock().await;
-    // Resolved before any local data is purged, so an unconfigured provider
-    // fails the removal while the account is still intact.
     let provider = catalogued_mail_provider(&state.database, &email)?;
-    let fallback = state.auth_config.mail_account(provider, &email)?;
+    let mail_client_id = state.database.account_oauth_client_id(&email)?;
+    let calendar_client_id = state.database.calendar_account_oauth_client_id(&email)?;
+    let fallback = state
+        .auth_config
+        .mail_account_with_client(provider, &email, mail_client_id.as_deref())
+        .ok();
     let removes_everywhere = remove_catalog || !state.database.cross_device_sync_enrolled()?;
     // Sign out at Google before anything else changes, so a failed
     // revocation leaves the account intact and retryable instead of
@@ -988,7 +1027,12 @@ async fn remove_account_internal(
     if removes_everywhere && provider == MailProviderKind::Gmail {
         state
             .auth_config
-            .revoke_google_grant(&email, GoogleConnection::Mail)
+            .revoke_google_grant(
+                &email,
+                mail_client_id.as_deref(),
+                calendar_client_id.as_deref(),
+                GoogleConnection::Mail,
+            )
             .await?;
     }
     state.correspondence.pause_account_schedules(&email)?;
@@ -1028,7 +1072,13 @@ async fn remove_account_internal(
             connected.poll_task.abort();
             connected.auth.disconnect()
         }
-        None => fallback.disconnect(),
+        None => match fallback {
+            Some(auth) => auth.disconnect(),
+            None if provider == MailProviderKind::Gmail => {
+                auth::delete_mail_oauth_keychain_entry(&email, mail_client_id.as_deref())
+            }
+            None => Ok(()),
+        },
     };
     scrub_removed_account_files(&state).await;
     // Removing the last account returns the app to its pre-connect state, so
@@ -1190,12 +1240,82 @@ async fn ensure_placeholder_account(state: &AppState, app: tauri::AppHandle) {
 #[tauri::command]
 pub(crate) async fn reconnect_account(
     email: String,
+    oauth_client_id: Option<String>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<Account> {
-    let fallback = state
-        .auth_config
-        .mail_account(catalogued_mail_provider(&state.database, &email)?, &email)?;
+    let provider = catalogued_mail_provider(&state.database, &email)?;
+    let current_client_id = state.database.account_oauth_client_id(&email)?;
+    let requested_client_id = oauth_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let replacing_client = requested_client_id
+        .as_deref()
+        .is_some_and(|next| current_client_id.as_deref() != Some(next));
+    let target_client_id = requested_client_id.or_else(|| current_client_id.clone());
+
+    if replacing_client {
+        let new_auth = state.auth_config.mail_account_with_client(
+            provider,
+            &email,
+            target_client_id.as_deref(),
+        )?;
+        authorize_interactively(&state, new_auth.require_oauth_credential()?).await?;
+
+        let _guard = state.correspondence.gate.lock().await;
+        let old_service = state
+            .accounts
+            .lock()
+            .await
+            .get(&email)
+            .map(|connected| connected.sync.clone());
+        if let Some(service) = &old_service {
+            service.retire().await;
+        }
+        let account = match state.database.adopt_mail_account_with_client(
+            &email,
+            provider,
+            target_client_id.as_deref(),
+        ) {
+            Ok(account) => account,
+            Err(error) => {
+                if let Some(service) = &old_service {
+                    service.resume();
+                }
+                return Err(error.into());
+            }
+        };
+        state.database.ensure_compose_identity(&email)?;
+        let service = {
+            let mut accounts = state.accounts.lock().await;
+            if let Some(previous) = accounts.remove(&email) {
+                previous.poll_task.abort();
+            }
+            let connected = spawn_synced_account(state.database.clone(), new_auth, false, app);
+            let service = connected.sync.clone();
+            accounts.insert(email.clone(), connected);
+            service
+        };
+        if auth::scoped_keychain_account(&email, current_client_id.as_deref())
+            != auth::scoped_keychain_account(&email, target_client_id.as_deref())
+        {
+            log_failure(
+                "clearing replaced Google mail token",
+                auth::delete_mail_oauth_keychain_entry(&email, current_client_id.as_deref()),
+            );
+        }
+        service.sync().await?;
+        record_mail_account(&state, &account)?;
+        return Ok(account);
+    }
+
+    let fallback = state.auth_config.mail_account_with_client(
+        provider,
+        &email,
+        target_client_id.as_deref(),
+    )?;
     let auth = match state.accounts.lock().await.get(&email) {
         Some(connected) => connected.auth.clone(),
         None => fallback,

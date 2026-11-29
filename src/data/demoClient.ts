@@ -26,6 +26,8 @@ import { MAX_CONTACT_GROUP_MEMBERS, MAX_CONTACT_GROUP_NAME, MAX_CONTACT_GROUPS }
 import type {
   ContactGroup,
   Account,
+  GoogleOAuthClientSummary,
+  ParsedGoogleOAuthFile,
   ActionAnalysis,
   AiActivity,
   AiUsageDay,
@@ -113,6 +115,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
   const seed = structuredClone(dataset);
   let accounts = seed.accounts;
   let calendarAccounts = seed.calendarAccounts;
+  let googleOAuthClients: GoogleOAuthClientSummary[] = [];
+  let stagedGoogleOAuthClient: ParsedGoogleOAuthFile | null = null;
   let calendarOptions = seed.calendarOptions;
   let threads = seed.threads;
   let senderRules: SenderRule[] = [];
@@ -1446,7 +1450,65 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       return null;
     },
     async googleAuthStatus() {
-      return { configured: false, connected: false };
+      return {
+        configured: googleOAuthClients.length > 0,
+        connected: accounts.some((account) => account.provider === "gmail"),
+        gmailConfigured: googleOAuthClients.length > 0,
+        calendarConfigured: googleOAuthClients.length > 0,
+        bundledCalendar: false,
+        envOverride: false,
+      };
+    },
+    async listGoogleOAuthClients() {
+      return googleOAuthClients.map((client) => ({
+        ...client,
+        mailAccounts: accounts
+          .filter((account) => account.provider === "gmail" && account.oauthClientId === client.clientId)
+          .map((account) => account.email),
+        calendarAccounts: calendarAccounts
+          .filter((account) => account.oauthClientId === client.clientId)
+          .map((account) => account.email),
+      }));
+    },
+    async pickGoogleOAuthClientFile() {
+      stagedGoogleOAuthClient = {
+        clientId: `demo-${googleOAuthClients.length + 1}.apps.googleusercontent.com`,
+        suggestedName: `Workspace OAuth ${googleOAuthClients.length + 1}`,
+        projectId: `workspace-${googleOAuthClients.length + 1}`,
+        alreadyExists: false,
+      };
+      return structuredClone(stagedGoogleOAuthClient);
+    },
+    async saveStagedGoogleOAuthClient(displayName) {
+      if (!stagedGoogleOAuthClient) throw new Error("No OAuth JSON file is staged to save.");
+      const trimmed = displayName.trim();
+      if (!trimmed) throw new Error("Enter a name for this OAuth client.");
+      const client: GoogleOAuthClientSummary = {
+        clientId: stagedGoogleOAuthClient.clientId,
+        displayName: trimmed,
+        projectId: stagedGoogleOAuthClient.projectId,
+        createdAt: new Date().toISOString(),
+        secretAvailable: true,
+        mailAccounts: [],
+        calendarAccounts: [],
+      };
+      stagedGoogleOAuthClient = null;
+      googleOAuthClients = [...googleOAuthClients.filter((item) => item.clientId !== client.clientId), client];
+      return structuredClone(client);
+    },
+    async cancelStagedGoogleOAuthClient() {
+      stagedGoogleOAuthClient = null;
+    },
+    async renameGoogleOAuthClient(clientId, displayName) {
+      const trimmed = displayName.trim();
+      if (!trimmed) throw new Error("OAuth client display name cannot be empty");
+      const target = googleOAuthClients.find((item) => item.clientId === clientId);
+      if (!target) throw new Error("Google OAuth client not found");
+      target.displayName = trimmed;
+      return structuredClone(target);
+    },
+    async deleteGoogleOAuthClient(clientId) {
+      googleOAuthClients = googleOAuthClients.filter((item) => item.clientId !== clientId);
     },
     async connectGoogle() {
       status.lastSuccessfulSync = new Date().toISOString();
@@ -1456,8 +1518,11 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     async listAccounts() {
       return structuredClone(accounts);
     },
-    async addAccount(provider) {
+    async addAccount(provider, oauthClientId) {
       const palette = ["#4285F4", "#34A853", "#EA4335", "#FBBC05", "#9C27B0", "#00ACC1", "#FF7043", "#5C6BC0"];
+      const client = oauthClientId
+        ? googleOAuthClients.find((item) => item.clientId === oauthClientId)
+        : undefined;
       const account: Account = {
         email: `demo-${accounts.length + 1}@example.com`,
         displayName: null,
@@ -1471,6 +1536,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         connectedAt: new Date().toISOString(),
         lastSyncedAt: null,
         onThisDevice: true,
+        oauthClientId: oauthClientId ?? null,
+        oauthClientName: client?.displayName ?? null,
+        oauthClientMissing: false,
       };
       accounts = [...accounts, account];
       return structuredClone(account);
@@ -1613,10 +1681,16 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       account.status = "connected";
       return structuredClone(account);
     },
-    async reconnectAccount(email) {
+    async reconnectAccount(email, oauthClientId) {
       const account = accounts.find((candidate) => candidate.email === email);
       if (!account) throw new Error("Account not found");
       account.status = "connected";
+      if (oauthClientId !== undefined) {
+        account.oauthClientId = oauthClientId;
+        account.oauthClientName =
+          googleOAuthClients.find((item) => item.clientId === oauthClientId)?.displayName ?? null;
+        account.oauthClientMissing = false;
+      }
       return structuredClone(account);
     },
     async setAccountDisplayName(email, displayName) {
@@ -1653,12 +1727,19 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     async listCalendarAccounts() {
       return structuredClone(calendarAccounts);
     },
-    async addCalendarAccount() {
+    async addCalendarAccount(oauthClientId) {
       const email = accounts[0]?.email ?? DEMO_ACCOUNT_ID;
+      const client = oauthClientId
+        ? googleOAuthClients.find((item) => item.clientId === oauthClientId)
+        : undefined;
       const account: CalendarAccount = {
         email,
         connectedAt: new Date().toISOString(),
         status: "connected",
+        provider: "google",
+        oauthClientId: oauthClientId ?? null,
+        oauthClientName: client?.displayName ?? null,
+        oauthClientMissing: false,
       };
       calendarAccounts = [account];
       calendarOptions = [
@@ -1673,10 +1754,20 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       ];
       return structuredClone(account);
     },
-    async reconnectCalendarAccount(email) {
+    async reconnectCalendarAccount(email, options) {
       const account = calendarAccounts.find((candidate) => candidate.email === email);
       if (!account) throw new Error("Calendar account not found");
       account.status = "connected";
+      if (options?.useDefaultClient) {
+        account.oauthClientId = null;
+        account.oauthClientName = null;
+        account.oauthClientMissing = false;
+      } else if (options?.oauthClientId !== undefined) {
+        account.oauthClientId = options.oauthClientId;
+        account.oauthClientName =
+          googleOAuthClients.find((item) => item.clientId === options.oauthClientId)?.displayName ?? null;
+        account.oauthClientMissing = false;
+      }
       return structuredClone(account);
     },
     async removeCalendarAccount(email) {

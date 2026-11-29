@@ -23,6 +23,8 @@ import type {
   AiDiagnosticSnapshot,
   AiUsageDay,
   AuthStatus,
+  GoogleOAuthClientSummary,
+  ParsedGoogleOAuthFile,
   AvailabilityResult,
   MeetingAvailabilityRequest,
   MeetingAvailabilityResult,
@@ -359,11 +361,17 @@ export interface MailClient extends CorrespondenceClient {
   /** `null` unless this launch had to recover the local database cache. */
   recoveryStatus(): Promise<RecoveryStatus | null>;
   googleAuthStatus(): Promise<AuthStatus>;
+  listGoogleOAuthClients(): Promise<GoogleOAuthClientSummary[]>;
+  pickGoogleOAuthClientFile(): Promise<ParsedGoogleOAuthFile | null>;
+  saveStagedGoogleOAuthClient(displayName: string): Promise<GoogleOAuthClientSummary>;
+  cancelStagedGoogleOAuthClient(): Promise<void>;
+  renameGoogleOAuthClient(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
+  deleteGoogleOAuthClient(clientId: string): Promise<void>;
   connectGoogle(): Promise<SyncStatus>;
   disconnectGoogle(): Promise<void>;
   listAccounts(): Promise<Account[]>;
   /** Signs in a new account through `provider`'s OAuth flow. */
-  addAccount(provider: MailProvider): Promise<Account>;
+  addAccount(provider: MailProvider, oauthClientId?: string): Promise<Account>;
   /** Autodiscover IMAP/SMTP settings for an email; null = use manual setup. */
   discoverImapSettings(email: string): Promise<ImapDiscoveryResult | null>;
   /** Probe a server's TLS certificate for the cert-trust step (no login). */
@@ -399,14 +407,17 @@ export interface MailClient extends CorrespondenceClient {
   /** Test and save edited server settings or a new password; marks the account connected and restarts sync. */
   updateImapConnection(update: ImapConnectionUpdate): Promise<Account>;
   removeAccount(email: string): Promise<void>;
-  reconnectAccount(email: string): Promise<Account>;
+  reconnectAccount(email: string, oauthClientId?: string): Promise<Account>;
   setAccountDisplayName(email: string, displayName: string | null): Promise<void>;
   setAccountNickname(email: string, nickname: string | null): Promise<void>;
   setAccountColor(email: string, color: string): Promise<void>;
   reorderAccounts(emails: string[]): Promise<void>;
   listCalendarAccounts(): Promise<CalendarAccount[]>;
-  addCalendarAccount(): Promise<CalendarAccount>;
-  reconnectCalendarAccount(email: string): Promise<CalendarAccount>;
+  addCalendarAccount(oauthClientId?: string): Promise<CalendarAccount>;
+  reconnectCalendarAccount(
+    email: string,
+    options?: { oauthClientId?: string; useDefaultClient?: boolean },
+  ): Promise<CalendarAccount>;
   removeCalendarAccount(email: string): Promise<void>;
   reorderCalendarAccounts(emails: string[]): Promise<void>;
   listCalendarOptions(): Promise<CalendarOption[]>;
@@ -783,10 +794,22 @@ export const tauriClient: MailClient = {
   dismissSyncProblems: () => complete("dismiss_sync_problems"),
   recoveryStatus: () => read("recovery_status"),
   googleAuthStatus: () => read("google_auth_status"),
+  listGoogleOAuthClients: () => read("list_google_oauth_clients"),
+  pickGoogleOAuthClientFile: () => complete("pick_google_oauth_client_file"),
+  saveStagedGoogleOAuthClient: (displayName) =>
+    complete("save_staged_google_oauth_client", { displayName }),
+  cancelStagedGoogleOAuthClient: () => complete("cancel_staged_google_oauth_client"),
+  renameGoogleOAuthClient: (clientId, displayName) =>
+    complete("rename_google_oauth_client", { clientId, displayName }),
+  deleteGoogleOAuthClient: (clientId) => complete("delete_google_oauth_client", { clientId }),
   connectGoogle: () => complete("connect_google"),
   disconnectGoogle: () => complete("disconnect_google"),
   listAccounts: () => read("list_accounts"),
-  addAccount: (provider) => complete("add_account", { provider }),
+  addAccount: (provider, oauthClientId) =>
+    complete(
+      "add_account",
+      oauthClientId !== undefined ? { provider, oauthClientId } : { provider },
+    ),
   discoverImapSettings: (email) => complete("discover_imap_settings", { email }),
   probeImapCertificate: (host, port, security) =>
     complete("probe_imap_certificate", { host, port, security }),
@@ -810,14 +833,29 @@ export const tauriClient: MailClient = {
   checkImapCertificateChanges: (account) => complete("check_imap_certificate_changes", { account }),
   updateImapConnection: (update) => complete("update_imap_connection", { update }),
   removeAccount: (email) => complete("remove_account", { email }),
-  reconnectAccount: (email) => complete("reconnect_account", { email }),
+  reconnectAccount: (email, oauthClientId) =>
+    complete(
+      "reconnect_account",
+      oauthClientId !== undefined ? { email, oauthClientId } : { email },
+    ),
   setAccountDisplayName: (email, displayName) => complete("set_account_display_name", { email, displayName }),
   setAccountNickname: (email, nickname) => complete("set_account_nickname", { email, nickname }),
   setAccountColor: (email, color) => complete("set_account_color", { email, color }),
   reorderAccounts: (emails) => complete("reorder_accounts", { emails }),
   listCalendarAccounts: () => read("list_calendar_accounts"),
-  addCalendarAccount: () => complete("add_calendar_account"),
-  reconnectCalendarAccount: (email) => complete("reconnect_calendar_account", { email }),
+  addCalendarAccount: (oauthClientId) =>
+    complete(
+      "add_calendar_account",
+      oauthClientId !== undefined ? { oauthClientId } : undefined,
+    ),
+  reconnectCalendarAccount: (email, options) =>
+    complete("reconnect_calendar_account", {
+      email,
+      ...(options?.oauthClientId !== undefined ? { oauthClientId: options.oauthClientId } : {}),
+      ...(options?.useDefaultClient !== undefined
+        ? { useDefaultClient: options.useDefaultClient }
+        : {}),
+    }),
   removeCalendarAccount: (email) => complete("remove_calendar_account", { email }),
   reorderCalendarAccounts: (emails) => complete("reorder_calendar_accounts", { emails }),
   listCalendarOptions: () => complete("list_calendar_options"),

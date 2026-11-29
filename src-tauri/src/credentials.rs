@@ -42,6 +42,10 @@ pub enum StoredCredential {
     /// a non-OAuth credential.
     #[serde(rename = "imap_password")]
     ImapPassword(ImapPassword),
+    /// An imported Google Desktop OAuth client's `client_secret`, keyed in the
+    /// OS keychain by `client_id` under `app.threestrands.oauth-client`.
+    #[serde(rename = "google_oauth_client_secret")]
+    GoogleOAuthClientSecret { client_secret: String },
 }
 
 impl StoredCredential {
@@ -152,5 +156,24 @@ mod tests {
             StoredCredential::decode(&legacy).unwrap(),
             StoredCredential::GoogleOAuth(_)
         ));
+    }
+
+    #[test]
+    fn a_google_oauth_client_secret_round_trips_tagged() {
+        let encoded = StoredCredential::GoogleOAuthClientSecret {
+            client_secret: "GOCSPX-secret".into(),
+        }
+        .encode()
+        .unwrap();
+        assert!(
+            encoded.contains("\"kind\":\"google_oauth_client_secret\""),
+            "expected a tagged envelope, got: {encoded}"
+        );
+        let StoredCredential::GoogleOAuthClientSecret { client_secret } =
+            StoredCredential::decode(&encoded).unwrap()
+        else {
+            panic!("expected GoogleOAuthClientSecret");
+        };
+        assert_eq!(client_secret, "GOCSPX-secret");
     }
 }

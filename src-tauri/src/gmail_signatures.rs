@@ -19,9 +19,14 @@ pub async fn list_gmail_signatures(
         .map(|connected| connected.auth.clone());
     let auth = match connected_auth {
         Some(auth) => auth,
-        None => state
-            .auth_config
-            .mail_account(crate::models::MailProviderKind::Gmail, &account)?,
+        None => {
+            let client_id = state.database.account_oauth_client_id(&account)?;
+            state.auth_config.mail_account_with_client(
+                crate::models::MailProviderKind::Gmail,
+                &account,
+                client_id.as_deref(),
+            )?
+        }
     };
     crate::provider::gmail::GmailClient::new(auth.require_oauth_credential()?.clone())
         .list_signatures()

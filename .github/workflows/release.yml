@@ -87,14 +87,14 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          THREESTRANDS_GOOGLE_CLIENT_ID: ${{ secrets.THREESTRANDS_GOOGLE_CLIENT_ID }}
-          THREESTRANDS_GOOGLE_CLIENT_SECRET: ${{ secrets.THREESTRANDS_GOOGLE_CLIENT_SECRET }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID: ${{ secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET: ${{ secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID THREESTRANDS_GOOGLE_CLIENT_ID THREESTRANDS_GOOGLE_CLIENT_SECRET TAURI_SIGNING_PRIVATE_KEY; do
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY; do
             if [[ -z "${!name}" ]]; then
               echo "error: repository secret $name is required" >&2
               exit 1
@@ -174,8 +174,8 @@ jobs:
       - name: Build and verify packages in the devcontainer
         uses: devcontainers/ci@v0.3
         env:
-          THREESTRANDS_GOOGLE_CLIENT_ID: ${{ secrets.THREESTRANDS_GOOGLE_CLIENT_ID }}
-          THREESTRANDS_GOOGLE_CLIENT_SECRET: ${{ secrets.THREESTRANDS_GOOGLE_CLIENT_SECRET }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID: ${{ secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET: ${{ secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           THREESTRANDS_RELEASE_BUILD: "1"
@@ -189,8 +189,8 @@ jobs:
           push: never
           runCmd: ./scripts/build-linux.sh
           env: |
-            THREESTRANDS_GOOGLE_CLIENT_ID
-            THREESTRANDS_GOOGLE_CLIENT_SECRET
+            THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID
+            THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET
             TAURI_SIGNING_PRIVATE_KEY
             TAURI_SIGNING_PRIVATE_KEY_PASSWORD
             THREESTRANDS_RELEASE_BUILD
@@ -263,8 +263,8 @@ jobs:
       # Authenticode: updates verify even while the installer is unsigned.
       - name: Build Windows installer
         env:
-          THREESTRANDS_GOOGLE_CLIENT_ID: ${{ secrets.THREESTRANDS_GOOGLE_CLIENT_ID }}
-          THREESTRANDS_GOOGLE_CLIENT_SECRET: ${{ secrets.THREESTRANDS_GOOGLE_CLIENT_SECRET }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID: ${{ secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET: ${{ secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
@@ -275,7 +275,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for name in THREESTRANDS_GOOGLE_CLIENT_ID THREESTRANDS_GOOGLE_CLIENT_SECRET TAURI_SIGNING_PRIVATE_KEY; do
+          for name in TAURI_SIGNING_PRIVATE_KEY; do
             if [[ -z "${!name}" ]]; then
               echo "error: repository secret $name is required" >&2
               exit 1

@@ -17,14 +17,41 @@ use crate::{
     authorize_interactively, database_result, record_synced_value, AppError, AppResult, AppState,
 };
 
+fn resolve_calendar_credential(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
+    email: &str,
+) -> Result<auth::OAuthCredential, String> {
+    let client_id = database
+        .calendar_account_oauth_client_id(email)
+        .map_err(|error| error.to_string())?;
+    auth_config.calendar_account_with_client(email, client_id.as_deref())
+}
+
 #[tauri::command(async)]
 pub(crate) fn list_calendar_accounts(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CalendarAccount>> {
-    let config = state.auth_config.google().ok();
     let mut accounts = state.database.list_calendar_accounts()?;
     for account in &mut accounts {
-        if !config.is_some_and(|config| config.calendar_account(&account.email).available()) {
+        let client_missing = state
+            .auth_config
+            .calendar_app_for(account.oauth_client_id.as_deref())
+            .is_err();
+        account.oauth_client_missing = client_missing;
+        if account.oauth_client_id.is_none() {
+            if state.auth_config.has_bundled_calendar() {
+                account.oauth_client_name = Some("Personal Google Calendar".to_string());
+            } else if state.auth_config.has_env_override() {
+                account.oauth_client_name = Some("Environment OAuth client".to_string());
+            }
+        }
+        let available = !client_missing
+            && state
+                .auth_config
+                .calendar_account_with_client(&account.email, account.oauth_client_id.as_deref())
+                .is_ok_and(|credential| credential.available());
+        if !available {
             account.status = "needs_reauth".to_string();
         }
     }
@@ -32,16 +59,24 @@ pub(crate) fn list_calendar_accounts(
 }
 
 #[tauri::command]
-pub(crate) async fn add_calendar_account(state: State<'_, AppState>) -> AppResult<CalendarAccount> {
-    let config = state.auth_config.google()?;
-    let auth = config.pending_calendar_account();
+pub(crate) async fn add_calendar_account(
+    oauth_client_id: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<CalendarAccount> {
+    let client_id = oauth_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let auth = state
+        .auth_config
+        .pending_calendar_account_with_client(client_id)?;
     let email = authorize_interactively(&state, &auth).await?;
-    state.database.adopt_calendar_account(&email)?;
+    state
+        .database
+        .adopt_calendar_account_with_client(&email, client_id)?;
     let account = state
         .database
-        .list_calendar_accounts()?
-        .into_iter()
-        .find(|account| account.email == email)
+        .get_calendar_account(&email)?
         .ok_or_else(|| "Calendar account was not saved".to_string())?;
     record_synced_value(
         &state,
@@ -74,17 +109,51 @@ pub(crate) fn reorder_calendar_accounts(
 #[tauri::command]
 pub(crate) async fn reconnect_calendar_account(
     email: String,
+    oauth_client_id: Option<String>,
+    use_default_client: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<CalendarAccount> {
-    let config = state.auth_config.google()?;
-    let auth = config.calendar_account(&email);
+    let current_client_id = state.database.calendar_account_oauth_client_id(&email)?;
+    let requested_client_id = oauth_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let replacing_to_default = use_default_client == Some(true) && current_client_id.is_some();
+    let replacing_to_client = requested_client_id
+        .as_deref()
+        .is_some_and(|next| current_client_id.as_deref() != Some(next));
+    let target_client_id = if use_default_client == Some(true) {
+        None
+    } else {
+        requested_client_id.or_else(|| current_client_id.clone())
+    };
+    let auth = state
+        .auth_config
+        .calendar_account_with_client(&email, target_client_id.as_deref())?;
     authorize_interactively(&state, &auth).await?;
-    state.database.adopt_calendar_account(&email)?;
+    if replacing_to_default || replacing_to_client {
+        state
+            .database
+            .adopt_calendar_account_with_client(&email, target_client_id.as_deref())?;
+        if auth::scoped_keychain_account(&email, current_client_id.as_deref())
+            != auth::scoped_keychain_account(&email, target_client_id.as_deref())
+        {
+            if let Err(error) =
+                auth::delete_calendar_oauth_keychain_entry(&email, current_client_id.as_deref())
+            {
+                log::warn!(
+                    target: "threestrands",
+                    "clearing replaced Google calendar token failed: {error}"
+                );
+            }
+        }
+    } else {
+        state.database.adopt_calendar_account(&email)?;
+    }
     let account = state
         .database
-        .list_calendar_accounts()?
-        .into_iter()
-        .find(|account| account.email == email)
+        .get_calendar_account(&email)?
         .ok_or_else(|| "Calendar account was not saved".to_string())?;
     record_synced_value(
         &state,
@@ -103,12 +172,15 @@ pub(crate) async fn reconnect_calendar_account(
 /// account this device never authorized fail the rest; Settings lists them
 /// with Reconnect.
 fn connected_calendar_accounts(
-    config: &auth::OAuthApp,
+    auth_config: &auth::AuthConfig,
     database: &Database,
 ) -> AppResult<Vec<CalendarAccount>> {
     Ok(usable_calendar_accounts(
         database.list_calendar_accounts()?,
-        |email| config.calendar_account(email).available(),
+        |email| {
+            resolve_calendar_credential(auth_config, database, email)
+                .is_ok_and(|credential| credential.available())
+        },
     ))
 }
 
@@ -123,12 +195,12 @@ fn usable_calendar_accounts(
 }
 
 async fn calendar_options_for_account(
-    config: &auth::OAuthApp,
+    auth_config: &auth::AuthConfig,
     database: &Database,
     email: &str,
 ) -> AppResult<Vec<CalendarOption>> {
-    let mut options =
-        calendar::list_calendar_options(config.calendar_account(email), email).await?;
+    let credential = resolve_calendar_credential(auth_config, database, email)?;
+    let mut options = calendar::list_calendar_options(credential, email).await?;
     let selected = match database.calendar_selection(email)? {
         Some(selected) => selected,
         None => {
@@ -170,14 +242,18 @@ fn availability_calendar_ids(database: &Database, email: &str) -> AppResult<Vec<
 }
 
 async fn optional_holiday_busy(
-    config: &auth::OAuthApp,
+    auth_config: &auth::AuthConfig,
+    database: &Database,
     email: &str,
     start: &str,
     end: &str,
     zone: &str,
 ) -> Vec<Result<Vec<BusyInterval>, String>> {
-    let options = match calendar::list_calendar_options(config.calendar_account(email), email).await
-    {
+    let credential = match resolve_calendar_credential(auth_config, database, email) {
+        Ok(credential) => credential,
+        Err(error) => return vec![Err(error)],
+    };
+    let options = match calendar::list_calendar_options(credential.clone(), email).await {
         Ok(options) => options,
         Err(error) => return vec![Err(error)],
     };
@@ -187,14 +263,7 @@ async fn optional_holiday_busy(
         .filter(|option| calendar::is_holiday_calendar(&option.id))
     {
         results.push(
-            calendar::fetch_holiday_busy(
-                config.calendar_account(email),
-                &option.id,
-                start,
-                end,
-                zone,
-            )
-            .await,
+            calendar::fetch_holiday_busy(credential.clone(), &option.id, start, end, zone).await,
         );
     }
     results
@@ -222,13 +291,21 @@ struct FreeBusyCoverage {
 
 /// Display names for calendars that could not be checked, falling back to
 /// the calendar ID when the account's calendar list cannot be read.
-async fn calendar_names(config: &auth::OAuthApp, email: &str, ids: &[String]) -> Vec<String> {
+async fn calendar_names(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
+    email: &str,
+    ids: &[String],
+) -> Vec<String> {
     if ids.is_empty() {
         return Vec::new();
     }
-    let options = calendar::list_calendar_options(config.calendar_account(email), email)
-        .await
-        .unwrap_or_default();
+    let options = match resolve_calendar_credential(auth_config, database, email) {
+        Ok(credential) => calendar::list_calendar_options(credential, email)
+            .await
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
     calendar_labels(&options, email, ids)
 }
 
@@ -260,10 +337,22 @@ async fn freebusy_coverage(
         unchecked: Vec::new(),
         errors: Vec::new(),
     };
-    let Ok(config) = state.auth_config.google() else {
+    if !state.auth_config.has_calendar_oauth() {
         return Ok(coverage);
-    };
-    for account in connected_calendar_accounts(config, &state.database)? {
+    }
+    for account in connected_calendar_accounts(&state.auth_config, &state.database)? {
+        let credential = match resolve_calendar_credential(
+            &state.auth_config,
+            &state.database,
+            &account.email,
+        ) {
+            Ok(credential) => credential,
+            Err(error) => {
+                coverage.unchecked.push(account.email.clone());
+                coverage.errors.push(format!("{}: {error}", account.email));
+                continue;
+            }
+        };
         let calendar_ids = match availability_calendar_ids(&state.database, &account.email) {
             Ok(ids) => ids,
             Err(error) => {
@@ -275,22 +364,34 @@ async fn freebusy_coverage(
         coverage.total += calendar_ids.len();
         let (result, holidays) = tokio::join!(
             calendar::fetch_freebusy(
-                config.calendar_account(&account.email),
+                credential,
                 &calendar_ids,
                 time_min,
                 time_max,
                 time_zone,
                 drive_time_buffer_minutes
             ),
-            optional_holiday_busy(config, &account.email, time_min, time_max, time_zone),
+            optional_holiday_busy(
+                &state.auth_config,
+                &state.database,
+                &account.email,
+                time_min,
+                time_max,
+                time_zone
+            ),
         );
         include_optional_holidays(&mut coverage, holidays);
         match result {
             Ok(result) => {
                 coverage.checked += result.checked_calendar_count;
                 coverage.busy.extend(result.busy);
-                let names =
-                    calendar_names(config, &account.email, &result.unchecked_calendar_ids).await;
+                let names = calendar_names(
+                    &state.auth_config,
+                    &state.database,
+                    &account.email,
+                    &result.unchecked_calendar_ids,
+                )
+                .await;
                 coverage
                     .errors
                     .extend(result.errors.into_iter().map(|mut error| {
@@ -307,7 +408,13 @@ async fn freebusy_coverage(
                 coverage.unchecked.extend(names);
             }
             Err(error) => {
-                let names = calendar_names(config, &account.email, &calendar_ids).await;
+                let names = calendar_names(
+                    &state.auth_config,
+                    &state.database,
+                    &account.email,
+                    &calendar_ids,
+                )
+                .await;
                 coverage
                     .errors
                     .extend(names.iter().map(|name| format!("{name}: {error}")));
@@ -327,11 +434,12 @@ async fn freebusy_coverage(
 pub(crate) async fn list_calendar_options(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CalendarOption>> {
-    let config = state.auth_config.google()?;
     let mut options = Vec::new();
-    for account in connected_calendar_accounts(config, &state.database)? {
-        options
-            .extend(calendar_options_for_account(config, &state.database, &account.email).await?);
+    for account in connected_calendar_accounts(&state.auth_config, &state.database)? {
+        options.extend(
+            calendar_options_for_account(&state.auth_config, &state.database, &account.email)
+                .await?,
+        );
     }
     Ok(options)
 }
@@ -552,17 +660,16 @@ pub(crate) async fn create_calendar_event(
         .into_iter()
         .find(|account| account.email == request.account_id && account.status == "connected")
         .ok_or_else(|| "Connect this calendar account in Settings first".to_string())?;
-    let config = state.auth_config.google()?;
-    let options =
-        calendar::list_calendar_options(config.calendar_account(&account.email), &account.email)
-            .await?;
+    let credential =
+        resolve_calendar_credential(&state.auth_config, &state.database, &account.email)?;
+    let options = calendar::list_calendar_options(credential.clone(), &account.email).await?;
     if !options
         .iter()
         .any(|option| option.id == request.calendar_id && option.writable)
     {
         return Err("Choose a calendar where you can create events".into());
     }
-    let event = calendar::create_event(config.calendar_account(&account.email), &request).await?;
+    let event = calendar::create_event(credential, &request).await?;
     // An event from a conversation books it: its other offered times are
     // released. The event already exists, so a hold problem never fails it.
     if let Some(message_id) = request.source_message_id.as_deref() {
@@ -606,10 +713,9 @@ async fn writable_calendar_account(
         .into_iter()
         .find(|account| account.email == account_id && account.status == "connected")
         .ok_or_else(|| "Connect this calendar account in Settings first".to_string())?;
-    let config = state.auth_config.google()?;
-    let options =
-        calendar::list_calendar_options(config.calendar_account(&account.email), &account.email)
-            .await?;
+    let credential =
+        resolve_calendar_credential(&state.auth_config, &state.database, &account.email)?;
+    let options = calendar::list_calendar_options(credential, &account.email).await?;
     if !options
         .iter()
         .any(|option| option.id == calendar_id && option.writable)
@@ -627,8 +733,8 @@ pub(crate) async fn update_calendar_event(
     validate_calendar_event_update(&request)?;
     let email =
         writable_calendar_account(&state, &request.account_id, &request.calendar_id).await?;
-    let config = state.auth_config.google()?;
-    let event = calendar::update_event(config.calendar_account(&email), &request).await?;
+    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &email)?;
+    let event = calendar::update_event(credential, &request).await?;
     state.database.cache_note_events(
         &event.account_id,
         &[],
@@ -648,8 +754,8 @@ pub(crate) async fn delete_calendar_event(
     state: State<'_, AppState>,
 ) -> AppResult<()> {
     let email = writable_calendar_account(&state, &account_id, &calendar_id).await?;
-    let config = state.auth_config.google()?;
-    calendar::delete_event(config.calendar_account(&email), &calendar_id, &event_id).await?;
+    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &email)?;
+    calendar::delete_event(credential, &calendar_id, &event_id).await?;
     state
         .database
         .forget_note_event(&account_id, &calendar_id, &event_id)?;
@@ -662,9 +768,8 @@ pub(crate) async fn set_calendar_selection(
     calendar_ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CalendarOption>> {
-    let config = state.auth_config.google()?;
-    let mut available =
-        calendar::list_calendar_options(config.calendar_account(&account_id), &account_id).await?;
+    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &account_id)?;
+    let mut available = calendar::list_calendar_options(credential, &account_id).await?;
     let available_ids = available
         .iter()
         .map(|option| option.id.as_str())
@@ -702,8 +807,8 @@ pub(crate) async fn set_availability_calendar_selection(
     calendar_ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CalendarOption>> {
-    let config = state.auth_config.google()?;
-    let mut available = calendar_options_for_account(config, &state.database, &account_id).await?;
+    let mut available =
+        calendar_options_for_account(&state.auth_config, &state.database, &account_id).await?;
     let unique: HashSet<_> = calendar_ids.iter().collect();
     if unique.len() != calendar_ids.len()
         || calendar_ids
@@ -736,17 +841,31 @@ pub(crate) async fn remove_calendar_account(
     email: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let config = state.auth_config.google()?;
     let enrolled = state.database.cross_device_sync_enrolled()?;
+    let mail_client_id = state.database.account_oauth_client_id(&email)?;
+    let calendar_client_id = state.database.calendar_account_oauth_client_id(&email)?;
     // Removing it from this device only keeps the grant other devices rely
     // on; see remove_account_internal.
     if !enrolled {
         state
             .auth_config
-            .revoke_google_grant(&email, GoogleConnection::Calendar)
+            .revoke_google_grant(
+                &email,
+                mail_client_id.as_deref(),
+                calendar_client_id.as_deref(),
+                GoogleConnection::Calendar,
+            )
             .await?;
     }
-    config.calendar_account(&email).disconnect()?;
+    match state
+        .auth_config
+        .calendar_account_with_client(&email, calendar_client_id.as_deref())
+    {
+        Ok(credential) => credential.disconnect()?,
+        Err(_) => {
+            auth::delete_calendar_oauth_keychain_entry(&email, calendar_client_id.as_deref())?
+        }
+    }
     if enrolled {
         database_result(state.database.disconnect_calendar_account_locally(&email))
     } else {
@@ -762,38 +881,60 @@ pub(crate) async fn remove_synced_calendar_account(
     if !state.database.cross_device_sync_enrolled()? {
         return Err(NOT_SYNC_ENROLLED.into());
     }
+    let mail_client_id = state.database.account_oauth_client_id(&email)?;
+    let calendar_client_id = state.database.calendar_account_oauth_client_id(&email)?;
     state
         .auth_config
-        .revoke_google_grant(&email, GoogleConnection::Calendar)
+        .revoke_google_grant(
+            &email,
+            mail_client_id.as_deref(),
+            calendar_client_id.as_deref(),
+            GoogleConnection::Calendar,
+        )
         .await?;
     state.database.record_local_entity_deletion(
         threestrands_sync_protocol::EntityType::CalendarAccount,
         &email.to_ascii_lowercase(),
     )?;
     state.replicated_sync.sync_once().await?;
-    let config = state.auth_config.google()?;
-    config.calendar_account(&email).disconnect()?;
+    match state
+        .auth_config
+        .calendar_account_with_client(&email, calendar_client_id.as_deref())
+    {
+        Ok(credential) => credential.disconnect()?,
+        Err(_) => {
+            auth::delete_calendar_oauth_keychain_entry(&email, calendar_client_id.as_deref())?
+        }
+    }
     database_result(state.database.remove_calendar_account(&email))
 }
 
 async fn fetch_and_cache_schedule(
-    config: &auth::OAuthApp,
+    auth_config: &auth::AuthConfig,
     database: &Database,
     recording: &crate::recording::runtime::RecordingRuntime,
     time_min: &str,
     time_max: &str,
     time_zone: &str,
 ) -> AppResult<ScheduleResult> {
-    let accounts = connected_calendar_accounts(config, database)?;
+    let accounts = connected_calendar_accounts(auth_config, database)?;
     if accounts.is_empty() {
         return Err("Connect a Google Calendar account in Settings first.".into());
     }
     let mut merged = Vec::new();
     let mut errors = Vec::new();
     for account in accounts {
+        let credential = match resolve_calendar_credential(auth_config, database, &account.email) {
+            Ok(credential) => credential,
+            Err(error) => {
+                errors.push(format!("{}: {error}", account.email));
+                continue;
+            }
+        };
         let calendar_ids = match database.calendar_selection(&account.email)? {
             Some(selected) => selected,
-            None => match calendar_options_for_account(config, database, &account.email).await {
+            None => match calendar_options_for_account(auth_config, database, &account.email).await
+            {
                 Ok(options) => options
                     .into_iter()
                     .filter(|option| option.selected)
@@ -809,7 +950,7 @@ async fn fetch_and_cache_schedule(
             continue;
         }
         match calendar::fetch_schedule(
-            config.calendar_account(&account.email),
+            credential,
             &account.email,
             &calendar_ids,
             time_min,
@@ -844,9 +985,9 @@ pub(crate) async fn refresh_tray_schedule_cache(
     database: &Database,
     recording: &crate::recording::runtime::RecordingRuntime,
 ) {
-    let Ok(config) = auth_config.google() else {
+    if !auth_config.has_calendar_oauth() {
         return;
-    };
+    }
     let local_now = chrono::Local::now();
     let Some(today_start) = local_now
         .date_naive()
@@ -864,8 +1005,15 @@ pub(crate) async fn refresh_tray_schedule_cache(
     };
     let time_min = today_start.to_rfc3339();
     let time_max = tomorrow_end.to_rfc3339();
-    if let Err(error) =
-        fetch_and_cache_schedule(config, database, recording, &time_min, &time_max, "UTC").await
+    if let Err(error) = fetch_and_cache_schedule(
+        auth_config,
+        database,
+        recording,
+        &time_min,
+        &time_max,
+        "UTC",
+    )
+    .await
     {
         log::debug!(target: "recording", "tray calendar refresh skipped: {error}");
     }
@@ -878,9 +1026,16 @@ pub(crate) async fn list_schedule_events(
     time_zone: String,
     state: State<'_, AppState>,
 ) -> AppResult<ScheduleResult> {
-    let config = state.auth_config.google()?;
+    if !state.auth_config.has_calendar_oauth() {
+        return Err(state
+            .auth_config
+            .calendar_app_for(None)
+            .err()
+            .unwrap_or_else(|| "Google Calendar OAuth is not configured.".to_string())
+            .into());
+    }
     fetch_and_cache_schedule(
-        config,
+        &state.auth_config,
         &state.database,
         &state.recording,
         &time_min,
@@ -901,32 +1056,54 @@ pub(crate) async fn list_events_created_between(
     time_zone: String,
     state: State<'_, AppState>,
 ) -> AppResult<CreatedEventsResult> {
-    let config = state.auth_config.google()?;
-    let accounts = connected_calendar_accounts(config, &state.database)?;
+    if !state.auth_config.has_calendar_oauth() {
+        return Err(state
+            .auth_config
+            .calendar_app_for(None)
+            .err()
+            .unwrap_or_else(|| "Google Calendar OAuth is not configured.".to_string())
+            .into());
+    }
+    let accounts = connected_calendar_accounts(&state.auth_config, &state.database)?;
     let mut merged: Vec<calendar::CreatedEvent> = Vec::new();
     let mut errors = Vec::new();
     for account in accounts {
+        let credential = match resolve_calendar_credential(
+            &state.auth_config,
+            &state.database,
+            &account.email,
+        ) {
+            Ok(credential) => credential,
+            Err(error) => {
+                errors.push(format!("{}: {error}", account.email));
+                continue;
+            }
+        };
         let calendar_ids = match state.database.calendar_selection(&account.email)? {
             Some(selected) => selected,
-            None => {
-                match calendar_options_for_account(config, &state.database, &account.email).await {
-                    Ok(options) => options
-                        .into_iter()
-                        .filter(|option| option.selected)
-                        .map(|option| option.id)
-                        .collect(),
-                    Err(error) => {
-                        errors.push(format!("{}: {error}", account.email));
-                        continue;
-                    }
+            None => match calendar_options_for_account(
+                &state.auth_config,
+                &state.database,
+                &account.email,
+            )
+            .await
+            {
+                Ok(options) => options
+                    .into_iter()
+                    .filter(|option| option.selected)
+                    .map(|option| option.id)
+                    .collect(),
+                Err(error) => {
+                    errors.push(format!("{}: {error}", account.email));
+                    continue;
                 }
-            }
+            },
         };
         if calendar_ids.is_empty() {
             continue;
         }
         match calendar::fetch_events_created_between(
-            config.calendar_account(&account.email),
+            credential,
             &account.email,
             &calendar_ids,
             &created_min,
@@ -984,14 +1161,18 @@ pub(crate) async fn search_event_locations(
     if !location_query_searchable(&query) {
         return Ok(Vec::new());
     }
-    let config = state.auth_config.google()?;
     let mut searches = Vec::new();
-    for account in connected_calendar_accounts(config, &state.database)? {
+    for account in connected_calendar_accounts(&state.auth_config, &state.database)? {
+        let Ok(auth) =
+            resolve_calendar_credential(&state.auth_config, &state.database, &account.email)
+        else {
+            continue;
+        };
         for calendar_id in location_search_calendar_ids(
             state.database.calendar_selection(&account.email)?,
             &account.email,
         ) {
-            let auth = config.calendar_account(&account.email);
+            let auth = auth.clone();
             let query = query.clone();
             searches.push(async move {
                 calendar::search_event_locations(auth, &calendar_id, &query)
@@ -1034,7 +1215,6 @@ pub(crate) async fn update_calendar_response(
     response_status: String,
     state: State<'_, AppState>,
 ) -> AppResult<models::ScheduleEvent> {
-    let config = state.auth_config.google()?;
     if !state
         .database
         .list_calendar_accounts()?
@@ -1043,8 +1223,9 @@ pub(crate) async fn update_calendar_response(
     {
         return Err("Calendar account is not connected".into());
     }
+    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &account_id)?;
     calendar::update_response(
-        config.calendar_account(&account_id),
+        credential,
         &account_id,
         &calendar_id,
         &event_id,
@@ -1066,16 +1247,20 @@ pub(crate) async fn find_calendar_invitation(
     if uid.is_empty() || uid.len() > limits::MAX_CALENDAR_UID_BYTES {
         return Err("This invitation has no usable event ID".into());
     }
-    let config = state.auth_config.google()?;
     let mut errors = Vec::new();
-    for account in connected_calendar_accounts(config, &state.database)? {
-        match calendar::find_invitation(
-            config.calendar_account(&account.email),
+    for account in connected_calendar_accounts(&state.auth_config, &state.database)? {
+        let credential = match resolve_calendar_credential(
+            &state.auth_config,
+            &state.database,
             &account.email,
-            uid,
-        )
-        .await
-        {
+        ) {
+            Ok(credential) => credential,
+            Err(error) => {
+                errors.push(format!("{}: {error}", account.email));
+                continue;
+            }
+        };
+        match calendar::find_invitation(credential, &account.email, uid).await {
             Ok(Some(event)) => return Ok(Some(event)),
             Ok(None) => {}
             Err(error) => errors.push(format!("{}: {error}", account.email)),
@@ -1409,9 +1594,9 @@ pub(crate) async fn meeting_availability(
     validate_meeting_availability(&request)?;
     let email =
         writable_calendar_account(&state, &request.account_id, &request.calendar_id).await?;
-    let config = state.auth_config.google()?;
+    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &email)?;
     calendar::validate_rescheduling_event(
-        config.calendar_account(&email),
+        credential.clone(),
         &request.calendar_id,
         &request.event_id,
     )
@@ -1427,7 +1612,7 @@ pub(crate) async fn meeting_availability(
     // Always include the event's calendar, even when hidden in the main view.
     coverage.total += 1;
     if let Ok(result) = calendar::fetch_freebusy(
-        config.calendar_account(&email),
+        credential.clone(),
         &[request.calendar_id],
         &request.range_start,
         &request.range_end,
@@ -1447,7 +1632,7 @@ pub(crate) async fn meeting_availability(
         .filter(|address| !address.eq_ignore_ascii_case(&email) && seen.insert(address.clone()))
         .collect();
     let guests = calendar::fetch_guest_availability(
-        config.calendar_account(&email),
+        credential,
         &emails,
         &request.range_start,
         &request.range_end,
@@ -1537,21 +1722,25 @@ async fn coworker_coverage(
     if emails.is_empty() {
         return Ok(Vec::new());
     }
-    if let (Some(coworkers), Ok(config)) = (&request.coworkers, state.auth_config.google()) {
+    if let Some(coworkers) = &request.coworkers {
         // Never query through a different connected account: permissions belong
         // to the sending account, independently of the user's own calendars.
-        if let Some(account) = connected_calendar_accounts(config, &state.database)?
+        if let Some(account) = connected_calendar_accounts(&state.auth_config, &state.database)?
             .into_iter()
             .find(|account| account.email.eq_ignore_ascii_case(&coworkers.account_id))
         {
-            return Ok(calendar::fetch_guest_availability(
-                config.calendar_account(&account.email),
-                emails,
-                &request.range_start,
-                &request.range_end,
-                &request.preferences.time_zone,
-            )
-            .await);
+            if let Ok(credential) =
+                resolve_calendar_credential(&state.auth_config, &state.database, &account.email)
+            {
+                return Ok(calendar::fetch_guest_availability(
+                    credential,
+                    emails,
+                    &request.range_start,
+                    &request.range_end,
+                    &request.preferences.time_zone,
+                )
+                .await);
+            }
         }
     }
     Ok(emails
@@ -1838,6 +2027,10 @@ mod tests {
             connected_at: "2026-10-19T00:00:00Z".into(),
             status: status.into(),
             sort_order: 0,
+            provider: "google".into(),
+            oauth_client_id: None,
+            oauth_client_name: None,
+            oauth_client_missing: false,
         }
     }
 

@@ -58,19 +58,21 @@ pnpm build:linux
 This produces all three package formats on a native x86-64 host. Use the
 Apple Silicon command above for local Debian/RPM validation.
 
-This unconfigured build does not contain Google OAuth credentials. It is useful
-for compile, package, and installation testing, but its Gmail connection is
-disabled.
+This build includes all IMAP/SMTP features (including **Gmail with an app password**)
+and lets Google Workspace users import their organization's Desktop OAuth JSON in
+Settings. If `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID` and
+`THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET` are unset, personal Google Calendar
+users can still connect via an imported OAuth JSON.
 
-To produce a configured release build, provide the Google Desktop OAuth client
-values and the Tauri updater signing key only to the build process (release
-builds pass `--config src-tauri/tauri.updater.conf.json` and fail without
-`TAURI_SIGNING_PRIVATE_KEY`):
+To produce a signed release build with optional bundled personal Google Calendar
+support, provide the Tauri updater signing key (and optionally the Calendar-only
+Desktop OAuth client values) to the build process (`TAURI_SIGNING_PRIVATE_KEY` is
+required in release mode):
 
 ```sh
 THREESTRANDS_RELEASE_BUILD=1 \
-THREESTRANDS_GOOGLE_CLIENT_ID="1234.apps.googleusercontent.com" \
-THREESTRANDS_GOOGLE_CLIENT_SECRET="value-from-desktop-client-json" \
+THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID="1234.apps.googleusercontent.com" \
+THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET="value-from-calendar-desktop-client-json" \
 TAURI_SIGNING_PRIVATE_KEY="<contents-of-minisign-private-key>" \
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD="<key-password-if-encrypted>" \
 pnpm build:linux
@@ -99,16 +101,18 @@ requests and supports manual builds. `.github/workflows/release.yml` builds
 the Linux packages in release mode for version tags matching `v*`. Release
 creation requires `validate` and `macos` to succeed; Linux and Windows packages
 are attached to the draft GitHub Release when present, or omitted with a note
-in the run summary if those platform jobs fail. Release-mode builds require
-these GitHub Actions secrets:
+in the run summary if those platform jobs fail. Release-mode builds require this GitHub Actions secret:
 
-- `THREESTRANDS_GOOGLE_CLIENT_ID`
-- `THREESTRANDS_GOOGLE_CLIENT_SECRET`
 - `TAURI_SIGNING_PRIVATE_KEY` (plus optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
 
+And optionally accept these secrets for personal Google Calendar (Option B,
+Calendar scopes only):
+
+- `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID`
+- `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET`
+
 For a manual Linux build, select the `release` input only when the repository
-secrets are configured. Release-mode builds fail before compilation rather than
-silently producing a Gmail-disabled application.
+signing secret is configured.
 
 Both workflows run `./scripts/free-ci-disk.sh` and select a Buildx builder with
 the `docker-container` driver before running `devcontainers/ci`. Specifying `platform: linux/amd64` makes the action

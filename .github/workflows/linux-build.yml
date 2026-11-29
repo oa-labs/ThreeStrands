@@ -39,8 +39,8 @@ jobs:
       - name: Build and verify packages in the devcontainer
         uses: devcontainers/ci@v0.3
         env:
-          THREESTRANDS_GOOGLE_CLIENT_ID: ${{ inputs.release == true && secrets.THREESTRANDS_GOOGLE_CLIENT_ID || '' }}
-          THREESTRANDS_GOOGLE_CLIENT_SECRET: ${{ inputs.release == true && secrets.THREESTRANDS_GOOGLE_CLIENT_SECRET || '' }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID: ${{ inputs.release == true && secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID || '' }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET: ${{ inputs.release == true && secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release == true && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release == true && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           THREESTRANDS_RELEASE_BUILD: ${{ inputs.release == true && '1' || '0' }}
@@ -54,8 +54,8 @@ jobs:
           push: never
           runCmd: ./scripts/build-linux.sh
           env: |
-            THREESTRANDS_GOOGLE_CLIENT_ID
-            THREESTRANDS_GOOGLE_CLIENT_SECRET
+            THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID
+            THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET
             TAURI_SIGNING_PRIVATE_KEY
             TAURI_SIGNING_PRIVATE_KEY_PASSWORD
             THREESTRANDS_RELEASE_BUILD

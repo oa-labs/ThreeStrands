@@ -17,6 +17,18 @@ pub struct CalendarAccount {
     pub status: String,
     #[serde(default)]
     pub sort_order: i64,
+    #[serde(default = "default_google_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub oauth_client_name: Option<String>,
+    #[serde(default)]
+    pub oauth_client_missing: bool,
+}
+
+fn default_google_provider() -> String {
+    "google".to_string()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1689,6 +1701,10 @@ pub struct UpdateNoteRequest {
 pub struct AuthStatus {
     pub configured: bool,
     pub connected: bool,
+    pub gmail_configured: bool,
+    pub calendar_configured: bool,
+    pub bundled_calendar: bool,
+    pub env_override: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1728,6 +1744,16 @@ pub struct Account {
     /// not set up here") and becomes `true` only when it connects here.
     #[serde(default = "default_on_this_device")]
     pub on_this_device: bool,
+    /// Device-local OAuth client binding (`google_oauth_clients.client_id`),
+    /// never exported or replicated.
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
+    /// Derived display name for `oauth_client_id`, populated on read.
+    #[serde(default)]
+    pub oauth_client_name: Option<String>,
+    /// True when the account's Gmail OAuth client is unavailable on this device.
+    #[serde(default)]
+    pub oauth_client_missing: bool,
 }
 
 fn default_on_this_device() -> bool {

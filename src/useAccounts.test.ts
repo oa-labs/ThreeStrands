@@ -124,6 +124,22 @@ it("refreshes account, auth, and sync state even when reconnecting fails", async
   expect(result.current.authStatus).toEqual({ configured: true, connected: false });
 });
 
+it("passes an explicit OAuth client ID when adding or reconnecting a Gmail account", async () => {
+  const [account] = await mailClient.listAccounts();
+  const addAccount = vi.spyOn(mailClient, "addAccount").mockResolvedValue(account!);
+  const reconnectAccount = vi.spyOn(mailClient, "reconnectAccount").mockResolvedValue(account!);
+  const { result } = renderHook(() => useAccounts(false));
+  await waitFor(() => expect(result.current.syncStatus).not.toBeNull());
+
+  await act(async () => {
+    await result.current.addAccount("org-client-1");
+    await result.current.reconnectAccount(account!.email, "org-client-2");
+  });
+
+  expect(addAccount).toHaveBeenCalledWith("gmail", "org-client-1");
+  expect(reconnectAccount).toHaveBeenCalledWith(account!.email, "org-client-2");
+});
+
 it("keeps accounts set up on other devices out of this device's accounts and the selection", async () => {
   const [account] = await mailClient.listAccounts();
   const elsewhere = { ...account!, email: "personal@example.com", status: "needs_reauth" as const, onThisDevice: false };

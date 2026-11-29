@@ -183,12 +183,12 @@ describe("mail account settings", () => {
     const onAdd = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
     renderAccounts(vi.fn(), { onAdd });
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
-    const gmail = screen.getByRole("button", { name: "Gmail" });
-    fireEvent.click(gmail);
-    expect(screen.getByRole("button", { name: "Waiting for Google…" })).toBeDisabled();
-    expect(gmail).toBeDisabled();
-    expect(screen.getByRole("button", { name: "IMAP" })).toBeDisabled();
-    fireEvent.click(gmail);
+    fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
+    const signIn = screen.getByRole("button", { name: "Sign in with Google" });
+    fireEvent.click(signIn);
+    expect(screen.getAllByRole("button", { name: "Waiting for Google…" })[0]).toBeDisabled();
+    expect(signIn).toBeDisabled();
+    fireEvent.click(signIn);
     expect(onAdd).toHaveBeenCalledTimes(1);
     await act(async () => finish());
     expect(screen.getByRole("button", { name: "Add Account" })).toHaveAttribute("aria-expanded", "false");
@@ -196,14 +196,14 @@ describe("mail account settings", () => {
     expect(screen.queryByRole("group", { name: "Choose an account type" })).not.toBeInTheDocument();
   });
 
-  it("keeps the provider choice available after failed Gmail sign-in", async () => {
+  it("keeps the OAuth picker available after failed Gmail sign-in", async () => {
     const onAdd = vi.fn().mockRejectedValue(new Error("Sign-in cancelled"));
     renderAccounts(vi.fn(), { onAdd });
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Gmail" })); });
+    fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" })); });
     expect(screen.getByRole("alert")).toHaveTextContent("Sign-in cancelled");
-    expect(screen.getByRole("button", { name: "Gmail" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "IMAP" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeEnabled();
   });
 
   it("focuses IMAP setup and returns focus to Add Account on cancellation", () => {
@@ -521,5 +521,199 @@ describe("switching Gmail to IMAP", () => {
     fireEvent.click(menu);
     expect(screen.getByRole("menuitem", { name: "Switch to Gmail via IMAP…" })).toBeEnabled();
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("imports an OAuth JSON client with an editable name and connects Gmail with it", async () => {
+    const savedClient = {
+      clientId: "acme.apps.googleusercontent.com",
+      displayName: "Acme Mail",
+      projectId: "acme-project",
+      createdAt: "2026-11-29T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const pickFile = vi.fn().mockResolvedValue({
+      clientId: savedClient.clientId,
+      suggestedName: "acme-project",
+      projectId: "acme-project",
+      alreadyExists: false,
+    });
+    const saveStaged = vi.fn().mockResolvedValue(savedClient);
+    const onAdd = vi.fn().mockResolvedValue(undefined);
+
+    const { rerender } = renderAccounts(vi.fn(), {
+      accounts: [],
+      authStatus: {
+        configured: false,
+        connected: false,
+        gmailConfigured: false,
+        calendarConfigured: false,
+        bundledCalendar: false,
+        envOverride: false,
+      },
+      oauthClients: {
+        clients: [],
+        refresh: vi.fn().mockResolvedValue([]),
+        pickFile,
+        saveStaged,
+        cancelStaged: vi.fn().mockResolvedValue(undefined),
+        rename: vi.fn(),
+        remove: vi.fn().mockResolvedValue(undefined),
+      },
+      onAdd,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
+    expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!).getByRole("button", { name: "Import OAuth JSON…" }));
+    });
+    expect(pickFile).toHaveBeenCalledOnce();
+    const nameInput = screen.getByLabelText("OAuth Client Name");
+    expect(nameInput).toHaveValue("acme-project");
+    fireEvent.change(nameInput, { target: { value: "Acme Mail" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save OAuth Client" }));
+    });
+    expect(saveStaged).toHaveBeenCalledWith("Acme Mail");
+
+    // Parent hook updates clients list after saveStaged.
+    rerender(
+      <AccountsSettings
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: true,
+          calendarConfigured: true,
+          bundledCalendar: false,
+          envOverride: false,
+        }}
+        accounts={[]}
+        oauthClients={{
+          clients: [savedClient],
+          refresh: vi.fn().mockResolvedValue([savedClient]),
+          pickFile,
+          saveStaged,
+          cancelStaged: vi.fn().mockResolvedValue(undefined),
+          rename: vi.fn(),
+          remove: vi.fn().mockResolvedValue(undefined),
+        }}
+        onAdd={onAdd}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReconnect={vi.fn()}
+        onSetDisplayName={vi.fn()}
+        onSetNickname={vi.fn()}
+        onSetColor={vi.fn()}
+        onReorder={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" }));
+    });
+    expect(onAdd).toHaveBeenCalledWith("acme.apps.googleusercontent.com");
+  });
+
+  it("changes a Gmail account's OAuth client and routes missing-client Reconnect to the picker", async () => {
+    const clientA = {
+      clientId: "client-a.apps.googleusercontent.com",
+      displayName: "Org A",
+      projectId: "org-a",
+      createdAt: "2026-11-29T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [account.email],
+      calendarAccounts: [],
+    };
+    const clientB = {
+      clientId: "client-b.apps.googleusercontent.com",
+      displayName: "Org B",
+      projectId: "org-b",
+      createdAt: "2026-11-29T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const rename = vi.fn().mockResolvedValue({ ...clientA, displayName: "Org A Renamed" });
+    const remove = vi.fn().mockResolvedValue(undefined);
+
+    const { rerender } = renderAccounts(vi.fn(), {
+      accounts: [{
+        ...account,
+        oauthClientId: clientA.clientId,
+        oauthClientName: clientA.displayName,
+        oauthClientMissing: false,
+      }],
+      oauthClients: {
+        clients: [clientA, clientB],
+        refresh: vi.fn().mockResolvedValue([clientA, clientB]),
+        pickFile: vi.fn().mockResolvedValue(null),
+        saveStaged: vi.fn(),
+        cancelStaged: vi.fn().mockResolvedValue(undefined),
+        rename,
+        remove,
+      },
+      onReconnect,
+    });
+
+    // Remove is disabled while bound to an account, enabled on unused clientB.
+    const removeButtons = screen.getAllByRole("button", { name: "Remove" });
+    expect(removeButtons[0]).toBeDisabled();
+    expect(removeButtons[1]).toBeEnabled();
+    await act(async () => { fireEvent.click(removeButtons[1]!); });
+    expect(remove).toHaveBeenCalledWith(clientB.clientId);
+
+    // Inline rename works.
+    fireEvent.click(screen.getAllByRole("button", { name: "Rename" })[0]!);
+    fireEvent.change(screen.getByLabelText("Name for Org A"), { target: { value: "Org A Renamed" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+    expect(rename).toHaveBeenCalledWith(clientA.clientId, "Org A Renamed");
+
+    // Change OAuth client… menu item opens picker and passes selected clientId to onReconnect.
+    fireEvent.click(screen.getByRole("button", { name: `More actions for ${account.email}` }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Change OAuth client…" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Org B/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith(account.email, clientB.clientId);
+
+    // When oauthClientMissing is true, clicking Reconnect opens the picker instead of calling onReconnect directly.
+    onReconnect.mockClear();
+    rerender(
+      <AccountsSettings
+        authStatus={null}
+        accounts={[{
+          ...account,
+          status: "needs_reauth",
+          oauthClientId: "gone.apps.googleusercontent.com",
+          oauthClientMissing: true,
+        }]}
+        oauthClients={{
+          clients: [clientB],
+          refresh: vi.fn().mockResolvedValue([clientB]),
+          pickFile: vi.fn().mockResolvedValue(null),
+          saveStaged: vi.fn(),
+          cancelStaged: vi.fn().mockResolvedValue(undefined),
+          rename,
+          remove,
+        }}
+        onAdd={vi.fn()}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReconnect={onReconnect}
+        onSetDisplayName={vi.fn()}
+        onSetNickname={vi.fn()}
+        onSetColor={vi.fn()}
+        onReorder={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(onReconnect).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeVisible();
   });
 });

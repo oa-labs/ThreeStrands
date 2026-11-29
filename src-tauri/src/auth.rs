@@ -1,6 +1,7 @@
 use crate::clock::unix_seconds;
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use keyring::Entry;
@@ -24,6 +25,7 @@ use crate::{credentials::StoredCredential, error_text::display, models::MailProv
 
 const MAIL_SERVICE: &str = "app.threestrands.mail";
 const CALENDAR_SERVICE: &str = "app.threestrands.calendar";
+const OAUTH_CLIENT_SERVICE: &str = "app.threestrands.oauth-client";
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
@@ -114,8 +116,7 @@ impl OAuthProvider {
     pub fn not_configured(self) -> String {
         match self {
             Self::Google => {
-                "Google OAuth is not configured. Set THREESTRANDS_GOOGLE_CLIENT_ID and \
-                 THREESTRANDS_GOOGLE_CLIENT_SECRET from a Desktop app credential."
+                "Google OAuth is not configured. Import a Google Workspace Desktop OAuth JSON file, or use Gmail with an app password."
                     .into()
             }
         }
@@ -171,12 +172,101 @@ impl OAuthProvider {
                 "{} expected an OAuth token but found an IMAP password credential",
                 self.label()
             )),
+            (Self::Google, StoredCredential::GoogleOAuthClientSecret { .. }) => Err(format!(
+                "{} expected an OAuth token but found an OAuth client secret",
+                self.label()
+            )),
         }
     }
 }
 
+fn env_pair(
+    id_var: &str,
+    secret_var: &str,
+    compile_time: Option<(&str, &str)>,
+) -> Option<(String, String)> {
+    let client_id = std::env::var(id_var)
+        .ok()
+        .or_else(|| compile_time.map(|(id, _)| id.to_owned()))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())?;
+    let client_secret = std::env::var(secret_var)
+        .ok()
+        .or_else(|| compile_time.map(|(_, secret)| secret.to_owned()))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())?;
+    Some((client_id, client_secret))
+}
+
+fn save_oauth_client_secret(client_id: &str, client_secret: &str) -> Result<(), String> {
+    let value = StoredCredential::GoogleOAuthClientSecret {
+        client_secret: client_secret.to_string(),
+    }
+    .encode()?;
+    Entry::new(OAUTH_CLIENT_SERVICE, client_id)
+        .map_err(display)?
+        .set_password(&value)
+        .map_err(display)
+}
+
+fn load_oauth_client_secret(client_id: &str) -> Result<Option<String>, String> {
+    let entry = Entry::new(OAUTH_CLIENT_SERVICE, client_id).map_err(display)?;
+    match entry.get_password() {
+        Ok(raw) => match StoredCredential::decode(&raw)? {
+            StoredCredential::GoogleOAuthClientSecret { client_secret } => Ok(Some(client_secret)),
+            _ => Err(format!(
+                "Keychain entry for OAuth client `{client_id}` has an unexpected credential type"
+            )),
+        },
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(display(error)),
+    }
+}
+
+fn delete_oauth_client_secret(client_id: &str) -> Result<(), String> {
+    let entry = Entry::new(OAUTH_CLIENT_SERVICE, client_id).map_err(display)?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(display(error)),
+    }
+}
+
+pub fn scoped_keychain_account(email: &str, client_id: Option<&str>) -> String {
+    match client_id {
+        Some(id) => format!("{email}|{id}"),
+        None => email.to_string(),
+    }
+}
+
+pub fn delete_mail_oauth_keychain_entry(
+    email: &str,
+    client_id: Option<&str>,
+) -> Result<(), String> {
+    delete_oauth_keychain_entry(MAIL_SERVICE, email, client_id)
+}
+
+pub fn delete_calendar_oauth_keychain_entry(
+    email: &str,
+    client_id: Option<&str>,
+) -> Result<(), String> {
+    delete_oauth_keychain_entry(CALENDAR_SERVICE, email, client_id)
+}
+
+fn delete_oauth_keychain_entry(
+    service: &str,
+    email: &str,
+    client_id: Option<&str>,
+) -> Result<(), String> {
+    let account = scoped_keychain_account(email, client_id);
+    let entry = Entry::new(service, &account).map_err(display)?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(display(error)),
+    }
+}
+
 /// One identity service's shared OAuth app registration. A single app is
-/// used for every account connected through that service; only the token
+/// used for every account connected through that registration; only the token
 /// and consent are per-account, so this is what constructs an
 /// [`OAuthCredential`] for each one.
 #[derive(Clone)]
@@ -189,23 +279,10 @@ pub struct OAuthApp {
 }
 
 impl OAuthApp {
-    pub fn google_from_environment() -> Result<Self, String> {
-        let client_id = std::env::var("THREESTRANDS_GOOGLE_CLIENT_ID")
-            .ok()
-            .or_else(|| option_env!("THREESTRANDS_GOOGLE_CLIENT_ID").map(str::to_owned))
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                "Google OAuth is not configured. Set THREESTRANDS_GOOGLE_CLIENT_ID to an installed-app client ID."
-                    .to_string()
-            })?;
-        let client_secret = std::env::var("THREESTRANDS_GOOGLE_CLIENT_SECRET")
-            .ok()
-            .or_else(|| option_env!("THREESTRANDS_GOOGLE_CLIENT_SECRET").map(str::to_owned))
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                "Google OAuth is not configured. Set THREESTRANDS_GOOGLE_CLIENT_SECRET to the value from the Desktop app credential."
-                    .to_string()
-        })?;
+    pub fn google_with_credentials(
+        client_id: String,
+        client_secret: String,
+    ) -> Result<Self, String> {
         Ok(Self {
             provider: OAuthProvider::Google,
             client: build_http_client(OAUTH_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT)?,
@@ -214,28 +291,91 @@ impl OAuthApp {
         })
     }
 
+    /// Optional Calendar-only public OAuth client (Option B: Sensitive scopes
+    /// only, zero CASA, never used for Gmail).
+    fn bundled_calendar_from_environment() -> Option<Self> {
+        let compile_time = option_env!("THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID")
+            .zip(option_env!("THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET"));
+        let (client_id, client_secret) = env_pair(
+            "THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID",
+            "THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET",
+            compile_time,
+        )?;
+        Self::google_with_credentials(client_id, client_secret).ok()
+    }
+
+    /// Runtime-only environment override for local development or single-client
+    /// pilots. Never baked into release binaries via `option_env!`.
+    fn runtime_env_override() -> Option<Self> {
+        let (client_id, client_secret) = env_pair(
+            "THREESTRANDS_GOOGLE_CLIENT_ID",
+            "THREESTRANDS_GOOGLE_CLIENT_SECRET",
+            None,
+        )?;
+        Self::google_with_credentials(client_id, client_secret).ok()
+    }
+
+    #[cfg(test)]
+    pub fn client_id(&self) -> &str {
+        &self.client_id
+    }
+
     /// A mail credential stored under `key`: an account's real address, or
     /// a placeholder (`LEGACY_KEY`/`PENDING_KEY`) that `authorize()` rekeys
     /// to the real address once sign-in completes.
+    #[cfg(test)]
     fn mail_credential(&self, key: &str) -> OAuthCredential {
-        self.keyed_for(key, MAIL_SERVICE, self.provider.mail_endpoints())
+        self.mail_credential_scoped(key, None)
+    }
+
+    fn mail_credential_scoped(&self, key: &str, scoped_client_id: Option<&str>) -> OAuthCredential {
+        self.keyed_for(
+            key,
+            MAIL_SERVICE,
+            self.provider.mail_endpoints(),
+            scoped_client_id.map(str::to_owned),
+        )
     }
 
     /// Calendar access is deliberately authorized and stored separately from
     /// mail. Connecting it can never broaden an existing mail refresh token.
-    pub fn pending_calendar_account(&self) -> OAuthCredential {
+    pub fn pending_calendar_account_scoped(
+        &self,
+        scoped_client_id: Option<&str>,
+    ) -> OAuthCredential {
         self.keyed_for(
             PENDING_KEY,
             CALENDAR_SERVICE,
             self.provider.calendar_endpoints(),
+            scoped_client_id.map(str::to_owned),
         )
     }
 
+    #[cfg(test)]
     pub fn calendar_account(&self, email: &str) -> OAuthCredential {
-        self.keyed_for(email, CALENDAR_SERVICE, self.provider.calendar_endpoints())
+        self.calendar_account_scoped(email, None)
     }
 
-    fn keyed_for(&self, key: &str, service: &str, endpoints: OAuthEndpoints) -> OAuthCredential {
+    pub fn calendar_account_scoped(
+        &self,
+        email: &str,
+        scoped_client_id: Option<&str>,
+    ) -> OAuthCredential {
+        self.keyed_for(
+            email,
+            CALENDAR_SERVICE,
+            self.provider.calendar_endpoints(),
+            scoped_client_id.map(str::to_owned),
+        )
+    }
+
+    fn keyed_for(
+        &self,
+        key: &str,
+        service: &str,
+        endpoints: OAuthEndpoints,
+        scoped_client_id: Option<String>,
+    ) -> OAuthCredential {
         let oauth_client =
             build_oauth_client(&self.client_id, self.client_secret.as_deref(), &endpoints)
                 .expect("static OAuth endpoints must be valid URLs");
@@ -245,6 +385,7 @@ impl OAuthApp {
             oauth_client,
             service: service.to_string(),
             endpoints,
+            scoped_client_id,
             key: Arc::new(Mutex::new(key.to_string())),
             token_cache: Arc::new(Mutex::new(None)),
             available_cache: Arc::new(Mutex::new(None)),
@@ -252,8 +393,6 @@ impl OAuthApp {
     }
 }
 
-/// Every OAuth app this build is configured with. A service whose app isn't
-/// configured simply can't be connected; the others are unaffected.
 /// Which of an address's two separately stored Google connections a
 /// removal is for. See [`AuthConfig::revoke_google_grant`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,81 +401,297 @@ pub enum GoogleConnection {
     Calendar,
 }
 
+fn should_revoke_google_grant(
+    removing_client_id: Option<&str>,
+    sibling_client_id: Option<&str>,
+    sibling_available: bool,
+) -> bool {
+    if !sibling_available {
+        return true;
+    }
+    matches!(
+        (removing_client_id, sibling_client_id),
+        (Some(removing_id), Some(sibling_id)) if removing_id != sibling_id
+    )
+}
+
+#[cfg(test)]
 async fn revoke_unless_sibling_in_use(
     removing: &OAuthCredential,
     sibling: &OAuthCredential,
 ) -> Result<(), String> {
-    if sibling.available() {
+    if !should_revoke_google_grant(
+        removing.scoped_client_id.as_deref(),
+        sibling.scoped_client_id.as_deref(),
+        sibling.available(),
+    ) {
         return Ok(());
     }
     removing.revoke().await
 }
 
+/// Dynamic catalog of Google OAuth apps available on this device:
+/// - `bundled_calendar`: optional Calendar-only public OAuth client (Option B)
+/// - `env_override`: optional runtime-only `THREESTRANDS_GOOGLE_CLIENT_ID`/`SECRET`
+/// - `imported`: device-local Google Workspace Desktop OAuth clients
 #[derive(Clone, Default)]
 pub struct AuthConfig {
-    google: Option<OAuthApp>,
+    bundled_calendar: Option<OAuthApp>,
+    env_override: Option<OAuthApp>,
+    imported: Arc<RwLock<HashMap<String, OAuthApp>>>,
 }
 
 impl AuthConfig {
     pub fn from_environment() -> Self {
         Self {
-            google: OAuthApp::google_from_environment().ok(),
+            bundled_calendar: OAuthApp::bundled_calendar_from_environment(),
+            env_override: OAuthApp::runtime_env_override(),
+            imported: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    pub fn load(database: &crate::db::Database) -> Self {
+        let config = Self::from_environment();
+        match database.list_google_oauth_clients() {
+            Ok(records) => {
+                let mut map = config.imported.write().unwrap();
+                for record in records {
+                    match load_oauth_client_secret(&record.client_id) {
+                        Ok(Some(secret)) => {
+                            match OAuthApp::google_with_credentials(
+                                record.client_id.clone(),
+                                secret,
+                            ) {
+                                Ok(app) => {
+                                    map.insert(record.client_id, app);
+                                }
+                                Err(error) => {
+                                    log::warn!(
+                                        target: "threestrands",
+                                        "could not initialize Google OAuth client {}: {error}",
+                                        record.client_id
+                                    );
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            log::warn!(
+                                target: "threestrands",
+                                "Google OAuth client {} has no secret in the OS keychain",
+                                record.client_id
+                            );
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                target: "threestrands",
+                                "could not read keychain secret for Google OAuth client {}: {error}",
+                                record.client_id
+                            );
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                log::warn!(
+                    target: "threestrands",
+                    "could not load Google OAuth client catalog: {error}"
+                );
+            }
+        }
+        config
     }
 
     /// A config with a Google app whose credentials only ever reach test
     /// stand-ins.
     #[cfg(test)]
     pub(crate) fn google_for_test() -> Self {
+        let app = OAuthApp {
+            provider: OAuthProvider::Google,
+            client: build_http_client(OAUTH_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT).unwrap(),
+            client_id: "test-client-id".into(),
+            client_secret: Some("test-client-secret".into()),
+        };
         Self {
-            google: Some(OAuthApp {
-                provider: OAuthProvider::Google,
-                client: build_http_client(OAUTH_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT).unwrap(),
-                client_id: "test-client-id".into(),
-                client_secret: Some("test-client-secret".into()),
+            bundled_calendar: Some(app.clone()),
+            env_override: Some(app),
+            imported: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_clients_for_test(
+        bundled_calendar: Option<OAuthApp>,
+        env_override: Option<OAuthApp>,
+        imported_apps: Vec<OAuthApp>,
+    ) -> Self {
+        let map = imported_apps
+            .into_iter()
+            .map(|app| (app.client_id.clone(), app))
+            .collect();
+        Self {
+            bundled_calendar,
+            env_override,
+            imported: Arc::new(RwLock::new(map)),
+        }
+    }
+
+    pub fn register_imported_client(
+        &self,
+        client_id: String,
+        client_secret: String,
+    ) -> Result<(), String> {
+        let app = OAuthApp::google_with_credentials(client_id.clone(), client_secret.clone())?;
+        save_oauth_client_secret(&client_id, &client_secret)?;
+        self.imported.write().unwrap().insert(client_id, app);
+        Ok(())
+    }
+
+    pub fn remove_imported_client(&self, client_id: &str) -> Result<(), String> {
+        delete_oauth_client_secret(client_id)?;
+        self.imported.write().unwrap().remove(client_id);
+        Ok(())
+    }
+
+    pub fn has_imported_secret(&self, client_id: &str) -> bool {
+        self.imported.read().unwrap().contains_key(client_id)
+    }
+
+    pub fn has_bundled_calendar(&self) -> bool {
+        self.bundled_calendar.is_some()
+    }
+
+    pub fn has_env_override(&self) -> bool {
+        self.env_override.is_some()
+    }
+
+    pub fn has_gmail_oauth(&self) -> bool {
+        self.env_override.is_some() || !self.imported.read().unwrap().is_empty()
+    }
+
+    pub fn has_calendar_oauth(&self) -> bool {
+        self.bundled_calendar.is_some() || self.has_gmail_oauth()
+    }
+
+    /// Resolves the Google OAuth app for Gmail. Never falls back to the
+    /// Calendar-only bundled client.
+    pub fn gmail_app_for(&self, client_id: Option<&str>) -> Result<OAuthApp, String> {
+        match client_id {
+            Some(id) => {
+                if let Some(app) = self.imported.read().unwrap().get(id).cloned() {
+                    return Ok(app);
+                }
+                if let Some(app) = self.env_override.as_ref().filter(|app| app.client_id == id) {
+                    return Ok(app.clone());
+                }
+                Err(format!(
+                    "Google OAuth client `{id}` is not configured on this device. Re-import its Desktop OAuth JSON or switch OAuth clients in Settings → Mail Accounts."
+                ))
+            }
+            None => self.env_override.clone().ok_or_else(|| {
+                "Google OAuth is not configured for Gmail. Import a Google Workspace Desktop OAuth JSON file, or use Gmail with an app password."
+                    .to_string()
             }),
         }
     }
 
-    /// The Google app, which authorizes both Gmail and Google Calendar.
-    pub fn google(&self) -> Result<&OAuthApp, String> {
-        self.google
-            .as_ref()
-            .ok_or_else(|| OAuthProvider::Google.not_configured())
+    /// Resolves the Google OAuth app for Calendar. When `client_id` is `None`,
+    /// uses the Calendar-only bundled client first, then the runtime env
+    /// override.
+    pub fn calendar_app_for(&self, client_id: Option<&str>) -> Result<OAuthApp, String> {
+        match client_id {
+            Some(id) => {
+                if let Some(app) = self.imported.read().unwrap().get(id).cloned() {
+                    return Ok(app);
+                }
+                if let Some(app) = self
+                    .bundled_calendar
+                    .as_ref()
+                    .filter(|app| app.client_id == id)
+                {
+                    return Ok(app.clone());
+                }
+                if let Some(app) = self.env_override.as_ref().filter(|app| app.client_id == id) {
+                    return Ok(app.clone());
+                }
+                Err(format!(
+                    "Google OAuth client `{id}` is not configured on this device. Re-import its Desktop OAuth JSON or switch OAuth clients in Settings → Google Calendar."
+                ))
+            }
+            None => self
+                .bundled_calendar
+                .clone()
+                .or_else(|| self.env_override.clone())
+                .ok_or_else(|| {
+                    "Google Calendar OAuth is not configured. Import a Google OAuth JSON file or set THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID and THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET."
+                        .to_string()
+                }),
+        }
+    }
+
+    pub fn calendar_account_with_client(
+        &self,
+        email: &str,
+        client_id: Option<&str>,
+    ) -> Result<OAuthCredential, String> {
+        let app = self.calendar_app_for(client_id)?;
+        Ok(app.calendar_account_scoped(email, client_id))
+    }
+
+    pub fn pending_calendar_account_with_client(
+        &self,
+        client_id: Option<&str>,
+    ) -> Result<OAuthCredential, String> {
+        let app = self.calendar_app_for(client_id)?;
+        Ok(app.pending_calendar_account_scoped(client_id))
     }
 
     /// Revokes `email`'s Google grant as `removing` is fully removed, unless
-    /// this device still holds the other Google connection for that address.
+    /// this device still holds a sibling Google connection under the same
+    /// project (or with uncertain project ownership).
     ///
     /// Google revokes per project, not per token: one revocation drops every
-    /// scope ThreeStrands holds for the account — mail and calendar alike, on
-    /// every device. Revoking while the sibling connection is still in use
-    /// would silently break it, so that removal stays local and the grant is
-    /// revoked when the last connection here goes.
+    /// scope ThreeStrands holds for the account under that project.
     pub async fn revoke_google_grant(
         &self,
         email: &str,
+        mail_client_id: Option<&str>,
+        calendar_client_id: Option<&str>,
         removing: GoogleConnection,
     ) -> Result<(), String> {
-        let app = self.google()?;
-        let mail = app.mail_credential(email);
-        let calendar = app.calendar_account(email);
-        match removing {
-            GoogleConnection::Mail => revoke_unless_sibling_in_use(&mail, &calendar).await,
-            GoogleConnection::Calendar => revoke_unless_sibling_in_use(&calendar, &mail).await,
+        let (removing_client_id, sibling_client_id) = match removing {
+            GoogleConnection::Mail => (mail_client_id, calendar_client_id),
+            GoogleConnection::Calendar => (calendar_client_id, mail_client_id),
+        };
+        let Ok(removing_cred) = (match removing {
+            GoogleConnection::Mail => self
+                .gmail_app_for(removing_client_id)
+                .map(|app| app.mail_credential_scoped(email, removing_client_id)),
+            GoogleConnection::Calendar => self
+                .calendar_app_for(removing_client_id)
+                .map(|app| app.calendar_account_scoped(email, removing_client_id)),
+        }) else {
+            return Ok(());
+        };
+        let sibling_available = match removing {
+            GoogleConnection::Mail => self
+                .calendar_app_for(sibling_client_id)
+                .map(|app| {
+                    app.calendar_account_scoped(email, sibling_client_id)
+                        .available()
+                })
+                .unwrap_or(false),
+            GoogleConnection::Calendar => self
+                .gmail_app_for(sibling_client_id)
+                .map(|app| {
+                    app.mail_credential_scoped(email, sibling_client_id)
+                        .available()
+                })
+                .unwrap_or(false),
+        };
+        if !should_revoke_google_grant(removing_client_id, sibling_client_id, sibling_available) {
+            return Ok(());
         }
-    }
-
-    /// The identity service a mail provider signs in through. Only OAuth
-    /// providers have one; an IMAP account authenticates with a stored
-    /// password and never reaches this.
-    fn mail_app(&self, provider: MailProviderKind) -> Result<&OAuthApp, String> {
-        match provider {
-            MailProviderKind::Gmail => self.google(),
-            MailProviderKind::Imap => Err(
-                "IMAP accounts authenticate with a stored password, not an OAuth app".to_string(),
-            ),
-        }
+        removing_cred.revoke().await
     }
 
     /// The credential for a mail account stored under `key` — its real
@@ -346,17 +701,36 @@ impl AuthConfig {
         provider: MailProviderKind,
         key: &str,
     ) -> Result<AccountAuth, String> {
+        self.mail_account_with_client(provider, key, None)
+    }
+
+    pub fn mail_account_with_client(
+        &self,
+        provider: MailProviderKind,
+        key: &str,
+        client_id: Option<&str>,
+    ) -> Result<AccountAuth, String> {
         Ok(match provider {
-            MailProviderKind::Gmail => {
-                AccountAuth::Gmail(self.mail_app(provider)?.mail_credential(key))
-            }
+            MailProviderKind::Gmail => AccountAuth::Gmail(
+                self.gmail_app_for(client_id)?
+                    .mail_credential_scoped(key, client_id),
+            ),
             MailProviderKind::Imap => AccountAuth::Imap(ImapCredential::for_account(key)),
         })
     }
 
     /// A fresh credential for an in-progress "add account" flow.
+    pub fn pending_mail_account_with_client(
+        &self,
+        provider: MailProviderKind,
+        client_id: Option<&str>,
+    ) -> Result<AccountAuth, String> {
+        self.mail_account_with_client(provider, PENDING_KEY, client_id)
+    }
+
+    #[cfg(test)]
     pub fn pending_mail_account(&self, provider: MailProviderKind) -> Result<AccountAuth, String> {
-        self.mail_account(provider, PENDING_KEY)
+        self.pending_mail_account_with_client(provider, None)
     }
 }
 
@@ -369,6 +743,7 @@ pub struct OAuthCredential {
     oauth_client: OAuthClient,
     service: String,
     endpoints: OAuthEndpoints,
+    scoped_client_id: Option<String>,
     key: Arc<Mutex<String>>,
     token_cache: Arc<Mutex<Option<Tokens>>>,
     available_cache: Arc<Mutex<Option<bool>>>,
@@ -595,7 +970,7 @@ impl OAuthCredential {
             client_id: "test-client-id".into(),
             client_secret: Some("test-client-secret".into()),
         }
-        .keyed_for("test@example.com", MAIL_SERVICE, endpoints);
+        .keyed_for("test@example.com", MAIL_SERVICE, endpoints, None);
         *auth.token_cache.lock().unwrap() = Some(tokens);
         *auth.available_cache.lock().unwrap() = Some(true);
         auth
@@ -710,9 +1085,9 @@ impl OAuthCredential {
         if *key == email {
             return Ok(());
         }
-        if let Ok(old_entry) = Entry::new(&self.service, key.as_str()) {
+        if let Ok(old_entry) = self.entry_for(key.as_str()) {
             if let Ok(secret) = old_entry.get_password() {
-                if let Ok(new_entry) = Entry::new(&self.service, email) {
+                if let Ok(new_entry) = self.entry_for(email) {
                     new_entry.set_password(&secret).map_err(display)?;
                 }
                 let _ = old_entry.delete_credential();
@@ -726,8 +1101,16 @@ impl OAuthCredential {
         Ok(())
     }
 
+    fn entry_key_for(&self, key: &str) -> String {
+        scoped_keychain_account(key, self.scoped_client_id.as_deref())
+    }
+
+    fn entry_for(&self, key: &str) -> Result<Entry, String> {
+        Entry::new(&self.service, &self.entry_key_for(key)).map_err(display)
+    }
+
     fn entry(&self) -> Result<Entry, String> {
-        Entry::new(&self.service, &self.key()).map_err(display)
+        self.entry_for(&self.key())
     }
 }
 
@@ -772,17 +1155,20 @@ where
     E: std::error::Error + 'static,
 {
     if let oauth2::RequestTokenError::ServerResponse(response) = &error {
-        if response.error().as_ref() == "invalid_grant" {
+        if matches!(
+            response.error().as_ref(),
+            "invalid_grant" | "invalid_client" | "unauthorized_client"
+        ) {
             return AccessTokenError::ReauthenticationRequired(format!(
                 "{} OAuth returned error: {response}",
                 provider.label()
             ));
         }
     }
-    // Endpoint outages, throttling, malformed upstream responses, and
-    // configuration errors must not revoke an otherwise valid local
-    // account. Only the standard invalid_grant signal (RFC 6749 §5.2)
-    // proves that this account's refresh grant is permanently unusable.
+    // Endpoint outages, throttling, and malformed upstream responses must not
+    // revoke an otherwise valid local account. Only permanent grant/client
+    // rejections (invalid_grant, invalid_client, unauthorized_client) require
+    // re-authenticating or replacing the OAuth client.
     AccessTokenError::Transient(format!(
         "{} OAuth refresh failed: {error}",
         provider.label()
@@ -940,7 +1326,7 @@ mod tests {
     use std::collections::HashMap;
 
     fn google_app() -> OAuthApp {
-        config().google().unwrap().clone()
+        config().gmail_app_for(None).unwrap()
     }
 
     fn config() -> AuthConfig {
@@ -984,7 +1370,7 @@ mod tests {
     fn auth_with_token_url(token_url: &str) -> OAuthCredential {
         let mut endpoints = OAuthProvider::Google.mail_endpoints();
         endpoints.token_url = token_url.to_string();
-        google_app().keyed_for("test@example.com", MAIL_SERVICE, endpoints)
+        google_app().keyed_for("test@example.com", MAIL_SERVICE, endpoints, None)
     }
 
     // Deliberately does not exercise the accepting path: that would rekey
@@ -1199,18 +1585,20 @@ mod tests {
     }
 
     #[test]
-    fn only_invalid_grant_is_a_permanent_refresh_failure() {
-        let invalid_grant = oauth2::RequestTokenError::<std::io::Error, _>::ServerResponse(
-            BasicErrorResponse::new(
-                oauth2::basic::BasicErrorResponseType::InvalidGrant,
-                Some("revoked".to_string()),
-                None,
-            ),
-        );
-        assert!(matches!(
-            map_refresh_error(invalid_grant, OAuthProvider::Google),
-            AccessTokenError::ReauthenticationRequired(_)
-        ));
+    fn only_permanent_grant_or_client_errors_require_reauthentication() {
+        for err_type in [
+            oauth2::basic::BasicErrorResponseType::InvalidGrant,
+            oauth2::basic::BasicErrorResponseType::InvalidClient,
+            oauth2::basic::BasicErrorResponseType::UnauthorizedClient,
+        ] {
+            let permanent = oauth2::RequestTokenError::<std::io::Error, _>::ServerResponse(
+                BasicErrorResponse::new(err_type, Some("rejected".to_string()), None),
+            );
+            assert!(matches!(
+                map_refresh_error(permanent, OAuthProvider::Google),
+                AccessTokenError::ReauthenticationRequired(_)
+            ));
+        }
 
         let temporary = oauth2::RequestTokenError::<std::io::Error, _>::ServerResponse(
             BasicErrorResponse::new(
@@ -1321,8 +1709,153 @@ mod tests {
             .mail_account(MailProviderKind::Gmail, "work@example.com")
             .err()
             .unwrap();
-        assert!(error.contains("THREESTRANDS_GOOGLE_CLIENT_ID"), "{error}");
-        assert!(config.google().is_err());
+        assert!(error.contains("Google OAuth is not configured"), "{error}");
+        assert!(config.gmail_app_for(None).is_err());
+        assert!(config.calendar_app_for(None).is_err());
+    }
+
+    #[test]
+    fn bundled_calendar_client_cannot_be_used_for_gmail() {
+        let bundled = OAuthApp::google_with_credentials(
+            "calendar-only.apps.googleusercontent.com".into(),
+            "calendar-only-secret".into(),
+        )
+        .unwrap();
+        let config = AuthConfig::with_clients_for_test(Some(bundled), None, Vec::new());
+
+        assert!(config.has_bundled_calendar());
+        assert!(config.has_calendar_oauth());
+        assert!(!config.has_gmail_oauth());
+        assert!(config.calendar_app_for(None).is_ok());
+        assert_eq!(
+            config.calendar_app_for(None).unwrap().client_id(),
+            "calendar-only.apps.googleusercontent.com"
+        );
+        assert!(config.gmail_app_for(None).is_err());
+        assert!(config
+            .gmail_app_for(Some("calendar-only.apps.googleusercontent.com"))
+            .is_err());
+    }
+
+    #[test]
+    fn scoped_keychain_accounts_isolate_imported_clients_from_legacy_keys() {
+        assert_eq!(
+            scoped_keychain_account("alice@acme.test", None),
+            "alice@acme.test"
+        );
+        assert_eq!(
+            scoped_keychain_account("alice@acme.test", Some("client-a")),
+            "alice@acme.test|client-a"
+        );
+        assert_eq!(
+            scoped_keychain_account("alice@acme.test", Some("client-b")),
+            "alice@acme.test|client-b"
+        );
+    }
+
+    #[test]
+    fn revocation_decision_protects_shared_and_uncertain_grants_but_revokes_distinct_projects() {
+        assert!(should_revoke_google_grant(Some("client-a"), None, false));
+        assert!(!should_revoke_google_grant(
+            Some("client-a"),
+            Some("client-a"),
+            true
+        ));
+        assert!(!should_revoke_google_grant(None, Some("client-a"), true));
+        assert!(!should_revoke_google_grant(Some("client-a"), None, true));
+        assert!(should_revoke_google_grant(
+            Some("client-a"),
+            Some("client-b"),
+            true
+        ));
+    }
+
+    #[tokio::test]
+    async fn two_imported_clients_refresh_tokens_with_their_own_credentials() {
+        let requests_a = Arc::new(Mutex::new(Vec::new()));
+        let requests_b = Arc::new(Mutex::new(Vec::new()));
+        let (token_url_a, server_a) = start_token_server(
+            Router::new()
+                .route("/token", post(capture_token_request))
+                .with_state(requests_a.clone()),
+        )
+        .await;
+        let (token_url_b, server_b) = start_token_server(
+            Router::new()
+                .route("/token", post(capture_token_request))
+                .with_state(requests_b.clone()),
+        )
+        .await;
+
+        let app_a =
+            OAuthApp::google_with_credentials("client-a".into(), "secret-a".into()).unwrap();
+        let app_b =
+            OAuthApp::google_with_credentials("client-b".into(), "secret-b".into()).unwrap();
+        let config = AuthConfig::with_clients_for_test(None, None, vec![app_a, app_b]);
+
+        let mut ep_a = OAuthProvider::Google.mail_endpoints();
+        ep_a.token_url = token_url_a;
+        let cred_a = config.gmail_app_for(Some("client-a")).unwrap().keyed_for(
+            "alice@a.test",
+            MAIL_SERVICE,
+            ep_a,
+            Some("client-a".into()),
+        );
+        *cred_a.token_cache.lock().unwrap() = Some(Tokens {
+            access_token: "old-a".into(),
+            refresh_token: Some("refresh-a".into()),
+            expires_at: 0,
+        });
+
+        let mut ep_b = OAuthProvider::Google.mail_endpoints();
+        ep_b.token_url = token_url_b;
+        let cred_b = config.gmail_app_for(Some("client-b")).unwrap().keyed_for(
+            "bob@b.test",
+            MAIL_SERVICE,
+            ep_b,
+            Some("client-b".into()),
+        );
+        *cred_b.token_cache.lock().unwrap() = Some(Tokens {
+            access_token: "old-b".into(),
+            refresh_token: Some("refresh-b".into()),
+            expires_at: 0,
+        });
+
+        // Token refresh reaches the right endpoint with the right client_id & secret.
+        let _ = cred_a
+            .oauth_client
+            .exchange_refresh_token(&RefreshToken::new("refresh-a".into()))
+            .request_async(&OAuthHttp(cred_a.client.clone()))
+            .await
+            .unwrap();
+        let _ = cred_b
+            .oauth_client
+            .exchange_refresh_token(&RefreshToken::new("refresh-b".into()))
+            .request_async(&OAuthHttp(cred_b.client.clone()))
+            .await
+            .unwrap();
+
+        let captured_a = requests_a.lock().unwrap();
+        let captured_b = requests_b.lock().unwrap();
+        assert_eq!(
+            captured_a[0].get("client_id").map(String::as_str),
+            Some("client-a")
+        );
+        assert_eq!(
+            captured_a[0].get("client_secret").map(String::as_str),
+            Some("secret-a")
+        );
+        assert_eq!(
+            captured_b[0].get("client_id").map(String::as_str),
+            Some("client-b")
+        );
+        assert_eq!(
+            captured_b[0].get("client_secret").map(String::as_str),
+            Some("secret-b")
+        );
+
+        server_a.abort();
+        server_b.abort();
     }
 
     #[test]
@@ -1374,7 +1907,7 @@ mod tests {
     fn revocable(service: &str, revoke_url: &str, refresh_token: Option<&str>) -> OAuthCredential {
         let mut endpoints = OAuthProvider::Google.mail_endpoints();
         endpoints.revoke_url = revoke_url.to_string();
-        let auth = google_app().keyed_for("test@example.com", service, endpoints);
+        let auth = google_app().keyed_for("test@example.com", service, endpoints, None);
         *auth.token_cache.lock().unwrap() = Some(Tokens {
             access_token: "access-secret".into(),
             refresh_token: refresh_token.map(str::to_owned),
@@ -1530,7 +2063,7 @@ mod tests {
             client_secret: None,
             ..google_app()
         }
-        .keyed_for("test@example.com", MAIL_SERVICE, endpoints);
+        .keyed_for("test@example.com", MAIL_SERVICE, endpoints, None);
         let redirect = RedirectUrl::new("http://127.0.0.1:43210/oauth/callback".into()).unwrap();
 
         public
@@ -1808,6 +2341,9 @@ impl ImapCredential {
             StoredCredential::ImapPassword(password) => Ok(password),
             StoredCredential::GoogleOAuth(_) => {
                 Err("expected an IMAP password but found an OAuth token credential".to_string())
+            }
+            StoredCredential::GoogleOAuthClientSecret { .. } => {
+                Err("expected an IMAP password but found an OAuth client secret".to_string())
             }
         }
     }

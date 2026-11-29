@@ -188,4 +188,21 @@ describe("useCalendarAccounts", () => {
     await act(async () => { await result.current.refreshCalendars(); });
     expect(result.current.calendarsLoaded).toBe(true);
   });
+
+  it("forwards explicit OAuth client choices when adding or reconnecting calendar accounts", async () => {
+    const addCalendarAccount = vi.spyOn(mailClient, "addCalendarAccount").mockResolvedValue(work);
+    const reconnectCalendarAccount = vi.spyOn(mailClient, "reconnectCalendarAccount").mockResolvedValue(work);
+    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([work]);
+    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([]);
+    const { result } = renderHook(() => useCalendarAccounts());
+    await waitFor(() => expect(result.current.accounts).toEqual([work]));
+
+    await act(async () => {
+      await result.current.add("org-client-1");
+      await result.current.reconnect(work.email, { useDefaultClient: true });
+    });
+
+    expect(addCalendarAccount).toHaveBeenCalledWith("org-client-1");
+    expect(reconnectCalendarAccount).toHaveBeenCalledWith(work.email, { useDefaultClient: true });
+  });
 });

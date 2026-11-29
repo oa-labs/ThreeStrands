@@ -114,6 +114,7 @@ describe("IMAP account setup", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Add Account" })); });
     expect(onAdd).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Gmail" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" })); });
     expect(onAdd).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
     fireEvent.click(screen.getByRole("button", { name: "IMAP" }));

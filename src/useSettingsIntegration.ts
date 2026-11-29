@@ -50,9 +50,9 @@ export function useSettingsIntegration({
       void loadThreads(query, wasActive ? null : undefined);
     },
     removeEverywhere: removeAccountEverywhere,
-    reconnect: async (email) => {
+    reconnect: async (email, oauthClientId) => {
       try {
-        await reconnectAccount(email);
+        await reconnectAccount(email, oauthClientId);
       } finally {
         await loadThreads(query);
       }

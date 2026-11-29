@@ -53,8 +53,8 @@ jobs:
       # job, which runs on tag pushes and signs when the Azure secrets exist.
       - name: Build Windows installer
         env:
-          THREESTRANDS_GOOGLE_CLIENT_ID: ${{ inputs.release == true && secrets.THREESTRANDS_GOOGLE_CLIENT_ID || '' }}
-          THREESTRANDS_GOOGLE_CLIENT_SECRET: ${{ inputs.release == true && secrets.THREESTRANDS_GOOGLE_CLIENT_SECRET || '' }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID: ${{ inputs.release == true && secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID || '' }}
+          THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET: ${{ inputs.release == true && secrets.THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET || '' }}
         run: pnpm tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.windows.conf.json
 
       - name: Verify the installer exists

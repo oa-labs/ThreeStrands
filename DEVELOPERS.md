@@ -453,11 +453,23 @@ pnpm site:og      # re-render the social card (site/public/og.png)
 works at both the custom-domain root and `/ThreeStrands/` on GitHub Pages.
 The site tests cover both hosting paths.
 
-## Gmail OAuth credentials
+## Google OAuth credentials
 
-To connect Gmail, enable the Gmail API in a Google Cloud project, create an
-OAuth client of type **Desktop app**, and launch the native client with its
-client ID and client-secret value:
+ThreeStrands does **not** ship a bundled public Gmail OAuth client:
+
+- **Google Workspace Gmail (and Workspace Calendar):** Users or IT administrators
+  import their own Internal **Desktop app** OAuth JSON file in **Settings → Mail
+  Accounts** (or **Settings → Google Calendar**).
+- **Personal `@gmail.com` mail:** Users connect via **Gmail with an app password**
+  (IMAP/SMTP).
+- **Personal `@gmail.com` Calendar (Option B):** Official builds may optionally
+  bundle a separate Calendar-only public **Desktop app** OAuth client via
+  `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID` and
+  `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET` (Sensitive Calendar scopes only,
+  never Gmail scopes).
+
+For local development or a single-client runtime pilot, you may also launch with a
+runtime environment override (never baked into release binaries):
 
 ```sh
 THREESTRANDS_GOOGLE_CLIENT_ID="1234.apps.googleusercontent.com" \
@@ -465,13 +477,14 @@ THREESTRANDS_GOOGLE_CLIENT_SECRET="value-from-downloaded-desktop-client-json" \
 pnpm tauri dev
 ```
 
-Release builds require these same two variables and fail at build time when
-either is missing, so an installed build cannot silently lose Gmail access.
+Release builds do not require `THREESTRANDS_GOOGLE_CLIENT_ID` or
+`THREESTRANDS_GOOGLE_CLIENT_SECRET`, and `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID` /
+`THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET` are optional at build time.
 
-Google labels this value a client secret, but installed desktop applications
-are public clients and cannot keep it confidential. It is used only as a
-required token-endpoint parameter; OAuth tokens are stored in the
-operating-system keychain. Never commit the credential value.
+Google labels Desktop `client_secret` values as secrets, though installed desktop
+applications are public clients and cannot keep bundled values confidential.
+Imported Desktop client secrets and user OAuth tokens are stored in the
+operating-system keychain. Never commit real credential values.
 
 Sign-in opens the system browser and listens on a random loopback port, so
 both must be available. Token storage needs a logged-in desktop keychain

@@ -209,9 +209,9 @@ impl Database {
             }
             super::super::imap::write_settings_row(tx, email, &settings)?;
             let mut account = tx.query_row(
-                "UPDATE accounts SET provider='imap', gmail_imap_converted=1, status='connected', last_synced_at=NULL
+                "UPDATE accounts SET provider='imap', gmail_imap_converted=1, status='connected', last_synced_at=NULL, oauth_client_id=NULL
                  WHERE email=?1 RETURNING email,display_name,color,status,provider,sort_order,
-                    connected_at,last_synced_at,nickname,on_this_device",
+                    connected_at,last_synced_at,nickname,on_this_device,oauth_client_id,NULL",
                 [email], account_from_row,
             )?;
             tx.execute(

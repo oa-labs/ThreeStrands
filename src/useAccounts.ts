@@ -95,9 +95,8 @@ export function useAccounts(settingsOpen: boolean) {
     });
   }, [availableAccounts]);
 
-  const addAccount = useCallback(async () => {
-    // Gmail is the only provider the account UI offers so far.
-    await mailClient.addAccount("gmail");
+  const addAccount = useCallback(async (oauthClientId?: string) => {
+    await mailClient.addAccount("gmail", oauthClientId);
     setAuthStatus(await mailClient.googleAuthStatus());
     await refreshAccounts();
   }, [refreshAccounts]);
@@ -119,9 +118,9 @@ export function useAccounts(settingsOpen: boolean) {
 
   // Account, auth, and sync state refresh even when reconnecting fails, so a
   // cancelled or rejected sign-in still reflects the credential's real state.
-  const reconnectAccount = useCallback(async (email: string) => {
+  const reconnectAccount = useCallback(async (email: string, oauthClientId?: string) => {
     try {
-      await mailClient.reconnectAccount(email);
+      await mailClient.reconnectAccount(email, oauthClientId);
     } finally {
       await refreshAccounts();
       setAuthStatus(await mailClient.googleAuthStatus());

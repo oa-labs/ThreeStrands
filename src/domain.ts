@@ -97,6 +97,10 @@ export type CalendarAccount = {
   email: string;
   connectedAt: string;
   status: "connected" | "needs_reauth";
+  provider?: string;
+  oauthClientId?: string | null;
+  oauthClientName?: string | null;
+  oauthClientMissing?: boolean;
 };
 
 export type CalendarOption = {
@@ -1533,9 +1537,30 @@ export type FailedMutation = {
   createdAt: string;
 };
 
+export type GoogleOAuthClientSummary = {
+  clientId: string;
+  displayName: string;
+  projectId: string | null;
+  createdAt: string;
+  secretAvailable: boolean;
+  mailAccounts: string[];
+  calendarAccounts: string[];
+};
+
+export type ParsedGoogleOAuthFile = {
+  clientId: string;
+  suggestedName: string;
+  projectId: string | null;
+  alreadyExists: boolean;
+};
+
 export type AuthStatus = {
   configured: boolean;
   connected: boolean;
+  gmailConfigured?: boolean;
+  calendarConfigured?: boolean;
+  bundledCalendar?: boolean;
+  envOverride?: boolean;
 };
 
 /** A mail backend an account can authenticate and sync through. */
@@ -1752,6 +1777,9 @@ export type Account = {
    * another device synchronized in (or one disconnected here): it is listed
    * as available to set up, and stays out of the switcher and mail views. */
   onThisDevice: boolean;
+  oauthClientId?: string | null;
+  oauthClientName?: string | null;
+  oauthClientMissing?: boolean;
 };
 
 /** Inbox unread thread totals keyed by account email. Accounts with no unread mail may be omitted. */
