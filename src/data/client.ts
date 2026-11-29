@@ -669,7 +669,7 @@ const read = <T>(command: string, args?: Record<string, unknown>) =>
 const complete = <T>(command: string, args?: Record<string, unknown>) =>
   invokeWithPolicy<T>(command, args, WAIT_FOR_NATIVE_COMPLETION);
 
-const tauriClient: MailClient = {
+export const tauriClient: MailClient = {
   ...nativeCorrespondence,
   listThreads: (accountId) => read("list_threads", { accountId }),
   listAllMail: (accountId) => read("list_all_mail", { accountId }),

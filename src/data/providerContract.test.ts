@@ -1,6 +1,36 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MailClient } from "./client";
+import { tauriClient } from "./client";
 import { demoClient } from "./demoClient";
+
+// The native client is exercised against a fake backend: a recorded `invoke`
+// that answers each command by running the demo client with the arguments the
+// native client sent. A renamed command or a changed argument key then fails
+// here, which no other test would notice.
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+// Canned arguments are only as typed as the fake needs.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Args = Record<string, any>;
+const fakeBackend: Record<string, (args: Args) => Promise<unknown>> = {
+  list_threads: (a) => demoClient.listThreads(a.accountId),
+  get_thread: (a) => demoClient.getThread(a.id),
+  search_threads: (a) => demoClient.searchThreads(a.request, a.accountId),
+  create_label: (a) => demoClient.createLabel(a.request.name, a.request.accountId, a.request.folder),
+  mutate_thread: (a) => demoClient.mutateThread(a.mutation),
+  delete_label: (a) => demoClient.deleteLabel(a.id, a.accountId),
+  ai_summarize_thread: (a) => demoClient.summarizeThread(a.threadId, a.provider, a.model, a.endpoint, a.reasoning),
+};
+
+beforeEach(() => {
+  invoke.mockReset();
+  invoke.mockImplementation((command: string, args: Args = {}) => {
+    const handler = fakeBackend[command];
+    if (!handler) throw new Error(`native client invoked unexpected command "${command}"`);
+    return handler(args);
+  });
+});
 
 function providerContract(name: string, client: MailClient) {
   describe(`${name} provider contract`, () => {
@@ -51,3 +81,12 @@ function providerContract(name: string, client: MailClient) {
 }
 
 providerContract("demo", demoClient);
+providerContract("native", tauriClient);
+
+describe("client parity", () => {
+  it("gives the native and demo clients the same method names", () => {
+    const names = (client: MailClient) => Object.keys(client).sort();
+    expect(names(demoClient).length).toBeGreaterThan(250);
+    expect(names(tauriClient)).toEqual(names(demoClient));
+  });
+});
