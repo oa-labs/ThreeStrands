@@ -420,6 +420,7 @@ export function App() {
   const isTabbedMailbox = mailbox === "inbox" || mailbox === "split";
   const navigation = useMailNavigation({
     starredCount: mailboxUnreadCounts.starred ?? 0, showStarredInbox: preferences.showStarredInbox,
+    soleAccountId: accounts.length === 1 ? accounts[0]!.email : null,
     mailboxThreads, threadDetail, reader, workspaces, correspondence, splitInboxCatalog, mailbox,
     setMailbox, activeSplitInboxId, setActiveSplitInboxId, activeAccountId, setActiveAccountId,
     selectedId, setSelectedId, selectedThreadRowRef, setNotice,

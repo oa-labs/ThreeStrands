@@ -54,6 +54,8 @@ type Options = {
   activeSplitInboxId: string | null;
   setActiveSplitInboxId: Dispatch<SetStateAction<string | null>>;
   activeAccountId: string | null;
+  /** The only account on this device, if there is just one. With no account selected, its split inboxes still show. */
+  soleAccountId?: string | null;
   setActiveAccountId: Dispatch<SetStateAction<string | null>>;
   selectedId: string | null;
   setSelectedId: Dispatch<SetStateAction<string | null>>;
@@ -64,7 +66,7 @@ type Options = {
 /** Coordinates mailbox/account switches and reversible jumps into conversations. */
 export function useMailNavigation({
   mailboxThreads, threadDetail, reader, workspaces, correspondence, splitInboxCatalog, mailbox,
-  starredCount = 0, showStarredInbox = true,
+  starredCount = 0, showStarredInbox = true, soleAccountId = null,
   setMailbox, activeSplitInboxId, setActiveSplitInboxId, activeAccountId, setActiveAccountId,
   selectedId, setSelectedId, selectedThreadRowRef, setNotice,
 }: Options) {
@@ -74,14 +76,15 @@ export function useMailNavigation({
   const { rightWorkspace, setRightWorkspace } = workspaces;
   const { splitInboxes, views, loaded: splitInboxesLoaded } = splitInboxCatalog;
   // Custom routing splits belong to one account. The built-in Starred view
-  // follows the current scope, including the merged All accounts view.
+  // follows the current scope, including the merged All accounts view. With a
+  // single account, "All accounts" is that account, so its splits show too.
   const accountSplitInboxes = useMemo(
     () => {
-      const custom = (views ?? splitInboxes).filter((splitInbox) => splitInbox.accountId === activeAccountId);
+      const custom = (views ?? splitInboxes).filter((splitInbox) => splitInbox.accountId === activeAccountId || (activeAccountId === null && splitInbox.accountId === soleAccountId));
       const showStarred = showStarredInbox && (starredCount > 0 || (mailbox === "split" && activeSplitInboxId === STARRED_INBOX_ID));
       return showStarred ? [{ id: STARRED_INBOX_ID, name: "Starred" }, ...custom] : custom;
     },
-    [splitInboxes, views, activeAccountId, starredCount, showStarredInbox, mailbox, activeSplitInboxId],
+    [splitInboxes, views, activeAccountId, soleAccountId, starredCount, showStarredInbox, mailbox, activeSplitInboxId],
   );
   const activeSplitInbox = activeSplitInboxId
     ? accountSplitInboxes.find((candidate) => candidate.id === activeSplitInboxId) ?? null

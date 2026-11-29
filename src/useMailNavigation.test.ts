@@ -11,8 +11,8 @@ const noop = vi.fn();
 
 afterEach(() => localStorage.clear());
 
-function setup(initial: { count: number; enabled: boolean; account: string | null; workspace?: RightWorkspace } = { count: 0, enabled: true, account: "me@example.com" }) {
-  return renderHook(({ count, enabled, account, workspace = null }) => {
+function setup(initial: { count: number; enabled: boolean; account: string | null; workspace?: RightWorkspace; soleAccount?: string | null; views?: unknown[] } = { count: 0, enabled: true, account: "me@example.com" }) {
+  return renderHook(({ count, enabled, account, workspace = null, soleAccount = null, views }) => {
     const [mailbox, setMailbox] = useState<MailboxKind>("inbox");
     const [rightWorkspace, setRightWorkspace] = useState<RightWorkspace>(workspace);
     const [setActiveAccountId] = useState(() => vi.fn());
@@ -27,10 +27,10 @@ function setup(initial: { count: number; enabled: boolean; account: string | nul
       reader: { messageExpansionOverrides: new Map(), setMessageExpansionOverrides: noop, messageStackRef, messageRefs },
       workspaces: { rightWorkspace, setRightWorkspace },
       correspondence: { context: { openInbox: noop, openDrafts: noop, openOutbox: noop } },
-      splitInboxCatalog: { splitInboxes: [custom], loaded: true },
+      splitInboxCatalog: { splitInboxes: [custom], loaded: true, views: views as never },
       mailbox, setMailbox, activeSplitInboxId, setActiveSplitInboxId,
       activeAccountId: account, setActiveAccountId, selectedId: null, setSelectedId: noop,
-      selectedThreadRowRef, setNotice: noop, starredCount: count, showStarredInbox: enabled,
+      selectedThreadRowRef, setNotice: noop, starredCount: count, showStarredInbox: enabled, soleAccountId: soleAccount,
     });
     return { ...navigation, mailbox, activeSplitInboxId, rightWorkspace, setActiveAccountId };
   }, { initialProps: initial });
@@ -72,6 +72,28 @@ describe("automatic Starred tab navigation", () => {
     expect(result.current.mailboxTitle).toBe("Starred");
     rerender({ count: 3, enabled: false, account: null });
     expect(result.current.mailbox).toBe("inbox");
+    expect(result.current.accountSplitInboxes).toEqual([]);
+  });
+});
+
+describe("split inbox tabs without a selected account", () => {
+  it("shows a split inbox's tab when no account is selected and its account is the only one", () => {
+    const { result } = setup({ count: 0, enabled: true, account: null, soleAccount: "me@example.com" });
+    expect(result.current.accountSplitInboxes.map((tab) => tab.id)).toEqual(["work"]);
+  });
+
+  it("still shows a saved search that covers all accounts when no account is selected", () => {
+    const { result } = setup({ count: 0, enabled: true, account: null, soleAccount: "me@example.com", views: [{ ...custom, id: "saved", accountId: null }] });
+    expect(result.current.accountSplitInboxes.map((tab) => tab.id)).toEqual(["saved"]);
+  });
+
+  it("keeps another account's split inbox out of the merged view when several accounts exist", () => {
+    const { result } = setup({ count: 0, enabled: true, account: null });
+    expect(result.current.accountSplitInboxes).toEqual([]);
+  });
+
+  it("does not show a split inbox that belongs to a different account than the only one", () => {
+    const { result } = setup({ count: 0, enabled: true, account: null, soleAccount: "other@example.com" });
     expect(result.current.accountSplitInboxes).toEqual([]);
   });
 });
