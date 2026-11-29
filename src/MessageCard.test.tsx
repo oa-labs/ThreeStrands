@@ -498,7 +498,7 @@ describe("MessageCard", () => {
       const { familiarity } = reads({ ...stranger, deliveryPatterns: [] }, { ...verified, replyTo: "person@customer.example" });
       familiarity.mockImplementation(async () => ({ ...stranger, deliveryPatterns: patterns }));
       vi.spyOn(mailClient, "confirmSenderDelivery").mockImplementation(async () => {
-        patterns = [{ id: "feedback", senderEmail: "ada@example.com", replyTo: "person@customer.example", linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: "2026-10-26T12:00:00Z" }];
+        patterns = [{ id: "feedback", senderEmail: "ada@example.com", replyTo: "person@customer.example", linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: new Date(Date.now() - 86_400_000).toISOString() }];
       });
       render(<><MessageCard message={message} isExpanded {...stableProps} subject="Hello" /><TrustSection message={message} subject="Hello" bulk={false} /></>);
       fireEvent.click(await screen.findByRole("button", { name: /^Be careful: Replies go elsewhere/ }));
@@ -536,7 +536,7 @@ describe("MessageCard", () => {
         await screen.findByRole("button", { name: /^Be careful: Replies go elsewhere/ });
         await waitFor(() => expect(listen).toHaveBeenCalledWith("replicated-sync-status", expect.any(Function)));
         const refresh = vi.mocked(listen).mock.calls.at(-1)![1] as () => void;
-        familiarity.mockResolvedValue({ ...stranger, deliveryPatterns: [{ id: "feedback", senderEmail: "ada@example.com", replyTo: "person@customer.example", linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: "2026-10-26T12:00:00Z" }] });
+        familiarity.mockResolvedValue({ ...stranger, deliveryPatterns: [{ id: "feedback", senderEmail: "ada@example.com", replyTo: "person@customer.example", linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: new Date(Date.now() - 86_400_000).toISOString() }] });
         await act(async () => { refresh(); });
         await screen.findByRole("button", { name: "Forget confirmation" });
         familiarity.mockResolvedValue({ ...stranger, deliveryPatterns: [] });
@@ -596,7 +596,7 @@ describe("MessageCard", () => {
       const familiarity = { ...stranger, receivedBefore: false, firstReceivedAt: null };
       reads({ ...familiarity, deliveryPatterns: [] }, trust).familiarity.mockImplementation(async () => ({ ...familiarity, deliveryPatterns: patterns }));
       const confirm = vi.spyOn(mailClient, "confirmSenderDelivery").mockImplementation(async () => {
-        patterns = [{ id: "feedback", senderEmail: "noreply@botmd.io", replyTo: null, linkOrigins: ["http://url1106.botmd.io"], authenticated: true, sourceMessageId: message.id, confirmedAt: "2026-10-27T12:00:00Z" }];
+        patterns = [{ id: "feedback", senderEmail: "noreply@botmd.io", replyTo: null, linkOrigins: ["http://url1106.botmd.io"], authenticated: true, sourceMessageId: message.id, confirmedAt: new Date(Date.now() - 86_400_000).toISOString() }];
       });
       render(<MessageCard message={unmatched} isExpanded {...stableProps} subject="Hello" />);
       const banner = await screen.findByRole("note", { name: "Be careful" });
@@ -615,7 +615,7 @@ describe("MessageCard", () => {
       const { familiarity } = reads({ ...stranger, nameMatches: previous, deliveryPatterns: [] });
       familiarity.mockImplementation(async () => ({ ...stranger, nameMatches: previous, deliveryPatterns: patterns }));
       const confirm = vi.spyOn(mailClient, "confirmSenderDelivery").mockImplementation(async () => {
-        patterns = [{ id: "feedback", senderEmail: "hello@example.com", replyTo: null, linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: "2026-10-27T12:00:00Z" }];
+        patterns = [{ id: "feedback", senderEmail: "hello@example.com", replyTo: null, linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: new Date(Date.now() - 86_400_000).toISOString() }];
       });
       render(<MessageCard message={borrowed} isExpanded {...stableProps} subject="Hello" />);
       const banner = await screen.findByRole("note", { name: "Be careful" });

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { mailClient } from "./data/client";
 import type { MeetingContext, ScheduleEvent, WorkspaceFile } from "./domain";
@@ -11,7 +11,13 @@ import { lastEditorProps } from "./test/NoteEditorStub";
 
 vi.mock("./NoteEditor", () => import("./test/NoteEditorStub"));
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+beforeEach(() => {
+  // Mid-morning, so a meeting starting "in 10 minutes" never lands on tomorrow when the suite runs near midnight.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 10, 17, 10, 0));
+});
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); localStorage.clear(); });
 
 it("consumes the Files note jump so the Notes sidebar restores the last note", async () => {
   localStorage.clear();
