@@ -1818,6 +1818,71 @@ fn upgrading_indexes_contact_references_received_before_they_were_understood() {
 }
 
 #[test]
+fn v106_adds_the_series_column_and_reindexes_notes_without_editing_them() {
+    let db = database();
+    let occurrence = crate::note_entities::NoteReference {
+        version: 1,
+        kind: "event".into(),
+        id: "standup_1112".into(),
+        account: Some("you@example.com".into()),
+        calendar: Some("work".into()),
+        note: None,
+        contact: None,
+        series: Some("standup".into()),
+    };
+    let whole_series = crate::note_entities::NoteReference {
+        id: "standup".into(),
+        series: None,
+        ..occurrence.clone()
+    };
+    let note = db
+        .create_note(
+            "Standup notes",
+            &format!("- [Monday]({}) went well", occurrence.href().unwrap()),
+        )
+        .unwrap();
+    assert_eq!(db.note_backlinks(&whole_series).unwrap().len(), 1);
+    {
+        // The v105 shape: no series column, and links indexed without one.
+        let connection = db.test_connection().unwrap();
+        connection
+            .execute_batch(
+                "DROP INDEX note_entity_link_series;
+                 ALTER TABLE note_entity_links DROP COLUMN series;
+                 DELETE FROM note_entity_links;
+                 PRAGMA user_version=105;",
+            )
+            .unwrap();
+    }
+    {
+        let mut connection = db.test_connection().unwrap();
+        crate::schema::migrate(&mut connection).unwrap();
+        let has_series: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_entity_links') WHERE name='series')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let has_index: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='note_entity_link_series')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_series && has_index);
+    }
+    // The rebuilt index knows the series, so the note counts toward it.
+    let rows = db.note_backlinks(&whole_series).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].note_id, note.id);
+    let loaded = db.get_note(&note.id).unwrap().unwrap();
+    assert_eq!(loaded.updated_at, note.updated_at);
+    assert_eq!(loaded.body, note.body);
+}
+
+#[test]
 fn upgrading_rewrites_backlink_lines_as_text_without_changing_notes() {
     let db = database();
     let target = db.create_note("OA Monthly", "").unwrap();

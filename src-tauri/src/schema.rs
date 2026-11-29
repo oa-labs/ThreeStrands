@@ -3190,6 +3190,215 @@ mod tests {
         super::migrate(&mut connection).unwrap();
     }
 
+    /// A fully migrated database, for tests that rewind one migration's
+    /// effect and run that single step again.
+    fn migrated() -> Connection {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+    }
+
+    fn run_step(
+        connection: &mut Connection,
+        step: fn(&rusqlite::Transaction) -> Result<(), String>,
+    ) {
+        let tx = connection.transaction().unwrap();
+        step(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn table_exists(connection: &Connection, name: &str) -> bool {
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn v124_drops_the_agent_tables_and_three_settings_but_keeps_everything_else() {
+        let mut connection = migrated();
+        // The v123 shape: six agent tables with rows, plus the old settings.
+        // The inbox-agent tables v124 introduces did not exist yet.
+        connection
+            .execute_batch(
+                "DROP TABLE inbox_agent_proposals; DROP TABLE inbox_agent_runs; DROP TABLE inbox_agent_configs;
+                 CREATE TABLE agent_tasks(id TEXT PRIMARY KEY);
+                 CREATE TABLE agent_runs(id TEXT PRIMARY KEY);
+                 CREATE TABLE agent_turns(id TEXT PRIMARY KEY);
+                 CREATE TABLE agent_steps(id TEXT PRIMARY KEY);
+                 CREATE TABLE agent_artifacts(id TEXT PRIMARY KEY);
+                 CREATE TABLE agent_research(id TEXT PRIMARY KEY);
+                 INSERT INTO agent_tasks VALUES('a'); INSERT INTO agent_runs VALUES('a');
+                 INSERT INTO agent_turns VALUES('a'); INSERT INTO agent_steps VALUES('a');
+                 INSERT INTO agent_artifacts VALUES('a'); INSERT INTO agent_research VALUES('a');
+                 INSERT INTO compose_settings(key,value) VALUES
+                     ('agent_research_config','{}'),('agent_model_verified','1'),('agent_runner_enabled','1'),
+                     ('signature_default','Best, Pat'),('agent_unrelated','keep'),('undo_send_seconds','10');
+                 INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, labels_json, account_id)
+                 VALUES ('thread-a','a','Keep me','Hello','[]','2026-01-01T00:00:00Z','[]','you@example.com');
+                 INSERT INTO tasks(id,account_id,title,kind,due_kind,status,created_at,updated_at)
+                 VALUES('t1','you@example.com','Plan','action','none','open','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+        run_step(&mut connection, super::to_v124);
+        for table in [
+            "agent_tasks",
+            "agent_runs",
+            "agent_turns",
+            "agent_steps",
+            "agent_artifacts",
+            "agent_research",
+        ] {
+            assert!(!table_exists(&connection, table), "{table} should be gone");
+        }
+        let settings: Vec<String> = connection
+            .prepare("SELECT key FROM compose_settings WHERE key LIKE 'agent%' OR key IN ('signature_default','undo_send_seconds') ORDER BY key")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            settings,
+            vec!["agent_unrelated", "signature_default", "undo_send_seconds"]
+        );
+        let value: String = connection
+            .query_row(
+                "SELECT value FROM compose_settings WHERE key='signature_default'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, "Best, Pat");
+        let subject: String = connection
+            .query_row(
+                "SELECT subject FROM threads WHERE id='thread-a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(subject, "Keep me");
+        let title: String = connection
+            .query_row("SELECT title FROM tasks WHERE id='t1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "Plan");
+        // The replacement inbox-agent tables exist and are empty.
+        for table in [
+            "inbox_agent_configs",
+            "inbox_agent_runs",
+            "inbox_agent_proposals",
+        ] {
+            let rows: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
+        // Running it again is harmless.
+        run_step(&mut connection, super::to_v124);
+    }
+
+    #[test]
+    fn v90_queues_every_existing_thread_for_search_reindex_and_keeps_the_queue() {
+        let mut connection = migrated();
+        connection
+            .execute_batch(
+                "DELETE FROM pending_search_reindex;
+                 INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, labels_json, account_id)
+                 VALUES ('thread-a','a','A','one','[]','2026-01-01T00:00:00Z','[]','you@example.com'),
+                        ('thread-b','b','B','two','[]','2026-01-02T00:00:00Z','[]','you@example.com'),
+                        ('thread-c','c','C','three','[]','2026-01-03T00:00:00Z','[]','you@example.com');
+                 INSERT INTO pending_search_reindex(thread_id) VALUES ('thread-b');",
+            )
+            .unwrap();
+        run_step(&mut connection, super::to_v90);
+        let queued: Vec<String> = connection
+            .prepare("SELECT thread_id FROM pending_search_reindex ORDER BY thread_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        // Every thread once, including the one already queued.
+        assert_eq!(queued, vec!["thread-a", "thread-b", "thread-c"]);
+        let snippet: String = connection
+            .query_row(
+                "SELECT snippet FROM threads WHERE id='thread-a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            snippet, "one",
+            "the migration only queues; it rewrites nothing"
+        );
+    }
+
+    #[test]
+    fn v116_adds_the_converted_flag_off_for_existing_accounts_and_a_binding_table() {
+        let mut connection = migrated();
+        connection
+            .execute_batch(
+                "DROP TABLE split_inbox_label_bindings;
+                 ALTER TABLE accounts DROP COLUMN gmail_imap_converted;
+                 INSERT INTO accounts(email,color,status,sort_order,connected_at) VALUES
+                     ('you@example.com','#111111','connected',0,'2026-01-01T00:00:00Z'),
+                     ('work@example.org','#222222','connected',1,'2026-01-02T00:00:00Z');
+                 INSERT INTO split_inboxes(id, name, match_kind, match_value, sort_order, created_at, account_id)
+                 VALUES ('split','News','domain','news.example',0,'2026-10-01T00:00:00Z','you@example.com');",
+            )
+            .unwrap();
+        run_step(&mut connection, super::to_v116);
+        let flags: Vec<(String, i64)> = connection
+            .prepare("SELECT email, gmail_imap_converted FROM accounts ORDER BY email")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            flags,
+            vec![
+                ("work@example.org".to_string(), 0),
+                ("you@example.com".to_string(), 0)
+            ]
+        );
+        // The new table accepts a binding for the existing split inbox, only
+        // for a known provider, and follows the split when it is removed.
+        connection
+            .execute(
+                "INSERT INTO split_inbox_label_bindings(split_id, provider, source_label_id) VALUES ('split','gmail','Label_1')",
+                [],
+            )
+            .unwrap();
+        assert!(connection
+            .execute(
+                "INSERT INTO split_inbox_label_bindings(split_id, provider, source_label_id) VALUES ('split','pop3','x')",
+                [],
+            )
+            .is_err());
+        connection
+            .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM split_inboxes WHERE id='split';")
+            .unwrap();
+        let bindings: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM split_inbox_label_bindings",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bindings, 0);
+        // A database that already has the column is left alone.
+        run_step(&mut connection, super::to_v116);
+    }
+
     #[test]
     fn v125_adds_an_unplaced_board_rank_and_keeps_tasks() {
         let mut connection = Connection::open_in_memory().unwrap();

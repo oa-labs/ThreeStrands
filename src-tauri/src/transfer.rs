@@ -4794,6 +4794,79 @@ mod tests {
         }
     }
 
+    /// The export carries no credentials only because no struct field holds
+    /// one. This keeps it that way: a key whose name looks like a secret must
+    /// be added to the allow-list below, by exact path, with a reason.
+    #[test]
+    fn no_export_key_path_names_a_secret() {
+        // Exact paths that match the pattern and are not secrets. Empty today.
+        const ALLOWED: &[(&str, &str)] = &[];
+        let is_secret_name = |path: &str| {
+            let lower = path.to_ascii_lowercase();
+            ["password", "secret", "token", "apikey", "api_key"]
+                .iter()
+                .any(|needle| lower.contains(needle))
+        };
+        // `key_paths` reads only the first element of an array, and an
+        // optional key (an IMAP account's settings) may be absent from it, so
+        // feed it every element.
+        fn every_path(
+            value: &serde_json::Value,
+            prefix: &str,
+            out: &mut std::collections::BTreeSet<String>,
+        ) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, child) in map {
+                        let path = if prefix.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{prefix}.{key}")
+                        };
+                        every_path(child, &path, out);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        key_paths(item, &format!("{prefix}[]"), out);
+                        every_path(item, &format!("{prefix}[]"), out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Fully populated exports, so optional keys appear in the paths.
+        let mut paths = std::collections::BTreeSet::new();
+        for export in [
+            current_fixture_payload(),
+            payload(),
+            decrypt(fixtures::V5_CURRENT, fixtures::PASSWORD).unwrap(),
+        ] {
+            let value = serde_json::to_value(export).unwrap();
+            key_paths(&value, "", &mut paths);
+            every_path(&value, "", &mut paths);
+        }
+        assert!(
+            paths.contains("preferences.aiProvider")
+                && paths.contains("accounts[].imap.imapHost")
+                && paths.contains("accounts[].imap.pinnedFingerprints"),
+            "the paths cover preferences and IMAP settings: {paths:?}"
+        );
+        let offenders: Vec<&String> = paths
+            .iter()
+            .filter(|path| is_secret_name(path))
+            .filter(|path| !ALLOWED.iter().any(|(allowed, _)| allowed == path))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "export keys that look like secrets: {offenders:?}"
+        );
+        assert!(is_secret_name("accounts[].imap.appPassword"));
+        assert!(is_secret_name("preferences.openaiApiKey"));
+        assert!(is_secret_name("oauth_Token"));
+        assert!(is_secret_name("clientSecret"));
+    }
+
     #[test]
     fn webview_preferences_fixture_matches_the_native_transfer_preferences() {
         let fixture: serde_json::Value =
