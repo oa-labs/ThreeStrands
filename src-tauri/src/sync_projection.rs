@@ -106,12 +106,10 @@ impl Database {
                 EntityType::MailAccount => self.remove_synced_mail_account(entity_id, |key| {
                     clear_provider_credential("app.threestrands.mail", key)
                 })?,
-                EntityType::CalendarAccount => {
-                    clear_provider_credential("app.threestrands.calendar", entity_id)?;
-                    if let Err(error) = self.remove_calendar_account(entity_id) {
-                        log::warn!(target: "replicated_sync", "removing a synced calendar account failed: {error}");
-                    }
-                }
+                EntityType::CalendarAccount => self
+                    .remove_synced_calendar_account(entity_id, |key| {
+                        clear_provider_credential("app.threestrands.calendar", key)
+                    })?,
                 _ => {}
             }
         } else if let Some(payload) = payload {
@@ -348,6 +346,21 @@ impl Database {
         }
         Ok(())
     }
+
+    /// Applies a synchronized calendar-account deletion. The credential goes
+    /// first: a failure leaves the account for the retry to find. A failure
+    /// to remove the local rows is logged, not retried.
+    fn remove_synced_calendar_account(
+        &self,
+        entity_id: &str,
+        clear_credential: impl Fn(&str) -> DbResult<()>,
+    ) -> DbResult<()> {
+        clear_credential(entity_id)?;
+        if let Err(error) = self.remove_calendar_account(entity_id) {
+            log::warn!(target: "replicated_sync", "removing a synced calendar account failed: {error}");
+        }
+        Ok(())
+    }
 }
 
 #[cfg(desktop)]
@@ -527,6 +540,81 @@ mod tests {
         });
         assert!(result.is_err());
         assert!(db.get_account("Jody@Proton.me").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_synced_calendar_account_deletion_clears_its_credential_and_local_data() {
+        let db = Database::open_memory();
+        db.adopt_calendar_account("cal@example.com").unwrap();
+        db.adopt_calendar_account("keep@example.com").unwrap();
+        db.set_calendar_selection("cal@example.com", &["work".to_string()])
+            .unwrap();
+        {
+            let connection = db.test_connection().unwrap();
+            connection
+                .execute_batch(
+                    "INSERT INTO note_event_cache(account,calendar,id,start,end,body) VALUES
+                         ('cal@example.com','work','e1','2026-01-01T09:00:00Z','2026-01-01T10:00:00Z','{}'),
+                         ('keep@example.com','work','e2','2026-01-01T09:00:00Z','2026-01-01T10:00:00Z','{}');",
+                )
+                .unwrap();
+        }
+        let cleared = std::cell::RefCell::new(Vec::new());
+
+        db.remove_synced_calendar_account("cal@example.com", |key| {
+            cleared.borrow_mut().push(key.to_string());
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(cleared.into_inner(), ["cal@example.com"]);
+        let left = db
+            .list_calendar_accounts()
+            .unwrap()
+            .into_iter()
+            .map(|account| account.email)
+            .collect::<Vec<_>>();
+        assert_eq!(left, ["keep@example.com"]);
+        let connection = db.test_connection().unwrap();
+        let cached: Vec<String> = connection
+            .prepare("SELECT account FROM note_event_cache")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(cached, ["keep@example.com"]);
+        let selections: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM calendar_selections WHERE account_id='cal@example.com'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(selections, 0);
+    }
+
+    #[test]
+    fn a_failed_calendar_credential_clear_keeps_the_account_for_the_retry() {
+        let db = Database::open_memory();
+        db.adopt_calendar_account("cal@example.com").unwrap();
+        let result = db.remove_synced_calendar_account("cal@example.com", |_| {
+            Err(DatabaseError::Keychain("locked".into()))
+        });
+        assert!(result.is_err());
+        assert_eq!(db.list_calendar_accounts().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_synced_calendar_deletion_for_an_unknown_account_still_clears_its_credential() {
+        let db = Database::open_memory();
+        let cleared = std::cell::RefCell::new(Vec::new());
+        db.remove_synced_calendar_account("gone@example.com", |key| {
+            cleared.borrow_mut().push(key.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(cleared.into_inner(), ["gone@example.com"]);
     }
 
     #[test]

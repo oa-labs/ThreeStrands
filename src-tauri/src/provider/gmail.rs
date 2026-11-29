@@ -50,6 +50,10 @@ pub struct GmailClient {
     /// tests; tests point it at a loopback stand-in.
     api: Arc<str>,
     cached_identities: Vec<crate::provider::SendingIdentity>,
+    /// Tests only: when set, retry waits are recorded here instead of slept,
+    /// so the retry loop runs without real (or racy paused-clock) delays.
+    #[cfg(test)]
+    recorded_waits: Option<Arc<std::sync::Mutex<Vec<Duration>>>>,
 }
 
 #[derive(Deserialize)]
@@ -184,7 +188,19 @@ impl GmailClient {
             quota,
             api: API.into(),
             cached_identities: Vec::new(),
+            #[cfg(test)]
+            recorded_waits: None,
         }
+    }
+
+    /// Sleeps between retry attempts.
+    async fn wait(&self, delay: Duration) {
+        #[cfg(test)]
+        if let Some(recorded) = &self.recorded_waits {
+            recorded.lock().unwrap().push(delay);
+            return;
+        }
+        sleep(delay).await;
     }
 
     #[cfg(test)]
@@ -282,7 +298,7 @@ impl GmailClient {
             let response = match cloned.send().await {
                 Ok(response) => response,
                 Err(_) if attempt < retries => {
-                    sleep(retry_delay(attempt, false) + jitter()).await;
+                    self.wait(retry_delay(attempt, false) + jitter()).await;
                     attempt += 1;
                     continue;
                 }
@@ -338,7 +354,7 @@ impl GmailClient {
                     )));
                 }
                 let delay = retry_after.unwrap_or_else(|| retry_delay(attempt, false));
-                sleep(delay + jitter()).await;
+                self.wait(delay + jitter()).await;
                 attempt += 1;
                 continue;
             }
@@ -830,10 +846,18 @@ impl MailMutate for GmailClient {
 }
 
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
+    parse_retry_after(
+        response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()),
+    )
+}
+
+/// `Retry-After` in whole seconds, clamped to 1-60 s. The HTTP-date form and
+/// anything else unparseable count as absent.
+fn parse_retry_after(value: Option<&str>) -> Option<Duration> {
+    value
         .and_then(|value| value.parse::<u64>().ok())
         .map(|seconds| Duration::from_secs(seconds.clamp(1, 60)))
 }
@@ -1818,6 +1842,248 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 r#"{"error":{"message":"Invalid id value"}}"#
             ));
+        }
+    }
+
+    /// The retry loop in `send_with_retries`, driven through a scripted raw
+    /// HTTP server. Backoff waits are recorded, not slept (the client's
+    /// request timeouts make a paused tokio clock race the socket).
+    mod request_retries {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        use super::*;
+        use crate::auth::Tokens;
+
+        #[derive(Clone, Copy)]
+        enum Step {
+            /// Close the connection without answering: a transport error.
+            Drop,
+            Reply {
+                status: u16,
+                retry_after: Option<&'static str>,
+                body: &'static str,
+            },
+        }
+
+        const OK: Step = Step::Reply {
+            status: 200,
+            retry_after: None,
+            body: r#"{"messages":[]}"#,
+        };
+
+        fn failure(status: u16, retry_after: Option<&'static str>) -> Step {
+            Step::Reply {
+                status,
+                retry_after,
+                body: "{}",
+            }
+        }
+
+        /// Answers each connection with the next step, repeating the last
+        /// one once the script runs out. Returns the base URL and the number
+        /// of requests received.
+        async fn serve(script: Vec<Step>) -> (String, Arc<AtomicUsize>) {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let counter = attempts.clone();
+            tokio::spawn(async move {
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let index = counter.fetch_add(1, Ordering::SeqCst);
+                    let step = script[index.min(script.len() - 1)];
+                    let mut seen = Vec::new();
+                    let mut chunk = [0_u8; 1024];
+                    while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+                        match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(read) => seen.extend_from_slice(&chunk[..read]),
+                        }
+                    }
+                    let Step::Reply {
+                        status,
+                        retry_after,
+                        body,
+                    } = step
+                    else {
+                        continue; // dropping the stream closes it unanswered
+                    };
+                    let retry_after = retry_after
+                        .map(|value| format!("Retry-After: {value}\r\n"))
+                        .unwrap_or_default();
+                    let reply = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{retry_after}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            });
+            (base, attempts)
+        }
+
+        fn client(base: &str) -> GmailClient {
+            GmailClient::new(OAuthCredential::in_memory_for_test(
+                &format!("{base}/token"),
+                Tokens {
+                    access_token: "token".into(),
+                    refresh_token: Some("refresh".into()),
+                    expires_at: u64::MAX,
+                },
+            ))
+            .with_api_base(base)
+        }
+
+        /// A client whose retry waits are recorded instead of slept.
+        fn recording_client(base: &str) -> (GmailClient, Arc<std::sync::Mutex<Vec<Duration>>>) {
+            let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut client = client(base);
+            client.recorded_waits = Some(waits.clone());
+            (client, waits)
+        }
+
+        /// Each wait is the backoff plus under 250 ms of jitter.
+        fn assert_waits(waits: &[Duration], seconds: &[u64]) {
+            assert_eq!(waits.len(), seconds.len(), "{waits:?}");
+            for (wait, base) in waits.iter().zip(seconds) {
+                let base = Duration::from_secs(*base);
+                assert!(
+                    *wait >= base && *wait < base + Duration::from_millis(250),
+                    "waited {wait:?}, expected {base:?} plus jitter"
+                );
+            }
+        }
+
+        /// Runs one thread fetch against `script`; returns its result, the
+        /// attempts made and the waits between them.
+        async fn fetch(
+            script: Vec<Step>,
+        ) -> (ProviderResult<Vec<RawMessage>>, usize, Vec<Duration>) {
+            let (base, attempts) = serve(script).await;
+            let (client, waits) = recording_client(&base);
+            let result = client.fetch_thread("t-1").await;
+            let waits = waits.lock().unwrap().clone();
+            (result, attempts.load(Ordering::SeqCst), waits)
+        }
+
+        #[test]
+        fn retry_after_is_whole_seconds_clamped_to_one_to_sixty() {
+            let seconds = |value| parse_retry_after(Some(value)).map(|delay| delay.as_secs());
+            assert_eq!(seconds("0"), Some(1)); // below the floor
+            assert_eq!(seconds("1"), Some(1)); // exact lower limit
+            assert_eq!(seconds("7"), Some(7)); // inside
+            assert_eq!(seconds("60"), Some(60)); // exact upper limit
+            assert_eq!(seconds("61"), Some(60)); // above the ceiling
+            assert_eq!(seconds("999999999999"), Some(60));
+            for unusable in ["soon", "-5", "1.5", "", "Wed, 21 Oct 2026 07:28:00 GMT"] {
+                assert_eq!(seconds(unusable), None, "{unusable:?}");
+            }
+            assert_eq!(parse_retry_after(None), None);
+        }
+
+        #[tokio::test]
+        async fn a_server_error_is_retried_after_the_backoff_and_then_succeeds() {
+            let (result, attempts, waits) = fetch(vec![failure(503, None), OK]).await;
+            assert!(result.is_ok());
+            assert_eq!(attempts, 2);
+            assert_waits(&waits, &[1]);
+        }
+
+        #[tokio::test]
+        async fn retries_run_out_after_five_attempts_and_surface_the_last_error() {
+            let (result, attempts, waits) = fetch(vec![failure(500, None)]).await;
+            assert_eq!(attempts, 5, "one try plus RETRIES retries");
+            match result {
+                Err(ProviderError::RetryableServer(detail)) => {
+                    assert!(detail.contains("500"), "{detail}")
+                }
+                other => panic!("expected RetryableServer, got {other:?}"),
+            }
+            assert_waits(&waits, &[1, 2, 4, 8]);
+        }
+
+        #[tokio::test]
+        async fn the_wait_follows_retry_after_clamped_to_one_to_sixty_seconds() {
+            for (header, expected) in [
+                ("0", 1),
+                ("1", 1),
+                ("7", 7),
+                ("60", 60),
+                ("61", 60),
+                ("3600", 60),
+            ] {
+                let (result, attempts, waits) = fetch(vec![failure(503, Some(header)), OK]).await;
+                assert!(result.is_ok(), "{header}");
+                assert_eq!(attempts, 2, "{header}");
+                assert_waits(&waits, &[expected]);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_missing_or_garbage_retry_after_falls_back_to_the_doubling_backoff() {
+            for header in [None, Some("soon")] {
+                let (result, attempts, waits) =
+                    fetch(vec![failure(503, header), failure(503, header), OK]).await;
+                assert!(result.is_ok(), "{header:?}");
+                assert_eq!(attempts, 3, "{header:?}");
+                assert_waits(&waits, &[1, 2]);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_dropped_connection_is_retried_and_then_succeeds() {
+            let (result, attempts, waits) = fetch(vec![Step::Drop, OK]).await;
+            assert!(result.is_ok());
+            assert_eq!(attempts, 2);
+            assert_waits(&waits, &[1]);
+        }
+
+        #[tokio::test]
+        async fn transport_errors_that_never_clear_surface_as_transient_after_all_retries() {
+            let (result, attempts, waits) = fetch(vec![Step::Drop]).await;
+            assert_eq!(attempts, 5);
+            assert!(matches!(result, Err(ProviderError::TransientTransport(_))));
+            assert_waits(&waits, &[1, 2, 4, 8]);
+        }
+
+        #[tokio::test]
+        async fn a_history_404_is_an_invalid_cursor_without_retrying() {
+            let (base, attempts) = serve(vec![failure(404, None)]).await;
+            let (client, waits) = recording_client(&base);
+            let result = client.poll(&SyncCursor::new("12345")).await;
+            assert!(matches!(result, Err(ProviderError::InvalidCursor)));
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
+            assert!(waits.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_404_outside_history_is_not_found_without_retrying() {
+            let (result, attempts, waits) = fetch(vec![failure(404, None)]).await;
+            assert!(matches!(result, Err(ProviderError::NotFound)));
+            assert_eq!(attempts, 1);
+            assert!(waits.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_request_that_must_not_be_replayed_is_sent_once_whatever_the_failure() {
+            for step in [failure(503, Some("1")), failure(429, None), Step::Drop] {
+                let (base, attempts) = serve(vec![step, OK]).await;
+                let (client, waits) = recording_client(&base);
+                let request = client
+                    .request(Method::POST, format!("{base}/labels"))
+                    .await
+                    .unwrap();
+                let result = client.send_without_replay(request).await;
+                assert!(result.is_err());
+                assert_eq!(attempts.load(Ordering::SeqCst), 1);
+                assert!(waits.lock().unwrap().is_empty());
+            }
         }
     }
 
