@@ -518,7 +518,7 @@ describe("MessageCard", () => {
       const { familiarity } = reads({ ...stranger, deliveryPatterns: [] }, { ...verified, replyTo: "person@customer.example" });
       familiarity.mockImplementation(async () => ({ ...stranger, deliveryPatterns: patterns }));
       vi.spyOn(mailClient, "confirmSenderDelivery").mockImplementation(async () => {
-        patterns = [{ id: "feedback", senderEmail: "ada@example.com", replyTo: "person@customer.example", linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: "2026-10-26T12:00:00Z" }];
+        patterns = [{ id: "feedback", senderEmail: "ada@example.com", replyTo: "person@customer.example", linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: new Date(Date.now() - 86_400_000).toISOString() }];
       });
       render(<><MessageCard message={message} isExpanded {...stableProps} subject="Hello" /><TrustSection message={message} subject="Hello" bulk={false} /></>);
       fireEvent.click(await screen.findByRole("button", { name: /^Be careful: Replies go elsewhere/ }));
