@@ -230,7 +230,7 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 - Removing a mail account now deletes everything ThreeStrands kept for it on your computer, including its drafts, messages waiting in the **Outbox**, attachments you opened, and older backup copies of your mail. **Remove on all devices** clears the same from your other devices.
 - Clicking the message body shows the text cursor, including right after attaching a file.
 - Event details now offers **Open Note** when the meeting already has a linked note. Calendar note actions open that note instead of offering to add the meeting again.
-- Names, email addresses, and subjects that **Add Note**, **Add to Note**, and contact links write into a note no longer show stray backslashes, such as `kim\.peters@wolfe\.com`.
+- Names, email addresses, and subjects that **Add Note**, **Add to Note**, and contact links write into a note no longer show stray backslashes, such as `kim\.peters@example\.org`.
 - Pasting formatted text from an email or web page into a note no longer leaves codes such as `&#x20;` and `&#xA0;` where spaces were.
 - **Backlinks** in Notes now show the linking line as you'd read it, such as "3:00 pm met with Dana for OA Monthly", instead of its raw link text.
 - In **Settings**, the "Changes save automatically" note and the **Help** link now line up at the top of each page.
