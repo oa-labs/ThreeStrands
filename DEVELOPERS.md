@@ -40,6 +40,11 @@ dependencies. To run a subset, pass a file path or name filter, for example
 `pnpm test apps/mobile`. Use `pnpm test:watch` for watch mode and
 `pnpm test:coverage` for the Vitest coverage reports.
 
+CI runs `pnpm lint` and the TypeScript checks on every pull request, along
+with the unit and Rust tests. It does not run `pnpm test:e2e`: the Playwright
+suite is a local check. Run it before handing over any change to compose,
+triage, or email rendering.
+
 Rust code is formatted with `rustfmt`, and CI rejects unformatted code. The
 root workspace excludes `src-tauri`, so format both:
 

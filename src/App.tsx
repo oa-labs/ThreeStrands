@@ -393,13 +393,6 @@ export function App() {
   };
   const inboxAgents = useInboxAgents(activeAccountId, settingsOpen);
   const resolveInboxProposal = inboxAgents.resolveProposal;
-  const openAssistantTask = (id: string) => {
-    void mailClient.listTasks().then(list => {
-      const task = list.find(t => t.id === id);
-      if (!task) { setNotice({ message: "The personal task is no longer available" }); return; }
-      setRightWorkspace("tasks"); setTaskEditor({ kind: "edit", task });
-    }).catch(reason => setNotice({ message: errorMessage(reason) }));
-  };
   const { openTaskThreadIds, taskRevision, setTaskRevision, refreshTaskIndicators } = useTaskIndicators(activeAccountId);
   const senderRuleCatalog = useSenderRules();
   // A linked send finishes its task natively once the message leaves.
@@ -1075,6 +1068,13 @@ export function App() {
     }
   }, [inboxAgents, setNotice, setTaskEditor]);
 
+  const openAssistantTask = useCallback((id: string) => {
+    void mailClient.listTasks().then(list => {
+      const task = list.find(t => t.id === id);
+      if (!task) { setNotice({ message: "The personal task is no longer available" }); return; }
+      setRightWorkspace("tasks"); setTaskEditor({ kind: "edit", task });
+    }).catch(reason => setNotice({ message: errorMessage(reason) }));
+  }, [setNotice, setRightWorkspace, setTaskEditor]);
   const reopenAssistantTask = useCallback(async (proposal: InboxAgentProposal, taskId: string) => {
     try {
       await mailClient.setTaskStatus(taskId, "open", "user");

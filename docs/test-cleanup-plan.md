@@ -1,7 +1,7 @@
 # Test suite cleanup plan
 
-**Status:** Not started. Based on an audit of the whole suite on 2026-11-29 at
-commit `db78624a`.
+**Status:** Chunks 1–3 landed. Chunks 4 and 5 in progress. Based on an audit
+of the whole suite on 2026-11-29 at commit `db78624a`.
 
 This plan turns that audit into chunks of work. Each chunk is one branch, sized
 to land on its own, and ordered so the risky items go first. Follow the
@@ -58,10 +58,10 @@ The work below is mostly targeted:
 
 | # | Chunk | Why | Size | Status |
 | --- | --- | --- | --- | --- |
-| 1 | [Production bugs found by the audit](#1-production-bugs-found-by-the-audit) | security and correctness | S | ☐ |
-| 2 | [Tests that will start failing](#2-tests-that-will-start-failing) | first failure about 2027-02-12 | S | ☐ |
-| 3 | [Personal data in fixtures](#3-personal-data-in-fixtures) | privacy | XS | ☐ |
-| 4 | [CI coverage and the command contract](#4-ci-coverage-and-the-command-contract) | suites that never run | M (needs decisions) | ☐ |
+| 1 | [Production bugs found by the audit](#1-production-bugs-found-by-the-audit) | security and correctness | S | ☑ |
+| 2 | [Tests that will start failing](#2-tests-that-will-start-failing) | first failure about 2027-02-12 | S | ☑ |
+| 3 | [Personal data in fixtures](#3-personal-data-in-fixtures) | privacy | XS | ☑ |
+| 4 | [CI coverage and the command contract](#4-ci-coverage-and-the-command-contract) | suites that never run | M (decided) | ☐ |
 | 5 | [Test hygiene and run noise](#5-test-hygiene-and-run-noise) | false passes, warnings | S | ☐ |
 | 6 | [Data-safety coverage (frontend)](#6-data-safety-coverage-frontend) | untested failure paths | M | ☐ |
 | 7 | [Data-safety coverage (Rust)](#7-data-safety-coverage-rust) | retries, migrations | M | ☐ |
@@ -160,8 +160,10 @@ code or fixtures.
 
 ## 4. CI coverage and the command contract
 
-**Needs your decisions first.** An agent must not change workflows without
-your direction.
+**Decided on 2026-11-29:** add `pnpm lint` and the TypeScript checks (app and
+site) as a pull-request workflow. Keep `pnpm test:e2e` local-only and say so
+in DEVELOPERS.md. Keep the script tests on release tags only. No macOS
+pull-request job. The decisions below are kept for context.
 
 Gaps found in `.github/workflows/`:
 
