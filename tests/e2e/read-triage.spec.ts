@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { addGmailAccount, connectCalendar } from "./googleOAuth";
 
 const threadOptions = (page: import("@playwright/test").Page) => page.getByRole("listbox").getByRole("option");
 
@@ -479,8 +480,7 @@ test("switches accounts from the keyboard and palette, and disconnecting one lea
   const settings = page.getByRole("dialog", { name: "Settings" });
   await expect(settings).toBeVisible();
   await settings.getByRole("button", { name: "Mail Accounts", exact: true }).click();
-  await settings.getByRole("button", { name: "Add Account" }).click();
-  await settings.getByRole("button", { name: "Gmail", exact: true }).click();
+  await addGmailAccount(settings);
   await expect(settings.locator(".accounts-list > li")).toHaveCount(2);
   await page.keyboard.press("Escape");
   await expect(settings).not.toBeVisible();
@@ -591,8 +591,7 @@ test("saves an independent sender name for each account", async ({ page }) => {
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Mail Accounts", exact: true }).click();
-  await settings.getByRole("button", { name: "Add Account" }).click();
-  await settings.getByRole("button", { name: "Gmail", exact: true }).click();
+  await addGmailAccount(settings);
 
   const personalName = settings.getByRole("textbox", { name: "Sender name for demo@example.com" });
   await personalName.fill("Sam Rivera");
@@ -620,8 +619,7 @@ test("reorders navbar accounts by dragging their icons", async ({ page }) => {
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Mail Accounts", exact: true }).click();
-  await settings.getByRole("button", { name: "Add Account" }).click();
-  await settings.getByRole("button", { name: "Gmail", exact: true }).click();
+  await addGmailAccount(settings);
   await page.keyboard.press("Escape");
 
   const rail = page.getByRole("radiogroup", { name: "Filter by account" });
@@ -698,8 +696,7 @@ test("prompts to connect a Gmail account when none are connected", async ({ page
   await expect(page.getByText("Add a Gmail account or any IMAP mail server, such as Proton Mail Bridge, to start syncing mail.")).toBeVisible();
   await page.getByRole("button", { name: "Add Account" }).click();
   await expect(settings).toBeVisible();
-  await settings.getByRole("button", { name: "Add Account" }).click();
-  await settings.getByRole("button", { name: "Gmail", exact: true }).click();
+  await addGmailAccount(settings);
   await expect(settings.locator(".accounts-list > li")).toHaveCount(1);
 });
 
@@ -1152,8 +1149,7 @@ test("a Brief's offered slots reach calendar checks and a reply without a meetin
   await page.getByRole("button",{name:/^Settings \((⌘|Ctrl\+),\)$/}).click();
   const settings = page.getByRole("dialog",{name:"Settings"});
   await settings.getByRole("button",{name:"Calendar Accounts",exact:true}).click();
-  await settings.getByRole("button",{name:"Connect Calendar",exact:true}).click();
-  await expect(settings.getByRole("button",{name:"Connect Calendar",exact:true})).toBeEnabled();
+  await connectCalendar(settings);
   await settings.getByRole("button",{name:"Close",exact:true}).click();
   const context = page.getByRole("complementary",{name:"Conversation context"});
   const get = context.getByRole("button",{name:/^(Get Brief|Refresh brief)$/});
