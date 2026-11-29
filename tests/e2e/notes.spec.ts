@@ -286,7 +286,9 @@ test("round note tasks reach Tasks while square checklists stay in their note", 
   await expect(tasks.locator("strong").filter({ hasText: "Shopping only here" })).toHaveCount(0);
   await page.getByRole("radio", { name: /^demo@example.com/ }).click();
   await expect(tasks).toBeVisible();
-  await expect(tasks.locator("strong").filter({ hasText: "Send the proposal" })).toHaveCount(0);
+  // Notes belong to no single account, so their tasks stay visible under any account scope.
+  await expect(tasks.locator("strong").filter({ hasText: "Send the proposal" })).toBeVisible();
+  await expect(tasks.locator("strong").filter({ hasText: "Shopping only here" })).toHaveCount(0);
   await page.getByRole("radio", { name: /All [Aa]ccounts/ }).click();
   await expect(tasks.locator("strong").filter({ hasText: "Send the proposal" })).toBeVisible();
   await tasks.getByRole("button", { name: "Complete Send the proposal" }).click();
