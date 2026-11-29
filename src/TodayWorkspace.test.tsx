@@ -15,8 +15,6 @@ import type { Account, CalendarAccount, CalendarOption, ContactProfile, DailyPla
 import { HOUR_HEIGHT } from "./calendarTime";
 import { ICON_SIZE } from "./iconSizes";
 import type { WorkingHours } from "./todayInsights";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import postcss from "postcss";
 import { nextMeeting, TodayWorkspace } from "./TodayWorkspace";
 import { DAY_VIEW_LABEL_ROOM_PX } from "./TodayDayView";
@@ -26,6 +24,7 @@ import { formatClockTime } from "./agendaEvents";
 import { readDayChoice, TODAY_DAY_KEY } from "./todayDayChoice";
 import { writeTodayBackdrop } from "./backdropPreference";
 import type { CreatedScheduleEvent, DoneNote, SentInRange } from "./domain";
+import { readStylesheet } from "./test/readStylesheet";
 
 vi.mock("./NoteEditor", () => import("./test/NoteEditorStub"));
 vi.mock("./refreshSyncedData", () => ({ refreshSyncedData: vi.fn(async () => {}) }));
@@ -1479,7 +1478,7 @@ describe("TodayWorkspace", () => {
       fireEvent.click(sync);
       expect(sync).not.toHaveAttribute("data-selected");
       // In Today, an unanswered invitation is filled, and only data-selected rings a block.
-      const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+      const css = postcss.parse(readStylesheet("src/styles.css"));
       const rules = new Map<string, string>();
       css.walkRules(/^\.today-day-view \.calendar-schedule-event\[/, (rule) => { rules.set(rule.selector, rule.toString()); });
       expect(rules.get(".today-day-view .calendar-schedule-event[data-past=\"true\"]")).toContain("opacity: var(--opacity-dimmed)");
@@ -1541,7 +1540,7 @@ describe("TodayWorkspace", () => {
       // The fallback agenda's rows can't be dragged; its meetings keep Prepare and Add Note.
       expect(await within(agenda).findByText("Design sync")).toBeInTheDocument();
 
-      const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+      const css = postcss.parse(readStylesheet("src/styles.css"));
       const hidden: string[] = [];
       const clipping: string[] = [];
       css.walkRules((rule) => rule.walkDecls("overflow", (declaration) => {

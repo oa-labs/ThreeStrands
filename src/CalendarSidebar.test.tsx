@@ -1,6 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { readFileSync } from "node:fs";
 import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -8,6 +7,7 @@ import { CALENDAR_SCROLL_TOP_KEY, CalendarSidebar, EventViewer, eventCalendarLab
 import { mailClient } from "./data/client";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { UPCOMING_MEETING_DAYS } from "./ContactMeetings";
+import { readStylesheet } from "./test/readStylesheet";
 
 /**
  * Schedule requests for a single day, excluding the context panel's
@@ -21,7 +21,7 @@ function dayRequests(listEvents: { mock: { calls: [string, string, string][] } }
 /** Declarations of the stylesheet rules that list exactly this selector. */
 function declarations(selector: string) {
   const found: Record<string, string> = {};
-  postcss.parse(readFileSync("src/styles.css", "utf8")).walkRules((rule) => {
+  postcss.parse(readStylesheet("src/styles.css")).walkRules((rule) => {
     if (rule.selectors.includes(selector)) rule.walkDecls((declaration) => { found[declaration.prop] = declaration.value; });
   });
   return found;

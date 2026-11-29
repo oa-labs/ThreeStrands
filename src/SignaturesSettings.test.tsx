@@ -9,11 +9,10 @@ import { readSignatureEditor, sanitizeSignatureHtml, signatureDefaultsKey, type 
 import type { Account } from "./domain";
 import DOMPurify from "dompurify";
 import postcss from "postcss";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import * as signatureImport from "./signatureImport";
 import { loadSignatureEditorImages } from "./signatureEditorImages";
 import { EMAIL_IMAGE_LIMITS, SIGNATURE_LIMITS } from "./emailRenderingPolicy";
+import { readStylesheet } from "./test/readStylesheet";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const signature: Signature = { id: "work", name: "Work", html: "<p>Alex</p>", text: "Alex" };
@@ -280,7 +279,7 @@ describe("signature settings", () => {
 
   it("stretches both groups across the panel instead of the settings section's content-sized default", () => {
     const rules: Record<string, string>[] = [];
-    postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")).walkRules((rule) => {
+    postcss.parse(readStylesheet("src/styles.css")).walkRules((rule) => {
       if (rule.selector !== ".signatures-settings.settings-section") return;
       const declarations: Record<string, string> = {}; rule.walkDecls((decl) => { declarations[decl.prop] = decl.value; }); rules.push(declarations);
     });

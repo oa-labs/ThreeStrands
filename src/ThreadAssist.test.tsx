@@ -523,11 +523,12 @@ describe("ThreadAssist", () => {
   it("shows a non-retryable error verbatim without Try Again or technical details", () => {
     const onRun = vi.fn();
     const message = "AI briefs are disabled for this account";
-    const { container } = render(<ThreadAssist {...props({ onRun, error: message })} />);
+    render(<ThreadAssist {...props({ onRun, error: message })} />);
     expect(screen.getByRole("alert")).toHaveTextContent(message);
     expect(screen.queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();
     expect(screen.queryByText("Technical details")).not.toBeInTheDocument();
-    expect(container.querySelector(".action-analysis-error-details")).toBeNull();
+    // The technical details sit in a disclosure, which is a group.
+    expect(within(screen.getByRole("alert")).queryByRole("group")).not.toBeInTheDocument();
     expect(onRun).not.toHaveBeenCalled();
   });
 
@@ -568,9 +569,12 @@ describe("ThreadAssist", () => {
     expect(screen.getByText("Please set up the website by Friday.")).toBeInTheDocument();
     expect(screen.getByText(/^client@example\.com · /)).toBeInTheDocument();
     expect(screen.queryByText(/confidence/i)).not.toBeInTheDocument();
-    expect(document.querySelector(".proposal-uncertain")).toBeNull();
+    // An uncertainty note would read as one of these (see the uncertainty test below).
+    expect(uncertaintyNote(taskProposal)).toBeNull();
+    expect(screen.queryByText(/Some details may be wrong|not stated|Unclear/)).not.toBeInTheDocument();
     // One way to add the task, which opens its review; Edit and Dismiss wait in ⋯ as on a meeting.
     const card = screen.getByText("Set up the website").closest("article") as HTMLElement;
+    // With no action row, the only buttons are the menu and the calendar setup link.
     expect(within(card).getAllByRole("button").map((button) => button.textContent)).toEqual(["", "Add Task…"]);
     fireEvent.click(within(card).getByRole("button", { name: "Add Task…" }));
     expect(onReview).toHaveBeenCalledWith(0, taskProposal, "accept");
@@ -649,7 +653,7 @@ describe("ThreadAssist", () => {
     render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [meeting] } })} />);
 
     expect(screen.getByText("Time not specified")).toBeVisible();
-    expect(document.querySelector(".proposal-time-language")).toBeNull();
+    expect(screen.queryByLabelText(/^From the email: /)).not.toBeInTheDocument();
     const evidence = screen.getByText("From the email");
     fireEvent.click(evidence);
     expect(evidence.closest("details")).toHaveAttribute("open");
@@ -925,6 +929,7 @@ describe("ThreadAssist", () => {
     };
     render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [meeting] } })} />);
     expect(screen.getByText("December 9th")).toBeInTheDocument();
+    expect(screen.getByLabelText("From the email: December 9th")).toBeInTheDocument();
     expect(screen.getByText("Microsoft Teams").closest(".proposal-detail")?.querySelector("svg")).not.toBeNull();
     const people = screen.getByText(/Joshua Dadeboe/);
     expect(people).toHaveTextContent(/^Joshua Dadeboe, Ana Rivera,? and Smith, Jr\.$/);
@@ -933,7 +938,8 @@ describe("ThreadAssist", () => {
     const card = people.closest("article") as HTMLElement;
     expect(within(card).queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
-    expect(card.querySelector(".proposal-actions")).toBeNull();
+    // With no action row, the only buttons are the menu and the calendar setup link.
+    expect(within(card).getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual(["More actions", "Calendar Settings"]);
     fireEvent.click(within(card).getByRole("button", { name: "More actions" }));
     expect(within(card).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Edit", "Dismiss"]);
     // The email's time words open the excerpt they came from, right under the title.
@@ -1007,6 +1013,7 @@ describe("ThreadAssist", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent("The AI's response couldn't be read. Try again, or choose a different model in AI settings.");
     expect(screen.getByText("The AI provider returned malformed thread brief JSON")).toBeInTheDocument();
+    expect(within(screen.getByRole("alert")).getByRole("group")).toHaveTextContent("Technical details");
     expect(screen.queryByRole("button", { name: "Get Brief" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
     expect(onRun).toHaveBeenCalledWith(false);

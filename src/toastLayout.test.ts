@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import postcss, { type Rule } from "postcss";
 import { describe, expect, it } from "vitest";
+import { readStylesheet } from "./test/readStylesheet";
 
-const source = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+const source = readStylesheet("src/styles.css");
 const css = postcss.parse(source);
 const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
 

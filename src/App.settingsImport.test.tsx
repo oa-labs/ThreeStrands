@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./userPreferences", async (importOriginal) => {
   const original = await importOriginal<typeof import("./userPreferences")>();
@@ -15,6 +15,11 @@ import { applySettingsImport, previewSettingsImport } from "./userPreferences";
 import { holdRecoveryPhrase, pendingRecoveryPhrase } from "./RecoveryPhraseDialog";
 
 describe("settings import navigation", () => {
+  // Settings is lazy-loaded. Warm the module cache so opening it is not a cold import.
+  beforeAll(async () => {
+    await import("./SettingsPanel");
+  });
+
   beforeEach(() => {
     localStorage.clear();
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
@@ -23,7 +28,9 @@ describe("settings import navigation", () => {
         transformCallback: vi.fn(() => 1),
         unregisterCallback: vi.fn(),
         // Font lookup is cached per module, so answer it with a real list.
-        invoke: vi.fn(async (command: string) => (command === "list_system_font_families" ? [] : 1)),
+        invoke: vi.fn(async (command: string) => (
+          command === "list_system_font_families" || command === "take_pending_mail_links" ? [] : 1
+        )),
       },
     });
     Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
@@ -85,8 +92,7 @@ describe("settings import navigation", () => {
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
 
     fireEvent.click(screen.getByRole("button", { name: "Settings (Ctrl+,)" }));
-    // Settings is lazy-loaded; the first import can outlast the default wait on slow CI runners.
-    const dialog = await screen.findByRole("dialog", { name: "Settings" }, { timeout: 10_000 });
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Data Transfer" }));
 
     const dataTransfer = within(dialog).getByRole("region", { name: "Data transfer" });
@@ -124,7 +130,9 @@ describe("settings section keyboard navigation", () => {
         transformCallback: vi.fn(() => 1),
         unregisterCallback: vi.fn(),
         // Font lookup is cached per module, so answer it with a real list.
-        invoke: vi.fn(async (command: string) => (command === "list_system_font_families" ? [] : 1)),
+        invoke: vi.fn(async (command: string) => (
+          command === "list_system_font_families" || command === "take_pending_mail_links" ? [] : 1
+        )),
       },
     });
     Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {

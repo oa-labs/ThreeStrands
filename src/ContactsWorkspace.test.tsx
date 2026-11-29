@@ -1411,6 +1411,10 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.renameContactGroup).mockResolvedValueOnce({...board,name:"Directors"}).mockRejectedValueOnce(new Error("A group named “Family” already exists"));
       groupsView();
       const name=await screen.findByRole("textbox",{name:"Group Name"});
+      // The workspace reloads its list on a 120 ms debounce, and that reload clears the error banner when it
+      // starts. Let it finish first, or under load it can wipe the rename error this test waits to see.
+      await waitFor(()=>expect(mailClient.listContactProfiles).toHaveBeenCalledWith("",500,undefined));
+      await act(async()=>{});
       // Enter-to-blur is covered directly in ContactGroupViews.test.tsx.
       // Keep this async workspace test focused on persistence and recovery.
       await waitFor(() => expect(name).toBeEnabled());

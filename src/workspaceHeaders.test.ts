@@ -2,8 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import postcss from "postcss";
 import { describe, expect, it } from "vitest";
+import { readStylesheet } from "./test/readStylesheet";
 
-const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+const css = postcss.parse(readStylesheet("src/styles.css"));
 const headers = [
   ".thread-header",
   ".calendar-week-header",

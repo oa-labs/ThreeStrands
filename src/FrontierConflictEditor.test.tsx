@@ -1,9 +1,8 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FrontierConflictEditor, type FrontierConflict } from "./FrontierConflictEditor";
+import { readStylesheet } from "./test/readStylesheet";
 
 const conflict: FrontierConflict = {
   entityType: "task",
@@ -73,7 +72,7 @@ describe("FrontierConflictEditor", () => {
 
     // jsdom does not calculate widths, so guard the CSS rules that prevent
     // fieldset intrinsic sizing and unbroken JSON from widening the panel.
-    const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+    const css = postcss.parse(readStylesheet("src/styles.css"));
     const declaration = (selector: string, property: string) => {
       let value: string | undefined;
       css.walkRules(selector, (rule) => {

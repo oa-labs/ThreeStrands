@@ -5,9 +5,8 @@ import * as replicatedSync from "./replicatedSync";
 import { mailClient } from "./data/client";
 import type { Account } from "./domain";
 import type { ComponentProps } from "react";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import postcss from "postcss";
+import { readStylesheet } from "./test/readStylesheet";
 
 const account: Account = {
   email: "me@example.com",
@@ -119,7 +118,7 @@ describe("mail account settings", () => {
   });
 
   it("styles provider badges like Connected while keeping reconnect status distinct", () => {
-    const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+    const css = postcss.parse(readStylesheet("src/styles.css"));
     function badgeStyles(selectors: string[]) {
       const styles: Record<string, string> = {};
       css.walkRules((rule) => {
@@ -238,7 +237,7 @@ describe("mail account settings", () => {
     // The color is picked from the avatar itself, not a separate swatch.
     expect(card.querySelector(".account-card-avatar input[type=\"color\"]")).toBe(screen.getAllByLabelText(`Color for ${account.email}`)[0]);
 
-    const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+    const css = postcss.parse(readStylesheet("src/styles.css"));
     const decls: Record<string, Record<string, string>> = {};
     css.walkRules((rule) => {
       for (const selector of rule.selectors) {
@@ -370,7 +369,7 @@ describe("accounts on other devices", () => {
     expect(row).toHaveClass("account-card-row");
     expect(row.querySelector(".account-provider-badge")).toHaveTextContent("Gmail");
 
-    const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+    const css = postcss.parse(readStylesheet("src/styles.css"));
     const decls: Record<string, Record<string, string>> = {};
     css.walkRules((rule) => {
       for (const selector of rule.selectors) {

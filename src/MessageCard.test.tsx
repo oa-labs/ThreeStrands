@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import postcss from "postcss";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
@@ -15,6 +13,7 @@ import { queuedMessage } from "./queuedReplies";
 import { MessageCard } from "./MessageCard";
 import { TrustSection } from "./SenderSections";
 import { threadTextIndex } from "./threadTextIndex";
+import { readStylesheet } from "./test/readStylesheet";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(vi.fn()) }));
 
@@ -53,10 +52,18 @@ const stableProps = {
   onNotice: vi.fn(),
 };
 
+async function advanceFakeClock(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
 describe("MessageCard", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    // Spies from vi.spyOn would otherwise leak into later tests. Restore them
+    // before the fake clock goes, so a restored timer is not reinstated.
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("skips re-parsing its message when the parent re-renders for unrelated state", () => {
@@ -424,9 +431,10 @@ describe("MessageCard", () => {
       expect(sender.closest(".message-card")).not.toContainElement(card);
 
       // Leaving the name gives the pointer a moment to cross into the card.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
       fireEvent.mouseLeave(sender.parentElement!);
       fireEvent.mouseEnter(card);
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await advanceFakeClock(200);
       expect(screen.getByRole("group", { name: "Contact card for Ada Lovelace" })).toBeInTheDocument();
       fireEvent.mouseLeave(card);
       await waitFor(() => expect(screen.queryByRole("group", { name: "Contact card for Ada Lovelace" })).not.toBeInTheDocument());
@@ -469,7 +477,7 @@ describe("MessageCard", () => {
 
   describe("trust beside the sender", () => {
     it("wraps full warning titles and descriptions within the sender hover card", () => {
-      const css = postcss.parse(readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"));
+      const css = postcss.parse(readStylesheet("src/styles.css"));
       for (const part of ["title", "detail"]) {
         const styles: Record<string, string> = {};
         const selectors = [`.context-row-${part}`, `.message-trust-card .context-row-${part}`];
@@ -682,8 +690,9 @@ describe("MessageCard", () => {
       const badge = await screen.findByRole("button", { name: /^Be careful: Link looks like partner\.example/ });
       fireEvent.click(badge);
       expect(badge).toHaveAttribute("aria-expanded", "true");
+      vi.useFakeTimers({ shouldAdvanceTime: true });
       fireEvent.mouseLeave(badge.parentElement!);
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+      await advanceFakeClock(200);
       expect(screen.getByRole("group", { name: "Sender details: Be careful" })).toBeInTheDocument();
 
       fireEvent.keyDown(badge, { key: "Escape" });
@@ -737,7 +746,7 @@ describe("MessageCard", () => {
       render(<MessageCard message={reply} isExpanded {...stableProps} index={1} threadText={threadTextIndex([folded, reply])} subject="Feed" />);
       await waitFor(() => expect(trust).toHaveBeenCalled());
       await act(async () => {});
-      expect(document.querySelector(".message-trust")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Show sender details$/ })).not.toBeInTheDocument();
       cleanup();
 
       const plain = earlier("<p>Can you check the feed?</p>");
@@ -760,7 +769,7 @@ describe("MessageCard", () => {
       render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
       await waitFor(() => expect(familiarity).toHaveBeenCalled());
       await act(async () => {});
-      expect(document.querySelector(".message-trust")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Show sender details$/ })).not.toBeInTheDocument();
       expect(screen.queryByRole("note")).not.toBeInTheDocument();
     });
 

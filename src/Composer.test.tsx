@@ -17,6 +17,7 @@ import {
   saveAiProvider,
   setAiApiKey,
 } from "./aiSettings";
+import { readStylesheet } from "./test/readStylesheet";
 
 const draft: Draft = {
   id: "draft-1",
@@ -399,7 +400,7 @@ describe("Composer From selector", () => {
     render(<Composer draft={{ ...draft, mode: "reply" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
     expect(screen.getByRole("dialog", { name: "Reply Message" })).not.toHaveClass("composer-new");
 
-    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    const css = readStylesheet("src/styles.css");
     expect(css).toContain(".composer-new .compose-authored { min-height: max(200px, min(45vh + 90px, 600px, 100vh - 400px)); }");
   });
 });

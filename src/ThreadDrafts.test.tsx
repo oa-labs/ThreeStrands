@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { readFileSync } from "node:fs";
 import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { summarizeDraft, type Draft } from "./correspondence";
 import { ThreadDrafts, threadDrafts } from "./ThreadDrafts";
+import { readStylesheet } from "./test/readStylesheet";
 
 afterEach(cleanup);
 
@@ -36,7 +36,7 @@ describe("ThreadDrafts", () => {
   });
 
   it("sizes the draft like a message card with Resume Draft centered at the right", () => {
-    const css = postcss.parse(readFileSync("src/styles.css", "utf8"));
+    const css = postcss.parse(readStylesheet("src/styles.css"));
     const declarations = (selector: string) => {
       const values: Record<string, string> = {};
       css.walkRules((rule) => {
