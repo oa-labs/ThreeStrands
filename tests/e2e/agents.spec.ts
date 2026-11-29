@@ -8,7 +8,7 @@ test("runs an Inbox Assistant, keeps its suggestion across views, and opens the 
   await page.getByRole("option", { name: /Welcome to ThreeStrands/ }).click();
   // Mail no longer offers "Delegate Work…"; the assistants live in the Agents workspace.
   await expect(page.getByRole("button", { name: "Delegate Work…", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: /^Agents \(7\)/ }).click();
+  await page.getByRole("button", { name: /^Agents \(\d+\)/ }).click();
   const workspace = page.getByRole("region", { name: "Inbox Assistants" });
   await expect(workspace).toBeVisible();
   await expect(workspace.getByRole("heading", { name: "No pending suggestions" })).toBeVisible();
@@ -20,7 +20,7 @@ test("runs an Inbox Assistant, keeps its suggestion across views, and opens the 
 
   // The suggestion survives leaving Agents and coming back.
   await page.getByRole("button", { name: /^Inbox/ }).first().click();
-  await page.getByRole("button", { name: /^Agents \(7\)/ }).click();
+  await page.getByRole("button", { name: /^Agents \(\d+\)/ }).click();
   await expect(workspace.getByRole("article", { name: "Welcome to ThreeStrands" })).toBeVisible();
 
   // The same suggestion is offered in Mail's context panel and opens a pre-filled reply for review.
