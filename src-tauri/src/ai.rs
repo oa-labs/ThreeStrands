@@ -64,7 +64,8 @@ mod tests {
         CONTACT_FIELDS,
     };
     use crate::ai::context::{
-        action_context, ActionMessageInput, ThreadMessageInput, MAX_BODY_CHARS, MAX_MESSAGES,
+        action_context, brief_context, ActionMessageInput, ThreadMessageInput, MAX_BODY_CHARS,
+        MAX_MESSAGES,
     };
     use crate::ai::provider::{
         AiProvider, Reasoning, REQUEST_TIMEOUT, STRUCTURED_OUTPUT_TOKENS, TEXT_OUTPUT_TOKENS,
@@ -236,6 +237,62 @@ mod tests {
             prompt["otherThreads"][0]["messages"][1]["bodyText"],
             "It is fixed now."
         );
+    }
+
+    #[test]
+    fn thread_payloads_keep_a_copied_time_slot_in_a_reply() {
+        let offered = "Stan, here are some times that work for me:\n\n- Thursday, December 10, 2026 · 11:45 AM–12:45 PM EST\n- Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\nDo either of those work for you? December is always a little bit tough, but hopefully we can make something work!\n\nJoel";
+        let chosen = "Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST";
+        let standalone = format!("We could try\n {chosen}");
+        let with_quote = format!(
+            "We could try\n {chosen}\n\nOn Sun, Nov 29, 2026, Joel wrote:\n> {}",
+            offered.replace('\n', "\n> ")
+        );
+
+        for (reply_body, expect_exact) in [(&standalone, true), (&with_quote, false)] {
+            let thread = vec![
+                ThreadMessageInput {
+                    sender: "joel@example.com".into(),
+                    sent_at: "2026-11-29T01:00:00Z".into(),
+                    body_text: offered.into(),
+                },
+                ThreadMessageInput {
+                    sender: "stan@example.com".into(),
+                    sent_at: "2026-11-29T01:30:00Z".into(),
+                    body_text: reply_body.clone(),
+                },
+            ];
+            let actions: Vec<ActionMessageInput> = thread
+                .iter()
+                .enumerate()
+                .map(|(index, message)| ActionMessageInput {
+                    id: format!("m{index}"),
+                    sender: message.sender.clone(),
+                    recipients: Vec::new(),
+                    sent_at: message.sent_at.clone(),
+                    body_text: message.body_text.clone(),
+                })
+                .collect();
+
+            let brief_messages = brief_context(&actions, None);
+            let action_messages = action_context(&actions, None);
+            let summary = build_summary_prompt("Lunch", &thread, None);
+            let reply_ctx = reply_context("Lunch".into(), thread);
+
+            assert!(summary.contains(chosen), "{summary}");
+            for body in [
+                &brief_messages[1].body_text,
+                &action_messages[1].body_text,
+                &reply_ctx.messages[1].body_text,
+            ] {
+                assert!(body.contains(chosen), "{body}");
+                if expect_exact {
+                    assert_eq!(body, reply_body);
+                } else {
+                    assert!(!body.contains("wrote:"), "{body}");
+                }
+            }
+        }
     }
 
     #[test]

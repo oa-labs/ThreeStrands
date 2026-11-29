@@ -14,7 +14,6 @@ use std::collections::HashSet;
 
 pub const SHINGLE_WORDS: usize = 4;
 pub const MIN_SEEN_LINE_COVERAGE: f64 = 0.8;
-pub const MIN_REPEATED_REGION_SHINGLES: usize = 8;
 pub const MIN_CORROBORATING_SHINGLES: usize = 3;
 pub const MIN_QUOTE_RUN_LINES: usize = 5;
 pub const WRAPPED_ATTRIBUTION_LOOKAHEAD_LINES: usize = 3;
@@ -39,22 +38,35 @@ impl ThreadHistory {
         }
     }
 
-    /// Byte length of `body`'s new text: everything before a trailing region
-    /// that repeats recorded text, or `body.len()` when nothing qualifies.
+    /// Byte length of `body`'s new text: everything before a trailing quoted
+    /// region that repeats recorded text, or `body.len()` when nothing
+    /// qualifies.
     ///
-    /// - When an attribution, `>` run or header block starts a trailing region
-    ///   whose text is all recorded (at least `MIN_CORROBORATING_SHINGLES`
-    ///   matches), the region goes from that structure, plus a recorded
-    ///   signature directly above it.
-    /// - Without agreeing structure, a trailing recorded run needs
-    ///   `MIN_REPEATED_REGION_SHINGLES` matches.
-    /// - Some new text always remains; a fully repeated body is kept whole.
+    /// - Only a structural boundary (an attribution, separator, `>` run, or
+    ///   header block) followed by a trailing recorded run of at least
+    ///   `MIN_CORROBORATING_SHINGLES` matches inside the quoted region (`after..`)
+    ///   removes text.
+    /// - Standalone repeated text without structural quote evidence is never
+    ///   removed.
+    /// - Text above the structural quote boundary (`0..cut`) is never removed,
+    ///   so a copied option, time slot, or closing line in a reply stays intact.
+    /// - For a partly recorded quote (unrecorded quoted lines between `after`
+    ///   and `top`), only the trailing recorded portion inside the quote
+    ///   (`top..`) is removed.
+    /// - A fully repeated body is kept whole, and some words always remain
+    ///   before the cut.
     pub fn new_text_len(&self, body: &str) -> usize {
         let lines = split_lines(body);
         let texts: Vec<&str> = lines.iter().map(|(_, text)| *text).collect();
+        let Some((cut, after)) = structural_cut(&texts) else {
+            return body.len();
+        };
         let kinds = self.classify(&texts);
-        let (top, matched) = repeated_run_above(&kinds, texts.len());
-        if top == texts.len() {
+        if kinds.iter().all(|line| line.kind != LineKind::New) {
+            return body.len();
+        }
+        let (top, matched) = repeated_run_between(&kinds, after, texts.len());
+        if top == texts.len() || matched < MIN_CORROBORATING_SHINGLES {
             return body.len();
         }
         let has_words_before = |line: usize| {
@@ -62,34 +74,17 @@ impl ThreadHistory {
                 .iter()
                 .any(|text| !line_words(text).is_empty())
         };
-
-        let mut candidates = Vec::new();
-        if let Some((cut, after)) = structural_cut(&texts) {
-            // Structure agrees when only the attribution block itself (and
-            // blank lines) separate it from the recorded run.
-            let agrees = top < cut
-                || kinds[after.min(top)..top]
-                    .iter()
-                    .all(|line| line.kind == LineKind::Neutral);
-            if agrees && matched >= MIN_CORROBORATING_SHINGLES {
-                if top < cut {
-                    candidates.push(top);
-                } else {
-                    let (above, above_matched) = repeated_run_above(&kinds, cut);
-                    if above < cut && above_matched >= MIN_CORROBORATING_SHINGLES {
-                        candidates.push(above);
-                    }
-                    candidates.push(cut);
-                }
-            }
+        // Structure agrees when only blank/wordless lines separate the
+        // attribution or header block from the recorded run.
+        let agrees = kinds[after..top]
+            .iter()
+            .all(|line| line.kind == LineKind::Neutral);
+        let cut_line = if agrees { cut } else { top };
+        if has_words_before(cut_line) {
+            lines[cut_line].0
+        } else {
+            body.len()
         }
-        if matched >= MIN_REPEATED_REGION_SHINGLES {
-            candidates.push(top);
-        }
-        candidates
-            .into_iter()
-            .find(|&line| has_words_before(line))
-            .map_or(body.len(), |line| lines[line].0)
     }
 
     /// Byte length of `body` before any quoted history, for a preview: the
@@ -314,13 +309,13 @@ struct Repeated {
     matched: usize,
 }
 
-/// The contiguous run of seen or wordless lines ending just above `end`,
-/// starting at its first seen line so blank lines above it stay with the
-/// new text.
-fn repeated_run_above(lines: &[Repeated], end: usize) -> (usize, usize) {
+/// The contiguous run of seen or wordless lines within `start..end` ending
+/// just above `end`, starting at its first seen line so blank lines above it
+/// stay with the preceding text.
+fn repeated_run_between(lines: &[Repeated], start: usize, end: usize) -> (usize, usize) {
     let mut top = end;
     let mut matched = 0;
-    while top > 0 && lines[top - 1].kind != LineKind::New {
+    while top > start && lines[top - 1].kind != LineKind::New {
         top -= 1;
         matched += lines[top].matched;
     }
@@ -489,7 +484,10 @@ fn header_block(lines: &[&str]) -> Option<(usize, usize)> {
         {
             return None;
         }
-        let end = index + block.len();
+        let last_header = block
+            .iter()
+            .rposition(|line| header_field(line).is_some())?;
+        let end = index + last_header + 1;
         let previous = (0..index)
             .rev()
             .find(|&line| !lines[line].trim().is_empty())?;
@@ -549,10 +547,6 @@ mod tests {
         assert_eq!(value("shingleWords"), SHINGLE_WORDS as f64);
         assert_eq!(value("minSeenLineCoverage"), MIN_SEEN_LINE_COVERAGE);
         assert_eq!(
-            value("minRepeatedRegionShingles"),
-            MIN_REPEATED_REGION_SHINGLES as f64
-        );
-        assert_eq!(
             value("minCorroboratingShingles"),
             MIN_CORROBORATING_SHINGLES as f64
         );
@@ -569,10 +563,13 @@ mod tests {
     }
 
     #[test]
-    fn removes_a_recorded_quote_with_its_attribution_and_repeated_signature() {
+    fn removes_a_recorded_quote_with_its_attribution_and_keeps_reply_above_it() {
         let earlier = format!("Can you check the feed?\n\n{SIGNATURE}");
         let body = format!("Fixed now.\n\n{SIGNATURE}\n\nOn Mon, Oct 5, 2026 at 9:00 AM, A. Sender <a@example.com> wrote:\n> Can you check the feed?\n>\n> {}", SIGNATURE.replace('\n', "\n> "));
-        assert_eq!(new_text(&history(&[&earlier]), &body), "Fixed now.\n\n");
+        assert_eq!(
+            new_text(&history(&[&earlier]), &body),
+            format!("Fixed now.\n\n{SIGNATURE}\n\n")
+        );
     }
 
     #[test]
@@ -659,29 +656,35 @@ mod tests {
     }
 
     #[test]
-    fn standalone_repeated_text_needs_the_region_minimum() {
-        for (copied, removed) in [
-            (MIN_REPEATED_REGION_SHINGLES + SHINGLE_WORDS - 2, false),
-            (MIN_REPEATED_REGION_SHINGLES + SHINGLE_WORDS - 1, true),
-            (MIN_REPEATED_REGION_SHINGLES + SHINGLE_WORDS, true),
-        ] {
+    fn keeps_repeated_trailing_text_without_quote_structure() {
+        for copied in [10, 11, 12, 100] {
             let recorded = words(copied, "old");
             let body = format!("Agreed, ship it.\n\n{recorded}");
-            let expected = if removed {
-                "Agreed, ship it.\n\n"
-            } else {
-                body.as_str()
-            };
             assert_eq!(
                 new_text(&history(&[&recorded]), &body),
-                expected,
+                body,
                 "{copied} words"
+            );
+        }
+
+        let offered = "Stan, here are some times that work for me:\n\n- Thursday, December 10, 2026 · 11:45 AM–12:45 PM EST\n- Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\nDo either of those work for you?";
+        let plain_reply = "We could try\n Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST";
+        let html_reply = "We could try\n\u{00A0}Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST";
+        for reply in [plain_reply, html_reply] {
+            assert_eq!(new_text(&history(&[offered]), reply), reply);
+            let search = searchable_thread_text([offered, reply]);
+            assert!(
+                search
+                    .latest_preview
+                    .contains("Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST"),
+                "{}",
+                search.latest_preview
             );
         }
     }
 
     #[test]
-    fn structural_quotes_and_signatures_need_the_corroborating_minimum() {
+    fn structural_quotes_need_the_corroborating_minimum_and_keep_text_above() {
         for (quoted, removed) in [
             (MIN_CORROBORATING_SHINGLES + SHINGLE_WORDS - 2, false),
             (MIN_CORROBORATING_SHINGLES + SHINGLE_WORDS - 1, true),
@@ -696,20 +699,42 @@ mod tests {
                 "{quoted} quoted words"
             );
 
-            let signature = words(quoted, "sig");
+            // Repeated text directly above a structural quote stays intact.
+            let above = words(quoted, "above");
             let quote = words(8, "old");
-            let body = format!("Fixed.\n\n{signature}\n\nOn Mon, A wrote:\n> {quote}");
-            let expected = if removed {
-                "Fixed.\n\n".to_string()
-            } else {
-                format!("Fixed.\n\n{signature}\n\n")
-            };
+            let body = format!("Fixed.\n\n{above}\n\nOn Mon, A wrote:\n> {quote}");
             assert_eq!(
-                new_text(&history(&[&format!("{signature}\n{quote}")]), &body),
-                expected,
-                "{quoted} signature words"
+                new_text(&history(&[&format!("{above}\n{quote}")]), &body),
+                format!("Fixed.\n\n{above}\n\n"),
+                "{quoted} words above attribution"
             );
         }
+
+        // A copied option above a 5-line `>` quote run or attribution stays intact.
+        let offered = "Stan, here are some times that work for me:\n\n- Thursday, December 10, 2026 · 11:45 AM–12:45 PM EST\n- Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\nDo either of those work for you?";
+        let with_attribution = format!(
+            "We could try\n Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\nOn Mon, Joel wrote:\n> {}",
+            offered.replace('\n', "\n> ")
+        );
+        assert_eq!(
+            new_text(&history(&[offered]), &with_attribution),
+            "We could try\n Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\n"
+        );
+        let with_quote_run = format!(
+            "We could try\n Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\n> {}",
+            offered.replace('\n', "\n> ")
+        );
+        assert_eq!(
+            new_text(&history(&[offered]), &with_quote_run),
+            "We could try\n Tuesday, December 15, 2026 · 12:30 PM–1:30 PM EST\n\n"
+        );
+
+        // Repeated text above an attribution cannot corroborate an unrecorded quote below it.
+        let above = words(8, "above");
+        let unrecorded_quote =
+            "An unrecorded earlier message about quarterly budgets and staffing.";
+        let body = format!("Reply.\n\n{above}\n\nOn Mon, A wrote:\n> {unrecorded_quote}");
+        assert_eq!(new_text(&history(&[&above]), &body), body);
     }
 
     #[test]
