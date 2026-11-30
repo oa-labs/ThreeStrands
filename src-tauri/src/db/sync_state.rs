@@ -179,7 +179,12 @@ pub(crate) fn snapshot_to_state(snapshot: &ReplicaSnapshot) -> Result<ReplicaSta
                     counter: value.counter,
                 },
                 lamport: value.lamport,
-                value: value.value.clone(),
+                // DAG-CBOR encodes both `None` and `Some(Value::Null)` as
+                // CBOR null and decodes it as `None`, while never-written
+                // fields are absent from `snapshot.fields` entirely.
+                // Normalizing `None` to `Some(Value::Null)` keeps local and
+                // peer replica states identical without changing wire bytes.
+                value: Some(value.value.clone().unwrap_or(Value::Null)),
             })
             .collect();
         (key, values)
@@ -223,7 +228,10 @@ pub(crate) fn record_replicated_write_in_transaction(
         values.push((ENTITY_EXISTENCE_FIELD.to_string(), Some(Value::Bool(true))));
     }
     for field in fields.iter().filter(|field| *field != "*") {
-        values.push((field.clone(), payload.get(field).cloned()));
+        values.push((
+            field.clone(),
+            Some(payload.get(field).cloned().unwrap_or(Value::Null)),
+        ));
     }
     for (field, value) in values {
         let key = FieldKey {
@@ -477,11 +485,13 @@ impl Database {
                 )
                 .optional()?)
         })?;
-        winner
-            .flatten()
-            .map(|json| serde_json::from_str(&json))
-            .transpose()
-            .map_err(serialization_error)
+        match winner {
+            None => Ok(None),
+            Some(None) => Ok(Some(Value::Null)),
+            Some(Some(json)) => serde_json::from_str(&json)
+                .map(Some)
+                .map_err(serialization_error),
+        }
     }
 
     /// Every field currently in conflict: more than one surviving value, and
@@ -613,12 +623,12 @@ impl Database {
     }
 }
 
-/// Task and goal optionals are materialized as JSON `null`, while older or
-/// partial writes can leave the same unset field as a replica tombstone
-/// (`None`). A removed contact group member is likewise unset either way. They have identical semantics and should not create a
-/// user-facing conflict. Keep this scoped to nullable task and goal fields so
-/// a missing required value on another entity remains visible as a real
-/// conflict.
+/// Both `None` (from older/partial writes or CBOR-decoded null on the wire)
+/// and `Some(Value::Null)` (from local JSON writes) represent an unset/null
+/// field value and render identically as `null` in the UI, so two concurrent
+/// null/unset values must not be reported as a conflict. `None` vs a non-null
+/// value still reports a conflict. Keeping this check in `same_frontier_value`
+/// also clears any pre-existing `NULL` vs `"null"` rows in upgraded databases.
 fn same_frontier_value(
     entity_type: &str,
     field: &str,
@@ -634,32 +644,8 @@ fn same_frontier_value(
     {
         return true;
     }
-    if (entity_type == EntityType::Task.as_str()
-        && matches!(
-            field,
-            "threadId"
-                | "sourceMessageId"
-                | "subjectSnapshot"
-                | "notes"
-                | "dueValue"
-                | "timeZone"
-                | "repeatIntervalDays"
-                | "completionSource"
-                | "evidenceText"
-                | "waitAfter"
-                | "completedAt"
-                | "goalId"
-                | "completedByEmail"
-        )
-        || entity_type == EntityType::Goal.as_str()
-            && matches!(field, "notes" | "parentGoalId" | "closedAt")
-        || entity_type == EntityType::ContactGroup.as_str()
-            && field.starts_with(threestrands_sync_protocol::CONTACT_GROUP_MEMBER_PREFIX))
-        && left.as_ref().is_none_or(Value::is_null)
-        && right.as_ref().is_none_or(Value::is_null)
-    {
-        true
-    } else {
-        left == right
+    if left.as_ref().is_none_or(Value::is_null) && right.as_ref().is_none_or(Value::is_null) {
+        return true;
     }
+    left == right
 }

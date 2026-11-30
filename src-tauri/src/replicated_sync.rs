@@ -3928,6 +3928,183 @@ mod replicator_tests {
     }
 
     #[tokio::test]
+    async fn reconciling_shared_contacts_and_accounts_across_two_devices_produces_no_null_conflicts(
+    ) {
+        let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
+        let transports = fake("shared-nulls");
+        let (keys_a, keys_b) = (test_keys(&database_a), test_keys(&database_b));
+        trust(&database_a, &keys_b);
+        trust(&database_b, &keys_a);
+
+        for database in [&database_a, &database_b] {
+            database
+                .save_contact_profile(&crate::models::SaveContactRequest {
+                    id: None,
+                    display_name: Some("Ada".into()),
+                    role: None,
+                    company: None,
+                    phone: None,
+                    location: None,
+                    bio: None,
+                    notes: None,
+                    links: Vec::new(),
+                    photo_data: None,
+                    favorite: false,
+                    addresses: vec!["ada@example.com".into()],
+                    birthday: None,
+                    keep_in_touch: None,
+                    time_zone: None,
+                })
+                .unwrap();
+            database.adopt_account("you@example.com").unwrap();
+            database.reconcile_replicated_sync_backlog().unwrap();
+        }
+
+        for (database, keys) in [(&database_a, &keys_a), (&database_b, &keys_b)] {
+            push_local_state(database, keys, &transports).await.unwrap();
+        }
+        for (database, keys) in [(&database_a, &keys_a), (&database_b, &keys_b)] {
+            pull_from_transports(database, keys, &transports)
+                .await
+                .unwrap();
+        }
+
+        assert!(database_a.list_frontier_conflicts().unwrap().is_empty());
+        assert!(database_b.list_frontier_conflicts().unwrap().is_empty());
+        assert_eq!(
+            database_a.load_replica_state().unwrap(),
+            database_b.load_replica_state().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn clearing_nullable_contact_phone_and_retention_days_syncs_across_snapshots() {
+        let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
+        let transports = fake("clear-nullable");
+        let (keys_a, keys_b) = (test_keys(&database_a), test_keys(&database_b));
+        trust(&database_a, &keys_b);
+        trust(&database_b, &keys_a);
+
+        let record_contact = |database: &Database, profile: &crate::models::ContactProfile| {
+            let payload =
+                serde_json::to_value(crate::models::ContactRecord::from(profile)).unwrap();
+            let contact_fields = payload.as_object().unwrap().keys().cloned().collect();
+            database
+                .record_replicated_write(
+                    EntityType::Contact,
+                    &profile.id,
+                    &contact_fields,
+                    &payload,
+                )
+                .unwrap();
+        };
+
+        let saved = database_a
+            .save_contact_profile(&crate::models::SaveContactRequest {
+                id: Some("contact-phone".into()),
+                display_name: Some("Sam".into()),
+                role: None,
+                company: None,
+                phone: Some("+1 555-0100".into()),
+                location: None,
+                bio: None,
+                notes: None,
+                links: Vec::new(),
+                photo_data: None,
+                favorite: false,
+                addresses: vec!["sam@example.com".into()],
+                birthday: None,
+                keep_in_touch: None,
+                time_zone: None,
+            })
+            .unwrap();
+        record_contact(&database_a, &saved);
+        database_a.set_retention_days(Some(30)).unwrap();
+        database_a
+            .record_replicated_write(
+                EntityType::Retention,
+                "mail",
+                &fields(&["days"]),
+                &json!({ "days": 30 }),
+            )
+            .unwrap();
+
+        push_local_state(&database_a, &keys_a, &transports)
+            .await
+            .unwrap();
+        pull_from_transports(&database_b, &keys_b, &transports)
+            .await
+            .unwrap();
+        assert_eq!(
+            database_b
+                .get_contact_profile("contact-phone")
+                .unwrap()
+                .unwrap()
+                .phone
+                .as_deref(),
+            Some("+1 555-0100")
+        );
+        assert_eq!(database_b.retention_days().unwrap(), Some(30));
+
+        let cleared = database_a
+            .save_contact_profile(&crate::models::SaveContactRequest {
+                id: Some("contact-phone".into()),
+                display_name: Some("Sam".into()),
+                role: None,
+                company: None,
+                phone: None,
+                location: None,
+                bio: None,
+                notes: None,
+                links: Vec::new(),
+                photo_data: None,
+                favorite: false,
+                addresses: vec!["sam@example.com".into()],
+                birthday: None,
+                keep_in_touch: None,
+                time_zone: None,
+            })
+            .unwrap();
+        record_contact(&database_a, &cleared);
+        database_a.set_retention_days(None).unwrap();
+        database_a
+            .record_replicated_write(
+                EntityType::Retention,
+                "mail",
+                &fields(&["days"]),
+                &json!({ "days": null }),
+            )
+            .unwrap();
+
+        push_local_state(&database_a, &keys_a, &transports)
+            .await
+            .unwrap();
+        pull_from_transports(&database_b, &keys_b, &transports)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            database_b
+                .get_contact_profile("contact-phone")
+                .unwrap()
+                .unwrap()
+                .phone,
+            None
+        );
+        assert_eq!(database_b.retention_days().unwrap(), None);
+        let pending: i64 = database_b
+            .test_connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM pending_entity_materializations",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 0);
+    }
+
+    #[tokio::test]
     async fn a_deletion_reaches_peers_and_an_older_copy_never_brings_it_back() {
         let (database_a, database_b, database_c) = (
             Database::open_memory(),
@@ -5520,7 +5697,7 @@ mod frontier_conflict_tests {
             .unwrap();
 
         let base = database.load_replica_state().unwrap();
-        for value in [None, Some(json!(null))] {
+        for value in [None, Some(json!("Edited"))] {
             let mut remote = base.clone();
             remote.write(
                 random_id(),
@@ -5536,6 +5713,61 @@ mod frontier_conflict_tests {
             .unwrap()
             .iter()
             .any(|conflict| { conflict.entity_id == "s1" && conflict.field == "name" }));
+    }
+
+    #[test]
+    fn preexisting_sql_null_and_json_null_contact_rows_are_not_conflicts() {
+        let database = Database::open_memory();
+        let payload = json!({
+            "id": "c1",
+            "displayName": "Ada",
+            "role": null,
+            "company": null,
+            "phone": null,
+            "location": null,
+            "bio": null,
+            "notes": null,
+            "links": [],
+            "photoData": null,
+            "favorite": false,
+            "addresses": ["ada@example.com"],
+            "birthday": null,
+            "keepInTouch": {},
+            "timeZone": null
+        });
+        let contact_fields = payload.as_object().unwrap().keys().cloned().collect();
+        database
+            .record_replicated_write(EntityType::Contact, "c1", &contact_fields, &payload)
+            .unwrap();
+
+        // Simulate a peer snapshot decoded before normalization (SQL NULL) vs local "null".
+        let base = database.load_replica_state().unwrap();
+        let mut peer_null = base.clone();
+        peer_null.write(
+            random_id(),
+            10,
+            EntityType::Contact,
+            "c1",
+            [("phone".to_string(), None)],
+        );
+        database.merge_replica_state(&peer_null).unwrap();
+        assert!(database.list_frontier_conflicts().unwrap().is_empty());
+
+        // A genuine value alongside SQL NULL is still a real conflict.
+        let mut peer_phone = base;
+        peer_phone.write(
+            random_id(),
+            11,
+            EntityType::Contact,
+            "c1",
+            [("phone".to_string(), Some(json!("+1 555-0100")))],
+        );
+        database.merge_replica_state(&peer_phone).unwrap();
+        assert!(database
+            .list_frontier_conflicts()
+            .unwrap()
+            .iter()
+            .any(|conflict| conflict.entity_id == "c1" && conflict.field == "phone"));
     }
 
     #[test]
