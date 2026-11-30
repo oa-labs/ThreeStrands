@@ -10,11 +10,14 @@ use crate::provider::{
 };
 use crate::{mail_work, mime::RawMessage};
 
-use crate::provider::imap::fetch::{cache_body, fetch_identity_index, SessionBodyFetcher};
+use crate::provider::imap::fetch::{
+    cache_body, fetch_identity_index, threading_headers_from_header_section, CachedBody,
+    SessionBodyFetcher,
+};
 use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
 use crate::provider::imap::policy::{self, SyncLimits};
-use crate::provider::imap::rfc822::{self, threading_headers_from_raw, to_raw_message};
+use crate::provider::imap::rfc822::{self, to_raw_message};
 use crate::provider::imap::session::ImapSession;
 use crate::provider::imap::threading::{self, ThreadState, ThreadingInput};
 use crate::provider::imap::{
@@ -27,17 +30,24 @@ use super::{
     IngestOutcome, Refreshed, INBOX,
 };
 
+/// Whether the header-only pass left out any of the threading triple. A root
+/// message has no `In-Reply-To`/`References`, so this is a reason to look at a
+/// body that is cheap to read, not proof the server dropped anything.
+fn is_sparse_threading_block(headers: &rfc822::ThreadingHeaders) -> bool {
+    headers.message_id.is_none() || headers.in_reply_to.is_none() || headers.references.is_none()
+}
+
 /// Wire headers are authoritative for the threading triple. A server can answer
 /// the header-only pass with a sparse block, so fill ONLY the fields it omitted
-/// from an already-cached RFC 5322 body, then fall back to the identity pass's
-/// Message-ID. This never replaces wire evidence with cache evidence and never
-/// fetches a body that is not already cached.
+/// from the message's own body headers, then fall back to the identity pass's
+/// Message-ID. This never replaces wire evidence with body evidence. All three
+/// sources go through the wire header parser, so values keep one `<id>` form.
 pub(super) fn complete_threading_headers(
     wire: rfc822::ThreadingHeaders,
-    from_cached_body: Option<rfc822::ThreadingHeaders>,
+    from_body: Option<rfc822::ThreadingHeaders>,
     identity_message_id: Option<String>,
 ) -> rfc822::ThreadingHeaders {
-    let cached = from_cached_body.unwrap_or_default();
+    let cached = from_body.unwrap_or_default();
     rfc822::ThreadingHeaders {
         message_id: wire
             .message_id
@@ -1426,23 +1436,40 @@ impl ImapProvider {
                 let cached = if makes_hot { cache.cached_message_ids(&ids).map_err(db_err)? } else { Default::default() };
                 Ok((rows, ids, gmail_threads, cached))
             }).await?;
-            // Bodies that were already on disk BEFORE this round are the only
-            // ones whose raw bytes may be read for missing wire headers; a
-            // newly fetched body has no cache entry to fall back to.
-            let pre_cached = cached.clone();
-
+            // Wire headers are authoritative. A sparse block (any threading
+            // field absent) is completed from the body only where that is
+            // cheap and can change the outcome: a body fetched this round is
+            // parsed from the bytes already in memory, and an already-cached
+            // body is read only when its message has no thread yet. A threaded
+            // message keeps its thread through its stable-id token, so a root
+            // that was threaded before is never reread.
             let mut pending_threading: Vec<(String, rfc822::ThreadingHeaders, Option<String>)> =
                 Vec::new();
+            let mut from_body: HashMap<String, rfc822::ThreadingHeaders> = HashMap::new();
+            let mut cached_candidates: BTreeSet<String> = BTreeSet::new();
             for (((row, headers), message_id), gmail_thread) in
                 rows.into_iter().zip(ids).zip(gmail_threads)
             {
+                let needs_threading = gmail_thread.is_none() && is_sparse_threading_block(&headers);
                 if makes_hot && !cached.contains(&message_id) {
                     let mut fetcher = SessionBodyFetcher { session };
-                    if cache_body(&mut fetcher, &self.cache, &row, &message_id, (self.now)())
-                        .await?
+                    if let CachedBody::Stored(threading) = cache_body(
+                        &mut fetcher,
+                        &self.cache,
+                        &row,
+                        &message_id,
+                        (self.now)(),
+                        needs_threading,
+                    )
+                    .await?
                     {
                         cached.insert(message_id.clone());
+                        if let Some(threading) = threading {
+                            from_body.insert(message_id.clone(), threading);
+                        }
                     }
+                } else if needs_threading && cached.contains(&message_id) {
+                    cached_candidates.insert(message_id.clone());
                 }
                 if let Some(labels) = row.labels {
                     outcome.label_snapshots.push((message_id.clone(), labels));
@@ -1464,40 +1491,33 @@ impl ImapProvider {
                 }
             }
 
-            // Only a sparse wire block on a message whose body was ALREADY
-            // cached needs the raw body's headers. A root message legitimately
-            // has no references, so absence alone is not evidence of a sparse
-            // block; pre-cached bodies are the ones the old path read. The
-            // common path touches no raw bytes at all.
-            let missing: Vec<String> = pending_threading
-                .iter()
-                .filter(|(id, headers, _)| {
-                    pre_cached.contains(id)
-                        && (headers.message_id.is_none()
-                            || headers.in_reply_to.is_none()
-                            || headers.references.is_none())
-                })
-                .map(|(id, _, _)| id.clone())
-                .collect();
-            let from_cache: HashMap<String, rfc822::ThreadingHeaders> = if missing.is_empty() {
-                HashMap::new()
-            } else {
+            if !cached_candidates.is_empty() {
+                let store = self.store.clone();
                 let cache = self.cache.clone();
-                mail_work::run(move || {
+                let read = mail_work::run(move || {
+                    let threaded = store
+                        .threads_for_messages(
+                            &cached_candidates.iter().map(String::as_str).collect(),
+                        )
+                        .map_err(db_err)?;
                     let mut headers = HashMap::new();
-                    for id in missing {
+                    for id in cached_candidates {
+                        if threaded.contains_key(&id) {
+                            continue;
+                        }
                         if let Some(body) = cache.get(&id).map_err(db_err)? {
-                            headers.insert(id, threading_headers_from_raw(&body.raw));
+                            headers.insert(id, threading_headers_from_header_section(&body.raw));
                         }
                     }
                     Ok(headers)
                 })
-                .await?
-            };
+                .await?;
+                from_body.extend(read);
+            }
             for (message_id, wire, identity_message_id) in pending_threading {
                 let headers = complete_threading_headers(
                     wire,
-                    from_cache.get(&message_id).cloned(),
+                    from_body.remove(&message_id),
                     identity_message_id,
                 );
                 outcome.threading_inputs.push(ThreadingInput {

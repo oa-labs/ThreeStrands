@@ -7,10 +7,11 @@ use crate::provider::{
 };
 
 use crate::db::Database;
+use crate::provider::imap::fetch::threading_headers_from_header_section;
 use crate::provider::imap::fetch::BodyCache;
 use crate::provider::imap::identity::IdentityInputs;
 use crate::provider::imap::policy::{self, SyncLimits};
-use crate::provider::imap::rfc822::{threading_headers_from_raw, ThreadingHeaders};
+use crate::provider::imap::rfc822::ThreadingHeaders;
 use crate::provider::imap::session::ImapSession;
 use crate::provider::imap::settings::{ImapAccountSettings, LabelStorage};
 use crate::provider::imap::threading::{self, ThreadingInput};
@@ -1539,31 +1540,49 @@ fn wire_threading_headers_win_and_only_missing_fields_come_from_the_cached_body(
 }
 
 #[test]
-fn a_sparse_wire_block_uses_the_cached_bodys_threading_headers() {
+fn a_sparse_wire_block_is_completed_from_body_headers_in_wire_form() {
     // Two structurally different raw bodies: one with an explicit Message-ID
-    // and a single reference, one with a folded References list and no
-    // Message-ID. Neither parsing path may overwrite wire evidence.
+    // and a single reference (CRLF), one with a folded References list and
+    // no Message-ID (bare LF). Every value keeps the wire header form, so the
+    // merged triple never mixes `<id>` with a bare `id`.
     let explicit =
         b"Message-ID: <raw@x>\r\nIn-Reply-To: <root@x>\r\nReferences: <root@x>\r\n\r\nbody";
-    let folded =
-        b"From: a@b.com\r\nSubject: Reply\r\nReferences: <root@x>\r\n <next@x>\r\n\r\nbody";
+    let folded = b"From: a@b.com\nSubject: Reply\nReferences: <root@x>\n <next@x>\n\nbody";
     let from_explicit = complete_threading_headers(
         ThreadingHeaders::default(),
-        Some(threading_headers_from_raw(explicit)),
+        Some(threading_headers_from_header_section(explicit)),
         Some("<identity@x>".into()),
     );
-    assert_eq!(from_explicit.message_id.as_deref(), Some("raw@x"));
-    assert_eq!(from_explicit.in_reply_to.as_deref(), Some("root@x"));
-    assert_eq!(from_explicit.references.as_deref(), Some("root@x"));
+    assert_eq!(from_explicit.message_id.as_deref(), Some("<raw@x>"));
+    assert_eq!(from_explicit.in_reply_to.as_deref(), Some("<root@x>"));
+    assert_eq!(from_explicit.references.as_deref(), Some("<root@x>"));
 
     let from_folded = complete_threading_headers(
         ThreadingHeaders::default(),
-        Some(threading_headers_from_raw(folded)),
+        Some(threading_headers_from_header_section(folded)),
         Some("<identity@x>".into()),
     );
     assert_eq!(from_folded.message_id.as_deref(), Some("<identity@x>"));
     assert_eq!(from_folded.in_reply_to, None);
-    assert_eq!(from_folded.references.as_deref(), Some("root@x next@x"));
+    assert_eq!(from_folded.references.as_deref(), Some("<root@x> <next@x>"));
+}
+
+#[test]
+fn body_threading_headers_stop_at_the_end_of_the_header_section() {
+    // A quoted header line in the body is not the message's own header.
+    let raw = b"Subject: Root\r\n\r\nReferences: <quoted@x>\r\nIn-Reply-To: <quoted@x>\r\n";
+    assert_eq!(
+        threading_headers_from_header_section(raw),
+        ThreadingHeaders::default()
+    );
+    // No blank line: the whole input is headers.
+    let headers_only = b"In-Reply-To: <parent@x>";
+    assert_eq!(
+        threading_headers_from_header_section(headers_only)
+            .in_reply_to
+            .as_deref(),
+        Some("<parent@x>")
+    );
 }
 
 #[tokio::test]
@@ -1624,6 +1643,77 @@ async fn a_cached_body_threads_a_reply_when_the_wire_header_block_is_sparse() {
         server.lock().unwrap().counts("INBOX").1,
         1,
         "only the uncached root had to be fetched"
+    );
+}
+
+#[tokio::test]
+async fn a_fetched_body_threads_a_reply_when_the_wire_header_block_is_sparse() {
+    let mut server = FakeMailbox::new(101);
+    server.add(&[], &message("<root@sample>", "Root", ""));
+    let reply_uid = server.add(
+        &[],
+        &message(
+            "<reply@sample>",
+            "Reply",
+            "In-Reply-To: <root@sample>\r\nReferences: <root@sample>\r\n",
+        ),
+    );
+    server.inbox().messages[reply_uid as usize - 1].sparse_wire_headers = true;
+    let server = Arc::new(Mutex::new(server));
+    let (provider, store) = provider_with(server.clone());
+    // The headers come from the bytes just fetched, never a cache read.
+    provider.cache.deny_raw_reads_for_test().unwrap();
+
+    provider.inbox_baseline().await.unwrap();
+    let locations = store.locations_in_mailbox("INBOX").unwrap();
+    assert_eq!(locations.len(), 2);
+    let root = store
+        .thread_of_message(&locations[0].message_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .thread_of_message(&locations[1].message_id)
+            .unwrap()
+            .as_deref(),
+        Some(root.as_str()),
+        "the reply joins its parent from the fetched body's headers"
+    );
+    assert_eq!(server.lock().unwrap().counts("INBOX").1, 2);
+}
+
+#[tokio::test]
+async fn an_already_threaded_message_under_a_new_uid_is_not_reread() {
+    let mut server = FakeMailbox::new(101);
+    let root = message("<root@sample>", "Root", "");
+    let first_uid = server.add(&[], &root);
+    let server = Arc::new(Mutex::new(server));
+    let (provider, store) = provider_with(server.clone());
+    provider.inbox_baseline().await.unwrap();
+    let id = store.locations_in_mailbox("INBOX").unwrap()[0]
+        .message_id
+        .clone();
+    let thread = store.thread_of_message(&id).unwrap().unwrap();
+
+    // The same root comes back under a new UID. Its wire block has no
+    // references, as every root's does; its body is cached and it is
+    // already threaded, so nothing may read the raw body.
+    {
+        let mut server = server.lock().unwrap();
+        server.inbox().expunge(first_uid);
+        server.add(&[], &root);
+    }
+    provider.cache.deny_raw_reads_for_test().unwrap();
+    provider.inbox_baseline().await.unwrap();
+
+    let locations = store.locations_in_mailbox("INBOX").unwrap();
+    assert_eq!(locations.len(), 1);
+    assert_eq!(locations[0].message_id, id);
+    assert_eq!(store.thread_of_message(&id).unwrap(), Some(thread));
+    assert_eq!(
+        server.lock().unwrap().counts("INBOX").1,
+        1,
+        "the cached body was not fetched again"
     );
 }
 
