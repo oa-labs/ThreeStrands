@@ -43,6 +43,7 @@ mod meeting_policy;
 #[cfg(target_os = "android")]
 mod mobile;
 mod models;
+mod org_channels;
 mod pdf_worker;
 mod proposed_times;
 mod scheduled_send;
@@ -1259,6 +1260,11 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let agent_runner = agents::Runner::new(database.clone());
     agent_runner.start();
     let recording = start_recording_runtime(&data_dir, &database, app.handle())?;
+    org_channels::spawn_org_channel_loop(
+        database.clone(),
+        auth_config.clone(),
+        app.handle().clone(),
+    );
     let _recording_sleep_observer = recording::sleep::install(recording.clone());
     let tray_auth = auth_config.clone();
     let tray_database = database.clone();
@@ -1826,6 +1832,15 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::oauth_clients::rename_google_oauth_client,
         commands::oauth_clients::delete_google_oauth_client,
         commands::oauth_clients::export_google_oauth_org_code,
+        // Tier-2 organization channels
+        commands::org_channels::list_org_subscriptions,
+        commands::org_channels::poll_org_subscription_now,
+        commands::org_channels::unsubscribe_org_channel,
+        commands::org_channels::list_managed_org_channels,
+        commands::org_channels::create_managed_org_channel,
+        commands::org_channels::publish_managed_org_channel,
+        commands::org_channels::export_managed_org_join_code,
+        commands::org_channels::delete_managed_org_channel,
         // Calendar and scheduling
         commands::calendar::list_calendar_accounts,
         commands::calendar::add_calendar_account,

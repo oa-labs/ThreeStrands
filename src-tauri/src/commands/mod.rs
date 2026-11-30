@@ -11,6 +11,7 @@ pub(crate) mod mail;
 pub(crate) mod meetings;
 pub(crate) mod notes;
 pub(crate) mod oauth_clients;
+pub(crate) mod org_channels;
 pub(crate) mod plans;
 pub(crate) mod recordings;
 pub(crate) mod replicated_sync;

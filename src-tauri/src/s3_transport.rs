@@ -503,7 +503,7 @@ impl S3Transport {
     }
 
     /// Fetches one key with a hard size cap. `NotFound` for a missing key.
-    async fn get_key(&self, key: &str) -> Result<Vec<u8>, TransportError> {
+    pub(crate) async fn get_key(&self, key: &str) -> Result<Vec<u8>, TransportError> {
         let url = self
             .bucket
             .get_object(Some(&self.credentials), key)

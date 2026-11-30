@@ -2903,6 +2903,12 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .oauth-client-row-usage { font-size: var(--text-meta); color: var(--muted); margin-top: var(--space-0-5); }
 .oauth-client-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .oauth-org-code-panel { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.oauth-qr-container { display: inline-flex; padding: var(--space-2); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); align-self: flex-start; }
+.oauth-qr-svg { display: block; width: 168px; height: 168px; }
+.org-channels-subsection { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); }
+.org-channels-subsection h5 { margin: 0; font-size: var(--text-secondary); font-weight: var(--weight-semibold); }
+.org-channel-create-form { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.org-channel-checkbox { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-secondary); cursor: pointer; }
 .oauth-client-rename-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .oauth-client-missing-badge { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-0-5) var(--space-1-5); border-radius: var(--radius-sm); color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); font-size: var(--text-meta); }
 .accounts-config-notice strong { display: block; font-size: var(--text-body); }

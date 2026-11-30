@@ -93,6 +93,8 @@ All protocol bounds are enforced in `crates/sync-envelope/src/limits.rs`:
 | `MAX_ORG_SOURCE_KIND_BYTES` | `32` bytes |
 | `MAX_ORG_SOURCE_CONFIG_BYTES` | `4 * 1024` bytes |
 | `MAX_ORG_SOURCE_SECRETS_BYTES` | `8 * 1024` bytes |
+| `MAX_ORG_MANIFEST_ENVELOPE_BYTES` | `256 * 1024` bytes |
+| `MAX_ORG_MANIFEST_OAUTH_CLIENTS` | `8` Google OAuth clients |
 
 ## Security Invariants
 
@@ -111,7 +113,7 @@ All protocol bounds are enforced in `crates/sync-envelope/src/limits.rs`:
 
 ## Companion Tier-2 Wire Format (`OrgManifestEnvelope`)
 
-When Tier-2 live org channels are implemented, fetched blobs will pair with `OrgChannel`:
+Tier-2 live organization channels pair `OrgChannel` in `TSORG1-` with fetched signed manifests:
 
 ```text
 OrgManifestEnvelope = canonical_dag_cbor({
@@ -132,4 +134,4 @@ OrgManifestEnvelope = canonical_dag_cbor({
 
 ## Frozen Vector Contract
 
-Canonical encodings are pinned in `crates/sync-envelope/tests/org_code_vectors.rs` (`org_code_v1_static.txt` and `org_code_v1_hybrid.txt`). Existing v1 codes must continue decoding identically across all future builds; incompatible format changes must bump `ORG_CODE_VERSION` (`TSORG2-`, etc.) while keeping v1 decoding intact.
+Canonical encodings are pinned in `crates/sync-envelope/tests/org_code_vectors.rs` (`org_code_v1_static.txt`, `org_code_v1_hybrid.txt`, `org_manifest_v1_plain.hex`, and `org_manifest_v1_encrypted.hex`). Existing v1 codes and manifests must continue decoding identically across all future builds; incompatible format changes must bump `ORG_CODE_VERSION` or `ORG_MANIFEST_VERSION` while keeping v1 decoding intact.

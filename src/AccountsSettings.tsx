@@ -551,6 +551,8 @@ export function AccountsSettings({
       {oauthClients ? (
         <GoogleOAuthClientsSection
           clients={oauthClients.clients}
+          subscriptions={oauthClients.subscriptions}
+          managedChannels={oauthClients.managedChannels}
           onPickFile={oauthClients.pickFile}
           onStageOrgCode={oauthClients.stageOrgCode}
           onSaveStaged={oauthClients.saveStaged}
@@ -558,6 +560,12 @@ export function AccountsSettings({
           onRename={oauthClients.rename}
           onDelete={oauthClients.remove}
           onExportOrgCode={oauthClients.exportOrgCode}
+          onPollSubscription={oauthClients.pollSubscription}
+          onUnsubscribe={oauthClients.unsubscribe}
+          onCreateManagedChannel={oauthClients.createManagedChannel}
+          onPublishManagedChannel={oauthClients.publishManagedChannel}
+          onExportManagedJoinCode={oauthClients.exportManagedJoinCode}
+          onDeleteManagedChannel={oauthClients.deleteManagedChannel}
         />
       ) : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}

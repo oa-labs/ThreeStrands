@@ -1,11 +1,21 @@
 import { CircleAlert } from "lucide-react";
 import { useId, useState } from "react";
-import type { GoogleOAuthClientSummary, ParsedGoogleOAuthFile } from "./domain";
+import type {
+  CreateManagedOrgChannelRequest,
+  GoogleOAuthClientSummary,
+  ManagedOrgChannelSummary,
+  OrgSubscriptionSummary,
+  ParsedGoogleOAuthFile,
+  PublishOrgManifestResult,
+} from "./domain";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
+import { QrCodeSvg } from "./QrCodeSvg";
 
 export function GoogleOAuthClientsSection({
   clients,
+  subscriptions = [],
+  managedChannels = [],
   onPickFile,
   onStageOrgCode,
   onSaveStaged,
@@ -13,8 +23,16 @@ export function GoogleOAuthClientsSection({
   onRename,
   onDelete,
   onExportOrgCode,
+  onPollSubscription,
+  onUnsubscribe,
+  onCreateManagedChannel,
+  onPublishManagedChannel,
+  onExportManagedJoinCode,
+  onDeleteManagedChannel,
 }: {
   clients: GoogleOAuthClientSummary[];
+  subscriptions?: OrgSubscriptionSummary[];
+  managedChannels?: ManagedOrgChannelSummary[];
   onPickFile(): Promise<ParsedGoogleOAuthFile | null>;
   onStageOrgCode(code: string): Promise<ParsedGoogleOAuthFile>;
   onSaveStaged(displayName: string): Promise<GoogleOAuthClientSummary>;
@@ -22,6 +40,16 @@ export function GoogleOAuthClientsSection({
   onRename(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
   onDelete(clientId: string): Promise<void>;
   onExportOrgCode(clientId: string, orgName?: string): Promise<string>;
+  onPollSubscription?(orgId: string): Promise<OrgSubscriptionSummary>;
+  onUnsubscribe?(orgId: string): Promise<void>;
+  onCreateManagedChannel?(request: CreateManagedOrgChannelRequest): Promise<ManagedOrgChannelSummary>;
+  onPublishManagedChannel?(
+    orgId: string,
+    clientIds?: string[],
+    rotateSigningKey?: boolean,
+  ): Promise<PublishOrgManifestResult>;
+  onExportManagedJoinCode?(orgId: string, includeInlineOAuth: boolean): Promise<string>;
+  onDeleteManagedChannel?(orgId: string): Promise<void>;
 }) {
   const [staged, setStaged] = useState<ParsedGoogleOAuthFile | null>(null);
   const [stagedName, setStagedName] = useState("");
@@ -30,21 +58,56 @@ export function GoogleOAuthClientsSection({
   const [orgCodeRevealed, setOrgCodeRevealed] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
-  const [exportedFor, setExportedFor] = useState<{ clientId: string; code: string } | null>(null);
+  const [exportedFor, setExportedFor] = useState<{ kind: "client" | "channel"; id: string; label: string; code: string } | null>(null);
   const [exportRevealed, setExportRevealed] = useState(false);
   const [exportCopied, setExportCopied] = useState(false);
+  const [includeInlineOAuth, setIncludeInlineOAuth] = useState(true);
+
+  const [creatingChannel, setCreatingChannel] = useState(false);
+  const [newOrgName, setNewOrgName] = useState("");
+  const [newSourceKind, setNewSourceKind] = useState<"https" | "folder" | "s3">("https");
+  const [newHttpsUrl, setNewHttpsUrl] = useState("");
+  const [newBearerToken, setNewBearerToken] = useState("");
+  const [newFolderPath, setNewFolderPath] = useState("");
+  const [newS3Endpoint, setNewS3Endpoint] = useState("");
+  const [newS3Region, setNewS3Region] = useState("auto");
+  const [newS3Bucket, setNewS3Bucket] = useState("");
+  const [newS3Prefix, setNewS3Prefix] = useState("");
+  const [newS3AccessKeyId, setNewS3AccessKeyId] = useState("");
+  const [newS3SecretAccessKey, setNewS3SecretAccessKey] = useState("");
+  const [newEncrypted, setNewEncrypted] = useState(true);
+  const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
+  const [publishingOrgId, setPublishingOrgId] = useState<string | null>(null);
+  const [rotateSigningKey, setRotateSigningKey] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const orgCodeFieldId = useId();
   const orgCodeHintId = useId();
+  const newOrgNameId = useId();
+  const newSourceKindId = useId();
+  const newHttpsUrlId = useId();
+  const newBearerId = useId();
+  const newFolderId = useId();
+  const newS3EndpointId = useId();
+  const newS3RegionId = useId();
+  const newS3BucketId = useId();
+  const newS3PrefixId = useId();
+  const newS3AccessId = useId();
+  const newS3SecretId = useId();
+
+  const usableClients = clients.filter((client) => client.secretAvailable);
 
   const handleImport = async () => {
     setError(null);
+    setStatusMessage(null);
     setBusy(true);
     try {
       const parsed = await onPickFile();
       if (parsed) {
         setImportingOrgCode(false);
+        setCreatingChannel(false);
         setStaged(parsed);
         setStagedName(parsed.suggestedName);
       }
@@ -59,6 +122,7 @@ export function GoogleOAuthClientsSection({
     event.preventDefault();
     if (!orgCodeInput.trim()) return;
     setError(null);
+    setStatusMessage(null);
     setBusy(true);
     try {
       const parsed = await onStageOrgCode(orgCodeInput);
@@ -77,6 +141,7 @@ export function GoogleOAuthClientsSection({
   const handleSaveStaged = async (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
+    setStatusMessage(null);
     setBusy(true);
     try {
       await onSaveStaged(stagedName);
@@ -120,7 +185,7 @@ export function GoogleOAuthClientsSection({
     setBusy(true);
     try {
       await onDelete(clientId);
-      if (exportedFor?.clientId === clientId) {
+      if (exportedFor?.kind === "client" && exportedFor.id === clientId) {
         setExportedFor(null);
       }
     } catch (reason) {
@@ -130,12 +195,95 @@ export function GoogleOAuthClientsSection({
     }
   };
 
-  const handleExport = async (clientId: string) => {
+  const handleExportClient = async (client: GoogleOAuthClientSummary) => {
     setError(null);
     setBusy(true);
     try {
-      const code = await onExportOrgCode(clientId);
-      setExportedFor({ clientId, code });
+      const code = await onExportOrgCode(client.clientId);
+      setExportedFor({ kind: "client", id: client.clientId, label: client.displayName, code });
+      setExportRevealed(false);
+      setExportCopied(false);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateChannel = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onCreateManagedChannel) return;
+    const chosenIds =
+      selectedClientIds.length > 0
+        ? selectedClientIds
+        : usableClients.slice(0, 1).map((client) => client.clientId);
+    setError(null);
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      await onCreateManagedChannel({
+        orgName: newOrgName,
+        clientIds: chosenIds,
+        encrypted: newEncrypted,
+        sourceKind: newSourceKind,
+        httpsUrl: newSourceKind === "https" ? newHttpsUrl : undefined,
+        httpsBearerToken: newSourceKind === "https" && newBearerToken.trim() ? newBearerToken : undefined,
+        folderPath: newSourceKind === "folder" ? newFolderPath : undefined,
+        s3Endpoint: newSourceKind === "s3" ? newS3Endpoint : undefined,
+        s3Region: newSourceKind === "s3" ? newS3Region : undefined,
+        s3Bucket: newSourceKind === "s3" ? newS3Bucket : undefined,
+        s3Prefix: newSourceKind === "s3" ? newS3Prefix : undefined,
+        s3AccessKeyId: newSourceKind === "s3" ? newS3AccessKeyId : undefined,
+        s3SecretAccessKey: newSourceKind === "s3" ? newS3SecretAccessKey : undefined,
+      });
+      setCreatingChannel(false);
+      setNewOrgName("");
+      setNewHttpsUrl("");
+      setNewBearerToken("");
+      setNewFolderPath("");
+      setNewS3Endpoint("");
+      setNewS3Bucket("");
+      setNewS3Prefix("");
+      setNewS3AccessKeyId("");
+      setNewS3SecretAccessKey("");
+      setSelectedClientIds([]);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePublishChannel = async (channel: ManagedOrgChannelSummary) => {
+    if (!onPublishManagedChannel) return;
+    setError(null);
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      const result = await onPublishManagedChannel(channel.orgId, channel.clientIds, rotateSigningKey);
+      setPublishingOrgId(null);
+      setRotateSigningKey(false);
+      setStatusMessage(
+        `Published revision ${result.channel.publishedRevision} to ${result.outputPath}`,
+      );
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportChannelCode = async (
+    channel: ManagedOrgChannelSummary,
+    inlineOAuth: boolean,
+  ) => {
+    if (!onExportManagedJoinCode) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const code = await onExportManagedJoinCode(channel.orgId, inlineOAuth);
+      setExportedFor({ kind: "channel", id: channel.orgId, label: channel.orgName, code });
+      setIncludeInlineOAuth(inlineOAuth);
       setExportRevealed(false);
       setExportCopied(false);
     } catch (reason) {
@@ -152,6 +300,52 @@ export function GoogleOAuthClientsSection({
       .then(() => setExportCopied(true), () => setExportCopied(false));
   };
 
+  const renderExportPanel = (
+    code: string,
+    label: string,
+    hint: string,
+    extraControls?: React.ReactNode,
+  ) => (
+    <div className="oauth-org-code-panel" role="group" aria-label={`Organization join code for ${label}`}>
+      <QrCodeSvg value={code} label={`QR code for ${label}`} />
+      <div className="sync-join-code-row">
+        <input
+          type={exportRevealed ? "text" : "password"}
+          className="sync-join-code"
+          readOnly
+          aria-label="Organization Join Code"
+          value={code}
+          onFocus={(event) => event.target.select()}
+        />
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => setExportRevealed((current) => !current)}
+        >
+          {exportRevealed ? "Hide" : "Show"}
+        </button>
+      </div>
+      {extraControls}
+      <p className="settings-hint">{hint}</p>
+      <div className="oauth-client-picker-actions">
+        <button type="button" className="btn btn-sm btn-primary" onClick={copyExportedCode}>
+          {exportCopied ? "Copied" : "Copy"}
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => {
+            setExportedFor(null);
+            setExportRevealed(false);
+            setExportCopied(false);
+          }}
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <div className="oauth-clients-section">
       <div className="oauth-clients-header">
@@ -163,12 +357,34 @@ export function GoogleOAuthClientsSection({
           </p>
         </div>
         <div className="oauth-clients-header-actions">
+          {onCreateManagedChannel && usableClients.length > 0 ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={() => {
+                setError(null);
+                setStatusMessage(null);
+                setImportingOrgCode(false);
+                setCreatingChannel((open) => {
+                  if (!open && selectedClientIds.length === 0 && usableClients[0]) {
+                    setSelectedClientIds([usableClients[0].clientId]);
+                  }
+                  return !open;
+                });
+              }}
+            >
+              Create Live Org Channel…
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn-sm"
             disabled={busy}
             onClick={() => {
               setError(null);
+              setStatusMessage(null);
+              setCreatingChannel(false);
               setImportingOrgCode((open) => !open);
             }}
           >
@@ -179,6 +395,10 @@ export function GoogleOAuthClientsSection({
           </button>
         </div>
       </div>
+
+      {statusMessage ? (
+        <p className="settings-hint" role="status">{statusMessage}</p>
+      ) : null}
 
       {importingOrgCode && !staged ? (
         <form className="oauth-client-picker oauth-client-stage" onSubmit={handleStageOrgCode}>
@@ -233,28 +453,222 @@ export function GoogleOAuthClientsSection({
         </form>
       ) : null}
 
+      {creatingChannel && !staged && onCreateManagedChannel ? (
+        <form className="org-channel-create-form" onSubmit={handleCreateChannel}>
+          <div className="oauth-client-name-field">
+            <label htmlFor={newOrgNameId}>Organization Name</label>
+            <input
+              id={newOrgNameId}
+              type="text"
+              value={newOrgName}
+              maxLength={80}
+              disabled={busy}
+              placeholder="Acme Corp"
+              onChange={(event) => setNewOrgName(event.target.value)}
+            />
+          </div>
+          <div className="oauth-client-name-field">
+            <label htmlFor={newSourceKindId}>Manifest Distribution Source</label>
+            <select
+              id={newSourceKindId}
+              value={newSourceKind}
+              disabled={busy}
+              onChange={(event) => setNewSourceKind(event.target.value as "https" | "folder" | "s3")}
+            >
+              <option value="https">HTTPS URL</option>
+              <option value="folder">Shared Folder / Path</option>
+              <option value="s3">S3 / R2 Bucket</option>
+            </select>
+          </div>
+          {newSourceKind === "https" ? (
+            <>
+              <div className="oauth-client-name-field">
+                <label htmlFor={newHttpsUrlId}>Manifest HTTPS URL</label>
+                <input
+                  id={newHttpsUrlId}
+                  type="url"
+                  value={newHttpsUrl}
+                  disabled={busy}
+                  placeholder="https://config.example.com/org-manifest.cbor"
+                  onChange={(event) => setNewHttpsUrl(event.target.value)}
+                />
+              </div>
+              <div className="oauth-client-name-field">
+                <label htmlFor={newBearerId}>Read-Only Bearer Token (Optional)</label>
+                <input
+                  id={newBearerId}
+                  type="password"
+                  value={newBearerToken}
+                  disabled={busy}
+                  onChange={(event) => setNewBearerToken(event.target.value)}
+                />
+              </div>
+            </>
+          ) : null}
+          {newSourceKind === "folder" ? (
+            <div className="oauth-client-name-field">
+              <label htmlFor={newFolderId}>Folder or Manifest File Path</label>
+              <input
+                id={newFolderId}
+                type="text"
+                value={newFolderPath}
+                disabled={busy}
+                placeholder="/Volumes/Shared/ThreeStrandsOrg"
+                onChange={(event) => setNewFolderPath(event.target.value)}
+              />
+            </div>
+          ) : null}
+          {newSourceKind === "s3" ? (
+            <>
+              <div className="oauth-client-name-field">
+                <label htmlFor={newS3EndpointId}>S3 Endpoint</label>
+                <input
+                  id={newS3EndpointId}
+                  type="url"
+                  value={newS3Endpoint}
+                  disabled={busy}
+                  placeholder="https://s3.us-east-1.amazonaws.com"
+                  onChange={(event) => setNewS3Endpoint(event.target.value)}
+                />
+              </div>
+              <div className="oauth-client-name-field">
+                <label htmlFor={newS3RegionId}>S3 Region</label>
+                <input
+                  id={newS3RegionId}
+                  type="text"
+                  value={newS3Region}
+                  disabled={busy}
+                  onChange={(event) => setNewS3Region(event.target.value)}
+                />
+              </div>
+              <div className="oauth-client-name-field">
+                <label htmlFor={newS3BucketId}>S3 Bucket</label>
+                <input
+                  id={newS3BucketId}
+                  type="text"
+                  value={newS3Bucket}
+                  disabled={busy}
+                  onChange={(event) => setNewS3Bucket(event.target.value)}
+                />
+              </div>
+              <div className="oauth-client-name-field">
+                <label htmlFor={newS3PrefixId}>Key Prefix (Optional)</label>
+                <input
+                  id={newS3PrefixId}
+                  type="text"
+                  value={newS3Prefix}
+                  disabled={busy}
+                  onChange={(event) => setNewS3Prefix(event.target.value)}
+                />
+              </div>
+              <div className="oauth-client-name-field">
+                <label htmlFor={newS3AccessId}>Read-Only Access Key ID</label>
+                <input
+                  id={newS3AccessId}
+                  type="text"
+                  value={newS3AccessKeyId}
+                  disabled={busy}
+                  onChange={(event) => setNewS3AccessKeyId(event.target.value)}
+                />
+              </div>
+              <div className="oauth-client-name-field">
+                <label htmlFor={newS3SecretId}>Read-Only Secret Access Key</label>
+                <input
+                  id={newS3SecretId}
+                  type="password"
+                  value={newS3SecretAccessKey}
+                  disabled={busy}
+                  onChange={(event) => setNewS3SecretAccessKey(event.target.value)}
+                />
+              </div>
+            </>
+          ) : null}
+          <fieldset className="oauth-client-choices">
+            <legend>Included Google OAuth clients</legend>
+            {usableClients.map((client) => {
+              const checked = selectedClientIds.includes(client.clientId);
+              return (
+                <label className="org-channel-checkbox" key={client.clientId}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setSelectedClientIds((current) =>
+                        event.target.checked
+                          ? [...current, client.clientId]
+                          : current.filter((id) => id !== client.clientId),
+                      );
+                    }}
+                  />
+                  <span>{client.displayName}</span>
+                </label>
+              );
+            })}
+          </fieldset>
+          <label className="org-channel-checkbox">
+            <input
+              type="checkbox"
+              checked={newEncrypted}
+              disabled={busy}
+              onChange={(event) => setNewEncrypted(event.target.checked)}
+            />
+            <span>Encrypt hosted manifest with an organization read key</span>
+          </label>
+          <div className="oauth-client-picker-actions">
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={busy || !newOrgName.trim()}
+            >
+              Create Channel
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={() => {
+                setError(null);
+                setCreatingChannel(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : null}
+
       {staged ? (
         <form className="oauth-client-picker oauth-client-stage" onSubmit={handleSaveStaged}>
+          {staged.sourceSummary ? (
+            <p className="settings-hint" role="status">
+              Live channel source: <code>{staged.sourceSummary}</code>
+            </p>
+          ) : null}
           {staged.channelNotice ? (
             <p className="settings-hint" role="status">{staged.channelNotice}</p>
           ) : null}
-          <p className="oauth-client-id-preview" title={staged.clientId}>
-            Client ID: <code>{staged.clientId}</code>
-          </p>
+          {staged.hasInlineOAuth !== false && staged.clientId ? (
+            <p className="oauth-client-id-preview" title={staged.clientId}>
+              Client ID: <code>{staged.clientId}</code>
+            </p>
+          ) : null}
           <div className="oauth-client-name-field">
-            <label htmlFor="oauth-client-import-name">OAuth Client Name</label>
+            <label htmlFor="oauth-client-import-name">
+              {staged.isLiveChannel ? "Organization Name" : "OAuth Client Name"}
+            </label>
             <input
               id="oauth-client-import-name"
               type="text"
               value={stagedName}
-              maxLength={200}
+              maxLength={staged.isLiveChannel ? 80 : 200}
               disabled={busy}
               onChange={(event) => setStagedName(event.target.value)}
             />
           </div>
           <div className="oauth-client-picker-actions">
             <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !stagedName.trim()}>
-              Save OAuth Client
+              {staged.isLiveChannel ? "Subscribe & Save" : "Save OAuth Client"}
             </button>
             <button type="button" className="btn btn-sm" disabled={busy} onClick={handleCancelStaged}>
               Cancel
@@ -273,7 +687,7 @@ export function GoogleOAuthClientsSection({
               ...client.mailAccounts.map((email) => `${email} (Mail)`),
               ...client.calendarAccounts.map((email) => `${email} (Calendar)`),
             ];
-            const showingExport = exportedFor?.clientId === client.clientId;
+            const showingExport = exportedFor?.kind === "client" && exportedFor.id === client.clientId;
             return (
               <li className="oauth-client-row" key={client.clientId}>
                 <div className="oauth-client-row-main">
@@ -338,10 +752,10 @@ export function GoogleOAuthClientsSection({
                       disabled={busy || !client.secretAvailable}
                       title={
                         client.secretAvailable
-                          ? "Export a TSORG1- organization join code for teammates"
+                          ? "Export a TSORG1- organization join code and QR code for teammates"
                           : "Re-import this OAuth JSON first to export an organization join code"
                       }
-                      onClick={() => handleExport(client.clientId)}
+                      onClick={() => handleExportClient(client)}
                     >
                       Export Org Join Code…
                     </button>
@@ -367,51 +781,213 @@ export function GoogleOAuthClientsSection({
                     </button>
                   </div>
                 ) : null}
-                {showingExport ? (
-                  <div className="oauth-org-code-panel" role="group" aria-label={`Organization join code for ${client.displayName}`}>
-                    <div className="sync-join-code-row">
-                      <input
-                        type={exportRevealed ? "text" : "password"}
-                        className="sync-join-code"
-                        readOnly
-                        aria-label="Organization Join Code"
-                        value={exportedFor.code}
-                        onFocus={(event) => event.target.select()}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => setExportRevealed((current) => !current)}
-                      >
-                        {exportRevealed ? "Hide" : "Show"}
-                      </button>
-                    </div>
-                    <p className="settings-hint">
-                      Share this code with teammates in your organization so they can import this OAuth client without the raw JSON file.
-                    </p>
-                    <div className="oauth-client-picker-actions">
-                      <button type="button" className="btn btn-sm btn-primary" onClick={copyExportedCode}>
-                        {exportCopied ? "Copied" : "Copy"}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setExportedFor(null);
-                          setExportRevealed(false);
-                          setExportCopied(false);
-                        }}
-                      >
-                        Done
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
+                {showingExport
+                  ? renderExportPanel(
+                      exportedFor.code,
+                      client.displayName,
+                      "Share this code or QR with teammates in your organization so they can import this OAuth client without the raw JSON file.",
+                    )
+                  : null}
               </li>
             );
           })}
         </ul>
       )}
+
+      {subscriptions.length > 0 ? (
+        <div className="org-channels-subsection">
+          <h5>Subscribed Organizations</h5>
+          <ul className="oauth-clients-list">
+            {subscriptions.map((sub) => (
+              <li className="oauth-client-row" key={sub.orgId}>
+                <div className="oauth-client-row-main">
+                  <div className="oauth-client-row-title">
+                    <strong>{sub.orgName}</strong>
+                  </div>
+                  <div className="oauth-client-row-meta">
+                    <code>{sub.sourceSummary}</code>
+                  </div>
+                  <div className="oauth-client-row-usage">
+                    {`Revision ${sub.lastRevision}`}
+                    {sub.lastError ? ` · Error: ${sub.lastError}` : ""}
+                  </div>
+                </div>
+                <div className="oauth-client-row-actions">
+                  {onPollSubscription ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy}
+                      onClick={async () => {
+                        setError(null);
+                        setBusy(true);
+                        try {
+                          await onPollSubscription(sub.orgId);
+                        } catch (reason) {
+                          setError(errorMessage(reason));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Sync Now
+                    </button>
+                  ) : null}
+                  {onUnsubscribe ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      disabled={busy}
+                      onClick={async () => {
+                        setError(null);
+                        setBusy(true);
+                        try {
+                          await onUnsubscribe(sub.orgId);
+                        } catch (reason) {
+                          setError(errorMessage(reason));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Unsubscribe
+                    </button>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {managedChannels.length > 0 ? (
+        <div className="org-channels-subsection">
+          <h5>Managed Organization Channels</h5>
+          <ul className="oauth-clients-list">
+            {managedChannels.map((channel) => {
+              const showingExport = exportedFor?.kind === "channel" && exportedFor.id === channel.orgId;
+              const showingPublish = publishingOrgId === channel.orgId;
+              return (
+                <li className="oauth-client-row" key={channel.orgId}>
+                  <div className="oauth-client-row-main">
+                    <div className="oauth-client-row-title">
+                      <strong>{channel.orgName}</strong>
+                    </div>
+                    <div className="oauth-client-row-meta">
+                      <code>{channel.sourceSummary}</code>
+                    </div>
+                    <div className="oauth-client-row-usage">
+                      {`Published revision ${channel.publishedRevision} · ${channel.clientIds.length} OAuth client(s)`}
+                      {channel.hasReadKey ? " · Encrypted" : " · Signed plaintext"}
+                    </div>
+                  </div>
+                  <div className="oauth-client-row-actions">
+                    {onPublishManagedChannel ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy}
+                        onClick={() => {
+                          setError(null);
+                          setRotateSigningKey(false);
+                          setPublishingOrgId((current) =>
+                            current === channel.orgId ? null : channel.orgId,
+                          );
+                        }}
+                      >
+                        Publish Manifest…
+                      </button>
+                    ) : null}
+                    {onExportManagedJoinCode ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy}
+                        onClick={() => handleExportChannelCode(channel, includeInlineOAuth)}
+                      >
+                        Export Join Code &amp; QR…
+                      </button>
+                    ) : null}
+                    {onDeleteManagedChannel ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        disabled={busy}
+                        onClick={async () => {
+                          setError(null);
+                          setBusy(true);
+                          try {
+                            await onDeleteManagedChannel(channel.orgId);
+                            if (exportedFor?.kind === "channel" && exportedFor.id === channel.orgId) {
+                              setExportedFor(null);
+                            }
+                          } catch (reason) {
+                            setError(errorMessage(reason));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Delete
+                      </button>
+                    ) : null}
+                  </div>
+                  {showingPublish && onPublishManagedChannel ? (
+                    <div className="oauth-org-code-panel" role="group" aria-label={`Publish manifest for ${channel.orgName}`}>
+                      <label className="org-channel-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={rotateSigningKey}
+                          disabled={busy}
+                          onChange={(event) => setRotateSigningKey(event.target.checked)}
+                        />
+                        <span>Rotate signing key with this revision</span>
+                      </label>
+                      <div className="oauth-client-picker-actions">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={busy}
+                          onClick={() => handlePublishChannel(channel)}
+                        >
+                          {channel.sourceKind === "folder" ? "Write Manifest" : "Save Manifest File…"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busy}
+                          onClick={() => setPublishingOrgId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {showingExport
+                    ? renderExportPanel(
+                        exportedFor.code,
+                        channel.orgName,
+                        "Share this code or QR with teammates so they can subscribe to automatic signed updates.",
+                        <label className="org-channel-checkbox">
+                          <input
+                            type="checkbox"
+                            checked={includeInlineOAuth}
+                            disabled={busy}
+                            onChange={(event) =>
+                              void handleExportChannelCode(channel, event.target.checked)
+                            }
+                          />
+                          <span>Include initial Google OAuth client inside code</span>
+                        </label>,
+                      )
+                    : null}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+
       {error ? <p className="form-error" role="alert">{error}</p> : null}
     </div>
   );

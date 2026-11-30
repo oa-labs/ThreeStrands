@@ -16,6 +16,7 @@ pub struct GoogleOAuthClientRecord {
     pub display_name: String,
     pub project_id: Option<String>,
     pub created_at: String,
+    pub org_id: Option<String>,
 }
 
 fn normalize_display_name(display_name: &str) -> DbResult<String> {
@@ -51,18 +52,37 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoogleOAuthClientR
         display_name: row.get(1)?,
         project_id: row.get(2)?,
         created_at: row.get(3)?,
+        org_id: row.get(4)?,
     })
 }
+
+const CLIENT_COLUMNS: &str = "client_id, display_name, project_id, created_at, org_id";
 
 impl Database {
     pub fn list_google_oauth_clients(&self) -> DbResult<Vec<GoogleOAuthClientRecord>> {
         self.with_connection(|connection| {
-            let mut statement = connection.prepare(
-                "SELECT client_id, display_name, project_id, created_at
+            let mut statement = connection.prepare(&format!(
+                "SELECT {CLIENT_COLUMNS}
                  FROM google_oauth_clients
-                 ORDER BY created_at ASC, display_name ASC, client_id ASC",
-            )?;
+                 ORDER BY created_at ASC, display_name ASC, client_id ASC"
+            ))?;
             let rows = statement.query_map([], row_to_record)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    pub fn list_google_oauth_clients_for_org(
+        &self,
+        org_id: &str,
+    ) -> DbResult<Vec<GoogleOAuthClientRecord>> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(&format!(
+                "SELECT {CLIENT_COLUMNS}
+                 FROM google_oauth_clients
+                 WHERE org_id = ?1
+                 ORDER BY created_at ASC, display_name ASC, client_id ASC"
+            ))?;
+            let rows = statement.query_map([org_id], row_to_record)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
     }
@@ -74,8 +94,9 @@ impl Database {
         self.with_connection(|connection| {
             Ok(connection
                 .query_row(
-                    "SELECT client_id, display_name, project_id, created_at
-                     FROM google_oauth_clients WHERE client_id = ?1",
+                    &format!(
+                        "SELECT {CLIENT_COLUMNS} FROM google_oauth_clients WHERE client_id = ?1"
+                    ),
                     [client_id],
                     row_to_record,
                 )
@@ -83,11 +104,22 @@ impl Database {
         })
     }
 
+    #[cfg(test)]
     pub fn upsert_google_oauth_client(
         &self,
         client_id: &str,
         display_name: &str,
         project_id: Option<&str>,
+    ) -> DbResult<GoogleOAuthClientRecord> {
+        self.upsert_google_oauth_client_for_org(client_id, display_name, project_id, None)
+    }
+
+    pub fn upsert_google_oauth_client_for_org(
+        &self,
+        client_id: &str,
+        display_name: &str,
+        project_id: Option<&str>,
+        org_id: Option<&str>,
     ) -> DbResult<GoogleOAuthClientRecord> {
         let client_id = normalize_client_id(client_id)?;
         let display_name = normalize_display_name(display_name)?;
@@ -95,20 +127,24 @@ impl Database {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
+        let org_id = org_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
         let now = Utc::now().to_rfc3339();
         self.with_connection(|connection| {
             connection.execute(
-                "INSERT INTO google_oauth_clients(client_id, display_name, project_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO google_oauth_clients(client_id, display_name, project_id, created_at, org_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(client_id) DO UPDATE SET
                      display_name = excluded.display_name,
-                     project_id = COALESCE(excluded.project_id, google_oauth_clients.project_id)",
-                params![client_id, display_name, project_id, now],
+                     project_id = COALESCE(excluded.project_id, google_oauth_clients.project_id),
+                     org_id = COALESCE(excluded.org_id, google_oauth_clients.org_id)",
+                params![client_id, display_name, project_id, now, org_id],
             )?;
             connection
                 .query_row(
-                    "SELECT client_id, display_name, project_id, created_at
-                     FROM google_oauth_clients WHERE client_id = ?1",
+                    &format!("SELECT {CLIENT_COLUMNS} FROM google_oauth_clients WHERE client_id = ?1"),
                     [&client_id],
                     row_to_record,
                 )
@@ -132,8 +168,9 @@ impl Database {
             }
             connection
                 .query_row(
-                    "SELECT client_id, display_name, project_id, created_at
-                     FROM google_oauth_clients WHERE client_id = ?1",
+                    &format!(
+                        "SELECT {CLIENT_COLUMNS} FROM google_oauth_clients WHERE client_id = ?1"
+                    ),
                     [client_id],
                     row_to_record,
                 )

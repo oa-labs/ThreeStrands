@@ -80,6 +80,7 @@ const MIGRATIONS: &[Migration] = &[
     (133, to_v133),
     (134, to_v134),
     (135, to_v135),
+    (136, to_v136),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1614,6 +1615,53 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     Ok(())
 }
 
+fn to_v136(tx: &rusqlite::Transaction) -> Result<(), String> {
+    // Tier-2 organization channels (employee subscriptions + admin-managed
+    // signing/publishing channels) and optional org provenance on
+    // device-local Google OAuth clients.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS org_subscriptions (
+             org_id TEXT PRIMARY KEY,
+             org_name TEXT NOT NULL,
+             verify_key_hex TEXT NOT NULL,
+             pending_verify_key_hex TEXT,
+             has_read_key INTEGER NOT NULL DEFAULT 0,
+             sources_json TEXT NOT NULL,
+             poll_interval_secs INTEGER NOT NULL DEFAULT 3600,
+             last_revision INTEGER NOT NULL DEFAULT 0,
+             last_polled_at TEXT,
+             last_applied_at TEXT,
+             last_error TEXT,
+             created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS managed_org_channels (
+             org_id TEXT PRIMARY KEY,
+             org_name TEXT NOT NULL,
+             verify_key_hex TEXT NOT NULL,
+             has_read_key INTEGER NOT NULL DEFAULT 0,
+             sources_json TEXT NOT NULL,
+             poll_interval_secs INTEGER NOT NULL DEFAULT 3600,
+             published_revision INTEGER NOT NULL DEFAULT 0,
+             last_published_at TEXT,
+             client_ids_json TEXT NOT NULL DEFAULT '[]',
+             created_at TEXT NOT NULL
+         );",
+    )
+    .map_err(error)?;
+    let has_org_id: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('google_oauth_clients') WHERE name='org_id')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !has_org_id {
+        tx.execute_batch("ALTER TABLE google_oauth_clients ADD COLUMN org_id TEXT;")
+            .map_err(error)?;
+    }
+    Ok(())
+}
+
 fn to_v135(tx: &rusqlite::Transaction) -> Result<(), String> {
     // Device-local Google OAuth client catalog (non-secret metadata only; the
     // client_secret lives strictly in the OS keychain) and per-account client
@@ -2657,6 +2705,8 @@ mod tests {
         "table:offered_time_holds",
         "index:offered_time_holds_by_thread",
         "table:google_oauth_clients",
+        "table:org_subscriptions",
+        "table:managed_org_channels",
     ];
 
     #[test]
@@ -2916,6 +2966,44 @@ mod tests {
             assert!(exists, "{index}");
         }
         super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v136_adds_org_channels_tables_and_oauth_client_org_id_while_keeping_rows() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE org_subscriptions;
+                 DROP TABLE managed_org_channels;
+                 ALTER TABLE google_oauth_clients DROP COLUMN org_id;
+                 INSERT INTO google_oauth_clients(client_id, display_name, project_id, created_at)
+                     VALUES('c1.apps.googleusercontent.com', 'Acme', 'proj', '2026-11-29T00:00:00Z');
+                 PRAGMA user_version=135;",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+
+        let org_id: Option<String> = connection
+            .query_row(
+                "SELECT org_id FROM google_oauth_clients WHERE client_id='c1.apps.googleusercontent.com'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(org_id, None);
+
+        for table in ["org_subscriptions", "managed_org_channels"] {
+            let exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "{table} should exist after v136 migration");
+        }
     }
 
     #[test]

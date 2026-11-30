@@ -1,0 +1,798 @@
+//! Native commands for Tier-2 live organization channels:
+//! - Employee subscriptions (`list_org_subscriptions`, `poll_org_subscription_now`, `unsubscribe_org_channel`)
+//! - Admin signing & publishing (`list_managed_org_channels`, `create_managed_org_channel`,
+//!   `publish_managed_org_channel`, `export_managed_org_join_code`, `delete_managed_org_channel`)
+
+use std::path::PathBuf;
+
+use chrono::Utc;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use serde_bytes::ByteBuf;
+use tauri::State;
+use threestrands_sync_envelope::limits::MAX_ORG_NAME_CHARS;
+use threestrands_sync_envelope::{
+    encode_org_code, generate_org_id, os_rng, seal_org_manifest, OrgChannel, OrgGoogleOAuth,
+    OrgJoinCode, OrgManifest, OrgSource, SigningKey, ORG_CODE_VERSION, ORG_ID_LEN,
+    ORG_READ_KEY_LEN,
+};
+
+use crate::auth::AuthConfig;
+use crate::db::org_channels::{ManagedOrgChannelRecord, OrgSourceMeta, OrgSubscriptionRecord};
+use crate::db::Database;
+use crate::org_channels::{
+    admin_read_key_slot, admin_signing_key_slot, admin_source_secret_slot, clamp_poll_interval,
+    hex_decode, hex_encode, load_admin_read_key, load_admin_signing_key,
+    poll_and_apply_subscription, save_admin_keys, save_sub_read_key, sub_source_secret_slot,
+    summarize_sources, FolderSourceConfig, KeychainOrgSecretStore, OrgSecretStore, S3SourceConfig,
+    DEFAULT_MANIFEST_FILENAME,
+};
+use crate::s3_transport::{S3Config, S3Credentials, S3Transport};
+use crate::{AppError, AppResult, AppState};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OrgSubscriptionSummary {
+    pub org_id: String,
+    pub org_name: String,
+    pub verify_key_hex: String,
+    pub has_read_key: bool,
+    pub source_summary: String,
+    pub poll_interval_secs: u32,
+    pub last_revision: u64,
+    pub last_polled_at: Option<String>,
+    pub last_applied_at: Option<String>,
+    pub last_error: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManagedOrgChannelSummary {
+    pub org_id: String,
+    pub org_name: String,
+    pub verify_key_hex: String,
+    pub has_read_key: bool,
+    pub source_kind: String,
+    pub source_summary: String,
+    pub poll_interval_secs: u32,
+    pub published_revision: u64,
+    pub last_published_at: Option<String>,
+    pub client_ids: Vec<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreateManagedOrgChannelRequest {
+    pub org_name: String,
+    pub client_ids: Vec<String>,
+    pub encrypted: bool,
+    pub source_kind: String,
+    pub https_url: Option<String>,
+    pub https_bearer_token: Option<String>,
+    pub folder_path: Option<String>,
+    pub s3_endpoint: Option<String>,
+    pub s3_region: Option<String>,
+    pub s3_bucket: Option<String>,
+    pub s3_prefix: Option<String>,
+    pub s3_path_style: Option<bool>,
+    pub s3_object_key: Option<String>,
+    pub s3_access_key_id: Option<String>,
+    pub s3_secret_access_key: Option<String>,
+    pub s3_session_token: Option<String>,
+    pub poll_interval_secs: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PublishOrgManifestResult {
+    pub channel: ManagedOrgChannelSummary,
+    pub output_path: String,
+}
+
+fn subscription_summary(record: OrgSubscriptionRecord) -> OrgSubscriptionSummary {
+    let source_summary =
+        summarize_sources(&record.sources).unwrap_or_else(|| "Organization source".to_string());
+    OrgSubscriptionSummary {
+        org_id: record.org_id,
+        org_name: record.org_name,
+        verify_key_hex: record.verify_key_hex,
+        has_read_key: record.has_read_key,
+        source_summary,
+        poll_interval_secs: record.poll_interval_secs,
+        last_revision: record.last_revision,
+        last_polled_at: record.last_polled_at,
+        last_applied_at: record.last_applied_at,
+        last_error: record.last_error,
+        created_at: record.created_at,
+    }
+}
+
+fn managed_summary(record: ManagedOrgChannelRecord) -> ManagedOrgChannelSummary {
+    let source_kind = record
+        .sources
+        .first()
+        .map(|s| s.kind.clone())
+        .unwrap_or_else(|| "https".to_string());
+    let source_summary =
+        summarize_sources(&record.sources).unwrap_or_else(|| "Organization source".to_string());
+    ManagedOrgChannelSummary {
+        org_id: record.org_id,
+        org_name: record.org_name,
+        verify_key_hex: record.verify_key_hex,
+        has_read_key: record.has_read_key,
+        source_kind,
+        source_summary,
+        poll_interval_secs: record.poll_interval_secs,
+        published_revision: record.published_revision,
+        last_published_at: record.last_published_at,
+        client_ids: record.client_ids,
+        created_at: record.created_at,
+    }
+}
+
+fn build_managed_source(
+    request: &CreateManagedOrgChannelRequest,
+) -> AppResult<(OrgSourceMeta, Option<String>)> {
+    match request.source_kind.trim() {
+        "https" => {
+            let raw_url = request
+                .https_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::message("Enter the HTTPS manifest URL."))?;
+            let parsed = url::Url::parse(raw_url)
+                .map_err(|_| AppError::message("Enter a valid HTTPS URL."))?;
+            if parsed.scheme() != "https" {
+                return Err(AppError::message(
+                    "Organization channel URLs must start with https://.",
+                ));
+            }
+            let bearer = request
+                .https_bearer_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let secret_json =
+                bearer.map(|token| serde_json::json!({ "bearer": token }).to_string());
+            let meta = OrgSourceMeta {
+                kind: "https".to_string(),
+                config_json: serde_json::json!({ "url": raw_url }).to_string(),
+                has_secrets: secret_json.is_some(),
+            };
+            Ok((meta, secret_json))
+        }
+        "folder" => {
+            let path = request
+                .folder_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::message("Choose a folder or manifest file path."))?;
+            let meta = OrgSourceMeta {
+                kind: "folder".to_string(),
+                config_json: serde_json::to_string(&FolderSourceConfig {
+                    path: path.to_string(),
+                    label: None,
+                })
+                .map_err(|err| AppError::message(err.to_string()))?,
+                has_secrets: false,
+            };
+            Ok((meta, None))
+        }
+        "s3" => {
+            let s3 = S3Config {
+                endpoint: request
+                    .s3_endpoint
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string(),
+                region: request
+                    .s3_region
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("auto")
+                    .to_string(),
+                bucket: request
+                    .s3_bucket
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string(),
+                prefix: request
+                    .s3_prefix
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string(),
+                path_style: request.s3_path_style.unwrap_or(false),
+                label: None,
+            };
+            let creds = S3Credentials {
+                access_key_id: request
+                    .s3_access_key_id
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string(),
+                secret_access_key: request
+                    .s3_secret_access_key
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string(),
+                session_token: request
+                    .s3_session_token
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            };
+            S3Transport::new("org-channel-validate", &s3, &creds)
+                .map_err(|err| AppError::message(format!("Invalid S3 configuration: {err}")))?;
+            let cfg = S3SourceConfig {
+                s3,
+                object_key: request
+                    .s3_object_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            };
+            let secret_json =
+                serde_json::to_string(&creds).map_err(|err| AppError::message(err.to_string()))?;
+            let meta = OrgSourceMeta {
+                kind: "s3".to_string(),
+                config_json: serde_json::to_string(&cfg)
+                    .map_err(|err| AppError::message(err.to_string()))?,
+                has_secrets: true,
+            };
+            Ok((meta, Some(secret_json)))
+        }
+        other => Err(AppError::message(format!(
+            "Unsupported organization source kind: {other}"
+        ))),
+    }
+}
+
+fn resolve_org_oauth_clients(
+    database: &Database,
+    auth_config: &AuthConfig,
+    client_ids: &[String],
+) -> AppResult<Vec<OrgGoogleOAuth>> {
+    if client_ids.is_empty() {
+        return Err(AppError::message(
+            "Select at least one Google OAuth client for this organization channel.",
+        ));
+    }
+    let mut clients = Vec::with_capacity(client_ids.len());
+    for client_id in client_ids {
+        let record = database
+            .get_google_oauth_client(client_id)?
+            .ok_or_else(|| AppError::message(format!("OAuth client {client_id} was not found.")))?;
+        let client_secret = auth_config
+            .imported_client_secret(client_id)
+            .ok_or_else(|| {
+                AppError::message(format!(
+                    "The OAuth client secret for {} is missing on this device.",
+                    record.display_name
+                ))
+            })?;
+        let display_name = {
+            let trimmed = record.display_name.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > MAX_ORG_NAME_CHARS {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+        clients.push(OrgGoogleOAuth {
+            client_id: record.client_id,
+            client_secret,
+            project_id: record.project_id,
+            display_name,
+            domains: vec![],
+        });
+    }
+    Ok(clients)
+}
+
+fn create_managed_org_channel_with(
+    database: &Database,
+    auth_config: &AuthConfig,
+    secrets: &dyn OrgSecretStore,
+    request: CreateManagedOrgChannelRequest,
+) -> AppResult<ManagedOrgChannelSummary> {
+    let org_name = request.org_name.trim().to_string();
+    if org_name.is_empty() || org_name.chars().count() > MAX_ORG_NAME_CHARS {
+        return Err(AppError::message(
+            "Organization name must be between 1 and 80 characters.",
+        ));
+    }
+    if org_name.chars().any(char::is_control) {
+        return Err(AppError::message(
+            "Organization name cannot contain control characters.",
+        ));
+    }
+    let _ = resolve_org_oauth_clients(database, auth_config, &request.client_ids)?;
+    let (source_meta, source_secret) = build_managed_source(&request)?;
+
+    let org_id_bytes = generate_org_id();
+    let org_id_hex = hex_encode(&org_id_bytes);
+    let signing_key = SigningKey::generate(&mut os_rng());
+    let verify_key_hex = hex_encode(&signing_key.verifying_key().to_bytes());
+    let read_key = if request.encrypted {
+        let mut key = [0u8; ORG_READ_KEY_LEN];
+        os_rng().fill_bytes(&mut key);
+        Some(key)
+    } else {
+        None
+    };
+
+    save_admin_keys(secrets, &org_id_hex, &signing_key, read_key.as_ref())
+        .map_err(AppError::message)?;
+    if let Some(sec) = source_secret {
+        if let Err(err) = secrets.set(&admin_source_secret_slot(&org_id_hex, 0), &sec) {
+            let _ = secrets.delete(&admin_signing_key_slot(&org_id_hex));
+            let _ = secrets.delete(&admin_read_key_slot(&org_id_hex));
+            return Err(AppError::message(err));
+        }
+    }
+
+    let poll_interval_secs = clamp_poll_interval(request.poll_interval_secs);
+    let record = match database.insert_managed_org_channel(
+        &org_id_hex,
+        &org_name,
+        &verify_key_hex,
+        read_key.is_some(),
+        &[source_meta],
+        poll_interval_secs,
+        &request.client_ids,
+    ) {
+        Ok(record) => record,
+        Err(err) => {
+            let _ = secrets.delete(&admin_signing_key_slot(&org_id_hex));
+            let _ = secrets.delete(&admin_read_key_slot(&org_id_hex));
+            let _ = secrets.delete(&admin_source_secret_slot(&org_id_hex, 0));
+            return Err(err.into());
+        }
+    };
+    Ok(managed_summary(record))
+}
+
+fn prepare_manifest_for_publish(
+    database: &Database,
+    auth_config: &AuthConfig,
+    secrets: &dyn OrgSecretStore,
+    org_id: &str,
+    client_ids: Option<Vec<String>>,
+    rotate_signing_key: bool,
+) -> AppResult<(
+    ManagedOrgChannelRecord,
+    Vec<u8>,
+    u64,
+    Vec<String>,
+    Option<SigningKey>,
+    String,
+)> {
+    let channel = database
+        .get_managed_org_channel(org_id)?
+        .ok_or_else(|| AppError::message("Managed organization channel not found."))?;
+    let effective_client_ids = client_ids.unwrap_or_else(|| channel.client_ids.clone());
+    let google_oauth_clients =
+        resolve_org_oauth_clients(database, auth_config, &effective_client_ids)?;
+    let current_signing_key = load_admin_signing_key(secrets, org_id).map_err(AppError::message)?;
+    let read_key = if channel.has_read_key {
+        let Some(key) = load_admin_read_key(secrets, org_id).map_err(AppError::message)? else {
+            return Err(AppError::message(
+                "Organization read key is missing from this device's keychain.",
+            ));
+        };
+        Some(key)
+    } else {
+        None
+    };
+
+    let next_signing_key = rotate_signing_key.then(|| SigningKey::generate(&mut os_rng()));
+    let next_verify_key_hex = next_signing_key
+        .as_ref()
+        .map(|k| hex_encode(&k.verifying_key().to_bytes()))
+        .unwrap_or_else(|| channel.verify_key_hex.clone());
+    let revision = channel.published_revision + 1;
+    let org_id_bytes =
+        hex_decode::<ORG_ID_LEN>(org_id, "organization ID").map_err(AppError::message)?;
+
+    let manifest = OrgManifest {
+        published_at_ms: Utc::now().timestamp_millis(),
+        org_name: channel.org_name.clone(),
+        google_oauth_clients,
+        next_verify_key: next_signing_key
+            .as_ref()
+            .map(|k| ByteBuf::from(k.verifying_key().to_bytes().to_vec())),
+    };
+    let envelope_bytes = seal_org_manifest(
+        &current_signing_key,
+        org_id_bytes,
+        revision,
+        read_key.as_ref(),
+        &manifest,
+    )
+    .map_err(|err| AppError::message(err.to_string()))?;
+
+    Ok((
+        channel,
+        envelope_bytes,
+        revision,
+        effective_client_ids,
+        next_signing_key,
+        next_verify_key_hex,
+    ))
+}
+
+fn export_managed_org_join_code_with(
+    database: &Database,
+    auth_config: &AuthConfig,
+    secrets: &dyn OrgSecretStore,
+    org_id: &str,
+    include_inline_oauth: bool,
+) -> AppResult<String> {
+    let channel = database
+        .get_managed_org_channel(org_id)?
+        .ok_or_else(|| AppError::message("Managed organization channel not found."))?;
+    let org_id_bytes =
+        hex_decode::<ORG_ID_LEN>(&channel.org_id, "organization ID").map_err(AppError::message)?;
+    let verify_key_bytes = hex_decode::<32>(&channel.verify_key_hex, "organization verify key")
+        .map_err(AppError::message)?;
+    let read_key = if channel.has_read_key {
+        let Some(key) = load_admin_read_key(secrets, &channel.org_id).map_err(AppError::message)?
+        else {
+            return Err(AppError::message(
+                "Organization read key is missing from this device's keychain.",
+            ));
+        };
+        Some(ByteBuf::from(key.to_vec()))
+    } else {
+        None
+    };
+
+    let mut wire_sources = Vec::with_capacity(channel.sources.len());
+    for (idx, source) in channel.sources.iter().enumerate() {
+        let secrets_json = if source.has_secrets {
+            secrets
+                .get(&admin_source_secret_slot(&channel.org_id, idx))
+                .map_err(AppError::message)?
+        } else {
+            None
+        };
+        wire_sources.push(OrgSource {
+            kind: source.kind.clone(),
+            config_json: source.config_json.clone(),
+            secrets_json,
+        });
+    }
+
+    let google_oauth = if include_inline_oauth {
+        let clients = resolve_org_oauth_clients(database, auth_config, &channel.client_ids)?;
+        clients.into_iter().next()
+    } else {
+        None
+    };
+
+    let org_code = OrgJoinCode {
+        version: ORG_CODE_VERSION,
+        org_id: ByteBuf::from(org_id_bytes.to_vec()),
+        org_name: channel.org_name,
+        google_oauth,
+        channel: Some(OrgChannel {
+            verify_key: ByteBuf::from(verify_key_bytes.to_vec()),
+            read_key,
+            sources: wire_sources,
+            poll_interval_secs: Some(channel.poll_interval_secs),
+        }),
+    };
+    encode_org_code(&org_code).map_err(|err| AppError::message(err.to_string()))
+}
+
+#[tauri::command(async)]
+pub(crate) fn list_org_subscriptions(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<OrgSubscriptionSummary>> {
+    let records = state.database.list_org_subscriptions()?;
+    Ok(records.into_iter().map(subscription_summary).collect())
+}
+
+#[tauri::command]
+pub(crate) async fn poll_org_subscription_now(
+    org_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<OrgSubscriptionSummary> {
+    poll_and_apply_subscription(
+        &state.database,
+        &state.auth_config,
+        &KeychainOrgSecretStore,
+        &org_id,
+        false,
+        false,
+    )
+    .await
+    .map_err(AppError::message)?;
+    let record = state
+        .database
+        .get_org_subscription(&org_id)?
+        .ok_or_else(|| AppError::message("Organization subscription not found."))?;
+    Ok(subscription_summary(record))
+}
+
+#[tauri::command(async)]
+pub(crate) fn unsubscribe_org_channel(org_id: String, state: State<'_, AppState>) -> AppResult<()> {
+    let existing = state.database.get_org_subscription(&org_id)?;
+    state.database.delete_org_subscription(&org_id)?;
+    let secrets = KeychainOrgSecretStore;
+    let _ = save_sub_read_key(&secrets, &org_id, None);
+    if let Some(sub) = existing {
+        for idx in 0..sub.sources.len() {
+            let _ = secrets.delete(&sub_source_secret_slot(&org_id, idx));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub(crate) fn list_managed_org_channels(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<ManagedOrgChannelSummary>> {
+    let records = state.database.list_managed_org_channels()?;
+    Ok(records.into_iter().map(managed_summary).collect())
+}
+
+#[tauri::command(async)]
+pub(crate) fn create_managed_org_channel(
+    request: CreateManagedOrgChannelRequest,
+    state: State<'_, AppState>,
+) -> AppResult<ManagedOrgChannelSummary> {
+    create_managed_org_channel_with(
+        &state.database,
+        &state.auth_config,
+        &KeychainOrgSecretStore,
+        request,
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn publish_managed_org_channel(
+    org_id: String,
+    client_ids: Option<Vec<String>>,
+    rotate_signing_key: bool,
+    state: State<'_, AppState>,
+) -> AppResult<PublishOrgManifestResult> {
+    let secrets = KeychainOrgSecretStore;
+    let (
+        channel,
+        envelope_bytes,
+        revision,
+        effective_client_ids,
+        next_signing_key,
+        next_verify_hex,
+    ) = prepare_manifest_for_publish(
+        &state.database,
+        &state.auth_config,
+        &secrets,
+        &org_id,
+        client_ids,
+        rotate_signing_key,
+    )?;
+
+    let target_path: PathBuf = match channel.sources.first().map(|s| s.kind.as_str()) {
+        Some("folder") => {
+            let cfg: FolderSourceConfig = serde_json::from_str(&channel.sources[0].config_json)
+                .map_err(|_| {
+                    AppError::message("Invalid folder source configuration for this channel.")
+                })?;
+            let path = PathBuf::from(cfg.path.trim());
+            if path.is_dir() || !cfg.path.trim().ends_with(".cbor") {
+                if !path.exists() {
+                    tokio::fs::create_dir_all(&path).await.map_err(|err| {
+                        AppError::message(format!("Could not create folder: {err}"))
+                    })?;
+                }
+                if path.is_dir() {
+                    path.join(DEFAULT_MANIFEST_FILENAME)
+                } else {
+                    path
+                }
+            } else {
+                path
+            }
+        }
+        _ => {
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .set_title("Save Signed Organization Manifest")
+                .set_file_name(DEFAULT_MANIFEST_FILENAME)
+                .add_filter("ThreeStrands Organization Manifest", &["cbor"])
+                .save_file()
+                .await
+            else {
+                return Err(AppError::message("Publish cancelled."));
+            };
+            file.path().to_path_buf()
+        }
+    };
+
+    tokio::fs::write(&target_path, &envelope_bytes)
+        .await
+        .map_err(|err| {
+            AppError::message(format!(
+                "Could not write organization manifest to {}: {err}",
+                target_path.display()
+            ))
+        })?;
+
+    if let Some(new_key) = next_signing_key.as_ref() {
+        secrets
+            .set(
+                &admin_signing_key_slot(&org_id),
+                &hex_encode(&new_key.to_bytes()),
+            )
+            .map_err(AppError::message)?;
+    }
+
+    let updated = state.database.record_managed_org_publish(
+        &org_id,
+        &channel.org_name,
+        &next_verify_hex,
+        revision,
+        &effective_client_ids,
+    )?;
+
+    Ok(PublishOrgManifestResult {
+        channel: managed_summary(updated),
+        output_path: target_path.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command(async)]
+pub(crate) fn export_managed_org_join_code(
+    org_id: String,
+    include_inline_oauth: bool,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    export_managed_org_join_code_with(
+        &state.database,
+        &state.auth_config,
+        &KeychainOrgSecretStore,
+        &org_id,
+        include_inline_oauth,
+    )
+}
+
+#[tauri::command(async)]
+pub(crate) fn delete_managed_org_channel(
+    org_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let existing = state.database.get_managed_org_channel(&org_id)?;
+    state.database.delete_managed_org_channel(&org_id)?;
+    let secrets = KeychainOrgSecretStore;
+    let _ = secrets.delete(&admin_signing_key_slot(&org_id));
+    let _ = secrets.delete(&admin_read_key_slot(&org_id));
+    if let Some(channel) = existing {
+        for idx in 0..channel.sources.len() {
+            let _ = secrets.delete(&admin_source_secret_slot(&org_id, idx));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use threestrands_sync_envelope::{decode_org_code, open_org_manifest, VerifyingKey};
+
+    use super::*;
+    use crate::auth::OAuthApp;
+
+    #[derive(Default)]
+    struct MemSecrets(Mutex<HashMap<String, String>>);
+
+    impl OrgSecretStore for MemSecrets {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().get(account).cloned())
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(account.to_string(), value.to_string());
+            Ok(())
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(account);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn creates_publishes_with_key_rotation_and_exports_managed_join_code() {
+        let database = Database::open_memory();
+        database
+            .upsert_google_oauth_client(
+                "acme-1.apps.googleusercontent.com",
+                "Acme Client",
+                Some("acme-proj"),
+            )
+            .unwrap();
+        let app = OAuthApp::google_with_credentials(
+            "acme-1.apps.googleusercontent.com".to_string(),
+            "GOCSPX-acme-1".to_string(),
+        )
+        .unwrap();
+        let auth = AuthConfig::with_clients_for_test(None, None, vec![app]);
+        let secrets = MemSecrets::default();
+
+        let created = create_managed_org_channel_with(
+            &database,
+            &auth,
+            &secrets,
+            CreateManagedOrgChannelRequest {
+                org_name: "Acme Corp".to_string(),
+                client_ids: vec!["acme-1.apps.googleusercontent.com".to_string()],
+                encrypted: true,
+                source_kind: "https".to_string(),
+                https_url: Some("https://config.acme.example/org.cbor".to_string()),
+                https_bearer_token: Some("ro-token".to_string()),
+                folder_path: None,
+                s3_endpoint: None,
+                s3_region: None,
+                s3_bucket: None,
+                s3_prefix: None,
+                s3_path_style: None,
+                s3_object_key: None,
+                s3_access_key_id: None,
+                s3_secret_access_key: None,
+                s3_session_token: None,
+                poll_interval_secs: Some(30), // clamped up to MIN_POLL_INTERVAL_SECS (900)
+            },
+        )
+        .unwrap();
+        assert_eq!(created.poll_interval_secs, 900);
+        assert!(created.has_read_key);
+
+        let join_code_str =
+            export_managed_org_join_code_with(&database, &auth, &secrets, &created.org_id, true)
+                .unwrap();
+        let decoded = decode_org_code(&join_code_str).unwrap();
+        assert_eq!(decoded.org_name, "Acme Corp");
+        assert!(decoded.google_oauth.is_some());
+        let ch = decoded.channel.unwrap();
+        assert!(ch.read_key.is_some());
+        assert_eq!(
+            ch.sources[0].secrets_json.as_deref(),
+            Some(r#"{"bearer":"ro-token"}"#)
+        );
+
+        let (_, bytes, rev, client_ids, next_key, next_hex) =
+            prepare_manifest_for_publish(&database, &auth, &secrets, &created.org_id, None, true)
+                .unwrap();
+        assert_eq!(rev, 1);
+        assert!(next_key.is_some());
+        assert_ne!(next_hex, created.verify_key_hex);
+
+        let org_id_bytes = hex_decode::<ORG_ID_LEN>(&created.org_id, "org id").unwrap();
+        let verify_key = VerifyingKey::from_bytes(&ch.verify_key()).unwrap();
+        let read_key = ch.read_key().unwrap();
+        let opened =
+            open_org_manifest(&bytes, &org_id_bytes, &verify_key, Some(&read_key), 0).unwrap();
+        assert_eq!(opened.revision, 1);
+        assert_eq!(
+            opened.manifest.google_oauth_clients[0].client_id,
+            "acme-1.apps.googleusercontent.com"
+        );
+        assert_eq!(client_ids, vec!["acme-1.apps.googleusercontent.com"]);
+    }
+}

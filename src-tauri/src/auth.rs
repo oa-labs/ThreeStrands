@@ -546,6 +546,17 @@ impl AuthConfig {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn register_imported_client_in_memory_for_test(
+        &self,
+        client_id: String,
+        client_secret: String,
+    ) -> Result<(), String> {
+        let app = OAuthApp::google_with_credentials(client_id.clone(), client_secret)?;
+        self.imported.write().unwrap().insert(client_id, app);
+        Ok(())
+    }
+
     pub fn remove_imported_client(&self, client_id: &str) -> Result<(), String> {
         delete_oauth_client_secret(client_id)?;
         self.imported.write().unwrap().remove(client_id);

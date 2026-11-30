@@ -120,3 +120,9 @@ pub const MAX_ORG_SOURCE_CONFIG_BYTES: usize = 4 * 1024;
 
 /// Longest read-only source secrets JSON in an organization channel, in bytes.
 pub const MAX_ORG_SOURCE_SECRETS_BYTES: usize = 8 * 1024;
+
+/// Largest signed organization manifest envelope accepted when polling a channel.
+pub const MAX_ORG_MANIFEST_ENVELOPE_BYTES: usize = 256 * 1024;
+
+/// Most Google Desktop OAuth clients carried in a single organization manifest.
+pub const MAX_ORG_MANIFEST_OAUTH_CLIENTS: usize = 8;

@@ -791,11 +791,12 @@ describe("switching Gmail to IMAP", () => {
     expect(exportButtons[0]).toBeEnabled();
     expect(exportButtons[1]).toBeDisabled();
 
-    // Export, toggle Show/Hide, copy, and close.
+    // Export, toggle Show/Hide, QR display, copy, and close.
     await act(async () => {
       fireEvent.click(exportButtons[0]!);
     });
     expect(exportOrgCode).toHaveBeenCalledWith("acme.apps.googleusercontent.com");
+    expect(screen.getByRole("img", { name: "QR code for Acme Workspace" })).toBeInTheDocument();
     const exportedInput = screen.getByLabelText("Organization Join Code");
     expect(exportedInput).toHaveAttribute("type", "password");
     expect(exportedInput).toHaveValue("TSORG1-acme-encoded");
@@ -849,5 +850,151 @@ describe("switching Gmail to IMAP", () => {
       fireEvent.click(within(picker as HTMLElement).getByRole("button", { name: "Save OAuth Client" }));
     });
     expect(saveStaged).toHaveBeenCalledTimes(2);
+  });
+
+  it("subscribes to and manages Tier-2 live organization channels", async () => {
+    const savedClient = {
+      clientId: "acme.apps.googleusercontent.com",
+      displayName: "Acme Workspace",
+      projectId: "acme-proj",
+      createdAt: "2026-11-30T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const subscription = {
+      orgId: "aa".repeat(16),
+      orgName: "Northwind Org",
+      verifyKeyHex: "11".repeat(32),
+      hasReadKey: true,
+      sourceSummary: "HTTPS · https://config.northwind.example/org.cbor",
+      pollIntervalSecs: 3600,
+      lastRevision: 2,
+      lastPolledAt: "2026-11-30T00:10:00Z",
+      lastAppliedAt: "2026-11-30T00:10:00Z",
+      lastError: null,
+      createdAt: "2026-11-30T00:00:00Z",
+    };
+    const managed = {
+      orgId: "bb".repeat(16),
+      orgName: "Acme Managed",
+      verifyKeyHex: "22".repeat(32),
+      hasReadKey: true,
+      sourceKind: "folder",
+      sourceSummary: "Folder · /tmp/acme",
+      pollIntervalSecs: 3600,
+      publishedRevision: 1,
+      lastPublishedAt: "2026-11-30T00:05:00Z",
+      clientIds: [savedClient.clientId],
+      createdAt: "2026-11-30T00:00:00Z",
+    };
+    const pollSubscription = vi.fn().mockResolvedValue(subscription);
+    const unsubscribe = vi.fn().mockResolvedValue(undefined);
+    const createManagedChannel = vi.fn().mockResolvedValue(managed);
+    const publishManagedChannel = vi.fn().mockResolvedValue({
+      channel: { ...managed, publishedRevision: 2 },
+      outputPath: "/tmp/acme/org-manifest.cbor",
+    });
+    const exportManagedJoinCode = vi.fn().mockResolvedValue("TSORG1-live-acme");
+    const deleteManagedChannel = vi.fn().mockResolvedValue(undefined);
+    const stageOrgCode = vi.fn().mockResolvedValue({
+      clientId: "",
+      suggestedName: "Channel Only Org",
+      projectId: null,
+      alreadyExists: false,
+      isLiveChannel: true,
+      hasInlineOAuth: false,
+      sourceSummary: "HTTPS · https://config.channel.example/org.cbor",
+    });
+    const saveStaged = vi.fn().mockResolvedValue(savedClient);
+
+    renderAccounts(vi.fn(), {
+      accounts: [],
+      oauthClients: {
+        clients: [savedClient],
+        subscriptions: [subscription],
+        managedChannels: [managed],
+        refresh: vi.fn().mockResolvedValue([savedClient]),
+        pickFile: vi.fn().mockResolvedValue(null),
+        stageOrgCode,
+        saveStaged,
+        cancelStaged: vi.fn().mockResolvedValue(undefined),
+        rename: vi.fn(),
+        remove: vi.fn().mockResolvedValue(undefined),
+        exportOrgCode: vi.fn(),
+        pollSubscription,
+        unsubscribe,
+        createManagedChannel,
+        publishManagedChannel,
+        exportManagedJoinCode,
+        deleteManagedChannel,
+      },
+    });
+
+    // Subscribed Organizations: Sync Now & Unsubscribe.
+    expect(screen.getByText("Subscribed Organizations")).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sync Now" }));
+    });
+    expect(pollSubscription).toHaveBeenCalledWith(subscription.orgId);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Unsubscribe" }));
+    });
+    expect(unsubscribe).toHaveBeenCalledWith(subscription.orgId);
+
+    // Managed Organization Channels: Publish (with key rotation), Export Join Code & QR, Delete, Create.
+    expect(screen.getByText("Managed Organization Channels")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Publish Manifest…" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Rotate signing key with this revision" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Write Manifest" }));
+    });
+    expect(publishManagedChannel).toHaveBeenCalledWith(managed.orgId, [savedClient.clientId], true);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Export Join Code & QR…" }));
+    });
+    expect(exportManagedJoinCode).toHaveBeenCalledWith(managed.orgId, true);
+    expect(screen.getByRole("img", { name: "QR code for Acme Managed" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    });
+    expect(deleteManagedChannel).toHaveBeenCalledWith(managed.orgId);
+
+    // Create Live Org Channel… form.
+    fireEvent.click(screen.getByRole("button", { name: "Create Live Org Channel…" }));
+    fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "New Org" } });
+    fireEvent.change(screen.getByLabelText("Manifest HTTPS URL"), {
+      target: { value: "https://config.neworg.example/org.cbor" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Create Channel" }));
+    });
+    expect(createManagedChannel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgName: "New Org",
+        sourceKind: "https",
+        httpsUrl: "https://config.neworg.example/org.cbor",
+        clientIds: [savedClient.clientId],
+        encrypted: true,
+      }),
+    );
+
+    // Staging a channel-only TSORG1- code shows "Subscribe & Save" without an empty Client ID.
+    const section = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".oauth-clients-section")!;
+    fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Import Org Join Code…" }));
+    fireEvent.change(within(section as HTMLElement).getByLabelText("Organization Join Code"), {
+      target: { value: "TSORG1-channel-only" },
+    });
+    await act(async () => {
+      fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Continue" }));
+    });
+    expect(screen.queryByText(/Client ID:/)).not.toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Subscribe & Save" }));
+    });
+    expect(saveStaged).toHaveBeenCalledWith("Channel Only Org");
   });
 });

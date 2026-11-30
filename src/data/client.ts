@@ -25,6 +25,10 @@ import type {
   AuthStatus,
   GoogleOAuthClientSummary,
   ParsedGoogleOAuthFile,
+  OrgSubscriptionSummary,
+  ManagedOrgChannelSummary,
+  CreateManagedOrgChannelRequest,
+  PublishOrgManifestResult,
   AvailabilityResult,
   MeetingAvailabilityRequest,
   MeetingAvailabilityResult,
@@ -369,6 +373,18 @@ export interface MailClient extends CorrespondenceClient {
   renameGoogleOAuthClient(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
   deleteGoogleOAuthClient(clientId: string): Promise<void>;
   exportGoogleOAuthOrgCode(clientId: string, orgName?: string): Promise<string>;
+  listOrgSubscriptions(): Promise<OrgSubscriptionSummary[]>;
+  pollOrgSubscriptionNow(orgId: string): Promise<OrgSubscriptionSummary>;
+  unsubscribeOrgChannel(orgId: string): Promise<void>;
+  listManagedOrgChannels(): Promise<ManagedOrgChannelSummary[]>;
+  createManagedOrgChannel(request: CreateManagedOrgChannelRequest): Promise<ManagedOrgChannelSummary>;
+  publishManagedOrgChannel(
+    orgId: string,
+    clientIds?: string[],
+    rotateSigningKey?: boolean,
+  ): Promise<PublishOrgManifestResult>;
+  exportManagedOrgJoinCode(orgId: string, includeInlineOAuth: boolean): Promise<string>;
+  deleteManagedOrgChannel(orgId: string): Promise<void>;
   connectGoogle(): Promise<SyncStatus>;
   disconnectGoogle(): Promise<void>;
   listAccounts(): Promise<Account[]>;
@@ -810,6 +826,21 @@ export const tauriClient: MailClient = {
       "export_google_oauth_org_code",
       orgName !== undefined ? { clientId, orgName } : { clientId },
     ),
+  listOrgSubscriptions: () => read("list_org_subscriptions"),
+  pollOrgSubscriptionNow: (orgId) => complete("poll_org_subscription_now", { orgId }),
+  unsubscribeOrgChannel: (orgId) => complete("unsubscribe_org_channel", { orgId }),
+  listManagedOrgChannels: () => read("list_managed_org_channels"),
+  createManagedOrgChannel: (request) => complete("create_managed_org_channel", { request }),
+  publishManagedOrgChannel: (orgId, clientIds, rotateSigningKey = false) =>
+    complete(
+      "publish_managed_org_channel",
+      clientIds !== undefined
+        ? { orgId, clientIds, rotateSigningKey }
+        : { orgId, rotateSigningKey },
+    ),
+  exportManagedOrgJoinCode: (orgId, includeInlineOAuth) =>
+    complete("export_managed_org_join_code", { orgId, includeInlineOAuth }),
+  deleteManagedOrgChannel: (orgId) => complete("delete_managed_org_channel", { orgId }),
   connectGoogle: () => complete("connect_google"),
   disconnectGoogle: () => complete("disconnect_google"),
   listAccounts: () => read("list_accounts"),

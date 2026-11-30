@@ -179,7 +179,7 @@ struct VersionProbe {
     version: u16,
 }
 
-fn validate_trimmed_text(
+pub(crate) fn validate_trimmed_text(
     value: &str,
     max_chars: usize,
     label: &'static str,
@@ -220,7 +220,7 @@ fn is_valid_domain_hint(domain: &str) -> bool {
     })
 }
 
-fn validate_google_oauth(oauth: &OrgGoogleOAuth) -> Result<(), OrgCodeError> {
+pub(crate) fn validate_google_oauth(oauth: &OrgGoogleOAuth) -> Result<(), OrgCodeError> {
     validate_credential_field(&oauth.client_id, "OAuth client ID")?;
     validate_credential_field(&oauth.client_secret, "OAuth client secret")?;
     if let Some(project_id) = oauth.project_id.as_deref() {

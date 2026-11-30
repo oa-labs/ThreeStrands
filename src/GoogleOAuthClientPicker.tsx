@@ -172,24 +172,35 @@ export function GoogleOAuthClientPicker({
     return (
       <form className="oauth-client-picker oauth-client-stage" onSubmit={handleSaveStaged}>
         <p className="settings-hint">
-          {staged.alreadyExists
-            ? "This OAuth client ID is already saved. Saving updates its secret on this device."
-            : "Name this Google Cloud Desktop OAuth client for this device."}
+          {staged.isLiveChannel
+            ? "Subscribe to this live organization channel to automatically receive Google OAuth updates."
+            : staged.alreadyExists
+              ? "This OAuth client ID is already saved. Saving updates its secret on this device."
+              : "Name this Google Cloud Desktop OAuth client for this device."}
         </p>
+        {staged.sourceSummary ? (
+          <p className="settings-hint" role="status">
+            Source: <code>{staged.sourceSummary}</code>
+          </p>
+        ) : null}
         {staged.channelNotice ? (
           <p className="settings-hint" role="status">{staged.channelNotice}</p>
         ) : null}
-        <p className="oauth-client-id-preview" title={staged.clientId}>
-          Client ID: <code>{staged.clientId}</code>
-        </p>
+        {staged.hasInlineOAuth !== false && staged.clientId ? (
+          <p className="oauth-client-id-preview" title={staged.clientId}>
+            Client ID: <code>{staged.clientId}</code>
+          </p>
+        ) : null}
         <div className="oauth-client-name-field">
-          <label htmlFor={nameId}>OAuth Client Name</label>
+          <label htmlFor={nameId}>
+            {staged.isLiveChannel ? "Organization Name" : "OAuth Client Name"}
+          </label>
           <input
             ref={nameInputRef}
             id={nameId}
             type="text"
             value={displayName}
-            maxLength={200}
+            maxLength={staged.isLiveChannel ? 80 : 200}
             disabled={isDisabled}
             placeholder="Acme Workspace"
             onChange={(event) => setDisplayName(event.target.value)}
@@ -198,7 +209,7 @@ export function GoogleOAuthClientPicker({
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="oauth-client-picker-actions">
           <button type="submit" className="btn btn-primary" disabled={isDisabled || !displayName.trim()}>
-            Save OAuth Client
+            {staged.isLiveChannel ? "Subscribe & Save" : "Save OAuth Client"}
           </button>
           <button type="button" className="btn" disabled={isDisabled} onClick={handleCancelStaged}>
             Cancel

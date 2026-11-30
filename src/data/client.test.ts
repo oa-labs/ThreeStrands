@@ -370,10 +370,45 @@ describe("native inbox-assistants contract", () => {
     await client.exportGoogleOAuthOrgCode("org-1.apps.googleusercontent.com");
     await client.exportGoogleOAuthOrgCode("org-1.apps.googleusercontent.com", "Acme");
 
+    vi.mocked(invoke).mockResolvedValue([]);
+    await client.listOrgSubscriptions();
+    await client.pollOrgSubscriptionNow("org-1");
+    await client.unsubscribeOrgChannel("org-1");
+    await client.listManagedOrgChannels();
+    await client.createManagedOrgChannel({
+      orgName: "Acme",
+      clientIds: ["c1"],
+      encrypted: true,
+      sourceKind: "https",
+      httpsUrl: "https://config.acme.example/org.cbor",
+    });
+    await client.publishManagedOrgChannel("org-1", ["c1"], true);
+    await client.exportManagedOrgJoinCode("org-1", true);
+    await client.deleteManagedOrgChannel("org-1");
+
     expect(vi.mocked(invoke).mock.calls).toEqual([
       ["stage_google_oauth_org_code", { code: "TSORG1-sample" }],
       ["export_google_oauth_org_code", { clientId: "org-1.apps.googleusercontent.com" }],
       ["export_google_oauth_org_code", { clientId: "org-1.apps.googleusercontent.com", orgName: "Acme" }],
+      ["list_org_subscriptions", undefined],
+      ["poll_org_subscription_now", { orgId: "org-1" }],
+      ["unsubscribe_org_channel", { orgId: "org-1" }],
+      ["list_managed_org_channels", undefined],
+      [
+        "create_managed_org_channel",
+        {
+          request: {
+            orgName: "Acme",
+            clientIds: ["c1"],
+            encrypted: true,
+            sourceKind: "https",
+            httpsUrl: "https://config.acme.example/org.cbor",
+          },
+        },
+      ],
+      ["publish_managed_org_channel", { orgId: "org-1", clientIds: ["c1"], rotateSigningKey: true }],
+      ["export_managed_org_join_code", { orgId: "org-1", includeInlineOAuth: true }],
+      ["delete_managed_org_channel", { orgId: "org-1" }],
     ]);
   });
 });

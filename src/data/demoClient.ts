@@ -28,6 +28,8 @@ import type {
   Account,
   GoogleOAuthClientSummary,
   ParsedGoogleOAuthFile,
+  OrgSubscriptionSummary,
+  ManagedOrgChannelSummary,
   ActionAnalysis,
   AiActivity,
   AiUsageDay,
@@ -117,6 +119,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
   let calendarAccounts = seed.calendarAccounts;
   let googleOAuthClients: GoogleOAuthClientSummary[] = [];
   let stagedGoogleOAuthClient: ParsedGoogleOAuthFile | null = null;
+  let orgSubscriptions: OrgSubscriptionSummary[] = [];
+  let managedOrgChannels: ManagedOrgChannelSummary[] = [];
   let calendarOptions = seed.calendarOptions;
   let threads = seed.threads;
   let senderRules: SenderRule[] = [];
@@ -1533,6 +1537,62 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       }
       const label = (orgName?.trim() || target.displayName).slice(0, 24);
       return `TSORG1-demo-${encodeURIComponent(label)}`;
+    },
+    async listOrgSubscriptions() {
+      return structuredClone(orgSubscriptions);
+    },
+    async pollOrgSubscriptionNow(orgId) {
+      const target = orgSubscriptions.find((item) => item.orgId === orgId);
+      if (!target) throw new Error("Organization subscription not found.");
+      target.lastPolledAt = new Date().toISOString();
+      target.lastError = null;
+      return structuredClone(target);
+    },
+    async unsubscribeOrgChannel(orgId) {
+      orgSubscriptions = orgSubscriptions.filter((item) => item.orgId !== orgId);
+    },
+    async listManagedOrgChannels() {
+      return structuredClone(managedOrgChannels);
+    },
+    async createManagedOrgChannel(request) {
+      const orgId = `demo-org-${managedOrgChannels.length + 1}`;
+      const created: ManagedOrgChannelSummary = {
+        orgId,
+        orgName: request.orgName.trim(),
+        verifyKeyHex: "11".repeat(32),
+        hasReadKey: request.encrypted,
+        sourceKind: request.sourceKind,
+        sourceSummary:
+          request.sourceKind === "https"
+            ? `HTTPS · ${request.httpsUrl ?? "https://org.example/org.cbor"}`
+            : request.sourceKind === "folder"
+              ? `Folder · ${request.folderPath ?? "/tmp/org"}`
+              : `S3 · ${request.s3Bucket ?? "org-bucket"}`,
+        pollIntervalSecs: request.pollIntervalSecs ?? 3600,
+        publishedRevision: 0,
+        lastPublishedAt: null,
+        clientIds: request.clientIds,
+        createdAt: new Date().toISOString(),
+      };
+      managedOrgChannels = [...managedOrgChannels, created];
+      return structuredClone(created);
+    },
+    async publishManagedOrgChannel(orgId, clientIds, rotateSigningKey) {
+      const target = managedOrgChannels.find((item) => item.orgId === orgId);
+      if (!target) throw new Error("Managed organization channel not found.");
+      target.publishedRevision += 1;
+      target.lastPublishedAt = new Date().toISOString();
+      if (clientIds) target.clientIds = [...clientIds];
+      if (rotateSigningKey) target.verifyKeyHex = "22".repeat(32);
+      return { channel: structuredClone(target), outputPath: "/tmp/org-manifest.cbor" };
+    },
+    async exportManagedOrgJoinCode(orgId) {
+      const target = managedOrgChannels.find((item) => item.orgId === orgId);
+      if (!target) throw new Error("Managed organization channel not found.");
+      return `TSORG1-live-${encodeURIComponent(target.orgId)}`;
+    },
+    async deleteManagedOrgChannel(orgId) {
+      managedOrgChannels = managedOrgChannels.filter((item) => item.orgId !== orgId);
     },
     async connectGoogle() {
       status.lastSuccessfulSync = new Date().toISOString();

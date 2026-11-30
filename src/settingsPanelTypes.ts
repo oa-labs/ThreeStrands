@@ -8,8 +8,12 @@ import type {
   AvailabilityProfiles,
   CalendarAccount,
   CalendarOption,
+  CreateManagedOrgChannelRequest,
   GoogleOAuthClientSummary,
+  ManagedOrgChannelSummary,
+  OrgSubscriptionSummary,
   ParsedGoogleOAuthFile,
+  PublishOrgManifestResult,
   SenderRule,
   Snippet,
   SplitInbox,
@@ -74,6 +78,8 @@ export type SettingsPreferences = {
 
 export type GoogleOAuthClientsState = {
   clients: GoogleOAuthClientSummary[];
+  subscriptions?: OrgSubscriptionSummary[];
+  managedChannels?: ManagedOrgChannelSummary[];
   refresh(): Promise<GoogleOAuthClientSummary[]>;
   pickFile(): Promise<ParsedGoogleOAuthFile | null>;
   stageOrgCode(code: string): Promise<ParsedGoogleOAuthFile>;
@@ -82,6 +88,16 @@ export type GoogleOAuthClientsState = {
   rename(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
   remove(clientId: string): Promise<void>;
   exportOrgCode(clientId: string, orgName?: string): Promise<string>;
+  pollSubscription?(orgId: string): Promise<OrgSubscriptionSummary>;
+  unsubscribe?(orgId: string): Promise<void>;
+  createManagedChannel?(request: CreateManagedOrgChannelRequest): Promise<ManagedOrgChannelSummary>;
+  publishManagedChannel?(
+    orgId: string,
+    clientIds?: string[],
+    rotateSigningKey?: boolean,
+  ): Promise<PublishOrgManifestResult>;
+  exportManagedJoinCode?(orgId: string, includeInlineOAuth: boolean): Promise<string>;
+  deleteManagedChannel?(orgId: string): Promise<void>;
 };
 
 export type MailAccountSettings = {

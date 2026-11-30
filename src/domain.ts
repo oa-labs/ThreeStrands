@@ -1553,6 +1553,62 @@ export type ParsedGoogleOAuthFile = {
   projectId: string | null;
   alreadyExists: boolean;
   channelNotice?: string | null;
+  isLiveChannel?: boolean;
+  hasInlineOAuth?: boolean;
+  sourceSummary?: string | null;
+};
+
+export type OrgSubscriptionSummary = {
+  orgId: string;
+  orgName: string;
+  verifyKeyHex: string;
+  hasReadKey: boolean;
+  sourceSummary: string;
+  pollIntervalSecs: number;
+  lastRevision: number;
+  lastPolledAt: string | null;
+  lastAppliedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+};
+
+export type ManagedOrgChannelSummary = {
+  orgId: string;
+  orgName: string;
+  verifyKeyHex: string;
+  hasReadKey: boolean;
+  sourceKind: string;
+  sourceSummary: string;
+  pollIntervalSecs: number;
+  publishedRevision: number;
+  lastPublishedAt: string | null;
+  clientIds: string[];
+  createdAt: string;
+};
+
+export type CreateManagedOrgChannelRequest = {
+  orgName: string;
+  clientIds: string[];
+  encrypted: boolean;
+  sourceKind: "https" | "folder" | "s3";
+  httpsUrl?: string;
+  httpsBearerToken?: string;
+  folderPath?: string;
+  s3Endpoint?: string;
+  s3Region?: string;
+  s3Bucket?: string;
+  s3Prefix?: string;
+  s3PathStyle?: boolean;
+  s3ObjectKey?: string;
+  s3AccessKeyId?: string;
+  s3SecretAccessKey?: string;
+  s3SessionToken?: string;
+  pollIntervalSecs?: number;
+};
+
+export type PublishOrgManifestResult = {
+  channel: ManagedOrgChannelSummary;
+  outputPath: string;
 };
 
 export type AuthStatus = {
