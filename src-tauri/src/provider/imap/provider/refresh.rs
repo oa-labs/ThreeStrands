@@ -66,6 +66,52 @@ impl ImapProvider {
             .collect();
         Ok(merge_label_sets(&per_copy))
     }
+    fn validate_cursor(&self, cursor: &SyncCursor) -> ProviderResult<u64> {
+        let generation = cursor.generation().ok_or(ProviderError::InvalidCursor)?;
+        let current = self.store.generation().map_err(db_err)?;
+        if !policy::journal_cursor_is_answerable(generation, current) {
+            return Err(ProviderError::InvalidCursor);
+        }
+        Ok(generation)
+    }
+
+    fn changes_since(&self, before: u64, generation: u64) -> ProviderResult<SyncBatch> {
+        Ok(SyncBatch {
+            changed_threads: self.store.journal_since(before).map_err(db_err)?,
+            cursor: SyncCursor::from_generation(generation),
+            more: false,
+        })
+    }
+
+    fn inbox_baseline_from(&self, generation: u64) -> ProviderResult<SyncCursor> {
+        // The engine seeds full recovery from list_inbox alone. Re-journal
+        // every other hot thread, including acquired Sent mail from an earlier
+        // interrupted baseline and threads whose last location disappeared.
+        // Rebuild from durable hotness rather than old journal rows, which may
+        // already have been pruned. Repeating this after a crash is harmless.
+        let inbox: std::collections::BTreeSet<String> = self
+            .store
+            .inbox_thread_ids()
+            .map_err(db_err)?
+            .into_iter()
+            .collect();
+        let changed_threads = self
+            .store
+            .hot_thread_ids()
+            .map_err(db_err)?
+            .into_iter()
+            .filter(|thread| !inbox.contains(thread))
+            .collect();
+        self.store
+            .commit_sync_round(&SyncRoundWrite {
+                changed_threads,
+                ..Default::default()
+            })
+            .map_err(db_err)?;
+        // The engine's follow-up incremental pass consumes the replay above.
+        Ok(SyncCursor::from_generation(generation))
+    }
+
     /// Refresh every synced mailbox against the server and return the new
     /// generation. INBOX is swept first and every poll; the other synced
     /// mailboxes (Trash, Junk, then Sent) follow in plan order with cheap
@@ -100,35 +146,30 @@ impl ImapProvider {
         // it must never abort a poll (INBOX mail keeps flowing).
         self.refresh_catalog_if_due(session).await;
 
-        let plan = self.build_sync_plan()?;
-        // INBOX first and always a full sweep.
-        let inbox_entry = plan
-            .entries
-            .iter()
-            .find(|e| e.is_inbox)
-            .cloned()
-            // If the catalog has no INBOX row yet (first ever sync before
-            // discovery persisted it), synthesize an INBOX plan entry.
-            .unwrap_or(plan::PlanEntry {
-                mailbox: INBOX.to_string(),
-                role: None,
-                is_inbox: true,
-                window_class: policy::SyncWindowClass::Inbox,
-                label_kind: plan::LabelKind::SystemRole,
-                location_label_id: Some("INBOX".to_string()),
-                synced_now: true,
-            });
-        let mut generation = self
-            .refresh_mailbox_with(session, &inbox_entry, true)
-            .await?;
+        self.refresh_inbox_with(session).await?;
+        self.refresh_folders_with(session, false).await
+    }
 
-        // FAIR SCHEDULING (Slice 5b-2). The other synced mailboxes are chosen
-        // per poll by `policy::schedule_visits`, NOT by a fixed prefix: every
-        // synced SYSTEM-ROLE mailbox (Sent, Trash, Junk, Archive) is visited
-        // every poll (bounded, cheap when idle via the cadence gate), then
-        // user/label folders LEAST-RECENTLY-ATTEMPTED first up to the remaining
-        // FOLDER_ROUNDS_PER_POLL budget. Over MAX_SYNCED_MAILBOXES the set is
-        // capped (system roles first, then by name) and the drop is LOGGED.
+    async fn refresh_inbox(&self) -> ProviderResult<u64> {
+        let mut session = self.open_session().await?;
+        let result = self.refresh_inbox_with(session.as_mut()).await;
+        // Releasing this read-only connection needs no server response.
+        drop(session);
+        result
+    }
+
+    /// The foreground pass already committed Inbox. Each folder has its own
+    /// transaction and durable attempt order, even if this batch is interrupted.
+    async fn refresh_folders_with(
+        &self,
+        session: &mut dyn ImapSession,
+        background: bool,
+    ) -> ProviderResult<Refreshed> {
+        let mut generation = self.store.generation().map_err(db_err)?;
+        let plan = self.build_sync_plan()?;
+        // Background batches rotate all roles by durable attempt order.
+        // A complete walk still visits system roles before rotating user
+        // folders. Both enforce the same cap on tracked mailboxes.
         let synced_non_inbox: Vec<plan::PlanEntry> =
             plan.synced().filter(|e| !e.is_inbox).cloned().collect();
 
@@ -192,7 +233,11 @@ impl ImapProvider {
         let budget = self
             .folder_rounds_per_poll_override
             .unwrap_or(policy::FOLDER_ROUNDS_PER_POLL);
-        let visit_order = policy::schedule_visits(&allowed_candidates, current_epoch, budget);
+        let visit_order = if background {
+            policy::schedule_background_visits(&allowed_candidates, current_epoch, budget)
+        } else {
+            policy::schedule_visits(&allowed_candidates, current_epoch, budget)
+        };
         let entry_by_name: std::collections::BTreeMap<&str, &plan::PlanEntry> = synced_non_inbox
             .iter()
             .map(|e| (e.mailbox.as_str(), e))
@@ -205,16 +250,9 @@ impl ImapProvider {
             self.store
                 .record_mailbox_attempt(&entry.mailbox)
                 .map_err(db_err)?;
-            // Cadence gating decides whether a full sweep is needed. Only INBOX
-            // may abort a poll: the engine ingests a poll's changes only after
-            // the whole poll succeeds, so a folder that cannot be synced (its
-            // mailbox renamed or deleted on the server, say) must not stop mail
-            // flowing. A folder failure is logged and retried next poll, and a
-            // dropped connection ends the folder walk (INBOX already committed).
-            // Only a credential rejection, which pauses the account, propagates.
-            // A folder that errors is simply not stamped for this epoch, so the
-            // epoch stays open until it succeeds (the safe direction: the
-            // emptied-thread grace never advances early).
+            // A failed folder keeps its prior coverage stamp. Rotate it behind
+            // other folders and retry it on a later batch. A dropped connection
+            // ends this session, and a credential rejection pauses the account.
             // Membership changes need not alter EXISTS/UIDNEXT. All Mail is
             // the authoritative label view, so sweep its bounded window even
             // when counters are unchanged (never re-download cached bodies).
@@ -248,7 +286,12 @@ impl ImapProvider {
         // (same transaction) — bumping the generation only when something
         // actually expired. Visit recording never bumps the generation.
         let mut synced_all: Vec<String> = Vec::with_capacity(synced_non_inbox.len() + 1);
-        synced_all.push(inbox_entry.mailbox.clone());
+        synced_all.push(
+            plan.entries
+                .iter()
+                .find(|entry| entry.is_inbox)
+                .map_or_else(|| INBOX.to_string(), |entry| entry.mailbox.clone()),
+        );
         synced_all.extend(
             synced_non_inbox
                 .iter()
@@ -270,7 +313,7 @@ impl ImapProvider {
             // synced set. A mailbox that is still LISTed but transiently fails
             // EXAMINE legitimately holds the epoch open until it recovers (the
             // safe direction: the grace never advances early).
-            log::warn!(
+            log::debug!(
                 "imap sync: coverage epoch still open — {} mailbox(es) not yet visited this epoch: {:?}",
                 outstanding.len(),
                 outstanding
@@ -646,15 +689,13 @@ impl ImapProvider {
         }
     }
 
-    /// Run the INBOX round against an already-open session (kept for the
-    /// engine-level tests and callers that drive INBOX directly). Equivalent to
-    /// a forced full sweep of the INBOX plan entry.
-    #[cfg(test)]
+    /// Inbox is always reconciled, including flag-only changes and deletions.
     pub(super) async fn refresh_inbox_with(
         &self,
         session: &mut dyn ImapSession,
     ) -> ProviderResult<u64> {
-        let entry = plan::PlanEntry {
+        let plan = self.build_sync_plan()?;
+        let fallback = plan::PlanEntry {
             mailbox: INBOX.to_string(),
             role: None,
             is_inbox: true,
@@ -663,7 +704,12 @@ impl ImapProvider {
             location_label_id: Some("INBOX".to_string()),
             synced_now: true,
         };
-        self.refresh_mailbox_with(session, &entry, true).await
+        let entry = plan
+            .entries
+            .iter()
+            .find(|entry| entry.is_inbox)
+            .unwrap_or(&fallback);
+        self.refresh_mailbox_with(session, entry, true).await
     }
 
     /// The sync round for ONE mailbox against an already-open session, driven
@@ -1941,55 +1987,35 @@ impl MailSync for ImapProvider {
 
     async fn baseline_cursor(&self) -> ProviderResult<SyncCursor> {
         let refreshed = self.refresh_all().await?;
-        // The engine seeds full recovery from list_inbox alone. Re-journal
-        // every other hot thread, including acquired Sent mail from an earlier
-        // interrupted baseline and threads whose last location disappeared.
-        // Rebuild from durable hotness rather than old journal rows, which may
-        // already have been pruned. Repeating this after a crash is harmless.
-        let inbox: std::collections::BTreeSet<String> = self
-            .store
-            .inbox_thread_ids()
-            .map_err(db_err)?
-            .into_iter()
-            .collect();
-        let changed_threads = self
-            .store
-            .hot_thread_ids()
-            .map_err(db_err)?
-            .into_iter()
-            .filter(|thread| !inbox.contains(thread))
-            .collect();
-        self.store
-            .commit_sync_round(&SyncRoundWrite {
-                changed_threads,
-                ..Default::default()
-            })
-            .map_err(db_err)?;
-        // The engine's follow-up incremental pass consumes the replay above.
-        Ok(SyncCursor::from_generation(refreshed.last))
+        self.inbox_baseline_from(refreshed.last)
+    }
+
+    async fn inbox_baseline(&self) -> ProviderResult<SyncCursor> {
+        let generation = self.refresh_inbox().await?;
+        self.inbox_baseline_from(generation)
     }
 
     async fn poll(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
-        let Some(polled) = cursor.generation() else {
-            // Not a generation cursor (e.g. a stale Gmail-style string): the
-            // engine answers InvalidCursor with a full resync.
-            return Err(ProviderError::InvalidCursor);
-        };
-        let before = self.store.generation().map_err(db_err)?;
-        // A cursor newer than the store's generation (store reset behind the
-        // engine) or older than retention cannot be answered completely.
-        if !policy::journal_cursor_is_answerable(polled, before) {
-            return Err(ProviderError::InvalidCursor);
-        }
-        // (a) refresh all synced mailboxes (INBOX first); (b) return threads
-        // journalled since `polled`; (c) new cursor = current generation.
+        let before = self.validate_cursor(cursor)?;
         let refreshed = self.refresh_all().await?;
-        let changed = self.store.journal_since(polled).map_err(db_err)?;
-        Ok(SyncBatch {
-            changed_threads: changed,
-            cursor: SyncCursor::from_generation(refreshed.last),
-            more: false,
-        })
+        self.changes_since(before, refreshed.last)
+    }
+
+    async fn poll_inbox(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
+        let before = self.validate_cursor(cursor)?;
+        let generation = self.refresh_inbox().await?;
+        self.changes_since(before, generation)
+    }
+
+    async fn poll_folders(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
+        let before = self.validate_cursor(cursor)?;
+        let mut session = self.open_session().await?;
+        // Folder visits precede the catalog refresh so a slow LIST or label
+        // verification cannot prevent all known folders from making progress.
+        self.refresh_folders_with(session.as_mut(), true).await?;
+        self.refresh_catalog_if_due(session.as_mut()).await;
+        drop(session);
+        self.changes_since(before, self.store.generation().map_err(db_err)?)
     }
 
     async fn list_inbox(&self, _page: Option<&str>) -> ProviderResult<ThreadPage> {

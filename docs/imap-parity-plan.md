@@ -200,6 +200,8 @@ Measure throughout stages 1–3; this final stage closes observed regressions.
 
 - [x] Avoid fetching flags and labels twice on initial acquisition. Verify
   command counts and flag reconciliation on a subsequent poll.
+- [x] Publish Inbox changes before background folder visits, interrupt a
+  stalled folder batch for an Inbox check, and share overlapping refreshes.
 - [ ] Add repeatable scripted-server workloads and record command counts, fetched
   body bytes, duplicate acquisitions, and foreground progress. Establish numeric
   budgets before optimizing; do not claim API parity without measurements.

@@ -21,7 +21,7 @@ use crate::{mime::RawMessage, models::Label};
 /// queued mutation stays claimable and
 /// [`ProviderError::requires_reauthentication`] to decide whether the account
 /// is paused, so every provider must map its own failures onto these.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum ProviderError {
     /// The stored sync cursor is expired or unusable; the caller falls back
     /// to a full resynchronization.
@@ -529,6 +529,24 @@ pub trait MailSync: Send + Sync {
     /// [`ProviderError::InvalidCursor`] when `cursor` can no longer be used,
     /// which the caller answers with a full resynchronization.
     async fn poll(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch>;
+
+    /// Foreground checking can use a smaller snapshot than a full provider walk.
+    async fn inbox_baseline(&self) -> ProviderResult<SyncCursor> {
+        self.baseline_cursor().await
+    }
+
+    async fn poll_inbox(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
+        self.poll(cursor).await
+    }
+
+    /// Background folder work uses the same cursor and commits in resumable rounds.
+    async fn poll_folders(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
+        Ok(SyncBatch {
+            changed_threads: Vec::new(),
+            cursor: cursor.clone(),
+            more: false,
+        })
+    }
 
     /// Watch INBOX for server notifications. Notifications are hints: the sync engine
     /// still fetches and commits changes through its ordinary serialized sync path.

@@ -57,8 +57,8 @@ pub(crate) async fn sync_account(
         state.correspondence.refresh_identity_if_unknown().await,
     );
     // A catch-up (the user returning to the window) skips an account synced
-    // moments ago or still backing off from a refused sync. Refresh always
-    // syncs; the account's Gmail quota budget still holds it to any pause.
+    // moments ago or still backing off from a refused sync. Both refresh and
+    // catch-up share an Inbox check that is already in progress.
     let catch_up = catch_up.unwrap_or(false);
     let services = {
         let accounts = state.accounts.lock().await;
@@ -84,8 +84,8 @@ pub(crate) async fn sync_account(
         .into());
     }
 
-    // Accounts are independent Gmail sessions. Run them concurrently so a
-    // full sync of one imported mailbox does not delay every other mailbox.
+    // Each account publishes its changes as its Inbox check finishes.
+    // Start all requested accounts concurrently.
     let mut tasks = tokio::task::JoinSet::new();
     for (email, service) in services {
         tasks.spawn(async move {

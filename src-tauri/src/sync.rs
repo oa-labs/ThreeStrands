@@ -1,12 +1,15 @@
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex as StdMutex,
+    },
     time::{Duration, Instant},
 };
 
 use rand::RngExt;
-use tokio::sync::{watch, Mutex, Notify};
+use tokio::sync::{watch, Mutex, Notify, Semaphore};
 
 use crate::{
     auth::AccountAuth,
@@ -23,7 +26,7 @@ use crate::{
 /// Floor used by adaptive polling and by resume/foreground catch-up.
 pub const MIN_POLL_INTERVAL: Duration = Duration::from_secs(15);
 pub const ACTIVE_POLL_INTERVAL: Duration = Duration::from_secs(30);
-/// Coalesce a burst of server notifications into one ordinary sync.
+/// Coalesce a burst of server notifications into one Inbox check.
 const MAIL_CHANGE_DEBOUNCE: Duration = Duration::from_secs(1);
 const MAX_POLL_INTERVAL: Duration = Duration::from_secs(300);
 /// Retry delay while an account's credentials are unavailable.
@@ -31,6 +34,15 @@ const AUTH_UNAVAILABLE_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 /// Backoff after a non-retryable poll failure (retryable server errors back
 /// off to [`MAX_POLL_INTERVAL`]).
 const POLL_FAILURE_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+/// Folder maintenance has its own cadence. IDLE does not advance it.
+const IMAP_FOLDER_POLL_INTERVAL: Duration = Duration::from_secs(30);
+const IMAP_BACKGROUND_FOLDER_INTERVAL: Duration = Duration::from_secs(120);
+/// A stalled folder session releases the shared IMAP command connection.
+const IMAP_FOLDER_BATCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Yield through an Inbox burst before resuming folder maintenance.
+const IMAP_FOLDER_RESUME_DELAY: Duration = Duration::from_secs(2);
+/// Protect the shared mail cache from several accounts importing history at once.
+const IMAP_CONCURRENT_FOLDER_BATCHES: usize = 2;
 
 /// How often the background poll loop re-derives inbox membership from
 /// Gmail's live INBOX listing, independent of history-based incremental
@@ -67,22 +79,34 @@ fn database_provider_error(error: DatabaseError) -> ProviderError {
 }
 
 type SyncActivityListener = Arc<dyn Fn(&str, bool) + Send + Sync>;
+type MailChangedListener = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Which accounts are checking their provider for mail right now, shared by
 /// every account's [`SyncService`]. The listener hears each account's first
 /// sync starting and its last one finishing, so the UI can show that mail is
 /// being checked whether the polling loop or a manual refresh started it.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SyncActivity {
     active: Arc<StdMutex<HashMap<String, usize>>>,
     listener: Option<SyncActivityListener>,
+    folder_slots: Arc<Semaphore>,
+}
+
+impl Default for SyncActivity {
+    fn default() -> Self {
+        Self {
+            active: Arc::default(),
+            listener: None,
+            folder_slots: Arc::new(Semaphore::new(IMAP_CONCURRENT_FOLDER_BATCHES)),
+        }
+    }
 }
 
 impl SyncActivity {
     pub fn with_listener(listener: impl Fn(&str, bool) + Send + Sync + 'static) -> Self {
         Self {
-            active: Arc::default(),
             listener: Some(Arc::new(listener)),
+            ..Self::default()
         }
     }
 
@@ -150,6 +174,9 @@ impl Drop for SyncActivityGuard {
     }
 }
 
+type InboxResult = ProviderResult<bool>;
+type InboxFlight = watch::Receiver<Option<InboxResult>>;
+
 #[derive(Clone)]
 pub struct SyncService {
     database: Arc<Database>,
@@ -166,6 +193,11 @@ pub struct SyncService {
     activity: SyncActivity,
     foreground: Arc<watch::Sender<bool>>,
     inbox_changed: Arc<Notify>,
+    inbox_hints: Arc<AtomicU64>,
+    inbox_flight: Arc<watch::Sender<Option<InboxFlight>>>,
+    folders_ready: Arc<Notify>,
+    folders_requested: Arc<Notify>,
+    on_synced: Option<MailChangedListener>,
 }
 
 /// Returned by a sync attempt on an account that is being removed.
@@ -191,6 +223,11 @@ impl SyncService {
             activity: SyncActivity::default(),
             foreground: Arc::new(watch::Sender::new(false)),
             inbox_changed: Arc::new(Notify::new()),
+            inbox_hints: Arc::default(),
+            inbox_flight: Arc::new(watch::Sender::new(None)),
+            folders_ready: Arc::new(Notify::new()),
+            folders_requested: Arc::new(Notify::new()),
+            on_synced: None,
         }
     }
 
@@ -198,6 +235,17 @@ impl SyncService {
     pub fn with_activity(mut self, activity: SyncActivity) -> Self {
         self.activity = activity;
         self
+    }
+
+    pub fn with_sync_listener(mut self, listener: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.on_synced = Some(Arc::new(listener));
+        self
+    }
+
+    fn notify_synced(&self) {
+        if let Some(listener) = &self.on_synced {
+            listener(&self.account_id());
+        }
     }
 
     /// Window focus controls polling cadence for every connected account.
@@ -286,64 +334,134 @@ impl SyncService {
     }
 
     pub async fn sync(&self) -> Result<SyncStatus, String> {
-        self.sync_provider()
+        let status = self
+            .sync_provider(false)
+            .await
+            .map_err(|error| error.to_string())?;
+        if matches!(self.auth, AccountAuth::Imap(_)) {
+            // Refresh in a folder also asks for a background visit.
+            self.folders_requested.notify_one();
+        }
+        Ok(status)
+    }
+
+    pub async fn sync_if_stale(&self) -> Result<SyncStatus, String> {
+        self.sync_provider(true)
             .await
             .map_err(|error| error.to_string())
     }
 
-    async fn sync_provider(&self) -> ProviderResult<SyncStatus> {
-        self.sync_provider_reporting_changes()
-            .await
-            .map(|(status, _)| status)
+    async fn sync_provider(&self, catch_up: bool) -> ProviderResult<SyncStatus> {
+        let service = self.clone();
+        self.share_inbox_check(catch_up, async move { service.run_inbox_check().await })
+            .await?;
+        self.database
+            .sync_status(&self.account_id())
+            .map_err(database_provider_error)
     }
 
-    /// Like [`Self::sync_provider`], also reporting whether the sync changed
-    /// any local mail, so the polling loop can skip notifying the UI after a
-    /// poll that found nothing new.
-    async fn sync_provider_reporting_changes(&self) -> ProviderResult<(SyncStatus, bool)> {
-        self.exclusive(self.sync_provider_reporting_changes_locked())
-            .await
-            .unwrap_or_else(|| Err(ProviderError::Other(ACCOUNT_REMOVED.into())))
-    }
-
-    async fn sync_provider_reporting_changes_locked(&self) -> ProviderResult<(SyncStatus, bool)> {
-        let account_id = self.account_id();
-        let provider = self.auth.provider(&self.database)?;
-        let _activity = self.activity.begin(&account_id);
-        let result = sync_with(self.database.as_ref(), &account_id, provider.as_ref()).await;
-        if let Ok(mut last_attempt) = self.last_attempt.lock() {
-            *last_attempt = Some(Instant::now());
-        }
-        self.record_backoff(&result, Instant::now());
-        let changed = match result {
-            Ok(changed) => changed,
-            Err(error) => {
-                let message = error.to_string();
-                self.database
-                    .fail_sync(&account_id, &message)
-                    .map_err(database_provider_error)?;
-                return Err(error);
+    /// All callers for the same account await one check. The task owns the
+    /// flight so closing a view cannot cancel the check for other callers.
+    async fn share_inbox_check(
+        &self,
+        catch_up: bool,
+        check: impl Future<Output = InboxResult> + Send + 'static,
+    ) -> InboxResult {
+        let mut flight = None;
+        let mut sender = None;
+        self.inbox_flight.send_if_modified(|active| {
+            if let Some(current) = active
+                .as_ref()
+                .filter(|current| current.has_changed().is_ok())
+            {
+                flight = Some(current.clone());
+                return false;
             }
+            let now = Instant::now();
+            let last_attempt = self.last_attempt.lock().ok().and_then(|guard| *guard);
+            if catch_up
+                && (should_skip_stale_sync(last_attempt, now, MIN_POLL_INTERVAL)
+                    || self.backing_off(now))
+            {
+                return false;
+            }
+            let (tx, rx) = watch::channel(None);
+            flight = Some(rx.clone());
+            *active = Some(rx);
+            sender = Some(tx);
+            true
+        });
+        let Some(mut flight) = flight else {
+            return Ok(false);
         };
-        let status = self
-            .database
-            .sync_status(&account_id)
-            .map_err(database_provider_error)?;
-        Ok((status, changed))
+        if let Some(sender) = sender {
+            let active = self.inbox_flight.clone();
+            let folders_ready =
+                matches!(self.auth, AccountAuth::Imap(_)).then(|| self.folders_ready.clone());
+            tokio::spawn(async move {
+                let result = check.await;
+                let succeeded = result.is_ok();
+                active.send_modify(|slot| {
+                    *slot = None;
+                    sender.send_replace(Some(result));
+                });
+                if succeeded {
+                    if let Some(ready) = folders_ready {
+                        ready.notify_one();
+                    }
+                }
+            });
+        }
+        let result = flight
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| ProviderError::Other("The Inbox check stopped unexpectedly".into()))?;
+        result.as_ref().expect("a result was published").clone()
     }
 
-    /// Incremental catch-up for the user returning to the app. Skips if
-    /// polling or another catch-up already ran within [`MIN_POLL_INTERVAL`],
-    /// or while the server is still owed the backoff from a refused sync:
-    /// returning to the window is no reason to ask a rate-limited server
-    /// again sooner.
-    pub async fn sync_if_stale(&self) -> Result<SyncStatus, String> {
-        let now = Instant::now();
-        let last_attempt = self.last_attempt.lock().ok().and_then(|guard| *guard);
-        if should_skip_stale_sync(last_attempt, now, MIN_POLL_INTERVAL) || self.backing_off(now) {
-            return Ok(self.database.sync_status(&self.account_id())?);
-        }
-        self.sync().await
+    async fn run_inbox_check(&self) -> InboxResult {
+        self.exclusive(async {
+            let account_id = self.account_id();
+            let pending_before = self
+                .database
+                .sync_status(&account_id)
+                .map_err(database_provider_error)?
+                .pending_mutations;
+            let provider = self.auth.provider(&self.database)?;
+            let _activity = self.activity.begin(&account_id);
+            let hints_before = self.inbox_hints.load(Ordering::Relaxed);
+            let result = sync_inbox_with(&self.database, &account_id, provider.as_ref()).await;
+            if let Ok(mut last_attempt) = self.last_attempt.lock() {
+                *last_attempt = Some(Instant::now());
+            }
+            self.record_backoff(&result, Instant::now());
+            match result {
+                Ok(changed) => {
+                    // A notification that arrived after this check started
+                    // may have been consumed by a poll that joined it. Give
+                    // that notification a fresh check after this one ends.
+                    if self.inbox_hints.load(Ordering::Relaxed) != hints_before {
+                        self.inbox_changed.notify_one();
+                    }
+                    let status = self
+                        .database
+                        .sync_status(&account_id)
+                        .map_err(database_provider_error)?;
+                    if mail_changed(changed, status.pending_mutations, pending_before) {
+                        self.notify_synced();
+                    }
+                    Ok(changed)
+                }
+                Err(error) => {
+                    self.database
+                        .fail_sync(&account_id, &error.to_string())
+                        .map_err(database_provider_error)?;
+                    Err(error)
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|| Err(ProviderError::Other(ACCOUNT_REMOVED.into())))
     }
 
     /// A rate-limited or failing server is left alone by catch-ups for the
@@ -514,11 +632,7 @@ impl SyncService {
     /// changed without waiting for the user to switch to it. A poll that
     /// found nothing new, which is most of them, stays silent so the UI
     /// doesn't reload its lists and counts every interval.
-    pub async fn polling_loop(
-        self,
-        sync_immediately: bool,
-        on_synced: impl Fn(&str) + Send + Sync + 'static,
-    ) {
+    pub async fn polling_loop(self, sync_immediately: bool) {
         let mut retired = self.retired.subscribe();
         let mut sync_immediately = sync_immediately;
         loop {
@@ -531,7 +645,8 @@ impl SyncService {
                 biased;
                 _ = retired.wait_for(|retired| *retired) => {},
                 _ = self.watch_inbox_loop() => {},
-                _ = self.poll_loop(sync_immediately, &on_synced) => {},
+                _ = self.poll_loop(sync_immediately) => {},
+                _ = self.imap_folder_loop() => {},
             }
             sync_immediately = true;
         }
@@ -540,7 +655,11 @@ impl SyncService {
     async fn watch_inbox_loop(&self) {
         let changed: Arc<dyn Fn() + Send + Sync> = {
             let signal = self.inbox_changed.clone();
-            Arc::new(move || signal.notify_one())
+            let hints = self.inbox_hints.clone();
+            Arc::new(move || {
+                hints.fetch_add(1, Ordering::Relaxed);
+                signal.notify_one();
+            })
         };
         retry_mail_watch(
             || async {
@@ -566,7 +685,7 @@ impl SyncService {
         .await;
     }
 
-    async fn poll_loop(&self, sync_immediately: bool, on_synced: &(impl Fn(&str) + Send + Sync)) {
+    async fn poll_loop(&self, sync_immediately: bool) {
         let mut delay = if *self.foreground.borrow() {
             ACTIVE_POLL_INTERVAL
         } else {
@@ -575,7 +694,7 @@ impl SyncService {
         let mut allow_notifications = true;
         if sync_immediately {
             if self.is_connected() {
-                (delay, allow_notifications) = self.poll_once(MIN_POLL_INTERVAL, on_synced).await;
+                (delay, allow_notifications) = self.poll_once(MIN_POLL_INTERVAL).await;
             } else if matches!(&self.auth, AccountAuth::Imap(credential) if !credential.available())
             {
                 log::warn!(
@@ -602,34 +721,107 @@ impl SyncService {
                 allow_notifications = false;
                 continue;
             }
-            (delay, allow_notifications) = self.poll_once(delay, on_synced).await;
-            self.reconcile_if_due().await;
-            self.backfill_sent_if_pending().await;
+            (delay, allow_notifications) = self.poll_once(delay).await;
+            if !matches!(self.auth, AccountAuth::Imap(_)) {
+                // IMAP covers Sent and reconciles cached folders in its own worker.
+                self.reconcile_if_due().await;
+                self.backfill_sent_if_pending().await;
+            }
         }
     }
 
-    /// One sync, notifying the UI if it changed anything; returns the delay
-    /// before the next poll and whether server hints may shorten that wait.
-    async fn poll_once(&self, delay: Duration, on_synced: &impl Fn(&str)) -> (Duration, bool) {
+    /// One Inbox check. Reports the next delay and whether IDLE may shorten it.
+    async fn poll_once(&self, delay: Duration) -> (Duration, bool) {
         let before = self
             .database
             .sync_status(&self.account_id())
             .map(|status| status.pending_mutations)
             .unwrap_or_default();
-        let result = self.sync_provider_reporting_changes().await;
-        if should_notify_after_poll(before, &result) {
-            on_synced(&self.account_id());
-        }
+        let result = self.sync_provider(false).await;
         let allow_notifications = result.is_ok();
         (
-            next_poll_delay(
-                delay,
-                before,
-                result.map(|(status, _)| status),
-                *self.foreground.borrow(),
-            ),
+            next_poll_delay(delay, before, result, *self.foreground.borrow()),
             allow_notifications,
         )
+    }
+
+    async fn imap_folder_loop(&self) {
+        if !matches!(self.auth, AccountAuth::Imap(_)) {
+            std::future::pending::<()>().await;
+        }
+        // Publish the first Inbox result before even opening a folder session.
+        self.folders_ready.notified().await;
+        tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
+        loop {
+            if self.is_connected() && !self.backing_off(Instant::now()) {
+                let result = self
+                    .run_interruptible_folders(self.sync_imap_folders())
+                    .await;
+                match result {
+                    Some(Ok(Ok(true))) => self.notify_synced(),
+                    Some(Ok(Err(ProviderError::InvalidCursor))) => {
+                        // The next Inbox check handles recovery of the common cursor.
+                        self.inbox_changed.notify_one();
+                    }
+                    Some(Ok(Err(error))) => {
+                        log::debug!("IMAP folder sync for {}: {error}", self.account_id());
+                    }
+                    Some(Err(_)) => {
+                        log::debug!("IMAP folder batch timed out for {}", self.account_id());
+                    }
+                    None => {
+                        tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
+                        continue;
+                    }
+                    Some(Ok(Ok(false))) => {}
+                }
+            }
+            let mut foreground = self.foreground.subscribe();
+            let delay = if *foreground.borrow_and_update() {
+                IMAP_FOLDER_POLL_INTERVAL
+            } else {
+                IMAP_BACKGROUND_FOLDER_INTERVAL
+            };
+            let explicitly_requested = tokio::select! {
+                _ = tokio::time::sleep(delay) => false,
+                _ = self.folders_requested.notified() => true,
+                _ = foreground.wait_for(|focused| *focused), if delay > IMAP_FOLDER_POLL_INTERVAL => false,
+            };
+            if explicitly_requested {
+                tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
+            }
+        }
+    }
+
+    async fn run_interruptible_folders<T>(
+        &self,
+        work: impl Future<Output = T>,
+    ) -> Option<Result<T, tokio::time::error::Elapsed>> {
+        let mut inbox = self.inbox_flight.subscribe();
+        tokio::select! {
+            biased;
+            _ = inbox.wait_for(|flight| flight.as_ref().is_some_and(|run| run.has_changed().is_ok())) => None,
+            result = async {
+                let _slot = self.activity.folder_slots.acquire().await.expect("folder semaphore is never closed");
+                self.exclusive(tokio::time::timeout(IMAP_FOLDER_BATCH_TIMEOUT, work)).await
+            } => result,
+        }
+    }
+
+    async fn sync_imap_folders(&self) -> InboxResult {
+        let account = self.account_id();
+        let provider = self.auth.provider(&self.database)?;
+        let changed = sync_folders_with(&self.database, &account, provider.as_ref()).await?;
+        if self.database.cursor(&account).ok().flatten().is_some()
+            && self
+                .database
+                .reconciliation_due(&account, RECONCILE_INTERVAL_SECS)
+                .unwrap_or(false)
+        {
+            // Keep the periodic cache consistency check off the Inbox path.
+            let _ = reconcile_and_mark(&self.database, &account, provider.as_ref()).await;
+        }
+        Ok(changed)
     }
 
     /// Advances the one-time sent-mail backfill by a few bounded steps once
@@ -702,17 +894,8 @@ impl SyncService {
     }
 }
 
-/// A poll changes what the UI shows when it ingested or removed mail, or
-/// when it settled queued local mutations (whose pending state the UI
-/// displays and which can fail and roll back).
-fn should_notify_after_poll(
-    pending_before: i64,
-    result: &ProviderResult<(SyncStatus, bool)>,
-) -> bool {
-    match result {
-        Ok((status, changed)) => *changed || status.pending_mutations != pending_before,
-        Err(_) => false,
-    }
+fn mail_changed(changed: bool, pending_after: i64, pending_before: i64) -> bool {
+    changed || pending_after != pending_before
 }
 
 /// A dropped notification connection must never spin or stop fallback polling.
@@ -814,11 +997,63 @@ pub async fn flush_pending_with(
     pause_for_permanent_auth_failure(database, account_id, result)
 }
 
-/// Returns whether the sync ingested or removed any local mail.
-pub async fn sync_with(
+#[derive(Clone, Copy)]
+enum SyncScope {
+    #[cfg(test)]
+    All,
+    Inbox,
+    Folders,
+}
+
+#[cfg(test)]
+pub(crate) async fn sync_with(
     database: &Database,
     account_id: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
+) -> ProviderResult<bool> {
+    sync_with_scope(database, account_id, provider, SyncScope::All).await
+}
+
+pub(crate) async fn sync_inbox_with(
+    database: &Database,
+    account: &str,
+    provider: &(impl MailSync + MailMutate + ?Sized),
+) -> ProviderResult<bool> {
+    sync_with_scope(database, account, provider, SyncScope::Inbox).await
+}
+
+pub(crate) async fn sync_folders_with(
+    database: &Database,
+    account: &str,
+    provider: &(impl MailSync + ?Sized),
+) -> ProviderResult<bool> {
+    if database
+        .account_needs_reauth(account)
+        .map_err(database_provider_error)?
+    {
+        return Ok(false);
+    }
+    let Some(cursor) = database.cursor(account).map_err(database_provider_error)? else {
+        // Inbox recovery owns the cursor until its snapshot is complete.
+        return Ok(false);
+    };
+    let result = incremental_sync_with_scope(
+        database,
+        account,
+        provider,
+        &SyncCursor::new(cursor),
+        SyncScope::Folders,
+    )
+    .await;
+    pause_for_permanent_auth_failure(database, account, result)
+}
+
+/// Returns whether the sync ingested or removed any local mail.
+async fn sync_with_scope(
+    database: &Database,
+    account_id: &str,
+    provider: &(impl MailSync + MailMutate + ?Sized),
+    scope: SyncScope,
 ) -> ProviderResult<bool> {
     if database
         .account_needs_reauth(account_id)
@@ -853,7 +1088,7 @@ pub async fn sync_with(
             }
         }
     }
-    let result = sync_active_with(database, account_id, provider)
+    let result = sync_active_with(database, account_id, provider, scope)
         .await
         .map(|changed| changed || identities_changed);
     pause_for_permanent_auth_failure(database, account_id, result)
@@ -863,6 +1098,7 @@ async fn sync_active_with(
     database: &Database,
     account_id: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
+    scope: SyncScope,
 ) -> ProviderResult<bool> {
     deliver_mutations(database, account_id, provider).await?;
     let changed = match database
@@ -870,14 +1106,22 @@ async fn sync_active_with(
         .map_err(database_provider_error)?
     {
         Some(cursor) => {
-            match incremental_sync(database, account_id, provider, &SyncCursor::new(cursor)).await {
+            match incremental_sync_with_scope(
+                database,
+                account_id,
+                provider,
+                &SyncCursor::new(cursor),
+                scope,
+            )
+            .await
+            {
                 Err(ProviderError::InvalidCursor) => {
-                    full_sync(database, account_id, provider).await
+                    full_sync(database, account_id, provider, scope).await
                 }
                 result => result,
             }
         }
-        None => full_sync(database, account_id, provider).await,
+        None => full_sync(database, account_id, provider, scope).await,
     }?;
     let refresh = database
         .snooze_refresh_ids(account_id, chrono::Utc::now())
@@ -927,13 +1171,14 @@ async fn full_sync(
     database: &Database,
     account_id: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
+    scope: SyncScope,
 ) -> ProviderResult<bool> {
-    match full_sync_attempt(database, account_id, provider).await {
+    match full_sync_attempt(database, account_id, provider, scope).await {
         Err(ProviderError::InvalidCursor) => {
             database
                 .discard_sync_recovery(account_id)
                 .map_err(database_provider_error)?;
-            full_sync_attempt(database, account_id, provider).await
+            full_sync_attempt(database, account_id, provider, scope).await
         }
         result => result,
     }
@@ -944,6 +1189,7 @@ async fn full_sync_attempt(
     database: &Database,
     account_id: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
+    scope: SyncScope,
 ) -> ProviderResult<bool> {
     // An interrupted recovery must keep the normal sync cursor cleared rather
     // than running incrementally against an incomplete snapshot. Its separate,
@@ -960,7 +1206,11 @@ async fn full_sync_attempt(
             // Capture the cursor before listing. The following incremental
             // pass closes the race with mail arriving while the list is
             // downloaded.
-            let cursor = provider.baseline_cursor().await?;
+            let cursor = match scope {
+                #[cfg(test)]
+                SyncScope::All => provider.baseline_cursor().await?,
+                _ => provider.inbox_baseline().await?,
+            };
             let server_inbox_ids = list_inbox_thread_ids(provider).await?;
             let local_inbox_ids = local_inbox_thread_ids(database, account_id)?;
             let recovery_ids = server_inbox_ids
@@ -985,16 +1235,27 @@ async fn full_sync_attempt(
             .complete_sync_recovery_threads(account_id, &batch)
             .map_err(database_provider_error)?;
     }
-    incremental_sync(database, account_id, provider, &starting_cursor).await?;
+    incremental_sync_with_scope(database, account_id, provider, &starting_cursor, scope).await?;
     Ok(true)
 }
 
-/// Returns whether the provider reported any changed threads.
+#[cfg(test)]
 async fn incremental_sync(
     database: &Database,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
     cursor: &SyncCursor,
+) -> ProviderResult<bool> {
+    incremental_sync_with_scope(database, account_id, provider, cursor, SyncScope::All).await
+}
+
+/// Returns whether the provider reported any changed threads.
+async fn incremental_sync_with_scope(
+    database: &Database,
+    account_id: &str,
+    provider: &(impl MailSync + ?Sized),
+    cursor: &SyncCursor,
+    scope: SyncScope,
 ) -> ProviderResult<bool> {
     let mut position = cursor.clone();
     let mut changed = HashSet::new();
@@ -1003,7 +1264,12 @@ async fn incremental_sync(
     // the pages not yet read.
     let mut pages = 0;
     let final_cursor = loop {
-        let batch = provider.poll(&position).await?;
+        let batch = match scope {
+            #[cfg(test)]
+            SyncScope::All => provider.poll(&position).await?,
+            SyncScope::Inbox => provider.poll_inbox(&position).await?,
+            SyncScope::Folders => provider.poll_folders(&position).await?,
+        };
         changed.extend(batch.changed_threads);
         if !batch.more {
             break batch.cursor;
@@ -1024,9 +1290,11 @@ async fn incremental_sync(
         changed.into_iter().collect(),
     )
     .await?;
-    database
-        .finish_sync(account_id, final_cursor.as_str())
-        .map_err(database_provider_error)?;
+    match scope {
+        SyncScope::Folders => database.finish_folder_sync(account_id, final_cursor.as_str()),
+        _ => database.finish_sync(account_id, final_cursor.as_str()),
+    }
+    .map_err(database_provider_error)?;
     Ok(any_changed)
 }
 
@@ -1661,6 +1929,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overlapping_refreshes_share_one_result_and_survive_the_first_caller_closing() {
+        let service = offline_service();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let first = tokio::spawn({
+            let service = service.clone();
+            async move {
+                service
+                    .share_inbox_check(false, async {
+                        started_tx.send(()).unwrap();
+                        finish_rx.await.unwrap();
+                        Err(ProviderError::RetryableServer("busy".into()))
+                    })
+                    .await
+            }
+        });
+        started_rx.await.unwrap();
+
+        use futures::FutureExt;
+        let must_join = || async {
+            panic!("an overlapping request must join");
+        };
+        let mut refresh = Box::pin(service.share_inbox_check(false, must_join()));
+        let mut catch_up = Box::pin(service.share_inbox_check(true, must_join()));
+        assert!(refresh.as_mut().now_or_never().is_none());
+        assert!(catch_up.as_mut().now_or_never().is_none());
+        first.abort();
+        finish_tx.send(()).unwrap();
+        for result in [refresh.await, catch_up.await] {
+            assert!(
+                matches!(result, Err(ProviderError::RetryableServer(message)) if message == "busy")
+            );
+        }
+        assert!(service
+            .share_inbox_check(false, async { Ok(true) })
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn inbox_request_interrupts_folder_io_and_can_use_the_sync_gate_immediately() {
+        let service = offline_service();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let folders = tokio::spawn({
+            let service = service.clone();
+            async move {
+                service
+                    .run_interruptible_folders(async {
+                        started_tx.send(()).unwrap();
+                        std::future::pending::<()>().await
+                    })
+                    .await
+            }
+        });
+        started_rx.await.unwrap();
+
+        let inbox = {
+            let foreground = service.clone();
+            service.share_inbox_check(false, async move {
+                Ok(foreground.exclusive(async { true }).await.unwrap())
+            })
+        };
+        assert!(tokio::time::timeout(Duration::from_secs(1), inbox)
+            .await
+            .unwrap()
+            .unwrap());
+        assert!(folders.await.unwrap().is_none());
+        assert!(matches!(
+            service.run_interruptible_folders(async { 7 }).await,
+            Some(Ok(7))
+        ));
+    }
+
+    #[tokio::test]
     async fn a_failed_removal_resumes_sync_for_the_account() {
         let service = offline_service();
         service.retire().await;
@@ -2280,7 +2622,7 @@ mod tests {
             .database
             .mark_account_needs_reauth(&account, "paused")
             .unwrap();
-        let task = tokio::spawn(service.clone().polling_loop(true, |_| {}));
+        let task = tokio::spawn(service.clone().polling_loop(true));
         tokio::time::sleep(Duration::from_secs(31)).await;
         let before = service
             .last_attempt
@@ -2350,26 +2692,9 @@ mod tests {
 
     #[test]
     fn polls_notify_the_ui_only_when_something_changed() {
-        let status = |pending_mutations| SyncStatus {
-            state: "idle",
-            last_successful_sync: None,
-            cursor: None,
-            pending_mutations,
-            failed_mutations: vec![],
-            quarantined_messages: vec![],
-            error: None,
-            fetch_errors: vec![],
-        };
-
-        assert!(!should_notify_after_poll(0, &Ok((status(0), false))));
-        assert!(should_notify_after_poll(0, &Ok((status(0), true))));
-        // Settling queued mutations changes what the UI shows even when no
-        // new mail arrived.
-        assert!(should_notify_after_poll(2, &Ok((status(0), false))));
-        assert!(!should_notify_after_poll(
-            0,
-            &Err(ProviderError::RetryableServer("offline".into()))
-        ));
+        assert!(!mail_changed(false, 0, 0));
+        assert!(mail_changed(true, 0, 0));
+        assert!(mail_changed(false, 0, 1));
     }
 
     #[tokio::test]
