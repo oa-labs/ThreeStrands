@@ -9,7 +9,7 @@ export function GoogleOAuthClientPicker({
   authStatus,
   mode,
   allowDefaultOption = false,
-  defaultOptionLabel = "Built-in Google OAuth client",
+  defaultOptionLabel = "Built-in Google sign-in",
   initialClientId,
   submitLabel,
   busy = false,
@@ -173,14 +173,14 @@ export function GoogleOAuthClientPicker({
       <form className="oauth-client-picker oauth-client-stage" onSubmit={handleSaveStaged}>
         <p className="settings-hint">
           {staged.isLiveChannel
-            ? "Subscribe to this live organization channel to automatically receive Google OAuth updates."
+            ? "ThreeStrands will check for Google sign-in updates from your organization."
             : staged.alreadyExists
-              ? "This OAuth client ID is already saved. Saving updates its secret on this device."
-              : "Name this Google Cloud Desktop OAuth client for this device."}
+              ? "This setup is already saved. Saving again updates the sign-in credentials on this device."
+              : "Give this Google sign-in setup a name."}
         </p>
         {staged.sourceSummary ? (
           <p className="settings-hint" role="status">
-            Source: <code>{staged.sourceSummary}</code>
+            Update location <code>{staged.sourceSummary}</code>
           </p>
         ) : null}
         {staged.channelNotice ? (
@@ -193,7 +193,7 @@ export function GoogleOAuthClientPicker({
         ) : null}
         <div className="oauth-client-name-field">
           <label htmlFor={nameId}>
-            {staged.isLiveChannel ? "Organization Name" : "OAuth Client Name"}
+            {staged.isLiveChannel ? "Organization Name" : "Setup Name"}
           </label>
           <input
             ref={nameInputRef}
@@ -209,7 +209,7 @@ export function GoogleOAuthClientPicker({
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="oauth-client-picker-actions">
           <button type="submit" className="btn btn-primary" disabled={isDisabled || !displayName.trim()}>
-            {staged.isLiveChannel ? "Subscribe & Save" : "Save OAuth Client"}
+            {staged.isLiveChannel ? "Enable Team Updates" : "Save Setup"}
           </button>
           <button type="button" className="btn" disabled={isDisabled} onClick={handleCancelStaged}>
             Cancel
@@ -250,7 +250,7 @@ export function GoogleOAuthClientPicker({
             </button>
           </div>
           <span id={orgCodeHintId} className="settings-hint">
-            Paste the TSORG1- code from your administrator to import their Google Workspace OAuth client.
+            Paste the join code your administrator shared for Google Workspace setup.
           </span>
         </div>
         {error ? <p className="form-error" role="alert">{error}</p> : null}
@@ -281,12 +281,12 @@ export function GoogleOAuthClientPicker({
       {clients.length === 0 && !allowDefaultOption ? (
         <p className="settings-hint">
           {mode === "mail"
-            ? "Google Workspace accounts require your organization’s Internal Desktop OAuth JSON file or organization join code. For a personal @gmail.com mailbox, choose Gmail with an app password instead."
-            : "Import a Google Cloud Desktop OAuth JSON file or organization join code to connect Google Calendar."}
+            ? "For work Gmail, use the join code or Google setup file from your administrator. For personal Gmail, choose Gmail with an app password."
+            : "Use a join code or Google setup file to connect Google Calendar."}
         </p>
       ) : (
         <fieldset className="oauth-client-choices">
-          <legend>Choose a Google OAuth client</legend>
+          <legend>Choose a Google Sign-in Setup</legend>
           {allowDefaultOption ? (
             <label className="oauth-client-choice">
               <input
@@ -322,7 +322,7 @@ export function GoogleOAuthClientPicker({
                 <small title={client.clientId}>
                   {client.secretAvailable
                     ? client.projectId ?? client.clientId
-                    : "Secret missing on this device — re-import its JSON to use"}
+                    : "Re-import the setup file to use it on this device"}
                 </small>
               </span>
             </label>
@@ -350,11 +350,11 @@ export function GoogleOAuthClientPicker({
               setPastingOrgCode(true);
             }}
           >
-            Import Org Join Code…
+            Use a Join Code…
           </button>
         ) : null}
         <button type="button" className="btn" disabled={isDisabled} onClick={handlePickFile}>
-          Import OAuth JSON…
+          Import Setup File…
         </button>
         <button type="button" className="btn" disabled={isDisabled} onClick={onCancel}>
           Cancel

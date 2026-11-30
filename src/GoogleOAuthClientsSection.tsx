@@ -264,7 +264,9 @@ export function GoogleOAuthClientsSection({
       setPublishingOrgId(null);
       setRotateSigningKey(false);
       setStatusMessage(
-        `Published revision ${result.channel.publishedRevision} to ${result.outputPath}`,
+        channel.sourceKind === "folder"
+          ? `Update saved to ${result.outputPath}.`
+          : `Update file saved to ${result.outputPath}. Upload it to the location configured for your team.`,
       );
     } catch (reason) {
       setError(errorMessage(reason));
@@ -350,10 +352,10 @@ export function GoogleOAuthClientsSection({
     <div className="oauth-clients-section">
       <div className="oauth-clients-header">
         <div>
-          <h4>Google OAuth Clients</h4>
+          <h4>Google Workspace Setup</h4>
           <p className="settings-hint">
-            Import Desktop app OAuth JSON files or <code>TSORG1-</code> organization join codes for
-            Workspace teams. Credentials stay on this device only.
+            Use a join code or Google setup file from your administrator to connect your work Gmail or
+            Google Calendar. Sign-in credentials are stored on this device.
           </p>
         </div>
         <div className="oauth-clients-header-actions">
@@ -374,7 +376,7 @@ export function GoogleOAuthClientsSection({
                 });
               }}
             >
-              Create Live Org Channel…
+              Set Up Team Updates…
             </button>
           ) : null}
           <button
@@ -388,10 +390,10 @@ export function GoogleOAuthClientsSection({
               setImportingOrgCode((open) => !open);
             }}
           >
-            Import Org Join Code…
+            Use a Join Code…
           </button>
           <button type="button" className="btn btn-sm" disabled={busy} onClick={handleImport}>
-            Import OAuth JSON…
+            Import Setup File…
           </button>
         </div>
       </div>
@@ -429,7 +431,7 @@ export function GoogleOAuthClientsSection({
               </button>
             </div>
             <span id={orgCodeHintId} className="settings-hint">
-              Paste a TSORG1- code from your team administrator to import this organization’s OAuth client.
+              Paste the join code your administrator shared for Google Workspace setup.
             </span>
           </div>
           <div className="oauth-client-picker-actions">
@@ -455,6 +457,10 @@ export function GoogleOAuthClientsSection({
 
       {creatingChannel && !staged && onCreateManagedChannel ? (
         <form className="org-channel-create-form" onSubmit={handleCreateChannel}>
+          <p className="settings-hint">
+            Share Google sign-in updates with your team. After teammates use your join code,
+            ThreeStrands will check for updates you publish.
+          </p>
           <div className="oauth-client-name-field">
             <label htmlFor={newOrgNameId}>Organization Name</label>
             <input
@@ -468,7 +474,7 @@ export function GoogleOAuthClientsSection({
             />
           </div>
           <div className="oauth-client-name-field">
-            <label htmlFor={newSourceKindId}>Manifest Distribution Source</label>
+            <label htmlFor={newSourceKindId}>Where Teammates Get Updates</label>
             <select
               id={newSourceKindId}
               value={newSourceKind}
@@ -483,7 +489,7 @@ export function GoogleOAuthClientsSection({
           {newSourceKind === "https" ? (
             <>
               <div className="oauth-client-name-field">
-                <label htmlFor={newHttpsUrlId}>Manifest HTTPS URL</label>
+                <label htmlFor={newHttpsUrlId}>Update File URL</label>
                 <input
                   id={newHttpsUrlId}
                   type="url"
@@ -507,7 +513,7 @@ export function GoogleOAuthClientsSection({
           ) : null}
           {newSourceKind === "folder" ? (
             <div className="oauth-client-name-field">
-              <label htmlFor={newFolderId}>Folder or Manifest File Path</label>
+              <label htmlFor={newFolderId}>Shared Folder or Update File Path</label>
               <input
                 id={newFolderId}
                 type="text"
@@ -584,7 +590,7 @@ export function GoogleOAuthClientsSection({
             </>
           ) : null}
           <fieldset className="oauth-client-choices">
-            <legend>Included Google OAuth clients</legend>
+            <legend>Google Sign-in Setups to Share</legend>
             {usableClients.map((client) => {
               const checked = selectedClientIds.includes(client.clientId);
               return (
@@ -613,7 +619,7 @@ export function GoogleOAuthClientsSection({
               disabled={busy}
               onChange={(event) => setNewEncrypted(event.target.checked)}
             />
-            <span>Encrypt hosted manifest with an organization read key</span>
+            <span>Encrypt the update file</span>
           </label>
           <div className="oauth-client-picker-actions">
             <button
@@ -621,7 +627,7 @@ export function GoogleOAuthClientsSection({
               className="btn btn-primary btn-sm"
               disabled={busy || !newOrgName.trim()}
             >
-              Create Channel
+              Save Team Setup
             </button>
             <button
               type="button"
@@ -640,9 +646,14 @@ export function GoogleOAuthClientsSection({
 
       {staged ? (
         <form className="oauth-client-picker oauth-client-stage" onSubmit={handleSaveStaged}>
+          {staged.isLiveChannel ? (
+            <p className="settings-hint">
+              ThreeStrands will check for Google sign-in updates from your organization.
+            </p>
+          ) : null}
           {staged.sourceSummary ? (
             <p className="settings-hint" role="status">
-              Live channel source: <code>{staged.sourceSummary}</code>
+              Update location <code>{staged.sourceSummary}</code>
             </p>
           ) : null}
           {staged.channelNotice ? (
@@ -655,7 +666,7 @@ export function GoogleOAuthClientsSection({
           ) : null}
           <div className="oauth-client-name-field">
             <label htmlFor="oauth-client-import-name">
-              {staged.isLiveChannel ? "Organization Name" : "OAuth Client Name"}
+              {staged.isLiveChannel ? "Organization Name" : "Setup Name"}
             </label>
             <input
               id="oauth-client-import-name"
@@ -668,7 +679,7 @@ export function GoogleOAuthClientsSection({
           </div>
           <div className="oauth-client-picker-actions">
             <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !stagedName.trim()}>
-              {staged.isLiveChannel ? "Subscribe & Save" : "Save OAuth Client"}
+              {staged.isLiveChannel ? "Enable Team Updates" : "Save Setup"}
             </button>
             <button type="button" className="btn btn-sm" disabled={busy} onClick={handleCancelStaged}>
               Cancel
@@ -678,7 +689,7 @@ export function GoogleOAuthClientsSection({
       ) : null}
 
       {clients.length === 0 ? (
-        <p className="settings-hint">No Google OAuth client files imported on this device.</p>
+        <p className="settings-hint">No Google Workspace setups saved on this device.</p>
       ) : (
         <ul className="oauth-clients-list">
           {clients.map((client) => {
@@ -726,16 +737,17 @@ export function GoogleOAuthClientsSection({
                         {!client.secretAvailable ? (
                           <span className="oauth-client-missing-badge">
                             <CircleAlert size={ICON_SIZE.xs} />
-                            Secret missing
+                            Setup file needed
                           </span>
                         ) : null}
                       </div>
-                      <div className="oauth-client-row-meta" title={client.clientId}>
-                        <code>{client.clientId}</code>
-                      </div>
                       <div className="oauth-client-row-usage">
-                        {usageParts.length > 0 ? `Used by: ${usageParts.join(", ")}` : "Not used by any account"}
+                        {usageParts.length > 0 ? `Used by ${usageParts.join(", ")}` : "Not used by any account"}
                       </div>
+                      <details className="oauth-client-row-meta">
+                        <summary tabIndex={0}>Client ID</summary>
+                        <code>{client.clientId}</code>
+                      </details>
                     </div>
                   )}
                 </div>
@@ -743,7 +755,7 @@ export function GoogleOAuthClientsSection({
                   <div className="oauth-client-row-actions">
                     {!client.secretAvailable ? (
                       <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={handleImport}>
-                        Re-import JSON…
+                        Re-import Setup File…
                       </button>
                     ) : null}
                     <button
@@ -752,12 +764,12 @@ export function GoogleOAuthClientsSection({
                       disabled={busy || !client.secretAvailable}
                       title={
                         client.secretAvailable
-                          ? "Export a TSORG1- organization join code and QR code for teammates"
-                          : "Re-import this OAuth JSON first to export an organization join code"
+                          ? "Share this setup as a join code or QR code"
+                          : "Re-import the setup file before sharing a join code"
                       }
                       onClick={() => handleExportClient(client)}
                     >
-                      Export Org Join Code…
+                      Share Join Code…
                     </button>
                     <button
                       type="button"
@@ -774,7 +786,7 @@ export function GoogleOAuthClientsSection({
                       type="button"
                       className="btn btn-sm btn-danger"
                       disabled={busy || inUse}
-                      title={inUse ? "Disconnect or change OAuth client on linked accounts first" : "Remove OAuth client"}
+                      title={inUse ? "Disconnect linked accounts or change their Google setup first" : "Remove Google setup"}
                       onClick={() => handleDelete(client.clientId)}
                     >
                       Remove
@@ -785,7 +797,7 @@ export function GoogleOAuthClientsSection({
                   ? renderExportPanel(
                       exportedFor.code,
                       client.displayName,
-                      "Share this code or QR with teammates in your organization so they can import this OAuth client without the raw JSON file.",
+                      "Share this code or QR code privately with teammates so they can use this Google setup.",
                     )
                   : null}
               </li>
@@ -796,7 +808,7 @@ export function GoogleOAuthClientsSection({
 
       {subscriptions.length > 0 ? (
         <div className="org-channels-subsection">
-          <h5>Subscribed Organizations</h5>
+          <h5>Updates From Your Organization</h5>
           <ul className="oauth-clients-list">
             {subscriptions.map((sub) => (
               <li className="oauth-client-row" key={sub.orgId}>
@@ -808,7 +820,7 @@ export function GoogleOAuthClientsSection({
                     <code>{sub.sourceSummary}</code>
                   </div>
                   <div className="oauth-client-row-usage">
-                    {`Revision ${sub.lastRevision}`}
+                    {`Update version ${sub.lastRevision}`}
                     {sub.lastError ? ` · Error: ${sub.lastError}` : ""}
                   </div>
                 </div>
@@ -830,7 +842,7 @@ export function GoogleOAuthClientsSection({
                         }
                       }}
                     >
-                      Sync Now
+                      Check for Updates
                     </button>
                   ) : null}
                   {onUnsubscribe ? (
@@ -850,7 +862,7 @@ export function GoogleOAuthClientsSection({
                         }
                       }}
                     >
-                      Unsubscribe
+                      Stop Team Updates
                     </button>
                   ) : null}
                 </div>
@@ -862,7 +874,7 @@ export function GoogleOAuthClientsSection({
 
       {managedChannels.length > 0 ? (
         <div className="org-channels-subsection">
-          <h5>Managed Organization Channels</h5>
+          <h5>Team Setups You Manage</h5>
           <ul className="oauth-clients-list">
             {managedChannels.map((channel) => {
               const showingExport = exportedFor?.kind === "channel" && exportedFor.id === channel.orgId;
@@ -877,8 +889,8 @@ export function GoogleOAuthClientsSection({
                       <code>{channel.sourceSummary}</code>
                     </div>
                     <div className="oauth-client-row-usage">
-                      {`Published revision ${channel.publishedRevision} · ${channel.clientIds.length} OAuth client(s)`}
-                      {channel.hasReadKey ? " · Encrypted" : " · Signed plaintext"}
+                      {`Published version ${channel.publishedRevision} · Google setups (${channel.clientIds.length})`}
+                      {channel.hasReadKey ? " · Encrypted" : " · Signed, unencrypted"}
                     </div>
                   </div>
                   <div className="oauth-client-row-actions">
@@ -895,7 +907,7 @@ export function GoogleOAuthClientsSection({
                           );
                         }}
                       >
-                        Publish Manifest…
+                        Prepare Update…
                       </button>
                     ) : null}
                     {onExportManagedJoinCode ? (
@@ -905,7 +917,7 @@ export function GoogleOAuthClientsSection({
                         disabled={busy}
                         onClick={() => handleExportChannelCode(channel, includeInlineOAuth)}
                       >
-                        Export Join Code &amp; QR…
+                        Share Team Join Code…
                       </button>
                     ) : null}
                     {onDeleteManagedChannel ? (
@@ -933,7 +945,7 @@ export function GoogleOAuthClientsSection({
                     ) : null}
                   </div>
                   {showingPublish && onPublishManagedChannel ? (
-                    <div className="oauth-org-code-panel" role="group" aria-label={`Publish manifest for ${channel.orgName}`}>
+                    <div className="oauth-org-code-panel" role="group" aria-label={`Prepare update for ${channel.orgName}`}>
                       <label className="org-channel-checkbox">
                         <input
                           type="checkbox"
@@ -941,7 +953,7 @@ export function GoogleOAuthClientsSection({
                           disabled={busy}
                           onChange={(event) => setRotateSigningKey(event.target.checked)}
                         />
-                        <span>Rotate signing key with this revision</span>
+                        <span>Rotate the signing key with this update</span>
                       </label>
                       <div className="oauth-client-picker-actions">
                         <button
@@ -950,7 +962,7 @@ export function GoogleOAuthClientsSection({
                           disabled={busy}
                           onClick={() => handlePublishChannel(channel)}
                         >
-                          {channel.sourceKind === "folder" ? "Write Manifest" : "Save Manifest File…"}
+                          {channel.sourceKind === "folder" ? "Save to Shared Folder" : "Save Update File…"}
                         </button>
                         <button
                           type="button"
@@ -967,7 +979,7 @@ export function GoogleOAuthClientsSection({
                     ? renderExportPanel(
                         exportedFor.code,
                         channel.orgName,
-                        "Share this code or QR with teammates so they can subscribe to automatic signed updates.",
+                        "Share this code or QR code privately with teammates so ThreeStrands can receive Google sign-in updates for your team.",
                         <label className="org-channel-checkbox">
                           <input
                             type="checkbox"
@@ -977,7 +989,7 @@ export function GoogleOAuthClientsSection({
                               void handleExportChannelCode(channel, event.target.checked)
                             }
                           />
-                          <span>Include initial Google OAuth client inside code</span>
+                          <span>Include the current Google sign-in setup in this code</span>
                         </label>,
                       )
                     : null}

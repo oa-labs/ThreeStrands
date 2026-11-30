@@ -210,7 +210,7 @@ describe("settings section keyboard navigation", () => {
     expect(container).toHaveAttribute("aria-hidden", "true");
 
     const close = within(dialog).getByRole("button", { name: "Close" });
-    const lastControl = within(dialog).getByRole("button", { name: "Import OAuth JSON…" });
+    const lastControl = within(dialog).getByRole("button", { name: "Import Setup File…" });
     expect(lastControl).toBeEnabled();
     lastControl.focus();
     fireEvent.keyDown(lastControl, { key: "Tab" });

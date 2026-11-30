@@ -1,3 +1,3 @@
 ### New
-- Display scannable QR codes alongside exported `TSORG1-` organization join codes in **Settings → Mail Accounts**.
-- Create, publish, and subscribe to signed live organization channels (`https`, `s3`, or shared folder sources, with optional manifest encryption and signing-key rotation) in **Settings → Mail Accounts** to distribute and rotate Google Workspace OAuth clients across a team.
+- Share an organization join code or QR code so teammates can set up Google Workspace in **Settings → Mail Accounts**.
+- Administrators can set up automatic team updates for Google sign-in. ThreeStrands checks for updates after teammates use the team join code.

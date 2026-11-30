@@ -571,14 +571,14 @@ describe("switching Gmail to IMAP", () => {
     expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeDisabled();
 
     await act(async () => {
-      fireEvent.click(within(screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!).getByRole("button", { name: "Import OAuth JSON…" }));
+      fireEvent.click(within(screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!).getByRole("button", { name: "Import Setup File…" }));
     });
     expect(pickFile).toHaveBeenCalledOnce();
-    const nameInput = screen.getByLabelText("OAuth Client Name");
+    const nameInput = screen.getByLabelText("Setup Name");
     expect(nameInput).toHaveValue("acme-project");
     fireEvent.change(nameInput, { target: { value: "Acme Mail" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save OAuth Client" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save Setup" }));
     });
     expect(saveStaged).toHaveBeenCalledWith("Acme Mail");
 
@@ -679,9 +679,9 @@ describe("switching Gmail to IMAP", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
     expect(rename).toHaveBeenCalledWith(clientA.clientId, "Org A Renamed");
 
-    // Change OAuth client… menu item opens picker and passes selected clientId to onReconnect.
+    // Change Google Sign-in Setup… menu item opens picker and passes selected clientId to onReconnect.
     fireEvent.click(screen.getByRole("button", { name: `More actions for ${account.email}` }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Change OAuth client…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Change Google Sign-in Setup…" }));
     fireEvent.click(screen.getByRole("radio", { name: /Org B/ }));
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" }));
@@ -786,8 +786,13 @@ describe("switching Gmail to IMAP", () => {
       },
     });
 
-    // Export Org Join Code… is disabled when the secret is missing on this device.
-    const exportButtons = screen.getAllByRole("button", { name: "Export Org Join Code…" });
+    const clientId = screen.getByText(clientWithSecret.clientId);
+    expect(clientId).not.toBeVisible();
+    fireEvent.click(clientId.closest("details")!.querySelector("summary")!);
+    expect(clientId).toBeVisible();
+
+    // Sharing is disabled when the credentials are missing on this device.
+    const exportButtons = screen.getAllByRole("button", { name: "Share Join Code…" });
     expect(exportButtons[0]).toBeEnabled();
     expect(exportButtons[1]).toBeDisabled();
 
@@ -809,9 +814,9 @@ describe("switching Gmail to IMAP", () => {
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByLabelText("Organization Join Code")).not.toBeInTheDocument();
 
-    // Import Org Join Code… in GoogleOAuthClientsSection surfaces errors then stages cleanly.
+    // Use a Join Code… in GoogleOAuthClientsSection surfaces errors then stages cleanly.
     const section = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".oauth-clients-section")!;
-    fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Import Org Join Code…" }));
+    fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Use a Join Code…" }));
     fireEvent.change(within(section as HTMLElement).getByLabelText("Organization Join Code"), {
       target: { value: "not-a-code" },
     });
@@ -828,9 +833,9 @@ describe("switching Gmail to IMAP", () => {
     });
     expect(stageOrgCode).toHaveBeenCalledWith("TSORG1-northwind");
     expect(screen.getByRole("status")).toHaveTextContent("Update ThreeStrands to enable automatic organization updates.");
-    expect(screen.getByLabelText("OAuth Client Name")).toHaveValue("Northwind Org");
+    expect(screen.getByLabelText("Setup Name")).toHaveValue("Northwind Org");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save OAuth Client" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save Setup" }));
     });
     expect(saveStaged).toHaveBeenCalledWith("Northwind Org");
 
@@ -838,7 +843,7 @@ describe("switching Gmail to IMAP", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
     fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
     const picker = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!;
-    fireEvent.click(within(picker as HTMLElement).getByRole("button", { name: "Import Org Join Code…" }));
+    fireEvent.click(within(picker as HTMLElement).getByRole("button", { name: "Use a Join Code…" }));
     fireEvent.change(within(picker as HTMLElement).getByLabelText("Organization Join Code"), {
       target: { value: "TSORG1-picker" },
     });
@@ -847,7 +852,7 @@ describe("switching Gmail to IMAP", () => {
     });
     expect(stageOrgCode).toHaveBeenCalledWith("TSORG1-picker");
     await act(async () => {
-      fireEvent.click(within(picker as HTMLElement).getByRole("button", { name: "Save OAuth Client" }));
+      fireEvent.click(within(picker as HTMLElement).getByRole("button", { name: "Save Setup" }));
     });
     expect(saveStaged).toHaveBeenCalledTimes(2);
   });
@@ -931,28 +936,29 @@ describe("switching Gmail to IMAP", () => {
       },
     });
 
-    // Subscribed Organizations: Sync Now & Unsubscribe.
-    expect(screen.getByText("Subscribed Organizations")).toBeInTheDocument();
+    // Updates From Your Organization: Check for Updates & Stop Team Updates.
+    expect(screen.getByText("Updates From Your Organization")).toBeInTheDocument();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Sync Now" }));
+      fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
     });
     expect(pollSubscription).toHaveBeenCalledWith(subscription.orgId);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Unsubscribe" }));
+      fireEvent.click(screen.getByRole("button", { name: "Stop Team Updates" }));
     });
     expect(unsubscribe).toHaveBeenCalledWith(subscription.orgId);
 
-    // Managed Organization Channels: Publish (with key rotation), Export Join Code & QR, Delete, Create.
-    expect(screen.getByText("Managed Organization Channels")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Publish Manifest…" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Rotate signing key with this revision" }));
+    // Manage sharing and publish an update with key rotation.
+    expect(screen.getByText("Team Setups You Manage")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Prepare Update…" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Rotate the signing key with this update" }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Write Manifest" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save to Shared Folder" }));
     });
     expect(publishManagedChannel).toHaveBeenCalledWith(managed.orgId, [savedClient.clientId], true);
+    expect(screen.getByRole("status")).toHaveTextContent("Update saved to /tmp/acme/org-manifest.cbor.");
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Export Join Code & QR…" }));
+      fireEvent.click(screen.getByRole("button", { name: "Share Team Join Code…" }));
     });
     expect(exportManagedJoinCode).toHaveBeenCalledWith(managed.orgId, true);
     expect(screen.getByRole("img", { name: "QR code for Acme Managed" })).toBeInTheDocument();
@@ -963,14 +969,14 @@ describe("switching Gmail to IMAP", () => {
     });
     expect(deleteManagedChannel).toHaveBeenCalledWith(managed.orgId);
 
-    // Create Live Org Channel… form.
-    fireEvent.click(screen.getByRole("button", { name: "Create Live Org Channel…" }));
+    // Set Up Team Updates… form.
+    fireEvent.click(screen.getByRole("button", { name: "Set Up Team Updates…" }));
     fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "New Org" } });
-    fireEvent.change(screen.getByLabelText("Manifest HTTPS URL"), {
+    fireEvent.change(screen.getByLabelText("Update File URL"), {
       target: { value: "https://config.neworg.example/org.cbor" },
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Create Channel" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save Team Setup" }));
     });
     expect(createManagedChannel).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -982,9 +988,9 @@ describe("switching Gmail to IMAP", () => {
       }),
     );
 
-    // Staging a channel-only TSORG1- code shows "Subscribe & Save" without an empty Client ID.
+    // Staging a channel-only TSORG1- code shows "Enable Team Updates" without an empty Client ID.
     const section = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".oauth-clients-section")!;
-    fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Import Org Join Code…" }));
+    fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Use a Join Code…" }));
     fireEvent.change(within(section as HTMLElement).getByLabelText("Organization Join Code"), {
       target: { value: "TSORG1-channel-only" },
     });
@@ -993,7 +999,7 @@ describe("switching Gmail to IMAP", () => {
     });
     expect(screen.queryByText(/Client ID:/)).not.toBeInTheDocument();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Subscribe & Save" }));
+      fireEvent.click(screen.getByRole("button", { name: "Enable Team Updates" }));
     });
     expect(saveStaged).toHaveBeenCalledWith("Channel Only Org");
   });

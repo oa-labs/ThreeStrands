@@ -50,7 +50,7 @@ export function CalendarAccountsSettings({
   const hasDefaultClient = Boolean(authStatus?.bundledCalendar || authStatus?.envOverride);
   const defaultClientLabel = authStatus?.bundledCalendar
     ? "Personal Google Calendar (built-in)"
-    : "Environment OAuth client";
+    : "Custom Google sign-in";
 
   const move = (index: number, direction: -1 | 1) => {
     const account = accounts[index];
@@ -93,7 +93,7 @@ export function CalendarAccountsSettings({
               aria-expanded={addingWithPicker}
               onClick={() => setAddingWithPicker((current) => !current)}
             >
-              Use Workspace OAuth JSON…
+              Use Workspace Setup…
             </button>
           ) : null}
         </div>
@@ -126,8 +126,8 @@ export function CalendarAccountsSettings({
         <div className="notice accounts-config-notice">
           <CircleAlert size={ICON_SIZE.md} />
           <div>
-            <strong>No Google Calendar OAuth client is configured</strong>
-            <p>Import a Google Cloud Desktop OAuth JSON file when connecting a Workspace calendar.</p>
+            <strong>Google Calendar setup is needed</strong>
+            <p>Use the join code or Google setup file from your administrator to connect a work calendar.</p>
           </div>
         </div>
       ) : null}
@@ -156,9 +156,9 @@ export function CalendarAccountsSettings({
                     {[
                       "Calendar events and availability",
                       account.oauthClientMissing
-                        ? "OAuth client missing"
+                        ? "Google setup missing"
                         : account.oauthClientName
-                          ? `OAuth: ${account.oauthClientName}`
+                          ? `Uses ${account.oauthClientName}`
                           : null,
                     ].filter(Boolean).join(" · ")}
                   </span>
@@ -189,7 +189,7 @@ export function CalendarAccountsSettings({
                         setChangingClientEmail((current) => current === account.email ? null : account.email)
                       }
                     >
-                      Change OAuth client…
+                      Change Google Sign-in Setup…
                     </button>
                   ) : null}
                   {accounts.length > 1 ? (

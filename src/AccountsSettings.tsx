@@ -156,7 +156,7 @@ export function AccountsSettings({
             authStatus={authStatus}
             mode="mail"
             allowDefaultOption={Boolean(authStatus?.envOverride)}
-            defaultOptionLabel="Environment OAuth client"
+            defaultOptionLabel="Custom Google sign-in"
             submitLabel={busyEmail === "__add__" ? "Waiting for Google…" : "Sign in with Google"}
             busy={busyEmail !== null}
             onPickFile={oauthClients.pickFile}
@@ -228,14 +228,12 @@ export function AccountsSettings({
         <ul className="accounts-list">
           {accounts.map((account, index) => {
             const name = account.nickname?.trim() || account.displayName || account.email;
-            const clientLabel = account.provider === "gmail"
-              ? account.oauthClientMissing
-                ? "OAuth client missing"
-                : account.oauthClientName
-              : null;
+            const clientLabel = account.oauthClientMissing
+              ? "Google setup missing"
+              : account.oauthClientName && `Uses ${account.oauthClientName}`;
             const secondaryLine = [
               name !== account.email ? account.email : null,
-              clientLabel ? `OAuth: ${clientLabel}` : null,
+              account.provider === "gmail" ? clientLabel : null,
               account.lastSyncedAt ? `Last synced ${formatTimeOnly(account.lastSyncedAt)}` : "Not synced yet",
             ].filter(Boolean).join(" · ");
             const actions: MoreAction[] = [];
@@ -252,7 +250,7 @@ export function AccountsSettings({
               actions.push(
                 { label: "Aliases…", onSelect: () => setSendingAddressesEmail(account.email) },
                 ...(oauthClients ? [{
-                  label: "Change OAuth client…",
+                  label: "Change Google Sign-in Setup…",
                   disabled: busyEmail !== null || switchingEmail !== null,
                   onSelect: () => {
                     setConfirmEmail(null);
@@ -423,7 +421,7 @@ export function AccountsSettings({
                   authStatus={authStatus}
                   mode="mail"
                   allowDefaultOption={Boolean(authStatus?.envOverride)}
-                  defaultOptionLabel="Environment OAuth client"
+                  defaultOptionLabel="Custom Google sign-in"
                   initialClientId={account.oauthClientId}
                   submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Sign in with Google"}
                   busy={busyEmail !== null}
@@ -524,7 +522,7 @@ export function AccountsSettings({
                       authStatus={authStatus}
                       mode="mail"
                       allowDefaultOption={Boolean(authStatus?.envOverride)}
-                      defaultOptionLabel="Environment OAuth client"
+                      defaultOptionLabel="Custom Google sign-in"
                       initialClientId={account.oauthClientId}
                       submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Sign in with Google"}
                       busy={busyEmail !== null}

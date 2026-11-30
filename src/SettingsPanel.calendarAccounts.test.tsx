@@ -288,10 +288,10 @@ describe("calendar account order", () => {
       fireEvent.click(screen.getByRole("button", { name: "Connect Calendar" }));
     });
     expect(onAdd).toHaveBeenCalledWith();
-    expect(screen.getByRole("button", { name: "Use Workspace OAuth JSON…" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Use Workspace Setup…" })).toBeVisible();
 
     // When an imported client exists, Connect Calendar opens the picker with Personal + Org options,
-    // and Change OAuth client… switches an existing calendar account to another client.
+    // and Change Google Sign-in Setup… switches an existing calendar account to another client.
     rerender(
       <CalendarAccountsSettings
         authStatus={authStatus}
@@ -310,7 +310,7 @@ describe("calendar account order", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Change OAuth client…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change Google Sign-in Setup…" }));
     fireEvent.click(screen.getByRole("radio", { name: /Acme Org/ }));
     await act(async () => {
       const buttons = screen.getAllByRole("button", { name: "Connect Calendar" });
