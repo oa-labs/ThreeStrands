@@ -434,6 +434,10 @@ pub(super) fn insert_demo(
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![id, subject, snippet, participant, snippet],
     )?;
+    transaction.execute(
+        "INSERT INTO thread_search_rows(thread_id, search_rowid) VALUES (?1, last_insert_rowid())",
+        [id],
+    )?;
     Ok(())
 }
 

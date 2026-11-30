@@ -159,10 +159,7 @@ impl Database {
         // The account's "sent by me" identity set, loaded ONCE per thread and
         // reused for every message below — not once per message (no N+1).
         let mine = crate::db::sending_addresses_for_account(transaction, account_id);
-        transaction.execute(
-            "DELETE FROM thread_search WHERE thread_id = ?1",
-            [&thread_id],
-        )?;
+        delete_thread_search(transaction, &thread_id)?;
         for message in messages {
             store_message_metadata(transaction, &message.id, &message.metadata_json)?;
             let message_unread = message.labels.iter().any(|label| label == "UNREAD");
@@ -225,6 +222,7 @@ impl Database {
                 text.body
             ],
         )?;
+        record_thread_search_row(transaction, &thread_id)?;
         transaction.execute(
             "DELETE FROM pending_search_reindex WHERE thread_id = ?1",
             [&thread_id],
@@ -296,7 +294,7 @@ impl Database {
                     "UPDATE tasks SET thread_id = ?3 WHERE account_id = ?1 AND thread_id = ?2",
                     params![account_id, old_local, survivor_local],
                 )?;
-                transaction.execute("DELETE FROM thread_search WHERE thread_id = ?1", [&old_local])?;
+                delete_thread_search(transaction, &old_local)?;
                 transaction.execute("DELETE FROM threads WHERE id = ?1 AND account_id = ?2",
                     params![old_local, account_id])?;
                 transaction.execute(
@@ -354,6 +352,31 @@ impl Database {
             Ok(())
         })
     }
+}
+
+/// Removes a thread's search row through `thread_search_rows`. The `thread_id`
+/// guard makes a stale mapping (its row removed by a bulk delete, its rowid
+/// since reused) a no-op, and a thread with no mapping has no search row.
+fn delete_thread_search(transaction: &Transaction<'_>, thread_id: &str) -> DbResult<()> {
+    transaction
+        .prepare_cached(
+            "DELETE FROM thread_search
+              WHERE rowid = (SELECT search_rowid FROM thread_search_rows WHERE thread_id = ?1)
+                AND thread_id = ?1",
+        )?
+        .execute([thread_id])?;
+    Ok(())
+}
+
+/// Records the row the preceding `thread_search` insert created.
+fn record_thread_search_row(transaction: &Transaction<'_>, thread_id: &str) -> DbResult<()> {
+    transaction
+        .prepare_cached(
+            "INSERT INTO thread_search_rows(thread_id, search_rowid) VALUES (?1, ?2)
+             ON CONFLICT(thread_id) DO UPDATE SET search_rowid = excluded.search_rowid",
+        )?
+        .execute(params![thread_id, transaction.last_insert_rowid()])?;
+    Ok(())
 }
 
 fn is_system_label(id: &str) -> bool {
