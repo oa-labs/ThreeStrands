@@ -1,6 +1,6 @@
 import { formatDateTime } from "./dateFormatting";
 import { SquareCheckBig, Paperclip, Square, Star } from "lucide-react";
-import { memo, useEffect, useRef, useState, type ComponentProps, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type RefObject } from "react";
 import type { Thread } from "./domain";
 import { formatDisplayName, parseAddress } from "./emailAddress";
 import { formatMailTimestamp } from "./threadPresentation";
@@ -84,6 +84,11 @@ export const ThreadRow = memo(function ThreadRow({
   /** Marks threads still in the inbox, for result lists that span all mail. */
   showLocation?: boolean;
 }) {
+  // The row can remount when Mail reopens with the same conversation selected.
+  useLayoutEffect(() => {
+    if (selected) rowRef?.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected, rowRef]);
+
   return (
     <button
       ref={rowRef}

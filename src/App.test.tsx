@@ -523,6 +523,36 @@ describe("conversation shortcuts", () => {
     expect(rows[1]).toHaveAttribute("aria-selected", "true");
   });
 
+  it("brings the selected inbox row back into view after visiting another workspace", async () => {
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      render(<App />);
+      const inbox = await screen.findByRole("listbox", { name: "Inbox" });
+      const subject = "Your inbox stays local";
+      const row = await within(inbox).findByRole("option", { name: new RegExp(subject) });
+      fireEvent.click(row);
+      await screen.findByRole("heading", { name: subject });
+
+      for (const workspace of [/^Agents \(7\)/, /^Contacts \(5\)/]) {
+        fireEvent.click(screen.getByRole("button", { name: workspace }));
+        expect(screen.queryByRole("listbox", { name: "Inbox" })).not.toBeInTheDocument();
+        scrollIntoView.mockClear();
+
+        fireEvent.click(screen.getByRole("button", { name: "Inbox (1)" }));
+        const restoredInbox = screen.getByRole("listbox", { name: "Inbox" });
+        const selectedRow = within(restoredInbox).getByRole("option", { selected: true });
+        expect(selectedRow).toHaveAccessibleName(new RegExp(subject));
+        expect(screen.getByRole("heading", { name: subject })).toBeInTheDocument();
+        expect(scrollIntoView.mock.contexts).toContain(selectedRow);
+      }
+    } finally {
+      if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
   it("keeps an archived result in an all-mail search but drops a trashed one", async () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });

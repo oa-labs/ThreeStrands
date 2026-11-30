@@ -104,10 +104,6 @@ export function useThreadSelection({ threads, selectedId, setSelectedId, query, 
     selectAllRef.current.indeterminate = visibleChecked > 0 && visibleChecked < visibleThreads.length;
   }, [checkedIds, visibleThreads]);
 
-  useEffect(() => {
-    selectedThreadRowRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [selectedId]);
-
   return {
     checkedIds, setCheckedIds, selectedThreadRowRef, selectAllRef, activeMessageFilters, setActiveMessageFilters,
     toggleMessageFilter, clearMessageFilters, visibleThreads, selected, selectedIndex, selectThread,
