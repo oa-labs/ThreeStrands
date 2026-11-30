@@ -119,29 +119,34 @@ pub(crate) async fn switch_gmail_to_imap(
     })
     .await;
 
-    // Clear this app's old mail credential only after a successful switch.
-    // Revoking the Google grant could also invalidate Calendar access.
-    match state.auth_config.mail_account_with_client(
-        MailProviderKind::Gmail,
-        &email,
-        old_client_id.as_deref(),
-    ) {
-        Ok(old_auth) => {
-            log_failure("clearing the old Gmail credential", old_auth.disconnect());
-        }
-        Err(_) => {
-            log_failure(
-                "clearing the old Gmail credential",
-                crate::auth::delete_mail_oauth_keychain_entry(&email, old_client_id.as_deref()),
-            );
-        }
-    }
+    log_failure(
+        "clearing the old Gmail credential",
+        clear_previous_gmail_credential(
+            &email,
+            old_client_id.as_deref(),
+            crate::auth::delete_mail_oauth_keychain_entry,
+        ),
+    );
     log_failure(
         "clearing unused outgoing attachments",
         state.correspondence.cleanup(),
     );
     kick_replicated_sync(&state);
     Ok(account)
+}
+
+fn clear_previous_gmail_credential(
+    email: &str,
+    old_client_id: Option<&str>,
+    delete: impl FnOnce(&str, Option<&str>) -> Result<(), String>,
+) -> Result<(), String> {
+    // The IMAP password replaced any unscoped OAuth token at the account's
+    // Keychain entry. Only client-scoped OAuth tokens have a separate entry.
+    // Delete it locally because revoking the grant could invalidate Calendar.
+    if let Some(client_id) = old_client_id {
+        delete(email, Some(client_id))?;
+    }
+    Ok(())
 }
 
 /// Fixed TLS endpoints and the existing account as the username ensure that
@@ -199,4 +204,34 @@ async fn test_connection(
 
 fn connection_error(error: crate::provider::ProviderError) -> AppError {
     AppError::message(imap::plain_language(&error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::scoped_keychain_account;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn switch_cleanup_leaves_the_imap_password_in_the_keychain() {
+        const EMAIL: &str = "mailbox@example.com";
+        for old_client_id in [None, Some("configured-client")] {
+            let mut entries = BTreeMap::from([(EMAIL.to_owned(), "IMAP password")]);
+            if let Some(client_id) = old_client_id {
+                entries.insert(
+                    scoped_keychain_account(EMAIL, Some(client_id)),
+                    "OAuth token",
+                );
+            }
+            clear_previous_gmail_credential(EMAIL, old_client_id, |email, client| {
+                entries.remove(&scoped_keychain_account(email, client));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                entries,
+                BTreeMap::from([(EMAIL.to_owned(), "IMAP password")])
+            );
+        }
+    }
 }
