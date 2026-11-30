@@ -1,7 +1,7 @@
 # Test suite cleanup plan
 
-**Status:** Done. All 13 chunks landed by 2026-11-30. Decision 5 (demo client
-scope) is still open. Based on an audit of the whole suite on 2026-11-29 at
+**Status:** Done. All 13 chunks landed by 2026-11-30. All decisions are
+settled. Based on an audit of the whole suite on 2026-11-29 at
 commit `db78624a`.
 
 This plan turns that audit into chunks of work. Each chunk is one branch, sized
@@ -669,12 +669,15 @@ These came up in the audit but are product or policy calls, not test cleanups:
 4. **Decided: provider-specific link analysis stays as-is.**
    `senderSignals.ts` special-cases Google and Microsoft Safe Links redirect
    URLs. It's link-trust analysis, not rendering.
-5. **Still open: demo client scope.** about 15 tests in `src/data/` re-test logic the Rust
-   side owns: co-recipient ranking (`demoClient.test.ts:919-1043`),
-   availability and clock changes (:794-918), and the "as natively" tests in
-   `demoNotes`, `demoPlans` and `demoMeetings`. The proposal is to keep them
-   but stop deepening them, since the demo client is compiled out of release
-   builds. Agree?
+5. **Decided and done: the demo client doesn't re-test Rust-owned logic.**
+   The demo client is a stand-in compiled out of release builds, so its tests
+   cover only demo-specific things: seeded showcase data and the client
+   contract. Removed: co-recipient ranking, availability, offered-time holds,
+   contact groups, keep in touch, goals, account nicknames, and split-inbox
+   exclusion tests in `demoClient.test.ts`; the rule-mirroring tests in
+   `demoNotes.test.ts`; and all of `demoPlans.test.ts`, `demoMeetings.test.ts`
+   and `demoInboxAgents.test.ts`. The Rust tests in `src-tauri/` own each of
+   those behaviours.
 6. **Decided and done: old sync vectors are frozen.** The `regenerate`
    helper in `crates/sync-envelope/tests/golden_vectors.rs` no longer writes
    `key_rotation_v3.hex`; it regenerates only the current format's vectors.
