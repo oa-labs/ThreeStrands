@@ -78,6 +78,8 @@ mod sync_projection;
 #[cfg(test)]
 mod sync_sim;
 mod system_fonts;
+#[cfg(test)]
+mod test_util;
 mod transfer;
 #[path = "unsubscribe.rs"]
 mod unsubscribe_service;

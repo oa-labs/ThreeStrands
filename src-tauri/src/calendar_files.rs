@@ -120,15 +120,6 @@ mod tests {
 
     const INVITE: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:launch-review@example.com\r\nSUMMARY:Launch review\r\nDTSTART:20261012T150000Z\r\nDTEND:20261012T160000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "threestrands-calendar-files-{name}-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     #[test]
     fn recognizes_only_ics_files() {
         assert!(is_calendar_file(Path::new("/tmp/invite.ics")));
@@ -145,7 +136,7 @@ mod tests {
 
     #[test]
     fn reads_an_invitation_file() {
-        let dir = temp_dir("read");
+        let dir = crate::test_util::TempDir::named("calendar-files");
         let path = dir.join("Launch review.ics");
         std::fs::write(&path, INVITE).unwrap();
         let opened = read(&path);
@@ -157,12 +148,11 @@ mod tests {
             Some("launch-review@example.com")
         );
         assert_eq!(preview.events[0].title, "Launch review");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn reports_files_it_cannot_show() {
-        let dir = temp_dir("errors");
+        let dir = crate::test_util::TempDir::named("calendar-files");
         let missing = read(&dir.join("gone.ics"));
         assert_eq!(
             missing.error.as_deref(),
@@ -180,12 +170,11 @@ mod tests {
         let garbage = dir.join("garbage.ics");
         std::fs::write(&garbage, "not a calendar").unwrap();
         assert!(read(&garbage).error.is_some());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn enforces_the_calendar_file_size_limit() {
-        let dir = temp_dir("size");
+        let dir = crate::test_util::TempDir::named("calendar-files");
         // Pad the description so the file lands exactly on, then just over, the limit.
         let template = |padding: usize| {
             INVITE.replace(
@@ -207,7 +196,6 @@ mod tests {
             read(&over).error.as_deref(),
             Some("This calendar file is too large to preview.")
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

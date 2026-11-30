@@ -688,22 +688,6 @@ pub fn reserve_current(
 mod tests {
     use super::*;
     use crate::ai::manifest::{PreparedContext, SourceScope};
-    struct TestDirectory(std::path::PathBuf);
-    impl TestDirectory {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("ai-requests-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
     fn control(price: Option<ModelPrice>) -> RequestControl {
         RequestControl {
             request_id: uuid::Uuid::new_v4().to_string(),
@@ -875,7 +859,7 @@ mod tests {
     #[tokio::test]
     async fn interrupted_reservations_survive_restart_and_successful_usage_settles_them_without_text(
     ) {
-        let directory = TestDirectory::new();
+        let directory = crate::test_util::TempDir::named("ai-requests");
         let path = directory.path().join("requests.json");
         let runtime = Runtime::new();
         runtime.initialize(path.clone()).unwrap();
@@ -974,7 +958,7 @@ mod tests {
             &cached,
             &runtime.state.lock().unwrap().encoded[0]
         ));
-        let directory = TestDirectory::new();
+        let directory = crate::test_util::TempDir::named("ai-requests");
         let path = directory.path().join("controls.json");
         std::fs::write(&path, "corrupt original").unwrap();
         let restored = Runtime::new();
@@ -1026,7 +1010,7 @@ mod tests {
 
     #[test]
     fn corrupt_or_unwritable_control_storage_fails_closed_and_policy_changes_do_not_reset_spend() {
-        let directory = TestDirectory::new();
+        let directory = crate::test_util::TempDir::named("ai-requests");
         let path = directory.path().join("requests.json");
         std::fs::write(&path, "broken").unwrap();
         let runtime = Runtime::new();

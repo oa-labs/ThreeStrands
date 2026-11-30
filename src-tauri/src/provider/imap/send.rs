@@ -398,7 +398,7 @@ fn not_delivered_message(failure: &SmtpFailure, mail_from: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::imap::settings::{LabelStorage, SecurityMode};
+    use crate::provider::imap::settings::SecurityMode;
 
     fn ident(addr: &str) -> SendingIdentity {
         SendingIdentity {
@@ -576,15 +576,8 @@ mod tests {
             imap_username: imap_user.into(),
             smtp_host: smtp_host.into(),
             smtp_port,
-            smtp_security: SecurityMode::StartTls,
             smtp_username: smtp_user.into(),
-            mailbox_overrides: Default::default(),
-            archive_mailbox: None,
-            label_storage: LabelStorage::None,
-            label_container: None,
-            identities: vec![],
-            pinned_fingerprints: Default::default(),
-            server_saves_sent: false,
+            ..crate::test_util::fixtures::imap_settings()
         }
     }
 
@@ -628,199 +621,20 @@ mod provider_level_tests {
     use super::*;
     use crate::provider::imap::connection::{ConnectionConfig, ImapConnectionManager, TlsMode};
     use crate::provider::imap::settings::{
-        host_port_key, Identity, ImapAccountSettings, LabelStorage, SecurityMode,
+        host_port_key, Identity, ImapAccountSettings, SecurityMode,
     };
     use crate::provider::imap::tls::Sha256Fingerprint;
     use crate::provider::imap::{BodyCache, ImapProvider, ImapProviderConfig, ImapStateStore};
     use crate::provider::{Delivery, LabelModel, MailSend, ProviderResult};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Duration;
-    use tokio::io::AsyncBufReadExt;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::TcpListener;
 
-    /// What the scripted server does. Mirrors the run-1 server's variants, but
-    /// only the ones these provider-level tests need.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Script {
-        Accept,
-        Reject535Auth,
-        Reject553MailFrom,
-        Reject550Rcpt,
-        DropAfterDot,
-    }
+    use crate::test_util::smtp_server::{FakeSmtp, Script};
 
-    struct FakeSmtp {
-        port: u16,
-        pin: Sha256Fingerprint,
-        log: Arc<Mutex<Vec<String>>>,
-        body: Arc<Mutex<Vec<u8>>>,
-    }
-
-    impl FakeSmtp {
-        fn saw(&self, needle: &str) -> bool {
-            self.log.lock().unwrap().iter().any(|l| l.contains(needle))
-        }
-        fn body_bytes(&self) -> Vec<u8> {
-            self.body.lock().unwrap().clone()
-        }
-    }
-
-    /// Start a STARTTLS scripted SMTP server on 127.0.0.1, returning once it is
-    /// listening. Returns the port and the self-signed leaf's SHA-256 so the
-    /// provider can pin it.
+    /// A STARTTLS scripted SMTP server on 127.0.0.1 whose self-signed leaf the
+    /// provider pins.
     async fn start(script: Script) -> FakeSmtp {
-        use rustls::pki_types::PrivatePkcs8KeyDer;
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-        let pin = Sha256Fingerprint::of_certificate(cert.cert.der());
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.cert.der().clone()],
-                PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
-            )
-            .unwrap();
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let body = Arc::new(Mutex::new(Vec::new()));
-        let log2 = log.clone();
-        let body2 = body.clone();
-        tokio::spawn(async move {
-            let Ok((mut tcp, _)) = listener.accept().await else {
-                return;
-            };
-            // STARTTLS handshake in the clear, then upgrade.
-            if tcp.write_all(b"220 fake ready\r\n").await.is_err() {
-                return;
-            }
-            let mut reader = BufReader::new(&mut tcp);
-            let mut line = String::new();
-            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
-                return;
-            }
-            log2.lock().unwrap().push(line.trim_end().to_string());
-            drop(reader);
-            let _ = tcp.write_all(b"250-fake\r\n250 STARTTLS\r\n").await;
-            let mut reader = BufReader::new(&mut tcp);
-            line.clear();
-            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
-                return;
-            }
-            log2.lock().unwrap().push(line.trim_end().to_string());
-            drop(reader);
-            let _ = tcp.write_all(b"220 go ahead\r\n").await;
-            let Ok(tls) = acceptor.accept(tcp).await else {
-                return;
-            };
-            run_session(tls, script, log2, body2).await;
-        });
-        FakeSmtp {
-            port,
-            pin,
-            log,
-            body,
-        }
-    }
-
-    async fn run_session<S>(
-        stream: S,
-        script: Script,
-        log: Arc<Mutex<Vec<String>>>,
-        body: Arc<Mutex<Vec<u8>>>,
-    ) where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-    {
-        let mut s = BufReader::new(stream);
-        // No greeting here: STARTTLS already greeted in the clear before the
-        // upgrade, and mail-send does not expect a second greeting on the
-        // upgraded stream. It issues EHLO next.
-        let mut rcpt_seen = 0usize;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = match s.read_line(&mut line).await {
-                Ok(n) => n,
-                Err(_) => return,
-            };
-            if n == 0 {
-                return;
-            }
-            let trimmed = line.trim_end().to_string();
-            log.lock().unwrap().push(trimmed.clone());
-            let up = trimmed.to_ascii_uppercase();
-            if up.starts_with("EHLO") {
-                let _ = s
-                    .write_all(b"250-fake\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n")
-                    .await;
-            } else if up.starts_with("AUTH") {
-                if script == Script::Reject535Auth {
-                    let _ = s.write_all(b"535 5.7.8 bad credentials\r\n").await;
-                    return;
-                }
-                if up.starts_with("AUTH LOGIN") {
-                    let _ = s.write_all(b"334 VXNlcm5hbWU6\r\n").await;
-                    line.clear();
-                    if s.read_line(&mut line).await.unwrap_or(0) == 0 {
-                        return;
-                    }
-                    let _ = s.write_all(b"334 UGFzc3dvcmQ6\r\n").await;
-                    line.clear();
-                    if s.read_line(&mut line).await.unwrap_or(0) == 0 {
-                        return;
-                    }
-                    let _ = s.write_all(b"235 2.7.0 authenticated\r\n").await;
-                } else {
-                    let _ = s.write_all(b"235 2.7.0 authenticated\r\n").await;
-                }
-            } else if up.starts_with("MAIL FROM") {
-                if script == Script::Reject553MailFrom {
-                    let _ = s.write_all(b"553 5.7.1 sender address rejected\r\n").await;
-                } else {
-                    let _ = s.write_all(b"250 2.1.0 ok\r\n").await;
-                }
-            } else if up.starts_with("RCPT TO") {
-                rcpt_seen += 1;
-                if script == Script::Reject550Rcpt {
-                    let _ = s.write_all(b"550 5.1.1 no such user\r\n").await;
-                } else {
-                    let _ = s.write_all(b"250 2.1.5 ok\r\n").await;
-                }
-                let _ = rcpt_seen;
-            } else if up == "DATA" {
-                let _ = s.write_all(b"354 end with <CRLF>.<CRLF>\r\n").await;
-                let mut collected: Vec<u8> = Vec::new();
-                let mut buf = [0u8; 256];
-                loop {
-                    let m = match s.read(&mut buf).await {
-                        Ok(m) => m,
-                        Err(_) => return,
-                    };
-                    if m == 0 {
-                        *body.lock().unwrap() = collected;
-                        return;
-                    }
-                    collected.extend_from_slice(&buf[..m]);
-                    if collected.ends_with(b"\r\n.\r\n") {
-                        break;
-                    }
-                }
-                *body.lock().unwrap() = collected;
-                if script == Script::DropAfterDot {
-                    return;
-                }
-                let _ = s.write_all(b"250 2.0.0 accepted\r\n").await;
-            } else if up == "RSET" {
-                let _ = s.write_all(b"250 2.0.0 reset\r\n").await;
-            } else if up == "QUIT" {
-                let _ = s.write_all(b"221 bye\r\n").await;
-                return;
-            } else {
-                let _ = s.write_all(b"250 ok\r\n").await;
-            }
-        }
+        crate::test_util::smtp_server::start(script, false).await
     }
 
     /// Build an ImapProvider whose SMTP settings point at `srv` (pinned), with
@@ -851,21 +665,13 @@ mod provider_level_tests {
         let mut pinned = std::collections::BTreeMap::new();
         pinned.insert(host_port_key("127.0.0.1", srv.port), srv.pin.to_hex());
         let settings = ImapAccountSettings {
-            imap_host: "127.0.0.1".into(),
             imap_port: 1,
-            imap_security: SecurityMode::StartTls,
             imap_username: login.into(),
-            smtp_host: "127.0.0.1".into(),
             smtp_port: srv.port,
-            smtp_security: SecurityMode::StartTls,
             smtp_username: String::new(),
-            mailbox_overrides: Default::default(),
-            archive_mailbox: None,
-            label_storage: LabelStorage::None,
-            label_container: None,
             identities,
             pinned_fingerprints: pinned,
-            server_saves_sent: false,
+            ..crate::test_util::fixtures::imap_settings()
         };
         let manager = ImapConnectionManager::new(ConnectionConfig {
             host: "127.0.0.1".into(),
@@ -1092,21 +898,10 @@ mod provider_level_tests {
         let store = ImapStateStore::new(database.clone(), "me@proton.me");
         let cache = BodyCache::new(store.clone());
         let settings = ImapAccountSettings {
-            imap_host: "127.0.0.1".into(),
             imap_port: 1,
-            imap_security: SecurityMode::StartTls,
-            imap_username: "me@proton.me".into(),
-            smtp_host: "127.0.0.1".into(),
             smtp_port: 1, // nothing listens
-            smtp_security: SecurityMode::StartTls,
             smtp_username: String::new(),
-            mailbox_overrides: Default::default(),
-            archive_mailbox: None,
-            label_storage: LabelStorage::None,
-            label_container: None,
-            identities: vec![],
-            pinned_fingerprints: Default::default(),
-            server_saves_sent: false,
+            ..crate::test_util::fixtures::imap_settings()
         };
         let manager = ImapConnectionManager::new(ConnectionConfig {
             host: "127.0.0.1".into(),
@@ -1151,21 +946,11 @@ mod provider_level_tests {
         let mut pinned = std::collections::BTreeMap::new();
         pinned.insert(host_port_key("127.0.0.1", srv.port), wrong.to_hex());
         let settings = ImapAccountSettings {
-            imap_host: "127.0.0.1".into(),
             imap_port: 1,
-            imap_security: SecurityMode::StartTls,
-            imap_username: "me@proton.me".into(),
-            smtp_host: "127.0.0.1".into(),
             smtp_port: srv.port,
-            smtp_security: SecurityMode::StartTls,
             smtp_username: String::new(),
-            mailbox_overrides: Default::default(),
-            archive_mailbox: None,
-            label_storage: LabelStorage::None,
-            label_container: None,
-            identities: vec![],
             pinned_fingerprints: pinned,
-            server_saves_sent: false,
+            ..crate::test_util::fixtures::imap_settings()
         };
         let manager = ImapConnectionManager::new(ConnectionConfig {
             host: "127.0.0.1".into(),
@@ -1255,25 +1040,18 @@ mod provider_level_tests {
         let mut pinned = std::collections::BTreeMap::new();
         pinned.insert(host_port_key("127.0.0.1", use_port), fp.to_hex());
         let settings = ImapAccountSettings {
-            imap_host: "127.0.0.1".into(),
             imap_port: 11143,
-            imap_security: SecurityMode::StartTls,
             imap_username: account.into(),
-            smtp_host: "127.0.0.1".into(),
             smtp_port: use_port,
             smtp_security: security,
             smtp_username: String::new(),
-            mailbox_overrides: Default::default(),
-            archive_mailbox: None,
-            label_storage: LabelStorage::None,
-            label_container: None,
             identities: vec![Identity {
                 address: "second@threestrands.test".into(),
                 display_name: Some("Second".into()),
                 ..Default::default()
             }],
             pinned_fingerprints: pinned,
-            server_saves_sent: false,
+            ..crate::test_util::fixtures::imap_settings()
         };
         let manager = ImapConnectionManager::new(ConnectionConfig {
             host: "127.0.0.1".into(),

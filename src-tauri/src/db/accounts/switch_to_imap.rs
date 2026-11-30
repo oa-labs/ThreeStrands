@@ -321,18 +321,13 @@ mod tests {
             imap_username: ACCOUNT.into(),
             smtp_host: "smtp.example.com".into(),
             smtp_port: 587,
-            smtp_security: SecurityMode::StartTls,
             smtp_username: ACCOUNT.into(),
-            mailbox_overrides: Default::default(),
-            archive_mailbox: None,
             label_storage: LabelStorage::Folders,
-            label_container: None,
             identities: vec![Identity {
                 address: ACCOUNT.into(),
                 ..Default::default()
             }],
-            pinned_fingerprints: Default::default(),
-            server_saves_sent: false,
+            ..crate::test_util::fixtures::imap_settings()
         }
     }
 

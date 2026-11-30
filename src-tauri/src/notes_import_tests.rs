@@ -1,31 +1,9 @@
 use super::*;
 use crate::db::Database;
+use crate::test_util::TempDir;
 
 fn database() -> Database {
     Database::open_memory()
-}
-
-/// A folder for one test, removed when it ends.
-struct TestFolder(PathBuf);
-
-impl TestFolder {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("notes-import-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path).unwrap();
-        TestFolder(path)
-    }
-
-    fn write(&self, relative: &str, contents: impl AsRef<[u8]>) {
-        let path = self.0.join(relative);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    }
-}
-
-impl Drop for TestFolder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-image";
@@ -39,13 +17,13 @@ fn nothing() -> Existing {
 
 #[test]
 fn a_single_file_uses_shared_title_rules_and_does_not_scan_its_neighbors() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     folder.write(
         "chosen.MARKDOWN",
         "\u{feff}---\ntitle: \"Exact: title\"\n---\n\n# Kept heading\n\n**Body**\n",
     );
     folder.write("unrelated.md", [0xff]);
-    let planned = plan_file(&folder.0.join("chosen.MARKDOWN"), &nothing()).unwrap();
+    let planned = plan_file(&folder.path().join("chosen.MARKDOWN"), &nothing()).unwrap();
     assert_eq!(planned.notes.len(), 1);
     assert_eq!(planned.notes[0].note.title, "Exact: title");
     assert_eq!(planned.notes[0].note.body, "# Kept heading\n\n**Body**\n");
@@ -61,7 +39,7 @@ fn a_single_file_uses_shared_title_rules_and_does_not_scan_its_neighbors() {
         ("empty.md", "", "empty", ""),
     ] {
         folder.write(name, contents);
-        let planned = plan_file(&folder.0.join(name), &nothing()).unwrap();
+        let planned = plan_file(&folder.path().join(name), &nothing()).unwrap();
         assert_eq!(planned.notes[0].note.title, title);
         assert_eq!(planned.notes[0].note.body, body);
     }
@@ -69,7 +47,7 @@ fn a_single_file_uses_shared_title_rules_and_does_not_scan_its_neighbors() {
 
 #[test]
 fn importing_one_file_always_adds_a_new_note_without_replacing_ids_or_daily_notes() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     let db = database();
     let original = db.create_note("Existing", "Original body").unwrap();
     db.save_daily_note("2026-11-11", "Original daily body")
@@ -81,7 +59,7 @@ fn importing_one_file_always_adds_a_new_note_without_replacing_ids_or_daily_note
             original.id
         ),
     );
-    let path = folder.0.join("daily/2026-11-11.md");
+    let path = folder.path().join("daily/2026-11-11.md");
     for expected_title in ["Existing 2", "Existing 3"] {
         let (ids, titles) = db.note_identities().unwrap();
         let planned = plan_file(&path, &Existing { ids, titles }).unwrap();
@@ -112,7 +90,7 @@ fn importing_one_file_always_adds_a_new_note_without_replacing_ids_or_daily_note
 
 #[test]
 fn single_file_import_rejects_invalid_text_types_and_oversized_notes_without_truncation() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     for length in [
         MAX_NOTE_BODY_BYTES - 3,
         MAX_NOTE_BODY_BYTES - 2,
@@ -120,7 +98,7 @@ fn single_file_import_rejects_invalid_text_types_and_oversized_notes_without_tru
     ] {
         let body = "a".repeat(length);
         folder.write("size.md", &body);
-        let result = plan_file(&folder.0.join("size.md"), &nothing());
+        let result = plan_file(&folder.path().join("size.md"), &nothing());
         if length <= MAX_NOTE_BODY_BYTES - 2 {
             assert_eq!(result.unwrap().notes[0].note.body, body);
         } else {
@@ -128,32 +106,34 @@ fn single_file_import_rejects_invalid_text_types_and_oversized_notes_without_tru
         }
     }
     folder.write("binary.md", [0xff]);
-    assert!(plan_file(&folder.0.join("binary.md"), &nothing())
+    assert!(plan_file(&folder.path().join("binary.md"), &nothing())
         .unwrap_err()
         .contains("Not readable as text"));
     folder.write("wrong.txt", "Body");
-    assert!(plan_file(&folder.0.join("wrong.txt"), &nothing()).is_err());
-    assert!(plan_file(&folder.0, &nothing()).is_err());
-    assert!(plan_file(&folder.0.join("missing.md"), &nothing()).is_err());
+    assert!(plan_file(&folder.path().join("wrong.txt"), &nothing()).is_err());
+    assert!(plan_file(folder.path(), &nothing()).is_err());
+    assert!(plan_file(&folder.path().join("missing.md"), &nothing()).is_err());
     folder.write("with-large-file.md", "[packet](large.pdf)\n");
-    fs::File::create(folder.0.join("large.pdf"))
+    fs::File::create(folder.path().join("large.pdf"))
         .unwrap()
         .set_len(MAX_NOTE_ATTACHMENT_BYTES + 1)
         .unwrap();
-    assert!(plan_file(&folder.0.join("with-large-file.md"), &nothing())
-        .unwrap_err()
-        .contains("Larger than 20 MB"));
+    assert!(
+        plan_file(&folder.path().join("with-large-file.md"), &nothing())
+            .unwrap_err()
+            .contains("Larger than 20 MB")
+    );
 }
 
 #[test]
 fn a_single_file_attaches_local_files_but_keeps_remote_and_outside_links_unread() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     let db = database();
     folder.write("notes/chosen.md", "# Chosen\n\n![](picture.png) [pdf](packet.pdf) ![](https://example.com/picture.png) [outside](../secret.pdf)\n");
     folder.write("notes/picture.png", PNG);
     folder.write("notes/packet.pdf", b"%PDF-1.4");
     folder.write("secret.pdf", b"private");
-    let planned = plan_file(&folder.0.join("notes/chosen.md"), &nothing()).unwrap();
+    let planned = plan_file(&folder.path().join("notes/chosen.md"), &nothing()).unwrap();
     let id = planned.notes[0].note.id.clone();
     assert_eq!(planned.notes[0].files.len(), 2);
     let outcome = run(planned, |note, files| {
@@ -170,13 +150,17 @@ fn a_single_file_attaches_local_files_but_keeps_remote_and_outside_links_unread(
 #[cfg(unix)]
 #[test]
 fn single_file_import_never_follows_symbolic_links() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     folder.write("source.md", "# Source\n");
-    std::os::unix::fs::symlink(folder.0.join("source.md"), folder.0.join("link.md")).unwrap();
-    assert!(plan_file(&folder.0.join("link.md"), &nothing()).is_err());
+    std::os::unix::fs::symlink(
+        folder.path().join("source.md"),
+        folder.path().join("link.md"),
+    )
+    .unwrap();
+    assert!(plan_file(&folder.path().join("link.md"), &nothing()).is_err());
     folder.write("chosen.md", "[linked](link.md) [secret](secret.pdf)\n");
-    std::os::unix::fs::symlink("/etc/hosts", folder.0.join("secret.pdf")).unwrap();
-    let planned = plan_file(&folder.0.join("chosen.md"), &nothing()).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", folder.path().join("secret.pdf")).unwrap();
+    let planned = plan_file(&folder.path().join("chosen.md"), &nothing()).unwrap();
     assert!(planned.notes[0].files.is_empty());
     assert_eq!(
         planned.notes[0].note.body,
@@ -192,8 +176,8 @@ fn note<'a>(plan: &'a ImportPlan, title: &str) -> &'a PlannedNote {
 }
 
 /// A folder laid out as Reflect writes one.
-fn reflect_folder() -> TestFolder {
-    let folder = TestFolder::new();
+fn reflect_folder() -> TempDir {
+    let folder = TempDir::new();
     folder.write(
         "daily/2026-07-27.md",
         "---\nid: daily/2026-07-27.md\nsnippet: \"x\"\n---\n- Created [[OLLI - University of Pitt Program]] and [[PittsburghLeadershipNetworks]]\n",
@@ -230,7 +214,7 @@ fn reflect_folder() -> TestFolder {
 #[test]
 fn a_reflect_folder_becomes_notes_with_titles_links_and_files() {
     let folder = reflect_folder();
-    let plan = plan(&folder.0, &nothing()).unwrap();
+    let plan = plan(folder.path(), &nothing()).unwrap();
     let summary = plan.summary();
     assert_eq!((summary.notes, summary.daily_notes), (6, 1));
     assert_eq!(summary.files, 2);
@@ -262,7 +246,7 @@ fn a_reflect_folder_becomes_notes_with_titles_links_and_files() {
     );
     assert_eq!(packet.declared_type, "application/pdf");
     // A second reading names the same files the same way, as another device would.
-    let again = super::plan(&folder.0, &nothing()).unwrap();
+    let again = super::plan(folder.path(), &nothing()).unwrap();
     assert_eq!(
         note(&again, "OLLI - University of Pitt Program").note.body,
         olli.note.body
@@ -305,7 +289,7 @@ fn a_reflect_folder_becomes_notes_with_titles_links_and_files() {
 
 #[test]
 fn a_second_copy_of_a_note_is_imported_once_unless_it_changed() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     folder.write("notes/a.md", "---\nid: same\n---\n# Retreat\n\nPlans\n");
     folder.write("notes/a 2.md", "---\nid: same\n---\n# Retreat\n\nPlans\n");
     folder.write("notes/b.md", "---\nid: other\n---\n# Meeting\n\nFirst\n");
@@ -313,7 +297,7 @@ fn a_second_copy_of_a_note_is_imported_once_unless_it_changed() {
         "notes/b 2.md",
         "---\nid: other\n---\n# Meeting\n\nEdited since\n",
     );
-    let plan = plan(&folder.0, &nothing()).unwrap();
+    let plan = plan(folder.path(), &nothing()).unwrap();
     let mut titles: Vec<&str> = plan
         .notes
         .iter()
@@ -333,14 +317,14 @@ fn a_second_copy_of_a_note_is_imported_once_unless_it_changed() {
 
 #[test]
 fn an_export_imports_back_with_its_ids_dates_and_files() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     let id = "4f2a3c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b";
     folder.write(
         "notes/Floor plans.md",
         format!("---\nid: \"{id}\"\ncreated: \"2026-11-01T09:00:00Z\"\nupdated: \"2026-11-02T10:00:00Z\"\n---\n\n![](../attachments/Kitchen%20%281%29.png)\n"),
     );
     folder.write("attachments/Kitchen (1).png", PNG);
-    let plan = plan(&folder.0, &nothing()).unwrap();
+    let plan = plan(folder.path(), &nothing()).unwrap();
     let planned = &plan.notes[0];
     assert_eq!(planned.note.id, id);
     assert_eq!(planned.note.title, "Floor plans");
@@ -360,7 +344,7 @@ fn an_export_imports_back_with_its_ids_dates_and_files() {
 
 #[test]
 fn explicit_titles_preserve_body_headings_and_untitled_files_still_use_headings() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     folder.write(
         "notes/file.md",
         "---\ntitle: \"Explicit: title\"\n---\n\n# Body heading\n\nText\n",
@@ -370,7 +354,7 @@ fn explicit_titles_preserve_body_headings_and_untitled_files_still_use_headings(
         "notes/fallback.md",
         "---\ntitle: \"\"\n---\n# Fallback title\n\nText\n",
     );
-    let plan = plan(&folder.0, &nothing()).unwrap();
+    let plan = plan(folder.path(), &nothing()).unwrap();
     assert_eq!(
         note(&plan, "Explicit: title").note.body,
         "# Body heading\n\nText\n"
@@ -382,7 +366,7 @@ fn explicit_titles_preserve_body_headings_and_untitled_files_still_use_headings(
 #[test]
 fn notes_and_titles_already_here_are_left_alone() {
     let folder = reflect_folder();
-    let first = plan(&folder.0, &nothing()).unwrap();
+    let first = plan(folder.path(), &nothing()).unwrap();
     let existing = Existing {
         ids: first
             .notes
@@ -391,7 +375,7 @@ fn notes_and_titles_already_here_are_left_alone() {
             .collect(),
         titles: HashSet::new(),
     };
-    let again = plan(&folder.0, &existing).unwrap();
+    let again = plan(folder.path(), &existing).unwrap();
     assert!(again.notes.is_empty());
     assert_eq!(again.already_here, 7);
 
@@ -399,12 +383,12 @@ fn notes_and_titles_already_here_are_left_alone() {
         ids: HashSet::new(),
         titles: [title_key("Reading")].into_iter().collect(),
     };
-    note(&plan(&folder.0, &taken).unwrap(), "Reading 2");
+    note(&plan(folder.path(), &taken).unwrap(), "Reading 2");
 }
 
 #[test]
 fn notes_over_the_size_limit_are_reported_not_cut() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     let at_limit = "a".repeat(MAX_NOTE_BODY_BYTES - 2);
     folder.write("notes/fits.md", &at_limit);
     folder.write("notes/over.md", format!("{at_limit}a"));
@@ -413,7 +397,7 @@ fn notes_over_the_size_limit_are_reported_not_cut() {
         "a".repeat(MAX_NOTE_FILE_BYTES as usize + 1),
     );
     folder.write("notes/binary.md", [0xff, 0xfe, 0x00]);
-    let plan = plan(&folder.0, &nothing()).unwrap();
+    let plan = plan(folder.path(), &nothing()).unwrap();
     assert_eq!(plan.notes.len(), 1);
     assert_eq!(plan.notes[0].note.body, at_limit);
     let mut problems: Vec<&str> = plan
@@ -430,11 +414,11 @@ fn notes_over_the_size_limit_are_reported_not_cut() {
 
 #[test]
 fn a_file_over_the_attachment_limit_keeps_its_link() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     folder.write("notes/a.md", "# A\n\n[video](big.mov)\n");
-    let file = fs::File::create(folder.0.join("notes/big.mov")).unwrap();
+    let file = fs::File::create(folder.path().join("notes/big.mov")).unwrap();
     file.set_len(MAX_NOTE_ATTACHMENT_BYTES + 1).unwrap();
-    let plan = plan(&folder.0, &nothing()).unwrap();
+    let plan = plan(folder.path(), &nothing()).unwrap();
     assert_eq!(plan.notes[0].note.body, "[video](big.mov)\n");
     assert!(plan.notes[0].files.is_empty());
     assert_eq!(plan.problems[0].file, "notes/big.mov");
@@ -443,21 +427,21 @@ fn a_file_over_the_attachment_limit_keeps_its_link() {
 #[cfg(unix)]
 #[test]
 fn nothing_outside_the_folder_is_read_through_a_link() {
-    let outside = TestFolder::new();
+    let outside = TempDir::new();
     outside.write("secret.png", PNG);
     outside.write("elsewhere/note.md", "# Elsewhere\n");
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     folder.write(
         "notes/a.md",
         "# A\n\n![](linked/secret.png) ![](../secret.png)\n",
     );
-    std::os::unix::fs::symlink(&outside.0, folder.0.join("linked")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), folder.path().join("linked")).unwrap();
     std::os::unix::fs::symlink(
-        outside.0.join("elsewhere"),
-        folder.0.join("notes/elsewhere"),
+        outside.path().join("elsewhere"),
+        folder.path().join("notes/elsewhere"),
     )
     .unwrap();
-    let plan = plan(&folder.0, &nothing()).unwrap();
+    let plan = plan(folder.path(), &nothing()).unwrap();
     assert_eq!(plan.notes.len(), 1, "a linked folder isn't read");
     assert!(plan.notes[0].files.is_empty());
     assert_eq!(
@@ -471,7 +455,7 @@ fn importing_saves_notes_with_their_files_and_reports_what_it_couldnt() {
     let folder = reflect_folder();
     let db = database();
     let (ids, titles) = db.note_identities().unwrap();
-    let plan = plan(&folder.0, &Existing { ids, titles }).unwrap();
+    let plan = plan(folder.path(), &Existing { ids, titles }).unwrap();
     let olli_id = note(&plan, "OLLI - University of Pitt Program")
         .note
         .id
@@ -493,7 +477,7 @@ fn importing_saves_notes_with_their_files_and_reports_what_it_couldnt() {
 
     // Reading the folder again finds everything here and imports nothing.
     let (ids, titles) = db.note_identities().unwrap();
-    let again = super::plan(&folder.0, &Existing { ids, titles }).unwrap();
+    let again = super::plan(folder.path(), &Existing { ids, titles }).unwrap();
     assert_eq!((again.notes.len(), again.already_here), (0, 7));
 }
 
@@ -501,12 +485,12 @@ fn importing_saves_notes_with_their_files_and_reports_what_it_couldnt() {
 #[test]
 fn a_file_that_became_a_link_after_reading_is_refused() {
     let db = database();
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     folder.write("notes/b.md", "# B\n\n![](b.png)\n");
     folder.write("notes/b.png", PNG);
-    let plan = plan(&folder.0, &nothing()).unwrap();
-    fs::remove_file(folder.0.join("notes/b.png")).unwrap();
-    std::os::unix::fs::symlink("/etc/hosts", folder.0.join("notes/b.png")).unwrap();
+    let plan = plan(folder.path(), &nothing()).unwrap();
+    fs::remove_file(folder.path().join("notes/b.png")).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", folder.path().join("notes/b.png")).unwrap();
     let outcome = run(plan, |note, files| {
         db.import_note(note, files)
             .map_err(|error| error.to_string())
@@ -517,7 +501,7 @@ fn a_file_that_became_a_link_after_reading_is_refused() {
 
 #[test]
 fn a_note_starting_with_a_horizontal_rule_keeps_all_its_text() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     let rules = "---\nSome text\n---\nMore text\n";
     folder.write("notes/rules.md", rules);
     folder.write("notes/empty-block.md", "---\n---\nBetween rules\n");
@@ -530,7 +514,7 @@ fn a_note_starting_with_a_horizontal_rule_keeps_all_its_text() {
         "notes/real.md",
         "---\nid: real\naliases:\n  - Other name\n\n- Second\n---\n# Real\n\nBody\n",
     );
-    let plan = plan(&folder.0, &nothing()).unwrap();
+    let plan = plan(folder.path(), &nothing()).unwrap();
     let body = |source: &str| {
         plan.notes
             .iter()
@@ -563,20 +547,20 @@ fn a_note_starting_with_a_horizontal_rule_keeps_all_its_text() {
 
 #[test]
 fn starred_notes_round_trip_through_markdown_and_old_files_default_unstarred() {
-    let folder = TestFolder::new();
+    let folder = TempDir::new();
     folder.write(
         "focus.md",
         "---\ntitle: Focus\nstarred: true\n---\n\nKeep this\n",
     );
-    let plan = plan_file(&folder.0.join("focus.md"), &nothing()).unwrap();
+    let plan = plan_file(&folder.path().join("focus.md"), &nothing()).unwrap();
     let note = &plan.notes[0].note;
     assert!(note.starred);
     assert_eq!(note.body, "Keep this\n");
     folder.write("roundtrip.md", crate::notes_export::file_text(note));
-    let imported = plan_file(&folder.0.join("roundtrip.md"), &nothing()).unwrap();
+    let imported = plan_file(&folder.path().join("roundtrip.md"), &nothing()).unwrap();
     assert!(imported.notes[0].note.starred);
     assert_eq!(imported.notes[0].note.body, note.body);
     folder.write("old.md", "---\ntitle: Old\n---\n\nText");
-    let old = plan_file(&folder.0.join("old.md"), &nothing()).unwrap();
+    let old = plan_file(&folder.path().join("old.md"), &nothing()).unwrap();
     assert!(!old.notes[0].note.starred);
 }

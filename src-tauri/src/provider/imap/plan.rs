@@ -649,26 +649,13 @@ fn role_order(role: Option<MailboxRole>) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::imap::settings::{LabelStorage, SecurityMode};
-    use std::collections::BTreeMap;
+    use crate::provider::imap::settings::LabelStorage;
 
     fn settings() -> ImapAccountSettings {
         ImapAccountSettings {
-            imap_host: "127.0.0.1".into(),
-            imap_port: 1143,
-            imap_security: SecurityMode::StartTls,
-            imap_username: "me@proton.me".into(),
-            smtp_host: "127.0.0.1".into(),
-            smtp_port: 1025,
-            smtp_security: SecurityMode::StartTls,
-            smtp_username: "me@proton.me".into(),
-            mailbox_overrides: BTreeMap::new(),
-            archive_mailbox: None,
             label_storage: LabelStorage::Folders,
             label_container: Some("Labels".into()),
-            identities: vec![],
-            pinned_fingerprints: BTreeMap::new(),
-            server_saves_sent: false,
+            ..crate::test_util::fixtures::imap_settings()
         }
     }
 

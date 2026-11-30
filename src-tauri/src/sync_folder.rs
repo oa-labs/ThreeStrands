@@ -459,42 +459,22 @@ fn io_error(error: std::io::Error) -> TransportError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::TempDir;
     use threestrands_sync_envelope::os_rng;
     use threestrands_sync_envelope::{sign_device_head, DeviceHead, SigningKey};
     use threestrands_sync_transport::conformance;
     use uuid::Uuid;
 
-    /// A real temporary directory, removed on drop even if the test
-    /// panics.
-    struct TempFolder {
-        path: PathBuf,
-    }
-
-    impl TempFolder {
-        fn new() -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("threestrands-sync-folder-test-{}", Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
-            Self { path }
-        }
-    }
-
-    impl Drop for TempFolder {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-
-    async fn open_transport(folder: &TempFolder, instance_id: &str) -> SyncFolderTransport {
-        SyncFolderTransport::open(instance_id, &folder.path)
+    async fn open_transport(folder: &TempDir, instance_id: &str) -> SyncFolderTransport {
+        SyncFolderTransport::open(instance_id, folder.path())
             .await
             .unwrap()
     }
 
     #[tokio::test]
     async fn passes_the_shared_conformance_suite() {
-        let folder_a = TempFolder::new();
-        let folder_b = TempFolder::new();
+        let folder_a = TempDir::new();
+        let folder_b = TempDir::new();
         let a = open_transport(&folder_a, "a").await;
         let b = open_transport(&folder_b, "b").await;
         conformance::run_all(&a, &b).await;
@@ -502,7 +482,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_corpus_copied_byte_for_byte_bootstraps_identically() {
-        let source_folder = TempFolder::new();
+        let source_folder = TempDir::new();
         let source = open_transport(&source_folder, "source").await;
         let bytes = b"hello corpus".to_vec();
         let cid = Cid::for_bytes(&bytes);
@@ -521,8 +501,8 @@ mod tests {
         source.publish_head(&signed).await.unwrap();
 
         // Copy the corpus directory byte-for-byte to a second folder.
-        let target_folder = TempFolder::new();
-        copy_dir_recursive(&source_folder.path, &target_folder.path).await;
+        let target_folder = TempDir::new();
+        copy_dir_recursive(source_folder.path(), target_folder.path()).await;
         let target = open_transport(&target_folder, "target").await;
 
         assert_eq!(target.get_object(&cid).await.unwrap(), bytes);
@@ -553,7 +533,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_corrupted_object_is_reported_and_never_silently_accepted() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         let bytes = b"authentic bytes".to_vec();
         let cid = Cid::for_bytes(&bytes);
@@ -582,7 +562,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_object_rejects_bytes_that_do_not_match_the_requested_cid() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         let cid = Cid::for_bytes(b"authentic bytes");
 
@@ -597,11 +577,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_symlinked_object_file_is_never_read() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         let bytes = b"real target".to_vec();
         let cid = Cid::for_bytes(&bytes);
-        let real_path = folder.path.join("real-target.bin");
+        let real_path = folder.path().join("real-target.bin");
         tokio::fs::write(&real_path, &bytes).await.unwrap();
 
         let path = transport.object_path(&cid).unwrap();
@@ -621,7 +601,7 @@ mod tests {
 
     #[tokio::test]
     async fn path_traversal_and_malformed_cids_fail_closed() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         for malformed in ["../../etc/passwd", "..", "", "has spaces", "has/slash", "a"] {
             let cid = Cid(malformed.to_string());
@@ -638,7 +618,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_objects_are_rejected() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         let bytes = vec![0u8; (MAX_OBJECT_BYTES + 1) as usize];
         let cid = Cid::for_bytes(&bytes);
@@ -663,7 +643,7 @@ mod tests {
 
     #[tokio::test]
     async fn reading_a_stored_object_is_capped_below_at_and_above_the_limit() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         for len in [MAX_OBJECT_BYTES - 1, MAX_OBJECT_BYTES] {
             let cid = plant_file(&transport, len).await;
@@ -678,7 +658,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_oversized_head_file_is_skipped_rather_than_failing_resolution() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         let device_id = threestrands_sync_envelope::DeviceId::from_bytes([9u8; 16]);
         let path = transport.head_path(&device_id);
@@ -698,12 +678,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn opening_refuses_a_symlinked_selection() {
-        let real_folder = TempFolder::new();
+        let real_folder = TempDir::new();
         let link_path = std::env::temp_dir().join(format!(
             "threestrands-sync-folder-symlink-{}",
             Uuid::new_v4()
         ));
-        tokio::fs::symlink(&real_folder.path, &link_path)
+        tokio::fs::symlink(real_folder.path(), &link_path)
             .await
             .unwrap();
         let result = SyncFolderTransport::open("a", &link_path).await;
@@ -713,7 +693,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_all_corpus_data_removes_only_the_corpus() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         let bytes = b"to be deleted".to_vec();
         let cid = Cid::for_bytes(&bytes);
@@ -721,7 +701,7 @@ mod tests {
 
         // An unrelated file the user has elsewhere in the same selected
         // folder must survive.
-        let sibling = folder.path.join("unrelated-user-file.txt");
+        let sibling = folder.path().join("unrelated-user-file.txt");
         tokio::fs::write(&sibling, b"do not touch").await.unwrap();
 
         transport.delete_all_corpus_data().await.unwrap();
@@ -735,7 +715,7 @@ mod tests {
 
     #[tokio::test]
     async fn scan_paginates_and_a_stale_cursor_is_reported_as_unrecognized() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         let total = SCAN_PAGE_SIZE + 3;
         let mut stored = std::collections::BTreeSet::new();
@@ -774,7 +754,7 @@ mod tests {
 
     #[tokio::test]
     async fn corpus_size_reflects_stored_objects() {
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         let transport = open_transport(&folder, "a").await;
         // A freshly opened corpus already has its one-byte `format-v1`
         // marker; assert growth relative to that rather than assuming zero.

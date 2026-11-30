@@ -3,7 +3,6 @@ use crate::db::test_support::{corrupt_header, list_matching, message, TempDbPath
 use crate::models::ThreadMutation;
 use rusqlite::Connection;
 use std::path::PathBuf;
-use uuid::Uuid;
 
 #[test]
 fn fresh_database_does_not_seed_internal_roadmap_message() {
@@ -19,7 +18,8 @@ fn fresh_database_does_not_seed_internal_roadmap_message() {
 
 #[test]
 fn interrupted_delivery_is_recovered_on_open() {
-    let path = std::env::temp_dir().join(format!("dispatch-{}.sqlite", Uuid::new_v4()));
+    let temp = crate::db::test_support::TempDbPath::new();
+    let path = temp.path.clone();
     {
         let database = Database::open(&path).unwrap();
         database
@@ -37,9 +37,6 @@ fn interrupted_delivery_is_recovered_on_open() {
     let reopened = Database::open(&path).unwrap();
     assert_eq!(reopened.claim_mutations("default", 10).unwrap().len(), 1);
     drop(reopened);
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
-    let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
 }
 
 #[test]

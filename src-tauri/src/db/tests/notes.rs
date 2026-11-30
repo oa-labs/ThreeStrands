@@ -1504,20 +1504,7 @@ fn note_task_ids_and_entity_references_survive_folder_export_and_import() {
             &format!("{}\n[Task]({})\n", note.body, reference.href().unwrap()),
         )
         .unwrap();
-    struct Folder(std::path::PathBuf);
-    impl Folder {
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let folder =
-        Folder(std::env::temp_dir().join(format!("note-task-round-trip-{}", uuid::Uuid::new_v4())));
-    std::fs::create_dir(folder.path()).unwrap();
+    let folder = crate::test_util::TempDir::named("note-task-round-trip");
     crate::notes_export::export(
         folder.path(),
         &source.notes_for_export().unwrap(),

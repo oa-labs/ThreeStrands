@@ -1163,12 +1163,8 @@ pub(crate) mod fake_server {
                 .route("/{bucket}/", get(bucket_get))
                 .route("/{bucket}/{*key}", get(object).put(object).delete(object))
                 .with_state(state.clone());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
+            let (addr, _) = crate::test_util::serve_at(app).await;
             state.lock().unwrap().addr = Some(addr);
-            tokio::spawn(async move {
-                axum::serve(listener, app).await.unwrap();
-            });
             Self { addr, state }
         }
 
@@ -1982,11 +1978,8 @@ mod transport_tests {
     /// bucket, reads back through the S3 adapter — the layouts match.
     #[tokio::test]
     async fn reads_a_corpus_copied_from_a_sync_folder() {
-        let folder_path = std::env::temp_dir().join(format!(
-            "threestrands-s3-portability-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&folder_path).unwrap();
+        let folder_dir = crate::test_util::TempDir::named("threestrands-s3-portability");
+        let folder_path = folder_dir.path().to_path_buf();
         let folder = crate::sync_folder::SyncFolderTransport::open("folder", &folder_path)
             .await
             .unwrap();
@@ -2024,7 +2017,6 @@ mod transport_tests {
             }
         }
         copy_tree(&folder_path, &folder_path, &mut server.state().objects);
-        std::fs::remove_dir_all(&folder_path).unwrap();
 
         let transport = open(&server, "s3", "");
         for cid in &cids {

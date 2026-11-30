@@ -451,31 +451,11 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A folder for one test, removed when it ends.
-    struct TestFolder(PathBuf);
-
-    impl TestFolder {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestFolder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_util::TempDir;
 
     /// Exports notes with no attachments.
     fn export_notes(folder: &Path, notes: &[Note], replace: bool) -> Result<ExportOutcome, String> {
         export(folder, notes, &[], |_| Ok(None), replace)
-    }
-
-    fn tempdir() -> TestFolder {
-        let path = std::env::temp_dir().join(format!("notes-export-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path).unwrap();
-        TestFolder(path)
     }
 
     fn note(id: &str, title: &str, daily: Option<&str>, body: &str) -> Note {
@@ -546,7 +526,7 @@ mod tests {
 
     #[test]
     fn writes_daily_and_regular_notes_with_front_matter_and_numbered_clashes() {
-        let folder = tempdir();
+        let folder = TempDir::new();
         let notes = [
             note(
                 "daily:2026-11-09",
@@ -580,7 +560,7 @@ mod tests {
 
     #[test]
     fn exported_titles_bodies_and_wiki_links_survive_import_with_safe_file_names() {
-        let folder = tempdir();
+        let folder = TempDir::new();
         let titles = [
             "a:b".to_string(),
             "a/b".to_string(),
@@ -648,7 +628,7 @@ mod tests {
 
     #[test]
     fn refuses_a_folder_in_use_and_replaces_only_what_an_earlier_export_wrote() {
-        let folder = tempdir();
+        let folder = TempDir::new();
         fs::write(folder.path().join(".DS_Store"), "").unwrap();
         assert_eq!(folder_state(folder.path()).unwrap(), FolderState::Empty);
         export_notes(folder.path(), &[note("n1", "Old", None, "old")], false).unwrap();
@@ -682,7 +662,7 @@ mod tests {
             "kept"
         );
 
-        let other = tempdir();
+        let other = TempDir::new();
         fs::write(other.path().join("report.pdf"), "").unwrap();
         assert_eq!(folder_state(other.path()).unwrap(), FolderState::InUse);
         assert!(export_notes(other.path(), &[note("n1", "A", None, "")], true).is_err());
@@ -691,9 +671,9 @@ mod tests {
 
     #[test]
     fn a_damaged_or_escaping_list_never_removes_files_outside() {
-        let outside = tempdir();
+        let outside = TempDir::new();
         fs::write(outside.path().join("precious.md"), "keep").unwrap();
-        let folder = tempdir();
+        let folder = TempDir::new();
         let escape = outside.path().join("precious.md");
         let manifest = serde_json::json!({ "version": 1, "files": ["../precious.md", escape.to_string_lossy(), "notes/../../precious.md"] });
         fs::write(folder.path().join(MANIFEST_NAME), manifest.to_string()).unwrap();
@@ -712,8 +692,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn never_writes_through_symbolic_links() {
-        let outside = tempdir();
-        let folder = tempdir();
+        let outside = TempDir::new();
+        let folder = TempDir::new();
         std::os::unix::fs::symlink(outside.path(), folder.path().join(NOTES_DIR)).unwrap();
         fs::write(
             folder.path().join(MANIFEST_NAME),
@@ -725,7 +705,7 @@ mod tests {
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 
         // A link where a note's file would go is skipped for a numbered name, and its target untouched.
-        let folder = tempdir();
+        let folder = TempDir::new();
         fs::create_dir(folder.path().join(NOTES_DIR)).unwrap();
         fs::write(outside.path().join("target.md"), "outside").unwrap();
         std::os::unix::fs::symlink(
@@ -765,7 +745,7 @@ mod tests {
 
     #[test]
     fn writes_attachments_beside_the_notes_and_links_them_relatively() {
-        let folder = tempdir();
+        let folder = TempDir::new();
         let (a, b, c) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
         let body = format!(
             "![]({ATTACHMENT_SCHEME}{a})\n[Floor plan.pdf]({ATTACHMENT_SCHEME}{b} \"plan\")\n![]({ATTACHMENT_SCHEME}{c})\nNot a link: {ATTACHMENT_SCHEME}{a}"

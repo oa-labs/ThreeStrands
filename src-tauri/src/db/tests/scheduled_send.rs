@@ -4,10 +4,7 @@ use std::path::Path;
 
 const OWNER: &str = "00000000-0000-4000-8000-000000000001";
 fn db() -> Database {
-    let db = Database::open_memory();
-    db.adopt_account("me@example.com").unwrap();
-    db.set_compose_identity("me@example.com").unwrap();
-    db
+    crate::test_util::fixtures::database_with_account("me@example.com")
 }
 fn queue(db: &Database) -> OutboxItem {
     let mut draft = db.create_draft("new", None, "me@example.com", &[]).unwrap();

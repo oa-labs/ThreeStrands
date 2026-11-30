@@ -190,7 +190,8 @@ mod tests {
 
     #[test]
     fn write_rejects_path_traversal_and_absolute_filenames() {
-        let root = test_root("traversal");
+        let root_dir = test_root("traversal");
+        let root = root_dir.path().to_path_buf();
         let cache = ReaderCache::new(root.clone()).unwrap();
 
         assert!(cache.write("../../etc/passwd", b"x").is_err());
@@ -202,12 +203,12 @@ mod tests {
         let normalized =
             crate::attachment_security::normalize_filename("../invoice\u{202e}cod.ｅｘｅ");
         assert!(cache.write(&normalized, b"x").is_ok());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn clear_removes_every_reader_copy_but_leaves_unrelated_files() {
-        let root = test_root("clear");
+        let root_dir = test_root("clear");
+        let root = root_dir.path().to_path_buf();
         let cache = ReaderCache::new(root.clone()).unwrap();
         let first = cache.write("statement.pdf", b"first").unwrap();
         let second = cache.write("photo.jpg", b"second").unwrap();
@@ -218,14 +219,10 @@ mod tests {
         assert!(!first.exists());
         assert!(!second.exists());
         assert!(root.join("not-a-reader-entry").exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
-    fn test_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "threestrands-reader-{name}-{}",
-            uuid::Uuid::new_v4()
-        ))
+    fn test_root(name: &str) -> crate::test_util::TempDir {
+        crate::test_util::TempDir::named(&format!("threestrands-reader-{name}"))
     }
 
     fn add_entry(root: &Path, name: &str, bytes: usize) -> PathBuf {
@@ -237,7 +234,8 @@ mod tests {
 
     #[test]
     fn removes_entries_at_the_ttl_boundary() {
-        let root = test_root("ttl");
+        let root_dir = test_root("ttl");
+        let root = root_dir.path().to_path_buf();
         fs::create_dir_all(&root).unwrap();
         let entry = add_entry(&root, "00000000-0000-4000-8000-000000000001", 4);
         let modified = fs::metadata(&entry).unwrap().modified().unwrap();
@@ -245,12 +243,12 @@ mod tests {
         prune_reader_entries(&root, modified + READER_ENTRY_TTL, READER_ENTRY_TTL, 100, 0).unwrap();
 
         assert!(!entry.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn retains_entries_younger_than_the_ttl() {
-        let root = test_root("fresh");
+        let root_dir = test_root("fresh");
+        let root = root_dir.path().to_path_buf();
         fs::create_dir_all(&root).unwrap();
         let entry = add_entry(&root, "00000000-0000-4000-8000-000000000001", 4);
         let modified = fs::metadata(&entry).unwrap().modified().unwrap();
@@ -265,12 +263,12 @@ mod tests {
         .unwrap();
 
         assert!(entry.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn evicts_oldest_entries_to_reserve_space_under_the_quota() {
-        let root = test_root("quota");
+        let root_dir = test_root("quota");
+        let root = root_dir.path().to_path_buf();
         fs::create_dir_all(&root).unwrap();
         let first = add_entry(&root, "00000000-0000-4000-8000-000000000001", 6);
         let second = add_entry(&root, "00000000-0000-4000-8000-000000000002", 3);
@@ -280,18 +278,17 @@ mod tests {
 
         assert!(!first.exists());
         assert!(second.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn rejects_a_single_attachment_larger_than_the_quota() {
-        let root = test_root("oversize");
+        let root_dir = test_root("oversize");
+        let root = root_dir.path().to_path_buf();
         fs::create_dir_all(&root).unwrap();
 
         let error =
             prune_reader_entries(&root, SystemTime::now(), Duration::MAX, 4, 5).unwrap_err();
 
         assert!(error.to_string().contains("larger"));
-        fs::remove_dir_all(root).unwrap();
     }
 }

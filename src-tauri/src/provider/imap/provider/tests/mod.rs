@@ -544,23 +544,12 @@ fn infer_special_use(name: &str) -> Option<String> {
 
 /// Minimal non-secret settings for the fake provider.
 fn test_settings() -> ImapAccountSettings {
-    use super::super::settings::SecurityMode;
     ImapAccountSettings {
-        imap_host: "127.0.0.1".into(),
-        imap_port: 1143,
-        imap_security: SecurityMode::StartTls,
         imap_username: "me@example.com".into(),
-        smtp_host: "127.0.0.1".into(),
-        smtp_port: 1025,
-        smtp_security: SecurityMode::StartTls,
         smtp_username: "me@example.com".into(),
-        mailbox_overrides: Default::default(),
-        archive_mailbox: None,
         label_storage: LabelStorage::Folders,
         label_container: Some("Labels".into()),
-        identities: vec![],
-        pinned_fingerprints: Default::default(),
-        server_saves_sent: false,
+        ..crate::test_util::fixtures::imap_settings()
     }
 }
 
