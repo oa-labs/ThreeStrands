@@ -49,7 +49,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::provider::ProviderError;
 
-use super::error::map_imap_error;
+use super::error::{map_imap_error, map_login_error};
 use super::policy::{COMMAND_SESSION_IDLE_TIMEOUT, IDLE_COMMAND_TIMEOUT};
 use super::session::{AsyncImapSession, PooledSession};
 use super::tls::{PinnedCertVerifier, Sha256Fingerprint};
@@ -243,7 +243,7 @@ pub async fn connect(
     let session = client
         .login(username, password)
         .await
-        .map_err(|(e, _client)| map_imap_error(&e))?;
+        .map_err(|(e, _client)| map_login_error(&e))?;
     Ok(AsyncImapSession::new(session))
 }
 

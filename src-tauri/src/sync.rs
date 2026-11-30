@@ -880,12 +880,18 @@ impl SyncService {
         if sync_immediately {
             if self.is_connected().await {
                 (delay, allow_notifications) = self.poll_once(MIN_POLL_INTERVAL).await;
-            } else if matches!(&self.auth, AccountAuth::Imap(credential) if !credential.available())
-            {
-                log::warn!(
-                    "IMAP sync for {} skipped at startup: saved password unavailable",
-                    self.account_id()
-                );
+            } else if let AccountAuth::Imap(credential) = &self.auth {
+                if !credential.available() {
+                    let reason = credential.read_failure().map_or_else(
+                        || "no reason recorded".to_string(),
+                        |failure| failure.message,
+                    );
+                    log::warn!(
+                        "IMAP sync for {} skipped at startup: saved password unavailable: {reason}",
+                        self.account_id()
+                    );
+                    self.report_unavailable_password(credential).await;
+                }
             }
         }
         loop {
@@ -904,6 +910,9 @@ impl SyncService {
             .await;
             self.auth.prime().await;
             if !self.auth.available() {
+                if let AccountAuth::Imap(credential) = &self.auth {
+                    self.report_unavailable_password(credential).await;
+                }
                 delay = AUTH_UNAVAILABLE_RETRY_INTERVAL;
                 allow_notifications = false;
                 continue;
@@ -914,6 +923,44 @@ impl SyncService {
                 self.reconcile_if_due().await;
                 self.backfill_sent_if_pending().await;
             }
+        }
+    }
+
+    /// Tells the user why an IMAP account cannot sync because its saved
+    /// password could not be read. A missing keychain entry is final, so the
+    /// account needs reconnecting. Any other failure (a locked keychain) may
+    /// clear by itself: it is shown as a sync error and retried.
+    async fn report_unavailable_password(&self, credential: &crate::auth::ImapCredential) {
+        let Some(failure) = credential.read_failure() else {
+            return;
+        };
+        let account = self.account_id();
+        let credential = credential.clone();
+        let outcome = database_blocking(&self.database, move |db| -> crate::db::DbResult<()> {
+            if failure.missing {
+                // A save or Reconnect since the read makes the failure stale.
+                if !credential.read_failure_is_current(&failure)
+                    || db.account_needs_reauth(&account)?
+                {
+                    return Ok(());
+                }
+                return db.mark_account_needs_reauth(&account, MISSING_IMAP_PASSWORD_REASON);
+            }
+            let message = format!(
+                "Couldn't read the saved password from the keychain: {}",
+                failure.message
+            );
+            if db.sync_status(&account)?.error.as_deref() != Some(message.as_str()) {
+                db.fail_sync(&account, &message)?;
+            }
+            Ok(())
+        })
+        .await;
+        if let Err(error) = outcome {
+            log::warn!(
+                "could not record the unavailable IMAP password for {}: {error}",
+                self.account_id()
+            );
         }
     }
 
@@ -2181,6 +2228,10 @@ async fn reject_mutations(
     })
     .await
 }
+
+/// Shown in Settings when an IMAP account's saved password is gone.
+const MISSING_IMAP_PASSWORD_REASON: &str =
+    "The saved password for this account is missing. Reconnect to enter it again.";
 
 /// How many times a mutation the server refuses without a reason (an IMAP `NO`
 /// with no response code) is tried before it is listed as failed. A refused
@@ -4192,6 +4243,83 @@ mod tests {
         );
         holder.join().unwrap();
         releaser.join().unwrap();
+    }
+
+    fn imap_service(
+        email: &str,
+    ) -> (
+        Arc<Database>,
+        SyncService,
+        crate::auth::ImapCredential,
+        Arc<crate::auth::tests_support::FakeImapKeychain>,
+    ) {
+        let database = Arc::new(Database::open_memory());
+        database.adopt_account(email).unwrap();
+        let fake = Arc::new(crate::auth::tests_support::FakeImapKeychain::default());
+        let credential = crate::auth::ImapCredential::with_fake_keychain(email, fake.clone());
+        let service = SyncService::new(database.clone(), AccountAuth::Imap(credential.clone()));
+        (database, service, credential, fake)
+    }
+
+    fn account_status(database: &Database, email: &str) -> String {
+        database
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|account| account.email == email)
+            .unwrap()
+            .status
+    }
+
+    #[tokio::test]
+    async fn a_missing_imap_password_asks_the_user_to_reconnect() {
+        let (database, service, credential, _fake) = imap_service("gone@example.com");
+        assert!(!credential.available());
+        service.report_unavailable_password(&credential).await;
+
+        assert_eq!(
+            account_status(&database, "gone@example.com"),
+            "needs_reauth"
+        );
+        let status = database.sync_status("gone@example.com").unwrap();
+        assert!(status.error.unwrap().contains("Reconnect"));
+    }
+
+    #[tokio::test]
+    async fn a_keychain_error_is_shown_without_asking_to_reconnect() {
+        let (database, service, credential, fake) = imap_service("locked@example.com");
+        fake.fail_reads_with(Some("keychain is locked"));
+        assert!(!credential.available());
+        service.report_unavailable_password(&credential).await;
+        // Repeating it with the same error changes nothing.
+        service.report_unavailable_password(&credential).await;
+
+        assert_eq!(account_status(&database, "locked@example.com"), "connected");
+        let error = database
+            .sync_status("locked@example.com")
+            .unwrap()
+            .error
+            .unwrap();
+        assert!(
+            error.contains("Couldn't read the saved password from the keychain"),
+            "{error}"
+        );
+        assert!(error.contains("keychain is locked"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_password_saved_after_the_failed_read_is_not_flagged() {
+        let (database, service, credential, _fake) = imap_service("saved@example.com");
+        assert!(!credential.available());
+        credential
+            .save(&crate::credentials::ImapPassword {
+                imap: "pw".into(),
+                smtp: None,
+            })
+            .unwrap();
+        service.report_unavailable_password(&credential).await;
+
+        assert_eq!(account_status(&database, "saved@example.com"), "connected");
     }
 
     fn clear_mutation_backoff(database: &Database) {

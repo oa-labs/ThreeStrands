@@ -227,6 +227,39 @@ fn uncoded_no_detail(err: &async_imap::error::Error) -> Option<String> {
     None
 }
 
+/// [`map_imap_error`] for the LOGIN step. RFC 3501 section 6.2.3 defines a
+/// tagged `NO` to LOGIN as "user name or password rejected", so one with no
+/// response code, or with `AUTHORIZATIONFAILED` or `EXPIRED`, is an
+/// authentication failure (as is `AUTHENTICATIONFAILED`, which the table
+/// already maps). `UNAVAILABLE` and `INUSE` stay transient, and a `BAD`, a
+/// dropped connection, or any other coded `NO` keeps its mapping. Used only
+/// for LOGIN: on any other command an uncoded `NO` is no statement about the
+/// credentials.
+pub fn map_login_error(err: &async_imap::error::Error) -> ProviderError {
+    if let async_imap::error::Error::No(text) = err {
+        if let ImapFailure::Bad(detail) = classify_async_imap_status_text(text) {
+            let code = detail
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once(']'))
+                .map(|(code, _)| code.to_ascii_uppercase());
+            let rejected = async_status_is_uncoded(text)
+                || matches!(code.as_deref(), Some("AUTHORIZATIONFAILED" | "EXPIRED"));
+            if rejected {
+                return ImapFailure::AuthenticationFailed(strip_debug_close(detail))
+                    .into_provider_error();
+            }
+        }
+    }
+    map_imap_error(err)
+}
+
+/// async-imap's debug text closes the quoted information with `")`.
+fn strip_debug_close(detail: String) -> String {
+    detail
+        .strip_suffix("\")")
+        .map_or(detail.clone(), str::to_owned)
+}
+
 /// [`map_imap_error`] for a command that only reads. There a `NO` with no
 /// response code is an operational failure that usually clears on its own, so
 /// it is retried rather than treated as a permanent invalid operation. A `BAD`,
@@ -377,6 +410,54 @@ mod tests {
             "code: None, info: Some(\"syntax\")".into(),
         ));
         assert!(matches!(bad, ProviderError::InvalidOperation(_)), "{bad:?}");
+    }
+
+    #[test]
+    fn a_login_no_is_an_authentication_failure_unless_the_server_is_unavailable() {
+        let no = |text: &str| async_imap::error::Error::No(text.into());
+        // Structurally different uncoded rejections, and the codes that say
+        // the credentials or account are refused.
+        for text in [
+            "code: None, info: Some(\"LOGIN failed.\")",
+            "code: None, info: Some(\"Invalid login or password\")",
+            "code: None, info: Some(\"[AUTHORIZATIONFAILED] not authorized\")",
+            "code: None, info: Some(\"[EXPIRED] password expired\")",
+            "code: None, info: Some(\"[AUTHENTICATIONFAILED] bad credentials\")",
+        ] {
+            let err = map_login_error(&no(text));
+            assert!(err.requires_reauthentication(), "{text}: {err:?}");
+        }
+        for text in [
+            "code: None, info: Some(\"[UNAVAILABLE] try later\")",
+            "code: None, info: Some(\"[INUSE] too many connections\")",
+        ] {
+            let err = map_login_error(&no(text));
+            assert!(
+                matches!(err, ProviderError::TransientTransport(_)),
+                "{text}: {err:?}"
+            );
+        }
+        // A coded NO that is not about the credentials, a BAD, and a dropped
+        // connection keep their mapping.
+        assert!(matches!(
+            map_login_error(&no("code: None, info: Some(\"[CONTACTADMIN] call us\")")),
+            ProviderError::InvalidOperation(_)
+        ));
+        assert!(matches!(
+            map_login_error(&async_imap::error::Error::Bad(
+                "code: None, info: Some(\"syntax\")".into()
+            )),
+            ProviderError::InvalidOperation(_)
+        ));
+        assert!(matches!(
+            map_login_error(&async_imap::error::Error::ConnectionLost),
+            ProviderError::TransientTransport(_)
+        ));
+        // Other commands are unaffected.
+        assert!(matches!(
+            map_imap_error(&no("code: None, info: Some(\"LOGIN failed.\")")),
+            ProviderError::InvalidOperation(_)
+        ));
     }
 
     #[test]

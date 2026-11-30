@@ -2319,9 +2319,29 @@ pub struct ImapCredential {
     fake_keychain: Option<Arc<tests_support::FakeImapKeychain>>,
 }
 
+/// Why the last keychain read of an IMAP password failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeychainReadFailure {
+    /// The keychain has no entry for the account, so the password is gone for
+    /// good. Any other failure (a locked keychain, a refused prompt) may clear
+    /// on its own.
+    pub missing: bool,
+    pub message: String,
+    generation: u64,
+}
+
+/// A keychain read that failed, with whether the entry is definitely absent.
+struct KeychainGetError {
+    missing: bool,
+    message: String,
+}
+
 /// What an [`ImapCredential`] remembers of its keychain entry.
 #[derive(Default)]
 struct ImapCredentialCache {
+    /// The most recent failed read, until a save, disconnect, invalidation, or
+    /// successful read replaces it.
+    last_failure: Option<KeychainReadFailure>,
     password: Option<crate::credentials::ImapPassword>,
     /// `None` until known. Only a successful read (or `disconnect`) sets it:
     /// a failed read is not remembered, so a locked keychain is retried.
@@ -2335,6 +2355,7 @@ impl ImapCredentialCache {
     fn clear(&mut self) {
         self.password = None;
         self.available = None;
+        self.last_failure = None;
         self.generation += 1;
     }
 }
@@ -2350,6 +2371,18 @@ impl ImapCredential {
             #[cfg(test)]
             fake_keychain: None,
         }
+    }
+
+    /// A credential backed by an in-memory keychain entry, for tests outside
+    /// this module.
+    #[cfg(test)]
+    pub(crate) fn with_fake_keychain(
+        key: &str,
+        fake: Arc<tests_support::FakeImapKeychain>,
+    ) -> Self {
+        let mut credential = Self::for_account(key);
+        credential.fake_keychain = Some(fake);
+        credential
     }
 
     fn connection_manager(
@@ -2448,7 +2481,20 @@ impl ImapCredential {
     /// disconnect, or invalidation happened meanwhile.
     fn fill_from_keychain(&self) -> Result<crate::credentials::ImapPassword, String> {
         let generation = self.cache.lock().unwrap().generation;
-        let value = self.keychain_get()?;
+        let value = match self.keychain_get() {
+            Ok(value) => value,
+            Err(error) => {
+                let mut cache = self.cache.lock().unwrap();
+                if cache.generation == generation {
+                    cache.last_failure = Some(KeychainReadFailure {
+                        missing: error.missing,
+                        message: error.message.clone(),
+                        generation,
+                    });
+                }
+                return Err(error.message);
+            }
+        };
         // A value that reads back but does not decode still means the entry
         // exists, so availability is recorded either way.
         let decoded = StoredCredential::decode(&value).and_then(|stored| match stored {
@@ -2463,6 +2509,7 @@ impl ImapCredential {
         let mut cache = self.cache.lock().unwrap();
         if cache.generation == generation {
             cache.available = Some(true);
+            cache.last_failure = None;
             if let Ok(password) = &decoded {
                 cache.password = Some(password.clone());
             }
@@ -2470,12 +2517,35 @@ impl ImapCredential {
         decoded
     }
 
-    fn keychain_get(&self) -> Result<String, String> {
+    fn keychain_get(&self) -> Result<String, KeychainGetError> {
         #[cfg(test)]
         if let Some(fake) = &self.fake_keychain {
             return fake.get();
         }
-        self.entry()?.get_password().map_err(display)
+        let other = |message: String| KeychainGetError {
+            missing: false,
+            message,
+        };
+        self.entry()
+            .map_err(other)?
+            .get_password()
+            .map_err(|error| KeychainGetError {
+                missing: matches!(error, keyring::Error::NoEntry),
+                message: display(error),
+            })
+    }
+
+    /// Why the last keychain read failed, if it did and nothing has changed
+    /// the credential since.
+    pub fn read_failure(&self) -> Option<KeychainReadFailure> {
+        self.cache.lock().unwrap().last_failure.clone()
+    }
+
+    /// Whether `failure` still describes the credential: no save, disconnect,
+    /// or invalidation has happened since that read started.
+    pub fn read_failure_is_current(&self, failure: &KeychainReadFailure) -> bool {
+        let cache = self.cache.lock().unwrap();
+        cache.generation == failure.generation && cache.last_failure.as_ref() == Some(failure)
     }
 
     fn keychain_set(&self, value: &str) -> Result<(), String> {
@@ -2505,7 +2575,7 @@ impl ImapCredential {
 /// An in-memory stand-in for one keychain entry, so the IMAP credential cache
 /// tests can count keychain reads without touching the real keychain.
 #[cfg(test)]
-mod tests_support {
+pub(crate) mod tests_support {
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Mutex,
@@ -2514,17 +2584,33 @@ mod tests_support {
     #[derive(Default)]
     pub struct FakeImapKeychain {
         value: Mutex<Option<String>>,
+        failure: Mutex<Option<String>>,
         pub reads: AtomicUsize,
     }
 
     impl FakeImapKeychain {
-        pub fn get(&self) -> Result<String, String> {
+        pub(super) fn get(&self) -> Result<String, super::KeychainGetError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(message) = self.failure.lock().unwrap().clone() {
+                return Err(super::KeychainGetError {
+                    missing: false,
+                    message,
+                });
+            }
             self.value
                 .lock()
                 .unwrap()
                 .clone()
-                .ok_or_else(|| "No matching entry found in secure storage".to_string())
+                .ok_or_else(|| super::KeychainGetError {
+                    missing: true,
+                    message: "No matching entry found in secure storage".to_string(),
+                })
+        }
+
+        /// Makes reads fail like a locked keychain (not a missing entry) until
+        /// cleared with `None`.
+        pub fn fail_reads_with(&self, message: Option<&str>) {
+            *self.failure.lock().unwrap() = message.map(str::to_string);
         }
 
         pub fn set(&self, value: &str) -> Result<(), String> {
@@ -2580,6 +2666,29 @@ mod imap_credential_cache_tests {
             tls_mode: SecurityMode::ImplicitTls.tls_mode(),
             pinned_fingerprint: None,
         }
+    }
+
+    #[test]
+    fn a_missing_entry_and_a_keychain_error_are_told_apart() {
+        let (credential, fake) = fake_credential("kind@example.com");
+        assert!(!credential.available());
+        let failure = credential.read_failure().unwrap();
+        assert!(failure.missing);
+        assert!(credential.read_failure_is_current(&failure));
+
+        fake.fail_reads_with(Some("keychain is locked"));
+        credential.invalidate();
+        assert!(!credential.read_failure_is_current(&failure));
+        assert!(!credential.available());
+        let failure = credential.read_failure().unwrap();
+        assert!(!failure.missing);
+        assert!(failure.message.contains("keychain is locked"));
+
+        // A save (for example Reconnect) makes the earlier failure stale.
+        fake.fail_reads_with(None);
+        credential.save(&password("fresh")).unwrap();
+        assert!(!credential.read_failure_is_current(&failure));
+        assert_eq!(credential.read_failure(), None);
     }
 
     #[test]

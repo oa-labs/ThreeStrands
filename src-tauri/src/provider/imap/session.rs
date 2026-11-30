@@ -1149,7 +1149,18 @@ mod tests {
         for (response, expected) in rejected_commands() {
             let (client, server) = scripted_client(vec![response]);
             let (err, _) = client.login("user", "password").await.unwrap_err();
-            assert_error_category(&map_imap_error(&err), &expected, response);
+            // A LOGIN `NO` without a code says the password was rejected
+            // (RFC 3501 section 6.2.3); the other rows are unchanged.
+            let expected = if response.contains("NO Permission denied") {
+                ProviderError::ReauthenticationRequired(String::new())
+            } else {
+                expected
+            };
+            assert_error_category(
+                &super::super::error::map_login_error(&err),
+                &expected,
+                response,
+            );
             server.await.unwrap();
         }
     }
