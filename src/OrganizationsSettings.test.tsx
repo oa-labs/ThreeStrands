@@ -23,6 +23,14 @@ function organizationSettings(): OrganizationSettingsState {
   };
 }
 
+function googleSettings(overrides: Partial<GoogleOAuthClientsState> = {}): GoogleOAuthClientsState {
+  return {
+    clients: [], refresh: vi.fn(), pickFile: vi.fn(), stageOrgCode: vi.fn(), saveStaged: vi.fn(),
+    cancelStaged: vi.fn(), remove: vi.fn(), rename: vi.fn(), exportOrgCode: vi.fn(),
+    ...overrides,
+  };
+}
+
 describe("Organizations settings", () => {
   afterEach(cleanup);
 
@@ -31,6 +39,11 @@ describe("Organizations settings", () => {
     const accounts = [{ ...settingsAccount, provider: "imap" as const }];
     render(<OrganizationsSettings accounts={accounts} settings={settings} />);
 
+    fireEvent.click(screen.getByRole("button", { name: "Add Organization…" }));
+    expect(screen.getByLabelText("Organization Name")).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Add Organization…" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Add Organization…" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Add Organization…" }));
     fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "Field Office" } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Organization" })));
@@ -57,18 +70,17 @@ describe("Organizations settings", () => {
   it("enables team updates for an existing organization without sharing Google credentials", async () => {
     const settings = organizationSettings();
     const createManagedChannel = vi.fn().mockResolvedValue(undefined);
-    const googleSetup: GoogleOAuthClientsState = {
+    const googleSetup = googleSettings({
       clients: [{
         clientId: "example.apps.googleusercontent.com", displayName: "Another team's Google setup",
         secretAvailable: true, projectId: null, createdAt: "", mailAccounts: [], calendarAccounts: [],
       }],
-      refresh: vi.fn(), pickFile: vi.fn(), stageOrgCode: vi.fn(), saveStaged: vi.fn(),
-      cancelStaged: vi.fn(), remove: vi.fn(), rename: vi.fn(), exportOrgCode: vi.fn(),
       createManagedChannel,
-    };
+    });
     render(<OrganizationsSettings accounts={[]} settings={settings} googleSetup={googleSetup} />);
-    fireEvent.click(screen.getByRole("button", { name: "Set Up Team Updates…" }));
-    fireEvent.change(screen.getByLabelText("Organization"), { target: { value: localOrg.orgId } });
+    const localCard = within(screen.getByText(localOrg.orgName).closest("li")!);
+    fireEvent.click(localCard.getByRole("button", { name: /Set Up Team Updates/ }));
+    expect(localCard.getByRole("form", { name: `Team updates for ${localOrg.orgName}` })).toBeVisible();
     fireEvent.change(screen.getByLabelText("Update File URL"), { target: { value: "https://example.com/update.cbor" } });
     expect(screen.getByRole("checkbox", { name: "Another team's Google setup" })).not.toBeChecked();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Team Setup" })));
@@ -76,4 +88,78 @@ describe("Organizations settings", () => {
       orgId: localOrg.orgId, encrypted: true, clientIds: [],
     }));
   });
+
+  it("offers mail account linking after joining an organization with ongoing updates", async () => {
+    const googleSetup = googleSettings({
+      stageOrgCode: vi.fn().mockResolvedValue({
+        clientId: "", suggestedName: joinedOrg.orgName, projectId: null, alreadyExists: false,
+        isLiveChannel: true, hasInlineOAuth: false,
+      }),
+      saveStaged: vi.fn().mockResolvedValue(null),
+    });
+    const settings = organizationSettings();
+    const props = { accounts: [settingsAccount], googleSetup };
+    const { rerender } = render(<OrganizationsSettings {...props} settings={{ ...settings, organizations: [] }} />);
+    const setupSection = screen.getByRole("region", { name: "Google Workspace Setup" });
+    expect(within(setupSection).getByRole("button", { name: "Import Setup File…" })).toBeVisible();
+    expect(within(setupSection).queryByRole("button", { name: "Enter Join Code…" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Enter Join Code…" }));
+    const codeInput = screen.getByLabelText("Organization Join Code");
+    expect(codeInput).toHaveFocus();
+    fireEvent.change(codeInput, { target: { value: "TSORG1-example" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Continue" })));
+    expect(screen.getByLabelText("Organization Name")).toHaveValue(joinedOrg.orgName);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Enable Team Updates" }));
+      rerender(<OrganizationsSettings {...props} settings={{ ...settings, organizations: [joinedOrg] }} />);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Link Mail Accounts" }));
+    expect(screen.getByRole("combobox", { name: `Organization for ${settingsAccount.email}` })).toHaveFocus();
+  });
+
+  it("reviews an imported file in the Google Workspace Setup section", async () => {
+    const googleSetup = googleSettings({
+      pickFile: vi.fn().mockResolvedValue({
+        clientId: "work.apps.googleusercontent.com", suggestedName: "Work", projectId: null, alreadyExists: false,
+      }),
+      saveStaged: vi.fn().mockResolvedValue(null),
+    });
+    render(<OrganizationsSettings accounts={[]} googleSetup={googleSetup} settings={organizationSettings()} />);
+    const setupSection = within(screen.getByRole("region", { name: "Google Workspace Setup" }));
+    await act(async () => fireEvent.click(setupSection.getByRole("button", { name: "Import Setup File…" })));
+    expect(setupSection.getByLabelText("Setup Name")).toHaveValue("Work");
+    await act(async () => fireEvent.click(setupSection.getByRole("button", { name: "Save Google Setup" })));
+    expect(googleSetup.saveStaged).toHaveBeenCalledWith("Work");
+  });
+
+  it("previews a logo for a new managed organization and saves it with the team setup", async () => {
+    const logo = "c3ludGhldGlj";
+    const googleSetup = googleSettings({
+      createManagedChannel: vi.fn().mockResolvedValue(undefined),
+      pickOrganizationLogo: vi.fn().mockResolvedValue(logo),
+    });
+    render(<OrganizationsSettings accounts={[]} googleSetup={googleSetup} settings={{ ...organizationSettings(), organizations: [] }} />);
+    const open = () => fireEvent.click(screen.getByRole("button", { name: "Create Managed Organization…" }));
+    open();
+    const logoPicker = screen.getByRole("button", { name: "Choose Logo…" });
+    expect(logoPicker).toHaveAccessibleDescription(/PNG.*512 × 512/);
+    await act(async () => fireEvent.click(logoPicker));
+    const preview = screen.getByRole("img", { name: "Organization logo preview" });
+    expect(preview.querySelector("img")).toHaveAttribute("src", `data:image/png;base64,${logo}`);
+    expect(googleSetup.createManagedChannel).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    open();
+    expect(screen.queryByRole("img", { name: "Organization logo preview" })).not.toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Choose Logo…" })));
+    fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "River Design" } });
+    fireEvent.change(screen.getByLabelText("Update File URL"), { target: { value: "https://example.com/team.cbor" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Team Setup" })));
+    expect(googleSetup.createManagedChannel).toHaveBeenCalledWith(expect.objectContaining({
+      orgName: "River Design", logoPngBase64: logo, clientIds: [],
+    }));
+  });
+
 });

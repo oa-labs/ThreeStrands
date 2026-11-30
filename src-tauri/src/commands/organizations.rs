@@ -59,13 +59,28 @@ pub(crate) async fn choose_organization_logo(
     org_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<bool> {
+    let Some(bytes) = pick_logo_png().await? else {
+        return Ok(false);
+    };
+    state
+        .database
+        .set_organization_logo(&org_id, Some(&bytes))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub(crate) async fn pick_organization_logo() -> AppResult<Option<String>> {
+    Ok(pick_logo_png().await?.map(|bytes| STANDARD.encode(bytes)))
+}
+
+async fn pick_logo_png() -> AppResult<Option<Vec<u8>>> {
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Choose Organization Logo")
         .add_filter("PNG image", &["png"])
         .pick_file()
         .await
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let file = tokio::fs::File::open(file.path())
         .await
@@ -76,10 +91,7 @@ pub(crate) async fn choose_organization_logo(
         .await
         .map_err(|error| AppError::message(format!("Could not read the logo: {error}")))?;
     validate_org_logo(&bytes).map_err(AppError::message)?;
-    state
-        .database
-        .set_organization_logo(&org_id, Some(&bytes))?;
-    Ok(true)
+    Ok(Some(bytes))
 }
 
 #[tauri::command(async)]

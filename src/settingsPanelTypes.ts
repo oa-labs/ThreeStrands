@@ -91,6 +91,7 @@ export type GoogleOAuthClientsState = {
   exportOrgCode(clientId: string, orgName?: string): Promise<string>;
   pollSubscription?(orgId: string): Promise<OrgSubscriptionSummary>;
   unsubscribe?(orgId: string): Promise<void>;
+  pickOrganizationLogo?(): Promise<string | null>;
   createManagedChannel?(request: CreateManagedOrgChannelRequest): Promise<ManagedOrgChannelSummary>;
   publishManagedChannel?(
     orgId: string,

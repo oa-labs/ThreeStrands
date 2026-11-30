@@ -1,9 +1,11 @@
 import { Plus } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { AccountMark } from "./AccountMark";
 import type { Account } from "./domain";
 import { GoogleOAuthClientsSection } from "./GoogleOAuthClientsSection";
+import { GoogleSetupImportForm, useGoogleSetupImport } from "./GoogleSetupImport";
 import { ICON_SIZE } from "./iconSizes";
+import { ManagedTeamUpdates, OrganizationSubscription, TeamSetupForm } from "./OrganizationTeamUpdates";
 import { useSettingsOperation } from "./settingsOperations";
 import type { GoogleOAuthClientsState, OrganizationSettingsState } from "./settingsPanelTypes";
 
@@ -17,34 +19,55 @@ export function OrganizationsSettings({
   googleSetup?: GoogleOAuthClientsState;
 }) {
   const { organizations } = settings;
-  const { busy, error, setError, run } = useSettingsOperation();
+  const { busy, error, errorKey, setError, run, runFor } = useSettingsOperation();
   const [newName, setNewName] = useState<string | null>(null);
+  const [teamSetupTarget, setTeamSetupTarget] = useState<string | null>(null);
+  const restoreAddFocus = useRef(false);
+  const firstAccountLink = useRef<HTMLSelectElement>(null);
+  const addButton = useCallback((button: HTMLButtonElement | null) => {
+    if (button && restoreAddFocus.current) {
+      button.focus();
+      restoreAddFocus.current = false;
+    }
+  }, []);
+  const setupImport = useGoogleSetupImport(googleSetup);
+  const createManagedChannel = googleSetup?.createManagedChannel;
   const [removingOrgId, setRemovingOrgId] = useState<string | null>(null);
   const organizationByAccount = new Map(
     organizations.flatMap((org) => org.mailAccounts.map((email) => [email, org.orgId] as const)),
   );
 
   return (
-    <section className="settings-section accounts-manager" aria-label="Organizations">
-      <div className="accounts-manager-header">
+    <section className="settings-section accounts-manager organizations-settings" aria-label="Organizations">
+      <div className="accounts-manager-header organizations-header">
         <div>
           <h3>Your Organizations</h3>
-          <p className="settings-hint">Use a join code from your administrator or add an organization to group your work accounts.</p>
+          {organizations.length === 0 ? <p className="settings-hint">No organizations added yet.</p> : null}
+          <p className="settings-hint">
+            {googleSetup ? "Have a code from your administrator? Enter it here. " : ""}
+            Add an organization to group work mail accounts on this device.
+          </p>
         </div>
-        <button type="button" className="btn settings-add-account" disabled={busy}
-          aria-expanded={newName !== null} onClick={() => {
-            setError(null);
-            setNewName(newName === null ? "" : null);
-          }}
-        >
-          <Plus size={ICON_SIZE.md} />Add Organization…
-        </button>
+        <div className="organization-entry-actions">
+          {googleSetup ? (
+            <button type="button" className={organizations.length === 0 ? "btn btn-primary" : "btn"}
+              disabled={setupImport.busy || setupImport.flow?.step === "review"}
+              aria-expanded={setupImport.flow?.source === "code"}
+              onClick={setupImport.openCode}
+            >Enter Join Code…</button>
+          ) : null}
+          {newName === null ? (
+            <button ref={addButton} type="button" className="btn" disabled={busy} onClick={() => setNewName("")}>
+              <Plus size={ICON_SIZE.md} />Add Organization…
+            </button>
+          ) : null}
+        </div>
       </div>
       {newName !== null ? (
-        <form className="oauth-client-picker" onSubmit={(event) => {
+        <form className="oauth-client-picker oauth-client-stage" onSubmit={(event) => {
           event.preventDefault();
           if (!newName.trim()) return;
-          run(async () => {
+          runFor("add", async () => {
             await settings.add(newName);
             setNewName(null);
           });
@@ -57,16 +80,34 @@ export function OrganizationsSettings({
             <button type="submit" className="btn btn-primary" disabled={busy || !newName.trim()}>Add Organization</button>
             <button type="button" className="btn" disabled={busy} onClick={() => {
               setError(null);
+              restoreAddFocus.current = true;
               setNewName(null);
             }}>Cancel</button>
           </div>
+          {error && errorKey === "add" ? <p className="form-error" role="alert">{error}</p> : null}
         </form>
+      ) : null}
+      {googleSetup ? <GoogleSetupImportForm source="code" setupImport={setupImport} /> : null}
+      {setupImport.joined ? (
+        <div className="organization-join-result">
+          <p className="settings-hint" role="status">
+            Team updates are on.{accounts.length === 0 ? " Connect a work account in Mail Accounts to link it to your organization." : ""}
+          </p>
+          {accounts.length > 0 && organizations.length > 0 ? (
+            <button type="button" className="btn btn-sm" onClick={() => firstAccountLink.current?.focus()}>
+              Link Mail Accounts
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {organizations.length > 0 ? (
         <ul className="oauth-clients-list">
           {organizations.map((org) => {
             const canEdit = org.managesUpdates || !org.receivesUpdates;
-            const receiving = org.receivesUpdates && !org.managesUpdates;
+            const local = !org.managesUpdates && !org.receivesUpdates;
+            const isSettingUp = teamSetupTarget === org.orgId;
+            const managed = googleSetup?.managedChannels?.find((channel) => channel.orgId === org.orgId);
+            const subscription = googleSetup?.subscriptions?.find((sub) => sub.orgId === org.orgId);
             const calendarAccounts = new Set(googleSetup?.clients
               .filter((client) => client.orgId === org.orgId)
               .flatMap((client) => client.calendarAccounts));
@@ -80,13 +121,13 @@ export function OrganizationsSettings({
                   <div>
                     <strong>{org.orgName}</strong>
                     <div className="oauth-client-row-usage">
-                      {org.managesUpdates ? "You manage team updates" : receiving ? "Receives team updates" : "Set up on this device"}
+                      {org.managesUpdates ? "You manage team updates" : org.receivesUpdates ? "Receives team updates" : "Local organization"}
                     </div>
                     <div className="oauth-client-row-usage">
                       {linkedMail.length > 0 ? `Mail · ${linkedMail.join(", ")}` : "No linked mail accounts"}
                     </div>
                     {org.managesUpdates ? (
-                      <div className="oauth-client-row-usage">Save a team update below to share logo changes.</div>
+                      <div className="oauth-client-row-usage">Publish a team update to share logo changes.</div>
                     ) : null}
                     {calendarAccounts.size > 0 ? (
                       <div className="oauth-client-row-usage">Calendar · {[...calendarAccounts].join(", ")}</div>
@@ -95,18 +136,29 @@ export function OrganizationsSettings({
                 </div>
                 {canEdit ? (
                   <div className="oauth-client-row-actions">
-                    <button type="button" className="btn btn-sm" disabled={busy}
+                    {local && createManagedChannel ? (
+                      <button type="button" className="btn btn-sm"
+                        aria-label={`Set Up Team Updates for ${org.orgName}…`}
+                        aria-expanded={isSettingUp}
+                        disabled={busy || teamSetupTarget !== null}
+                        onClick={() => {
+                          setRemovingOrgId(null);
+                          setTeamSetupTarget(org.orgId);
+                        }}
+                      >Set Up Team Updates…</button>
+                    ) : null}
+                    {!isSettingUp ? <button type="button" className="btn btn-sm" disabled={busy}
                       aria-label={`${org.logoDataUrl ? "Change" : "Choose"} logo for ${org.orgName}`}
                       title="Choose a PNG up to 128 KB and 512 × 512 pixels"
                       onClick={() => run(() => settings.chooseLogo(org.orgId))}
-                    >{org.logoDataUrl ? "Change Logo…" : "Choose Logo…"}</button>
-                    {org.logoDataUrl ? (
+                    >{org.logoDataUrl ? "Change Logo…" : "Choose Logo…"}</button> : null}
+                    {org.logoDataUrl && !isSettingUp ? (
                       <button type="button" className="btn btn-sm" disabled={busy}
                         aria-label={`Remove logo for ${org.orgName}`}
                         onClick={() => run(() => settings.removeLogo(org.orgId))}
                       >Remove Logo</button>
                     ) : null}
-                    {!org.managesUpdates && removingOrgId !== org.orgId ? (
+                    {local && !isSettingUp && removingOrgId !== org.orgId ? (
                       <button type="button" className="btn btn-sm" disabled={busy}
                         aria-label={`Remove organization ${org.orgName}`}
                         onClick={() => setRemovingOrgId(org.orgId)}
@@ -114,7 +166,14 @@ export function OrganizationsSettings({
                     ) : null}
                   </div>
                 ) : null}
-                {canEdit && !org.managesUpdates && removingOrgId === org.orgId ? (
+                {googleSetup && createManagedChannel && isSettingUp ? (
+                  <TeamSetupForm organization={org} clients={googleSetup.clients}
+                    onPickLogo={googleSetup.pickOrganizationLogo} onSave={createManagedChannel}
+                    onClose={() => setTeamSetupTarget(null)} />
+                ) : null}
+                {googleSetup && managed ? <ManagedTeamUpdates channel={managed} settings={googleSetup} /> : null}
+                {googleSetup && subscription ? <OrganizationSubscription subscription={subscription} settings={googleSetup} /> : null}
+                {canEdit && local && removingOrgId === org.orgId ? (
                   <div className="oauth-org-code-panel">
                     <p className="settings-hint">Remove {org.orgName} and its mail account links from this device?</p>
                     <div className="oauth-client-picker-actions">
@@ -131,14 +190,27 @@ export function OrganizationsSettings({
           })}
         </ul>
       ) : null}
+      {googleSetup && createManagedChannel ? (
+        <div className="organization-admin-setup">
+          {teamSetupTarget === "" ? (
+            <TeamSetupForm clients={googleSetup.clients} onPickLogo={googleSetup.pickOrganizationLogo}
+              onSave={createManagedChannel} onClose={() => setTeamSetupTarget(null)} />
+          ) : (
+            <button type="button" className="btn btn-sm" disabled={teamSetupTarget !== null} onClick={() => setTeamSetupTarget("")}>
+              Create Managed Organization…
+            </button>
+          )}
+        </div>
+      ) : null}
       {organizations.length > 0 && accounts.length > 0 ? (
         <div className="org-channels-subsection">
           <h4>Mail Account Links</h4>
           <p className="settings-hint">A linked mail account uses its organization’s logo in the sidebar and Mail Accounts.</p>
-          {accounts.map((account) => (
+          {accounts.map((account, index) => (
             <label className="organization-account-link" key={account.email}>
               <span>{account.email}</span>
               <select
+                ref={index === 0 ? firstAccountLink : undefined}
                 aria-label={`Organization for ${account.email}`}
                 disabled={busy}
                 value={organizationByAccount.get(account.email) ?? ""}
@@ -154,26 +226,13 @@ export function OrganizationsSettings({
           ))}
         </div>
       ) : null}
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {error && errorKey !== "add" ? <p className="form-error" role="alert">{error}</p> : null}
       {googleSetup ? (
         <GoogleOAuthClientsSection
-          organizations={organizations}
-          clients={googleSetup.clients}
-          subscriptions={googleSetup.subscriptions}
-          managedChannels={googleSetup.managedChannels}
-          onPickFile={googleSetup.pickFile}
-          onStageOrgCode={googleSetup.stageOrgCode}
-          onSaveStaged={googleSetup.saveStaged}
-          onCancelStaged={googleSetup.cancelStaged}
-          onRename={googleSetup.rename}
-          onDelete={googleSetup.remove}
-          onExportOrgCode={googleSetup.exportOrgCode}
-          onPollSubscription={googleSetup.pollSubscription}
-          onUnsubscribe={googleSetup.unsubscribe}
-          onCreateManagedChannel={googleSetup.createManagedChannel}
-          onPublishManagedChannel={googleSetup.publishManagedChannel}
-          onExportManagedJoinCode={googleSetup.exportManagedJoinCode}
-          onDeleteManagedChannel={googleSetup.deleteManagedChannel}
+          settings={googleSetup}
+          importBusy={setupImport.busy || setupImport.flow?.step === "review"}
+          onImport={setupImport.pickFile}
+          importForm={<GoogleSetupImportForm source="file" setupImport={setupImport} />}
         />
       ) : null}
     </section>

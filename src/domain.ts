@@ -1599,6 +1599,7 @@ export type ManagedOrgChannelSummary = {
 export type CreateManagedOrgChannelRequest = {
   orgId?: string;
   orgName: string;
+  logoPngBase64?: string;
   clientIds: string[];
   encrypted: boolean;
   sourceKind: "https" | "folder" | "s3";

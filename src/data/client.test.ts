@@ -375,8 +375,12 @@ describe("native inbox-assistants contract", () => {
     await client.pollOrgSubscriptionNow("org-1");
     await client.unsubscribeOrgChannel("org-1");
     await client.listManagedOrgChannels();
+    vi.mocked(invoke).mockResolvedValueOnce("c3ludGhldGlj");
+    const logoPngBase64 = await client.pickOrganizationLogo();
+    expect(logoPngBase64).toBe("c3ludGhldGlj");
     await client.createManagedOrgChannel({
       orgName: "Acme",
+      logoPngBase64: logoPngBase64 ?? undefined,
       clientIds: ["c1"],
       encrypted: true,
       sourceKind: "https",
@@ -394,11 +398,13 @@ describe("native inbox-assistants contract", () => {
       ["poll_org_subscription_now", { orgId: "org-1" }],
       ["unsubscribe_org_channel", { orgId: "org-1" }],
       ["list_managed_org_channels", undefined],
+      ["pick_organization_logo", undefined],
       [
         "create_managed_org_channel",
         {
           request: {
             orgName: "Acme",
+            logoPngBase64: "c3ludGhldGlj",
             clientIds: ["c1"],
             encrypted: true,
             sourceKind: "https",
