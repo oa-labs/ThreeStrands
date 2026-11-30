@@ -286,7 +286,7 @@ pub(crate) async fn test_and_save_imap_account(
     // Store the password in the keychain under the account's address. The
     // IMAP setup path does NOT go through `require_oauth_credential`:
     // `AccountAuth::credential()` has been OAuth-optional since Phase 1 Slice 2.
-    let _guard = state.correspondence.gate.lock().await;
+    let _guard = state.correspondence.gate.write().await;
     let auth = state
         .auth_config
         .mail_account(MailProviderKind::Imap, &request.email)?;
@@ -943,7 +943,7 @@ pub(crate) async fn update_imap_connection(
     let auth = state
         .auth_config
         .mail_account(MailProviderKind::Imap, &email)?;
-    let _guard = state.correspondence.gate.lock().await;
+    let _guard = state.correspondence.gate.write().await;
     let service = state
         .accounts
         .lock()
@@ -1011,7 +1011,7 @@ async fn remove_account_internal(
     app: tauri::AppHandle,
     remove_catalog: bool,
 ) -> AppResult<()> {
-    let _guard = state.correspondence.gate.lock().await;
+    let _guard = state.correspondence.gate.write().await;
     let provider = catalogued_mail_provider(&state.database, &email)?;
     let mail_client_id = state.database.account_oauth_client_id(&email)?;
     let calendar_client_id = state.database.calendar_account_oauth_client_id(&email)?;
@@ -1264,7 +1264,7 @@ pub(crate) async fn reconnect_account(
         )?;
         authorize_interactively(&state, new_auth.require_oauth_credential()?).await?;
 
-        let _guard = state.correspondence.gate.lock().await;
+        let _guard = state.correspondence.gate.write().await;
         let old_service = state
             .accounts
             .lock()

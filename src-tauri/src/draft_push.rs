@@ -809,7 +809,7 @@ pub(crate) mod tests {
                 database: Arc::new(database),
                 accounts: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
                 root: root.path().to_path_buf(),
-                gate: Arc::new(tokio::sync::Mutex::new(())),
+                gate: Arc::new(tokio::sync::RwLock::new(())),
                 edits: Arc::new(tokio::sync::Mutex::new(())),
                 scheduling: Arc::new(tokio::sync::Mutex::new(())),
                 draft_pushes: Arc::new(tokio::sync::Mutex::new(())),

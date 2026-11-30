@@ -632,7 +632,7 @@ async fn a_tick_fails_sends_whose_account_was_removed_on_another_device() {
         )
         .unwrap();
 
-    service.tick().await.unwrap();
+    service.due_deliveries().await.unwrap();
 
     let outbox = db.outbox().unwrap();
     let state_of = |id: &str| outbox.iter().find(|o| o.id == id).unwrap().state.clone();
@@ -643,7 +643,7 @@ async fn a_tick_fails_sends_whose_account_was_removed_on_another_device() {
 
     // Adding the account back must not revive the failed sends.
     db.adopt_account("gone@example.com").unwrap();
-    service.tick().await.unwrap();
+    service.due_deliveries().await.unwrap();
     let outbox = db.outbox().unwrap();
     assert_eq!(
         outbox
@@ -1014,7 +1014,7 @@ mod reconciliation {
                 if resolved.state != "uncertain" {
                     // Terminal outcomes must bypass provider access on later checks.
                     service.reconcile(&item.id).await.unwrap();
-                    service.tick().await.unwrap();
+                    service.due_deliveries().await.unwrap();
                     assert_eq!(
                         service.database.outbox().unwrap().remove(0).state,
                         resolved.state
@@ -1035,9 +1035,11 @@ mod prepare_failures {
         models::Label,
         provider::{
             Delivery, DeliveryReceipt, LabelModel, MailFetch, MailMutate, MailSend, MailSync,
-            ProviderCapabilities, ProviderError, ProviderResult, SyncBatch, SyncCursor, ThreadPage,
+            ProviderCapabilities, ProviderError, ProviderResult, SentCopyRequest, SentCopyStep,
+            SyncBatch, SyncCursor, ThreadPage,
         },
     };
+    use futures::FutureExt;
 
     /// What the fake provider's `prepare_delivery` should do.
     #[derive(Clone)]
@@ -1047,6 +1049,20 @@ mod prepare_failures {
         Succeed(SendResult),
         /// Fail with the given error (no permit handed out).
         Fail(fn() -> ProviderError),
+        Wait(Arc<ServerWait>),
+    }
+
+    #[derive(Default)]
+    struct ServerWait {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    impl ServerWait {
+        async fn wait(&self) {
+            self.started.notify_one();
+            self.release.notified().await;
+        }
     }
 
     /// What the handed-out permit's `send_once` returns.
@@ -1114,6 +1130,12 @@ mod prepare_failures {
                     Ok(Box::new(ScriptedPermit { result: *result }))
                 }
                 PrepareBehaviour::Fail(make) => Err(make()),
+                PrepareBehaviour::Wait(wait) => {
+                    wait.wait().await;
+                    Ok(Box::new(ScriptedPermit {
+                        result: SendResult::Accepted,
+                    }))
+                }
             }
         }
         async fn find_sent_copy(
@@ -1498,6 +1520,7 @@ mod prepare_failures {
     struct AccountFakeSender {
         identity: String,
         inner: FakeSender,
+        sent_copy_wait: Option<Arc<ServerWait>>,
     }
 
     #[async_trait::async_trait]
@@ -1521,6 +1544,14 @@ mod prepare_failures {
             thread_id: &str,
         ) -> ProviderResult<Option<DeliveryReceipt>> {
             self.inner.find_sent_copy(message_id, thread_id).await
+        }
+        async fn save_sent_copy(&self, _: &SentCopyRequest) -> ProviderResult<SentCopyStep> {
+            self.sent_copy_wait
+                .as_ref()
+                .expect("unexpected Sent copy")
+                .wait()
+                .await;
+            Ok(SentCopyStep::Done)
         }
     }
 
@@ -1592,51 +1623,25 @@ mod prepare_failures {
         }
     }
 
+    fn fake_account(
+        account: &str,
+        behaviour: PrepareBehaviour,
+        sent_copy_wait: Option<Arc<ServerWait>>,
+    ) -> Arc<dyn MailProvider> {
+        Arc::new(AccountFakeSender {
+            identity: account.into(),
+            inner: FakeSender { behaviour },
+            sent_copy_wait,
+        })
+    }
+
     #[tokio::test]
-    async fn one_failed_outbox_item_does_not_stop_other_items_or_accounts_in_tick() {
+    async fn one_failed_outbox_item_does_not_stop_other_items_for_the_account() {
         let service = service();
         let broken_item = ready_item(&service);
-        let same_account_healthy = ready_item(&service);
+        let healthy = ready_item(&service);
 
-        let mut other_draft = service
-            .database
-            .create_draft("new", None, "second@example.com", &[])
-            .unwrap();
-        other_draft.to = "Jane <jane@example.com>".into();
-        other_draft.subject = "Hello".into();
-        other_draft.body = "Other account".into();
-        other_draft.from = Some("second@example.com".into());
-        let saved_other = service.database.save_draft(other_draft).unwrap();
-        let other_item = service
-            .database
-            .queue(
-                &saved_other.id,
-                saved_other.revision,
-                false,
-                &[],
-                None,
-                &service.root,
-            )
-            .unwrap();
-        service
-            .database
-            .test_connection()
-            .unwrap()
-            .execute(
-                "UPDATE outbox_messages SET state='ready', deadline=?2 WHERE id=?1",
-                params![other_item.id, unix_millis() - 1],
-            )
-            .unwrap();
-        let other_item = service
-            .database
-            .outbox()
-            .unwrap()
-            .into_iter()
-            .find(|o| o.id == other_item.id)
-            .unwrap();
-
-        // Removing the broken row from the database forces `send_due_item` ->
-        // `outbox_raw` to return `Err`, reproducing a per-item tick error.
+        // Removing the broken row forces `outbox_raw` to fail before dispatch.
         service
             .database
             .test_connection()
@@ -1644,26 +1649,156 @@ mod prepare_failures {
             .execute("DELETE FROM outbox_messages WHERE id=?1", [&broken_item.id])
             .unwrap();
 
-        let mut by_account = std::collections::HashMap::new();
-        by_account.insert(
-            "you@example.com".to_string(),
-            vec![broken_item, same_account_healthy.clone()],
-        );
-        by_account.insert("second@example.com".to_string(), vec![other_item.clone()]);
-
         service
-            .process_due_accounts(by_account, Some(""), |account| async move {
-                Ok(Arc::new(AccountFakeSender {
-                    identity: account,
-                    inner: FakeSender {
-                        behaviour: PrepareBehaviour::Succeed(SendResult::Accepted),
-                    },
-                }) as Arc<dyn MailProvider>)
-            })
+            .process_due_account(
+                vec![broken_item, healthy.clone()],
+                None,
+                Ok(fake_account(
+                    "you@example.com",
+                    PrepareBehaviour::Succeed(SendResult::Accepted),
+                    None,
+                )),
+            )
             .await;
+        assert_eq!(state_of(&service, &healthy.id), "sent");
+    }
 
-        assert_eq!(state_of(&service, &same_account_healthy.id), "sent");
-        assert_eq!(state_of(&service, &other_item.id), "sent");
+    fn ready_on_account(service: &Correspondence, account: &str) -> OutboxItem {
+        let db = &service.database;
+        let mut draft = db.create_draft("new", None, account, &[]).unwrap();
+        draft.to = "reader@example.com".into();
+        draft.subject = "Delivery check".into();
+        draft.body = "Test message".into();
+        draft.from = Some(account.into());
+        let draft = db.save_draft(draft).unwrap();
+        let item = db
+            .queue(&draft.id, draft.revision, false, &[], None, &service.root)
+            .unwrap();
+        db.test_connection()
+            .unwrap()
+            .execute(
+                "UPDATE outbox_messages SET deadline=?2 WHERE id=?1",
+                params![item.id, unix_millis() - 1],
+            )
+            .unwrap();
+        db.outbox_item(&item.id).unwrap()
+    }
+
+    async fn wait_for_state(service: &Correspondence, id: &str, state: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            while state_of(service, id) != state {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("Expected {state}, got {}", state_of(service, id)));
+    }
+
+    #[tokio::test]
+    async fn due_sends_keep_moving_during_a_stalled_sent_copy_and_another_accounts_smtp() {
+        let service = service();
+        let slow_copy = Arc::new(ServerWait::default());
+        let slow_smtp = Arc::new(ServerWait::default());
+        let accounts = [
+            ("first@example.com", crate::models::MailProviderKind::Imap),
+            ("smtp@example.com", crate::models::MailProviderKind::Imap),
+            ("third@example.com", crate::models::MailProviderKind::Imap),
+            ("fourth@example.com", crate::models::MailProviderKind::Imap),
+            ("you@example.com", crate::models::MailProviderKind::Gmail),
+        ];
+        let providers: HashMap<_, _> = accounts
+            .into_iter()
+            .map(|(address, kind)| {
+                service.database.adopt_mail_account(address, kind).unwrap();
+                let behaviour = if address == "smtp@example.com" {
+                    PrepareBehaviour::Wait(slow_smtp.clone())
+                } else {
+                    PrepareBehaviour::Succeed(SendResult::Accepted)
+                };
+                let copy_wait = (address == "first@example.com").then(|| slow_copy.clone());
+                (address, fake_account(address, behaviour, copy_wait))
+            })
+            .collect();
+        let providers = Arc::new(providers);
+
+        let older = ready_on_account(&service, "first@example.com");
+        let at = unix_millis();
+        service
+            .dispatch_due(&older, at, true, |_, _| async {
+                Ok(DeliveryReceipt {
+                    provider_message_id: "older-accepted".into(),
+                    thread_id: None,
+                })
+            })
+            .await
+            .unwrap();
+        service
+            .database
+            .test_connection()
+            .unwrap()
+            .execute(
+                "UPDATE outbox_messages SET sent_copy_next_at=?2 WHERE id=?1",
+                params![older.id, at],
+            )
+            .unwrap();
+        let smtp = ready_on_account(&service, "smtp@example.com");
+
+        let worker = tokio::spawn({
+            let service = service.clone();
+            async move {
+                service
+                    .run_with(move |account| {
+                        let provider = providers.get(account.as_str()).cloned();
+                        async move { provider.ok_or_else(|| "Unknown account".into()) }
+                    })
+                    .await;
+            }
+        });
+        let started = std::time::Duration::from_secs(5);
+        tokio::time::timeout(started, slow_copy.started.notified())
+            .await
+            .unwrap();
+        tokio::time::timeout(started, slow_smtp.started.notified())
+            .await
+            .unwrap();
+
+        // Queue these only after both server operations have started. They
+        // must be picked up by a later round while both earlier jobs still wait.
+        let later = [
+            ready_on_account(&service, "first@example.com"),
+            ready_on_account(&service, "third@example.com"),
+            ready_on_account(&service, "fourth@example.com"),
+            ready_on_account(&service, "you@example.com"),
+        ];
+        for item in &later {
+            wait_for_state(&service, &item.id, "sent").await;
+        }
+        assert_eq!(state_of(&service, &smtp.id), "undo_pending");
+        let copy_status = || {
+            service
+                .database
+                .outbox_item(&older.id)
+                .unwrap()
+                .sent_copy
+                .unwrap()
+                .state
+        };
+        assert_eq!(copy_status(), "pending");
+        // No second worker should be preparing the first message in parallel
+        // after the scheduler has seen it due again.
+        assert!(slow_smtp.started.notified().now_or_never().is_none());
+
+        slow_smtp.release.notify_one();
+        slow_copy.release.notify_one();
+        wait_for_state(&service, &smtp.id, "sent").await;
+        tokio::time::timeout(started, async {
+            while copy_status() != "done" {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        worker.abort();
     }
 
     #[test]
@@ -2170,7 +2305,10 @@ mod sent_copy_jobs {
         let service = service();
         let at = unix_millis();
         seed_job(&service, "j1", "ghost@example.com", "pending", 0, at - 1, 0);
-        service.process_sent_copy_jobs(at).await.unwrap();
+        service
+            .process_sent_copy_jobs_with(at, |_| async { None })
+            .await
+            .unwrap();
         let row = job_row(&service, "j1");
         assert_eq!(row.1.as_deref(), Some("pending"), "unchanged");
         assert_eq!(row.2, 0, "no attempt counted");
@@ -2182,11 +2320,6 @@ mod sent_copy_jobs {
 
     #[tokio::test]
     async fn a_due_job_is_processed_even_with_no_sendable_outbox_items() {
-        // tick() runs process_sent_copy_jobs BEFORE the no-sendable early
-        // return. Seed a real 'sent' row carrying a due job (via a dispatched
-        // send so its payload is a valid Draft), on an UNREGISTERED account
-        // so the job is only skipped — then tick() must still run cleanly and
-        // reach the processor rather than short-circuit on the early return.
         let service = service();
         let item = ready_item(&service);
         let at = unix_millis();
@@ -2199,22 +2332,44 @@ mod sent_copy_jobs {
             })
             .await
             .unwrap();
-        // Make the job due now and point it at an account with no provider.
         service
             .database
             .test_connection()
             .unwrap()
             .execute(
-                "UPDATE outbox_messages SET account='ghost@example.com', sent_copy_next_at=?2 WHERE id=?1",
-                params![item.id, at - 1],
+                "UPDATE outbox_messages SET sent_copy_next_at=?2 WHERE id=?1",
+                params![item.id, at],
             )
             .unwrap();
-        // No sendable items remain (the only row is 'sent'); tick must still
-        // run cleanly, which it can only do by reaching the processor.
-        service.tick().await.unwrap();
-        // The job is unchanged (provider unavailable), proving the processor
-        // ran despite there being nothing to send.
-        assert_eq!(job_row(&service, &item.id).1.as_deref(), Some("pending"));
+        assert!(service
+            .due_deliveries()
+            .await
+            .unwrap()
+            .by_account
+            .is_empty());
+
+        let provider = Arc::new(JobProvider::new(vec![JobAnswer::Done]));
+        let worker = tokio::spawn({
+            let service = service.clone();
+            let provider = provider.clone();
+            async move {
+                service
+                    .run_with(move |_| {
+                        let provider = provider.clone();
+                        async move { Ok(provider as Arc<dyn MailProvider>) }
+                    })
+                    .await;
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while job_row(&service, &item.id).1.as_deref() != Some("done") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(provider.save_calls.load(Ordering::SeqCst), 1);
+        worker.abort();
     }
 
     #[tokio::test]
@@ -3407,7 +3562,7 @@ fn service() -> Correspondence {
         database: Arc::new(database()),
         accounts: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         root: PathBuf::from("/unused"),
-        gate: Arc::new(tokio::sync::Mutex::new(())),
+        gate: Arc::new(tokio::sync::RwLock::new(())),
         edits: Arc::new(tokio::sync::Mutex::new(())),
         scheduling: Arc::new(tokio::sync::Mutex::new(())),
         draft_pushes: Arc::new(tokio::sync::Mutex::new(())),

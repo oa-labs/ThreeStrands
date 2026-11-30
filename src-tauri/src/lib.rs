@@ -1220,7 +1220,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         database: database.clone(),
         accounts: accounts.clone(),
         root,
-        gate: Arc::new(tokio::sync::Mutex::new(())),
+        gate: Arc::new(tokio::sync::RwLock::new(())),
         edits: Arc::new(tokio::sync::Mutex::new(())),
         scheduling: Arc::new(tokio::sync::Mutex::new(())),
         draft_pushes: Arc::new(tokio::sync::Mutex::new(())),

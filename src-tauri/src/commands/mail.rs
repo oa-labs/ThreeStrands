@@ -64,7 +64,7 @@ pub(crate) async fn finish_exit(
         state.agent_runner.shutdown().await,
     );
     // Do not terminate while a provider request is awaiting acknowledgement.
-    let _send_guard = state.correspondence.gate.lock().await;
+    let _send_guard = state.correspondence.gate.write().await;
     state
         .exiting
         .store(true, std::sync::atomic::Ordering::SeqCst);
