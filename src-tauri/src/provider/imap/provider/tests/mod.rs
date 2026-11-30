@@ -1813,9 +1813,12 @@ async fn inbox_is_published_before_folders_and_cancelled_history_resumes_from_it
         .get_mut("Trash")
         .unwrap()
         .search_stalls = false;
-    assert!(crate::sync::sync_folders_with(db, ACCOUNT, &provider)
-        .await
-        .unwrap());
+    assert!(
+        crate::sync::sync_folders_with(db, ACCOUNT, &provider)
+            .await
+            .unwrap()
+            .changed
+    );
     assert_eq!(db.list_all_mail(Some(ACCOUNT)).unwrap().len(), 4);
     assert!(store.sent_backfill_low_uid("Sent").unwrap().is_none());
     assert_eq!(server.lock().unwrap().counts("Sent").1, 2);

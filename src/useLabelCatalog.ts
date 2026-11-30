@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import type { Account, Label } from "./domain";
 import { mailClient } from "./data/client";
-import { useMailSyncActivity } from "./useMailSyncActivity";
 
 /**
  * Pause before each background account's catalog is warmed. Accounts are
@@ -41,9 +41,14 @@ export function useLabelCatalog(
     }
   }, []);
 
-  // LIST can discover folders after startup, including on a sync with no
-  // new messages. Refresh on every account's finish, not just unread changes.
-  useMailSyncActivity((accountId) => { void refreshLabels(accountId); });
+  // Mailbox discovery and label edits emit this. A quiet poll does not.
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    const unlisten = listen<string>("labels-changed", (event) => {
+      void refreshLabels(event.payload);
+    });
+    return () => { void unlisten.then((stop) => stop()); };
+  }, [refreshLabels]);
   useEffect(() => {
     if (labelTargetAccountId) void refreshLabels(labelTargetAccountId);
   }, [labelTargetAccountId, refreshLabels]);

@@ -3,6 +3,15 @@ import { SAVED_VIEW_PREFIX } from "./mailViews";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { MailboxKind } from "./commands";
+import {
+  mailChangeAffectsMailbox,
+  mailChangeAffectsMailboxUnreadCounts,
+  mailChangeAffectsUnreadCounts,
+  createMailEventCoalescer,
+  mergeMailChanged,
+  normalizeMailChanged,
+  type MailChangedEvent,
+} from "./mailChange";
 import type { SearchReport, Thread } from "./domain";
 import { mailClient } from "./data/client";
 import { searchStatusMessage } from "./searchStatusCopy";
@@ -95,7 +104,18 @@ export function useMailboxThreads({
     return mailClient.listThreadsPage(accountId, offset, SEARCH_PAGE_SIZE);
   }, [activeSplitInboxId]);
 
-  const loadThreads = useCallback(async (search: string, accountOverride?: string | null, mailboxOverride?: MailboxKind) => {
+  /**
+   * Reloads the visible page and, by default, the unread badges, since most
+   * callers changed mail themselves. The background-event flush passes
+   * `refreshCounts: false` because it refreshes only the badges its event
+   * touched.
+   */
+  const loadThreads = useCallback(async (
+    search: string,
+    accountOverride?: string | null,
+    mailboxOverride?: MailboxKind,
+    { refreshCounts = true }: { refreshCounts?: boolean } = {},
+  ) => {
     const requestId = ++threadsRequest.current;
     const box = mailboxOverride ?? mailbox;
     if (box === "drafts" || box === "outbox" || (box === "split" && !activeSplitInboxId)) {
@@ -120,8 +140,10 @@ export function useMailboxThreads({
       setMailboxError("");
       setThreads(page.threads);
       setHasMoreResults(page.hasMore);
-      refreshUnreadCounts();
-      refreshMailboxUnreadCounts();
+      if (refreshCounts) {
+        refreshUnreadCounts();
+        refreshMailboxUnreadCounts();
+      }
       setSelectedId((current) =>
         current && (page.threads.some((thread) => thread.id === current) || contextOpenedThreadRef.current === current)
           ? current
@@ -230,29 +252,52 @@ export function useMailboxThreads({
   // from, even though the header already reflects the new view.
   const loadThreadsRef = useRef(loadThreads);
   loadThreadsRef.current = loadThreads;
-  // Background accounts keep polling Gmail while a different account is
-  // active in the UI; without this, their sidebar badge only catches up to
-  // what the backend already knows the next time the mailbox reloads (e.g.
-  // switching into that account). The active account's Inbox badge and
-  // visible thread list need the same treatment, or a long-idle-but-focused
-  // session can silently accumulate unread mail with no on-screen change
-  // until some unrelated action (e.g. sending mail) happens to reload the
-  // mailbox.
+  const mailboxRef = useRef(mailbox);
+  mailboxRef.current = mailbox;
+  const activeAccountIdRef = useRef(activeAccountId);
+  activeAccountIdRef.current = activeAccountId;
+  const refreshUnreadCountsRef = useRef(refreshUnreadCounts);
+  refreshUnreadCountsRef.current = refreshUnreadCounts;
+  const refreshMailboxUnreadCountsRef = useRef(refreshMailboxUnreadCounts);
+  refreshMailboxUnreadCountsRef.current = refreshMailboxUnreadCounts;
+  // Views that list archived threads: Starred, and an Inbox or split search
+  // over all mail. Mirrors how loadThreads picks its scope.
+  const searchTerm = query.trim() || (mailbox === "split" ? savedQuery.trim() : "");
+  const searchesAllMail = query.trim() ? !inboxOnly : !(mailbox === "split" && savedInboxOnly);
+  const includesArchivedRef = useRef(false);
+  includesArchivedRef.current =
+    (mailbox === "split" && activeSplitInboxId === STARRED_INBOX_ID)
+    || ((mailbox === "inbox" || mailbox === "split") && Boolean(searchTerm) && searchesAllMail);
+  // Background accounts keep polling while a different account is on screen.
+  // A burst of folder batches collapses into one refresh, and a Sent or All
+  // Mail commit does not reload the Inbox the user is reading.
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
-    const unlisten = listen<string>("unread-counts-changed", (event) => {
-      refreshUnreadCounts();
-      refreshMailboxUnreadCounts();
-      // A null activeAccountId is the merged "All accounts" view, which
-      // shows every account's mail, so any account's sync should refresh it.
-      if (activeAccountId === null || event.payload === activeAccountId) {
-        void loadThreadsRef.current(queryRef.current);
+    const pending = new Map<string, MailChangedEvent>();
+    const flush = () => {
+      const batch = [...pending.values()];
+      pending.clear();
+      if (batch.some(mailChangeAffectsUnreadCounts)) refreshUnreadCountsRef.current();
+      if (batch.some(mailChangeAffectsMailboxUnreadCounts)) refreshMailboxUnreadCountsRef.current();
+      const active = activeAccountIdRef.current;
+      const box = mailboxRef.current;
+      const includesArchived = includesArchivedRef.current;
+      if (batch.some((change) => (active === null || change.accountId === active) && mailChangeAffectsMailbox(change, box, { includesArchived }))) {
+        void loadThreadsRef.current(queryRef.current, undefined, undefined, { refreshCounts: false });
       }
+    };
+    const coalescer = createMailEventCoalescer(flush);
+    const unlisten = listen<MailChangedEvent | string>("unread-counts-changed", (event) => {
+      const change = normalizeMailChanged(event.payload);
+      const previous = pending.get(change.accountId);
+      pending.set(change.accountId, previous ? mergeMailChanged(previous, change) : change);
+      coalescer.schedule();
     });
     return () => {
+      coalescer.cancel();
       void unlisten.then((fn) => fn());
     };
-  }, [refreshUnreadCounts, refreshMailboxUnreadCounts, activeAccountId]);
+  }, []);
 
   const loadMoreResults = useCallback(async () => {
     const trimmed = (query || savedQuery).trim();

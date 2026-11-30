@@ -10,6 +10,7 @@ use crate::models::{
     ThreadPage,
 };
 use chrono::Utc;
+use rusqlite::types::ToSql;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 
@@ -24,6 +25,44 @@ pub(super) const INBOX_FILTER: &str = "archived = 0 AND trashed = 0 AND NOT EXIS
 /// The Inbox orders by what others sent; the other folders by latest activity.
 const RECEIVED_ORDER: &str = "last_received_at DESC";
 const LATEST_ORDER: &str = "last_message_at DESC";
+
+/// Which visible mailboxes a set of provider threads currently occupy.
+/// A background folder commit uses this so the Inbox list is left alone
+/// when the committed threads are not in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MailViewFlags {
+    pub inbox: bool,
+    pub sent: bool,
+    pub trash: bool,
+    pub all_mail: bool,
+    pub snoozed: bool,
+}
+
+impl MailViewFlags {
+    pub(crate) fn all() -> Self {
+        Self {
+            inbox: true,
+            sent: true,
+            trash: true,
+            all_mail: true,
+            snoozed: true,
+        }
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self {
+            inbox: self.inbox || other.inbox,
+            sent: self.sent || other.sent,
+            trash: self.trash || other.trash,
+            all_mail: self.all_mail || other.all_mail,
+            snoozed: self.snoozed || other.snoozed,
+        }
+    }
+}
+
+fn viewed(value: Option<i64>) -> bool {
+    value.unwrap_or(0) != 0
+}
 
 pub(super) const THREAD_COLUMNS: &str = "t.id, t.provider_thread_id, t.subject, t.snippet,
     t.participants_json, t.last_message_at, t.unread, t.starred, t.archived,
@@ -168,6 +207,67 @@ impl Database {
         limit: usize,
     ) -> DbResult<ThreadPage> {
         self.list_threads_page_ordered(account_id, SENT_FILTER, LATEST_ORDER, offset, limit)
+    }
+
+    /// Mailboxes that currently show any of `provider_thread_ids`.
+    /// An empty id list matches nothing. Missing rows contribute no flags,
+    /// so a caller that needs "where this thread was before it disappeared"
+    /// has to ask before deleting it.
+    pub(crate) fn mail_view_flags(
+        &self,
+        account_id: &str,
+        provider_thread_ids: &[String],
+    ) -> DbResult<MailViewFlags> {
+        if provider_thread_ids.is_empty() {
+            return Ok(MailViewFlags::default());
+        }
+        self.with_read_connection(|connection| {
+            let mut flags = MailViewFlags::default();
+            for chunk in provider_thread_ids.chunks(400) {
+                let placeholders = (0..chunk.len())
+                    .map(|index| format!("?{}", index + 2))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT
+                        MAX(CASE WHEN archived = 0 AND trashed = 0 AND NOT EXISTS(
+                          SELECT 1 FROM conversation_snoozes s
+                          WHERE s.id = t.id AND json_extract(s.record_json, '$.state') = 'active'
+                        ) THEN 1 ELSE 0 END),
+                        MAX(CASE WHEN trashed = 0 AND EXISTS (
+                          SELECT 1 FROM json_each(t.labels_json) WHERE value = 'SENT'
+                        ) THEN 1 ELSE 0 END),
+                        MAX(CASE WHEN trashed = 1 THEN 1 ELSE 0 END),
+                        MAX(CASE WHEN trashed = 0 THEN 1 ELSE 0 END),
+                        MAX(CASE WHEN EXISTS (
+                          SELECT 1 FROM conversation_snoozes s
+                          WHERE s.id = t.id AND json_extract(s.record_json, '$.state') = 'active'
+                        ) THEN 1 ELSE 0 END)
+                     FROM threads AS t
+                     WHERE account_id = ?1 AND provider_thread_id IN ({placeholders})"
+                );
+                let mut values: Vec<&dyn ToSql> = Vec::with_capacity(chunk.len() + 1);
+                values.push(&account_id);
+                for id in chunk {
+                    values.push(id);
+                }
+                let row = connection.query_row(&sql, values.as_slice(), |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                    ))
+                })?;
+                flags.inbox |= viewed(row.0);
+                flags.sent |= viewed(row.1);
+                flags.trash |= viewed(row.2);
+                flags.all_mail |= viewed(row.3);
+                flags.snoozed |= viewed(row.4);
+            }
+            Ok(flags)
+        })
     }
 
     fn list_threads_where(&self, account_id: Option<&str>, filter: &str) -> DbResult<Vec<Thread>> {

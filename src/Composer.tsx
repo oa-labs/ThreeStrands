@@ -1,6 +1,7 @@
 import { AiCancelButton } from "./AiRequestControls";
 import { hasWritingProfile, useWritingProfiles, writingProfileFor, type WritingProfile } from "./writingProfiles";
 import { listen } from "@tauri-apps/api/event";
+import { createMailEventCoalescer, normalizeMailChanged, type MailChangedEvent } from "./mailChange";
 import { useAiAvailability } from "./useAiAvailability";
 import { draftSignatureSnapshot, type SignatureState } from "./signatures";
 import { SignaturesSettings } from "./SignaturesSettings";
@@ -499,9 +500,15 @@ export const Composer = forwardRef<ComposerHandle, {
     load();
     const onRefresh = (event: Event) => { if (event instanceof CustomEvent && event.detail === account) load(); };
     window.addEventListener("threestrands:sending-identities-changed", onRefresh);
-    const unlisten = "__TAURI_INTERNALS__" in window ? listen<string>("unread-counts-changed", (event) => { if (event.payload === account) load(); }) : null;
+    const coalescer = createMailEventCoalescer(load);
+    const unlisten = "__TAURI_INTERNALS__" in window ? listen<MailChangedEvent | string>("unread-counts-changed", (event) => {
+      const change = normalizeMailChanged(event.payload);
+      if (change.accountId !== account || (!change.inbox && !change.snoozed)) return;
+      coalescer.schedule();
+    }) : null;
     return () => {
       active = false;
+      coalescer.cancel();
       window.removeEventListener("threestrands:sending-identities-changed", onRefresh);
       if (unlisten) void unlisten.then((stop) => stop()).catch(logBackgroundFailure("Sending identity listener"));
     };

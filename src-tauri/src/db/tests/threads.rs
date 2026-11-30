@@ -1,4 +1,5 @@
 use crate::db::test_support::{clear_seed_threads, database, message};
+use crate::db::MailViewFlags;
 use crate::models::ThreadMutation;
 use chrono::Utc;
 
@@ -64,6 +65,47 @@ fn reader_headers_and_a_selected_body_ignore_unrelated_body_blobs() {
         .get_reader_message_body(thread_id, "reader-old")
         .unwrap();
     assert_eq!(legacy_body.body_text, "Legacy text");
+}
+
+#[test]
+fn mail_view_flags_follow_the_mailbox_a_thread_lands_in() {
+    let database = database();
+    clear_seed_threads(&database);
+    let mut inbox = message("in", "inbox-thread", "2026-03-01T00:00:00Z", "hi");
+    inbox.labels = vec!["INBOX".into(), "UNREAD".into()];
+    let mut sent = message("out", "sent-thread", "2026-03-02T00:00:00Z", "sent");
+    sent.labels = vec!["SENT".into()];
+    database
+        .apply_ingested_threads(
+            "acct",
+            &[
+                ("inbox-thread".into(), vec![inbox], vec![]),
+                ("sent-thread".into(), vec![sent], vec![]),
+            ],
+        )
+        .unwrap();
+
+    let sent_only = database
+        .mail_view_flags("acct", &["sent-thread".into()])
+        .unwrap();
+    assert!(!sent_only.inbox);
+    assert!(sent_only.sent);
+    assert!(sent_only.all_mail);
+    assert!(!sent_only.trash);
+    assert!(!sent_only.snoozed);
+
+    let inbox_flags = database
+        .mail_view_flags("acct", &["inbox-thread".into()])
+        .unwrap();
+    assert!(inbox_flags.inbox);
+    assert!(!inbox_flags.sent);
+
+    let both = sent_only.union(inbox_flags);
+    assert!(both.inbox && both.sent && both.all_mail);
+    assert_eq!(
+        database.mail_view_flags("acct", &[]).unwrap(),
+        MailViewFlags::default()
+    );
 }
 
 #[test]

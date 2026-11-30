@@ -4,7 +4,6 @@ import type { Account, Label } from "./domain";
 import { mailClient } from "./data/client";
 import { conversationLabelGroups } from "./labels";
 import { LABEL_WARMUP_STAGGER_MS, useLabelCatalog } from "./useLabelCatalog";
-import type { MailSyncActivityEvent } from "./useMailSyncActivity";
 import { installTauriInternals } from "./test/tauriInternals";
 
 const listenMock = vi.hoisted(() => vi.fn());
@@ -24,17 +23,16 @@ function deferred<T>() {
 }
 
 describe("useLabelCatalog", () => {
-  let emit: (payload: MailSyncActivityEvent) => void;
+  let emitLabelsChanged: (accountId: string) => void;
   const unlisten = vi.fn();
 
   beforeEach(() => {
-    emit = () => {};
+    emitLabelsChanged = () => {};
     installTauriInternals();
-    listenMock.mockImplementation(async (_event: string, handler: (event: { payload: MailSyncActivityEvent }) => void) => {
-      emit = (payload) => handler({ payload });
+    listenMock.mockImplementation(async (event: string, handler: (event: { payload: string }) => void) => {
+      if (event === "labels-changed") emitLabelsChanged = (payload) => handler({ payload });
       return unlisten;
     });
-    vi.spyOn(mailClient, "mailSyncActivity").mockResolvedValue([]);
     vi.spyOn(mailClient, "listLabels").mockResolvedValue([inbox]);
   });
 
@@ -59,10 +57,9 @@ describe("useLabelCatalog", () => {
       .toEqual({ systemLabelNames: ["Inbox"], userLabels: [] });
 
     vi.mocked(mailClient.listLabels).mockResolvedValue([inbox, added]);
-    act(() => emit({ accountId: account, active: true }));
-    expect(mailClient.listLabels).toHaveBeenCalledTimes(1);
-    // A sync finish is enough, even without an unread-counts-changed event.
-    act(() => emit({ accountId: account, active: false }));
+    expect(listenMock).toHaveBeenCalledWith("labels-changed", expect.any(Function));
+    expect(listenMock).not.toHaveBeenCalledWith("mail-sync-activity", expect.any(Function));
+    act(() => emitLabelsChanged(account));
     await waitFor(() => expect(result.current.labelsByAccount[account]).toEqual([inbox, added]));
 
     expect(conversationLabelGroups([inbox.id, added.id], result.current.labelsByAccount[account])).toEqual({
@@ -91,7 +88,7 @@ describe("useLabelCatalog", () => {
     const { result } = renderCatalog();
     await waitFor(() => expect(result.current.labelsByAccount[account]).toEqual([inbox]));
     vi.mocked(mailClient.listLabels).mockResolvedValue([clients]);
-    act(() => emit({ accountId: otherAccount, active: false }));
+    act(() => emitLabelsChanged(otherAccount));
     await waitFor(() => expect(result.current.labelsByAccount[otherAccount]).toEqual([clients]));
     expect(result.current.labelsByAccount[account]).toEqual([inbox]);
     expect(mailClient.listLabels).toHaveBeenLastCalledWith(otherAccount);
@@ -101,13 +98,13 @@ describe("useLabelCatalog", () => {
     const { result, rerender } = renderCatalog();
     await waitFor(() => expect(result.current.labelsByAccount[account]).toEqual([inbox]));
     vi.mocked(mailClient.listLabels).mockRejectedValue(new Error("offline"));
-    await act(async () => emit({ accountId: account, active: false }));
+    await act(async () => emitLabelsChanged(account));
     rerender({ targetAccount: undefined });
     expect(result.current.labelsByAccount[account]).toEqual([inbox]);
     expect(mailClient.listLabels).toHaveBeenCalledTimes(2);
 
     vi.mocked(mailClient.listLabels).mockResolvedValue([inbox, clients]);
-    act(() => emit({ accountId: account, active: false }));
+    act(() => emitLabelsChanged(account));
     await waitFor(() => expect(result.current.labelsByAccount[account]).toEqual([inbox, clients]));
   });
 
@@ -117,7 +114,7 @@ describe("useLabelCatalog", () => {
     const { result } = renderCatalog();
     await waitFor(() => expect(mailClient.listLabels).toHaveBeenCalledTimes(1));
     vi.mocked(mailClient.listLabels).mockResolvedValue([inbox, clients]);
-    act(() => emit({ accountId: account, active: false }));
+    act(() => emitLabelsChanged(account));
     await waitFor(() => expect(result.current.labelsByAccount[account]).toEqual([inbox, clients]));
 
     await act(async () => initial.resolve([inbox]));
@@ -134,7 +131,7 @@ describe("useLabelCatalog", () => {
 
     const stale = deferred<Label[]>();
     vi.mocked(mailClient.listLabels).mockReturnValueOnce(stale.promise);
-    act(() => emit({ accountId: account, active: false }));
+    act(() => emitLabelsChanged(account));
     await act(async () => {
       if (operation === "create") await result.current.createLabel(projects.name);
       if (operation === "rename") await result.current.renameLabel(clients.id, "Customers");
@@ -163,7 +160,7 @@ describe("useLabelCatalog", () => {
     await waitFor(() => expect(result.current.labelsByAccount[account]).toEqual(original));
     const stale = deferred<Label[]>();
     vi.mocked(mailClient.listLabels).mockReturnValueOnce(stale.promise);
-    act(() => emit({ accountId: account, active: false }));
+    act(() => emitLabelsChanged(account));
     vi.mocked(mailClient.listLabels).mockResolvedValue(latest);
     await act(async () => {
       if (resultKind === "deleted") {

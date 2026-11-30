@@ -994,3 +994,75 @@ fn resolve_gmail_threads_commits_the_prefix_before_reporting_a_batch_conflict() 
         .unwrap();
     assert_eq!(evidence, vec!["m1", "m2"]);
 }
+
+#[test]
+fn label_changes_are_noted_only_when_the_catalog_or_keywords_really_change() {
+    let store = store();
+    assert!(!store.take_labels_changed());
+
+    store
+        .upsert_mailbox_catalog("Projects", Some("/"), None)
+        .unwrap();
+    assert!(store.take_labels_changed(), "a new mailbox is a change");
+    assert!(!store.take_labels_changed(), "taking clears the flag");
+
+    store
+        .upsert_mailbox_catalog("Projects", Some("/"), None)
+        .unwrap();
+    assert!(
+        !store.take_labels_changed(),
+        "an identical LIST row is quiet"
+    );
+    store
+        .upsert_mailbox_catalog("Projects", Some("."), None)
+        .unwrap();
+    assert!(
+        store.take_labels_changed(),
+        "a renamed delimiter is a change"
+    );
+
+    store
+        .upsert_mailbox_catalog("INBOX", Some("/"), None)
+        .unwrap();
+    store.take_labels_changed();
+    assert!(store.retire_vanished_mailboxes(&["INBOX".into()]).unwrap() == ["Projects"]);
+    assert!(store.take_labels_changed(), "a retired mailbox is a change");
+    store.retire_vanished_mailboxes(&["INBOX".into()]).unwrap();
+    assert!(!store.take_labels_changed());
+
+    let location = |flags: &str, uid: i64| ImapLocation {
+        mailbox: "INBOX".into(),
+        uidvalidity: 1,
+        uid,
+        message_id: format!("m{uid}"),
+        flags_json: flags.into(),
+        modseq: None,
+    };
+    store
+        .commit_sync_round(&SyncRoundWrite {
+            locations: vec![location(r#"["\\Seen","$Forwarded"]"#, 1)],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        !store.take_labels_changed(),
+        "system and $ flags are not labels"
+    );
+    store
+        .commit_sync_round(&SyncRoundWrite {
+            locations: vec![location(r#"["Project"]"#, 2)],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        store.take_labels_changed(),
+        "a new keyword is a label change"
+    );
+    store
+        .commit_sync_round(&SyncRoundWrite {
+            locations: vec![location(r#"["Project"]"#, 3)],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!store.take_labels_changed(), "a known keyword is quiet");
+}

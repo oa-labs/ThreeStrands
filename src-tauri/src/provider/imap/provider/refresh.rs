@@ -2180,6 +2180,10 @@ impl MailSync for ImapProvider {
         self.changes_since(before, self.store.generation().map_err(db_err)?)
     }
 
+    fn take_labels_changed(&self) -> Option<bool> {
+        Some(self.store.take_labels_changed())
+    }
+
     async fn list_inbox(&self, _page: Option<&str>) -> ProviderResult<ThreadPage> {
         // A single page from the local store: thread ids with an INBOX
         // location. next = None (no server paging this slice).

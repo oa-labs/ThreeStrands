@@ -82,10 +82,13 @@ describe("background unread count updates", () => {
 
     await bridge.fireUnreadCountsChanged(DEMO_ACCOUNT_ID);
 
-    // The sidebar's per-account badges refresh along with the Inbox badge.
-    expect(listUnreadCounts).toHaveBeenCalled();
-    expect(mailboxUnreadCounts).toHaveBeenCalled();
-    expect(listThreadsPage).toHaveBeenCalled();
+    // The sidebar's per-account badges refresh along with the Inbox badge,
+    // after the burst of account polls has collapsed into one refresh.
+    await waitFor(() => {
+      expect(listUnreadCounts).toHaveBeenCalled();
+      expect(mailboxUnreadCounts).toHaveBeenCalled();
+      expect(listThreadsPage).toHaveBeenCalled();
+    });
   });
 
   it("spins Refresh while any account checks for mail and picks up the finished sync's status", async () => {
@@ -103,13 +106,15 @@ describe("background unread count updates", () => {
 
     syncStatus.mockClear();
     await bridge.fire("mail-sync-activity", { accountId: DEMO_ACCOUNT_ID, active: false });
-    // Another account is still checking.
+    // Another account is still checking. The spinner updates immediately;
+    // the status fetch waits so a burst of finishes is one request.
     expect(refresh).toHaveAttribute("aria-busy", "true");
-    expect(syncStatus).toHaveBeenCalled();
+    expect(syncStatus).not.toHaveBeenCalled();
 
     await bridge.fire("mail-sync-activity", { accountId: "other@example.com", active: false });
     expect(refresh).toHaveAttribute("aria-busy", "false");
     expect(refresh.querySelector("svg")).not.toHaveClass("spin");
+    await waitFor(() => expect(syncStatus).toHaveBeenCalledTimes(1));
   });
 
   it("shows newly discovered IMAP labels in an open conversation after sync finishes", async () => {
@@ -134,7 +139,7 @@ describe("background unread count updates", () => {
         { id: "lf:Clients", name: "Clients", kind: "user" },
         { id: "folder:Projects", name: "Projects", kind: "folder" },
       ]);
-      await bridge.fire("mail-sync-activity", { accountId: DEMO_ACCOUNT_ID, active: false });
+      await bridge.fire("labels-changed", DEMO_ACCOUNT_ID);
 
       expect(await screen.findByText("Clients", { selector: ".user-label-badge" })).toBeInTheDocument();
       expect(await screen.findByText("Inbox · Projects", { selector: "span.eyebrow" })).toBeInTheDocument();

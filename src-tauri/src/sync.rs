@@ -105,7 +105,78 @@ async fn sync_database<T: Send + 'static>(
 }
 
 type SyncActivityListener = Arc<dyn Fn(&str, bool) + Send + Sync>;
-type MailChangedListener = Arc<dyn Fn(&str) + Send + Sync>;
+type MailChangedListener = Arc<dyn Fn(&MailChanged) + Send + Sync>;
+type LabelsChangedListener = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// What a committed sync changed, so the UI can refresh only the mailbox
+/// that is actually on screen. Inbox checks that cannot tell views apart
+/// (Gmail history, an IMAP inbox poll) set every flag.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailChanged {
+    pub account_id: String,
+    pub inbox: bool,
+    pub sent: bool,
+    pub trash: bool,
+    pub all_mail: bool,
+    pub snoozed: bool,
+}
+
+impl MailChanged {
+    fn account_wide(account_id: impl Into<String>) -> Self {
+        Self {
+            account_id: account_id.into(),
+            inbox: true,
+            sent: true,
+            trash: true,
+            all_mail: true,
+            snoozed: true,
+        }
+    }
+
+    /// A snooze waking up returns the conversation to the Inbox.
+    pub fn waking_snooze(account_id: impl Into<String>) -> Self {
+        Self {
+            account_id: account_id.into(),
+            inbox: true,
+            sent: false,
+            trash: false,
+            all_mail: true,
+            snoozed: true,
+        }
+    }
+
+    fn from_round(account_id: String, round: &FolderRound) -> Self {
+        Self {
+            account_id,
+            inbox: round.inbox,
+            sent: round.sent,
+            trash: round.trash,
+            all_mail: round.all_mail,
+            snoozed: round.snoozed,
+        }
+    }
+
+    fn affects_listing(&self) -> bool {
+        self.inbox || self.sent || self.trash || self.all_mail || self.snoozed
+    }
+}
+
+/// One IMAP folder batch: which visible mailboxes gained or lost threads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FolderRound {
+    pub changed: bool,
+    pub inbox: bool,
+    pub sent: bool,
+    pub trash: bool,
+    pub all_mail: bool,
+    pub snoozed: bool,
+}
+
+struct IncrementalSync {
+    changed: bool,
+    views: crate::db::MailViewFlags,
+}
 
 /// Which accounts are checking their provider for mail right now, shared by
 /// every account's [`SyncService`]. The listener hears each account's first
@@ -282,6 +353,7 @@ pub struct SyncService {
     /// [`Self::prioritize`].
     start_promoted: Arc<Notify>,
     on_synced: Option<MailChangedListener>,
+    on_labels_changed: Option<LabelsChangedListener>,
 }
 
 /// Returned by a sync attempt on an account that is being removed.
@@ -314,6 +386,7 @@ impl SyncService {
             folders_requested: Arc::new(Notify::new()),
             start_promoted: Arc::new(Notify::new()),
             on_synced: None,
+            on_labels_changed: None,
         }
     }
 
@@ -323,14 +396,42 @@ impl SyncService {
         self
     }
 
-    pub fn with_sync_listener(mut self, listener: impl Fn(&str) + Send + Sync + 'static) -> Self {
+    pub fn with_sync_listener(
+        mut self,
+        listener: impl Fn(&MailChanged) + Send + Sync + 'static,
+    ) -> Self {
         self.on_synced = Some(Arc::new(listener));
         self
     }
 
+    pub fn with_labels_listener(mut self, listener: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.on_labels_changed = Some(Arc::new(listener));
+        self
+    }
+
     fn notify_synced(&self) {
+        self.notify_changed(&MailChanged::account_wide(self.account_id()));
+    }
+
+    fn notify_changed(&self, change: &MailChanged) {
         if let Some(listener) = &self.on_synced {
-            listener(&self.account_id());
+            listener(change);
+        }
+    }
+
+    /// Takes the provider's label flag after a sync, whether or not it
+    /// succeeded: a catalog committed before an error must not be lost. A
+    /// provider that does not track label changes refreshes after every sync.
+    fn notify_labels_if_changed(&self, provider: &(impl MailSync + ?Sized)) {
+        if provider.take_labels_changed() != Some(false) {
+            self.notify_labels_changed();
+        }
+    }
+
+    fn notify_labels_changed(&self) {
+        if let Some(listener) = &self.on_labels_changed {
+            let account_id = self.account_id();
+            listener(&account_id);
         }
     }
 
@@ -545,6 +646,7 @@ impl SyncService {
             let _activity = self.activity.begin(&account_id);
             let hints_before = self.inbox_hints.load(Ordering::Relaxed);
             let result = sync_inbox_with(&self.database, &account_id, provider.as_ref()).await;
+            self.notify_labels_if_changed(provider.as_ref());
             if let Ok(mut last_attempt) = self.last_attempt.lock() {
                 *last_attempt = Some(Instant::now());
             }
@@ -677,39 +779,45 @@ impl SyncService {
 
     pub async fn create_label(&self, name: &str, folder: bool) -> Result<Label, String> {
         validate_label_name(name)?;
-        self.exclusive(async {
-            let provider = self
-                .auth
-                .provider(&self.database)
+        let label = self
+            .exclusive(async {
+                let provider = self
+                    .auth
+                    .provider(&self.database)
+                    .map_err(|error| error.to_string())?;
+                let label = if folder {
+                    provider.create_folder(name).await
+                } else {
+                    provider.create_label(name).await
+                }
                 .map_err(|error| error.to_string())?;
-            let label = if folder {
-                provider.create_folder(name).await
-            } else {
-                provider.create_label(name).await
-            }
-            .map_err(|error| error.to_string())?;
-            self.cache_label_change(&label);
-            Ok(label)
-        })
-        .await
-        .ok_or_else(|| ACCOUNT_REMOVED.to_string())?
+                self.cache_label_change(&label);
+                Ok::<_, String>(label)
+            })
+            .await
+            .ok_or_else(|| ACCOUNT_REMOVED.to_string())??;
+        self.notify_labels_changed();
+        Ok(label)
     }
 
     pub async fn update_label(&self, id: &str, name: &str) -> Result<Label, String> {
         validate_label_name(name)?;
-        self.exclusive(async {
-            let label = self
-                .auth
-                .provider(&self.database)
-                .map_err(|error| error.to_string())?
-                .update_label(id, name)
-                .await
-                .map_err(|error| error.to_string())?;
-            self.cache_label_change(&label);
-            Ok(label)
-        })
-        .await
-        .ok_or_else(|| ACCOUNT_REMOVED.to_string())?
+        let label = self
+            .exclusive(async {
+                let label = self
+                    .auth
+                    .provider(&self.database)
+                    .map_err(|error| error.to_string())?
+                    .update_label(id, name)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                self.cache_label_change(&label);
+                Ok::<_, String>(label)
+            })
+            .await
+            .ok_or_else(|| ACCOUNT_REMOVED.to_string())??;
+        self.notify_labels_changed();
+        Ok(label)
     }
 
     pub async fn delete_label(&self, id: &str) -> Result<(), String> {
@@ -723,10 +831,12 @@ impl SyncService {
             if let Err(error) = self.database.delete_account_label(&self.account_id(), id) {
                 log::warn!("label cache: could not drop deleted label {id}: {error}");
             }
-            Ok(())
+            Ok::<_, String>(())
         })
         .await
-        .ok_or_else(|| ACCOUNT_REMOVED.to_string())?
+        .ok_or_else(|| ACCOUNT_REMOVED.to_string())??;
+        self.notify_labels_changed();
+        Ok(())
     }
 
     /// Best-effort write-through after a successful provider create/update:
@@ -885,7 +995,15 @@ impl SyncService {
                     .await;
                 steady = false;
                 match result {
-                    Some(Ok(Ok(true))) => self.notify_synced(),
+                    Some(Ok(Ok(round))) => {
+                        let change = MailChanged::from_round(self.account_id(), &round);
+                        if change.affects_listing() {
+                            self.notify_changed(&change);
+                        }
+                        if !round.changed {
+                            steady = self.folder_backfill_finished().await;
+                        }
+                    }
                     Some(Ok(Err(ProviderError::InvalidCursor))) => {
                         // The next Inbox check handles recovery of the common cursor.
                         self.inbox_changed.notify_one();
@@ -900,7 +1018,6 @@ impl SyncService {
                         tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
                         continue;
                     }
-                    Some(Ok(Ok(false))) => steady = self.folder_backfill_finished().await,
                 }
             }
             let mut foreground = self.foreground.subscribe();
@@ -941,11 +1058,15 @@ impl SyncService {
         }
     }
 
-    async fn sync_imap_folders(&self) -> InboxResult {
+    async fn sync_imap_folders(&self) -> ProviderResult<FolderRound> {
         self.auth.prime().await;
         let account = self.account_id();
         let provider = self.auth.provider(&self.database)?;
-        let changed = sync_folders_with(&self.database, &account, provider.as_ref()).await?;
+        let result = sync_folders_with(&self.database, &account, provider.as_ref()).await;
+        // Take the flag even when thread ingest failed: the catalog is already
+        // committed and nothing would set the flag again.
+        self.notify_labels_if_changed(provider.as_ref());
+        let round = result?;
         if self.database.cursor(&account).ok().flatten().is_some()
             && self
                 .database
@@ -955,7 +1076,7 @@ impl SyncService {
             // Keep the periodic cache consistency check off the Inbox path.
             let _ = reconcile_and_mark(&self.database, &account, provider.as_ref()).await;
         }
-        Ok(changed)
+        Ok(round)
     }
 
     /// Advances the one-time sent-mail backfill by a few bounded steps once
@@ -1228,7 +1349,7 @@ pub(crate) async fn sync_folders_with(
     database: &Arc<Database>,
     account: &str,
     provider: &(impl MailSync + ?Sized),
-) -> ProviderResult<bool> {
+) -> ProviderResult<FolderRound> {
     let cursor = sync_database(database, account, |db, account| {
         if db.account_needs_reauth(account)? {
             return Ok(None);
@@ -1238,7 +1359,7 @@ pub(crate) async fn sync_folders_with(
     .await?;
     let Some(cursor) = cursor else {
         // Inbox recovery owns the cursor until its snapshot is complete.
-        return Ok(false);
+        return Ok(FolderRound::default());
     };
     let result = incremental_sync_with_scope(
         database,
@@ -1248,7 +1369,14 @@ pub(crate) async fn sync_folders_with(
         SyncScope::Folders,
     )
     .await;
-    pause_for_permanent_auth_failure(database, account, result)
+    pause_for_permanent_auth_failure(database, account, result).map(|sync| FolderRound {
+        changed: sync.changed,
+        inbox: sync.views.inbox,
+        sent: sync.views.sent,
+        trash: sync.views.trash,
+        all_mail: sync.views.all_mail,
+        snoozed: sync.views.snoozed,
+    })
 }
 
 /// Returns whether the sync ingested or removed any local mail.
@@ -1319,7 +1447,8 @@ async fn sync_active_with(
                 Err(ProviderError::InvalidCursor) => {
                     full_sync(database, account_id, provider, scope).await
                 }
-                result => result,
+                Ok(sync) => Ok(sync.changed),
+                Err(error) => Err(error),
             }
         }
         None => full_sync(database, account_id, provider, scope).await,
@@ -1454,17 +1583,19 @@ async fn incremental_sync(
     provider: &(impl MailSync + ?Sized),
     cursor: &SyncCursor,
 ) -> ProviderResult<bool> {
-    incremental_sync_with_scope(database, account_id, provider, cursor, SyncScope::All).await
+    incremental_sync_with_scope(database, account_id, provider, cursor, SyncScope::All)
+        .await
+        .map(|sync| sync.changed)
 }
 
-/// Returns whether the provider reported any changed threads.
+/// Threads the provider reported, and which mailboxes a folder batch touched.
 async fn incremental_sync_with_scope(
     database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
     cursor: &SyncCursor,
     scope: SyncScope,
-) -> ProviderResult<bool> {
+) -> ProviderResult<IncrementalSync> {
     let mut position = cursor.clone();
     let mut changed = HashSet::new();
     // Only the cursor returned by the final page is persisted: a provider may
@@ -1490,20 +1621,56 @@ async fn incremental_sync_with_scope(
         }
         position = batch.cursor;
     };
-    let any_changed = !changed.is_empty();
-    ingest_threads(
-        database,
-        account_id,
-        provider,
-        changed.into_iter().collect(),
-    )
-    .await?;
+    let changed_ids: Vec<String> = changed.into_iter().collect();
+    let any_changed = !changed_ids.is_empty();
+    // Before and after, so a folder sweep that archives a thread still
+    // counts as an Inbox change. Inbox checks leave the flags unset; the
+    // caller treats that path as every mailbox.
+    let classify = matches!(scope, SyncScope::Folders);
+    let before = if classify {
+        mail_views(database, account_id, &changed_ids).await
+    } else {
+        Ok(crate::db::MailViewFlags::default())
+    };
+    ingest_threads(database, account_id, provider, changed_ids.clone()).await?;
+    let after = if classify {
+        mail_views(database, account_id, &changed_ids).await
+    } else {
+        Ok(crate::db::MailViewFlags::default())
+    };
+    // The classification only narrows what the UI reloads. If it cannot be
+    // read, assume every mailbox changed rather than failing the sync.
+    let views = match (before, after) {
+        (Ok(before), Ok(after)) => before.union(after),
+        (Err(error), _) | (_, Err(error)) => {
+            log::warn!("sync: could not classify changed mailboxes for {account_id}: {error}");
+            crate::db::MailViewFlags::all()
+        }
+    };
     sync_database(database, account_id, move |db, account| match scope {
         SyncScope::Folders => db.finish_folder_sync(account, final_cursor.as_str()),
         _ => db.finish_sync(account, final_cursor.as_str()),
     })
     .await?;
-    Ok(any_changed)
+    Ok(IncrementalSync {
+        changed: any_changed,
+        views,
+    })
+}
+
+async fn mail_views(
+    database: &Arc<Database>,
+    account_id: &str,
+    ids: &[String],
+) -> ProviderResult<crate::db::MailViewFlags> {
+    if ids.is_empty() {
+        return Ok(crate::db::MailViewFlags::default());
+    }
+    let ids = ids.to_vec();
+    sync_database(database, account_id, move |db, account| {
+        db.mail_view_flags(account, &ids)
+    })
+    .await
 }
 
 async fn list_inbox_thread_ids(
@@ -2428,6 +2595,9 @@ mod tests {
         /// provider that cannot mutate.
         invalid_operation_mutation: bool,
         thread_messages: Option<Vec<RawMessage>>,
+        /// `Some` makes the provider track label changes; `None` leaves the
+        /// trait default (untracked, like Gmail).
+        tracked_labels: Option<AtomicBool>,
     }
 
     impl ContractProvider {
@@ -2443,6 +2613,7 @@ mod tests {
                 reauth_mutation: false,
                 invalid_operation_mutation: false,
                 thread_messages: None,
+                tracked_labels: None,
             }
         }
 
@@ -2477,6 +2648,12 @@ mod tests {
 
     #[async_trait]
     impl MailSync for ContractProvider {
+        fn take_labels_changed(&self) -> Option<bool> {
+            self.tracked_labels
+                .as_ref()
+                .map(|flag| flag.swap(false, Ordering::SeqCst))
+        }
+
         async fn baseline_cursor(&self) -> ProviderResult<SyncCursor> {
             Ok(SyncCursor::new("current"))
         }
@@ -3337,6 +3514,37 @@ mod tests {
         assert!(sync_with(&database, "default", &provider).await.unwrap());
         // The follow-up incremental poll finds no changed threads.
         assert!(!sync_with(&database, "default", &provider).await.unwrap());
+    }
+
+    #[test]
+    fn labels_are_refreshed_when_changed_or_when_the_provider_does_not_track_them() {
+        let labelled = |tracked: Option<bool>| {
+            let heard = Arc::new(StdMutex::new(Vec::new()));
+            let sink = Arc::clone(&heard);
+            let service = offline_service().with_labels_listener(move |account| {
+                sink.lock().unwrap().push(account.to_string())
+            });
+            let provider = ContractProvider {
+                tracked_labels: tracked.map(AtomicBool::new),
+                ..ContractProvider::normal()
+            };
+            service.notify_labels_if_changed(&provider);
+            // Taking cleared the flag, so a second sync with no edit is quiet.
+            let first = heard.lock().unwrap().len();
+            service.notify_labels_if_changed(&provider);
+            let second = heard.lock().unwrap().len();
+            (first, second)
+        };
+        assert_eq!(labelled(Some(true)), (1, 1));
+        assert_eq!(labelled(Some(false)), (0, 0));
+        // Untracked providers keep the refresh-after-every-sync behavior.
+        assert_eq!(labelled(None), (1, 2));
+    }
+
+    #[test]
+    fn the_fallback_view_flags_cover_every_mailbox() {
+        let all = crate::db::MailViewFlags::all();
+        assert!(all.inbox && all.sent && all.trash && all.all_mail && all.snoozed);
     }
 
     #[test]

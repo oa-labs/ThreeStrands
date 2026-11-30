@@ -74,6 +74,10 @@ pub(crate) struct UidAcquisitionState {
 pub struct ImapStateStore {
     database: Arc<Database>,
     account_id: String,
+    /// Set when a write changed the mailbox catalog or the keyword labels the
+    /// account shows. Clones share it, so the provider can take it after a
+    /// round that ran on a worker thread.
+    labels_changed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[path = "imap/label_edits.rs"]
@@ -162,7 +166,19 @@ impl ImapStateStore {
         Self {
             database,
             account_id: account_id.into(),
+            labels_changed: Default::default(),
         }
+    }
+
+    fn note_labels_changed(&self) {
+        self.labels_changed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the catalog or keyword labels changed since the last take.
+    pub fn take_labels_changed(&self) -> bool {
+        self.labels_changed
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The account this store is scoped to.
@@ -347,19 +363,25 @@ impl ImapStateStore {
         delimiter: Option<&str>,
         special_use: Option<&str>,
     ) -> DbResult<()> {
-        self.database.with_connection(|connection| {
-            connection.execute(
+        let changed = self.database.with_connection(|connection| {
+            let rows = connection.execute(
                 "INSERT INTO imap_mailboxes
                     (account_id, name, delimiter, special_use, uidvalidity, uidnext,
                      highestmodseq, permanent_flags_json, permanent_keywords)
                  VALUES (?1, ?2, ?3, ?4, 0, 0, NULL, NULL, NULL)
                  ON CONFLICT(account_id, name) DO UPDATE SET
                      delimiter = excluded.delimiter,
-                     special_use = excluded.special_use",
+                     special_use = excluded.special_use
+                 WHERE imap_mailboxes.delimiter IS NOT excluded.delimiter
+                    OR imap_mailboxes.special_use IS NOT excluded.special_use",
                 rusqlite::params![self.account_id, name, delimiter, special_use],
             )?;
-            Ok(())
-        })
+            Ok(rows > 0)
+        })?;
+        if changed {
+            self.note_labels_changed();
+        }
+        Ok(())
     }
 
     /// WRITE-CAPABILITY-ONLY update: set a mailbox's learned writable
@@ -1292,6 +1314,14 @@ impl ImapStateStore {
     /// INBOX; and because the whole thing is one transaction, a failure writes
     /// nothing. Returns the retired mailbox names (sorted) for logging.
     pub fn retire_vanished_mailboxes(&self, present: &[String]) -> DbResult<Vec<String>> {
+        let retired = self.retire_vanished_mailboxes_inner(present)?;
+        if !retired.is_empty() {
+            self.note_labels_changed();
+        }
+        Ok(retired)
+    }
+
+    fn retire_vanished_mailboxes_inner(&self, present: &[String]) -> DbResult<Vec<String>> {
         self.database.with_transaction(|transaction| {
             // Current catalog names.
             let catalog: Vec<String> = {
@@ -1889,6 +1919,29 @@ impl ImapStateStore {
     /// generation without bumping it or writing the journal — see
     /// [`SyncRoundWrite::is_empty`].
     pub fn commit_sync_round(&self, round: &SyncRoundWrite) -> DbResult<u64> {
+        // A custom flag on a located message is a keyword label. Compare the
+        // keyword set only for rounds that carry one, so quiet rounds do not
+        // scan every location.
+        let carries_keyword = round
+            .locations
+            .iter()
+            .any(|location| has_keyword_flag(&location.flags_json));
+        let before = carries_keyword
+            .then(|| self.known_keywords().ok().map(BTreeSet::from_iter))
+            .flatten();
+        let generation = self.commit_sync_round_inner(round)?;
+        if let Some(before) = before {
+            if self
+                .known_keywords()
+                .map_or(true, |after| BTreeSet::from_iter(after) != before)
+            {
+                self.note_labels_changed();
+            }
+        }
+        Ok(generation)
+    }
+
+    fn commit_sync_round_inner(&self, round: &SyncRoundWrite) -> DbResult<u64> {
         self.database.with_transaction(|transaction| {
             let current: i64 = transaction
                 .query_row(
@@ -2341,6 +2394,16 @@ pub struct SyncRoundWrite {
     /// is released here in the same transaction as the location deletion. TTL
     /// release also goes through this. Not counted by [`is_empty`].
     pub pin_releases: Vec<(String, i64, i64)>,
+}
+
+/// Whether a location's flag array holds a custom keyword (neither a system
+/// flag nor a `$` keyword).
+fn has_keyword_flag(flags_json: &str) -> bool {
+    serde_json::from_str::<Vec<serde_json::Value>>(flags_json)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .any(|flag| !flag.starts_with('$') && !flag.starts_with('\\'))
 }
 
 impl SyncRoundWrite {

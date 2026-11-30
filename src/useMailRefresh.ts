@@ -7,12 +7,18 @@ import { createForegroundRefreshController } from "./foregroundRefresh";
 import { logBackgroundFailure } from "./errors";
 import type { useMailboxThreads } from "./useMailboxThreads";
 import { applyAccountDelta } from "./unreadCountDelta";
+import { createMailEventCoalescer } from "./mailChange";
 
 export function useUnreadCounts(syncStatus: SyncStatus | null, setSyncStatus: Dispatch<SetStateAction<SyncStatus | null>>) {
   const [unreadCounts, setUnreadCounts] = useState<UnreadCounts>({});
-  const mailSyncActive = useMailSyncActivity(() => {
-    void mailClient.syncStatus().then(setSyncStatus).catch(logBackgroundFailure("Sync status refresh"));
+  const setSyncStatusRef = useRef(setSyncStatus);
+  setSyncStatusRef.current = setSyncStatus;
+  const syncStatusCoalescer = useRef<ReturnType<typeof createMailEventCoalescer> | null>(null);
+  syncStatusCoalescer.current ??= createMailEventCoalescer(() => {
+    void mailClient.syncStatus().then(setSyncStatusRef.current).catch(logBackgroundFailure("Sync status refresh"));
   });
+  useEffect(() => () => syncStatusCoalescer.current?.cancel(), []);
+  const mailSyncActive = useMailSyncActivity(() => syncStatusCoalescer.current?.schedule());
   const checkingMail = mailSyncActive || syncStatus?.state === "syncing";
 
   const refreshUnreadCounts = useCallback(() => {

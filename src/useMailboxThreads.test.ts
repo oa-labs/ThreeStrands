@@ -1,8 +1,11 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MailboxKind } from "./commands";
 import { mailClient } from "./data/client";
 import type { SearchReport, Thread } from "./domain";
+import { MAIL_EVENT_COALESCE_MS, MAIL_EVENT_MAX_WAIT_MS, type MailChangedEvent } from "./mailChange";
+import { STARRED_INBOX_ID } from "./starredInbox";
 import { REMOTE_SEARCH_DELAY_MS, useMailboxThreads } from "./useMailboxThreads";
 import { installTauriInternals } from "./test/tauriInternals";
 
@@ -35,15 +38,15 @@ describe("useMailboxThreads", () => {
     vi.useRealTimers();
   });
 
-  function setup(initialSelection: string | null = null) {
+  function setup(initialSelection: string | null = null, mailboxKind: MailboxKind = "inbox", splitInboxId: string | null = null) {
     const refreshUnreadCounts = vi.fn();
     const refreshMailboxUnreadCounts = vi.fn();
     const hook = renderHook(({ accountId }: { accountId: string }) => {
       const [selectedId, setSelectedId] = useState(initialSelection);
       const mailbox = useMailboxThreads({
         activeAccountId: accountId,
-        mailbox: "inbox",
-        activeSplitInboxId: null,
+        mailbox: mailboxKind,
+        activeSplitInboxId: splitInboxId,
         setSelectedId,
         refreshUnreadCounts,
         refreshMailboxUnreadCounts,
@@ -376,6 +379,22 @@ describe("useMailboxThreads", () => {
     });
   });
 
+  it("refreshes unread counts after a reload unless the caller opts out", async () => {
+    vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
+    const { result, refreshUnreadCounts, refreshMailboxUnreadCounts } = setup();
+    await flushReload();
+    refreshUnreadCounts.mockClear();
+    refreshMailboxUnreadCounts.mockClear();
+
+    await act(async () => { await result.current.loadThreads(""); });
+    expect(refreshUnreadCounts).toHaveBeenCalledTimes(1);
+    expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await result.current.loadThreads("", undefined, undefined, { refreshCounts: false }); });
+    expect(refreshUnreadCounts).toHaveBeenCalledTimes(1);
+    expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a conversation opened by a context jump selected outside the current page", async () => {
     vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads: [threads[0]!], hasMore: false });
     const { result } = setup("context-thread");
@@ -389,12 +408,12 @@ describe("useMailboxThreads", () => {
   });
 
   describe("background unread count updates", () => {
-    let emitUnreadCountsChanged: (accountId: string) => void;
+    let emitUnreadCountsChanged: (payload: string | MailChangedEvent) => void;
 
     beforeEach(() => {
       emitUnreadCountsChanged = () => {};
       installTauriInternals();
-      listenMock.mockImplementation(async (event: string, handler: (event: { payload: string }) => void) => {
+      listenMock.mockImplementation(async (event: string, handler: (event: { payload: string | MailChangedEvent }) => void) => {
         if (event === "unread-counts-changed") emitUnreadCountsChanged = (payload) => handler({ payload });
         return vi.fn();
       });
@@ -405,6 +424,19 @@ describe("useMailboxThreads", () => {
       listenMock.mockReset();
     });
 
+    const sentBackfill: MailChangedEvent = {
+      accountId: "first@example.com",
+      inbox: false,
+      sent: true,
+      trash: false,
+      allMail: true,
+      snoozed: false,
+    };
+
+    async function flushMailEvents() {
+      await act(async () => { await vi.advanceTimersByTimeAsync(MAIL_EVENT_COALESCE_MS); });
+    }
+
     it("refreshes the sidebar unread badges when a background account reports a sync", async () => {
       vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
       const { refreshUnreadCounts, refreshMailboxUnreadCounts } = setup();
@@ -413,8 +445,91 @@ describe("useMailboxThreads", () => {
       refreshMailboxUnreadCounts.mockClear();
 
       act(() => emitUnreadCountsChanged("other@example.com"));
-      expect(refreshUnreadCounts).toHaveBeenCalled();
-      expect(refreshMailboxUnreadCounts).toHaveBeenCalled();
+      expect(refreshUnreadCounts).not.toHaveBeenCalled();
+      await flushMailEvents();
+      expect(refreshUnreadCounts).toHaveBeenCalledTimes(1);
+      expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+    });
+
+    it("refreshes badges once for an event that also reloads the open list", async () => {
+      const listThreadsPage = vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
+      const { refreshUnreadCounts, refreshMailboxUnreadCounts } = setup();
+      await flushReload();
+      listThreadsPage.mockClear();
+      refreshUnreadCounts.mockClear();
+      refreshMailboxUnreadCounts.mockClear();
+
+      act(() => emitUnreadCountsChanged({ ...sentBackfill, inbox: true }));
+      await flushMailEvents();
+      await flushReload();
+      expect(listThreadsPage).toHaveBeenCalledTimes(1);
+      expect(refreshUnreadCounts).toHaveBeenCalledTimes(1);
+      expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+    });
+
+    it("refreshes the Starred badge for archived mail without touching the Inbox badge", async () => {
+      vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
+      const { refreshUnreadCounts, refreshMailboxUnreadCounts } = setup();
+      await flushReload();
+      refreshUnreadCounts.mockClear();
+      refreshMailboxUnreadCounts.mockClear();
+
+      act(() => emitUnreadCountsChanged(sentBackfill));
+      await flushMailEvents();
+      expect(refreshUnreadCounts).not.toHaveBeenCalled();
+      expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+
+      act(() => emitUnreadCountsChanged({ ...sentBackfill, allMail: false, trash: true }));
+      await flushMailEvents();
+      expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(2);
+    });
+
+    it("reloads views that list archived mail when only All Mail changed", async () => {
+      const starred = vi.spyOn(mailClient, "listStarredPage").mockResolvedValue({ threads, hasMore: false });
+      setup(null, "split", STARRED_INBOX_ID);
+      await flushReload();
+      starred.mockClear();
+      act(() => emitUnreadCountsChanged({ ...sentBackfill, sent: false }));
+      await flushMailEvents();
+      expect(starred).toHaveBeenCalledTimes(1);
+    });
+
+    it("reloads an all-mail Inbox search for archived changes, but not an inbox-only one", async () => {
+      vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
+      const search = vi.spyOn(mailClient, "searchThreads").mockResolvedValue([]);
+      vi.spyOn(mailClient, "backfillSearchThreads").mockResolvedValue(completeReport);
+      const { result } = setup();
+      await flushReload();
+      act(() => result.current.setQuery("invoice"));
+      await flushReload();
+      search.mockClear();
+
+      act(() => emitUnreadCountsChanged(sentBackfill));
+      await flushMailEvents();
+      expect(search).toHaveBeenCalledTimes(1);
+
+      act(() => result.current.setInboxOnly(true));
+      await flushReload();
+      search.mockClear();
+      act(() => emitUnreadCountsChanged(sentBackfill));
+      await flushMailEvents();
+      expect(search).not.toHaveBeenCalled();
+    });
+
+    it("flushes a steady stream of events by the max wait instead of postponing forever", async () => {
+      vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
+      const { refreshUnreadCounts } = setup();
+      await flushReload();
+      refreshUnreadCounts.mockClear();
+
+      for (let elapsed = 0; elapsed < MAIL_EVENT_MAX_WAIT_MS - 300; elapsed += 300) {
+        act(() => emitUnreadCountsChanged("first@example.com"));
+        await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      }
+      expect(refreshUnreadCounts).not.toHaveBeenCalled();
+      act(() => emitUnreadCountsChanged("first@example.com"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(refreshUnreadCounts).toHaveBeenCalledTimes(1);
     });
 
     it("does not refetch the thread list for a different account's sync while a single account is active", async () => {
@@ -427,11 +542,62 @@ describe("useMailboxThreads", () => {
       // accounts' sidebar totals still need to catch up), but the open thread
       // list belongs to the active account and shouldn't reload for mail that
       // landed in an account the user isn't looking at.
-      await act(async () => emitUnreadCountsChanged("other@example.com"));
+      act(() => emitUnreadCountsChanged("other@example.com"));
+      await flushMailEvents();
       expect(listThreadsPage).not.toHaveBeenCalled();
 
-      await act(async () => emitUnreadCountsChanged("first@example.com"));
-      expect(listThreadsPage).toHaveBeenCalled();
+      act(() => emitUnreadCountsChanged("first@example.com"));
+      await flushMailEvents();
+      expect(listThreadsPage).toHaveBeenCalledTimes(1);
+    });
+
+    it("coalesces a burst of unread events into one count refresh", async () => {
+      vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
+      const { refreshUnreadCounts, refreshMailboxUnreadCounts } = setup();
+      await flushReload();
+      refreshUnreadCounts.mockClear();
+      refreshMailboxUnreadCounts.mockClear();
+
+      act(() => {
+        emitUnreadCountsChanged("first@example.com");
+        emitUnreadCountsChanged("other@example.com");
+      });
+      expect(refreshUnreadCounts).not.toHaveBeenCalled();
+      await flushMailEvents();
+      expect(refreshUnreadCounts).toHaveBeenCalledTimes(1);
+      expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the open Inbox alone when a Sent backfill commits", async () => {
+      const listThreadsPage = vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
+      const { refreshUnreadCounts, refreshMailboxUnreadCounts } = setup();
+      await flushReload();
+      listThreadsPage.mockClear();
+      refreshUnreadCounts.mockClear();
+      refreshMailboxUnreadCounts.mockClear();
+
+      act(() => emitUnreadCountsChanged(sentBackfill));
+      await flushMailEvents();
+      expect(listThreadsPage).not.toHaveBeenCalled();
+      expect(refreshUnreadCounts).not.toHaveBeenCalled();
+      // Starred counts archived mail, so All Mail changes still move its badge.
+      expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+    });
+
+    it("reloads Sent when a Sent backfill commits and leaves the Inbox badge alone", async () => {
+      const listSentPage = vi.spyOn(mailClient, "listSentPage").mockResolvedValue({ threads, hasMore: false });
+      const { refreshUnreadCounts, refreshMailboxUnreadCounts } = setup(null, "sent");
+      await flushReload();
+      expect(listSentPage).toHaveBeenCalled();
+      listSentPage.mockClear();
+      refreshUnreadCounts.mockClear();
+      refreshMailboxUnreadCounts.mockClear();
+
+      act(() => emitUnreadCountsChanged(sentBackfill));
+      await flushMailEvents();
+      expect(listSentPage).toHaveBeenCalledTimes(1);
+      expect(refreshUnreadCounts).not.toHaveBeenCalled();
+      expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
     });
   });
 });

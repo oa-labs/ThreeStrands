@@ -936,11 +936,16 @@ fn spawn_synced_account_after(
 ) -> ConnectedAccount {
     let activity = app.state::<sync::SyncActivity>().inner().clone();
     let events = app.clone();
+    let label_events = app.clone();
     let service = SyncService::new(database, auth.clone())
         .with_activity(activity)
-        .with_sync_listener(move |account_id| {
+        .with_sync_listener(move |change| {
             use tauri::Emitter;
-            let _ = events.emit("unread-counts-changed", account_id);
+            let _ = events.emit("unread-counts-changed", change);
+        })
+        .with_labels_listener(move |account_id| {
+            use tauri::Emitter;
+            let _ = label_events.emit("labels-changed", account_id);
         });
     service.set_foreground(
         app.get_webview_window("main")
@@ -1441,7 +1446,10 @@ fn spawn_snooze_loop(database: Arc<Database>, handle: tauri::AppHandle) {
                     match database.snooze_refresh_ids(&account, chrono::Utc::now()) {
                         Ok(ids) if !ids.is_empty() => {
                             log_failure("conversation snooze", service.sync().await);
-                            let _ = handle.emit("unread-counts-changed", &account);
+                            let _ = handle.emit(
+                                "unread-counts-changed",
+                                sync::MailChanged::waking_snooze(&account),
+                            );
                         }
                         Err(error) => log::warn!("snooze refresh: {error}"),
                         _ => {}

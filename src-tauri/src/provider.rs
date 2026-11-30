@@ -601,6 +601,13 @@ pub trait MailSync: Send + Sync {
         })
     }
 
+    /// Whether the local mailbox catalog or label set changed since the last
+    /// call; taking it clears it. `None` means this provider does not track
+    /// label changes, so the sync engine refreshes labels after every sync.
+    fn take_labels_changed(&self) -> Option<bool> {
+        None
+    }
+
     /// Watch INBOX for server notifications. Notifications are hints: the sync engine
     /// still fetches and commits changes through its ordinary serialized sync path.
     /// Dropping this future must close the watch connection and release its lease.
