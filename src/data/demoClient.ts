@@ -1574,6 +1574,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     async removeOrganization(orgId) {
       organizations = organizations.filter((org) => org.orgId !== orgId);
     },
+    async pickOrganizationLogo() {
+      return null;
+    },
     async chooseOrganizationLogo() {
       return false;
     },
@@ -1608,8 +1611,11 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const orgId = request.orgId ?? crypto.randomUUID();
       const organization = organizations.find((org) => org.orgId === orgId);
       const orgName = organization?.orgName ?? request.orgName.trim();
+      const logoDataUrl = request.logoPngBase64 ? `data:image/png;base64,${request.logoPngBase64}` : null;
       if (!organization) {
-        organizations.push({ orgId, orgName, logoDataUrl: null, managesUpdates: false, receivesUpdates: false, mailAccounts: [] });
+        organizations.push({ orgId, orgName, logoDataUrl, managesUpdates: false, receivesUpdates: false, mailAccounts: [] });
+      } else if (logoDataUrl) {
+        organization.logoDataUrl = logoDataUrl;
       }
       const created: ManagedOrgChannelSummary = {
         orgId,

@@ -1840,6 +1840,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::organizations::add_organization,
         commands::organizations::remove_organization,
         commands::organizations::choose_organization_logo,
+        commands::organizations::pick_organization_logo,
         commands::organizations::remove_organization_logo,
         commands::organizations::set_mail_account_organization,
         commands::org_channels::list_org_subscriptions,

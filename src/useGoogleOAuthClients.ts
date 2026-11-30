@@ -176,6 +176,7 @@ export function useGoogleOAuthClients(settingsOpen = true) {
     exportOrgCode,
     pollSubscription,
     unsubscribe,
+    pickOrganizationLogo: mailClient.pickOrganizationLogo,
     createManagedChannel,
     publishManagedChannel,
     exportManagedJoinCode,

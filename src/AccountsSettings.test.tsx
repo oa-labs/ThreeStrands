@@ -40,8 +40,14 @@ function renderAccounts(
 }
 
 function renderOrganizationSetup(googleSetup: GoogleOAuthClientsState) {
+  const organizations = [
+    ...(googleSetup.subscriptions ?? []).map((sub) => ({ ...sub, receivesUpdates: true, managesUpdates: false })),
+    ...(googleSetup.managedChannels ?? []).map((channel) => ({ ...channel, receivesUpdates: false, managesUpdates: true })),
+  ].map(({ orgId, orgName, receivesUpdates, managesUpdates }) => ({
+    orgId, orgName, receivesUpdates, managesUpdates, logoDataUrl: null, mailAccounts: [],
+  }));
   return render(<OrganizationsSettings accounts={[]} googleSetup={googleSetup} settings={{
-    organizations: [],
+    organizations,
     accountLogos: new Map(),
     add: vi.fn(), remove: vi.fn(), chooseLogo: vi.fn(), removeLogo: vi.fn(),
     setMailAccountOrganization: vi.fn(),
@@ -636,6 +642,7 @@ describe("switching Gmail to IMAP", () => {
     // Remove is disabled while bound to an account, enabled on unused clientB.
     const removeButtons = screen.getAllByRole("button", { name: "Remove" });
     expect(removeButtons[0]).toBeDisabled();
+    expect(removeButtons[0]).toHaveAccessibleDescription(/disconnect the accounts/i);
     expect(removeButtons[1]).toBeEnabled();
     await act(async () => { fireEvent.click(removeButtons[1]!); });
     expect(remove).toHaveBeenCalledWith(clientB.clientId);
@@ -769,7 +776,7 @@ describe("switching Gmail to IMAP", () => {
     expect(clientId).toBeVisible();
 
     // Sharing is disabled when the credentials are missing on this device.
-    const exportButtons = screen.getAllByRole("button", { name: "Share Join Code…" });
+    const exportButtons = screen.getAllByRole("button", { name: "Share Google Setup…" });
     expect(exportButtons[0]).toBeEnabled();
     expect(exportButtons[1]).toBeDisabled();
 
@@ -791,9 +798,9 @@ describe("switching Gmail to IMAP", () => {
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByLabelText("Organization Join Code")).not.toBeInTheDocument();
 
-    // Use a Join Code… in GoogleOAuthClientsSection surfaces errors then stages cleanly.
-    const section = screen.getByRole("region", { name: "Organizations" }).querySelector(".oauth-clients-section")!;
-    fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Use a Join Code…" }));
+    // The Organizations entry point surfaces errors, then stages cleanly.
+    const section = screen.getByRole("region", { name: "Organizations" });
+    fireEvent.click(within(section).getByRole("button", { name: "Enter Join Code…" }));
     fireEvent.change(within(section as HTMLElement).getByLabelText("Organization Join Code"), {
       target: { value: "not-a-code" },
     });
@@ -812,7 +819,7 @@ describe("switching Gmail to IMAP", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Update ThreeStrands to enable automatic organization updates.");
     expect(screen.getByLabelText("Setup Name")).toHaveValue("Northwind Org");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save Setup" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save Google Setup" }));
     });
     expect(saveStaged).toHaveBeenCalledWith("Northwind Org");
 
@@ -912,20 +919,19 @@ describe("switching Gmail to IMAP", () => {
       deleteManagedChannel,
     });
 
-    // Updates From Your Organization: Check for Updates & Stop Team Updates.
-    expect(screen.getByText("Updates From Your Organization")).toBeInTheDocument();
+    const joinedCard = within(screen.getByText(subscription.orgName).closest("li")!);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+      fireEvent.click(joinedCard.getByRole("button", { name: "Check for Updates" }));
     });
     expect(pollSubscription).toHaveBeenCalledWith(subscription.orgId);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Stop Team Updates" }));
+      fireEvent.click(joinedCard.getByRole("button", { name: "Stop Team Updates" }));
     });
     expect(unsubscribe).toHaveBeenCalledWith(subscription.orgId);
 
     // Manage sharing and publish an update with key rotation.
-    expect(screen.getByText("Team Setups You Manage")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Prepare Update…" }));
+    const managedCard = within(screen.getByText(managed.orgName).closest("li")!);
+    fireEvent.click(managedCard.getByRole("button", { name: "Prepare Update…" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Rotate the signing key with this update" }));
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save to Shared Folder" }));
@@ -941,12 +947,12 @@ describe("switching Gmail to IMAP", () => {
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      fireEvent.click(managedCard.getByRole("button", { name: "Delete Team Setup" }));
     });
     expect(deleteManagedChannel).toHaveBeenCalledWith(managed.orgId);
 
-    // Set Up Team Updates… form.
-    fireEvent.click(screen.getByRole("button", { name: "Set Up Team Updates…" }));
+    // Create a managed organization directly.
+    fireEvent.click(screen.getByRole("button", { name: "Create Managed Organization…" }));
     fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "New Org" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Acme Workspace" }));
     fireEvent.change(screen.getByLabelText("Update File URL"), {
@@ -966,8 +972,8 @@ describe("switching Gmail to IMAP", () => {
     );
 
     // Staging a channel-only TSORG1- code shows "Enable Team Updates" without an empty Client ID.
-    const section = screen.getByRole("region", { name: "Organizations" }).querySelector(".oauth-clients-section")!;
-    fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Use a Join Code…" }));
+    const section = screen.getByRole("region", { name: "Organizations" });
+    fireEvent.click(within(section).getByRole("button", { name: "Enter Join Code…" }));
     fireEvent.change(within(section as HTMLElement).getByLabelText("Organization Join Code"), {
       target: { value: "TSORG1-channel-only" },
     });

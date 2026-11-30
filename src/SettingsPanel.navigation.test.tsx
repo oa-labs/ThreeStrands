@@ -244,11 +244,11 @@ describe("settings section navigation", () => {
   it("opens Organizations from Mail Accounts and shows the join-code workflow", async () => {
     const dialog = await openSettings();
     fireEvent.click(within(dialog).getByRole("button", { name: "Mail Accounts" }));
-    expect(within(dialog).queryByRole("button", { name: "Use a Join Code…" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Enter Join Code…" })).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Manage Organizations…" }));
     expect(within(dialog).getByRole("button", { name: "Organizations" })).toHaveAttribute("aria-current", "true");
     const organizations = within(dialog).getByRole("region", { name: "Organizations" });
-    fireEvent.click(within(organizations).getByRole("button", { name: "Use a Join Code…" }));
+    fireEvent.click(within(organizations).getByRole("button", { name: "Enter Join Code…" }));
     expect(within(organizations).getByLabelText("Organization Join Code")).toBeVisible();
   });
 

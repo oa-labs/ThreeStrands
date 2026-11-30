@@ -285,6 +285,7 @@ impl Database {
         sources: &[OrgSourceMeta],
         poll_interval_secs: u32,
         client_ids: &[String],
+        logo_png: Option<&[u8]>,
     ) -> DbResult<ManagedOrgChannelRecord> {
         let sources_json = serde_json::to_string(sources).map_err(serialization_error)?;
         let client_ids_json = serde_json::to_string(client_ids).map_err(serialization_error)?;
@@ -308,6 +309,12 @@ impl Database {
                     now,
                 ],
             )?;
+            if let Some(logo) = logo_png {
+                tx.execute(
+                    "UPDATE organizations SET logo_png = ?2 WHERE org_id = ?1",
+                    params![org_id, logo],
+                )?;
+            }
             let record = tx
                 .query_row(
                     &format!("SELECT {MANAGED_COLUMNS} FROM managed_org_channels WHERE org_id = ?1"),
@@ -457,6 +464,7 @@ mod tests {
                 &sources,
                 1800,
                 &["c1.apps.googleusercontent.com".to_string()],
+                None,
             )
             .unwrap();
         assert_eq!(created.published_revision, 0);

@@ -5,12 +5,13 @@
 
 use std::path::PathBuf;
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::Utc;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use tauri::State;
-use threestrands_sync_envelope::limits::MAX_ORG_NAME_CHARS;
+use threestrands_sync_envelope::limits::{MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_NAME_CHARS};
 use threestrands_sync_envelope::{
     encode_org_code, generate_org_id, os_rng, seal_org_manifest, OrgChannel, OrgGoogleOAuth,
     OrgJoinCode, OrgManifest, OrgSource, SigningKey, ORG_CODE_VERSION, ORG_ID_LEN,
@@ -24,8 +25,8 @@ use crate::org_channels::{
     admin_read_key_slot, admin_signing_key_slot, admin_source_secret_slot, clamp_poll_interval,
     clean_organization_name, hex_decode, hex_encode, load_admin_read_key, load_admin_signing_key,
     poll_and_apply_subscription, save_admin_keys, save_sub_read_key, sub_source_secret_slot,
-    summarize_sources, FolderSourceConfig, KeychainOrgSecretStore, OrgSecretStore, S3SourceConfig,
-    DEFAULT_MANIFEST_FILENAME,
+    summarize_sources, validate_org_logo, FolderSourceConfig, KeychainOrgSecretStore,
+    OrgSecretStore, S3SourceConfig, DEFAULT_MANIFEST_FILENAME,
 };
 use crate::s3_transport::{S3Config, S3Credentials, S3Transport};
 use crate::{AppError, AppResult, AppState};
@@ -67,6 +68,7 @@ pub(crate) struct ManagedOrgChannelSummary {
 pub(crate) struct CreateManagedOrgChannelRequest {
     pub org_id: Option<String>,
     pub org_name: String,
+    pub logo_png_base64: Option<String>,
     pub client_ids: Vec<String>,
     pub encrypted: bool,
     pub source_kind: String,
@@ -318,6 +320,22 @@ fn create_managed_org_channel_with(
                 .to_owned(),
         ),
     };
+    let logo = request
+        .logo_png_base64
+        .as_deref()
+        .map(|encoded| {
+            if encoded.len() > MAX_ORG_LOGO_PNG_BYTES.div_ceil(3) * 4 {
+                return Err(AppError::message(
+                    "The organization logo must be 128 KB or smaller.",
+                ));
+            }
+            let bytes = STANDARD
+                .decode(encoded)
+                .map_err(|_| AppError::message("The organization logo is not a valid PNG."))?;
+            validate_org_logo(&bytes).map_err(AppError::message)?;
+            Ok(bytes)
+        })
+        .transpose()?;
     let _ = resolve_org_oauth_clients(database, auth_config, &request.client_ids)?;
     let (source_meta, source_secret) = build_managed_source(&request)?;
 
@@ -350,6 +368,7 @@ fn create_managed_org_channel_with(
         &[source_meta],
         poll_interval_secs,
         &request.client_ids,
+        logo.as_deref(),
     ) {
         Ok(record) => record,
         Err(err) => {
@@ -717,6 +736,38 @@ mod tests {
     }
 
     #[test]
+    fn saves_a_new_team_logo_only_after_validating_it() {
+        let database = Database::open_memory();
+        let auth = AuthConfig::with_clients_for_test(None, None, vec![]);
+        let secrets = MemSecrets::default();
+        let mut request: CreateManagedOrgChannelRequest =
+            serde_json::from_value(serde_json::json!({
+                "orgName": "River Design",
+                "logoPngBase64": STANDARD.encode(b"not a PNG"),
+                "clientIds": [],
+                "encrypted": true,
+                "sourceKind": "https",
+                "httpsUrl": "https://config.example.org/team.cbor",
+            }))
+            .unwrap();
+
+        assert!(
+            create_managed_org_channel_with(&database, &auth, &secrets, request.clone()).is_err()
+        );
+        assert!(database.list_organizations().unwrap().is_empty());
+        assert!(database.list_managed_org_channels().unwrap().is_empty());
+        assert!(secrets.0.lock().unwrap().is_empty());
+
+        let logo = crate::org_channels::test_org_logo(2, 2);
+        request.logo_png_base64 = Some(STANDARD.encode(&logo));
+        let channel = create_managed_org_channel_with(&database, &auth, &secrets, request).unwrap();
+        assert_eq!(
+            database.organization_logo(&channel.org_id).unwrap(),
+            Some(logo)
+        );
+    }
+
+    #[test]
     fn creates_publishes_with_key_rotation_and_exports_managed_join_code() {
         let database = Database::open_memory();
         let org_id = hex_encode(&[0x51; ORG_ID_LEN]);
@@ -747,6 +798,7 @@ mod tests {
             CreateManagedOrgChannelRequest {
                 org_id: Some(org_id.clone()),
                 org_name: String::new(),
+                logo_png_base64: None,
                 client_ids: vec!["acme-1.apps.googleusercontent.com".to_string()],
                 encrypted: true,
                 source_kind: "https".to_string(),

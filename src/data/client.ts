@@ -378,6 +378,7 @@ export interface MailClient extends CorrespondenceClient {
   listOrganizations(): Promise<OrganizationSummary[]>;
   addOrganization(name: string): Promise<void>;
   removeOrganization(orgId: string): Promise<void>;
+  pickOrganizationLogo(): Promise<string | null>;
   chooseOrganizationLogo(orgId: string): Promise<boolean>;
   removeOrganizationLogo(orgId: string): Promise<void>;
   setMailAccountOrganization(email: string, orgId: string | null): Promise<void>;
@@ -838,6 +839,7 @@ export const tauriClient: MailClient = {
   listOrganizations: () => read("list_organizations"),
   addOrganization: (name) => complete("add_organization", { name }),
   removeOrganization: (orgId) => complete("remove_organization", { orgId }),
+  pickOrganizationLogo: () => complete("pick_organization_logo"),
   chooseOrganizationLogo: (orgId) => complete("choose_organization_logo", { orgId }),
   removeOrganizationLogo: (orgId) => complete("remove_organization_logo", { orgId }),
   setMailAccountOrganization: (email, orgId) => complete("set_mail_account_organization", { email, orgId }),
