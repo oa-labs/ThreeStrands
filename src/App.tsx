@@ -251,6 +251,7 @@ export function App() {
     setActiveAccountId,
     mailboxUnreadCounts,
     refreshMailboxUnreadCounts,
+    adjustMailboxUnreadCounts,
     reorderAccounts,
     newlyAvailableAccounts,
     acknowledgeAvailableAccounts,
@@ -260,7 +261,7 @@ export function App() {
   useEffect(() => {
     if (viewingAccountSettings && newlyAvailableAccounts.length > 0) acknowledgeAvailableAccounts();
   }, [viewingAccountSettings, newlyAvailableAccounts, acknowledgeAvailableAccounts]);
-  const { unreadCounts, checkingMail, refreshUnreadCounts } = useUnreadCounts(syncStatus, setSyncStatus);
+  const { unreadCounts, checkingMail, refreshUnreadCounts, adjustUnreadCounts } = useUnreadCounts(syncStatus, setSyncStatus);
   const [activeSplitInboxId, setActiveSplitInboxId] = useState<string | null>(null);
   const [mailbox, setMailbox] = useState<MailboxKind>(() => readSelectedMailboxForAccount(readSelectedAccountId()) ?? "inbox");
   const splitInboxCatalog = useSplitInboxes();
@@ -278,7 +279,7 @@ export function App() {
     threads, setThreads, query, setQuery, queryRef, searchOpen, setSearchOpen, includeArchived,
     inboxOnly, setInboxOnly, remoteSearchState, searchStatus, setSearchStatus, hasMoreResults, loading,
     mailboxError, loadingMoreState,
-    loadThreads, loadThreadsRef, loadMoreResults, contextOpenedThreadRef,
+    loadThreads, loadThreadsRef, loadMoreResults, topUpThreads, contextOpenedThreadRef,
   } = mailboxThreads;
   const selection = useThreadSelection({ threads, selectedId, setSelectedId, query, includeArchived, contextOpenedThreadRef });
   const {
@@ -555,7 +556,8 @@ export function App() {
     threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads,
     setCheckedIds, setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId,
     includeArchived, isThreadMailbox, autoReadDelaySeconds, markReadOnOpen, markReadOnArchive, markReadOnTrash, afterTriage, triageSessionRef, recordTriageEvent,
-    loadThreadsRef, queryRef, refreshMailboxUnreadCounts,
+    loadThreadsRef, queryRef, refreshMailboxUnreadCounts, refreshUnreadCounts, adjustUnreadCounts,
+    adjustMailboxUnreadCounts, topUpThreads,
   });
 
   const accountColors = useMemo(

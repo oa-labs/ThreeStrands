@@ -182,6 +182,49 @@ describe("useMailboxThreads", () => {
     expect(result.current.loadingMoreState).toBe(false);
   });
 
+  describe("topping up after triage removes rows", () => {
+    const page = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({ ...threads[0]!, id: `row-${from + index}` }));
+
+    it("fetches only the slice after the loaded rows when the list falls below a page with more behind it", async () => {
+      const listPage = vi.spyOn(mailClient, "listThreadsPage")
+        .mockResolvedValueOnce({ threads: page(0, 50), hasMore: true })
+        .mockResolvedValueOnce({ threads: page(49, 3), hasMore: false });
+      const { result, refreshUnreadCounts, refreshMailboxUnreadCounts } = setup();
+      await flushReload();
+      refreshUnreadCounts.mockClear();
+      refreshMailboxUnreadCounts.mockClear();
+
+      act(() => result.current.setThreads((current) => current.slice(1)));
+      await act(async () => { await result.current.topUpThreads(); });
+
+      expect(listPage).toHaveBeenCalledTimes(2);
+      expect(listPage).toHaveBeenLastCalledWith("first@example.com", 49, 50);
+      // The row already loaded in the overlap is not shown twice.
+      expect(result.current.threads.map((thread) => thread.id)).toEqual(page(1, 51).map((thread) => thread.id));
+      expect(result.current.hasMoreResults).toBe(false);
+      expect(refreshUnreadCounts).not.toHaveBeenCalled();
+      expect(refreshMailboxUnreadCounts).not.toHaveBeenCalled();
+    });
+
+    it("fetches nothing while the list still fills a page", async () => {
+      const listPage = vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads: page(0, 50), hasMore: true });
+      const { result } = setup();
+      await flushReload();
+      await act(async () => { await result.current.topUpThreads(); });
+      expect(listPage).toHaveBeenCalledTimes(1);
+    });
+
+    it("fetches nothing when the short list is everything there is", async () => {
+      const listPage = vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads: page(0, 10), hasMore: false });
+      const { result } = setup();
+      await flushReload();
+      act(() => result.current.setThreads((current) => current.slice(1)));
+      await act(async () => { await result.current.topUpThreads(); });
+      expect(listPage).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("searches all mail by default and only the inbox when narrowed", async () => {
     const searchThreads = vi.spyOn(mailClient, "searchThreads").mockResolvedValue([]);
     const backfill = vi.spyOn(mailClient, "backfillSearchThreads").mockResolvedValue(completeReport);

@@ -6,6 +6,7 @@ import { useMailSyncActivity } from "./useMailSyncActivity";
 import { createForegroundRefreshController } from "./foregroundRefresh";
 import { logBackgroundFailure } from "./errors";
 import type { useMailboxThreads } from "./useMailboxThreads";
+import { applyAccountDelta } from "./unreadCountDelta";
 
 export function useUnreadCounts(syncStatus: SyncStatus | null, setSyncStatus: Dispatch<SetStateAction<SyncStatus | null>>) {
   const [unreadCounts, setUnreadCounts] = useState<UnreadCounts>({});
@@ -18,7 +19,11 @@ export function useUnreadCounts(syncStatus: SyncStatus | null, setSyncStatus: Di
     void mailClient.listUnreadCounts().then(setUnreadCounts).catch(logBackgroundFailure("Unread count refresh"));
   }, []);
   useEffect(refreshUnreadCounts, [refreshUnreadCounts]);
-  return { unreadCounts, checkingMail, refreshUnreadCounts };
+  /** Moves the per-account Inbox totals without a round trip, for changes already painted. */
+  const adjustUnreadCounts = useCallback((delta: Record<string, number>) => {
+    setUnreadCounts((current) => applyAccountDelta(current, delta));
+  }, []);
+  return { unreadCounts, checkingMail, refreshUnreadCounts, adjustUnreadCounts };
 }
 
 type Options = Pick<ReturnType<typeof useMailboxThreads>, "query" | "loadThreadsRef"> & {

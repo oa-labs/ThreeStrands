@@ -9,6 +9,7 @@ import type {
 } from "./domain";
 import { readSeenAvailableAccounts, readSelectedAccountId, saveSeenAvailableAccounts, saveSelectedAccountId } from "./settings";
 import { logBackgroundFailure } from "./errors";
+import { applyMailboxDelta, type MailboxUnreadDelta } from "./unreadCountDelta";
 
 export const ACCOUNT_STATUS_REFRESH_MS = 15_000;
 
@@ -63,6 +64,17 @@ export function useAccounts(settingsOpen: boolean) {
         setCountSnapshot({ accountId: accountId ?? null, counts });
       }
     }).catch(logBackgroundFailure("Mailbox unread count refresh"));
+  }, []);
+
+  /**
+   * Moves the tab badges by `delta` without a round trip, for changes the UI
+   * has already painted. A snapshot that is not loaded yet, or belongs to
+   * another account, is left alone: the read in flight reports the truth.
+   */
+  const adjustMailboxUnreadCounts = useCallback((delta: MailboxUnreadDelta) => {
+    setCountSnapshot((current) => current && current.accountId === activeAccountRef.current
+      ? { accountId: current.accountId, counts: applyMailboxDelta(current.counts, delta) }
+      : current);
   }, []);
 
   /** Reorders the accounts set up here; accounts only available from other
@@ -190,6 +202,7 @@ export function useAccounts(settingsOpen: boolean) {
     setActiveAccountId,
     mailboxUnreadCounts,
     refreshMailboxUnreadCounts,
+    adjustMailboxUnreadCounts,
     refreshAccounts,
     addAccount,
     removeAccount,

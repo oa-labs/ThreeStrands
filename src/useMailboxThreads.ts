@@ -9,7 +9,8 @@ import { searchStatusMessage } from "./searchStatusCopy";
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { STARRED_INBOX_ID } from "./starredInbox";
 
-const SEARCH_PAGE_SIZE = 50;
+/** Rows per page of a mailbox or search; a loaded list shorter than this with more behind it is short. */
+export const SEARCH_PAGE_SIZE = 50;
 // While a Gmail backfill scan is running, matches land in the local cache
 // incrementally (see sync.rs's flushed ingest_threads batches), so poll
 // local search at this cadence rather than waiting for the whole scan to
@@ -54,6 +55,12 @@ export function useMailboxThreads({
   // archived" changes — never carried from an earlier search.
   const [searchStatus, setSearchStatus] = useState<string | null>(null);
   const [hasMoreResults, setHasMoreResults] = useState(false);
+  // The latest list and paging flag, for work that outlives the render that
+  // started it (a triage action's round trip, then a tail top-up).
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const hasMoreResultsRef = useRef(hasMoreResults);
+  hasMoreResultsRef.current = hasMoreResults;
   const [loading, setLoading] = useState(true);
   const [mailboxError, setMailboxError] = useState("");
   const threadsRequest = useRef(0);
@@ -260,12 +267,15 @@ export function useMailboxThreads({
         ? await mailClient.searchThreads({
             query: trimmed,
             limit: SEARCH_PAGE_SIZE,
-            offset: threads.length,
+            offset: threadsRef.current.length,
             includeArchived,
           }, accountId).then((items) => ({ threads: items, hasMore: items.length === SEARCH_PAGE_SIZE }))
-        : await fetchMailboxPage(mailbox, accountId, threads.length);
+        : await fetchMailboxPage(mailbox, accountId, threadsRef.current.length);
       if (requestId !== threadsRequest.current) return;
-      setThreads((current) => [...current, ...page.threads]);
+      setThreads((current) => {
+        const loaded = new Set(current.map((thread) => thread.id));
+        return [...current, ...page.threads.filter((thread) => !loaded.has(thread.id))];
+      });
       setHasMoreResults(page.hasMore);
     } catch (error) {
       if (requestId === threadsRequest.current) {
@@ -275,7 +285,17 @@ export function useMailboxThreads({
       loadingMore.current = false;
       setLoadingMoreState(false);
     }
-  }, [query, threads.length, includeArchived, activeAccountId, mailbox, activeSplitInboxId, savedQuery, fetchMailboxPage]);
+  }, [query, includeArchived, activeAccountId, mailbox, activeSplitInboxId, savedQuery, fetchMailboxPage]);
+
+  // After triage removes rows, the list stays as painted unless it fell below
+  // one page with more behind it. Then only the slice after the loaded rows
+  // is fetched, so the list neither jumps nor re-reads what is already there.
+  const loadMoreResultsRef = useRef(loadMoreResults);
+  loadMoreResultsRef.current = loadMoreResults;
+  const topUpThreads = useCallback(async () => {
+    if (threadsRef.current.length >= SEARCH_PAGE_SIZE || !hasMoreResultsRef.current) return;
+    await loadMoreResultsRef.current();
+  }, []);
 
   useEffect(() => {
     // Invalidate an in-flight request as soon as the view inputs change. The
@@ -309,6 +329,6 @@ export function useMailboxThreads({
     searchOpen: searchOpen || Boolean(query.trim()), setSearchOpen, includeArchived,
     inboxOnly, setInboxOnly, remoteSearchState, searchStatus, setSearchStatus, hasMoreResults, loading,
     mailboxError, loadingMoreState,
-    loadThreads, loadThreadsRef, loadMoreResults, contextOpenedThreadRef,
+    loadThreads, loadThreadsRef, loadMoreResults, topUpThreads, contextOpenedThreadRef,
   };
 }

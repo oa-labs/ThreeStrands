@@ -6,16 +6,17 @@ import type { Thread, ThreadDetail } from "./domain";
 import type { CommandResult } from "./commands";
 import { useThreadMutations } from "./useThreadMutations";
 
-function conversation(id: string, unread: boolean): Thread {
+function conversation(id: string, unread: boolean, overrides: Partial<Thread> = {}): Thread {
   return {
     id, providerThreadId: id, accountId: "person@example.com", subject: id, snippet: "",
     participants: [], lastMessageAt: "2026-11-01T12:00:00Z", lastReceivedAt: "2026-11-01T12:00:00Z",
     unread, archived: false, trashed: false, starred: false, labels: ["INBOX"],
     summary: null, summaryGeneratedAt: null, summaryRevision: null, hasAttachments: false,
+    ...overrides,
   };
 }
 
-type ExtraOptions = Partial<Pick<Parameters<typeof useThreadMutations>[0], "markReadOnTrash" | "autoReadDelaySeconds" | "afterTriage" | "mailbox" | "includeArchived" | "setSelectedId" | "recordTriageEvent" | "loadThreadsRef">>;
+type ExtraOptions = Partial<Pick<Parameters<typeof useThreadMutations>[0], "markReadOnTrash" | "autoReadDelaySeconds" | "afterTriage" | "mailbox" | "includeArchived" | "setSelectedId" | "recordTriageEvent" | "loadThreadsRef" | "activeSplitInboxId" | "queryRef" | "topUpThreads" | "refreshUnreadCounts" | "refreshMailboxUnreadCounts" | "adjustUnreadCounts" | "adjustMailboxUnreadCounts">>;
 
 function setup(markReadOnArchive: boolean, selectedId: string | null = null, markReadOnOpen?: boolean, extra: ExtraOptions = {}, initialThreads?: Thread[]) {
   const initial = initialThreads ?? [conversation("unread", true), conversation("read", false)];
@@ -29,7 +30,8 @@ function setup(markReadOnArchive: boolean, selectedId: string | null = null, mar
     const mutate = useThreadMutations({
       threads, detail, visibleDetail: detail, selectedId,
       setThreads, setDetail, setSelectedId: vi.fn(), setCheckedIds: vi.fn(),
-      setSyncStatus: vi.fn(), setNotice: vi.fn(), refreshMailboxUnreadCounts: vi.fn(),
+      setSyncStatus: vi.fn(), setNotice: vi.fn(), refreshMailboxUnreadCounts: vi.fn(), refreshUnreadCounts: vi.fn(),
+      adjustUnreadCounts: vi.fn(), adjustMailboxUnreadCounts: vi.fn(), topUpThreads: vi.fn().mockResolvedValue(undefined),
       mailbox: "allMail", activeAccountId: null, activeSplitInboxId: null,
       includeArchived: true, isThreadMailbox: true, autoReadDelaySeconds: 60, markReadOnArchive, markReadOnOpen,
       triageSessionRef: { current: null }, recordTriageEvent: vi.fn(),
@@ -350,5 +352,159 @@ describe("blocked senders", () => {
     await act(async () => { command = await result.current.mutate(["unread"], { kind: "archive", value: true }); });
     await act(async () => { await command.undoAction?.(); });
     expect(mutateThreads).toHaveBeenLastCalledWith([{ kind: "archive", threadId: "unread", value: false }]);
+  });
+});
+
+describe("triage without reloading the list", () => {
+  beforeEach(() => {
+    vi.spyOn(mailClient, "mutateThreads").mockResolvedValue(undefined);
+    vi.spyOn(mailClient, "flushPending").mockResolvedValue({} as never);
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  const inbox = { mailbox: "inbox", includeArchived: false } as const;
+  const counters = () => ({
+    loadThreadsRef: { current: vi.fn().mockResolvedValue(undefined) },
+    topUpThreads: vi.fn().mockResolvedValue(undefined),
+    refreshUnreadCounts: vi.fn(),
+    refreshMailboxUnreadCounts: vi.fn(),
+    adjustUnreadCounts: vi.fn(),
+    adjustMailboxUnreadCounts: vi.fn(),
+  });
+  const noRefresh = (extra: ReturnType<typeof counters>) => {
+    expect(extra.loadThreadsRef.current).not.toHaveBeenCalled();
+    expect(extra.refreshUnreadCounts).not.toHaveBeenCalled();
+    expect(extra.refreshMailboxUnreadCounts).not.toHaveBeenCalled();
+  };
+
+  it.each(["archive", "trash", "spam"] as const)("keeps the optimistic removal for %s and re-reads nothing", async (kind) => {
+    const extra = counters();
+    const { result } = setup(false, null, undefined, { ...inbox, ...extra });
+    await act(async () => { await result.current.mutate(["unread"], { kind, value: true }); });
+    expect(result.current.threads.map((thread) => thread.id)).toEqual(["read"]);
+    noRefresh(extra);
+    expect(extra.topUpThreads).toHaveBeenCalledTimes(1);
+  });
+
+  it("lowers the Inbox badges for an unread conversation that leaves, and not for a read one", async () => {
+    const extra = counters();
+    const { result } = setup(false, null, undefined, { ...inbox, ...extra });
+    await act(async () => { await result.current.mutate(["unread"], { kind: "archive", value: true }); });
+    expect(extra.adjustUnreadCounts).toHaveBeenCalledWith({ "person@example.com": -1 });
+    expect(extra.adjustMailboxUnreadCounts).toHaveBeenCalledWith({ inbox: -1, starred: 0, splits: {} });
+
+    extra.adjustUnreadCounts.mockClear();
+    extra.adjustMailboxUnreadCounts.mockClear();
+    await act(async () => { await result.current.mutate(["read"], { kind: "archive", value: true }); });
+    expect(extra.adjustUnreadCounts).toHaveBeenCalledWith({});
+    expect(extra.adjustMailboxUnreadCounts).toHaveBeenCalledWith({ inbox: 0, starred: 0, splits: {} });
+  });
+
+  it("counts a conversation marked read on archive once, and an unread-preserving archive as a plain removal", async () => {
+    const extra = counters();
+    const { result } = setup(true, null, undefined, { ...inbox, ...extra });
+    await act(async () => { await result.current.mutate(["unread", "read"], { kind: "archive", value: true }); });
+    expect(extra.adjustUnreadCounts).toHaveBeenCalledWith({ "person@example.com": -1 });
+    expect(extra.adjustMailboxUnreadCounts).toHaveBeenCalledWith({ inbox: -1, starred: 0, splits: {} });
+  });
+
+  it("adjusts the split's badge, not the Inbox's, from a split inbox", async () => {
+    const extra = counters();
+    const { result } = setup(false, null, undefined, { mailbox: "split", activeSplitInboxId: "work", includeArchived: false, ...extra });
+    await act(async () => { await result.current.mutate(["unread"], { kind: "archive", value: true }); });
+    expect(extra.adjustMailboxUnreadCounts).toHaveBeenCalledWith({ inbox: 0, starred: 0, splits: { work: -1 } });
+    noRefresh(extra);
+  });
+
+  it("adjusts badges for read and star toggles without removing or topping up", async () => {
+    const extra = counters();
+    const initial = [conversation("a", true, { starred: true }), conversation("b", false)];
+    const { result } = setup(false, null, undefined, { ...inbox, ...extra }, initial);
+    await act(async () => { await result.current.mutate(["a"], { kind: "read", value: true }); });
+    expect(extra.adjustMailboxUnreadCounts).toHaveBeenLastCalledWith({ inbox: -1, starred: 0, splits: {} });
+    await act(async () => { await result.current.mutate(["a"], { kind: "star", value: false }); });
+    expect(extra.adjustMailboxUnreadCounts).toHaveBeenLastCalledWith({ inbox: 0, starred: -1, splits: {} });
+    expect(result.current.threads).toHaveLength(2);
+    expect(extra.topUpThreads).not.toHaveBeenCalled();
+    noRefresh(extra);
+  });
+
+  it("takes a starred conversation out of the Starred badge when it is trashed", async () => {
+    const extra = counters();
+    const { result } = setup(false, null, undefined, { ...inbox, ...extra }, [conversation("a", false, { starred: true })]);
+    await act(async () => { await result.current.mutate(["a"], { kind: "trash", value: true }); });
+    expect(extra.adjustMailboxUnreadCounts).toHaveBeenCalledWith({ inbox: 0, starred: -1, splits: {} });
+  });
+
+  it("puts the badges back when saving fails, and does not top up", async () => {
+    vi.mocked(mailClient.mutateThreads).mockRejectedValueOnce(new Error("failed"));
+    const extra = counters();
+    const { result } = setup(false, null, undefined, { ...inbox, ...extra });
+    await act(async () => { await result.current.mutate(["unread"], { kind: "archive", value: true }); });
+    expect(extra.adjustUnreadCounts.mock.calls).toEqual([[{ "person@example.com": -1 }], [{ "person@example.com": 1 }]]);
+    expect(extra.adjustMailboxUnreadCounts.mock.calls).toEqual([
+      [{ inbox: -1, starred: 0, splits: {} }], [{ inbox: 1, starred: 0, splits: {} }],
+    ]);
+    expect(extra.topUpThreads).not.toHaveBeenCalled();
+    expect(result.current.threads.map((thread) => thread.id)).toContain("unread");
+  });
+
+  it.each([
+    ["a search is active", { ...inbox, queryRef: { current: "invoice" } }],
+    ["the list is all mail", { mailbox: "allMail", includeArchived: true } as const],
+    ["the view is a saved search", { mailbox: "split", activeSplitInboxId: "saved-search:legacy", includeArchived: false } as const],
+  ])("asks the backend for fresh totals when %s, since the rows' tab is unknown", async (_name, options) => {
+    const extra = counters();
+    const { result } = setup(false, null, undefined, { ...options, ...extra });
+    await act(async () => { await result.current.mutate(["unread"], { kind: "archive", value: true }); });
+    expect(extra.adjustUnreadCounts).not.toHaveBeenCalled();
+    expect(extra.adjustMailboxUnreadCounts).not.toHaveBeenCalled();
+    expect(extra.refreshUnreadCounts).toHaveBeenCalledTimes(1);
+    expect(extra.refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+    expect(extra.loadThreadsRef.current).not.toHaveBeenCalled();
+  });
+
+  it("asks the backend for fresh totals for conversations the list has not loaded", async () => {
+    const extra = counters();
+    const { result } = setup(false, null, undefined, { ...inbox, ...extra });
+    await act(async () => { await result.current.mutate(["elsewhere"], { kind: "archive", value: true }, { includeUnloaded: true }); });
+    expect(extra.adjustUnreadCounts).not.toHaveBeenCalled();
+    expect(extra.refreshUnreadCounts).toHaveBeenCalledTimes(1);
+    expect(extra.refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the backend for fresh totals when a change may end a snooze", async () => {
+    const extra = counters();
+    const snoozed = conversation("snoozed", true, { snoozedUntil: "2026-12-01T09:00:00Z", archived: true });
+    const { result } = setup(false, null, undefined, { mailbox: "snoozed", includeArchived: false, ...extra }, [snoozed]);
+    await act(async () => { await result.current.mutate(["snoozed"], { kind: "archive", value: false }); });
+    expect(extra.adjustUnreadCounts).not.toHaveBeenCalled();
+    expect(extra.refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads the active view instead of topping up when the user switches mailbox mid-mutation", async () => {
+    let resolveMutation!: () => void;
+    vi.mocked(mailClient.mutateThreads).mockReturnValueOnce(new Promise((resolve) => {
+      resolveMutation = () => resolve(undefined);
+    }));
+    const extra = counters();
+    const options: ExtraOptions = { ...inbox, ...extra };
+    const { result, rerender } = setup(false, null, undefined, options);
+
+    let pending!: Promise<CommandResult>;
+    act(() => {
+      pending = result.current.mutate(["unread"], { kind: "archive", value: true });
+    });
+
+    options.mailbox = "trash";
+    rerender();
+
+    await act(async () => {
+      resolveMutation();
+      await pending;
+    });
+
+    expect(extra.loadThreadsRef.current).toHaveBeenCalledTimes(1);
+    expect(extra.topUpThreads).not.toHaveBeenCalled();
   });
 });

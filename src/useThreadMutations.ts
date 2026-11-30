@@ -11,15 +11,17 @@ import {
   type MutationTemplate,
 } from "./threadMutations";
 import type { AfterTriage } from "./settings";
+import { SAVED_VIEW_PREFIX } from "./mailViews";
 import { STARRED_INBOX_ID } from "./starredInbox";
 import { sortByRecency, triageNow } from "./threadPresentation";
+import { mailboxDelta, unreadChange, type MailboxUnreadDelta, type UnreadBucket } from "./unreadCountDelta";
 import { buildTriageDispositionEvent } from "./triage";
 import type { useMailboxThreads } from "./useMailboxThreads";
 import type { Notice } from "./useNotice";
 import type { useTriageSession } from "./useTriageSession";
 import { SENDER_RULES_CHANGED } from "./useSenderRules";
 
-type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useMailboxThreads>, "loadThreadsRef" | "queryRef" | "setThreads"> & {
+type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useMailboxThreads>, "loadThreadsRef" | "queryRef" | "setThreads" | "topUpThreads"> & {
   threads: Thread[];
   detail: ThreadDetail | null;
   visibleDetail: ThreadDetail | null;
@@ -30,6 +32,12 @@ type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useM
   setSyncStatus: Dispatch<SetStateAction<SyncStatus | null>>;
   setNotice: (notice: Notice | null) => void;
   refreshMailboxUnreadCounts(): void;
+  /** Re-reads the per-account Inbox totals; only for changes that cannot be adjusted in place. */
+  refreshUnreadCounts(): void;
+  /** Moves the per-account Inbox totals by a change the list has already painted. */
+  adjustUnreadCounts(delta: Record<string, number>): void;
+  /** Moves the mailbox tab badges by a change the list has already painted. */
+  adjustMailboxUnreadCounts(delta: MailboxUnreadDelta): void;
   mailbox: MailboxKind;
   activeAccountId: string | null;
   activeSplitInboxId: string | null;
@@ -50,7 +58,7 @@ export function useThreadMutations({
   threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads, setCheckedIds,
   setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId, includeArchived,
   isThreadMailbox, autoReadDelaySeconds, markReadOnOpen = true, markReadOnArchive, markReadOnTrash = false, afterTriage = "older", triageSessionRef, recordTriageEvent, loadThreadsRef,
-  queryRef, refreshMailboxUnreadCounts,
+  queryRef, refreshMailboxUnreadCounts, refreshUnreadCounts, adjustUnreadCounts, adjustMailboxUnreadCounts, topUpThreads,
 }: Options) {
   const autoReadSuppressedForId = useRef<string | null>(null);
   // Identifies the thread list on screen, so work that outlives a view switch
@@ -128,6 +136,29 @@ export function useThreadMutations({
             && (template.kind === "trash" || template.kind === "spam"
               || (template.kind === "archive" && !includeArchived));
 
+    // Unread totals follow the rows already painted. Only changes whose effect
+    // the client cannot tell (rows not loaded, a snoozed row, a list whose rows
+    // belong to no single tab) ask the backend for fresh totals afterwards.
+    const query = queryRef.current.trim();
+    const bucket: UnreadBucket | null = query ? null
+      : mailbox === "inbox" ? { kind: "inbox" }
+      : mailbox === "split" && activeSplitInboxId && activeSplitInboxId !== STARRED_INBOX_ID && !activeSplitInboxId.startsWith(SAVED_VIEW_PREFIX)
+        ? { kind: "split", splitId: activeSplitInboxId }
+        : null;
+    const unreadRows = (ids: string[], reverse: boolean) => ids.flatMap((id) => {
+      const before = previous.get(id);
+      if (!before) return [];
+      const after = applyChange(before);
+      return [reverse ? [after, before] as const : [before, after] as const];
+    });
+    const unreadEffect = unreadChange(unreadRows(targetIds, false));
+    const tabDelta = mailboxDelta(unreadEffect, bucket);
+    const unreadIsExact = unreadEffect.certain && tabDelta !== null && targetIds.every((id) => previous.has(id));
+    if (unreadIsExact) {
+      adjustUnreadCounts(unreadEffect.accounts);
+      adjustMailboxUnreadCounts(tabDelta);
+    }
+
     setThreads((current) => {
       const mapped = current.map((thread) =>
         previous.has(thread.id) ? applyChange(thread) : thread,
@@ -194,7 +225,15 @@ export function useThreadMutations({
     } catch {
       failedIds = targetIds;
     }
-    refreshMailboxUnreadCounts();
+    if (!unreadIsExact) {
+      refreshUnreadCounts();
+      refreshMailboxUnreadCounts();
+    } else if (failedIds.length > 0) {
+      const undone = unreadChange(unreadRows(failedIds, true));
+      const undoneTabs = mailboxDelta(undone, bucket);
+      adjustUnreadCounts(undone.accounts);
+      if (undoneTabs && stillInView()) adjustMailboxUnreadCounts(undoneTabs);
+    }
     const succeededIds = targetIds.filter((id) => !failedIds.includes(id));
 
     if (triageEvents) {
@@ -214,10 +253,16 @@ export function useThreadMutations({
     }
     if (failedIds.length > 0 && previousDetail && failedIds.includes(previousDetail.thread.id)) setDetail(previousDetail);
 
-    // Through the ref: the user may have switched mailbox or account during
-    // the round trip, and a reload must paint the view now on screen.
-    if (removesFromView) {
-      await loadThreadsRef.current(queryRef.current);
+    // In the same view, keep the optimistic removal and only fetch the tail
+    // slice if the list fell below one page while more results remain. If the
+    // user switched mailbox or account during the round trip, reload the view
+    // now on screen.
+    if (removesFromView && succeededIds.length > 0) {
+      if (stillInView()) {
+        void topUpThreads().catch(logBackgroundFailure("Thread list top-up"));
+      } else {
+        await loadThreadsRef.current(queryRef.current);
+      }
     }
     if (document.visibilityState !== "visible" || !document.hasFocus()) {
       void mailClient.flushPending().then(setSyncStatus).catch(logBackgroundFailure("Pending mutation flush"));
@@ -300,7 +345,8 @@ export function useThreadMutations({
   }, [
     selectedId, mailbox, activeSplitInboxId, includeArchived, threads, detail, viewKey, setThreads, setDetail,
     triageSessionRef, setSelectedId, setCheckedIds, recordTriageEvent, loadThreadsRef, queryRef,
-    setSyncStatus, setNotice, refreshMailboxUnreadCounts, markReadOnArchive, markReadOnTrash, afterTriage,
+    setSyncStatus, setNotice, refreshMailboxUnreadCounts, refreshUnreadCounts, adjustUnreadCounts,
+    adjustMailboxUnreadCounts, topUpThreads, markReadOnArchive, markReadOnTrash, afterTriage,
   ]);
 
   const selected = threads.find((thread) => thread.id === selectedId);
