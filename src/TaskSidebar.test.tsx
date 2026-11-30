@@ -1813,6 +1813,52 @@ describe("TaskSidebar goals", () => {
     expect(screen.queryByText(/needs review/)).not.toBeInTheDocument();
   });
 
+  it("reuses the goal created by a failed create-and-link on retry", async () => {
+    const { updateTask, createGoal } = setup([workspaceTask("plan", { title: "Plan launch" })], []);
+    updateTask.mockRejectedValueOnce(new Error("Could not link task"));
+    // The stored title can differ from what was typed, so the picker still offers "Create" on retry.
+    const stored = createGoal.getMockImplementation()!;
+    createGoal.mockImplementationOnce((request) => stored({ ...request, title: `${request.title} (hiring)` }));
+    const ref = createRef<TaskWorkspaceHandle>();
+    renderGoals(<TaskSidebar ref={ref} accountId="you@example.com" onOpenThread={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("Plan launch", { selector: "strong" }).closest("article")).toHaveAttribute("aria-current", "true"));
+
+    act(() => ref.current!.linkSelectedToGoal());
+    const picker = within(screen.getByRole("dialog", { name: "Link “Plan launch” to a goal" }));
+    const input = picker.getByRole("combobox", { name: "Find or create a goal" });
+    fireEvent.change(input, { target: { value: "Hire a designer" } });
+    fireEvent.click(picker.getByText(`Create ${formatPeriod(quarter)} goal “Hire a designer”`));
+    expect(await picker.findByRole("alert")).toHaveTextContent("Could not link task");
+
+    fireEvent.click(picker.getByText(`Create ${formatPeriod(quarter)} goal “Hire a designer”`));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(createGoal).toHaveBeenCalledTimes(1);
+    expect(updateTask).toHaveBeenCalledTimes(2);
+    expect(updateTask).toHaveBeenLastCalledWith({ id: "plan", goalId: "created-goal" });
+    expect(await screen.findAllByRole("button", { name: /^Hire a designer/ })).toHaveLength(1);
+  });
+
+  it("creates a new goal when the title changes after a failed create-and-link", async () => {
+    const { updateTask, createGoal } = setup([workspaceTask("plan", { title: "Plan launch" })], []);
+    updateTask.mockRejectedValueOnce(new Error("Could not link task"));
+    const ref = createRef<TaskWorkspaceHandle>();
+    renderGoals(<TaskSidebar ref={ref} accountId="you@example.com" onOpenThread={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("Plan launch", { selector: "strong" }).closest("article")).toHaveAttribute("aria-current", "true"));
+
+    act(() => ref.current!.linkSelectedToGoal());
+    const picker = within(screen.getByRole("dialog", { name: "Link “Plan launch” to a goal" }));
+    const input = picker.getByRole("combobox", { name: "Find or create a goal" });
+    fireEvent.change(input, { target: { value: "Hire a designer" } });
+    fireEvent.click(picker.getByText(`Create ${formatPeriod(quarter)} goal “Hire a designer”`));
+    expect(await picker.findByRole("alert")).toHaveTextContent("Could not link task");
+
+    fireEvent.change(input, { target: { value: "Hire two designers" } });
+    fireEvent.click(picker.getByText(`Create ${formatPeriod(quarter)} goal “Hire two designers”`));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(createGoal).toHaveBeenCalledTimes(2);
+    expect(createGoal).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Hire two designers" }));
+  });
+
   it("links the selected task to a goal from the picker, creates a quarter goal from a new name, and unlinks", async () => {
     const { updateTask, createGoal } = setup([workspaceTask("plan", { title: "Plan launch" })], [
       workspaceGoal("ship", { title: "Ship IMAP" }),
