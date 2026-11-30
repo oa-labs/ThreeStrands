@@ -4,6 +4,8 @@ pub(crate) const CONCURRENT_JOBS: i64 = 1;
 pub(crate) const LEASE_SECONDS: i64 = 180;
 pub(crate) const POLL_MILLIS: u64 = 2_000;
 
+// The four bounds below must equal `INBOX_ASSISTANT_LIMITS` in
+// `src/inboxAssistantPolicy.ts`; `inboxAssistantPolicyContract.test.ts` enforces it.
 pub(crate) const MIN_AGE_DAYS: i64 = 1;
 pub(crate) const MAX_AGE_DAYS: i64 = 365;
 pub(crate) const MIN_THREADS_PER_RUN: i64 = 1;

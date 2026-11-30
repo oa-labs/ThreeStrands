@@ -1,4 +1,5 @@
 import { parseAddress } from "../emailAddress";
+import { INBOX_ASSISTANT_LIMITS, inboxAssistantAgeInRange, inboxAssistantThreadsInRange } from "../inboxAssistantPolicy";
 import type {
   Account,
   AiRunConfig,
@@ -455,8 +456,8 @@ export function createDemoInboxAgents(readState: () => DemoState) {
       return snapshot();
     },
     async updateInboxAgentConfig(update: UpdateInboxAgentConfig): Promise<InboxAgentConfig> {
-      if (update.ageDays < 1 || update.ageDays > 365) throw new Error("Age threshold must be between 1 and 365 days");
-      if (update.maxThreadsPerRun < 1 || update.maxThreadsPerRun > 30) throw new Error("Max threads per run must be between 1 and 30");
+      if (!inboxAssistantAgeInRange(update.ageDays)) throw new Error(`Age threshold must be between ${INBOX_ASSISTANT_LIMITS.minAgeDays} and ${INBOX_ASSISTANT_LIMITS.maxAgeDays} days`);
+      if (!inboxAssistantThreadsInRange(update.maxThreadsPerRun)) throw new Error(`Max threads per run must be between ${INBOX_ASSISTANT_LIMITS.minThreadsPerRun} and ${INBOX_ASSISTANT_LIMITS.maxThreadsPerRun}`);
       configs[update.agentId] = {
         ...configs[update.agentId],
         enabled: update.enabled,

@@ -3,6 +3,7 @@ import { effectiveAiPrices } from "./aiSettings";
 import { Modal } from "./AppChrome";
 import type { Account, InboxAgentConfig, UpdateInboxAgentConfig } from "./domain";
 import { formatCostUsd, projectedMonthlyCost } from "./inboxAssistantCard";
+import { INBOX_ASSISTANT_LIMITS, inboxAssistantAgeInRange, inboxAssistantThreadsInRange } from "./inboxAssistantPolicy";
 
 const SCHEDULE_OPTIONS: { value: string; label: string; hours: number | null }[] = [
   { value: "manual", label: "Manual Only", hours: null },
@@ -54,12 +55,12 @@ export function InboxAgentConfigModal({
     event.preventDefault();
     const parsedAge = Number.parseInt(ageDays, 10);
     const parsedMax = Number.parseInt(maxThreads, 10);
-    if (!Number.isFinite(parsedAge) || parsedAge < 1 || parsedAge > 365) {
-      setValidationError("Minimum email age must be between 1 and 365 days.");
+    if (!inboxAssistantAgeInRange(parsedAge)) {
+      setValidationError(`Minimum email age must be between ${INBOX_ASSISTANT_LIMITS.minAgeDays} and ${INBOX_ASSISTANT_LIMITS.maxAgeDays} days.`);
       return;
     }
-    if (!Number.isFinite(parsedMax) || parsedMax < 1 || parsedMax > 30) {
-      setValidationError("Max emails per run must be between 1 and 30.");
+    if (!inboxAssistantThreadsInRange(parsedMax)) {
+      setValidationError(`Max emails per run must be between ${INBOX_ASSISTANT_LIMITS.minThreadsPerRun} and ${INBOX_ASSISTANT_LIMITS.maxThreadsPerRun}.`);
       return;
     }
     setValidationError("");
@@ -108,18 +109,18 @@ export function InboxAgentConfigModal({
             <input
               ref={ageInputRef}
               type="number"
-              min={1}
-              max={365}
+              min={INBOX_ASSISTANT_LIMITS.minAgeDays}
+              max={INBOX_ASSISTANT_LIMITS.maxAgeDays}
               value={ageDays}
               onChange={(e) => setAgeDays(e.target.value)}
             />
           </label>
           <label>
-            Max Emails per Run (1–30)
+            Max Emails per Run ({INBOX_ASSISTANT_LIMITS.minThreadsPerRun}–{INBOX_ASSISTANT_LIMITS.maxThreadsPerRun})
             <input
               type="number"
-              min={1}
-              max={30}
+              min={INBOX_ASSISTANT_LIMITS.minThreadsPerRun}
+              max={INBOX_ASSISTANT_LIMITS.maxThreadsPerRun}
               value={maxThreads}
               onChange={(e) => setMaxThreads(e.target.value)}
             />
