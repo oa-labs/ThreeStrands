@@ -861,6 +861,7 @@ describe("command registry", () => {
   it("opens documentation directly from the command catalog", async () => {
     const command = commands.find((candidate) => candidate.id === "help.open")!;
     expect(command.enabled(noopContext())).toBe(true);
+    expect(commandMatchesFilter(command, "Help and Documentation")).toBe(true);
     expect(commandMatchesFilter(command, "troubleshooting")).toBe(true);
     await command.run(noopContext());
     expect(openUrl).toHaveBeenCalledWith("https://www.threestrands.app/docs/index.html");

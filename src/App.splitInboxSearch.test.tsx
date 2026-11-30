@@ -531,7 +531,7 @@ describe("split inbox search shortcuts", () => {
     let finishBackfill!: () => void;
     const backfillSearchThreads = vi.spyOn(mailClient, "backfillSearchThreads").mockImplementation(
       () => new Promise<SearchReport>((resolve) => {
-        finishBackfill = () => resolve({ status: { kind: "complete" }, unsyncedMailboxes: 0, skippedOverCap: 0, serverSearchedAccounts: 1 });
+        finishBackfill = () => resolve({ status: { kind: "partial", reasons: [{ code: "deadline" }] }, unsyncedMailboxes: 0, skippedOverCap: 0, serverSearchedAccounts: 1 });
       }),
     );
 
@@ -545,38 +545,10 @@ describe("split inbox search shortcuts", () => {
     expect(await screen.findByText("Searching mail on the server…")).toBeVisible();
     finishBackfill();
     await waitFor(() => expect(screen.queryByText("Searching mail on the server…")).not.toBeInTheDocument());
+
+    // The outcome is reported once the search ends, and its close button reaches the app's state.
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument());
   });
 
-});
-
-describe("server-search status toast (Phase 5 run 5)", () => {
-  afterEach(() => {
-    cleanup();
-    localStorage.removeItem("threestrands.settings.selectedAccountId");
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
-
-  const partialDeadline: SearchReport = { status: { kind: "partial", reasons: [{ code: "deadline" }] }, unsyncedMailboxes: 0, skippedOverCap: 0, serverSearchedAccounts: 1 };
-
-  // The toast's wording and states are covered by SearchStatusToast and
-  // useMailboxThreads; this checks that the App shows and dismisses it.
-  async function searchWithReport(report: SearchReport, query = "roadmap") {
-    startAdvanceableTimers();
-    localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
-    const backfill = vi.spyOn(mailClient, "backfillSearchThreads").mockResolvedValue(report);
-    render(<App />);
-    fireEvent.keyDown(window, { key: "/" });
-    const search = await screen.findByRole("textbox", { name: "Search Mail" });
-    fireEvent.change(search, { target: { value: query } });
-    await advancePastServerSearchDelay();
-    await waitFor(() => expect(backfill).toHaveBeenCalledWith(query, "demo@example.com"));
-  }
-
-  it("is dismissible", async () => {
-    await searchWithReport(partialDeadline);
-    const toast = await screen.findByText("Some folders took too long to search. Showing what was found.");
-    fireEvent.click(within(toast.closest("[role=status]") as HTMLElement).getByRole("button", { name: "Dismiss" }));
-    await waitFor(() => expect(screen.queryByText("Some folders took too long to search. Showing what was found.")).not.toBeInTheDocument());
-  });
 });

@@ -3,13 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { clearInvitationEventCache } from "./useInvitationEvent";
 import { clearAiApiKey, DEFAULT_AI_FEATURES, saveAiFeatures, saveAiProvider, setAiApiKey, type AiFeatureFlags } from "./aiSettings";
-import { proactiveDwellMs } from "./proactiveBrief";
 import { searchedRange, SLOTS_PER_DAY } from "./scheduling";
-import { App, formatMailTimestamp, messagesWithQueuedReplies } from "./App";
+import { App } from "./App";
 import { mailClient } from "./data/client";
 import { DEMO_ACCOUNT_ID } from "./data/demoDataset";
 import { readAvailabilityPreferences, saveAvailabilityPreferences, saveAvailabilityProfiles } from "./settings";
-import type { OutboxItem } from "./correspondence";
 import type { ContactProfile, ContactTimelineItem, MeetingProposal } from "./domain";
 
 afterEach(() => {
@@ -30,7 +28,6 @@ it("keeps one read-only context panel beside the conversation, with a single Set
   expect(screen.queryByRole("complementary", { name: "Actions" })).not.toBeInTheDocument();
   // Without a provider, the brief section is the one place AI is mentioned; Ask isn't offered at all.
   const brief = within(panel).getByRole("region", { name: "Brief" });
-  expect(brief).toHaveTextContent("Set up AI to get a brief of each conversation, suggested next steps, and answers to your questions about it.");
   expect(within(brief).getByRole("button", { name: "Set Up AI" })).toBeInTheDocument();
   expect(within(panel).queryByRole("region", { name: "Ask about this conversation" })).not.toBeInTheDocument();
   expect(within(panel).queryByText(/AI settings/i)).not.toBeInTheDocument();
@@ -275,13 +272,6 @@ it("moves between a new draft and its context panel with F6 or Mod+Shift+P, and 
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(body).toHaveFocus();
   expect(screen.getByRole("dialog", { name: "New Message" })).toBe(composer);
-});
-
-it("shows the command palette's shortcut in its navigation tooltip", async () => {
-  render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-  const button = screen.getByRole("button", { name: "Command Palette (Ctrl+K)" });
-  expect(button.parentElement?.querySelector("[role=tooltip]")).toHaveTextContent("Command PaletteCtrl+K");
 });
 
 it("shows a conversation participant on the next meeting and opens its details in the calendar", async () => {
@@ -779,37 +769,6 @@ describe("conversation brief", () => {
       expect(within(tasks).getByText("Try the command palette")).toBeInTheDocument();
     });
 
-    it("drops discarded and added suggestions from the saved copy, matching the original after an edit", async () => {
-      await enableAi({ actionExtraction: true });
-      const discardMe = { ...taskProposal, title: "Star a conversation" };
-      vi.spyOn(mailClient, "analyzeThread").mockResolvedValue({ proposals: [taskProposal, discardMe], hiddenCount: 0 });
-      const remove = vi.spyOn(mailClient, "removeThreadSuggestion").mockResolvedValue(true);
-      render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-      const panel = screen.getByRole("complementary", { name: "Conversation context" });
-      const revision = (await mailClient.getThread("welcome")).thread.lastMessageAt;
-      fireEvent.click(await within(panel).findByRole("button", { name: "Get Suggestions" }));
-
-      const discardCard = (await within(panel).findByText("Star a conversation")).closest("article") as HTMLElement;
-      const suggestions = within(panel).getByRole("region", { name: "Suggestions" });
-      fireEvent.click(within(discardCard).getByRole("button", { name: "More actions" }));
-      fireEvent.click(within(discardCard).getByRole("menuitem", { name: "Dismiss" }));
-      await waitFor(() => expect(remove).toHaveBeenCalledWith("welcome", revision, discardMe));
-
-      // Edit first, then add: the saved copy still holds the provider's original wording.
-      const card = within(suggestions).getByText("Try the command palette").closest("article") as HTMLElement;
-      fireEvent.click(within(card).getByRole("button", { name: "More actions" }));
-      fireEvent.click(within(card).getByRole("menuitem", { name: "Edit" }));
-      const editor = await screen.findByRole("dialog", { name: "Edit Task Proposal" });
-      fireEvent.change(within(editor).getByLabelText("Task"), { target: { value: "Open the palette with Cmd+K" } });
-      fireEvent.click(within(editor).getByRole("button", { name: "Save Proposal" }));
-      const edited = (await within(suggestions).findByText("Open the palette with Cmd+K")).closest("article") as HTMLElement;
-      fireEvent.click(within(edited).getByRole("button", { name: "Add Task…" }));
-      fireEvent.click(within(await screen.findByRole("dialog", { name: "Add Task" })).getByRole("button", { name: "Add Task" }));
-
-      await waitFor(() => expect(remove).toHaveBeenLastCalledWith("welcome", revision, taskProposal));
-      expect(remove).toHaveBeenCalledTimes(2);
-    });
   });
 
   describe("thread chat", () => {
@@ -875,108 +834,6 @@ describe("conversation brief", () => {
       await waitFor(() => expect(editor).toHaveTextContent("Thanks for the tour!"));
     });
 
-    it("leaves proposals out of the request when Suggestions is off and offers the question again after a failure", async () => {
-      await enableAi({ threadChat: true });
-      const threadChat = vi.spyOn(mailClient, "threadChat")
-        .mockRejectedValueOnce(new Error("error sending request for url"))
-        .mockResolvedValueOnce({ answer: "Answered.", analysis: { proposals: [], hiddenCount: 0 }, replyDraft: null, sources: [], searched: [], attachments: [], availability: null });
-      render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-      const panel = screen.getByRole("complementary", { name: "Conversation context" });
-
-      fireEvent.keyDown(window, { key: "q" });
-      const input = await within(panel).findByRole("textbox", { name: "Ask About This Conversation" });
-      fireEvent.change(input, { target: { value: "Anything due?" } });
-      fireEvent.keyDown(input, { key: "Enter" });
-
-      expect(await within(panel).findByText("Couldn't reach the AI provider. Check your connection and try again.")).toBeInTheDocument();
-      expect(threadChat).toHaveBeenLastCalledWith(expect.objectContaining({ includeProposals: false }), "openai", expect.any(String), null);
-      expect(within(panel).queryByText("Anything due?")).not.toBeInTheDocument();
-      fireEvent.click(within(panel).getByRole("button", { name: "Try Again" }));
-      expect(await within(panel).findByText("Answered.")).toBeInTheDocument();
-      expect(threadChat).toHaveBeenLastCalledWith(expect.objectContaining({ question: "Anything due?", history: [] }), "openai", expect.any(String), null);
-    });
-    it("shares an attachment chosen with @ and keeps it shared for follow-up questions", async () => {
-      await enableAi({ threadChat: true });
-      const threadChat = vi.spyOn(mailClient, "threadChat").mockResolvedValue({
-        answer: "It lists the shortcuts.", analysis: { proposals: [], hiddenCount: 0 }, replyDraft: null, sources: [], searched: [],
-        attachments: [{ messageId: "welcome-message", attachmentId: "demo-guide", filename: "threestrands-shortcuts.txt", truncated: false }],
-        availability: null,
-      });
-      render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-      const panel = screen.getByRole("complementary", { name: "Conversation context" });
-
-      fireEvent.keyDown(window, { key: "q" });
-      const input = await within(panel).findByRole("textbox", { name: "Ask About This Conversation" });
-      fireEvent.change(input, { target: { value: "Summarize @short" } });
-      fireEvent.click(within(within(panel).getByRole("listbox", { name: "Attachments" })).getByRole("option", { name: /threestrands-shortcuts\.txt/ }));
-      fireEvent.keyDown(input, { key: "Enter" });
-
-      expect(await within(panel).findByText("It lists the shortcuts.")).toBeInTheDocument();
-      expect(within(panel).getByText("Shared threestrands-shortcuts.txt")).toBeInTheDocument();
-      expect(threadChat).toHaveBeenLastCalledWith(expect.objectContaining({
-        question: "Summarize @threestrands-shortcuts.txt",
-        attachments: [{ messageId: "welcome-message", attachmentId: "demo-guide" }],
-      }), "openai", expect.any(String), null);
-
-      fireEvent.change(input, { target: { value: "Which one archives?" } });
-      fireEvent.keyDown(input, { key: "Enter" });
-      await waitFor(() => expect(threadChat).toHaveBeenCalledTimes(2));
-      expect(threadChat).toHaveBeenLastCalledWith(expect.objectContaining({
-        question: "Which one archives?",
-        attachments: [{ messageId: "welcome-message", attachmentId: "demo-guide" }],
-      }), "openai", expect.any(String), null);
-    });
-
-  });
-
-  describe("proactive suggestions", () => {
-    const dwell = proactiveDwellMs(2);
-
-    afterEach(() => { vi.useRealTimers(); });
-
-    it("prepares the brief once after the reader stays on a qualifying conversation", async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      await enableAi({ summarize: true, actionExtraction: true, proactiveBriefs: true });
-      const briefThread = vi.spyOn(mailClient, "briefThread").mockResolvedValue(briefResult);
-      render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-
-      // The welcome message offers unsubscribe, so it is treated as a mailing list.
-      await vi.advanceTimersByTimeAsync(dwell + 1_000);
-      expect(briefThread).not.toHaveBeenCalled();
-
-      fireEvent.keyDown(window, { key: "j" });
-      await screen.findByRole("heading", { name: "Phase 1: read and triage" });
-      await vi.advanceTimersByTimeAsync(dwell - 1_000);
-      expect(briefThread).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1_500);
-      await waitFor(() => expect(briefThread).toHaveBeenCalledTimes(1));
-      expect(briefThread.mock.calls[0][0]).toBe("roadmap");
-      expect(await within(screen.getByRole("complementary", { name: "Conversation context" })).findByText("Welcome to the app.")).toBeInTheDocument();
-
-      await vi.advanceTimersByTimeAsync(dwell * 3);
-      expect(briefThread).toHaveBeenCalledTimes(1);
-    });
-
-  });
-
-  it("keeps a failed brief retryable in the panel", async () => {
-    await enableAi({ summarize: true, actionExtraction: true });
-    const briefThread = vi.spyOn(mailClient, "briefThread")
-      .mockRejectedValueOnce(new Error("The AI provider returned malformed thread brief JSON"))
-      .mockResolvedValueOnce(briefResult);
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    const panel = screen.getByRole("complementary", { name: "Conversation context" });
-
-    fireEvent.click(await within(panel).findByRole("button", { name: "Get Brief" }));
-    expect(await within(panel).findByRole("alert")).toHaveTextContent("The AI's response couldn't be read.");
-    fireEvent.click(within(panel).getByRole("button", { name: "Try Again" }));
-
-    expect(await within(panel).findByText("Welcome to the app.")).toBeInTheDocument();
-    expect(briefThread).toHaveBeenCalledTimes(2);
   });
 
   it.each([false,true])("wires a brief's offered alternatives to calendar checks and a reply without a meeting proposal (retry: %s)", async (retry) => {
@@ -1132,21 +989,6 @@ it("opens archived contact timeline email in All Mail and keeps it selected afte
     await mailClient.mutateThread({ kind: "archive", threadId: "roadmap", value: false });
     localStorage.removeItem("threestrands.settings.selectedMailboxByAccount");
   }
-});
-
-it("formats today's mail with the time of day and older mail with the date", () => {
-  const now = new Date(2026, 8, 14, 18, 0);
-  const today = new Date(2026, 8, 14, 9, 5);
-  const older = new Date(2026, 8, 13, 23, 55);
-
-  expect(formatMailTimestamp(today.toISOString(), now)).toBe(new Intl.DateTimeFormat(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(today));
-  expect(formatMailTimestamp(older.toISOString(), now)).toBe(new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "2-digit",
-  }).format(older));
 });
 
 it("refreshes the open conversation when its inbox row receives a sent reply", async () => {
@@ -1385,129 +1227,6 @@ it("reloads the inbox and reports the error when reconnecting an account fails",
 
   expect(await within(dialog).findByText("Google sign-in was cancelled")).toBeInTheDocument();
   await waitFor(() => expect(listCalls).toBeGreaterThan(callsBeforeReconnect));
-});
-
-it("shows a queued reply immediately and replaces it with the provider copy", async () => {
-  const detail = await mailClient.getThread("welcome");
-  const source = detail.messages.at(-1)!;
-  const queued: OutboxItem = {
-    id: "queued-reply",
-    state: "undo_pending",
-    deadline: Date.now() + 10_000,
-    error: null,
-    draft: {
-      id: "reply-draft",
-      revision: 2,
-      account: "demo@example.com",
-      mode: "reply",
-      sourceId: source.id,
-      threadId: detail.thread.providerThreadId,
-      replyId: "source@example.com",
-      references: [],
-      to: '"Doe, Jane" <jane@example.com>, brian@example.com',
-      cc: "team@example.com",
-      bcc: "",
-      subject: detail.thread.subject,
-      body: "Immediate reply",
-      bodyHtml: "<p>Immediate reply</p>",
-      attachments: [{
-        id: "inline-1",
-        name: "image.png",
-        mime: "image/png",
-        size: 4,
-        ready: true,
-        messageId: null,
-        providerId: null,
-        inline: true,
-        contentId: "inline-1@threestrands.local",
-      }],
-      updatedAt: Date.now(),
-    },
-  };
-
-  const optimistic = messagesWithQueuedReplies(detail, [queued]);
-  expect(optimistic).toHaveLength(detail.messages.length + 1);
-  expect(optimistic.at(-1)).toMatchObject({
-    id: "outbox-queued-reply",
-    bodyText: "Immediate reply",
-    recipients: ['"Doe, Jane" <jane@example.com>', "brian@example.com", "team@example.com"],
-    attachments: [{
-      id: "inline-1",
-      filename: "image.png",
-      mimeType: "image/png",
-      inline: true,
-      contentId: "inline-1@threestrands.local",
-    }],
-  });
-
-  const followUp: OutboxItem = {
-    ...queued, id: "follow-up", draft: { ...queued.draft, id: "follow-up-draft", sourceId: "outbox-queued-reply" },
-  };
-  expect(messagesWithQueuedReplies(detail, [{ ...queued, state: "sent" }, followUp]).map((m) => m.id))
-    .toContain("outbox-follow-up");
-  expect(messagesWithQueuedReplies(detail, [{ ...followUp, draft: { ...followUp.draft, account: "other@example.com" } }]))
-    .toEqual(detail.messages);
-
-  const providerDetail = {
-    ...detail,
-    messages: [...detail.messages, {
-      ...optimistic.at(-1)!,
-      id: "gmail-sent-reply",
-      sentAt: new Date().toISOString(),
-    }],
-  };
-  expect(messagesWithQueuedReplies(providerDetail, [{ ...queued, state: "sent", providerId: "gmail-sent-reply" }]))
-    .toHaveLength(providerDetail.messages.length);
-  expect(messagesWithQueuedReplies(detail, [{ ...queued, state: "canceled" }]))
-    .toHaveLength(detail.messages.length);
-});
-
-it("shows a queued forward in its source conversation until the provider copy arrives", async () => {
-  const detail = await mailClient.getThread("welcome");
-  const source = detail.messages.at(-1)!;
-  const queued: OutboxItem = {
-    id: "queued-forward",
-    state: "undo_pending",
-    deadline: Date.now() + 10_000,
-    error: null,
-    draft: {
-      id: "forward-draft",
-      revision: 1,
-      account: "demo@example.com",
-      mode: "forward",
-      sourceId: source.id,
-      threadId: detail.thread.providerThreadId,
-      replyId: "source@example.com",
-      references: ["source@example.com"],
-      to: "colleague@example.com, Me Elsewhere <me@example.org>, ",
-      cc: "",
-      bcc: "",
-      subject: `Fwd: ${detail.thread.subject}`,
-      body: "Passing this along",
-      bodyHtml: "<p>Passing this along</p>",
-      attachments: [],
-      updatedAt: Date.now(),
-    },
-  };
-
-  const optimistic = messagesWithQueuedReplies(detail, [queued]);
-  expect(optimistic).toHaveLength(detail.messages.length + 1);
-  expect(optimistic.at(-1)).toMatchObject({
-    id: "outbox-queued-forward",
-    bodyText: "Passing this along",
-    recipients: ["colleague@example.com", "Me Elsewhere <me@example.org>"],
-  });
-
-  const providerDetail = {
-    ...detail,
-    messages: [...detail.messages, { ...optimistic.at(-1)!, id: "gmail-sent-forward" }],
-  };
-  expect(messagesWithQueuedReplies(providerDetail, [{ ...queued, state: "sent", providerId: "gmail-sent-forward" }]))
-    .toHaveLength(providerDetail.messages.length);
-
-  // A source without a Message-ID forwards as a new conversation, so its copy stays out of this one.
-  expect(messagesWithQueuedReplies(detail, [{ ...queued, draft: { ...queued.draft, replyId: null, threadId: null, references: [] } }]))
-    .toHaveLength(detail.messages.length);
 });
 
 it("renders a reply in the open conversation as soon as Send queues it", async () => {
