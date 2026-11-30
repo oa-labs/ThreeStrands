@@ -2075,6 +2075,7 @@ export function App() {
           onKeyDown={contextPanelKeyDown}
           sender={senderActions}
           onOpenThread={jumpToThread}
+          onOpenContact={(id) => navigateFromSidebar(() => contactCardActions.onOpenContact(id))}
           onShowMessage={showMessage}
           onShowLink={showMessageLink}
           availability={calendarConnected && visibleDetail && !invitationMessage ? (

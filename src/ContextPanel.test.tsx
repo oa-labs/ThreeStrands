@@ -54,19 +54,25 @@ describe("ContextPanel",()=>{
   it("defaults to the latest external sender and follows a participant picked in the reader",async()=>{
     vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===jane.id?jane:bob);
     vi.mocked(mailClient.contactTimeline).mockResolvedValue([]);
-    const {rerender}=renderPanel();
+    const onOpenContact=vi.fn();
+    const {rerender}=renderPanel({onOpenContact});
     await personLoaded(bob.id);
     // The panel opens by naming whom it is about; the reader picks people and keeps the full contact card.
     expect(screen.queryByRole("region",{name:"Contact"})).not.toBeInTheDocument();
     expect(within(screen.getByRole("region",{name:"About Bob Lee"})).getByRole("heading",{name:"Bob Lee"})).toBeInTheDocument();
     expect(screen.queryByRole("group",{name:"Conversation participants"})).not.toBeInTheDocument();
     expect(screen.queryByRole("heading",{name:"Participants"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Open in Contacts"}));
+    expect(onOpenContact).toHaveBeenLastCalledWith(bob.id);
 
-    rerender(<ContextPanel detail={detail} accounts={[account]} selectedEmail="Jane@Example.com" onOpenThread={vi.fn()}/>);
+    rerender(<ContextPanel detail={detail} accounts={[account]} selectedEmail="Jane@Example.com" onOpenThread={vi.fn()} onOpenContact={onOpenContact}/>);
+    expect(screen.queryByRole("button",{name:"Open in Contacts"})).not.toBeInTheDocument();
     await personLoaded(jane.id);
     expect(mailClient.resolveContactIds).toHaveBeenCalledWith(["jane@example.com"]);
     expect(await screen.findByRole("heading",{name:"Jane Doe"})).toBeInTheDocument();
     expect(screen.queryByRole("heading",{name:"Bob Lee"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Open in Contacts"}));
+    expect(onOpenContact).toHaveBeenLastCalledWith(jane.id);
 
     // Someone who is not on this conversation falls back to the latest sender.
     rerender(<ContextPanel detail={detail} accounts={[account]} selectedEmail="stranger@example.com" onOpenThread={vi.fn()}/>);
@@ -89,12 +95,14 @@ describe("ContextPanel",()=>{
     });
 
     it("shows the sender of the message being read, or whom the user wrote to",async()=>{
-      const {rerender}=render(panel({readingMessageId:"a"}));
+      const onOpenContact=vi.fn();
+      const {rerender}=render(panel({readingMessageId:"a",onOpenContact}));
       await personLoaded(partner.id);
       expect(screen.queryByRole("group",{name:"Showing history with"})).not.toBeInTheDocument();
 
-      rerender(panel({readingMessageId:"b"}));
+      rerender(panel({readingMessageId:"b",onOpenContact}));
       await personLoaded("derived:lee@vendor.net");
+      expect(screen.queryByRole("button",{name:"Open in Contacts"})).not.toBeInTheDocument();
 
       // Without a message being read, the latest outside sender stays the default.
       rerender(panel({readingMessageId:null}));
@@ -160,9 +168,12 @@ describe("ContextPanel",()=>{
     vi.mocked(mailClient.resolveContactIds).mockResolvedValue({"bob@example.com":bob.id});
     vi.mocked(mailClient.contactTimeline).mockResolvedValue([]);
     const related=vi.fn(()=>null);
-    renderPanel({detail:andyDetail,related});
+    const onOpenContact=vi.fn();
+    renderPanel({detail:andyDetail,related,onOpenContact,readingMessageId:"1"});
     await waitFor(()=>expect(related).toHaveBeenLastCalledWith(expect.anything(),expect.arrayContaining([{email:"andy@example.com",name:"Andy Example"}])));
     expect(mailClient.getContactProfile).toHaveBeenCalledWith("derived:andy@example.com");
+    fireEvent.click(await screen.findByRole("button",{name:"Open in Contacts"}));
+    expect(onOpenContact).toHaveBeenCalledWith(derived.id);
   });
 
   it("keeps an unquoted comma in a recipient's display name instead of naming them by the suffix",async()=>{

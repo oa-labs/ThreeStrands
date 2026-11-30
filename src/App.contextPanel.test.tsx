@@ -69,6 +69,29 @@ it("follows a new message's recipients in the context panel instead of the conve
   expect(screen.queryByRole("complementary", { name: "Compose context" })).not.toBeInTheDocument();
 });
 
+it("opens the sender's editable record in Contacts from the conversation sidebar", async () => {
+  const email = "hello@threestrands.local";
+  const sender = contactProfile({ id: "welcome-sender", displayName: "Taylor Morgan", addresses: [email] });
+  const other = contactProfile({ id: "another-contact", displayName: "Riley Chen", addresses: ["riley@example.com"] });
+  vi.spyOn(mailClient, "resolveContactIds").mockResolvedValue({ [email]: sender.id });
+  vi.spyOn(mailClient, "getContactProfile").mockImplementation(async (id) => id === sender.id ? sender : id === other.id ? other : null);
+  vi.spyOn(mailClient, "listContactProfiles").mockResolvedValue([other, sender]);
+
+  render(<App />);
+  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  const panel = screen.getByRole("complementary", { name: "Conversation context" });
+  const about = await within(panel).findByRole("region", { name: "About Taylor Morgan" });
+  fireEvent.click(within(about).getByRole("button", { name: "Open in Contacts" }));
+
+  const details = await screen.findByRole("region", { name: "Contact details" });
+  expect(await within(details).findByDisplayValue(sender.displayName!)).toBe(within(details).getByRole("textbox", { name: "Name" }));
+  expect(within(details).getByRole("textbox", { name: "Email Addresses" })).toBeEnabled();
+  expect(within(details).getByText(email)).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Inbox (1)" }));
+  expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+});
+
 it("follows a reply's recipients in the conversation panel", async () => {
   render(<App />);
   await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
