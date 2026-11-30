@@ -83,6 +83,28 @@ describe("useCorrespondence", () => {
     expect(result.current.activeDraft).toBeNull();
   });
 
+  it("skips an outbox poll while the previous one is still in flight", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(mailClient, "listDrafts").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listScheduledSummaries").mockResolvedValue([]);
+    let release: (items: OutboxItem[]) => void = () => {};
+    let stall = false;
+    const listOutbox = vi.spyOn(mailClient, "listOutbox").mockImplementation(
+      () => stall ? new Promise<OutboxItem[]>((resolve) => { release = resolve; }) : Promise.resolve([]),
+    );
+    renderHook(() => useCorrespondence([], undefined, undefined, ...snippetArgs, null));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    stall = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    const stalled = listOutbox.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(listOutbox).toHaveBeenCalledTimes(stalled);
+
+    stall = false;
+    await act(async () => { release([]); await vi.advanceTimersByTimeAsync(5_000); });
+    expect(listOutbox.mock.calls.length).toBeGreaterThan(stalled);
+  });
+
   it.each(["idle", "scheduled"])("polls %s mail without reloading drafts or re-rendering unchanged state", async (state) => {
     vi.useFakeTimers();
     const listDrafts = vi.spyOn(mailClient, "listDrafts").mockResolvedValue([draft]);

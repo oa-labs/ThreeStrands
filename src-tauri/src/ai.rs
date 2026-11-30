@@ -17,7 +17,7 @@ mod proposals;
 pub(crate) mod provider;
 pub mod requests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 pub(crate) mod usage;
 
 pub use brief::{

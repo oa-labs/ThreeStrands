@@ -46,6 +46,7 @@ pub(super) fn sent_copy_error_message(err: &crate::provider::ProviderError) -> S
     use crate::provider::ProviderError;
     match err {
         ProviderError::InvalidOperation(message)
+        | ProviderError::OperationRefused(message)
         | ProviderError::PermanentClientRejection(message) => permanent_sent_copy_message(message),
         ProviderError::ReauthenticationRequired(_) | ProviderError::Authentication(_) => {
             "Couldn't sign in to save the sent copy. Will retry.".into()
@@ -1294,7 +1295,9 @@ impl Correspondence {
             // Only an explicitly PERMANENT class fails the row: nothing was
             // sent, so the draft stays restorable. Guarded on the queued state
             // so a concurrent transition is not clobbered.
-            ProviderError::InvalidOperation(_) | ProviderError::PermanentClientRejection(_) => {
+            ProviderError::InvalidOperation(_)
+            | ProviderError::OperationRefused(_)
+            | ProviderError::PermanentClientRejection(_) => {
                 let message = error.to_string();
                 self.fail_prepare(item, owner, at, &message)
             }
@@ -1464,7 +1467,9 @@ impl Correspondence {
             Err(err) => {
                 let permanent = matches!(
                     err,
-                    ProviderError::InvalidOperation(_) | ProviderError::PermanentClientRejection(_)
+                    ProviderError::InvalidOperation(_)
+                        | ProviderError::OperationRefused(_)
+                        | ProviderError::PermanentClientRejection(_)
                 );
                 let message = sent_copy_error_message(&err);
                 if permanent {
