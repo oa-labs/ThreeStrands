@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrganizationsSettings } from "./OrganizationsSettings";
 import { mailClient } from "./data/client";
-import type { ManagedOrgChannelSummary, OrganizationSummary } from "./domain";
+import type { GoogleOAuthClientSummary, ManagedOrgChannelSummary, OrganizationSummary } from "./domain";
 import { settingsAccount } from "./test/settingsHarness";
 import type { GoogleOAuthClientsState, OrganizationSettingsState } from "./settingsPanelTypes";
 import { useGoogleOAuthClients } from "./useGoogleOAuthClients";
@@ -20,6 +20,11 @@ const savedTeam: ManagedOrgChannelSummary = {
   orgId: "team", orgName: "Field Office", verifyKeyHex: "aa".repeat(32), hasReadKey: true,
   sourceKind: "https", sourceSummary: "https://example.test/org.cbor", pollIntervalSecs: 3600,
   publishedRevision: 0, lastPublishedAt: null, clientIds: [], createdAt: "",
+};
+
+const importedGoogleSetup: GoogleOAuthClientSummary = {
+  clientId: "field-office.apps.googleusercontent.com", displayName: "Field Office Gmail",
+  secretAvailable: true, projectId: null, createdAt: "", mailAccounts: [], calendarAccounts: [],
 };
 
 function organizationSettings(): OrganizationSettingsState {
@@ -95,6 +100,70 @@ describe("Organizations settings", () => {
     expect(createManagedChannel).toHaveBeenCalledWith(expect.objectContaining({
       orgId: localOrg.orgId, encrypted: true, clientIds: [],
     }));
+  });
+
+  it("imports an OAuth file from team setup and selects it for that team", async () => {
+    const settings = organizationSettings();
+    const googleSetup = googleSettings({
+      pickFile: vi.fn().mockResolvedValue({
+        clientId: importedGoogleSetup.clientId, suggestedName: importedGoogleSetup.displayName,
+        projectId: null, alreadyExists: false,
+      }),
+      saveStaged: vi.fn().mockResolvedValue(importedGoogleSetup),
+      createManagedChannel: vi.fn().mockResolvedValue(savedTeam),
+    });
+    const { rerender } = render(<OrganizationsSettings accounts={[]} settings={settings} googleSetup={googleSetup} />);
+    fireEvent.click(screen.getByRole("button", { name: "Set Up a New Team…" }));
+    const team = within(screen.getByRole("form", { name: "Set Up a New Team" }));
+    fireEvent.change(team.getByLabelText("Organization Name"), { target: { value: savedTeam.orgName } });
+    fireEvent.change(team.getByLabelText("Update File URL"), { target: { value: savedTeam.sourceSummary } });
+    await act(async () => fireEvent.click(team.getByRole("button", { name: "Import Google Setup for This Team…" })));
+    expect(team.getByRole("button", { name: "Save Team Setup" })).toBeDisabled();
+    const library = within(screen.getByRole("region", { name: "Google Workspace Setup" }));
+    expect(library.queryByLabelText("Setup Name")).not.toBeInTheDocument();
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Use This Google Setup" })));
+    expect(googleSetup.saveStaged).toHaveBeenCalledWith(importedGoogleSetup.displayName);
+    rerender(<OrganizationsSettings accounts={[]} settings={settings} googleSetup={{ ...googleSetup, clients: [importedGoogleSetup] }} />);
+    expect(team.getByRole("checkbox", { name: importedGoogleSetup.displayName })).toBeChecked();
+    await act(async () => fireEvent.click(team.getByRole("button", { name: "Save Team Setup" })));
+    expect(googleSetup.createManagedChannel).toHaveBeenCalledWith(expect.objectContaining({
+      orgName: savedTeam.orgName, httpsUrl: savedTeam.sourceSummary, clientIds: [importedGoogleSetup.clientId],
+    }));
+  });
+
+  it("shows which Google setups are selected for a managed team and lets admins import a replacement from its card", async () => {
+    const currentSetup = { ...importedGoogleSetup, clientId: "old.apps.googleusercontent.com", displayName: "Previous Gmail Setup" };
+    const channel = { ...savedTeam, clientIds: [currentSetup.clientId] };
+    const settings = { ...organizationSettings(), organizations: [{
+      ...localOrg, orgId: channel.orgId, orgName: channel.orgName, managesUpdates: true,
+    }] };
+    const googleSetup = googleSettings({
+      clients: [currentSetup],
+      managedChannels: [channel],
+      pickFile: vi.fn().mockResolvedValue({
+        clientId: importedGoogleSetup.clientId, suggestedName: importedGoogleSetup.displayName,
+        projectId: null, alreadyExists: false,
+      }),
+      saveStaged: vi.fn().mockResolvedValue(importedGoogleSetup),
+      publishManagedChannel: vi.fn().mockResolvedValue({ channel, outputPath: "/tmp/org-manifest.cbor" }),
+    });
+    const { rerender } = render(<OrganizationsSettings accounts={[]} settings={settings} googleSetup={googleSetup} />);
+    const card = within(screen.getByText(channel.orgName, { selector: "strong" }).closest("li")!);
+    expect(card.getByText(/Previous Gmail Setup/)).toBeVisible();
+    const library = within(screen.getByRole("region", { name: "Google Workspace Setup" }));
+    expect(library.getByText(`Selected for ${channel.orgName}`)).toBeVisible();
+    fireEvent.click(card.getByRole("button", { name: "Prepare Update…" }));
+    expect(card.getByRole("checkbox", { name: currentSetup.displayName })).toBeChecked();
+
+    await act(async () => fireEvent.click(card.getByRole("button", { name: "Import Google Setup for This Team…" })));
+    expect(card.getByRole("button", { name: "Save Update File…" })).toBeDisabled();
+    await act(async () => fireEvent.click(card.getByRole("button", { name: "Use This Google Setup" })));
+    rerender(<OrganizationsSettings accounts={[]} settings={settings} googleSetup={{ ...googleSetup, clients: [currentSetup, importedGoogleSetup] }} />);
+    expect(card.getByRole("checkbox", { name: importedGoogleSetup.displayName })).toBeChecked();
+    fireEvent.click(card.getByRole("checkbox", { name: currentSetup.displayName }));
+    await act(async () => fireEvent.click(card.getByRole("button", { name: "Save Update File…" })));
+    expect(googleSetup.publishManagedChannel).toHaveBeenCalledWith(channel.orgId, [importedGoogleSetup.clientId], false);
   });
 
   it("offers mail account linking after joining an organization with ongoing updates", async () => {

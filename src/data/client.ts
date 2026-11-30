@@ -856,7 +856,7 @@ export const tauriClient: MailClient = {
         : { orgId, rotateSigningKey },
     ),
   exportManagedOrgJoinCode: (orgId, includeInlineOAuth) =>
-    complete("export_managed_org_join_code", { orgId, includeInlineOAuth }),
+    complete("export_managed_org_join_code", { orgId, includeInlineOauth: includeInlineOAuth }),
   deleteManagedOrgChannel: (orgId) => complete("delete_managed_org_channel", { orgId }),
   connectGoogle: () => complete("connect_google"),
   disconnectGoogle: () => complete("disconnect_google"),

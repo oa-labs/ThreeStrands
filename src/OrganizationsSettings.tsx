@@ -173,9 +173,9 @@ export function OrganizationsSettings({
                   </div>
                 ) : null}
                 {googleSetup && createManagedChannel && isSettingUp ? (
-                  <TeamSetupForm organization={org} clients={googleSetup.clients} setup={teamSetup} />
+                  <TeamSetupForm organization={org} clients={googleSetup.clients} setup={teamSetup} setupImport={setupImport} />
                 ) : null}
-                {googleSetup && managed ? <ManagedTeamUpdates channel={managed} settings={googleSetup} /> : null}
+                {googleSetup && managed ? <ManagedTeamUpdates channel={managed} settings={googleSetup} setupImport={setupImport} /> : null}
                 {googleSetup && subscription ? <OrganizationSubscription subscription={subscription} settings={googleSetup} /> : null}
                 {canEdit && local && removingOrgId === org.orgId ? (
                   <div className="oauth-org-code-panel">
@@ -229,7 +229,7 @@ export function OrganizationsSettings({
                 receive updates, prepare the first update, then share the team’s join code privately.
               </p>
               {teamSetup.draft && !teamSetup.draft.orgId ? (
-                <TeamSetupForm clients={googleSetup.clients} setup={teamSetup} />
+                <TeamSetupForm clients={googleSetup.clients} setup={teamSetup} setupImport={setupImport} />
               ) : (
                 <button type="button" className="btn btn-sm" disabled={teamSetup.draft !== null} onClick={() => teamSetup.open()}>
                   Set Up a New Team…
@@ -240,7 +240,7 @@ export function OrganizationsSettings({
           <GoogleOAuthClientsSection
             settings={googleSetup}
             importBusy={setupImport.busy || setupImport.flow?.step === "review"}
-            onImport={setupImport.pickFile}
+            onImport={() => setupImport.pickFile()}
             importForm={<GoogleSetupImportForm source="file" setupImport={setupImport} />}
           />
         </section>

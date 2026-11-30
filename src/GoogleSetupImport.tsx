@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import type { ParsedGoogleOAuthFile } from "./domain";
+import type { GoogleOAuthClientSummary, ParsedGoogleOAuthFile } from "./domain";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 import { useSettingsOperation } from "./settingsOperations";
 
@@ -11,6 +11,7 @@ type ImportStep =
 export function useGoogleSetupImport(settings?: GoogleOAuthClientsState) {
   const { busy, error, errorKey, pending, runFor, setError } = useSettingsOperation();
   const [flow, setFlow] = useState<ImportStep | null>(null);
+  const [fileTarget, setFileTarget] = useState<string | null>(null);
   const [joined, setJoined] = useState(false);
 
   function review(source: SetupSource, setup: ParsedGoogleOAuthFile) {
@@ -20,6 +21,10 @@ export function useGoogleSetupImport(settings?: GoogleOAuthClientsState) {
   return {
     busy,
     pickingFile: pending === "pick-file",
+    fileTarget,
+    fileImportActive(target: string) {
+      return fileTarget === target && (pending === "pick-file" || flow?.source === "file");
+    },
     flow,
     error,
     errorKey,
@@ -29,9 +34,10 @@ export function useGoogleSetupImport(settings?: GoogleOAuthClientsState) {
       setError(null);
       setFlow((current) => current?.step === "enter" ? null : { source: "code", step: "enter" });
     },
-    pickFile() {
-      if (!settings) return;
+    pickFile(target: string | null = null) {
+      if (!settings || busy || flow?.step === "review") return;
       setJoined(false);
+      setFileTarget(target);
       runFor("pick-file", async () => {
         const setup = await settings.pickFile();
         if (setup) review("file", setup);
@@ -41,10 +47,11 @@ export function useGoogleSetupImport(settings?: GoogleOAuthClientsState) {
       if (!settings) return;
       runFor("code", async () => review("code", await settings.stageOrgCode(code)));
     },
-    save(name: string, setup: ParsedGoogleOAuthFile, source: SetupSource) {
+    save(name: string, setup: ParsedGoogleOAuthFile, source: SetupSource, onSaved?: (client: GoogleOAuthClientSummary) => void) {
       if (!settings) return;
       runFor(source, async () => {
-        await settings.saveStaged(name);
+        const saved = await settings.saveStaged(name);
+        if (saved) onSaved?.(saved);
         setFlow(null);
         setJoined(Boolean(setup.isLiveChannel));
       });
@@ -63,21 +70,26 @@ export function useGoogleSetupImport(settings?: GoogleOAuthClientsState) {
   };
 }
 
-type SetupImport = ReturnType<typeof useGoogleSetupImport>;
+export type GoogleSetupImport = ReturnType<typeof useGoogleSetupImport>;
 
-export function GoogleSetupImportForm({ source, setupImport }: { source: SetupSource; setupImport: SetupImport }) {
+export function GoogleSetupImportForm({ source, setupImport, target = null, onSaved }: {
+  source: SetupSource;
+  setupImport: GoogleSetupImport;
+  target?: string | null;
+  onSaved?: (client: GoogleOAuthClientSummary) => void;
+}) {
   const { flow, busy, error, errorKey, enterCode, save, cancel } = setupImport;
+  if (source === "file" && target !== setupImport.fileTarget) return null;
   const message = errorKey === source || (source === "file" && errorKey === "pick-file") ? error : null;
   return (
     <>
-      {source === "file" && setupImport.pickingFile ? (
-        <GoogleSetupFileStatus />
-      ) : null}
+      {source === "file" && setupImport.pickingFile ? <GoogleSetupFileStatus /> : null}
       {flow?.source === source ? (
         flow.step === "enter" ? (
           <EnterCode busy={busy} error={message} onSubmit={enterCode} onCancel={cancel} />
         ) : (
-          <ReviewSetup setup={flow.setup} busy={busy} onSubmit={(name) => save(name, flow.setup, source)} onCancel={cancel} />
+          <ReviewSetup setup={flow.setup} busy={busy} forTeam={target !== null}
+            onSubmit={(name) => save(name, flow.setup, source, onSaved)} onCancel={cancel} />
         )
       ) : null}
       {message ? <p className="form-error" role="alert">{message}</p> : null}
@@ -136,9 +148,10 @@ function EnterCode({ busy, error, onSubmit, onCancel }: {
   );
 }
 
-function ReviewSetup({ setup, busy, onSubmit, onCancel }: {
+function ReviewSetup({ setup, busy, forTeam, onSubmit, onCancel }: {
   setup: ParsedGoogleOAuthFile;
   busy: boolean;
+  forTeam: boolean;
   onSubmit(name: string): void;
   onCancel(): void;
 }) {
@@ -154,7 +167,9 @@ function ReviewSetup({ setup, busy, onSubmit, onCancel }: {
           ? setup.hasInlineOAuth
             ? "ThreeStrands will check for team updates and save the Google sign-in setup included in this code."
             : "ThreeStrands will check for team updates from this organization."
-          : "Save this Google sign-in setup for Gmail or Google Calendar. Sign-in credentials are stored on this device."}
+          : forTeam
+            ? "Save this Google sign-in setup on this device and select it for the team. It will be shared when you publish a team update."
+            : "Save this Google sign-in setup for Gmail or Google Calendar. Sign-in credentials are stored on this device."}
       </p>
       {setup.sourceSummary ? (
         <p className="settings-hint" role="status">Update location <code>{setup.sourceSummary}</code></p>
@@ -176,7 +191,7 @@ function ReviewSetup({ setup, busy, onSubmit, onCancel }: {
       </div>
       <div className="oauth-client-picker-actions">
         <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !name.trim()}>
-          {setup.isLiveChannel ? "Enable Team Updates" : "Save Google Setup"}
+          {setup.isLiveChannel ? "Enable Team Updates" : forTeam ? "Use This Google Setup" : "Save Google Setup"}
         </button>
         <button type="button" className="btn btn-sm" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>

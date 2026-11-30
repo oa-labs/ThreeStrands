@@ -80,6 +80,7 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
       <p id={importHintId} className="settings-hint">
         Import the desktop app JSON file from Google Cloud or the file your administrator gave you. It makes your
         organization’s sign-in setup available when you connect Gmail or Google Calendar on this device.
+        To share a saved setup with teammates, select it while setting up a team or under Prepare Update on its card.
       </p>
       {importForm}
       {clients.length === 0 ? (
@@ -92,6 +93,7 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
               ...client.mailAccounts.map((email) => `${email} (Mail)`),
               ...client.calendarAccounts.map((email) => `${email} (Calendar)`),
             ];
+            const teams = settings.managedChannels?.filter((team) => team.clientIds.includes(client.clientId)) ?? [];
             const showingExport = exportedFor?.id === client.clientId;
             return (
               <li className="oauth-client-row" key={client.clientId}>
@@ -138,6 +140,9 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
                       <div className="oauth-client-row-usage">
                         {usageParts.length > 0 ? `Used by ${usageParts.join(", ")}` : "Not used by any account"}
                       </div>
+                      {teams.length > 0 ? (
+                        <div className="oauth-client-row-usage">Selected for {teams.map((team) => team.orgName).join(", ")}</div>
+                      ) : null}
                       <details className="oauth-client-row-meta">
                         <summary tabIndex={0}>Client ID</summary>
                         <code>{client.clientId}</code>
