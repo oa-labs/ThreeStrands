@@ -5,9 +5,6 @@
 //! Nothing here is sent anywhere. The model URLs are fetched only when the
 //! user chooses to download a model, and each download is checked against its
 //! pinned size and SHA-256 before it is used.
-// Offers (stage 5) and the recap (stage 4) read the limits here that
-// nothing uses yet.
-#![allow(dead_code)]
 
 use std::time::Duration;
 
@@ -16,18 +13,10 @@ const MIB: u64 = 1024 * 1024;
 /// The first macOS release (major, minor) with the Core Audio process tap
 /// that captures other apps' audio. Below it, recordings are microphone-only.
 pub const SYSTEM_AUDIO_MIN_MACOS: (u32, u32) = (14, 4);
-/// The first macOS release (major, minor) with Apple's on-device
-/// `SpeechAnalyzer` transcription framework.
-pub const SPEECH_ANALYZER_MIN_MACOS: (u32, u32) = (26, 0);
 
 /// Whether this macOS version can capture system audio.
 pub fn macos_has_system_audio(major: u32, minor: u32) -> bool {
     (major, minor) >= SYSTEM_AUDIO_MIN_MACOS
-}
-
-/// Whether this macOS version supports `SpeechAnalyzer`.
-pub fn macos_has_speech_analyzer(major: u32, minor: u32) -> bool {
-    (major, minor) >= SPEECH_ANALYZER_MIN_MACOS
 }
 
 /// Engine and model identifiers recorded for Apple `SpeechAnalyzer`.
@@ -252,8 +241,6 @@ pub fn still_recording_silence_reached(silent_for: Duration, past_event_end: boo
 /// Voice activity detection (transcription stage): probability at which
 /// speech starts.
 pub const VAD_START_THRESHOLD: f32 = 0.50;
-/// Probability below which ongoing speech ends.
-pub const VAD_CONTINUE_THRESHOLD: f32 = 0.35;
 /// Audio kept before a detected speech start, in milliseconds.
 pub const VAD_PAD_BEFORE_MS: u32 = 300;
 /// Audio kept after a detected speech end, in milliseconds.
@@ -267,10 +254,6 @@ pub const VAD_MAX_SPAN_MS: u32 = 30_000;
 /// within this much of the end of the audio may still be going on, so at a
 /// segment file's end it is carried into the next segment of the run.
 pub const VAD_MIN_SILENCE_MS: u32 = 500;
-/// whisper.cpp derives the continue threshold from the start threshold as
-/// `threshold - 0.15`; [`VAD_CONTINUE_THRESHOLD`] is that value, checked by a
-/// test.
-pub const VAD_CONTINUE_OFFSET: f32 = 0.15;
 
 /// Merging the two tracks' transcripts: a microphone segment whose text
 /// overlaps a system segment by at least this fraction (0 to 1) is dropped
@@ -331,8 +314,6 @@ pub const CLOUD_TRANSCRIPTION_MAX_CHUNK_MS: u64 = 8 * 60 * 1000;
 pub const CLOUD_TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(180);
 pub const CLOUD_TRANSCRIPTION_ENGINE: &str = "cloud";
 pub const CLOUD_DEFAULT_MODEL_OPENROUTER: &str = "microsoft/mai-transcribe-2";
-pub const CLOUD_DEFAULT_MODEL_OPENAI: &str = "gpt-4o-mini-transcribe";
-pub const CLOUD_DEFAULT_MODEL_FIREWORKS: &str = "whisper-v3-turbo";
 pub const CLOUD_MAI_TRANSCRIBE_2_USD_PER_MIN: f64 = 0.10 / 60.0;
 pub const CLOUD_OPENAI_MINI_TRANSCRIBE_USD_PER_MIN: f64 = 0.003;
 pub const CLOUD_DEFAULT_USD_PER_MIN: f64 = 0.006;
@@ -366,12 +347,6 @@ pub fn sanitize_custom_vocabulary(terms: &[String]) -> Vec<String> {
         }
     }
     out
-}
-
-/// Builds a short, sanitized `initial_prompt` from the meeting title and
-/// attendee display names.
-pub fn sanitize_initial_prompt(title: &str, attendees: &[String]) -> Option<String> {
-    sanitize_initial_prompt_with_vocab(title, attendees, &[])
 }
 
 /// Builds a short, sanitized `initial_prompt` prioritizing the meeting title
@@ -555,12 +530,6 @@ pub const fn worker_memory_budget(model: TranscriptionModel) -> u64 {
     }
 }
 
-/// Whether a worker running `model` with this physical footprint is over
-/// its memory budget.
-pub fn worker_memory_exceeded(model: TranscriptionModel, footprint_bytes: u64) -> bool {
-    footprint_bytes > worker_memory_budget(model)
-}
-
 /// Whether a worker for `model` may start with this much memory available:
 /// its budget plus [`WORKER_START_MARGIN_BYTES`].
 pub fn memory_allows_start(model: TranscriptionModel, available_bytes: u64) -> bool {
@@ -645,6 +614,7 @@ pub enum TranscriptionModel {
 }
 
 impl TranscriptionModel {
+    #[cfg(test)]
     pub const ALL: [Self; 2] = [Self::Fast, Self::Accurate];
 
     pub const fn file(self) -> ModelFile {
@@ -688,11 +658,6 @@ pub fn recap_transcript_fits(bytes: usize) -> bool {
     bytes <= MAX_RECAP_TRANSCRIPT_BYTES
 }
 
-/// Whether a recap summary of this many words fits within the summary cap.
-pub fn recap_summary_fits(words: usize) -> bool {
-    words <= MAX_RECAP_SUMMARY_WORDS
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,13 +697,6 @@ mod tests {
     }
 
     #[test]
-    fn recap_summary_words_are_checked_below_at_and_above() {
-        assert!(recap_summary_fits(MAX_RECAP_SUMMARY_WORDS - 1));
-        assert!(recap_summary_fits(MAX_RECAP_SUMMARY_WORDS));
-        assert!(!recap_summary_fits(MAX_RECAP_SUMMARY_WORDS + 1));
-    }
-
-    #[test]
     fn model_pins_are_well_formed() {
         let mut files: Vec<ModelFile> = TranscriptionModel::ALL.iter().map(|m| m.file()).collect();
         files.push(VAD_MODEL);
@@ -762,8 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn the_continue_threshold_is_what_whisper_cpp_derives() {
-        assert!((VAD_START_THRESHOLD - VAD_CONTINUE_OFFSET - VAD_CONTINUE_THRESHOLD).abs() < 1e-6);
+    fn vad_padding_fits_within_the_span_limit() {
         assert!(VAD_PAD_BEFORE_MS + VAD_PAD_AFTER_MS < VAD_MAX_SPAN_MS);
     }
 
@@ -784,9 +741,6 @@ mod tests {
             (TranscriptionModel::Accurate, WORKER_MEMORY_ACCURATE_BYTES),
         ] {
             assert_eq!(worker_memory_budget(model), budget);
-            assert!(!worker_memory_exceeded(model, budget - 1));
-            assert!(!worker_memory_exceeded(model, budget));
-            assert!(worker_memory_exceeded(model, budget + 1));
         }
         // No lower than 1.5 times the spike's peak on the CPU.
         assert!(WORKER_MEMORY_FAST_BYTES * 2 >= 3 * 796_000_000);
@@ -899,25 +853,18 @@ mod tests {
     }
 
     #[test]
-    fn speech_analyzer_requires_macos_26() {
-        assert!(!macos_has_speech_analyzer(15, 7));
-        assert!(!macos_has_speech_analyzer(25, 9));
-        assert!(macos_has_speech_analyzer(26, 0));
-        assert!(macos_has_speech_analyzer(26, 5));
-    }
-
-    #[test]
     fn initial_prompt_sanitizes_deduplicates_and_caps_tokens_and_chars() {
-        assert_eq!(sanitize_initial_prompt("   ", &[]), None);
-        let prompt = sanitize_initial_prompt(
+        assert_eq!(sanitize_initial_prompt_with_vocab("   ", &[], &[]), None);
+        let prompt = sanitize_initial_prompt_with_vocab(
             "Q4\0 Roadmap\nSync",
             &["Alice".into(), "alice".into(), "Bob-Smith".into()],
+            &[],
         )
         .unwrap();
         assert_eq!(prompt, "Q4, Roadmap, Sync, Alice, Bob-Smith");
 
         let many: Vec<String> = (0..120).map(|i| format!("Word{i}")).collect();
-        let capped = sanitize_initial_prompt("Title", &many).unwrap();
+        let capped = sanitize_initial_prompt_with_vocab("Title", &many, &[]).unwrap();
         assert!(capped.split(", ").count() <= WHISPER_INITIAL_PROMPT_MAX_TOKENS);
         assert!(capped.len() <= WHISPER_INITIAL_PROMPT_MAX_CHARS);
     }
