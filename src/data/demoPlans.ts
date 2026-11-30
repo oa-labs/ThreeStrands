@@ -6,11 +6,11 @@ import { compareTasksForDisplay, isActiveTaskStatus } from "../taskViews";
 import type { MailClient } from "./client";
 
 /** As natively (`MAX_PLAN_ADDITIONS`). */
-export const MAX_PLAN_ADDITIONS = 50;
+const MAX_PLAN_ADDITIONS = 50;
 /** As natively: plan days a carry count and planned days look back over, including the last. */
 export const PLAN_HISTORY_DAYS = 90;
 /** As natively: candidates in one page of a plan source. */
-export const PLAN_SOURCE_PAGE = 50;
+const PLAN_SOURCE_PAGE = 50;
 /** Carries from which a review row hints at deferring or dropping. */
 
 type Sources = {
