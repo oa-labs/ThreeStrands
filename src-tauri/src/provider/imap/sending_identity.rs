@@ -231,7 +231,8 @@ fn clean_display_name(name: Option<&str>) -> Result<Option<String>, String> {
 fn provider_error_text(err: &ProviderError) -> String {
     match err {
         ProviderError::PermanentClientRejection(message)
-        | ProviderError::InvalidOperation(message) => message.clone(),
+        | ProviderError::InvalidOperation(message)
+        | ProviderError::OperationRefused(message) => message.clone(),
         other => other.to_string(),
     }
 }

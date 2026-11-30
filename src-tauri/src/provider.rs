@@ -59,6 +59,13 @@ pub enum ProviderError {
     RetryableServer(String),
     #[error("invalid operation: {0}")]
     InvalidOperation(String),
+    /// The server refused a change without saying why (an IMAP `NO` with no
+    /// response code, such as Gmail's `System Error (Failure)` while it
+    /// throttles). It usually clears, so the mutation queue retries it a
+    /// bounded number of times, then treats it as [`Self::InvalidOperation`].
+    /// Everywhere else it behaves exactly like `InvalidOperation`.
+    #[error("invalid operation: {0}")]
+    OperationRefused(String),
     #[error("the server permanently rejected the request: {0}")]
     PermanentClientRejection(String),
     #[error("{0}")]

@@ -9,7 +9,8 @@
 //! | `OVERQUOTA`                                      | `PermanentClientRejection`   |
 //! | `TRYCREATE`                                      | (caller) create + retry once |
 //! | `BAD`, and `NO` with an unrecognised code        | `InvalidOperation`           |
-//! | `NO` without any code                            | `TransientTransport`         |
+//! | `NO` without any code, on a read                 | `TransientTransport`         |
+//! | `NO` without any code, on a write                | `OperationRefused`           |
 //!
 //! Only an explicit authentication failure pauses the account, matching the
 //! Gmail rule that only `invalid_grant` forces a reconnect
@@ -209,20 +210,91 @@ pub fn map_imap_error(err: &async_imap::error::Error) -> ProviderError {
     failure.into_provider_error()
 }
 
-/// [`map_imap_error`] for a command that only reads. There a `NO` with no
-/// response code is an operational failure that usually clears on its own, so
-/// it is retried rather than treated as a permanent invalid operation (as
-/// the write paths still do, since a refused change must not be retried
-/// forever). A `BAD`, or a `NO` carrying any code, keeps its mapping.
-pub fn map_read_error(err: &async_imap::error::Error) -> ProviderError {
+/// The server's text when `err` is a `NO` that carries no response code at
+/// all, neither typed nor bracketed.
+fn uncoded_no_detail(err: &async_imap::error::Error) -> Option<String> {
     if let async_imap::error::Error::No(text) = err {
         if let ImapFailure::Bad(detail) = classify_async_imap_status_text(text) {
             if async_status_is_uncoded(text) {
-                return ImapFailure::OperationFailed(detail).into_provider_error();
+                // async-imap's debug text closes the quoted information.
+                let detail = detail
+                    .strip_suffix("\")")
+                    .map_or(detail.clone(), str::to_owned);
+                return Some(detail);
+            }
+        }
+    }
+    None
+}
+
+/// [`map_imap_error`] for the LOGIN step. RFC 3501 section 6.2.3 defines a
+/// tagged `NO` to LOGIN as "user name or password rejected", so one with no
+/// response code, or with `AUTHORIZATIONFAILED` or `EXPIRED`, is an
+/// authentication failure (as is `AUTHENTICATIONFAILED`, which the table
+/// already maps). `UNAVAILABLE` and `INUSE` stay transient, and a `BAD`, a
+/// dropped connection, or any other coded `NO` keeps its mapping. Used only
+/// for LOGIN: on any other command an uncoded `NO` is no statement about the
+/// credentials.
+pub fn map_login_error(err: &async_imap::error::Error) -> ProviderError {
+    if let async_imap::error::Error::No(text) = err {
+        if let ImapFailure::Bad(detail) = classify_async_imap_status_text(text) {
+            let code = detail
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once(']'))
+                .map(|(code, _)| code.to_ascii_uppercase());
+            let rejected = async_status_is_uncoded(text)
+                || matches!(code.as_deref(), Some("AUTHORIZATIONFAILED" | "EXPIRED"));
+            if rejected {
+                return ImapFailure::AuthenticationFailed(strip_debug_close(detail))
+                    .into_provider_error();
             }
         }
     }
     map_imap_error(err)
+}
+
+/// async-imap's debug text closes the quoted information with `")`.
+fn strip_debug_close(detail: String) -> String {
+    detail
+        .strip_suffix("\")")
+        .map_or(detail.clone(), str::to_owned)
+}
+
+/// [`map_imap_error`] for a command that only reads. There a `NO` with no
+/// response code is an operational failure that usually clears on its own, so
+/// it is retried rather than treated as a permanent invalid operation. A `BAD`,
+/// or a `NO` carrying any code, keeps its mapping.
+pub fn map_read_error(err: &async_imap::error::Error) -> ProviderError {
+    match uncoded_no_detail(err) {
+        Some(detail) => ImapFailure::OperationFailed(detail).into_provider_error(),
+        None => map_imap_error(err),
+    }
+}
+
+/// [`map_imap_error`] for a command that changes server state. An uncoded `NO`
+/// (Gmail's `NO System Error (Failure)` when it throttles) becomes
+/// [`ProviderError::OperationRefused`]: the mutation queue retries it a bounded
+/// number of times before treating it as a permanent rejection, because a
+/// refused change must not be retried forever.
+pub fn map_write_error(err: &async_imap::error::Error) -> ProviderError {
+    match uncoded_no_detail(err) {
+        Some(detail) => ProviderError::OperationRefused(detail),
+        None => map_imap_error(err),
+    }
+}
+
+/// [`classify_tagged_response`] for the tagged completion of a write command:
+/// an uncoded `NO` is [`ProviderError::OperationRefused`], everything else
+/// follows the RFC 5530 table.
+pub fn classify_write_completion(
+    status: &Status,
+    code: Option<&ResponseCode<'_>>,
+    text: &str,
+) -> ProviderError {
+    match classify_tagged_response(status, code, text) {
+        ImapFailure::OperationFailed(detail) => ProviderError::OperationRefused(detail),
+        failure => failure.into_provider_error(),
+    }
 }
 
 #[cfg(test)]
@@ -311,11 +383,101 @@ mod tests {
     }
 
     #[test]
-    fn the_write_path_keeps_an_uncoded_no_permanent() {
-        let err = map_imap_error(&async_imap::error::Error::No(
-            "code: None, info: Some(\"Permission denied\")".into(),
+    fn the_write_path_classifies_an_uncoded_no_as_a_refusal() {
+        let uncoded = async_imap::error::Error::No(
+            "code: None, info: Some(\"System Error (Failure)\")".into(),
+        );
+        // Non-write commands (login, select) keep the permanent mapping.
+        assert!(matches!(
+            map_imap_error(&uncoded),
+            ProviderError::InvalidOperation(_)
         ));
-        assert!(matches!(err, ProviderError::InvalidOperation(_)), "{err:?}");
+        match map_write_error(&uncoded) {
+            ProviderError::OperationRefused(text) => assert_eq!(text, "System Error (Failure)"),
+            other => panic!("expected OperationRefused, got {other:?}"),
+        }
+        // The mutation queue owns the bounded retry, not `retry_mutation`.
+        assert!(!map_write_error(&uncoded).retry_mutation());
+        // A coded NO or a BAD stays a permanent invalid operation on writes.
+        for text in [
+            "code: None, info: Some(\"[NOPERM] denied\")",
+            "code: None, info: Some(\"[READ-ONLY] read only\")",
+        ] {
+            let err = map_write_error(&async_imap::error::Error::No(text.into()));
+            assert!(matches!(err, ProviderError::InvalidOperation(_)), "{err:?}");
+        }
+        let bad = map_write_error(&async_imap::error::Error::Bad(
+            "code: None, info: Some(\"syntax\")".into(),
+        ));
+        assert!(matches!(bad, ProviderError::InvalidOperation(_)), "{bad:?}");
+    }
+
+    #[test]
+    fn a_login_no_is_an_authentication_failure_unless_the_server_is_unavailable() {
+        let no = |text: &str| async_imap::error::Error::No(text.into());
+        // Structurally different uncoded rejections, and the codes that say
+        // the credentials or account are refused.
+        for text in [
+            "code: None, info: Some(\"LOGIN failed.\")",
+            "code: None, info: Some(\"Invalid login or password\")",
+            "code: None, info: Some(\"[AUTHORIZATIONFAILED] not authorized\")",
+            "code: None, info: Some(\"[EXPIRED] password expired\")",
+            "code: None, info: Some(\"[AUTHENTICATIONFAILED] bad credentials\")",
+        ] {
+            let err = map_login_error(&no(text));
+            assert!(err.requires_reauthentication(), "{text}: {err:?}");
+        }
+        for text in [
+            "code: None, info: Some(\"[UNAVAILABLE] try later\")",
+            "code: None, info: Some(\"[INUSE] too many connections\")",
+        ] {
+            let err = map_login_error(&no(text));
+            assert!(
+                matches!(err, ProviderError::TransientTransport(_)),
+                "{text}: {err:?}"
+            );
+        }
+        // A coded NO that is not about the credentials, a BAD, and a dropped
+        // connection keep their mapping.
+        assert!(matches!(
+            map_login_error(&no("code: None, info: Some(\"[CONTACTADMIN] call us\")")),
+            ProviderError::InvalidOperation(_)
+        ));
+        assert!(matches!(
+            map_login_error(&async_imap::error::Error::Bad(
+                "code: None, info: Some(\"syntax\")".into()
+            )),
+            ProviderError::InvalidOperation(_)
+        ));
+        assert!(matches!(
+            map_login_error(&async_imap::error::Error::ConnectionLost),
+            ProviderError::TransientTransport(_)
+        ));
+        // Other commands are unaffected.
+        assert!(matches!(
+            map_imap_error(&no("code: None, info: Some(\"LOGIN failed.\")")),
+            ProviderError::InvalidOperation(_)
+        ));
+    }
+
+    #[test]
+    fn a_write_completion_without_a_code_is_a_refusal() {
+        assert!(matches!(
+            classify_write_completion(&Status::No, None, "System Error (Failure)"),
+            ProviderError::OperationRefused(_)
+        ));
+        assert!(matches!(
+            classify_write_completion(&Status::No, None, "[NOPERM] denied"),
+            ProviderError::InvalidOperation(_)
+        ));
+        assert!(matches!(
+            classify_write_completion(&Status::Bad, None, "syntax"),
+            ProviderError::InvalidOperation(_)
+        ));
+        assert!(matches!(
+            classify_write_completion(&Status::No, None, "[OVERQUOTA] full"),
+            ProviderError::PermanentClientRejection(_)
+        ));
     }
 
     #[test]

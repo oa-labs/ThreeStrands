@@ -104,6 +104,32 @@ async fn sync_database<T: Send + 'static>(
     mail_work::run(move || work(&database, &account).map_err(database_provider_error)).await
 }
 
+/// Runs `work` on a blocking thread so that waiting for the database writer
+/// never stalls an async worker.
+async fn database_blocking<T: Send + 'static>(
+    database: &Arc<Database>,
+    work: impl FnOnce(&Database) -> T + Send + 'static,
+) -> T {
+    let database = database.clone();
+    match tokio::task::spawn_blocking(move || work(&database)).await {
+        Ok(value) => value,
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(error) => panic!("database task was cancelled: {error}"),
+        },
+    }
+}
+
+/// [`database_blocking`] for work that fails with a database error, reported
+/// as a provider error. Runs under the account's gate scope when there is one.
+async fn database_task<T: Send + 'static>(
+    database: &Arc<Database>,
+    work: impl FnOnce(&Database) -> crate::db::DbResult<T> + Send + 'static,
+) -> ProviderResult<T> {
+    let database = database.clone();
+    mail_work::run(move || work(&database).map_err(database_provider_error)).await
+}
+
 type SyncActivityListener = Arc<dyn Fn(&str, bool) + Send + Sync>;
 type MailChangedListener = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -417,11 +443,14 @@ impl SyncService {
     /// (see [`AccountAuth::prime`]) rather than on an async worker.
     pub async fn is_connected(&self) -> bool {
         self.auth.prime().await;
-        self.auth.available()
-            && !self
-                .database
-                .account_needs_reauth(&self.account_id())
-                .unwrap_or(false)
+        if !self.auth.available() {
+            return false;
+        }
+        let account = self.account_id();
+        !database_blocking(&self.database, move |db| {
+            db.account_needs_reauth(&account).unwrap_or(false)
+        })
+        .await
     }
 
     /// The local key for this account's cursor/threads/mutations rows. Reads
@@ -604,12 +633,17 @@ impl SyncService {
     pub async fn flush_pending(&self) -> Result<SyncStatus, String> {
         let _user = self.activity.user_work();
         let account_id = self.account_id();
-        if self.database.sync_status(&account_id)?.pending_mutations == 0 {
-            return Ok(self.database.sync_status(&account_id)?);
+        if self
+            .sync_status_off_worker(&account_id)
+            .await?
+            .pending_mutations
+            == 0
+        {
+            return self.sync_status_off_worker(&account_id).await;
         }
         self.auth.prime().await;
         if !self.auth.available() {
-            return Ok(self.database.sync_status(&account_id)?);
+            return self.sync_status_off_worker(&account_id).await;
         }
         let flushed = self
             .exclusive(async {
@@ -620,10 +654,16 @@ impl SyncService {
             .ok_or_else(|| ACCOUNT_REMOVED.to_string())?;
         if let Err(error) = flushed {
             let message = error.to_string();
-            self.database.fail_sync(&account_id, &message)?;
+            let (account, text) = (account_id.clone(), message.clone());
+            database_blocking(&self.database, move |db| db.fail_sync(&account, &text)).await?;
             return Err(message);
         }
-        Ok(self.database.sync_status(&account_id)?)
+        self.sync_status_off_worker(&account_id).await
+    }
+
+    async fn sync_status_off_worker(&self, account_id: &str) -> Result<SyncStatus, String> {
+        let account = account_id.to_owned();
+        Ok(database_blocking(&self.database, move |db| db.sync_status(&account)).await?)
     }
 
     /// Imports server-side search hits absent from the local cache. Existing
@@ -746,7 +786,12 @@ impl SyncService {
                 .delete_label(id)
                 .await
                 .map_err(|error| error.to_string())?;
-            if let Err(error) = self.database.delete_account_label(&self.account_id(), id) {
+            let (account, label) = (self.account_id(), id.to_owned());
+            if let Err(error) = database_blocking(&self.database, move |db| {
+                db.delete_account_label(&account, &label)
+            })
+            .await
+            {
                 log::warn!("label cache: could not drop deleted label {id}: {error}");
             }
             Ok(())
@@ -801,7 +846,7 @@ impl SyncService {
                 if !self.is_connected().await {
                     return Ok(());
                 }
-                match self.auth.provider(&self.database) {
+                let result = match self.auth.provider(&self.database) {
                     Ok(provider) => {
                         watch_with_idle_flag(
                             &self.idle_active,
@@ -812,15 +857,12 @@ impl SyncService {
                         .await
                     }
                     Err(error) => Err(error),
-                }
+                };
+                pause_for_permanent_auth_failure(&self.database, &self.account_id(), result).await
             },
             |result| {
                 // IDLE only supplies hints; ordinary polling remains available.
-                if let Err(error) = pause_for_permanent_auth_failure(
-                    self.database.as_ref(),
-                    &self.account_id(),
-                    result,
-                ) {
+                if let Err(error) = result {
                     log::debug!("mail notification watch unavailable: {error}");
                 }
             },
@@ -838,12 +880,18 @@ impl SyncService {
         if sync_immediately {
             if self.is_connected().await {
                 (delay, allow_notifications) = self.poll_once(MIN_POLL_INTERVAL).await;
-            } else if matches!(&self.auth, AccountAuth::Imap(credential) if !credential.available())
-            {
-                log::warn!(
-                    "IMAP sync for {} skipped at startup: saved password unavailable",
-                    self.account_id()
-                );
+            } else if let AccountAuth::Imap(credential) = &self.auth {
+                if !credential.available() {
+                    let reason = credential.read_failure().map_or_else(
+                        || "no reason recorded".to_string(),
+                        |failure| failure.message,
+                    );
+                    log::warn!(
+                        "IMAP sync for {} skipped at startup: saved password unavailable: {reason}",
+                        self.account_id()
+                    );
+                    self.report_unavailable_password(credential).await;
+                }
             }
         }
         loop {
@@ -862,6 +910,9 @@ impl SyncService {
             .await;
             self.auth.prime().await;
             if !self.auth.available() {
+                if let AccountAuth::Imap(credential) = &self.auth {
+                    self.report_unavailable_password(credential).await;
+                }
                 delay = AUTH_UNAVAILABLE_RETRY_INTERVAL;
                 allow_notifications = false;
                 continue;
@@ -872,6 +923,44 @@ impl SyncService {
                 self.reconcile_if_due().await;
                 self.backfill_sent_if_pending().await;
             }
+        }
+    }
+
+    /// Tells the user why an IMAP account cannot sync because its saved
+    /// password could not be read. A missing keychain entry is final, so the
+    /// account needs reconnecting. Any other failure (a locked keychain) may
+    /// clear by itself: it is shown as a sync error and retried.
+    async fn report_unavailable_password(&self, credential: &crate::auth::ImapCredential) {
+        let Some(failure) = credential.read_failure() else {
+            return;
+        };
+        let account = self.account_id();
+        let credential = credential.clone();
+        let outcome = database_blocking(&self.database, move |db| -> crate::db::DbResult<()> {
+            if failure.missing {
+                // A save or Reconnect since the read makes the failure stale.
+                if !credential.read_failure_is_current(&failure)
+                    || db.account_needs_reauth(&account)?
+                {
+                    return Ok(());
+                }
+                return db.mark_account_needs_reauth(&account, MISSING_IMAP_PASSWORD_REASON);
+            }
+            let message = format!(
+                "Couldn't read the saved password from the keychain: {}",
+                failure.message
+            );
+            if db.sync_status(&account)?.error.as_deref() != Some(message.as_str()) {
+                db.fail_sync(&account, &message)?;
+            }
+            Ok(())
+        })
+        .await;
+        if let Err(error) = outcome {
+            log::warn!(
+                "could not record the unavailable IMAP password for {}: {error}",
+                self.account_id()
+            );
         }
     }
 
@@ -917,10 +1006,10 @@ impl SyncService {
                         self.inbox_changed.notify_one();
                     }
                     Some(Ok(Err(error))) => {
-                        log::debug!("IMAP folder sync for {}: {error}", self.account_id());
+                        log::warn!("IMAP folder sync for {} failed: {error}", self.account_id());
                     }
                     Some(Err(_)) => {
-                        log::debug!("IMAP folder batch timed out for {}", self.account_id());
+                        log::warn!("IMAP folder batch timed out for {}", self.account_id());
                     }
                     None => {
                         tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
@@ -972,12 +1061,17 @@ impl SyncService {
         let account = self.account_id();
         let provider = self.auth.provider(&self.database)?;
         let changed = sync_folders_with(&self.database, &account, provider.as_ref()).await?;
-        if self.database.cursor(&account).ok().flatten().is_some()
-            && self
-                .database
-                .reconciliation_due(&account, RECONCILE_INTERVAL_SECS)
-                .unwrap_or(false)
-        {
+        let due = {
+            let account = account.clone();
+            database_blocking(&self.database, move |db| {
+                db.cursor(&account).ok().flatten().is_some()
+                    && db
+                        .reconciliation_due(&account, RECONCILE_INTERVAL_SECS)
+                        .unwrap_or(false)
+            })
+            .await
+        };
+        if due {
             // Keep the periodic cache consistency check off the Inbox path.
             let _ = reconcile_and_mark(&self.database, &account, provider.as_ref()).await;
         }
@@ -990,17 +1084,15 @@ impl SyncService {
     async fn backfill_sent_if_pending(&self) {
         for _ in 0..SENT_BACKFILL_STEPS_PER_POLL {
             let account_id = self.account_id();
-            let ready = !self
-                .database
-                .account_needs_reauth(&account_id)
-                .unwrap_or(true)
-                && self.database.cursor(&account_id).ok().flatten().is_some()
-                && self
-                    .database
-                    .recovery_cursor(&account_id)
-                    .ok()
-                    .flatten()
-                    .is_none();
+            let ready = {
+                let account_id = account_id.clone();
+                database_blocking(&self.database, move |db| {
+                    !db.account_needs_reauth(&account_id).unwrap_or(true)
+                        && db.cursor(&account_id).ok().flatten().is_some()
+                        && db.recovery_cursor(&account_id).ok().flatten().is_none()
+                })
+                .await
+            };
             if !ready {
                 return;
             }
@@ -1031,18 +1123,21 @@ impl SyncService {
     /// alongside the primary sync path, which already surfaces its own errors.
     async fn reconcile_if_due(&self) {
         let account_id = self.account_id();
-        if self
-            .database
-            .account_needs_reauth(&account_id)
-            .unwrap_or(false)
-        {
-            return;
-        }
-        let due = self
-            .database
-            .reconciliation_due(&account_id, RECONCILE_INTERVAL_SECS)
-            .unwrap_or(false);
-        if !due {
+        let (skip, due) = {
+            let account_id = account_id.clone();
+            database_blocking(&self.database, move |db| {
+                if db.account_needs_reauth(&account_id).unwrap_or(false) {
+                    return (true, false);
+                }
+                (
+                    false,
+                    db.reconciliation_due(&account_id, RECONCILE_INTERVAL_SECS)
+                        .unwrap_or(false),
+                )
+            })
+            .await
+        };
+        if skip || !due {
             return;
         }
         let _slot = self.activity.background_slot().await;
@@ -1207,22 +1302,19 @@ pub async fn flush_pending_with(
     account_id: &str,
     provider: &(impl MailMutate + ?Sized),
 ) -> ProviderResult<()> {
-    if database
-        .account_needs_reauth(account_id)
-        .map_err(database_provider_error)?
-    {
-        return Ok(());
-    }
-    if database
-        .sync_status(account_id)
-        .map_err(database_provider_error)?
-        .pending_mutations
-        == 0
-    {
+    let idle = database_task(database, {
+        let account_id = account_id.to_owned();
+        move |db| {
+            Ok(db.account_needs_reauth(&account_id)?
+                || db.sync_status(&account_id)?.pending_mutations == 0)
+        }
+    })
+    .await?;
+    if idle {
         return Ok(());
     }
     let result = deliver_mutations(database, account_id, provider).await;
-    pause_for_permanent_auth_failure(database, account_id, result)
+    pause_for_permanent_auth_failure(database, account_id, result).await
 }
 
 #[derive(Clone, Copy)]
@@ -1274,7 +1366,7 @@ pub(crate) async fn sync_folders_with(
         SyncScope::Folders,
     )
     .await;
-    pause_for_permanent_auth_failure(database, account, result)
+    pause_for_permanent_auth_failure(database, account, result).await
 }
 
 /// Returns whether the sync ingested or removed any local mail.
@@ -1298,30 +1390,32 @@ async fn sync_with_scope(
     if refresh_identities {
         match provider.refresh_sending_identities(account_id).await {
             Ok(Some(identities)) => {
-                identities_changed = database
-                    .store_gmail_sending_identities(
-                        account_id,
-                        &identities,
-                        crate::clock::unix_millis(),
-                    )
-                    .map_err(database_provider_error)?
+                identities_changed = database_task(database, {
+                    let account_id = account_id.to_owned();
+                    move |db| {
+                        db.store_gmail_sending_identities(
+                            &account_id,
+                            &identities,
+                            crate::clock::unix_millis(),
+                        )
+                    }
+                })
+                .await?
             }
             Ok(None) => {}
             Err(error) => {
                 log::warn!("Sending address refresh for {account_id}: {error}");
-                database
-                    .record_gmail_identities_refresh_failure(
-                        account_id,
-                        crate::clock::unix_millis(),
-                    )
-                    .map_err(database_provider_error)?;
+                sync_database(database, account_id, |db, account| {
+                    db.record_gmail_identities_refresh_failure(account, crate::clock::unix_millis())
+                })
+                .await?;
             }
         }
     }
     let result = sync_active_with(database, account_id, provider, scope)
         .await
         .map(|changed| changed || identities_changed);
-    pause_for_permanent_auth_failure(database, account_id, result)
+    pause_for_permanent_auth_failure(database, account_id, result).await
 }
 
 async fn sync_active_with(
@@ -1356,9 +1450,10 @@ async fn sync_active_with(
     .await?;
     let refreshed = !refresh.is_empty();
     if refreshed {
-        let schedules = database
-            .list_snooze_records(Some(account_id))
-            .map_err(database_provider_error)?;
+        let schedules = sync_database(database, account_id, |db, account| {
+            db.list_snooze_records(Some(account))
+        })
+        .await?;
         for id in &refresh {
             if let Some(schedule) = schedules
                 .iter()
@@ -1381,16 +1476,18 @@ async fn sync_active_with(
     Ok(changed || refreshed || woke)
 }
 
-fn pause_for_permanent_auth_failure<T>(
-    database: &Database,
+async fn pause_for_permanent_auth_failure<T>(
+    database: &Arc<Database>,
     account_id: &str,
     result: ProviderResult<T>,
 ) -> ProviderResult<T> {
     if let Err(error) = &result {
         if error.requires_reauthentication() {
-            database
-                .mark_account_needs_reauth(account_id, &error.to_string())
-                .map_err(database_provider_error)?;
+            let (account, reason) = (account_id.to_owned(), error.to_string());
+            database_task(database, move |db| {
+                db.mark_account_needs_reauth(&account, &reason)
+            })
+            .await?;
         }
     }
     result
@@ -1404,9 +1501,7 @@ async fn full_sync(
 ) -> ProviderResult<bool> {
     match full_sync_attempt(database, account_id, provider, scope).await {
         Err(ProviderError::InvalidCursor) => {
-            database
-                .discard_sync_recovery(account_id)
-                .map_err(database_provider_error)?;
+            sync_database(database, account_id, Database::discard_sync_recovery).await?;
             full_sync_attempt(database, account_id, provider, scope).await
         }
         result => result,
@@ -1588,12 +1683,10 @@ async fn reconcile_and_mark(
     // Reconciliation failures are otherwise swallowed by the poller, so a
     // revoked grant must pause the account here just as a sync would.
     let result = match reconcile_inbox(database, account_id, provider).await {
-        Ok(()) => database
-            .mark_reconciled(account_id)
-            .map_err(database_provider_error),
+        Ok(()) => sync_database(database, account_id, Database::mark_reconciled).await,
         Err(error) => Err(error),
     };
-    pause_for_permanent_auth_failure(database, account_id, result)
+    pause_for_permanent_auth_failure(database, account_id, result).await
 }
 
 /// `pub(crate)` so the IMAP provider tests can drive the real backfill path
@@ -1616,11 +1709,11 @@ pub(crate) async fn search_and_ingest_missing(
         return Ok(SearchReport::not_searched());
     }
 
-    let cached: HashSet<String> = database
-        .local_provider_thread_ids(account_id)
-        .map_err(database_provider_error)?
-        .into_iter()
-        .collect();
+    let cached: HashSet<String> =
+        sync_database(database, account_id, Database::local_provider_thread_ids)
+            .await?
+            .into_iter()
+            .collect();
     let mut seen = HashSet::new();
     let mut missing = Vec::new();
     let mut scanned = 0;
@@ -1665,9 +1758,8 @@ async fn backfill_sent_step(
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
 ) -> ProviderResult<bool> {
-    let Some(progress) = database
-        .sent_backfill_progress(account_id)
-        .map_err(database_provider_error)?
+    let Some(progress) =
+        sync_database(database, account_id, Database::sent_backfill_progress).await?
     else {
         return Ok(false);
     };
@@ -1678,22 +1770,25 @@ async fn backfill_sent_step(
         Ok(result) => result,
         // A page token the provider no longer honors. Starting over is cheap:
         // threads already cached are skipped without a fetch.
-        Err(ProviderError::InvalidOperation(_) | ProviderError::InvalidCursor)
-            if progress.page.is_some() =>
-        {
-            database
-                .record_sent_backfill(account_id, Some(&SentBackfillProgress::default()))
-                .map_err(database_provider_error)?;
+        Err(
+            ProviderError::InvalidOperation(_)
+            | ProviderError::OperationRefused(_)
+            | ProviderError::InvalidCursor,
+        ) if progress.page.is_some() => {
+            sync_database(database, account_id, |db, account| {
+                db.record_sent_backfill(account, Some(&SentBackfillProgress::default()))
+            })
+            .await?;
             return Ok(true);
         }
         Err(error) => return Err(error),
     };
 
-    let cached: HashSet<String> = database
-        .local_provider_thread_ids(account_id)
-        .map_err(database_provider_error)?
-        .into_iter()
-        .collect();
+    let cached: HashSet<String> =
+        sync_database(database, account_id, Database::local_provider_thread_ids)
+            .await?
+            .into_iter()
+            .collect();
     let page_len = result
         .thread_ids
         .len()
@@ -1725,10 +1820,12 @@ async fn backfill_sent_step(
                 scanned,
             })
     };
-    database
-        .record_sent_backfill(account_id, next.as_ref())
-        .map_err(database_provider_error)?;
-    Ok(next.is_some())
+    let more = next.is_some();
+    sync_database(database, account_id, move |db, account| {
+        db.record_sent_backfill(account, next.as_ref())
+    })
+    .await?;
+    Ok(more)
 }
 
 // Flushed periodically, not just once at the end, so a) a transient
@@ -1810,7 +1907,9 @@ pub(crate) async fn ingest_threads(
             // (any other 400, an IMAP BAD): skip this thread for the round
             // and log it, so one bad thread cannot wedge every sync, but
             // never delete it. Later rounds ask for it again.
-            Err(ProviderError::InvalidOperation(reason)) => {
+            Err(
+                ProviderError::InvalidOperation(reason) | ProviderError::OperationRefused(reason),
+            ) => {
                 log::warn!("sync: thread {id} could not be fetched, keeping it: {reason}");
                 continue;
             }
@@ -1996,14 +2095,20 @@ async fn deliver_mutations(
                     {
                         batch_end += 1;
                     }
-                    let message_ids = mutations[index..batch_end]
+                    let thread_ids: Vec<String> = mutations[index..batch_end]
                         .iter()
-                        .map(|item| database.message_ids_for_thread(item.mutation.thread_id()))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(database_provider_error)?
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>();
+                        .map(|item| item.mutation.thread_id().to_owned())
+                        .collect();
+                    let message_ids = database_task(database, move |db| {
+                        thread_ids
+                            .iter()
+                            .map(|thread_id| db.message_ids_for_thread(thread_id))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .await?
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>();
                     provider.modify_messages(&message_ids, &add, &remove).await
                 }
                 ThreadMutation::Star { .. }
@@ -2028,29 +2133,52 @@ async fn deliver_mutations(
             };
             match result {
                 Ok(()) => {
-                    for item in &mutations[index..batch_end] {
-                        database
-                            .complete_mutation(&item.id)
-                            .map_err(database_provider_error)?;
-                    }
+                    let ids: Vec<String> = mutations[index..batch_end]
+                        .iter()
+                        .map(|item| item.id.clone())
+                        .collect();
+                    database_task(database, move |db| {
+                        ids.iter().try_for_each(|id| db.complete_mutation(id))
+                    })
+                    .await?;
                 }
                 Err(error) if error.requires_reauthentication() => {
-                    database
-                        .mark_account_needs_reauth(account_id, &error.to_string())
-                        .map_err(database_provider_error)?;
+                    let reason = error.to_string();
+                    sync_database(database, account_id, move |db, account| {
+                        db.mark_account_needs_reauth(account, &reason)
+                    })
+                    .await?;
                     return Err(error);
                 }
                 Err(ProviderError::LabelBindingPending) => {
                     // A mailbox refresh can resolve this work. Keep delivering
                     // other mutations and let this account reach its mail poll.
                     let next_attempt_at = mutation_next_attempt_at(mutation.attempts);
-                    database
-                        .reject_mutation(
-                            &mutation.id,
-                            &ProviderError::LabelBindingPending.to_string(),
-                            Some(&next_attempt_at),
-                        )
-                        .map_err(database_provider_error)?;
+                    reject_mutations(
+                        database,
+                        vec![(
+                            mutation.id.clone(),
+                            ProviderError::LabelBindingPending.to_string(),
+                            Some(next_attempt_at),
+                        )],
+                    )
+                    .await?;
+                }
+                Err(ProviderError::OperationRefused(detail)) => {
+                    // The server refused the change without saying why, as
+                    // Gmail does while throttling. Retry with backoff until
+                    // the attempt cap, then reject permanently with the
+                    // server's text. `attempts` already counts this claim.
+                    let error = ProviderError::OperationRefused(detail);
+                    let rejections = mutations[index..batch_end]
+                        .iter()
+                        .map(|item| {
+                            let next_attempt_at = (item.attempts < MAX_REFUSED_MUTATION_ATTEMPTS)
+                                .then(|| mutation_next_attempt_at(item.attempts));
+                            (item.id.clone(), error.to_string(), next_attempt_at)
+                        })
+                        .collect();
+                    reject_mutations(database, rejections).await?;
                 }
                 Err(error) if error.retry_mutation() => {
                     // Every mutation still claimed in this batch — not just
@@ -2059,26 +2187,56 @@ async fn deliver_mutations(
                     // otherwise sit unclaimed and undelivered until the next
                     // app restart, since only startup recovery clears stuck
                     // `running` rows.
-                    for item in &mutations[index..] {
-                        let next_attempt_at = mutation_next_attempt_at(item.attempts);
-                        database
-                            .reject_mutation(&item.id, &error.to_string(), Some(&next_attempt_at))
-                            .map_err(database_provider_error)?;
-                    }
+                    let rejections = mutations[index..]
+                        .iter()
+                        .map(|item| {
+                            (
+                                item.id.clone(),
+                                error.to_string(),
+                                Some(mutation_next_attempt_at(item.attempts)),
+                            )
+                        })
+                        .collect();
+                    reject_mutations(database, rejections).await?;
                     return Err(error);
                 }
                 Err(error) => {
-                    for item in &mutations[index..batch_end] {
-                        database
-                            .reject_mutation(&item.id, &error.to_string(), None)
-                            .map_err(database_provider_error)?;
-                    }
+                    let rejections = mutations[index..batch_end]
+                        .iter()
+                        .map(|item| (item.id.clone(), error.to_string(), None))
+                        .collect();
+                    reject_mutations(database, rejections).await?;
                 }
             }
             index = batch_end;
         }
     }
 }
+
+/// Records each mutation's rejection: `(id, error, next attempt)`, where no
+/// next attempt means it failed for good.
+async fn reject_mutations(
+    database: &Arc<Database>,
+    rejections: Vec<(String, String, Option<String>)>,
+) -> ProviderResult<()> {
+    database_task(database, move |db| {
+        rejections
+            .iter()
+            .try_for_each(|(id, error, next_attempt_at)| {
+                db.reject_mutation(id, error, next_attempt_at.as_deref())
+            })
+    })
+    .await
+}
+
+/// Shown in Settings when an IMAP account's saved password is gone.
+const MISSING_IMAP_PASSWORD_REASON: &str =
+    "The saved password for this account is missing. Reconnect to enter it again.";
+
+/// How many times a mutation the server refuses without a reason (an IMAP `NO`
+/// with no response code) is tried before it is listed as failed. A refused
+/// change must not be retried forever.
+const MAX_REFUSED_MUTATION_ATTEMPTS: u32 = 5;
 
 fn mutation_next_attempt_at(attempts: u32) -> String {
     retry_at(attempts)
@@ -2453,6 +2611,8 @@ mod tests {
         /// mutation-queue regression test that pins the engine's handling of a
         /// provider that cannot mutate.
         invalid_operation_mutation: bool,
+        /// Return `OperationRefused` (an uncoded IMAP `NO`) from every mutation.
+        refused_mutation: bool,
         thread_messages: Option<Vec<RawMessage>>,
     }
 
@@ -2468,6 +2628,7 @@ mod tests {
                 permanently_fail_mutation: false,
                 reauth_mutation: false,
                 invalid_operation_mutation: false,
+                refused_mutation: false,
                 thread_messages: None,
             }
         }
@@ -2571,6 +2732,10 @@ mod tests {
                 Err(ProviderError::InvalidOperation(
                     "mutations not supported until phase 3".into(),
                 ))
+            } else if self.refused_mutation {
+                Err(ProviderError::OperationRefused(
+                    "System Error (Failure)".into(),
+                ))
             } else if self.reauth_mutation {
                 Err(ProviderError::ReauthenticationRequired(
                     "invalid_grant".into(),
@@ -2601,6 +2766,10 @@ mod tests {
             } else if self.invalid_operation_mutation {
                 Err(ProviderError::InvalidOperation(
                     "mutations not supported until phase 3".into(),
+                ))
+            } else if self.refused_mutation {
+                Err(ProviderError::OperationRefused(
+                    "System Error (Failure)".into(),
                 ))
             } else if self.reauth_mutation {
                 Err(ProviderError::ReauthenticationRequired(
@@ -4033,6 +4202,191 @@ mod tests {
         assert_eq!(status.failed_mutations.len(), 1);
         assert_eq!(status.failed_mutations[0].kind, "archive");
         assert!(status.failed_mutations[0].error.contains("invalid label"));
+    }
+
+    // Waiting for the database writer must not stall the async worker: with
+    // the writer held by another OS thread, an unrelated task on a
+    // single-threaded runtime keeps running while a flush waits.
+    #[tokio::test(flavor = "current_thread")]
+    async fn flushing_waits_for_the_writer_without_blocking_the_async_worker() {
+        let database = Arc::new(Database::open_memory());
+        let (acquired, acquired_rx) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let holder = {
+            let database = database.clone();
+            std::thread::spawn(move || database.test_hold_writer(acquired, release_rx))
+        };
+        acquired_rx.recv().unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = release.send(());
+        });
+
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let provider = ContractProvider::normal();
+        let flush = async {
+            let result = flush_pending_with(&database, "default", &provider).await;
+            (result, ticks.load(Ordering::SeqCst))
+        };
+        let ticker = async {
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                ticks.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let ((result, ticks_when_flushed), ()) = tokio::join!(flush, ticker);
+
+        result.unwrap();
+        assert_eq!(
+            ticks_when_flushed, 5,
+            "the unrelated task ran while the flush waited on the writer"
+        );
+        holder.join().unwrap();
+        releaser.join().unwrap();
+    }
+
+    fn imap_service(
+        email: &str,
+    ) -> (
+        Arc<Database>,
+        SyncService,
+        crate::auth::ImapCredential,
+        Arc<crate::auth::tests_support::FakeImapKeychain>,
+    ) {
+        let database = Arc::new(Database::open_memory());
+        database.adopt_account(email).unwrap();
+        let fake = Arc::new(crate::auth::tests_support::FakeImapKeychain::default());
+        let credential = crate::auth::ImapCredential::with_fake_keychain(email, fake.clone());
+        let service = SyncService::new(database.clone(), AccountAuth::Imap(credential.clone()));
+        (database, service, credential, fake)
+    }
+
+    fn account_status(database: &Database, email: &str) -> String {
+        database
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|account| account.email == email)
+            .unwrap()
+            .status
+    }
+
+    #[tokio::test]
+    async fn a_missing_imap_password_asks_the_user_to_reconnect() {
+        let (database, service, credential, _fake) = imap_service("gone@example.com");
+        assert!(!credential.available());
+        service.report_unavailable_password(&credential).await;
+
+        assert_eq!(
+            account_status(&database, "gone@example.com"),
+            "needs_reauth"
+        );
+        let status = database.sync_status("gone@example.com").unwrap();
+        assert!(status.error.unwrap().contains("Reconnect"));
+    }
+
+    #[tokio::test]
+    async fn a_keychain_error_is_shown_without_asking_to_reconnect() {
+        let (database, service, credential, fake) = imap_service("locked@example.com");
+        fake.fail_reads_with(Some("keychain is locked"));
+        assert!(!credential.available());
+        service.report_unavailable_password(&credential).await;
+        // Repeating it with the same error changes nothing.
+        service.report_unavailable_password(&credential).await;
+
+        assert_eq!(account_status(&database, "locked@example.com"), "connected");
+        let error = database
+            .sync_status("locked@example.com")
+            .unwrap()
+            .error
+            .unwrap();
+        assert!(
+            error.contains("Couldn't read the saved password from the keychain"),
+            "{error}"
+        );
+        assert!(error.contains("keychain is locked"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_password_saved_after_the_failed_read_is_not_flagged() {
+        let (database, service, credential, _fake) = imap_service("saved@example.com");
+        assert!(!credential.available());
+        credential
+            .save(&crate::credentials::ImapPassword {
+                imap: "pw".into(),
+                smtp: None,
+            })
+            .unwrap();
+        service.report_unavailable_password(&credential).await;
+
+        assert_eq!(account_status(&database, "saved@example.com"), "connected");
+    }
+
+    fn clear_mutation_backoff(database: &Database) {
+        database
+            .test_connection()
+            .unwrap()
+            .execute("UPDATE mutations SET next_attempt_at = NULL", [])
+            .unwrap();
+    }
+
+    // A server that refuses a change without a reason (an uncoded IMAP `NO`)
+    // gets a bounded number of attempts, each after a backoff, and is then
+    // listed as failed with the server's text.
+    #[tokio::test]
+    async fn a_refused_mutation_is_retried_up_to_the_cap_then_fails() {
+        let database = Arc::new(Database::open_memory());
+        database
+            .mutate_thread(&ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: true,
+            })
+            .unwrap();
+        let provider = ContractProvider {
+            refused_mutation: true,
+            ..ContractProvider::normal()
+        };
+
+        for attempt in 1..MAX_REFUSED_MUTATION_ATTEMPTS {
+            deliver_mutations(&database, "default", &provider)
+                .await
+                .unwrap();
+            assert_eq!(provider.modifies.load(Ordering::SeqCst) as u32, attempt);
+            let status = database.sync_status("default").unwrap();
+            assert_eq!(status.pending_mutations, 1, "attempt {attempt} is retried");
+            assert!(status.failed_mutations.is_empty(), "attempt {attempt}");
+            // Not yet due: another delivery leaves it alone.
+            deliver_mutations(&database, "default", &provider)
+                .await
+                .unwrap();
+            assert_eq!(provider.modifies.load(Ordering::SeqCst) as u32, attempt);
+            clear_mutation_backoff(&database);
+        }
+
+        // The attempt at the cap is the last.
+        deliver_mutations(&database, "default", &provider)
+            .await
+            .unwrap();
+        assert_eq!(
+            provider.modifies.load(Ordering::SeqCst) as u32,
+            MAX_REFUSED_MUTATION_ATTEMPTS
+        );
+        let status = database.sync_status("default").unwrap();
+        assert_eq!(status.pending_mutations, 0);
+        assert_eq!(status.failed_mutations.len(), 1);
+        assert!(status.failed_mutations[0]
+            .error
+            .contains("System Error (Failure)"));
+
+        // Above the cap: a failed mutation is never claimed again.
+        clear_mutation_backoff(&database);
+        deliver_mutations(&database, "default", &provider)
+            .await
+            .unwrap();
+        assert_eq!(
+            provider.modifies.load(Ordering::SeqCst) as u32,
+            MAX_REFUSED_MUTATION_ATTEMPTS
+        );
     }
 
     // Regression pin for SLICE5A_BRIEF work item 5: a provider whose

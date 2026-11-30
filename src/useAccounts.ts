@@ -37,10 +37,12 @@ export function useAccounts(settingsOpen: boolean) {
   const activeAccountRef = useRef(activeAccountId);
   activeAccountRef.current = activeAccountId;
   const accountsRequest = useRef(0);
+  const accountsInFlight = useRef(0);
 
   const refreshAccounts = useCallback(() => {
     // Ignore stale responses when account edits trigger overlapping refreshes.
     const requestId = ++accountsRequest.current;
+    accountsInFlight.current += 1;
     return mailClient
       .listAccounts()
       .then((next) => {
@@ -53,7 +55,8 @@ export function useAccounts(settingsOpen: boolean) {
         );
       })
       // A transient status request failure should not hide account controls.
-      .catch(logBackgroundFailure("Account status refresh"));
+      .catch(logBackgroundFailure("Account status refresh"))
+      .finally(() => { accountsInFlight.current -= 1; });
   }, []);
 
   const refreshMailboxUnreadCounts = useCallback((accountOverride?: string | null) => {
@@ -169,7 +172,11 @@ export function useAccounts(settingsOpen: boolean) {
   }, [activeAccountId]);
 
   useEffect(() => {
-    const interval = window.setInterval(refreshAccounts, ACCOUNT_STATUS_REFRESH_MS);
+    // A stalled backend must not pile up requests: skip a tick while the
+    // previous status request is still waiting.
+    const interval = window.setInterval(() => {
+      if (accountsInFlight.current === 0) void refreshAccounts();
+    }, ACCOUNT_STATUS_REFRESH_MS);
     return () => window.clearInterval(interval);
   }, [refreshAccounts]);
 

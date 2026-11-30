@@ -4,7 +4,6 @@ use super::{recovery::insert_demo, Database, DbResult};
 use crate::mime::NormalizedMessage;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use std::sync::MutexGuard;
 use uuid::Uuid;
 
 pub(super) fn database() -> Database {
@@ -117,7 +116,8 @@ pub(super) fn table_rows(database: &Database, table: &str) -> Vec<Vec<rusqlite::
 /// Raw database access for tests outside `db/` that set up or inspect state
 /// directly. Production code cannot reach the connection.
 impl Database {
-    pub(crate) fn test_connection(&self) -> DbResult<MutexGuard<'_, Connection>> {
+    #[track_caller]
+    pub(crate) fn test_connection(&self) -> DbResult<super::WriterGuard<'_>> {
         self.connection()
     }
 
@@ -133,5 +133,32 @@ impl Database {
         work: impl FnOnce(&rusqlite::Transaction<'_>) -> DbResult<R>,
     ) -> DbResult<R> {
         self.with_transaction(work)
+    }
+}
+
+/// An in-memory database whose lock diagnostics use the given thresholds.
+pub(super) fn database_with_lock_thresholds(
+    thresholds: super::lock_diagnostics::Thresholds,
+) -> Database {
+    let mut database = database();
+    database.locks = super::lock_diagnostics::LockRegistry::new(thresholds);
+    database
+}
+
+impl Database {
+    /// Holds the writer connection on the calling thread until `release` is
+    /// signalled, after telling `acquired` that it holds it.
+    #[track_caller]
+    pub(crate) fn test_hold_writer(
+        &self,
+        acquired: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) {
+        self.with_connection(|_| {
+            let _ = acquired.send(());
+            let _ = release.recv();
+            Ok(())
+        })
+        .unwrap();
     }
 }

@@ -544,7 +544,9 @@ async fn a_partial_relocate_reports_the_message_in_both_mailboxes() {
         .error
         .into_provider_error();
     match err {
-        ProviderError::InvalidOperation(m) => {
+        // The scripted server refuses with an uncoded NO, which keeps its
+        // bounded-retry class through the partial-state wrapper.
+        ProviderError::OperationRefused(m) => {
             assert!(m.contains("partial relocate"), "{m}");
             assert!(m.contains("BOTH"), "{m}");
             assert!(m.contains("idempotent"), "{m}");
@@ -620,7 +622,7 @@ async fn a_recording_relocate_hands_back_the_copyuid_when_the_expunge_fails() {
     assert_eq!(copyuid.dest, vec![90]);
     // And the error is the partial-state error with its retry classification.
     match failure.error.into_provider_error() {
-        ProviderError::InvalidOperation(m) => {
+        ProviderError::OperationRefused(m) => {
             assert!(m.contains("BOTH"), "{m}");
             assert!(m.contains("EXPUNGE"), "{m}");
         }

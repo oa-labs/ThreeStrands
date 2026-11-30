@@ -49,7 +49,11 @@ pub(crate) async fn finish_exit(
     state: State<'_, AppState>,
 ) -> AppResult<()> {
     // Give pending undo windows time to complete while keeping the UI responsive.
-    while state.database.pending_undo()? {
+    loop {
+        let database = state.database.clone();
+        if !run_database_task(move || database.pending_undo()).await? {
+            break;
+        }
         tokio::time::sleep(EXIT_UNDO_POLL_INTERVAL).await;
     }
     // Give drafts a bounded chance to reach the server; they stay saved here.
@@ -303,7 +307,10 @@ pub(crate) async fn get_thread(
         Err(AppError::Database(crate::db::DatabaseError::NotFound("Thread"))) => {}
         result => return result,
     }
-    let Some((email, provider_id)) = state.database.converted_gmail_thread(&id)? else {
+    let database = state.database.clone();
+    let lookup_id = id.clone();
+    let converted = run_database_task(move || database.converted_gmail_thread(&lookup_id)).await?;
+    let Some((email, provider_id)) = converted else {
         return Err(crate::db::DatabaseError::NotFound("Thread").into());
     };
     let service = resolve_account(&state, Some(&email), |account| account.sync.clone()).await?;
@@ -472,25 +479,33 @@ pub(crate) async fn unsubscribe(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<models::UnsubscribeResult> {
-    let target = state.database.begin_unsubscribe(&message_id)?;
+    let database = state.database.clone();
+    let request_message = message_id.clone();
+    let target = run_database_task(move || database.begin_unsubscribe(&request_message)).await?;
     match unsubscribe_service::execute(&target, |url| mail_links::deliver(&app, url)).await {
         Ok(result) => {
-            state.database.finish_unsubscribe(
-                &target.request_id,
-                if result.outcome == "opened" {
-                    "opened"
-                } else {
-                    "succeeded"
-                },
-                result.http_status,
-                None,
-            )?;
+            let database = state.database.clone();
+            let request_id = target.request_id.clone();
+            let outcome = if result.outcome == "opened" {
+                "opened"
+            } else {
+                "succeeded"
+            };
+            let http_status = result.http_status;
+            run_database_task(move || {
+                database.finish_unsubscribe(&request_id, outcome, http_status, None)
+            })
+            .await?;
             Ok(result)
         }
         Err(error) => {
-            state
-                .database
-                .finish_unsubscribe(&target.request_id, "failed", None, Some(&error))?;
+            let database = state.database.clone();
+            let request_id = target.request_id.clone();
+            let reason = error.clone();
+            run_database_task(move || {
+                database.finish_unsubscribe(&request_id, "failed", None, Some(&reason))
+            })
+            .await?;
             Err(error.into())
         }
     }

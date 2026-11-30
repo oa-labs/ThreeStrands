@@ -87,6 +87,15 @@ impl OpenError {
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self, super::OpenError> {
+        Self::open_with_lock_thresholds(path, Default::default())
+    }
+
+    /// [`Self::open`] with the lock diagnostics' thresholds set, so tests can
+    /// watch a held lock without waiting seconds.
+    pub(super) fn open_with_lock_thresholds(
+        path: &Path,
+        thresholds: super::lock_diagnostics::Thresholds,
+    ) -> Result<Self, super::OpenError> {
         // Checked before opening: a clean shutdown checkpoints WAL back to
         // (near) zero length, so a non-empty WAL here means the last run
         // didn't shut down cleanly.
@@ -118,9 +127,12 @@ impl Database {
             run_quick_check(&connection)?;
         }
         seed_if_empty(&connection)?;
+        let locks = super::lock_diagnostics::LockRegistry::new(thresholds);
         let database = Self {
-            readers: Some(super::readers::ReaderPool::open(path)?),
+            readers: Some(super::readers::ReaderPool::open(path, locks.clone())?),
             connection: Mutex::new(connection),
+            _watchdog: Some(super::lock_diagnostics::Watchdog::start(locks.clone())),
+            locks,
             imap_bodies,
             path: Some(path.to_path_buf()),
             replicated_sync_projecting: Mutex::new(HashMap::new()),
@@ -175,6 +187,8 @@ impl Database {
         Self {
             readers: None,
             connection: Mutex::new(connection),
+            locks: super::lock_diagnostics::LockRegistry::new(Default::default()),
+            _watchdog: None,
             imap_bodies: ImapBodyStore::open_memory(),
             path: None,
             replicated_sync_projecting: Mutex::new(HashMap::new()),

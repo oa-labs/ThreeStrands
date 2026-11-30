@@ -70,6 +70,25 @@ it("refreshes account status while Settings is closed and keeps accounts after a
   expect(result.current.accounts[0]?.status).toBe("connected");
 });
 
+it("skips a status tick while the previous status request is still in flight", async () => {
+  const [account] = await mailClient.listAccounts();
+  let release: (accounts: Awaited<ReturnType<typeof mailClient.listAccounts>>) => void = () => {};
+  const listAccounts = vi.spyOn(mailClient, "listAccounts").mockImplementation(
+    () => new Promise((resolve) => { release = resolve; }),
+  );
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  renderHook(() => useAccounts(false));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(listAccounts).toHaveBeenCalledTimes(1);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_STATUS_REFRESH_MS * 3); });
+  expect(listAccounts).toHaveBeenCalledTimes(1);
+
+  await act(async () => { release([account!]); await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_STATUS_REFRESH_MS); });
+  expect(listAccounts).toHaveBeenCalledTimes(2);
+});
+
 it("clears the active account when it is removed and reports that it was active", async () => {
   const [account] = await mailClient.listAccounts();
   vi.spyOn(mailClient, "removeAccount").mockResolvedValue();

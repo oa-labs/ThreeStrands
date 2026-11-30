@@ -702,6 +702,7 @@ impl ImapProvider {
             | Err(
                 ProviderError::NotFound
                 | ProviderError::InvalidOperation(_)
+                | ProviderError::OperationRefused(_)
                 | ProviderError::PermanentClientRejection(_),
             ) if expected.is_some() && self.store.has_enrolled_peers().map_err(db_err)? => {
                 self.store

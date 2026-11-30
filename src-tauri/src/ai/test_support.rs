@@ -52,7 +52,7 @@ pub(super) fn chat_request(question: &str) -> ChatRequest {
 }
 
 /// Capture only this thread's logs, so parallel tests cannot mix private fixtures.
-pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+pub(crate) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     use std::{cell::RefCell, sync::Once};
     thread_local! { static CAPTURE: RefCell<Option<Vec<String>>> = const { RefCell::new(None) }; }
     struct TestLogger;

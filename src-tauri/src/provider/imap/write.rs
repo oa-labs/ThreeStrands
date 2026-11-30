@@ -928,6 +928,9 @@ pub(super) fn classified_partial_relocate_error(
         ProviderError::Authentication(_) => ProviderError::Authentication(text),
         ProviderError::ReauthenticationRequired(_) => ProviderError::ReauthenticationRequired(text),
         ProviderError::CertificateChanged(_) => ProviderError::CertificateChanged(text),
+        // A refusal the queue retries stays retryable, so the idempotent
+        // relocate gets its bounded attempts.
+        ProviderError::OperationRefused(_) => ProviderError::OperationRefused(text),
         _ => ProviderError::InvalidOperation(text),
     }
 }
@@ -1270,7 +1273,7 @@ pub(super) fn prepare_append(
 /// classifier recognises that exact shape as [`ImapFailure::TryCreate`]
 /// (and a bare `[NONEXISTENT]`-coded NO likewise), so we lift it to the typed
 /// [`WriteError::TryCreate`] here. Everything else goes through the normal map
-/// ([`map_imap_error`]), preserving its retry class — a dropped connection
+/// ([`map_write_error`](super::error::map_write_error)), preserving its retry class — a dropped connection
 /// stays [`ProviderError::TransientTransport`], `[OVERQUOTA]` stays permanent.
 pub(super) fn map_append_error(err: &async_imap::error::Error) -> WriteError {
     use super::error::{classify_async_imap_status_text, ImapFailure};
@@ -1307,7 +1310,7 @@ pub(super) fn map_append_error(err: &async_imap::error::Error) -> WriteError {
                 .into(),
         ));
     }
-    WriteError::Provider(super::error::map_imap_error(err))
+    WriteError::Provider(super::error::map_write_error(err))
 }
 
 /// Whether the async-imap `Error::No`/`Bad` debug text carries the bracketed

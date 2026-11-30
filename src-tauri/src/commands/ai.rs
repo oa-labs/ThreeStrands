@@ -64,7 +64,7 @@ pub(crate) async fn ai_summarize_thread(
     control: Option<ai::requests::RequestControl>,
 ) -> AppResult<SummaryResult> {
     let api_key = ai::get_key()?.ok_or_else(|| "No AI API key configured".to_string())?;
-    let detail = state.database.get_thread(&thread_id)?;
+    let detail = thread_detail(&state, &thread_id).await?;
     let revision = detail.thread.last_message_at.clone();
     let user_addresses = account_addresses(&state, &detail.thread.account_id)?;
     let focus_from = brief_focus(&state, &detail, &user_addresses)?;
@@ -249,9 +249,10 @@ async fn thread_analysis_request(
     let database_thread_id = thread_id.to_string();
     let detail = run_database_task(move || database.get_thread(&database_thread_id)).await?;
     let revision = detail.thread.last_message_at.clone();
-    let goals = state
-        .database
-        .list_goals(Some(&detail.thread.account_id))?
+    let database = state.database.clone();
+    let goal_account = detail.thread.account_id.clone();
+    let goals = run_database_task(move || database.list_goals(Some(&goal_account)))
+        .await?
         .into_iter()
         .filter(|goal| goal.status == "active")
         .take(ai::MAX_PROMPT_GOALS)
@@ -386,6 +387,15 @@ fn without_invitation_meetings(
     analysis
 }
 
+async fn thread_detail(
+    state: &State<'_, AppState>,
+    thread_id: &str,
+) -> AppResult<crate::models::ThreadDetail> {
+    let database = state.database.clone();
+    let thread_id = thread_id.to_owned();
+    run_database_task(move || database.get_thread(&thread_id)).await
+}
+
 #[tauri::command]
 pub(crate) async fn ai_analyze_thread(
     thread_id: String,
@@ -405,10 +415,21 @@ pub(crate) async fn ai_analyze_thread(
         &state,
     )
     .await?;
-    if let Some(saved) = state.database.thread_analysis(&thread_id, &revision)? {
+    let database = state.database.clone();
+    let (lookup_id, lookup_revision) = (thread_id.clone(), revision.clone());
+    let saved = run_database_task(move || {
+        let Some(saved) = database.thread_analysis(&lookup_id, &lookup_revision)? else {
+            return Ok(None);
+        };
+        let detail = database.get_thread(&lookup_id)?;
+        let tasks = database.list_tasks_for_thread(&lookup_id)?;
+        Ok::<_, crate::db::DatabaseError>(Some((saved, detail, tasks)))
+    })
+    .await?;
+    if let Some((saved, detail, tasks)) = saved {
         return Ok(without_tracked_tasks(
-            without_invitation_meetings(saved, &state.database.get_thread(&thread_id)?.messages),
-            &state.database.list_tasks_for_thread(&thread_id)?,
+            without_invitation_meetings(saved, &detail.messages),
+            &tasks,
         ));
     }
     let api_key = ai::get_key()?.ok_or_else(|| "No AI API key configured".to_string())?;
@@ -424,7 +445,7 @@ pub(crate) async fn ai_analyze_thread(
     );
     purpose.control = control;
     purpose.scope = ai::manifest::SourceScope {
-        account_ids: vec![state.database.get_thread(&thread_id)?.thread.account_id],
+        account_ids: vec![thread_detail(&state, &thread_id).await?.thread.account_id],
         record_id: Some(thread_id.clone()),
         revision: Some(revision.clone()),
     };
@@ -975,7 +996,7 @@ pub(crate) async fn ai_thread_chat(
         .search_mailbox
         .then(|| ai::chat_search_terms(&question));
     let lookup_thread_id = thread_id.clone();
-    let account_id = state.database.get_thread(&thread_id)?.thread.account_id;
+    let account_id = thread_detail(&state, &thread_id).await?.thread.account_id;
     let task_account = account_id.clone();
     let scoped_account = request
         .search_current_account_only
@@ -1100,7 +1121,7 @@ pub(crate) async fn ai_thread_chat(
         answer: answer.answer,
         analysis: without_invitation_meetings(
             answer.analysis,
-            &state.database.get_thread(&thread_id)?.messages,
+            &thread_detail(&state, &thread_id).await?.messages,
         ),
         reply_draft: answer.reply_draft,
         sources,
@@ -1166,7 +1187,7 @@ pub(crate) async fn ai_brief_thread(
     );
     purpose.control = control;
     purpose.scope = ai::manifest::SourceScope {
-        account_ids: vec![state.database.get_thread(&thread_id)?.thread.account_id],
+        account_ids: vec![thread_detail(&state, &thread_id).await?.thread.account_id],
         record_id: Some(thread_id.clone()),
         revision: Some(revision.clone()),
     };
