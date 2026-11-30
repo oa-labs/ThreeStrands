@@ -647,14 +647,15 @@ Restructuring:
 These came up in the audit but are product or policy calls, not test cleanups:
 
 1. **CI scope:** the four questions in [chunk 4](#4-ci-coverage-and-the-command-contract).
-2. **`src-tauri/src/recording/policy.rs` turns off the dead-code warning.**
-   `recap_summary_fits`, `worker_memory_exceeded`, `sanitize_initial_prompt`,
-   and about 12 constants have tests but no production callers. The file's
-   comment says the recap and offer stages that will use them aren't built
-   yet.
-   - Keep them as staged work, or remove them until those stages start?
-   - Either way, `worker_memory_exceeded` duplicates the check in
-     `transcribe/worker.rs`, which should probably call it.
+2. **Decided and done: `src-tauri/src/recording/policy.rs` dead code
+   removed.** The unbuilt recap and offer stages' staged items were deleted
+   with their tests (`recap_summary_fits`, `worker_memory_exceeded`,
+   `sanitize_initial_prompt`, `macos_has_speech_analyzer`, and the constants
+   `SPEECH_ANALYZER_MIN_MACOS`, `VAD_CONTINUE_THRESHOLD`,
+   `VAD_CONTINUE_OFFSET`, `CLOUD_DEFAULT_MODEL_OPENAI`,
+   `CLOUD_DEFAULT_MODEL_FIREWORKS`), and the file's `allow(dead_code)` is gone
+   so the compiler guards it. `transcribe/worker.rs` keeps its own memory
+   check.
 3. **Two numeric limits sit outside `src/emailRenderingPolicy.ts`**, which
    AGENTS.md forbids: the 200-character font-family cap inside a regex, and the
    header field counts 3 and 4 in `quotedHistory.ts:202` and :518. Move them
@@ -670,8 +671,7 @@ These came up in the audit but are product or policy calls, not test cleanups:
    `demoNotes`, `demoPlans` and `demoMeetings`. The proposal is to keep them
    but stop deepening them, since the demo client is compiled out of release
    builds. Agree?
-6. **Regenerating old sync vectors:** the `regenerate` helper in
-   `crates/sync-envelope/tests/golden_vectors.rs:303` also rewrites
-   `key_rotation_v3.hex`, an earlier protocol's vector. Drop that file from the
-   regenerator, so an intentional format change can't silently rewrite history?
+6. **Decided and done: old sync vectors are frozen.** The `regenerate`
+   helper in `crates/sync-envelope/tests/golden_vectors.rs` no longer writes
+   `key_rotation_v3.hex`; it regenerates only the current format's vectors.
 7. **Snippet delete without confirmation** (`SnippetPicker.tsx:98`): intended?

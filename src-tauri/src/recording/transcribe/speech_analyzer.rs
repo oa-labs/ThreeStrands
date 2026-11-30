@@ -141,7 +141,7 @@ mod tests {
         #[cfg(target_os = "macos")]
         {
             let (major, minor) = crate::recording::capture::macos::macos_version();
-            if !crate::recording::policy::macos_has_speech_analyzer(major, minor) {
+            if (major, minor) < (26, 0) {
                 assert!(!is_available());
             } else {
                 // On macOS 26+, the shim links and reports a boolean without panicking.

@@ -295,9 +295,13 @@ fn a_snapshot_of_an_earlier_protocol_version_is_never_sealed() {
     ));
 }
 
-/// Regenerates the frozen snapshot, head, and rotation files. Run deliberately, only for an
-/// intentional format change: `cargo test -p threestrands-sync-envelope
-/// --test golden_vectors -- --ignored regenerate`.
+/// Regenerates the current format's snapshot, head, and protocol-4 rotation
+/// files. Run deliberately, only for an intentional format change:
+/// `cargo test -p threestrands-sync-envelope --test golden_vectors -- --ignored regenerate`.
+///
+/// Historical vectors (`device_head_v1`, `device_head_v2`, `key_rotation_v3`)
+/// are frozen and deliberately not written here, so a format change can never
+/// silently rewrite them.
 #[test]
 #[ignore]
 fn regenerate() {
@@ -323,7 +327,6 @@ fn regenerate() {
     for (name, bytes) in [
         ("key_rotation_genesis_v4.hex", golden_rotation_bytes(0)),
         ("key_rotation_successor_v4.hex", golden_rotation_bytes(1)),
-        ("key_rotation_v3.hex", v3_rotation_bytes()),
     ] {
         std::fs::write(dir.join(name), format!("{}\n", hex_encode(&bytes))).unwrap();
     }
