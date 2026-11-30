@@ -19,6 +19,7 @@ pub const MIN_QUOTE_RUN_LINES: usize = 5;
 pub const WRAPPED_ATTRIBUTION_LOOKAHEAD_LINES: usize = 3;
 pub const MAX_ATTRIBUTION_LENGTH: usize = 500;
 pub const MAX_HEADER_CLUSTER_LINES: usize = 12;
+pub const MIN_HEADER_CLUSTER_FIELDS: usize = 3;
 /// Characters of a search row's preview of the latest message, about the
 /// length of a provider snippet.
 pub const SEARCH_PREVIEW_CHARS: usize = 200;
@@ -373,6 +374,13 @@ fn opens_attribution(line: &str) -> bool {
             .is_some_and(|c| !c.is_whitespace())
 }
 
+/// Length in UTF-16 code units, which is how the reader (JavaScript) measures
+/// a line; byte length would reject names with accented or non-Latin letters
+/// that the reader accepts.
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 /// When an attribution or separator starts at `index`, the line after it.
 fn attribution_end(lines: &[&str], index: usize) -> Option<usize> {
     let line = lines[index].trim();
@@ -384,13 +392,19 @@ fn attribution_end(lines: &[&str], index: usize) -> Option<usize> {
     }
     let lower = line.to_lowercase();
     if lower.ends_with("wrote:") {
-        return (line.len() - "wrote:".len() <= MAX_ATTRIBUTION_LENGTH + 3).then_some(index + 1);
+        // The reader counts the text between "On" and "wrote:", ignoring the
+        // whitespace that surrounds it, in UTF-16 units (its string length).
+        let middle = line
+            .get("on".len()..line.len() - "wrote:".len())
+            .unwrap_or_default()
+            .trim();
+        return (utf16_len(middle) <= MAX_ATTRIBUTION_LENGTH).then_some(index + 1);
     }
     if lower.contains("wrote:") {
         return None;
     }
     // "wrote:" (optionally after the address) hard-wrapped onto a following line.
-    let mut joined = line.len();
+    let mut joined = utf16_len(line);
     for (offset, next) in lines[index + 1..]
         .iter()
         .take(WRAPPED_ATTRIBUTION_LOOKAHEAD_LINES)
@@ -400,7 +414,7 @@ fn attribution_end(lines: &[&str], index: usize) -> Option<usize> {
         if next.is_empty() {
             return None;
         }
-        joined += 1 + next.len();
+        joined += 1 + utf16_len(next);
         let continuation = next.to_lowercase();
         let rest = continuation.strip_suffix("wrote:").map(str::trim_end);
         // The address may be bracketed however a converter wrote it:
@@ -480,7 +494,9 @@ fn header_block(lines: &[&str]) -> Option<(usize, usize)> {
             .copied()
             .collect();
         let fields: HashSet<&str> = block.iter().filter_map(|line| header_field(line)).collect();
-        if !(fields.len() >= 3 && fields.contains("from") && has_address_or_time(&block.join(" ")))
+        if !(fields.len() >= MIN_HEADER_CLUSTER_FIELDS
+            && fields.contains("from")
+            && has_address_or_time(&block.join(" ")))
         {
             return None;
         }
@@ -559,6 +575,10 @@ mod tests {
         assert_eq!(
             value("maxHeaderClusterLines"),
             MAX_HEADER_CLUSTER_LINES as f64
+        );
+        assert_eq!(
+            value("minHeaderClusterFields"),
+            MIN_HEADER_CLUSTER_FIELDS as f64
         );
     }
 
@@ -821,16 +841,21 @@ mod tests {
 
     #[test]
     fn a_line_counts_as_repeated_at_the_coverage_limit() {
-        assert_eq!(MIN_SEEN_LINE_COVERAGE, 0.8);
-        let repeated = words(8, "old");
-        // 8 recorded words beside 2 new ones is exactly 0.8 coverage.
-        for (extra, removed) in [(1, true), (2, true), (3, false)] {
+        // A ten-word line is repeated when enough of its words are recorded.
+        let line_words = 10;
+        let at_limit = (line_words as f64 * MIN_SEEN_LINE_COVERAGE).ceil() as usize;
+        for (repeated_words, removed) in [
+            (at_limit - 1, false),
+            (at_limit, true),
+            (at_limit + 1, true),
+        ] {
+            let repeated = words(repeated_words, "old");
             let body = format!(
                 "Reply.\n\nOn Mon, A wrote:\n> {repeated} {}",
-                words(extra, "new")
+                words(line_words - repeated_words, "new")
             );
             let kept = history(&[&repeated]).new_text_len(&body) == body.len();
-            assert_eq!(!kept, removed, "{extra} new words");
+            assert_eq!(!kept, removed, "{repeated_words} repeated words");
         }
     }
 
@@ -872,7 +897,6 @@ mod tests {
 
     #[test]
     fn a_forward_with_only_a_signature_previews_the_forwarded_message() {
-        assert_eq!((MAX_SIGNATURE_LINES, MAX_SIGNATURE_LINE_WORDS), (8, 6));
         let forwarded = "---------- Forwarded message ---------\nFrom: Andrew <andrew@example.com>\nDate: Thu, Aug 27, 2026, 1:27 PM\nSubject: Hiring report\nTo: Cara <cara@example.com>, Everyone <\neveryone@example.com>\n\n\nTeam, here's a competitors report.\n\nOn Wed, Cara <cara@example.com> wrote:\n> Can someone pull the report?";
         for above in [
             "Sam Rivera\nCEO | Example Co\n412.555.0147\n\nMaking small teams faster\nand their work calmer.\n\n",
@@ -920,5 +944,117 @@ mod tests {
             "Thanks!\n\nOn Mon, A <a@example.com> wrote:\n> Sam Rivera\n> 412.555.0147\n{forwarded}"
         );
         assert_eq!(preview(&[&body]), "Thanks!");
+    }
+
+    /// Whether the structure alone cuts the preview down to the current answer.
+    fn folds(body: &str) -> bool {
+        preview(&[body]) == "Current answer"
+    }
+
+    /// Letters of different byte widths. Names are measured in UTF-16 units, as
+    /// the reader's `quotedHistory.test.ts` "limit boundaries" table does, so
+    /// accented, CJK and astral names fold at the same length in both.
+    const LETTERS: [(&str, usize); 4] = [("x", 1), ("é", 1), ("名", 1), ("😀", 2)];
+
+    #[test]
+    fn an_attribution_is_measured_in_characters_not_bytes() {
+        for (unit, units) in LETTERS {
+            let fits = MAX_ATTRIBUTION_LENGTH / units;
+            for (count, expected) in [(fits - 1, true), (fits, true), (fits + 1, false)] {
+                let body = format!(
+                    "Current answer\n\nOn {} wrote:\n> Earlier message content.",
+                    unit.repeat(count)
+                );
+                assert_eq!(folds(&body), expected, "{unit} x {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrapped_attribution_is_measured_in_characters_and_counts_its_wrote_line() {
+        for (unit, units) in LETTERS {
+            let fits = (MAX_ATTRIBUTION_LENGTH - "On  wrote:".len()) / units;
+            for (count, expected) in [(fits - 1, true), (fits, true), (fits + 1, false)] {
+                let body = format!(
+                    "Current answer\n\nOn {}\nwrote:\n> Earlier message content.",
+                    unit.repeat(count)
+                );
+                assert_eq!(folds(&body), expected, "{unit} x {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrapped_wrote_is_found_only_within_the_lookahead_lines() {
+        for (between, expected) in [
+            (WRAPPED_ATTRIBUTION_LOOKAHEAD_LINES - 2, true),
+            (WRAPPED_ATTRIBUTION_LOOKAHEAD_LINES - 1, true),
+            (WRAPPED_ATTRIBUTION_LOOKAHEAD_LINES, false),
+        ] {
+            let filler: String = (0..between)
+                .map(|index| format!("Jane Doe {index}\n"))
+                .collect();
+            let body = format!(
+                "Current answer\n\nOn Mon, Sep 21, 2026 at 2:33 PM\n{filler}wrote:\n> Earlier message content."
+            );
+            assert_eq!(folds(&body), expected, "{between} lines between");
+        }
+    }
+
+    #[test]
+    fn a_header_cluster_is_read_only_up_to_its_line_limit() {
+        // From, filler, then Sent and To: the To line must land inside the limit.
+        for (filler_lines, expected) in [
+            (MAX_HEADER_CLUSTER_LINES - 4, true),
+            (MAX_HEADER_CLUSTER_LINES - 3, true),
+            (MAX_HEADER_CLUSTER_LINES - 2, false),
+        ] {
+            let filler: String = (0..filler_lines)
+                .map(|index| format!("note {index}\n"))
+                .collect();
+            let body = format!(
+                "Current answer\nFrom: sender@example.com\n{filler}Sent: Tue, Sep 15, 2026\nTo: team\n\nEarlier message content."
+            );
+            assert_eq!(folds(&body), expected, "{filler_lines} filler lines");
+        }
+    }
+
+    #[test]
+    fn a_header_cluster_needs_the_minimum_number_of_fields() {
+        let fields = [
+            "From: sender@example.com",
+            "Sent: Tue, Sep 15, 2026",
+            "To: team",
+            "Subject: Plan",
+        ];
+        for (count, expected) in [
+            (MIN_HEADER_CLUSTER_FIELDS - 1, false),
+            (MIN_HEADER_CLUSTER_FIELDS, true),
+            (MIN_HEADER_CLUSTER_FIELDS + 1, true),
+        ] {
+            let body = format!(
+                "Current answer\n{}\n\nEarlier message content.",
+                fields[..count].join("\n")
+            );
+            assert_eq!(folds(&body), expected, "{count} fields");
+        }
+    }
+
+    #[test]
+    fn a_quote_run_folds_from_the_minimum_run_length() {
+        for (lines, expected) in [
+            (MIN_QUOTE_RUN_LINES - 1, false),
+            (MIN_QUOTE_RUN_LINES, true),
+            (MIN_QUOTE_RUN_LINES + 1, true),
+        ] {
+            let quoted: String = (0..lines)
+                .map(|index| format!("> line {index}\n"))
+                .collect();
+            assert_eq!(
+                folds(&format!("Current answer\n\n{quoted}")),
+                expected,
+                "{lines} lines"
+            );
+        }
     }
 }

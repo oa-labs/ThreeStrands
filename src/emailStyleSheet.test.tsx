@@ -140,7 +140,7 @@ describe("sanitizeStyleSheet", () => {
     expect(css).toContain("[data-email-root] *");
   });
 
-  it("never allows a property outside the shared safeStyles allowlist", () => {
+  it("drops properties outside the allowlist, and the fixed value of an allowed position", () => {
     const css = sanitizeStyleSheet(`
       .x {
         position: fixed;
@@ -157,6 +157,15 @@ describe("sanitizeStyleSheet", () => {
     expect(css).not.toContain("animation");
     expect(css).not.toContain("cursor");
     expect(css).not.toContain("content:");
+  });
+
+  it("keeps the allowed position values, so only fixed is rejected", () => {
+    const css = sanitizeStyleSheet(".a { position: absolute; } .b { position: relative; } .c { position: fixed; } .d { position: sticky; }");
+    expect(css).toContain(".a");
+    expect(css).toContain("position: absolute");
+    expect(css).toContain("position: relative");
+    expect(css).not.toContain("fixed");
+    expect(css).not.toContain("sticky");
   });
 
   it("drops any declaration whose value carries a url(), even on an otherwise-allowed property", () => {
@@ -317,7 +326,7 @@ describe("extractSafeStyleSheet + sanitizeMessageHtml integration", () => {
     expect(body).not.toContain("<style");
   });
 
-  it("keeps the paragraph reset from a Word stylesheet wrapped in an HTML comment", () => {
+  it("keeps a class-targeted paragraph reset from a stylesheet wrapped in an HTML comment", () => {
     const html = `<html><head>
 <meta name="Generator" content="Microsoft Word 15 (filtered medium)">
 <style><!--
@@ -343,6 +352,37 @@ div.WordSection1
     const body = sanitizeMessageHtml(html);
     expect(body.match(/<p class="MsoNormal">/g)).toHaveLength(3);
   });
+  it.each([
+    {
+      layout: "flow",
+      html: `<style><!--
+.lead, .body-copy
+\t{margin:0in;
+\tfont-size:12.0pt;}
+--></style><section><p class="lead">Hello,</p><p class="body-copy">&nbsp;</p><p class="lead">Thanks.</p></section>`,
+      selector: ".lead",
+      kept: 2,
+    },
+    {
+      layout: "table",
+      html: `<style><!--
+td.note
+\t{padding:0in 5.4pt;
+\tfont-size:11pt;}
+--></style><table><tr><td class="note">Hello,</td></tr><tr><td class="note">Thanks.</td></tr></table>`,
+      selector: "td.note",
+      kept: 2,
+    },
+  ])("keeps a stylesheet wrapped in an HTML comment for $layout markup with no Word class names", ({ html, selector, kept }) => {
+    const styleSheet = extractSafeStyleSheet(html);
+    expect(styleSheet).toContain(`[data-email-root] ${selector}`);
+    expect(styleSheet).toMatch(/(?:margin|padding):\s*0in/);
+    expect(styleSheet).not.toContain("<!--");
+    const body = sanitizeMessageHtml(html);
+    expect(body).not.toContain("<style");
+    expect(body.match(/class="(?:lead|note)"/g)).toHaveLength(kept);
+  });
+
 
   it("produces no stylesheet when the message has none", () => {
     expect(extractSafeStyleSheet("<p>Hello</p>")).toBe("");
