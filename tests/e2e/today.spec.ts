@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { connectCalendar } from "./googleOAuth";
 
 async function openToday(page: Page, calendar = false) {
   await page.clock.setFixedTime(new Date(2026, 10, 17, 10));
@@ -8,8 +9,7 @@ async function openToday(page: Page, calendar = false) {
     await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("button", { name: "Calendar Accounts", exact: true }).click();
-    await settings.getByRole("button", { name: "Connect Calendar", exact: true }).click();
-    await expect(settings.getByRole("button", { name: "Connect Calendar", exact: true })).toBeEnabled();
+    await connectCalendar(settings);
     await settings.getByRole("button", { name: "Close", exact: true }).click();
   }
   await page.getByRole("button", { name: "Today (0)", exact: true }).click();
