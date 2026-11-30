@@ -76,10 +76,12 @@ export type GoogleOAuthClientsState = {
   clients: GoogleOAuthClientSummary[];
   refresh(): Promise<GoogleOAuthClientSummary[]>;
   pickFile(): Promise<ParsedGoogleOAuthFile | null>;
+  stageOrgCode(code: string): Promise<ParsedGoogleOAuthFile>;
   saveStaged(displayName: string): Promise<GoogleOAuthClientSummary>;
   cancelStaged(): Promise<void>;
   rename(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
   remove(clientId: string): Promise<void>;
+  exportOrgCode(clientId: string, orgName?: string): Promise<string>;
 };
 
 export type MailAccountSettings = {

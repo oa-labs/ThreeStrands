@@ -1552,6 +1552,7 @@ export type ParsedGoogleOAuthFile = {
   suggestedName: string;
   projectId: string | null;
   alreadyExists: boolean;
+  channelNotice?: string | null;
 };
 
 export type AuthStatus = {

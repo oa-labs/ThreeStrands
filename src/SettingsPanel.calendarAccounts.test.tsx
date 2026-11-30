@@ -250,10 +250,12 @@ describe("calendar account order", () => {
       clients: [] as typeof orgClient[],
       refresh: vi.fn().mockResolvedValue([]),
       pickFile: vi.fn().mockResolvedValue(null),
+      stageOrgCode: vi.fn(),
       saveStaged: vi.fn(),
       cancelStaged: vi.fn().mockResolvedValue(undefined),
       rename: vi.fn(),
       remove: vi.fn().mockResolvedValue(undefined),
+      exportOrgCode: vi.fn(),
     };
     const authStatus = {
       configured: true,

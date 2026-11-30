@@ -363,10 +363,12 @@ export interface MailClient extends CorrespondenceClient {
   googleAuthStatus(): Promise<AuthStatus>;
   listGoogleOAuthClients(): Promise<GoogleOAuthClientSummary[]>;
   pickGoogleOAuthClientFile(): Promise<ParsedGoogleOAuthFile | null>;
+  stageGoogleOAuthOrgCode(code: string): Promise<ParsedGoogleOAuthFile>;
   saveStagedGoogleOAuthClient(displayName: string): Promise<GoogleOAuthClientSummary>;
   cancelStagedGoogleOAuthClient(): Promise<void>;
   renameGoogleOAuthClient(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
   deleteGoogleOAuthClient(clientId: string): Promise<void>;
+  exportGoogleOAuthOrgCode(clientId: string, orgName?: string): Promise<string>;
   connectGoogle(): Promise<SyncStatus>;
   disconnectGoogle(): Promise<void>;
   listAccounts(): Promise<Account[]>;
@@ -796,12 +798,18 @@ export const tauriClient: MailClient = {
   googleAuthStatus: () => read("google_auth_status"),
   listGoogleOAuthClients: () => read("list_google_oauth_clients"),
   pickGoogleOAuthClientFile: () => complete("pick_google_oauth_client_file"),
+  stageGoogleOAuthOrgCode: (code) => complete("stage_google_oauth_org_code", { code }),
   saveStagedGoogleOAuthClient: (displayName) =>
     complete("save_staged_google_oauth_client", { displayName }),
   cancelStagedGoogleOAuthClient: () => complete("cancel_staged_google_oauth_client"),
   renameGoogleOAuthClient: (clientId, displayName) =>
     complete("rename_google_oauth_client", { clientId, displayName }),
   deleteGoogleOAuthClient: (clientId) => complete("delete_google_oauth_client", { clientId }),
+  exportGoogleOAuthOrgCode: (clientId, orgName) =>
+    complete(
+      "export_google_oauth_org_code",
+      orgName !== undefined ? { clientId, orgName } : { clientId },
+    ),
   connectGoogle: () => complete("connect_google"),
   disconnectGoogle: () => complete("disconnect_google"),
   listAccounts: () => read("list_accounts"),

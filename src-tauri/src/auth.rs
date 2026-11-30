@@ -556,6 +556,14 @@ impl AuthConfig {
         self.imported.read().unwrap().contains_key(client_id)
     }
 
+    pub fn imported_client_secret(&self, client_id: &str) -> Option<String> {
+        self.imported
+            .read()
+            .unwrap()
+            .get(client_id)
+            .and_then(|app| app.client_secret.clone())
+    }
+
     pub fn has_bundled_calendar(&self) -> bool {
         self.bundled_calendar.is_some()
     }

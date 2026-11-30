@@ -14,6 +14,7 @@ export function GoogleOAuthClientPicker({
   submitLabel,
   busy = false,
   onPickFile,
+  onStageOrgCode,
   onSaveStaged,
   onCancelStaged,
   onSubmit,
@@ -28,6 +29,7 @@ export function GoogleOAuthClientPicker({
   submitLabel: string;
   busy?: boolean;
   onPickFile(): Promise<ParsedGoogleOAuthFile | null>;
+  onStageOrgCode?(code: string): Promise<ParsedGoogleOAuthFile>;
   onSaveStaged(displayName: string): Promise<GoogleOAuthClientSummary>;
   onCancelStaged(): Promise<void>;
   onSubmit(choice: { oauthClientId?: string; useDefaultClient?: boolean }): Promise<void>;
@@ -47,11 +49,17 @@ export function GoogleOAuthClientPicker({
   const [selected, setSelected] = useState<string>(computeInitialSelection);
   const [staged, setStaged] = useState<ParsedGoogleOAuthFile | null>(null);
   const [displayName, setDisplayName] = useState("");
+  const [pastingOrgCode, setPastingOrgCode] = useState(false);
+  const [orgCodeInput, setOrgCodeInput] = useState("");
+  const [orgCodeRevealed, setOrgCodeRevealed] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const orgCodeInputRef = useRef<HTMLInputElement>(null);
   const submitRef = useRef<HTMLButtonElement>(null);
   const nameId = useId();
+  const orgCodeFieldId = useId();
+  const orgCodeHintId = useId();
 
   useEffect(() => {
     setSelected((current) => {
@@ -68,15 +76,41 @@ export function GoogleOAuthClientPicker({
     }
   }, [staged]);
 
+  useEffect(() => {
+    if (pastingOrgCode) {
+      orgCodeInputRef.current?.focus();
+    }
+  }, [pastingOrgCode]);
+
   const handlePickFile = async () => {
     setError(null);
     setPending(true);
     try {
       const picked = await onPickFile();
       if (picked) {
+        setPastingOrgCode(false);
         setStaged(picked);
         setDisplayName(picked.suggestedName);
       }
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const handleStageOrgCode = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onStageOrgCode || !orgCodeInput.trim()) return;
+    setError(null);
+    setPending(true);
+    try {
+      const parsed = await onStageOrgCode(orgCodeInput);
+      setPastingOrgCode(false);
+      setOrgCodeInput("");
+      setOrgCodeRevealed(false);
+      setStaged(parsed);
+      setDisplayName(parsed.suggestedName);
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -142,6 +176,9 @@ export function GoogleOAuthClientPicker({
             ? "This OAuth client ID is already saved. Saving updates its secret on this device."
             : "Name this Google Cloud Desktop OAuth client for this device."}
         </p>
+        {staged.channelNotice ? (
+          <p className="settings-hint" role="status">{staged.channelNotice}</p>
+        ) : null}
         <p className="oauth-client-id-preview" title={staged.clientId}>
           Client ID: <code>{staged.clientId}</code>
         </p>
@@ -171,13 +208,70 @@ export function GoogleOAuthClientPicker({
     );
   }
 
+  if (pastingOrgCode && onStageOrgCode) {
+    return (
+      <form className="oauth-client-picker oauth-client-stage" onSubmit={handleStageOrgCode}>
+        <div className="settings-field">
+          <label htmlFor={orgCodeFieldId}>Organization Join Code</label>
+          <div className="sync-join-code-row">
+            <input
+              ref={orgCodeInputRef}
+              id={orgCodeFieldId}
+              type={orgCodeRevealed ? "text" : "password"}
+              className="sync-join-code"
+              placeholder="TSORG1-…"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={orgCodeInput}
+              disabled={isDisabled}
+              aria-describedby={orgCodeHintId}
+              aria-invalid={error ? true : undefined}
+              onChange={(event) => setOrgCodeInput(event.target.value)}
+            />
+            <button
+              type="button"
+              className="btn"
+              disabled={isDisabled}
+              onClick={() => setOrgCodeRevealed((current) => !current)}
+            >
+              {orgCodeRevealed ? "Hide" : "Show"}
+            </button>
+          </div>
+          <span id={orgCodeHintId} className="settings-hint">
+            Paste the TSORG1- code from your administrator to import their Google Workspace OAuth client.
+          </span>
+        </div>
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
+        <div className="oauth-client-picker-actions">
+          <button type="submit" className="btn btn-primary" disabled={isDisabled || !orgCodeInput.trim()}>
+            Continue
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={isDisabled}
+            onClick={() => {
+              setError(null);
+              setPastingOrgCode(false);
+              setOrgCodeInput("");
+              setOrgCodeRevealed(false);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+  }
+
   return (
     <div className="oauth-client-picker">
       {clients.length === 0 && !allowDefaultOption ? (
         <p className="settings-hint">
           {mode === "mail"
-            ? "Google Workspace accounts require your organization’s Internal Desktop OAuth JSON file. For a personal @gmail.com mailbox, choose Gmail with an app password instead."
-            : "Import a Google Cloud Desktop OAuth JSON file to connect Google Calendar."}
+            ? "Google Workspace accounts require your organization’s Internal Desktop OAuth JSON file or organization join code. For a personal @gmail.com mailbox, choose Gmail with an app password instead."
+            : "Import a Google Cloud Desktop OAuth JSON file or organization join code to connect Google Calendar."}
         </p>
       ) : (
         <fieldset className="oauth-client-choices">
@@ -235,6 +329,19 @@ export function GoogleOAuthClientPicker({
         >
           {submitLabel}
         </button>
+        {onStageOrgCode ? (
+          <button
+            type="button"
+            className="btn"
+            disabled={isDisabled}
+            onClick={() => {
+              setError(null);
+              setPastingOrgCode(true);
+            }}
+          >
+            Import Org Join Code…
+          </button>
+        ) : null}
         <button type="button" className="btn" disabled={isDisabled} onClick={handlePickFile}>
           Import OAuth JSON…
         </button>

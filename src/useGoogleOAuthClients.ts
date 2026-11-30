@@ -19,6 +19,11 @@ export function useGoogleOAuthClients(settingsOpen = true) {
 
   const pickFile = useCallback(() => mailClient.pickGoogleOAuthClientFile(), []);
 
+  const stageOrgCode = useCallback(
+    (code: string) => mailClient.stageGoogleOAuthOrgCode(code),
+    [],
+  );
+
   const saveStaged = useCallback(async (displayName: string) => {
     const saved = await mailClient.saveStagedGoogleOAuthClient(displayName);
     await refresh();
@@ -38,13 +43,20 @@ export function useGoogleOAuthClients(settingsOpen = true) {
     await refresh();
   }, [refresh]);
 
+  const exportOrgCode = useCallback(
+    (clientId: string, orgName?: string) => mailClient.exportGoogleOAuthOrgCode(clientId, orgName),
+    [],
+  );
+
   return {
     clients,
     refresh,
     pickFile,
+    stageOrgCode,
     saveStaged,
     cancelStaged,
     rename,
     remove,
+    exportOrgCode,
   };
 }

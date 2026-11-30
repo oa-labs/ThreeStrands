@@ -354,4 +354,26 @@ describe("native inbox-assistants contract", () => {
       linkNote: true,
     }]);
   });
+
+  it("forwards organization join code stage and export calls to native OAuth commands", async () => {
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockResolvedValueOnce({
+      clientId: "org-1.apps.googleusercontent.com",
+      suggestedName: "Acme Org",
+      projectId: "acme",
+      alreadyExists: false,
+      channelNotice: null,
+    });
+    vi.mocked(invoke).mockResolvedValueOnce("TSORG1-exported");
+
+    await client.stageGoogleOAuthOrgCode("TSORG1-sample");
+    await client.exportGoogleOAuthOrgCode("org-1.apps.googleusercontent.com");
+    await client.exportGoogleOAuthOrgCode("org-1.apps.googleusercontent.com", "Acme");
+
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ["stage_google_oauth_org_code", { code: "TSORG1-sample" }],
+      ["export_google_oauth_org_code", { clientId: "org-1.apps.googleusercontent.com" }],
+      ["export_google_oauth_org_code", { clientId: "org-1.apps.googleusercontent.com", orgName: "Acme" }],
+    ]);
+  });
 });

@@ -556,10 +556,12 @@ describe("switching Gmail to IMAP", () => {
         clients: [],
         refresh: vi.fn().mockResolvedValue([]),
         pickFile,
+        stageOrgCode: vi.fn(),
         saveStaged,
         cancelStaged: vi.fn().mockResolvedValue(undefined),
         rename: vi.fn(),
         remove: vi.fn().mockResolvedValue(undefined),
+        exportOrgCode: vi.fn(),
       },
       onAdd,
     });
@@ -596,10 +598,12 @@ describe("switching Gmail to IMAP", () => {
           clients: [savedClient],
           refresh: vi.fn().mockResolvedValue([savedClient]),
           pickFile,
+          stageOrgCode: vi.fn(),
           saveStaged,
           cancelStaged: vi.fn().mockResolvedValue(undefined),
           rename: vi.fn(),
           remove: vi.fn().mockResolvedValue(undefined),
+          exportOrgCode: vi.fn(),
         }}
         onAdd={onAdd}
         onRemove={vi.fn()}
@@ -652,10 +656,12 @@ describe("switching Gmail to IMAP", () => {
         clients: [clientA, clientB],
         refresh: vi.fn().mockResolvedValue([clientA, clientB]),
         pickFile: vi.fn().mockResolvedValue(null),
+        stageOrgCode: vi.fn(),
         saveStaged: vi.fn(),
         cancelStaged: vi.fn().mockResolvedValue(undefined),
         rename,
         remove,
+        exportOrgCode: vi.fn(),
       },
       onReconnect,
     });
@@ -697,10 +703,12 @@ describe("switching Gmail to IMAP", () => {
           clients: [clientB],
           refresh: vi.fn().mockResolvedValue([clientB]),
           pickFile: vi.fn().mockResolvedValue(null),
+          stageOrgCode: vi.fn(),
           saveStaged: vi.fn(),
           cancelStaged: vi.fn().mockResolvedValue(undefined),
           rename,
           remove,
+          exportOrgCode: vi.fn(),
         }}
         onAdd={vi.fn()}
         onRemove={vi.fn()}
@@ -715,5 +723,131 @@ describe("switching Gmail to IMAP", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     expect(onReconnect).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeVisible();
+  });
+
+  it("exports and imports TSORG1- organization join codes from Mail Accounts and the Gmail picker", async () => {
+    const clientWithSecret = {
+      clientId: "acme.apps.googleusercontent.com",
+      displayName: "Acme Workspace",
+      projectId: "acme-proj",
+      createdAt: "2026-11-30T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const clientWithoutSecret = {
+      clientId: "missing.apps.googleusercontent.com",
+      displayName: "Missing Secret Org",
+      projectId: null,
+      createdAt: "2026-11-30T00:00:00Z",
+      secretAvailable: false,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const exportOrgCode = vi.fn().mockResolvedValue("TSORG1-acme-encoded");
+    const stageOrgCode = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("This isn't a ThreeStrands organization join code."))
+      .mockResolvedValue({
+        clientId: "northwind.apps.googleusercontent.com",
+        suggestedName: "Northwind Org",
+        projectId: "northwind-proj",
+        alreadyExists: false,
+        channelNotice: "Imported Google OAuth client. Update ThreeStrands to enable automatic organization updates.",
+      });
+    const savedNorthwind = {
+      clientId: "northwind.apps.googleusercontent.com",
+      displayName: "Northwind Org",
+      projectId: "northwind-proj",
+      createdAt: "2026-11-30T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const saveStaged = vi.fn().mockResolvedValue(savedNorthwind);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderAccounts(vi.fn(), {
+      accounts: [],
+      oauthClients: {
+        clients: [clientWithSecret, clientWithoutSecret],
+        refresh: vi.fn().mockResolvedValue([clientWithSecret, clientWithoutSecret]),
+        pickFile: vi.fn().mockResolvedValue(null),
+        stageOrgCode,
+        saveStaged,
+        cancelStaged: vi.fn().mockResolvedValue(undefined),
+        rename: vi.fn(),
+        remove: vi.fn().mockResolvedValue(undefined),
+        exportOrgCode,
+      },
+    });
+
+    // Export Org Join Code… is disabled when the secret is missing on this device.
+    const exportButtons = screen.getAllByRole("button", { name: "Export Org Join Code…" });
+    expect(exportButtons[0]).toBeEnabled();
+    expect(exportButtons[1]).toBeDisabled();
+
+    // Export, toggle Show/Hide, copy, and close.
+    await act(async () => {
+      fireEvent.click(exportButtons[0]!);
+    });
+    expect(exportOrgCode).toHaveBeenCalledWith("acme.apps.googleusercontent.com");
+    const exportedInput = screen.getByLabelText("Organization Join Code");
+    expect(exportedInput).toHaveAttribute("type", "password");
+    expect(exportedInput).toHaveValue("TSORG1-acme-encoded");
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    expect(exportedInput).toHaveAttribute("type", "text");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    });
+    expect(writeText).toHaveBeenCalledWith("TSORG1-acme-encoded");
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByLabelText("Organization Join Code")).not.toBeInTheDocument();
+
+    // Import Org Join Code… in GoogleOAuthClientsSection surfaces errors then stages cleanly.
+    const section = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".oauth-clients-section")!;
+    fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Import Org Join Code…" }));
+    fireEvent.change(within(section as HTMLElement).getByLabelText("Organization Join Code"), {
+      target: { value: "not-a-code" },
+    });
+    await act(async () => {
+      fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Continue" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("This isn't a ThreeStrands organization join code.");
+
+    fireEvent.change(within(section as HTMLElement).getByLabelText("Organization Join Code"), {
+      target: { value: "TSORG1-northwind" },
+    });
+    await act(async () => {
+      fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Continue" }));
+    });
+    expect(stageOrgCode).toHaveBeenCalledWith("TSORG1-northwind");
+    expect(screen.getByRole("status")).toHaveTextContent("Update ThreeStrands to enable automatic organization updates.");
+    expect(screen.getByLabelText("OAuth Client Name")).toHaveValue("Northwind Org");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save OAuth Client" }));
+    });
+    expect(saveStaged).toHaveBeenCalledWith("Northwind Org");
+
+    // Importing via TSORG1- inside the Gmail picker works as well.
+    fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
+    const picker = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!;
+    fireEvent.click(within(picker as HTMLElement).getByRole("button", { name: "Import Org Join Code…" }));
+    fireEvent.change(within(picker as HTMLElement).getByLabelText("Organization Join Code"), {
+      target: { value: "TSORG1-picker" },
+    });
+    await act(async () => {
+      fireEvent.click(within(picker as HTMLElement).getByRole("button", { name: "Continue" }));
+    });
+    expect(stageOrgCode).toHaveBeenCalledWith("TSORG1-picker");
+    await act(async () => {
+      fireEvent.click(within(picker as HTMLElement).getByRole("button", { name: "Save OAuth Client" }));
+    });
+    expect(saveStaged).toHaveBeenCalledTimes(2);
   });
 });

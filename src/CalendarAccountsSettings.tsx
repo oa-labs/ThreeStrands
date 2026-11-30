@@ -109,6 +109,7 @@ export function CalendarAccountsSettings({
             submitLabel={busyEmail === "__add__" ? "Waiting for Google…" : "Connect Calendar"}
             busy={busyEmail !== null}
             onPickFile={oauthClients.pickFile}
+            onStageOrgCode={oauthClients.stageOrgCode}
             onSaveStaged={oauthClients.saveStaged}
             onCancelStaged={oauthClients.cancelStaged}
             onCancel={() => setAddingWithPicker(false)}
@@ -235,6 +236,7 @@ export function CalendarAccountsSettings({
                   submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Connect Calendar"}
                   busy={busyEmail !== null}
                   onPickFile={oauthClients.pickFile}
+                  onStageOrgCode={oauthClients.stageOrgCode}
                   onSaveStaged={oauthClients.saveStaged}
                   onCancelStaged={oauthClients.cancelStaged}
                   onCancel={() => setChangingClientEmail(null)}

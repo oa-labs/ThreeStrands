@@ -1820,10 +1820,12 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         // Google OAuth clients
         commands::oauth_clients::list_google_oauth_clients,
         commands::oauth_clients::pick_google_oauth_client_file,
+        commands::oauth_clients::stage_google_oauth_org_code,
         commands::oauth_clients::save_staged_google_oauth_client,
         commands::oauth_clients::cancel_staged_google_oauth_client,
         commands::oauth_clients::rename_google_oauth_client,
         commands::oauth_clients::delete_google_oauth_client,
+        commands::oauth_clients::export_google_oauth_org_code,
         // Calendar and scheduling
         commands::calendar::list_calendar_accounts,
         commands::calendar::add_calendar_account,

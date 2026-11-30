@@ -160,6 +160,7 @@ export function AccountsSettings({
             submitLabel={busyEmail === "__add__" ? "Waiting for Google…" : "Sign in with Google"}
             busy={busyEmail !== null}
             onPickFile={oauthClients.pickFile}
+            onStageOrgCode={oauthClients.stageOrgCode}
             onSaveStaged={oauthClients.saveStaged}
             onCancelStaged={oauthClients.cancelStaged}
             onCancel={() => {
@@ -427,6 +428,7 @@ export function AccountsSettings({
                   submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Sign in with Google"}
                   busy={busyEmail !== null}
                   onPickFile={oauthClients.pickFile}
+                  onStageOrgCode={oauthClients.stageOrgCode}
                   onSaveStaged={oauthClients.saveStaged}
                   onCancelStaged={oauthClients.cancelStaged}
                   onCancel={() => setChangingClientEmail(null)}
@@ -527,6 +529,7 @@ export function AccountsSettings({
                       submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Sign in with Google"}
                       busy={busyEmail !== null}
                       onPickFile={oauthClients.pickFile}
+                      onStageOrgCode={oauthClients.stageOrgCode}
                       onSaveStaged={oauthClients.saveStaged}
                       onCancelStaged={oauthClients.cancelStaged}
                       onCancel={() => setChangingClientEmail(null)}
@@ -549,10 +552,12 @@ export function AccountsSettings({
         <GoogleOAuthClientsSection
           clients={oauthClients.clients}
           onPickFile={oauthClients.pickFile}
+          onStageOrgCode={oauthClients.stageOrgCode}
           onSaveStaged={oauthClients.saveStaged}
           onCancelStaged={oauthClients.cancelStaged}
           onRename={oauthClients.rename}
           onDelete={oauthClients.remove}
+          onExportOrgCode={oauthClients.exportOrgCode}
         />
       ) : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}

@@ -1479,6 +1479,19 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       };
       return structuredClone(stagedGoogleOAuthClient);
     },
+    async stageGoogleOAuthOrgCode(code) {
+      const compact = code.replace(/\s+/g, "");
+      if (!compact.startsWith("TSORG1-") || compact.length <= "TSORG1-".length) {
+        throw new Error("This isn't a ThreeStrands organization join code.");
+      }
+      stagedGoogleOAuthClient = {
+        clientId: `demo-org-${googleOAuthClients.length + 1}.apps.googleusercontent.com`,
+        suggestedName: `Workspace Org ${googleOAuthClients.length + 1}`,
+        projectId: `workspace-org-${googleOAuthClients.length + 1}`,
+        alreadyExists: false,
+      };
+      return structuredClone(stagedGoogleOAuthClient);
+    },
     async saveStagedGoogleOAuthClient(displayName) {
       if (!stagedGoogleOAuthClient) throw new Error("No OAuth JSON file is staged to save.");
       const trimmed = displayName.trim();
@@ -1509,6 +1522,17 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     },
     async deleteGoogleOAuthClient(clientId) {
       googleOAuthClients = googleOAuthClients.filter((item) => item.clientId !== clientId);
+    },
+    async exportGoogleOAuthOrgCode(clientId, orgName) {
+      const target = googleOAuthClients.find((item) => item.clientId === clientId);
+      if (!target) throw new Error("Google OAuth client not found.");
+      if (!target.secretAvailable) {
+        throw new Error(
+          "The OAuth client secret is missing on this device. Re-import its JSON file before exporting an organization join code.",
+        );
+      }
+      const label = (orgName?.trim() || target.displayName).slice(0, 24);
+      return `TSORG1-demo-${encodeURIComponent(label)}`;
     },
     async connectGoogle() {
       status.lastSuccessfulSync = new Date().toISOString();

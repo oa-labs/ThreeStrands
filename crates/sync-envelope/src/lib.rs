@@ -25,6 +25,7 @@ pub mod header;
 mod ids;
 mod join_code;
 pub mod limits;
+mod org_code;
 mod recovery;
 mod snapshot;
 mod vector;
@@ -65,6 +66,11 @@ pub use join_code::{
     sign_invitation_redemption, verify_invitation, verify_invitation_redemption, Invitation,
     InvitationRedemption, JoinCode, JoinCodeError, JoinConnector, SignedInvitation,
     SignedInvitationRedemption, INVITE_SECRET_LEN, JOIN_CODE_PREFIX, JOIN_CODE_VERSION,
+};
+pub use org_code::{
+    decode_org_code, encode_org_code, generate_org_id, OrgChannel, OrgCodeError, OrgGoogleOAuth,
+    OrgJoinCode, OrgSource, ORG_CODE_PREFIX, ORG_CODE_VERSION, ORG_ID_LEN, ORG_READ_KEY_LEN,
+    ORG_VERIFY_KEY_LEN,
 };
 pub use recovery::{
     check_recovery_phrase, generate_recovery_seed, recovery_ed25519_signing_key,

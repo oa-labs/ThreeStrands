@@ -90,3 +90,33 @@ pub const MAX_JOIN_CONNECTOR_CONFIG_BYTES: usize = 4 * 1024;
 /// Longest connector secret (JSON) in a join code, in bytes. Room for an
 /// S3 session token.
 pub const MAX_JOIN_CONNECTOR_SECRETS_BYTES: usize = 12 * 1024;
+
+/// Longest organization join code text accepted, after whitespace is removed.
+pub const MAX_ORG_CODE_CHARS: usize = 32 * 1024;
+
+/// Longest organization name or OAuth display name in an organization join code.
+pub const MAX_ORG_NAME_CHARS: usize = 80;
+
+/// Longest OAuth client_id or client_secret carried in an organization join code.
+pub const MAX_ORG_CREDENTIAL_FIELD_CHARS: usize = 512;
+
+/// Longest Google Cloud project_id hint carried in an organization join code.
+pub const MAX_ORG_PROJECT_ID_CHARS: usize = 128;
+
+/// Most Workspace domain hints carried in an organization join code.
+pub const MAX_ORG_DOMAINS: usize = 16;
+
+/// Longest DNS hostname domain hint carried in an organization join code.
+pub const MAX_ORG_DOMAIN_CHARS: usize = 253;
+
+/// Most read-only manifest sources one organization channel may list.
+pub const MAX_ORG_SOURCES: usize = 4;
+
+/// Longest source kind tag in an organization channel, in bytes.
+pub const MAX_ORG_SOURCE_KIND_BYTES: usize = 32;
+
+/// Longest non-secret source config JSON in an organization channel, in bytes.
+pub const MAX_ORG_SOURCE_CONFIG_BYTES: usize = 4 * 1024;
+
+/// Longest read-only source secrets JSON in an organization channel, in bytes.
+pub const MAX_ORG_SOURCE_SECRETS_BYTES: usize = 8 * 1024;
