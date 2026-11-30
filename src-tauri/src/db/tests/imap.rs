@@ -1066,3 +1066,108 @@ fn label_changes_are_noted_only_when_the_catalog_or_keywords_really_change() {
         .unwrap();
     assert!(!store.take_labels_changed(), "a known keyword is quiet");
 }
+
+/// A Gmail account shaped like production: every message lives in All Mail,
+/// many also in the Inbox, Sent, or a label folder.
+fn gmail_shaped_store(messages: usize) -> ImapStateStore {
+    let store = store();
+    let account = store.account_id.clone();
+    store.database().adopt_account(&account).unwrap();
+    store
+        .database()
+        .with_transaction(|tx| {
+            for (name, special, validity) in [
+                ("INBOX", None, 1),
+                ("[Gmail]/All Mail", Some("\\All"), 2),
+                ("[Gmail]/Sent Mail", Some("\\Sent"), 3),
+                ("Work", None, 4),
+                ("Receipts", None, 5),
+            ] {
+                tx.execute(
+                    "INSERT INTO imap_mailboxes(account_id,name,special_use,uidvalidity,uidnext) VALUES(?1,?2,?3,?4,1)",
+                    rusqlite::params![account, name, special, validity],
+                )?;
+            }
+            for n in 0..messages {
+                let message = format!("m{n}");
+                tx.execute(
+                    "INSERT INTO imap_threads VALUES(?1,?2,?3,1)",
+                    rusqlite::params![account, message, format!("t{}", n / 3)],
+                )?;
+                let mut places = vec![("[Gmail]/All Mail", 2)];
+                match n % 4 {
+                    0 => places.push(("INBOX", 1)),
+                    1 => places.push(("[Gmail]/Sent Mail", 3)),
+                    2 => places.extend([("Work", 4), ("Receipts", 5)]),
+                    _ => {}
+                }
+                for (mailbox, validity) in places {
+                    tx.execute(
+                        "INSERT INTO imap_locations VALUES(?1,?2,?3,?4,?5,'[]',NULL)",
+                        rusqlite::params![account, mailbox, validity, n as i64 + 1, message],
+                    )?;
+                }
+                if n % 5 == 0 {
+                    tx.execute(
+                        "INSERT INTO imap_gmail_message_threads(account_id,message_id,gmail_thread_id,probe_at,repair_at) VALUES(?1,?2,?3,0,0)",
+                        rusqlite::params![account, message, format!("{:x}", n / 3)],
+                    )?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    store
+}
+
+fn plan_of(store: &ImapStateStore, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<String> {
+    store
+        .database()
+        .with_connection(|conn| {
+            let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+            let rows = statement
+                .query_map(params, |row| row.get::<_, String>(3))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap()
+}
+
+#[test]
+fn gmail_thread_probe_plan_looks_up_locations_per_candidate_and_never_rescans_candidates() {
+    let store = gmail_shaped_store(2_000);
+    let account = store.account_id.clone();
+    let plan = plan_of(
+        &store,
+        super::thread_repair::PROBES_SQL,
+        rusqlite::params![account, 100_i64],
+    );
+    let text = plan.join("\n");
+    // Locations are reached through the message index with both keys, so work
+    // follows the candidates rather than multiplying with the location count.
+    assert!(
+        plan.iter()
+            .any(|row| row.contains("imap_locations")
+                && row.contains("account_id=? AND message_id=?")),
+        "{text}"
+    );
+    // The candidates co-routine is scanned once, as the outer loop, and
+    // never from beneath another scan or search.
+    let scans: Vec<_> = plan
+        .iter()
+        .filter(|row| row.contains("SCAN c") || row.contains("SCAN candidates"))
+        .collect();
+    assert_eq!(scans.len(), 1, "{text}");
+    assert!(
+        !plan.iter().any(
+            |row| row.contains("SEARCH l USING INDEX imap_locations_by_message (account_id=?)")
+        ),
+        "{text}"
+    );
+    // Same answer as before: one probe per candidate, All Mail preferred.
+    let probes = store.gmail_thread_probes(50).unwrap();
+    assert_eq!(probes.len(), 50);
+    assert!(probes
+        .iter()
+        .all(|probe| probe.mailbox == "[Gmail]/All Mail"));
+}

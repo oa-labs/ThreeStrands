@@ -84,11 +84,7 @@ pub(super) fn bind_thread(
     Ok(())
 }
 
-impl ImapStateStore {
-    pub(crate) fn gmail_thread_probes(&self, limit: usize) -> DbResult<Vec<ThreadProbe>> {
-        self.database.with_connection(|conn| {
-            let mut query = conn.prepare(
-                "WITH candidates AS (
+pub(super) const PROBES_SQL: &str = "WITH candidates AS (
                      SELECT t.message_id,COALESCE(e.probe_at,0) AS attempted
                      FROM imap_threads t
                      LEFT JOIN imap_gmail_message_threads e ON e.account_id=t.account_id AND e.message_id=t.message_id
@@ -102,16 +98,28 @@ impl ImapStateStore {
                             ROW_NUMBER() OVER (PARTITION BY l.message_id ORDER BY
                                 CASE WHEN m.special_use='\\All' THEN 0 WHEN l.mailbox='INBOX' THEN 1 ELSE 2 END,
                                 l.mailbox,l.uid DESC) AS position
-                     FROM candidates c JOIN imap_locations l ON l.account_id=?1 AND l.message_id=c.message_id
+                     -- CROSS JOIN pins the loop order: SQLite otherwise puts the
+                     -- locations outermost and rescans the candidates co-routine
+                     -- for every location row (quadratic on large mailboxes).
+                     FROM candidates c CROSS JOIN imap_locations l ON l.account_id=?1 AND l.message_id=c.message_id
                      JOIN imap_mailboxes m ON m.account_id=l.account_id AND m.name=l.mailbox AND m.uidvalidity=l.uidvalidity
                      WHERE l.uidvalidity>0 AND l.uid>0
                  ) SELECT message_id,mailbox,uidvalidity,uid FROM ranked
-                   WHERE position=1 ORDER BY attempted,message_id",
-            )?;
-            let rows = query.query_map(params![self.account_id, limit as i64], |row| Ok(ThreadProbe {
-                message_id: row.get(0)?, mailbox: row.get(1)?, uidvalidity: row.get(2)?, uid: row.get(3)?,
-            }))?;
-            Ok(rows.collect::<Result<_,_>>()?)
+                   WHERE position=1 ORDER BY attempted,message_id";
+
+impl ImapStateStore {
+    pub(crate) fn gmail_thread_probes(&self, limit: usize) -> DbResult<Vec<ThreadProbe>> {
+        self.database.with_read_connection(|conn| {
+            let mut query = conn.prepare(PROBES_SQL)?;
+            let rows = query.query_map(params![self.account_id, limit as i64], |row| {
+                Ok(ThreadProbe {
+                    message_id: row.get(0)?,
+                    mailbox: row.get(1)?,
+                    uidvalidity: row.get(2)?,
+                    uid: row.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
         })
     }
 

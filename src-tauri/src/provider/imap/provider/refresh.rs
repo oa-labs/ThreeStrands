@@ -385,11 +385,14 @@ impl ImapProvider {
     ) -> ProviderResult<()> {
         use std::collections::BTreeMap;
         let mut by_mailbox = BTreeMap::<String, Vec<_>>::new();
-        for probe in self
-            .store
-            .gmail_thread_probes(policy::GMAIL_THREAD_REPAIR_PROBES)
-            .map_err(db_err)?
-        {
+        let store = self.store.clone();
+        let probes = mail_work::run(move || {
+            store
+                .gmail_thread_probes(policy::GMAIL_THREAD_REPAIR_PROBES)
+                .map_err(db_err)
+        })
+        .await?;
+        for probe in probes {
             if by_mailbox.len() < policy::GMAIL_THREAD_REPAIR_MAILBOXES
                 || by_mailbox.contains_key(&probe.mailbox)
             {
@@ -414,20 +417,27 @@ impl ImapProvider {
                 .map(|probe| probe.uid)
                 .collect();
             let observed = session.uid_gmail_threads(&valid).await?;
-            for probe in &probes {
-                self.store
-                    .record_gmail_thread_probe(
-                        probe,
-                        observed.get(&probe.uid).copied().filter(|_| {
-                            status.as_ref().and_then(|status| status.uid_validity)
-                                == Some(probe.uidvalidity)
-                        }),
-                    )
-                    .map_err(db_err)?;
-            }
+            let uidvalidity = status.as_ref().and_then(|status| status.uid_validity);
+            let store = self.store.clone();
+            mail_work::run(move || {
+                for probe in &probes {
+                    let native = observed
+                        .get(&probe.uid)
+                        .copied()
+                        .filter(|_| uidvalidity == Some(probe.uidvalidity));
+                    store
+                        .record_gmail_thread_probe(probe, native)
+                        .map_err(db_err)?;
+                }
+                Ok(())
+            })
+            .await?;
         }
         let limit = crate::mime::MAX_THREAD_MESSAGES;
-        let Some(repair) = self.store.next_gmail_thread_repair(limit).map_err(db_err)? else {
+        let store = self.store.clone();
+        let Some(repair) =
+            mail_work::run(move || store.next_gmail_thread_repair(limit).map_err(db_err)).await?
+        else {
             return Ok(());
         };
         let mut fetched = BTreeMap::new();
