@@ -70,6 +70,20 @@ Agents own the automated test suite. The developer owns looking at the running a
 
 Treat existing tests as the current product contract.
 
+### Finding and running relevant tests
+
+- Before editing, start with tests next to the affected component, hook, or
+  Rust module. If ownership is unclear, use `rg --files` to find test files
+  and `rg -l` to search them for a distinctive symbol, command, or accessible
+  label. Read the matching cases and the fixtures they use.
+- When changing a UI label, route, shortcut, or command, also search test
+  files for the old value. Check the integration test that covers the entry
+  point when the change crosses a component or workspace boundary.
+- Iterate with `pnpm test <path-to-test-file>` for frontend work and
+  `cargo test <module-or-test-name>` in the relevant Rust workspace.
+  Before handoff, run the broader suites required below. Read the summary
+  and failing cases first, and open more source or logs as needed.
+  
 When a test fails:
 1. If this task did not mean to change that behavior, fix the implementation.
 2. If this task did change the contract, update the test to the new contract and
