@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import * as sync from "./replicatedSync";
 import { EnrollmentRequestNotice } from "./EnrollmentRequestNotice";
+import { installTauriInternals } from "./test/tauriInternals";
 
 const request = (requestId: string): sync.IncomingEnrollmentRequest => ({ requestId, fingerprint: "AAAA-BBBB-CCCC-DDDD", createdAt: "2026-09-22T10:00:00Z" });
 
@@ -43,7 +44,7 @@ describe("EnrollmentRequestNotice", () => {
   it("dismisses the current requests only, showing again when a new one arrives", async () => {
     let onStatus: () => void = () => {};
     listenMock.mockImplementation(async (_event: string, handler: () => void) => { onStatus = handler; return () => {}; });
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    installTauriInternals();
     vi.mocked(sync.replicatedSyncPendingRequests).mockResolvedValue([request("req-1")]);
     try {
       render(<EnrollmentRequestNotice suppressed={false} onReview={vi.fn()} />);
@@ -66,7 +67,7 @@ describe("EnrollmentRequestNotice", () => {
   it("shows a short no-action status when another device resolves a request", async () => {
     let onStatus: () => void = () => {};
     listenMock.mockImplementation(async (_event: string, handler: () => void) => { onStatus = handler; return () => {}; });
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    installTauriInternals();
     vi.mocked(sync.replicatedSyncPendingRequests).mockResolvedValue([request("req-1")]);
     try {
       render(<EnrollmentRequestNotice suppressed={false} onReview={vi.fn()} />);
@@ -90,7 +91,7 @@ describe("EnrollmentRequestNotice", () => {
   it("clears a previously shown request when a later native response is malformed", async () => {
     let onStatus: () => void = () => {};
     listenMock.mockImplementation(async (_event: string, handler: () => void) => { onStatus = handler; return () => {}; });
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    installTauriInternals();
     vi.mocked(sync.replicatedSyncPendingRequests).mockResolvedValue([request("req-1")]);
     try {
       render(<EnrollmentRequestNotice suppressed={false} onReview={vi.fn()} />);

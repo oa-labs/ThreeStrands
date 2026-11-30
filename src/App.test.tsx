@@ -7,6 +7,8 @@ import { mailClient } from "./data/client";
 import type { ThreadTask } from "./domain";
 import { SEARCH_DEBOUNCE_MS } from "./SearchField";
 import { clearScheduleCache } from "./calendarScheduleCache";
+import { contactProfile } from "./test/contactProfile";
+import { selectFolder, threadTask, withMessages, withWorkAccount } from "./test/appHarness";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
@@ -19,11 +21,6 @@ afterEach(() => {
 });
 
 const demoThreadIds = ["welcome", "roadmap", "privacy"];
-
-function selectFolder(name: string) {
-  fireEvent.click(screen.getByRole("button", { name: /Choose folder, current folder/ }));
-  fireEvent.click(within(screen.getByRole("group", { name: "Folders" })).getByRole("button", { name }));
-}
 
 async function archiveSelected() {
   const button = await screen.findByRole("button", { name: "Archive (e)" });
@@ -298,22 +295,17 @@ describe("message cards", () => {
   });
 
   it("expands, activates, and scrolls to a message picked from the context panel's thread outline", async () => {
-    const originalDetail = await mailClient.getThread("welcome");
-    const latest = originalDetail.messages[0]!;
-    const getThread = vi.spyOn(mailClient, "getThread").mockResolvedValue({
-      ...originalDetail,
-      messages: [
-        ...Array.from({ length: 5 }, (_, index) => ({
-          ...latest,
-          id: `outline-${index}`,
-          sentAt: `2026-03-0${index + 1}T16:30:00Z`,
-          bodyHtml: `<p>Outline body ${index}</p>`,
-          bodyText: `Outline snippet ${index}`,
-          unread: false,
-        })),
-        { ...latest, unread: false },
-      ],
-    });
+    const { getThread } = await withMessages((template) => [
+      ...Array.from({ length: 5 }, (_, index) => ({
+        ...template,
+        id: `outline-${index}`,
+        sentAt: `2026-03-0${index + 1}T16:30:00Z`,
+        bodyHtml: `<p>Outline body ${index}</p>`,
+        bodyText: `Outline snippet ${index}`,
+        unread: false,
+      })),
+      { ...template, unread: false },
+    ]);
     const scrollIntoView = vi.fn();
     const originalScroll = HTMLElement.prototype.scrollIntoView;
     HTMLElement.prototype.scrollIntoView = scrollIntoView;
@@ -338,30 +330,25 @@ describe("message cards", () => {
   });
 
   it("toggles only the prior message card whose header was clicked", async () => {
-    const originalDetail = await mailClient.getThread("welcome");
-    const latest = originalDetail.messages[0]!;
-    const getThread = vi.spyOn(mailClient, "getThread").mockResolvedValue({
-      ...originalDetail,
-      messages: [
-        {
-          ...latest,
-          id: "welcome-first",
-          sentAt: "2026-03-03T16:30:00Z",
-          bodyHtml: "<p>First message body</p>",
-          bodyText: "First message snippet",
-          unread: false,
-        },
-        {
-          ...latest,
-          id: "welcome-second",
-          sentAt: "2026-03-04T16:30:00Z",
-          bodyHtml: "<p>Second message body</p>",
-          bodyText: "Second message snippet",
-          unread: false,
-        },
-        { ...latest, unread: false },
-      ],
-    });
+    const { getThread, latest } = await withMessages((template) => [
+      {
+        ...template,
+        id: "welcome-first",
+        sentAt: "2026-03-03T16:30:00Z",
+        bodyHtml: "<p>First message body</p>",
+        bodyText: "First message snippet",
+        unread: false,
+      },
+      {
+        ...template,
+        id: "welcome-second",
+        sentAt: "2026-03-04T16:30:00Z",
+        bodyHtml: "<p>Second message body</p>",
+        bodyText: "Second message snippet",
+        unread: false,
+      },
+      { ...template, unread: false },
+    ]);
 
     try {
       const { container } = render(<App />);
@@ -489,10 +476,7 @@ describe("conversation shortcuts", () => {
   useConversationFixture();
 
   it("pulling the mail list refreshes the selected server account", async () => {
-    const [primary] = await mailClient.listAccounts();
-    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([
-      primary!, { ...primary!, email: "work@example.com", displayName: "Work", sortOrder: 1 },
-    ]);
+    await withWorkAccount();
     const sync = vi.spyOn(mailClient, "sync");
     render(<App />);
     fireEvent.click(await screen.findByRole("radio", { name: "Work" }));
@@ -1005,9 +989,8 @@ describe("keyboard-first task and action workspaces", () => {
 
   it("badges the navbar Contacts button with reminders that are due and opens on Keep in Touch from the palette", async () => {
     const day = 86_400_000;
-    const contact = (id: string, dueInDays: number) => ({
-      id, displayName: id, role: null, company: null, location: null, bio: null, notes: null, links: [], photoData: null,
-      favorite: false, addresses: [`${id}@example.com`], sentCount: 0, receivedCount: 0, lastInteractedAt: null, birthday: null,
+    const contact = (id: string, dueInDays: number) => contactProfile({
+      id, displayName: id, addresses: [`${id}@example.com`],
       keepInTouch: { intervalDays: 7, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null },
       keepInTouchDueAt: new Date(Date.now() + dueInDays * day).toISOString(),
     });
@@ -1400,7 +1383,7 @@ describe("contextual undo shortcuts", () => {
   it.each(["keyboard", "toast"])("undoes task completion through %s and consumes the shared undo once", async (method) => {
     localStorage.setItem("threestrands.tasks.view", "All");
     localStorage.setItem("threestrands.tasks.layout", "board");
-    const task: ThreadTask = { id: "undo-task", accountId: "you@example.com", threadId: null, subjectSnapshot: null, title: "Undo task", kind: "action", dueKind: "none", status: "in_progress", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" };
+    const task = threadTask({ id: "undo-task", accountId: "you@example.com", title: "Undo task", status: "in_progress", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z" });
     vi.spyOn(mailClient, "listTasks").mockResolvedValue([task]);
     const status = vi.spyOn(mailClient, "setTaskStatus").mockImplementation(async (_id, state) => ({ ...task, status: state }));
     render(<App />);
@@ -1792,17 +1775,7 @@ describe("account selection persistence", () => {
   });
 
   it("restores both a selected account and All accounts after a restart", async () => {
-    const [primary] = await mailClient.listAccounts();
-    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([
-      primary!,
-      {
-        ...primary!,
-        email: "work@example.com",
-        displayName: "Work",
-        color: "#34A853",
-        sortOrder: 1,
-      },
-    ]);
+    await withWorkAccount({ color: "#34A853" });
 
     const firstRun = render(<App />);
     const workAccount = await screen.findByRole("radio", { name: "Work" });
@@ -1831,8 +1804,7 @@ describe("account selection persistence", () => {
   });
 
   it("creates a task for the chosen account from the combined task view", async () => {
-    const [primary] = await mailClient.listAccounts();
-    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([primary!, { ...primary!, email: "work@example.com", displayName: "Work", sortOrder: 1 }]);
+    await withWorkAccount();
     const createTask = vi.spyOn(mailClient, "createTask").mockResolvedValue({
       id: "chosen-account-task", accountId: "work@example.com", threadId: null, sourceMessageId: null,
       subjectSnapshot: null, title: "Review plan", notes: null, kind: "action", dueKind: "none",
@@ -2119,12 +2091,11 @@ describe("empty mail states", () => {
   });
 
   it("points the context panel to Today at inbox zero, and not while a conversation is open", async () => {
-    const dueContact = {
-      id: "ada", displayName: "Ada Lovelace", role: null, company: null, location: null, bio: null, notes: null, links: [],
-      photoData: null, favorite: false, addresses: ["ada@example.com"], sentCount: 0, receivedCount: 0, lastInteractedAt: null,
-      birthday: null, keepInTouch: { intervalDays: 30, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null },
+    const dueContact = contactProfile({
+      id: "ada", displayName: "Ada Lovelace", addresses: ["ada@example.com"],
+      keepInTouch: { intervalDays: 30, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null },
       keepInTouchDueAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
-    };
+    });
     vi.spyOn(mailClient, "listKeepInTouch").mockResolvedValue([dueContact]);
     const listPage = vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads: [], hasMore: false });
     const first = render(<App />);
@@ -2183,8 +2154,7 @@ describe("empty mail states", () => {
     expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
   });
   it("keeps a workspace open when switching accounts, and opens mail when the selected account is clicked again", async () => {
-    const [primary] = await mailClient.listAccounts();
-    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([primary!, { ...primary!, email: "work@example.com", displayName: "Work", sortOrder: 1 }]);
+    await withWorkAccount();
     localStorage.setItem("threestrands.settings.selectedAccountId", "all");
     render(<App />);
     expect(await screen.findByRole("region", { name: "Inbox" })).toBeInTheDocument();

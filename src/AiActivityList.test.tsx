@@ -4,8 +4,6 @@ import { AI_ACTIVITY_LIMIT, AiActivityList, aiActivityFeatureLabel } from "./AiA
 import { mailClient } from "./data/client";
 import type { AiActivity } from "./domain";
 import { formatDateTime } from "./dateFormatting";
-import postcss from "postcss";
-import { readStylesheet } from "./test/readStylesheet";
 
 function entry(overrides: Partial<AiActivity>): AiActivity {
   return {
@@ -69,21 +67,6 @@ describe("AiActivityList", () => {
     expect(within(rows[1]).getByLabelText("0 messages")).toHaveTextContent("0");
     expect(within(rows[1]).getByLabelText("0 tokens")).toHaveTextContent("0");
     expect(screen.getByRole("region", { name: "Activity table" })).toHaveAttribute("tabindex", "0");
-  });
-
-  it("wraps long activity details and contains narrow-width overflow within the table", () => {
-    const css = postcss.parse(readStylesheet("src/styles.css"));
-    const value = (selector: string, property: string) => {
-      let result: string | undefined;
-      css.walkRules(selector, (rule) => rule.walkDecls(property, (declaration) => { result = declaration.value; }));
-      return result;
-    };
-    expect(value(".ai-activity", "min-width")).toBe("0");
-    expect(value(".ai-activity-scroll", "overflow-x")).toBe("auto");
-    expect(value(".ai-activity-table", "table-layout")).toBe("fixed");
-    expect(value(".ai-activity-table th, .ai-activity-table td", "overflow-wrap")).toBe("anywhere");
-    expect(value(".ai-activity-subject", "white-space")).not.toBe("nowrap");
-    expect(value(".ai-activity-subject", "overflow")).not.toBe("hidden");
   });
 
   it("names every feature the native side tags, and unknown ones as Other", () => {

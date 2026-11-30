@@ -1,0 +1,52 @@
+import { fireEvent, screen, within } from "@testing-library/react";
+import { vi } from "vitest";
+import { mailClient } from "../data/client";
+import { DEMO_ACCOUNT_ID } from "../data/demoDataset";
+import type { Account, Message, ThreadDetail, ThreadTask } from "../domain";
+
+/** Opens the folder picker and chooses `name`. */
+export function selectFolder(name: string) {
+  fireEvent.click(screen.getByRole("button", { name: /Choose folder, current folder/ }));
+  fireEvent.click(within(screen.getByRole("group", { name: "Folders" })).getByRole("button", { name }));
+}
+
+/**
+ * Lists the demo account plus a second one, "Work" (work@example.com). Pass the
+ * fields a test depends on, such as `color`, as `overrides`.
+ */
+export async function withWorkAccount(overrides: Partial<Account> = {}): Promise<Account[]> {
+  const [primary] = await mailClient.listAccounts();
+  const accounts = [primary!, { ...primary!, email: "work@example.com", displayName: "Work", sortOrder: 1, ...overrides }];
+  vi.spyOn(mailClient, "listAccounts").mockResolvedValue(accounts);
+  return accounts;
+}
+
+/** Connects one calendar account; the email and date are what a test usually reads back. */
+export function mockConnectedCalendar(email = "calendar@example.com", connectedAt = "2026-09-18T00:00:00Z") {
+  return vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([{ email, connectedAt, status: "connected" }]);
+}
+
+/** An open action task on the demo account; override whatever the test asserts on. */
+export function threadTask(overrides: Partial<ThreadTask> = {}): ThreadTask {
+  return {
+    id: "t1", accountId: DEMO_ACCOUNT_ID, threadId: null, sourceMessageId: null, subjectSnapshot: null, title: "Send the contract",
+    kind: "action", dueKind: "none", status: "open", createdAt: "2026-09-19T10:00:00Z", updatedAt: "2026-09-19T10:00:00Z", ...overrides,
+  };
+}
+
+/**
+ * Makes `getThread(threadId)` return the demo thread with the messages `build`
+ * returns. `build` receives the thread's first message as a template and the
+ * original list.
+ */
+export async function withMessages(
+  build: (latest: Message, original: Message[]) => Message[],
+  threadId = "welcome",
+) {
+  const detail = await mailClient.getThread(threadId);
+  const latest = detail.messages[0]!;
+  const getThread = vi.spyOn(mailClient, "getThread").mockResolvedValue({ ...detail, messages: build(latest, detail.messages) } as ThreadDetail);
+  return { getThread, latest };
+}
+
+export { installTauriInternals } from "./tauriInternals";

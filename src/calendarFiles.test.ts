@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { CALENDAR_FILE_EVENT, listenForOpenedCalendarFiles } from "./calendarFiles";
 import { MAIL_LINK_EVENT, listenForNativeMailLinks, setMailtoHandler } from "./mailtoLink";
 import type { OpenedCalendarFile } from "./domain";
+import { installTauriInternals } from "./test/tauriInternals";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -25,7 +26,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("native open listeners", () => {
   beforeEach(() => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    installTauriInternals();
   });
   afterEach(() => {
     delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;

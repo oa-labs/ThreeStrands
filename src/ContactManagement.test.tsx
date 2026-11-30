@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { ContactManagement, MergeContactsDialog } from "./ContactManagement";
 import { mailClient } from "./data/client";
 import type { ContactProfile, SaveContactRequest } from "./domain";
+import { contactProfile } from "./test/contactProfile";
 import { readStylesheet } from "./test/readStylesheet";
 
 vi.mock("./data/client", () => ({ mailClient: {
@@ -11,7 +12,7 @@ vi.mock("./data/client", () => ({ mailClient: {
   listContactSuppressions: vi.fn(), setContactSuppressed: vi.fn(), mergeContacts: vi.fn(),
 } }));
 const request: SaveContactRequest = { id: null, displayName: "Jane", role: null, company: null, location: null, bio: null, notes: null, links: [], photoData: null, favorite: false, addresses: ["jane@example.com"], birthday: null };
-const profile: ContactProfile = { ...request, id: "jane", sentCount: 0, receivedCount: 0, lastInteractedAt: null, keepInTouch: { intervalDays: null, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null }, keepInTouchDueAt: null };
+const profile: ContactProfile = contactProfile({ ...request, id: "jane" });
 const other: ContactProfile = { ...profile, id: "other", displayName: "Other", addresses: ["other@example.com"] };
 const open = () => fireEvent.click(screen.getByRole("button", { name: "Manage Contacts…" }));
 

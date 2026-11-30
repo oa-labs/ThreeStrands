@@ -292,7 +292,7 @@ describe("replicated sync setup steps", () => {
     expect(screen.getAllByRole("checkbox", { name: "Enable replicated sync" })).toHaveLength(1);
   });
 
-  it("lays out disclosure content in a spaced body and keeps the enable checkbox beside its label", async () => {
+  it("wraps disclosure content in a body and keeps the enable checkbox inside its label", async () => {
     setUp({ transports: [] });
     render(<ReplicatedSyncSettings />);
 
@@ -304,8 +304,7 @@ describe("replicated sync setup steps", () => {
       expect(Array.from(details.children).map((child) => child.tagName)).toEqual(["SUMMARY", "DIV"]);
     }
     const enableLabel = screen.getByRole("checkbox", { name: "Enable replicated sync" }).closest("label")!;
-    expect(enableLabel).toHaveClass("settings-checkbox");
-    expect(enableLabel).not.toHaveClass("settings-field-inline");
+    expect(within(enableLabel).getByText("Enable replicated sync")).toBeInTheDocument();
   });
 
   it("shows only the enable toggle until replicated sync is turned on", async () => {

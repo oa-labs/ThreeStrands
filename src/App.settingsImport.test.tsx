@@ -13,6 +13,18 @@ vi.mock("./userPreferences", async (importOriginal) => {
 import { App } from "./App";
 import { applySettingsImport, previewSettingsImport } from "./userPreferences";
 import { holdRecoveryPhrase, pendingRecoveryPhrase } from "./RecoveryPhraseDialog";
+import { installTauriInternals } from "./test/tauriInternals";
+
+function fakeTauriInternals() {
+  return {
+    transformCallback: vi.fn(() => 1),
+    unregisterCallback: vi.fn(),
+    // Font lookup is cached per module, so answer it with a real list.
+    invoke: vi.fn(async (command: string) => (
+      command === "list_system_font_families" || command === "take_pending_mail_links" ? [] : 1
+    )),
+  };
+}
 
 describe("settings import navigation", () => {
   // Settings is lazy-loaded. Warm the module cache so opening it is not a cold import.
@@ -22,17 +34,7 @@ describe("settings import navigation", () => {
 
   beforeEach(() => {
     localStorage.clear();
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      configurable: true,
-      value: {
-        transformCallback: vi.fn(() => 1),
-        unregisterCallback: vi.fn(),
-        // Font lookup is cached per module, so answer it with a real list.
-        invoke: vi.fn(async (command: string) => (
-          command === "list_system_font_families" || command === "take_pending_mail_links" ? [] : 1
-        )),
-      },
-    });
+    installTauriInternals(fakeTauriInternals());
     Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
       configurable: true,
       value: { unregisterListener: vi.fn() },
@@ -124,17 +126,7 @@ describe("settings import navigation", () => {
 describe("settings section keyboard navigation", () => {
   beforeEach(() => {
     localStorage.clear();
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      configurable: true,
-      value: {
-        transformCallback: vi.fn(() => 1),
-        unregisterCallback: vi.fn(),
-        // Font lookup is cached per module, so answer it with a real list.
-        invoke: vi.fn(async (command: string) => (
-          command === "list_system_font_families" || command === "take_pending_mail_links" ? [] : 1
-        )),
-      },
-    });
+    installTauriInternals(fakeTauriInternals());
     Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
       configurable: true,
       value: { unregisterListener: vi.fn() },

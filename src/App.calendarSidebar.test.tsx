@@ -4,6 +4,7 @@ import { App } from "./App";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
 import { dayRequests } from "./test/scheduleRequests";
+import { mockConnectedCalendar } from "./test/appHarness";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
@@ -66,9 +67,7 @@ describe("the schedule sidebar in the app", () => {
   });
 
   it("remembers the schedule column across view changes and launches", async () => {
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-      { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-    ]);
+    mockConnectedCalendar()
     vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
     const first = render(<App />);
     await screen.findByRole("region", { name: "Inbox" });

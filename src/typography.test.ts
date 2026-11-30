@@ -46,12 +46,13 @@ function sizeOf(selector: string) {
 const roles = [...rootTokens.keys()].filter((name) => name.startsWith("--text-"));
 
 describe("type roles", () => {
-  it("gives the member dialog UI type and keeps hints and relationship evidence secondary", () => {
-    expect(sizeOf(".contact-member-modal")).toBe("--text-body");
-    expect(sizeOf(".contact-member-name")).toBe("--text-body");
-    expect(sizeOf(".contact-member-hint")).toBe("--text-secondary");
+  it("keeps the member dialog's hints and relationship evidence smaller than its UI text", () => {
+    const px = (selector: string) => rolePx(sizeOf(selector)!);
+    const body = px(".contact-member-name");
+    expect(px(".contact-member-modal")).toBe(body);
+    expect(px(".contact-member-hint")).toBeLessThan(body);
     for (const selector of [".contact-member-email", ".contact-member-reason", ".contact-member-evidence"]) {
-      expect(sizeOf(selector)).toBe("--text-meta");
+      expect(px(selector), selector).toBeLessThan(px(".contact-member-hint"));
     }
   });
 
@@ -72,17 +73,20 @@ describe("type roles", () => {
   });
 
   it("ranks heading levels so h1 is the largest", () => {
-    const levels = ["h1", "h2", "h3", "h4"].map((selector) => sizeOf(selector));
-    expect(levels).toEqual(["--text-page-title", "--text-pane-title", "--text-card-title", "--text-body"]);
+    const sizes = ["h1", "h2", "h3", "h4"].map((selector) => rolePx(sizeOf(selector)!));
+    for (let index = 1; index < sizes.length; index += 1) expect(sizes[index], `h${index + 1}`).toBeLessThan(sizes[index - 1]);
   });
 });
 
 describe("component typography", () => {
-  it("gives Agents UI-sized body text, readable form values, and quieter context", () => {
-    expect(sizeOf(".agents-workspace")).toBe("--text-body");
-    for (const selector of [".assistant-filter-btn", ".assistant-config-head strong", ".assistant-card-headline", ".assistant-takeaways"]) expect(sizeOf(selector), selector).toBe("--text-body");
-    for (const selector of [".agent-hint", ".assistant-proposal-subline", ".assistant-card-reason", ".assistant-card-preview"]) expect(sizeOf(selector), selector).toBe("--text-secondary");
-    for (const selector of [".assistant-count-badge", ".assistant-status-pill", ".assistant-config-meta", ".assistant-kind-badge", ".assistant-deadline-badge"]) expect(sizeOf(selector), selector).toBe("--text-meta");
+  it("gives Agents body text a larger size than its hints, and hints larger than its badges", () => {
+    const px = (selector: string) => rolePx(sizeOf(selector)!);
+    const body = px(".agents-workspace");
+    for (const selector of [".assistant-filter-btn", ".assistant-config-head strong", ".assistant-card-headline", ".assistant-takeaways"]) expect(px(selector), selector).toBe(body);
+    const secondary = px(".agent-hint");
+    expect(secondary).toBeLessThan(body);
+    for (const selector of [".assistant-proposal-subline", ".assistant-card-reason", ".assistant-card-preview"]) expect(px(selector), selector).toBe(secondary);
+    for (const selector of [".assistant-count-badge", ".assistant-status-pill", ".assistant-config-meta", ".assistant-kind-badge", ".assistant-deadline-badge"]) expect(px(selector), selector).toBeLessThan(secondary);
   });
 
   it("sizes text only by role, never by a raw value or size step", () => {

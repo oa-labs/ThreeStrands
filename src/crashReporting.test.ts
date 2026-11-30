@@ -9,6 +9,7 @@ import {
   setCrashReportingEnabled,
   writeNativeLog,
 } from "./crashReporting";
+import { installTauriInternals } from "./test/tauriInternals";
 
 vi.mock("@tauri-apps/plugin-log", () => ({
   error: vi.fn(() => Promise.resolve()),
@@ -16,7 +17,7 @@ vi.mock("@tauri-apps/plugin-log", () => ({
 }));
 
 function runAsDesktopApp() {
-  Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+  installTauriInternals();
 }
 
 function runInBrowser() {

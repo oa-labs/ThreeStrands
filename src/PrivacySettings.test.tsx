@@ -2,13 +2,14 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { PrivacySettings } from "./PrivacySettings";
+import { installTauriInternals } from "./test/tauriInternals";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 describe("local mail retention settings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    installTauriInternals();
   });
 
   it.each([30, 90, 365, null])("displays the saved retention choice %s", async (days) => {

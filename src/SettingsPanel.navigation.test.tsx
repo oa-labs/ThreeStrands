@@ -3,7 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordingContext } from "./recordingContext";
 import { recordingController } from "./test/recordingController";
+import { SETTINGS_SECTIONS } from "./SettingsPanel";
 import { SettingsHarness } from "./test/settingsHarness";
+
+// The default harness cannot record, so the Meeting Recording group is not listed.
+const LISTED_SECTIONS = SETTINGS_SECTIONS.filter((item) => item.group !== "Meeting Recording");
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
@@ -65,7 +69,7 @@ describe("settings section navigation", () => {
     const nav = within(dialog).getByRole("navigation");
     const panel = dialog.querySelector(".settings-panel") as HTMLElement;
     const sections = within(nav).getAllByRole("button").map((button) => button.textContent ?? "");
-    expect(sections.length).toBeGreaterThan(15);
+    expect(sections).toEqual(LISTED_SECTIONS.map((item) => item.label));
     for (const section of sections) {
       fireEvent.click(within(nav).getByRole("button", { name: section }));
       await waitFor(() => {
@@ -167,7 +171,7 @@ describe("settings section navigation", () => {
     const dialog = await openSettings();
     const nav = within(dialog).getByRole("navigation", { name: "Settings sections" });
     const sectionButtons = Array.from(nav.querySelectorAll<HTMLButtonElement>("button[data-section-id]"));
-    expect(sectionButtons).toHaveLength(19);
+    expect(sectionButtons.map((button) => button.dataset.sectionId)).toEqual(LISTED_SECTIONS.map((item) => item.id));
     for (const button of sectionButtons) {
       const icon = button.querySelector("svg");
       expect(icon).not.toBeNull();

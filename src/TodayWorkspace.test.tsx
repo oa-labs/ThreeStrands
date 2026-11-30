@@ -24,6 +24,7 @@ import { formatClockTime } from "./agendaEvents";
 import { readDayChoice, TODAY_DAY_KEY } from "./todayDayChoice";
 import { writeTodayBackdrop } from "./backdropPreference";
 import type { CreatedScheduleEvent, DoneNote, SentInRange } from "./domain";
+import { contactProfile } from "./test/contactProfile";
 import { readStylesheet } from "./test/readStylesheet";
 
 vi.mock("./NoteEditor", () => import("./test/NoteEditorStub"));
@@ -42,12 +43,11 @@ function task(id: string, overrides: Partial<ThreadTask> = {}): ThreadTask {
 }
 
 function contact(id: string, name: string | null, dueAt: string | null): ContactProfile {
-  return {
-    id, displayName: name, role: null, company: null, location: null, bio: null, notes: null, links: [], photoData: null,
-    favorite: false, addresses: [`${id}@example.com`], sentCount: 0, receivedCount: 0, lastInteractedAt: null, birthday: null,
+  return contactProfile({
+    id, displayName: name, addresses: [`${id}@example.com`],
     keepInTouch: { intervalDays: 30, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null },
     keepInTouchDueAt: dueAt,
-  };
+  });
 }
 
 function event(id: string, startOffsetMinutes: number, overrides: Partial<ScheduleEvent> = {}): ScheduleEvent {

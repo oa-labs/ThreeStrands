@@ -14,6 +14,7 @@ import {
 } from "./meetingSummaryInstructions";
 import { readAvailabilityPreferences, readAvailabilityPreferencesFor, readAvailabilityProfiles, saveAvailabilityProfiles } from "./settings";
 import type { AvailabilityProfiles } from "./domain";
+import { installTauriInternals } from "./test/tauriInternals";
 
 const churchProfiles: AvailabilityProfiles = {
   defaultProfile: { id: "default", name: "Work" },
@@ -34,7 +35,7 @@ describe("synced preferences data boundary", () => {
     resetWritingProfilesForTests();
     resetMeetingSummaryInstructionsForTests();
     vi.clearAllMocks();
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    installTauriInternals();
   });
 
   it("keeps appearance and selected navigation state off the replica", () => {

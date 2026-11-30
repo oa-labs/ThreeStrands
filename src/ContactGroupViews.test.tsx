@@ -4,11 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContactGroupDetail, ContactMemberPicker } from "./ContactGroupViews";
 import { mailClient } from "./data/client";
 import type { ContactProfile, ContactGroup, ContactGroupSuggestion } from "./domain";
+import { contactProfile } from "./test/contactProfile";
 
-const profile = (id: string, name: string): ContactProfile => ({ id, displayName: name, addresses: [`${id}@example.com`], favorite: false,
-  role: null, company: null, location: null, bio: null, notes: null, links: [], photoData: null,
-  sentCount: 0, receivedCount: 0, lastInteractedAt: null, birthday: null,
-  keepInTouch: { intervalDays: null, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null }, keepInTouchDueAt: null });
+const profile = (id: string, name: string): ContactProfile => contactProfile({ id, displayName: name, addresses: [`${id}@example.com`] });
 const profiles = [profile("alice", "Alice"), profile("carol", "Carol"), { ...profile("bob", "Bob"), addresses: ["bob@example.com", "bob-work@example.com"] }];
 const group: ContactGroup = { id: "team", name: "Team", memberIds: ["alice"], createdAt: "", updatedAt: "" };
 const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(150); });
