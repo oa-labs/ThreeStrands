@@ -655,7 +655,6 @@ fn every_table_keyed_by_account_is_purged_on_removal_or_deliberately_kept() {
         "gmail_sending_identities",
         "goals",
         "imap_account_settings",
-        "imap_bodies",
         "imap_change_journal",
         "imap_copy_intents",
         "imap_hot_threads",
@@ -915,10 +914,13 @@ fn reorder_accounts_updates_sort_order_by_position() {
 
 fn seed_imap_cache(database: &Database, account: &str) {
     database
+        .imap_bodies
+        .put(account, "m", b"cached body", 1)
+        .unwrap();
+    database
         .with_connection(|c| {
             c.execute("INSERT INTO imap_account_settings(account_id, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, label_storage)
                 VALUES (?1, 'imap.example.com', 993, 'implicit_tls', ?1, 'smtp.example.com', 465, 'implicit_tls', ?1, 'none')", [account])?;
-            c.execute("INSERT INTO imap_bodies VALUES (?1, 'm', X'736563726574', 6, 1)", [account])?;
             c.execute("INSERT INTO imap_locations VALUES (?1, 'INBOX', 1, 1, 'm', '[]', NULL)", [account])?;
             c.execute("INSERT INTO imap_threads VALUES (?1, 'm', 't', 1)", [account])?;
             c.execute("INSERT INTO imap_thread_aliases VALUES (?1, 'old', 't')", [account])?;
@@ -989,7 +991,7 @@ fn a_failed_imap_settings_write_does_not_leave_a_setup_account() {
 
 #[test]
 fn connection_changes_invalidate_only_the_changed_mailbox_namespace() {
-    use crate::provider::imap::{Identity, ImapStateStore, SecurityMode};
+    use crate::provider::imap::{BodyCache, Identity, ImapStateStore, SecurityMode};
     use std::sync::Arc;
     for change in [
         "host",
@@ -1047,6 +1049,11 @@ fn connection_changes_invalidate_only_the_changed_mailbox_namespace() {
         let reset = matches!(change, "host" | "port" | "username");
         let store = ImapStateStore::new(db.clone(), account);
         assert_eq!(
+            BodyCache::new(store.clone()).contains("m").unwrap(),
+            !reset,
+            "{change}"
+        );
+        assert_eq!(
             store.locations_in_mailbox("INBOX").unwrap().is_empty(),
             reset,
             "{change}"
@@ -1098,6 +1105,7 @@ fn connection_changes_invalidate_only_the_changed_mailbox_namespace() {
             reset || change.starts_with("smtp_")
         );
         let kept = ImapStateStore::new(db.clone(), "keep@example.com");
+        assert!(BodyCache::new(kept.clone()).contains("m").unwrap());
         assert_eq!(kept.locations_in_mailbox("INBOX").unwrap().len(), 1);
         assert_eq!(kept.search_pin_count().unwrap(), 1);
         assert_eq!(kept.generation().unwrap(), 1);
@@ -1107,7 +1115,7 @@ fn connection_changes_invalidate_only_the_changed_mailbox_namespace() {
 
 #[test]
 fn a_failed_connection_settings_write_rolls_back_cache_invalidation() {
-    use crate::provider::imap::ImapStateStore;
+    use crate::provider::imap::{BodyCache, ImapStateStore};
     use std::sync::Arc;
     let db = Arc::new(database());
     let account = "you@example.com";
@@ -1137,13 +1145,18 @@ fn a_failed_connection_settings_write_rolls_back_cache_invalidation() {
         1
     );
     assert_eq!(db.list_threads(Some(account)).unwrap().len(), 2);
+    assert!(BodyCache::new(ImapStateStore::new(db.clone(), account))
+        .contains("m")
+        .unwrap());
 }
 
 #[test]
 fn account_removal_and_local_disconnect_purge_only_that_accounts_imap_state() {
     use crate::models::MailProviderKind;
+    use crate::provider::imap::{BodyCache, ImapStateStore};
+    use std::sync::Arc;
     for disconnect in [false, true] {
-        let database = database();
+        let database = Arc::new(database());
         for account in ["remove@example.com", "keep@example.com"] {
             database
                 .adopt_mail_account(account, MailProviderKind::Imap)
@@ -1169,10 +1182,13 @@ fn account_removal_and_local_disconnect_purge_only_that_accounts_imap_state() {
                 .unwrap()
                 .is_none());
         }
+        let removed = BodyCache::new(ImapStateStore::new(database.clone(), "remove@example.com"));
+        let kept = BodyCache::new(ImapStateStore::new(database.clone(), "keep@example.com"));
+        assert!(!removed.contains("m").unwrap());
+        assert!(kept.contains("m").unwrap());
         database
             .with_connection(|c| {
                 for table in [
-                    "imap_bodies",
                     "imap_locations",
                     "imap_mailboxes",
                     "imap_threads",

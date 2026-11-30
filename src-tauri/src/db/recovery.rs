@@ -1,5 +1,6 @@
 //! Database startup, initialization, and corruption-only file recovery.
 
+use super::imap_bodies::ImapBodyStore;
 use super::maintenance::{latest_periodic_backup, path_string, pre_migration_backup, sidecar_path};
 use super::Database;
 use chrono::Utc;
@@ -107,7 +108,11 @@ impl Database {
             // transaction is the real safety net either way.
             let _ = pre_migration_backup(&connection, path, version_before_migration);
         }
-        crate::schema::migrate(&mut connection).map_err(OpenError::Other)?;
+        let imap_bodies = ImapBodyStore::open(path)?;
+        crate::schema::migrate_with_imap_cache(&mut connection, |source| {
+            imap_bodies.copy_legacy(source).map_err(String::from)
+        })
+        .map_err(OpenError::Other)?;
         ensure_query_indexes(&connection)?;
         if had_pending_wal || reset_running > 0 {
             run_quick_check(&connection)?;
@@ -116,6 +121,7 @@ impl Database {
         let database = Self {
             readers: Some(super::readers::ReaderPool::open(path)?),
             connection: Mutex::new(connection),
+            imap_bodies,
             path: Some(path.to_path_buf()),
             replicated_sync_projecting: Mutex::new(HashMap::new()),
             gmail_identity_refresh_failures: Mutex::new(HashMap::new()),
@@ -169,6 +175,7 @@ impl Database {
         Self {
             readers: None,
             connection: Mutex::new(connection),
+            imap_bodies: ImapBodyStore::open_memory(),
             path: None,
             replicated_sync_projecting: Mutex::new(HashMap::new()),
             gmail_identity_refresh_failures: Mutex::new(HashMap::new()),
@@ -223,13 +230,13 @@ fn copy_memory_database(source: &Connection) -> Connection {
 /// it fails (e.g. an unsupported filesystem) since the containing directory
 /// is already locked down by the caller.
 #[cfg(unix)]
-fn restrict_to_owner(path: &Path) {
+pub(super) fn restrict_to_owner(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
 }
 
 #[cfg(not(unix))]
-fn restrict_to_owner(_path: &Path) {}
+pub(super) fn restrict_to_owner(_path: &Path) {}
 
 pub(super) fn wal_sidecar_nonempty(path: &Path) -> bool {
     std::fs::metadata(sidecar_path(path, "-wal"))
@@ -295,6 +302,9 @@ pub fn open_with_recovery(path: &Path) -> (Database, RecoveryOutcome) {
         );
     }
 
+    // A restored primary can describe an older IMAP server or login.
+    // Its metadata must never be paired with bodies from the current cache.
+    ImapBodyStore::discard(path).unwrap_or_else(|error| panic!("{error}"));
     let corrupt_path = quarantine_broken_database(path).map(|p| path_string(&p));
 
     if let Some(backup) = latest_periodic_backup(path) {
@@ -312,6 +322,7 @@ pub fn open_with_recovery(path: &Path) -> (Database, RecoveryOutcome) {
                 Err(_) => {
                     // The restored copy is itself unusable; discard it and
                     // fall through to a fresh database below.
+                    ImapBodyStore::discard(path).unwrap_or_else(|error| panic!("{error}"));
                     let _ = std::fs::remove_file(path);
                     let _ = std::fs::remove_file(sidecar_path(path, "-wal"));
                     let _ = std::fs::remove_file(sidecar_path(path, "-shm"));

@@ -16,6 +16,8 @@ pub(crate) const BASELINE_VERSION: i64 = 74;
 /// to, and the change, run inside [`migrate`]'s transaction.
 type Migration = (i64, fn(&rusqlite::Transaction) -> Result<(), String>);
 
+const IMAP_BODY_CACHE_VERSION: i64 = 139;
+
 /// Every schema change above the baseline, in order. A new schema change adds
 /// a step here, numbered one above the last; [`LATEST_VERSION`] follows.
 const MIGRATIONS: &[Migration] = &[
@@ -83,6 +85,7 @@ const MIGRATIONS: &[Migration] = &[
     (136, to_v136),
     (137, to_v137),
     (138, to_v138),
+    (IMAP_BODY_CACHE_VERSION, to_v139),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -270,15 +273,6 @@ CREATE TABLE IF NOT EXISTS imap_account_settings (
                 identities_json TEXT NOT NULL DEFAULT '[]',  -- ordered [{address, displayName?}]
                 pinned_fingerprints_json TEXT NOT NULL DEFAULT '{}', -- {"host:port": "SHA-256 hex"}
                 server_saves_sent INTEGER NOT NULL DEFAULT 0
-            );
-
-CREATE TABLE IF NOT EXISTS imap_bodies (
-                account_id TEXT NOT NULL,
-                message_id TEXT NOT NULL,        -- the stable cross-account id
-                raw BLOB NOT NULL,               -- the whole RFC 5322 message
-                size INTEGER NOT NULL,           -- raw.len(), for cache accounting
-                fetched_at INTEGER NOT NULL,     -- unix seconds the body was cached
-                PRIMARY KEY (account_id, message_id)
             );
 
 CREATE TABLE IF NOT EXISTS imap_change_journal (
@@ -840,8 +834,18 @@ fn error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+#[cfg(test)]
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), String> {
-    let tx = connection.transaction().map_err(error)?;
+    migrate_with_imap_cache(connection, |_| Ok(()))
+}
+
+pub(crate) fn migrate_with_imap_cache(
+    connection: &mut Connection,
+    copy_imap_bodies: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(error)?;
     let stored: i64 = tx
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(error)?;
@@ -875,6 +879,9 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), String> {
             "database schema v{version} is newer than this build's v{LATEST_VERSION} \
              schema; update the application"
         ));
+    }
+    if version < IMAP_BODY_CACHE_VERSION {
+        copy_imap_bodies(&tx)?;
     }
     for &(target, step) in MIGRATIONS {
         if version < target {
@@ -1615,6 +1622,11 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     )
     .map_err(error)?;
     Ok(())
+}
+
+fn to_v139(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch("DROP TABLE IF EXISTS imap_bodies;")
+        .map_err(error)
 }
 
 fn to_v138(tx: &rusqlite::Transaction) -> Result<(), String> {
@@ -2493,7 +2505,6 @@ mod tests {
         "table:file_stars",
         "table:goals",
         "table:imap_account_settings",
-        "table:imap_bodies",
         "table:imap_change_journal",
         "table:imap_copy_intents",
         "table:imap_hot_threads",
@@ -2851,9 +2862,14 @@ mod tests {
         connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
         super::migrate(&mut connection).unwrap();
         connection.execute_batch("DROP TABLE imap_label_snapshots; PRAGMA user_version=97;
+            CREATE TABLE imap_bodies(account_id TEXT,message_id TEXT,raw BLOB,size INTEGER,fetched_at INTEGER);
             INSERT INTO imap_message_identities VALUES('me@example.com','gmail-message-id','7b','stable-message');
             INSERT INTO imap_bodies VALUES('me@example.com','stable-message',x'616263',3,1);").unwrap();
-        super::migrate(&mut connection).unwrap();
+        // Exercise v98 itself. The production upgrade's later v139 step
+        // relocates the raw body to the separate cache.
+        let tx = connection.transaction().unwrap();
+        super::to_v98(&tx).unwrap();
+        tx.commit().unwrap();
         assert_eq!(
             connection
                 .query_row(

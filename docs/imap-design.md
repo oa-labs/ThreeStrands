@@ -450,7 +450,10 @@ SELECT/EXAMINE mailbox
 A `UIDVALIDITY` reset (a local bridge does this when it rebuilds its cache)
 throws away locations, not bodies. The body cache is keyed by the stable message
 ID, so a resync re-reads headers and flags but doesn't download every message
-again.
+again. Raw RFC 5322 bodies and their fetch timestamps live in a separate
+device-local SQLite cache. The primary database keeps the message identities,
+locations, and normalized mail used by the reader and local search. New primary
+backups exclude the raw cache, which IMAP can rebuild after recovery.
 
 New, changed and deleted locations are mapped to message IDs and then to
 thread IDs. These go back to the existing engine as `SyncBatch.changed_threads`.

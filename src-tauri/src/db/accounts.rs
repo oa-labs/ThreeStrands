@@ -234,7 +234,7 @@ impl Database {
         email: &str,
         settings: &crate::provider::imap::ImapAccountSettings,
     ) -> DbResult<()> {
-        self.with_transaction(|tx| {
+        self.with_imap_body_invalidation(email, |tx| {
             let previous = super::imap::read_settings_row(tx, email)?
                 .ok_or(DatabaseError::NotFound("IMAP settings"))?;
             let mailbox_changed = previous.imap_host != settings.imap_host
@@ -264,7 +264,8 @@ impl Database {
                 tx.execute("DELETE FROM imap_sent_copy_detection WHERE account_id=?1", [email])?;
             }
             super::imap::label_edits::retire_changed_connection_bindings(tx, email, settings)?;
-            super::imap::write_settings_row(tx, email, settings)
+            super::imap::write_settings_row(tx, email, settings)?;
+            Ok(mailbox_changed)
         })
     }
 
@@ -348,7 +349,7 @@ impl Database {
     /// caller only after this commits, so a failure here leaves the account
     /// fully intact rather than stripped of credentials but still listed.
     pub fn remove_account(&self, email: &str) -> DbResult<()> {
-        self.with_transaction(|transaction| {
+        self.with_imap_body_invalidation(email, |transaction| {
             // thread_search is an FTS5 virtual table with no FK to threads, so
             // it needs an explicit delete; messages cascade from threads.
             transaction.execute(
@@ -428,14 +429,14 @@ impl Database {
                 [email],
             )?;
             transaction.execute("DELETE FROM accounts WHERE email = ?1", [email])?;
-            Ok(())
+            Ok(true)
         })
     }
 
     /// Removes provider-owned/cache state on this installation while keeping
     /// Three Strands-owned workflow records and the synchronized catalog row.
     pub fn disconnect_account_locally(&self, email: &str) -> DbResult<()> {
-        self.with_transaction(|transaction| {
+        self.with_imap_body_invalidation(email, |transaction| {
             transaction.execute(
                 "DELETE FROM inbox_agent_proposals WHERE account_id=?1",
                 [email],
@@ -467,7 +468,7 @@ impl Database {
                 [email],
             )?;
             transaction.execute("INSERT OR IGNORE INTO sync_state(account_id) VALUES(?1)", [email])?;
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -686,7 +687,6 @@ fn purge_outgoing_mail(transaction: &rusqlite::Transaction<'_>, account: &str) -
 
 fn purge_imap_cache(transaction: &rusqlite::Transaction<'_>, account: &str) -> DbResult<()> {
     for table in [
-        "imap_bodies",
         "imap_locations",
         "imap_message_identities",
         "imap_label_snapshots",

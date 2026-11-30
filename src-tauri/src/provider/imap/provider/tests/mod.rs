@@ -1622,13 +1622,7 @@ async fn cache_miss_checks_uidvalidity_before_fetching() {
     let id = store.locations_in_mailbox("INBOX").unwrap()[0]
         .message_id
         .clone();
-    store
-        .database()
-        .test_with_connection(|c| {
-            c.execute("DELETE FROM imap_bodies", [])?;
-            Ok(())
-        })
-        .unwrap();
+    provider.cache.clear().unwrap();
     let mut reset = FakeMailbox::new(200);
     reset.add(&[], &message("<different@x>", "Different", ""));
     *mailbox.lock().unwrap() = reset;
@@ -1722,7 +1716,7 @@ async fn removing_account_deletes_its_sent_copy_detection_row() {
 // production token loader and once with the retained body-parsing oracle.
 // The two ThreadState seeds must drive thread_batch to the SAME assignment,
 // aliases and changed-thread set — proving the token loader is equivalent
-// to the body loader it replaced, without ever reading imap_bodies.
+// to the body loader it replaced, without ever reading the raw body cache.
 
 /// Thread `probe` against the store with BOTH loaders and assert the
 /// outcomes are identical. Returns the (identical) outcome.
@@ -1953,7 +1947,7 @@ async fn loader_threads_a_reply_to_a_message_with_no_cached_body() {
     );
 }
 
-// ---- SLICE5B1 item 3: the hot path never reads imap_bodies -------------
+// ---- SLICE5B1 item 3: the hot path never reads the raw body cache -------------
 
 #[tokio::test]
 async fn the_round_loader_does_not_read_cached_bodies() {
@@ -1969,13 +1963,7 @@ async fn the_round_loader_does_not_read_cached_bodies() {
     let (provider, store) = provider_with(mailbox.clone());
     provider.baseline_cursor().await.unwrap();
     // Drop every cached body: a body read now would fail to find anything.
-    store
-        .database()
-        .test_with_connection(|c| {
-            c.execute("DELETE FROM imap_bodies", [])?;
-            Ok(())
-        })
-        .unwrap();
+    provider.cache.clear().unwrap();
     // A late linker referencing both roots arrives and is synced.
     mailbox.lock().unwrap().add(
         &[],

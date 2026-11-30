@@ -35,6 +35,7 @@ pub(crate) mod gmail_identities;
 mod goals;
 pub(crate) mod google_oauth_clients;
 pub(crate) mod imap;
+mod imap_bodies;
 mod ingestion;
 mod join_codes;
 mod labels;
@@ -150,6 +151,7 @@ pub struct Database {
     // Drop readers first so the writer can checkpoint when it closes.
     readers: Option<readers::ReaderPool>,
     connection: Mutex<Connection>,
+    imap_bodies: imap_bodies::ImapBodyStore,
     /// `None` only for the in-memory test database, which has no file to
     /// snapshot or checkpoint alongside.
     path: Option<PathBuf>,
