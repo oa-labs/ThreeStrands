@@ -157,7 +157,10 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
-        self.with_read_snapshot(|connection| {
+        let started = std::time::Instant::now();
+        let mut split_rules = 0;
+        let mut split_excluded = 0;
+        let result = self.with_read_snapshot(|connection| {
             let rules = list_local_split_inboxes_on(connection)?;
             if rules.is_empty() {
                 return list_threads_page_on(
@@ -170,15 +173,48 @@ impl Database {
                 );
             }
             let rules = rules_by_account(&rules);
+            split_rules = match account_id {
+                Some(account) => rules.get(account).map_or(0, Vec::len),
+                None => rules.values().map(Vec::len).sum(),
+            };
             page_inbox_threads_where(connection, account_id, offset, limit, |fields| {
                 let Some(rules) = rules.get(fields.account_id()?.as_str()) else {
                     return Ok(true);
                 };
                 let (participants, labels) = (fields.participants()?, fields.labels()?);
-                Ok(!rules
+                let claimed = rules
                     .iter()
-                    .any(|rule| split_inbox_matches_fields(rule, &participants, &labels)))
+                    .any(|rule| split_inbox_matches_fields(rule, &participants, &labels));
+                split_excluded += usize::from(claimed);
+                Ok(!claimed)
             })
+        });
+        let scope = account_id.unwrap_or("<all accounts>");
+        let elapsed_ms = started.elapsed().as_millis();
+        match &result {
+            Ok(page) if offset == 0 => log::info!(target: crate::imap_diagnostics::LOG_TARGET,
+                "page account={scope} rows={} has_more={} split_rules={split_rules} split_excluded_in_scan={split_excluded} elapsed_ms={elapsed_ms}",
+                page.threads.len(), page.has_more),
+            Err(_) => log::warn!(target: crate::imap_diagnostics::LOG_TARGET,
+                "page account={scope} offset={offset} outcome=error elapsed_ms={elapsed_ms}"),
+            _ => {}
+        }
+        result
+    }
+
+    /// The cached Inbox before split-inbox rules are applied, for sync logs.
+    pub(crate) fn cached_inbox_ids_for_diagnostics(
+        &self,
+        account_id: &str,
+    ) -> DbResult<std::collections::HashSet<String>> {
+        self.with_read_connection(|connection| {
+            let mut statement = connection.prepare_cached(&format!(
+                "SELECT provider_thread_id FROM threads AS t WHERE account_id = ?1 AND {INBOX_FILTER}"
+            ))?;
+            let ids = statement
+                .query_map([account_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            Ok(ids)
         })
     }
 

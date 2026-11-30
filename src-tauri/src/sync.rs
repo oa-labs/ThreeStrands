@@ -15,7 +15,7 @@ use crate::{
     auth::AccountAuth,
     backoff::retry_at,
     db::{Database, DatabaseError, PendingMutation, SentBackfillProgress},
-    mail_work,
+    imap_diagnostics, mail_work,
     mime::{
         normalize, normalized_size, NormalizedMessage, MAX_NORMALIZED_THREAD_BYTES,
         MAX_THREAD_MESSAGES,
@@ -680,7 +680,13 @@ impl SyncService {
             let provider = self.auth.provider(&self.database)?;
             let _activity = self.activity.begin(&account_id);
             let hints_before = self.inbox_hints.load(Ordering::Relaxed);
-            let result = sync_inbox_with(&self.database, &account_id, provider.as_ref()).await;
+            let work = sync_inbox_with(&self.database, &account_id, provider.as_ref());
+            let trace = matches!(self.auth, AccountAuth::Imap(_))
+                .then(|| imap_diagnostics::Run::new(account_id.clone(), "inbox"));
+            let result = match &trace {
+                Some(trace) => trace.scope(work).await,
+                None => work.await,
+            };
             self.notify_labels_if_changed(provider.as_ref());
             if let Ok(mut last_attempt) = self.last_attempt.lock() {
                 *last_attempt = Some(Instant::now());
@@ -696,12 +702,20 @@ impl SyncService {
                     }
                     let status =
                         sync_database(&self.database, &account_id, Database::sync_status).await?;
-                    if mail_changed(changed, status.pending_mutations, pending_before) {
+                    let notify_inbox =
+                        mail_changed(changed, status.pending_mutations, pending_before);
+                    if let Some(trace) = &trace {
+                        trace.finish("ok", notify_inbox, log::Level::Info);
+                    }
+                    if notify_inbox {
                         self.notify_synced();
                     }
                     Ok(changed)
                 }
                 Err(error) => {
+                    if let Some(trace) = &trace {
+                        trace.finish("error", false, log::Level::Warn);
+                    }
                     let detail = error.to_string();
                     sync_database(&self.database, &account_id, move |db, account| {
                         db.fail_sync(account, &detail)
@@ -1105,13 +1119,15 @@ impl SyncService {
         let mut steady = false;
         loop {
             if self.is_connected().await && !self.backing_off(Instant::now()) {
+                let trace = imap_diagnostics::Run::new(self.account_id(), "folders");
                 let result = self
-                    .run_interruptible_folders(self.sync_imap_folders())
+                    .run_interruptible_folders(trace.scope(self.sync_imap_folders()))
                     .await;
                 steady = false;
                 match result {
                     Some(Ok(Ok(round))) => {
                         let change = MailChanged::from_round(self.account_id(), &round);
+                        trace.finish("ok", round.inbox, log::Level::Info);
                         if change.affects_listing() {
                             self.notify_changed(&change);
                         }
@@ -1120,16 +1136,19 @@ impl SyncService {
                         }
                     }
                     Some(Ok(Err(ProviderError::InvalidCursor))) => {
+                        trace.finish("invalid_cursor", false, log::Level::Warn);
                         // The next Inbox check handles recovery of the common cursor.
                         self.inbox_changed.notify_one();
                     }
                     Some(Ok(Err(error))) => {
+                        trace.finish("error", false, log::Level::Warn);
                         log::warn!("IMAP folder sync for {} failed: {error}", self.account_id());
                     }
                     Some(Err(_)) => {
-                        log::warn!("IMAP folder batch timed out for {}", self.account_id());
+                        trace.finish("timeout", false, log::Level::Warn);
                     }
                     None => {
+                        trace.finish("interrupted", false, log::Level::Info);
                         tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
                         continue;
                     }
@@ -1174,6 +1193,7 @@ impl SyncService {
     }
 
     async fn sync_imap_folders(&self) -> ProviderResult<FolderRound> {
+        imap_diagnostics::phase("prepare");
         self.auth.prime().await;
         let account = self.account_id();
         let provider = self.auth.provider(&self.database)?;
@@ -1193,6 +1213,7 @@ impl SyncService {
             .await
         };
         if due {
+            imap_diagnostics::phase("reconcile");
             // Keep the periodic cache consistency check off the Inbox path.
             let _ = reconcile_and_mark(&self.database, &account, provider.as_ref()).await;
         }
@@ -1506,6 +1527,7 @@ async fn sync_with_scope(
     provider: &(impl MailSync + MailMutate + ?Sized),
     scope: SyncScope,
 ) -> ProviderResult<bool> {
+    imap_diagnostics::phase("prepare");
     let (needs_reauth, refresh_identities) = sync_database(database, account_id, |db, account| {
         let needs_reauth = db.account_needs_reauth(account)?;
         let refresh_identities = !needs_reauth
@@ -1554,6 +1576,7 @@ async fn sync_active_with(
     provider: &(impl MailSync + MailMutate + ?Sized),
     scope: SyncScope,
 ) -> ProviderResult<bool> {
+    imap_diagnostics::phase("mutations");
     deliver_mutations(database, account_id, provider).await?;
     let changed = match sync_database(database, account_id, Database::cursor).await? {
         Some(cursor) => {
@@ -1575,6 +1598,7 @@ async fn sync_active_with(
         }
         None => full_sync(database, account_id, provider, scope).await,
     }?;
+    imap_diagnostics::phase("snoozes");
     let refresh = sync_database(database, account_id, |db, account| {
         db.snooze_refresh_ids(account, chrono::Utc::now())
     })
@@ -1646,6 +1670,7 @@ async fn full_sync_attempt(
     provider: &(impl MailSync + MailMutate + ?Sized),
     scope: SyncScope,
 ) -> ProviderResult<bool> {
+    imap_diagnostics::phase("recovery_baseline");
     // An interrupted recovery must keep the normal sync cursor cleared rather
     // than running incrementally against an incomplete snapshot. Its separate,
     // durable generation lets the expensive thread refresh resume safely.
@@ -1681,6 +1706,7 @@ async fn full_sync_attempt(
             cursor
         }
     };
+    imap_diagnostics::phase("recovery_ingest");
     loop {
         let batch = sync_database(database, account_id, |db, account| {
             db.pending_sync_recovery_threads(account, RECOVERY_BATCH_SIZE)
@@ -1719,6 +1745,7 @@ async fn incremental_sync_with_scope(
     cursor: &SyncCursor,
     scope: SyncScope,
 ) -> ProviderResult<IncrementalSync> {
+    imap_diagnostics::phase("poll");
     let mut position = cursor.clone();
     let mut changed = HashSet::new();
     // Only the cursor returned by the final page is persisted: a provider may
@@ -1746,6 +1773,8 @@ async fn incremental_sync_with_scope(
     };
     let changed_ids: Vec<String> = changed.into_iter().collect();
     let any_changed = !changed_ids.is_empty();
+    imap_diagnostics::phase("ingest");
+    imap_diagnostics::changed_threads(changed_ids.len());
     // Before and after, so a folder sweep that archives a thread still
     // counts as an Inbox change. Inbox checks leave the flags unset; the
     // caller treats that path as every mailbox.
@@ -1770,6 +1799,7 @@ async fn incremental_sync_with_scope(
             crate::db::MailViewFlags::all()
         }
     };
+    imap_diagnostics::phase("save_cursor");
     sync_database(database, account_id, move |db, account| match scope {
         SyncScope::Folders => db.finish_folder_sync(account, final_cursor.as_str()),
         _ => db.finish_sync(account, final_cursor.as_str()),
@@ -2135,11 +2165,18 @@ async fn apply_ingested_batch(
     threads: Vec<IngestedThread>,
     aliases: Arc<Vec<(String, String)>>,
 ) -> ProviderResult<()> {
+    let trace = imap_diagnostics::current_run();
     sync_database(database, account_id, move |db, account| {
-        if aliases.is_empty() {
-            db.apply_ingested_threads(account, &threads)
-        } else {
-            db.apply_ingested_threads_with_aliases(account, &threads, &aliases)
+        let write = || {
+            if aliases.is_empty() {
+                db.apply_ingested_threads(account, &threads)
+            } else {
+                db.apply_ingested_threads_with_aliases(account, &threads, &aliases)
+            }
+        };
+        match trace {
+            Some(trace) => trace.observe_write(db, "upsert", threads.len(), write),
+            None => write(),
         }
     })
     .await
@@ -2150,15 +2187,19 @@ async fn delete_ingested_threads(
     account_id: &str,
     ids: Vec<String>,
 ) -> ProviderResult<()> {
-    let database = database.clone();
-    let account_id = account_id.to_owned();
-    mail_work::run(move || {
-        for id in ids {
-            database
-                .delete_thread(&account_id, &id)
-                .map_err(database_provider_error)?;
+    let trace = imap_diagnostics::current_run();
+    sync_database(database, account_id, move |db, account| {
+        let count = ids.len();
+        let write = move || {
+            for id in ids {
+                db.delete_thread(account, &id)?;
+            }
+            Ok(())
+        };
+        match trace {
+            Some(trace) => trace.observe_write(db, "delete", count, write),
+            None => write(),
         }
-        Ok(())
     })
     .await
 }
