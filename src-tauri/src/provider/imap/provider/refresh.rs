@@ -2004,10 +2004,19 @@ impl ImapProvider {
 
 #[async_trait]
 impl MailSync for ImapProvider {
-    async fn watch_inbox(
-        &self,
-        changed: std::sync::Arc<dyn Fn() + Send + Sync>,
-    ) -> ProviderResult<()> {
+    async fn folder_backfill_pending(&self) -> ProviderResult<bool> {
+        // Pending while the first coverage walk has not completed, or any
+        // mailbox (in practice Sent) still has an incomplete chunked backfill.
+        // Reading every mailbox's marker avoids resolving the Sent mailbox here.
+        let store = self.store.clone();
+        mail_work::run(move || {
+            Ok(store.complete_walks().map_err(db_err)? == 0
+                || store.any_backfill_incomplete().map_err(db_err)?)
+        })
+        .await
+    }
+
+    async fn watch_inbox(&self, watch: crate::provider::InboxWatch) -> ProviderResult<()> {
         let Some(mut session) =
             tokio::time::timeout(policy::IDLE_COMMAND_TIMEOUT, self.source.open_idle())
                 .await
@@ -2037,7 +2046,13 @@ impl MailSync for ImapProvider {
             .map_err(|_| {
                 ProviderError::TransientTransport("IMAP IDLE mailbox selection timed out".into())
             })??;
-        session.watch_inbox(changed).await
+        // The manager's shared activity lets this short-lived provider tell
+        // an echo of its own writes from other clients' changes.
+        let watch = match &self.manager {
+            Some(manager) => super::self_echo::filter_self_echo(watch, manager.activity()),
+            None => watch,
+        };
+        session.watch_inbox(watch).await
     }
 
     async fn thread_aliases(&self) -> ProviderResult<Vec<(String, String)>> {

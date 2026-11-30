@@ -132,7 +132,9 @@ fn start_watch(
     let callback = changed.clone();
     let task = tokio::spawn(async move {
         provider
-            .watch_inbox(Arc::new(move || callback.notify_one()))
+            .watch_inbox(crate::provider::InboxWatch::from_single(Arc::new(
+                move || callback.notify_one(),
+            )))
             .await
     });
     (changed, task)
@@ -308,4 +310,28 @@ async fn idle_rejection_stalled_handshakes_and_disconnects_are_errors_with_polli
         provider.baseline_cursor().await.unwrap();
         server.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn folder_backfill_is_pending_until_the_first_coverage_walk_completes() {
+    let mut mailbox = FakeMailbox::new(100);
+    mailbox.add(&[], &message("<one@backfill>", "One", ""));
+    let mailbox = Arc::new(Mutex::new(mailbox));
+    let (provider, _) = provider_with(mailbox);
+    assert!(provider.folder_backfill_pending().await.unwrap());
+    let cursor = provider.baseline_cursor().await.unwrap();
+    for _ in 0..4 {
+        provider.poll_folders(&cursor).await.unwrap();
+    }
+    assert!(provider.store.complete_walks().unwrap() > 0);
+    assert!(!provider.folder_backfill_pending().await.unwrap());
+    provider
+        .store
+        .commit_sync_round(&crate::provider::imap::SyncRoundWrite {
+            mailbox_state: Some(("Sent".into(), 1, 2, 0, 0, 0)),
+            sent_backfill_low_uid: Some(Some(7)),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(provider.folder_backfill_pending().await.unwrap());
 }

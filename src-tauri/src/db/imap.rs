@@ -1425,6 +1425,23 @@ impl ImapStateStore {
         })
     }
 
+    /// Whether any mailbox still has an incomplete chunked backfill (a
+    /// non-NULL watermark, see [`Self::sent_backfill_low_uid`]).
+    pub fn any_backfill_incomplete(&self) -> DbResult<bool> {
+        self.database.with_connection(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM imap_mailbox_sync_state
+                         WHERE account_id = ?1 AND backfill_low_uid IS NOT NULL
+                     )",
+                    [&self.account_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap_or(false))
+        })
+    }
+
     // -----------------------------------------------------------------------
     // Phase 5 run 3: search pins (schema v70). A search-acquired location is
     // PINNED so the next poll's delta does not age it out of the window and

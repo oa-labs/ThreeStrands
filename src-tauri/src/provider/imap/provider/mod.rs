@@ -34,7 +34,10 @@
 //! ## Connections and errors
 //!
 //! Connections go through the shared [`ImapConnectionManager`] (max 2/account;
-//! sync takes the command slot). A dropped connection is retried once. Errors
+//! sync takes the command slot). The command connection is kept warm: a session
+//! that finished cleanly is parked in the manager and reused (after a `NOOP`)
+//! for the next operation, so consecutive operations share one LOGIN; a dropped
+//! connection is retried once on a fresh dial. Errors
 //! are already mapped to [`ProviderError`] by the connection/session layer
 //! (RFC 5530); only an explicit authentication failure yields
 //! `ReauthenticationRequired` (which pauses the account), everything else is
@@ -65,6 +68,7 @@ mod moves;
 mod mutate;
 mod native_labels;
 mod refresh;
+mod self_echo;
 mod server_search;
 mod snoozes;
 
@@ -85,12 +89,36 @@ pub(super) trait ImapSessionSource: Send + Sync {
     }
 }
 
-/// The production session source: dial through the connection manager on the
-/// command slot, retrying ONCE on a dropped connection.
+/// The production session source: check out the account's warm command
+/// session (or dial a fresh one) through the connection manager, retrying ONCE
+/// on a dropped connection.
 struct ManagerSessionSource {
     manager: ImapConnectionManager,
     username: String,
     password: String,
+}
+
+impl ManagerSessionSource {
+    async fn checkout(&self) -> ProviderResult<Box<dyn ImapSession>> {
+        let mut checkout = self
+            .manager
+            .checkout_command(&self.username, &self.password)
+            .await?;
+        // A reused session already cached its capability flags.
+        if !checkout.reused {
+            checkout.session.capabilities().await?;
+        }
+        Ok(Box::new(LeasedSession {
+            inner: Some(LeasedInner {
+                session: checkout.session,
+                lease: checkout.lease,
+            }),
+            pool: Some(checkout.pool),
+            activity: Some(self.manager.activity()),
+            busy: false,
+            failed: false,
+        }))
+    }
 }
 
 #[async_trait]
@@ -101,110 +129,196 @@ impl ImapSessionSource for ManagerSessionSource {
             .connect_leased(ConnectionRole::Idle, &self.username, &self.password)
             .await?;
         Ok(Some(Box::new(LeasedSession {
-            session,
-            _lease: lease,
+            inner: Some(LeasedInner {
+                session: Box::new(session),
+                lease,
+            }),
+            pool: None,
+            activity: None,
+            busy: false,
+            failed: false,
         })))
     }
 
     async fn open(&self) -> ProviderResult<Box<dyn ImapSession>> {
-        // The lease must outlive the session so the account's connection slot
-        // stays accounted for; the connected session owns its stream, and the
-        // lease is dropped when the session is, so we bundle them.
-        match self
-            .manager
-            .connect_leased(ConnectionRole::Command, &self.username, &self.password)
-            .await
-        {
-            Ok((mut session, lease)) => {
-                session.capabilities().await?;
-                Ok(Box::new(LeasedSession {
-                    session,
-                    _lease: lease,
-                }))
-            }
-            Err(error) if error.retry_mutation() || is_transient(&error) => {
-                let (mut session, lease) = self
-                    .manager
-                    .connect_leased(ConnectionRole::Command, &self.username, &self.password)
-                    .await?;
-                session.capabilities().await?;
-                Ok(Box::new(LeasedSession {
-                    session,
-                    _lease: lease,
-                }))
-            }
-            Err(error) => Err(error),
+        match self.checkout().await {
+            Err(error) if error.retry_mutation() || is_transient(&error) => self.checkout().await,
+            other => other,
         }
     }
+}
+
+struct LeasedInner {
+    session: Box<dyn super::session::PooledSession>,
+    lease: super::connection::ConnectionLease,
 }
 
 /// A connected session bundled with the connection lease it holds, so dropping
 /// the session frees the account's slot. Delegates every [`ImapSession`] call
 /// to the inner session.
+///
+/// A COMMAND session is pooled: when it is dropped, or `logout()` is called,
+/// it is parked in the connection manager for the next operation instead of
+/// closed (`logout()` is therefore a release, not a LOGOUT). It is parked only
+/// when reusable: no delegated call returned an error, and none was cut off
+/// part-way. Each call sets `busy` before it awaits and clears it after, so a
+/// future cancelled mid-command (a caller's timeout) leaves `busy` set and the
+/// session is closed instead, never handing a half-read response to the next
+/// user. An IDLE session (`pool` is `None`) is never parked.
 struct LeasedSession {
-    session: super::connection::ConnectedSession,
-    _lease: super::connection::ConnectionLease,
+    inner: Option<LeasedInner>,
+    pool: Option<super::connection::PoolReturn>,
+    /// Command role only: where write and INBOX-examine times are recorded.
+    activity: Option<std::sync::Arc<super::connection::CommandActivity>>,
+    busy: bool,
+    failed: bool,
+}
+
+impl LeasedSession {
+    /// Park the session if it is reusable, otherwise close it. Idempotent.
+    fn release(&mut self) {
+        let Some(inner) = self.inner.take() else {
+            return;
+        };
+        match self.pool.take() {
+            Some(pool) if !self.busy && !self.failed => pool.park(inner.session, inner.lease),
+            _ => drop(inner),
+        }
+    }
+
+    fn write_touched(&self) {
+        if let Some(activity) = &self.activity {
+            activity.write_touched();
+        }
+    }
+
+    fn inbox_examined(&self, mailbox: &str, started: tokio::time::Instant) {
+        if mailbox.eq_ignore_ascii_case(INBOX) {
+            if let Some(activity) = &self.activity {
+                activity.inbox_examined(started);
+            }
+        }
+    }
+}
+
+impl Drop for LeasedSession {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn released() -> ProviderError {
+    ProviderError::InvalidOperation("the IMAP session was already released".into())
+}
+
+/// Run one delegated call with the cancel-safety bookkeeping.
+macro_rules! delegate {
+    ($self:ident, $error:expr, $method:ident($($arg:expr),*)) => {{
+        let Some(inner) = $self.inner.as_mut() else {
+            return Err($error);
+        };
+        $self.busy = true;
+        let result = inner.session.$method($($arg),*).await;
+        $self.busy = false;
+        if result.is_err() {
+            $self.failed = true;
+        }
+        result
+    }};
+}
+
+/// As [`delegate`], stamping the write activity around the call.
+macro_rules! delegate_write {
+    ($self:ident, $error:expr, $method:ident($($arg:expr),*)) => {{
+        $self.write_touched();
+        let result = delegate!($self, $error, $method($($arg),*));
+        $self.write_touched();
+        result
+    }};
 }
 
 #[async_trait]
 impl ImapSession for LeasedSession {
     fn supports_label_extensions(&self) -> bool {
-        self.session.supports_label_extensions()
+        self.inner
+            .as_ref()
+            .is_some_and(|inner| inner.session.supports_label_extensions())
     }
     fn supports_condstore(&self) -> bool {
-        self.session.supports_condstore()
+        self.inner
+            .as_ref()
+            .is_some_and(|inner| inner.session.supports_condstore())
     }
     async fn watch_inbox(
         self: Box<Self>,
-        changed: std::sync::Arc<dyn Fn() + Send + Sync>,
+        watch: crate::provider::InboxWatch,
     ) -> ProviderResult<()> {
-        let Self { session, _lease } = *self;
-        let result = Box::new(session).watch_inbox(changed).await;
-        drop(_lease);
+        let mut this = *self;
+        let inner = this.inner.take().ok_or_else(released)?;
+        let LeasedInner { session, lease } = inner;
+        let result = ImapSession::watch_inbox(session, watch).await;
+        drop(lease);
         result
     }
 
     async fn select(&mut self, mailbox: &str) -> ProviderResult<super::session::MailboxStatus> {
-        self.session.select(mailbox).await
+        let started = tokio::time::Instant::now();
+        let result = delegate!(self, released(), select(mailbox));
+        if result.is_ok() {
+            self.inbox_examined(mailbox, started);
+        }
+        result
     }
     async fn examine(&mut self, mailbox: &str) -> ProviderResult<super::session::MailboxStatus> {
-        self.session.examine(mailbox).await
+        let started = tokio::time::Instant::now();
+        let result = delegate!(self, released(), examine(mailbox));
+        if result.is_ok() {
+            self.inbox_examined(mailbox, started);
+        }
+        result
     }
     async fn uid_search(&mut self, query: &str) -> ProviderResult<Vec<u32>> {
-        self.session.uid_search(query).await
+        delegate!(self, released(), uid_search(query))
     }
     async fn uid_fetch(
         &mut self,
         uid_set: &str,
         items: &str,
     ) -> ProviderResult<Vec<async_imap::types::Fetch>> {
-        self.session.uid_fetch(uid_set, items).await
+        delegate!(self, released(), uid_fetch(uid_set, items))
     }
     async fn capabilities(&mut self) -> ProviderResult<Vec<String>> {
-        self.session.capabilities().await
+        delegate!(self, released(), capabilities())
     }
     async fn uid_gmail_threads(
         &mut self,
         uids: &[u32],
     ) -> ProviderResult<std::collections::BTreeMap<u32, (u64, u64)>> {
-        self.session.uid_gmail_threads(uids).await
+        delegate!(self, released(), uid_gmail_threads(uids))
     }
     async fn list_mailboxes(&mut self) -> ProviderResult<Vec<super::session::MailboxEntry>> {
-        self.session.list_mailboxes().await
+        delegate!(self, released(), list_mailboxes())
     }
     #[cfg(test)]
     async fn run_command_capture_code(&mut self, command: &str) -> ProviderResult<Option<String>> {
-        self.session.run_command_capture_code(command).await
+        delegate!(self, released(), run_command_capture_code(command))
     }
     async fn create_mailbox(&mut self, mailbox: &str) -> ProviderResult<()> {
-        self.session.create_mailbox(mailbox).await
+        delegate_write!(self, released(), create_mailbox(mailbox))
     }
+    /// A pooled command session is released to the warm slot rather than
+    /// logged out; an IDLE session really logs out.
     async fn logout(&mut self) -> ProviderResult<()> {
-        self.session.logout().await
+        if self.pool.is_some() {
+            self.release();
+            Ok(())
+        } else {
+            delegate!(self, released(), logout())
+        }
     }
     fn as_write_session(&mut self) -> Option<&mut dyn super::write::ImapWriteSession> {
-        // `LeasedSession` implements `ImapWriteSession` below (run 1), so a
-        // writer can re-borrow it as the write surface.
+        // `LeasedSession` implements `ImapWriteSession` below, so a writer can
+        // re-borrow it as the write surface.
         Some(self)
     }
 }
@@ -217,7 +331,7 @@ impl super::write::ImapWriteSession for LeasedSession {
         op: super::write::StoreOp,
         labels: &[String],
     ) -> ProviderResult<()> {
-        self.session.uid_store_labels(uid_set, op, labels).await
+        delegate_write!(self, released(), uid_store_labels(uid_set, op, labels))
     }
     async fn uid_store(
         &mut self,
@@ -225,34 +339,46 @@ impl super::write::ImapWriteSession for LeasedSession {
         op: super::write::StoreOp,
         flags: &[String],
     ) -> ProviderResult<()> {
-        self.session.uid_store(uid_set, op, flags).await
+        delegate_write!(self, released(), uid_store(uid_set, op, flags))
     }
     async fn uid_copy(
         &mut self,
         uid_set: &str,
         dest: &str,
     ) -> super::write::WriteResult<super::write::CopyOutcome> {
-        self.session.uid_copy(uid_set, dest).await
+        delegate_write!(
+            self,
+            super::write::WriteError::Provider(released()),
+            uid_copy(uid_set, dest)
+        )
     }
     async fn uid_move(
         &mut self,
         uid_set: &str,
         dest: &str,
     ) -> super::write::WriteResult<super::write::CopyOutcome> {
-        self.session.uid_move(uid_set, dest).await
+        delegate_write!(
+            self,
+            super::write::WriteError::Provider(released()),
+            uid_move(uid_set, dest)
+        )
     }
     async fn uid_expunge(&mut self, uid_set: &str) -> ProviderResult<()> {
-        self.session.uid_expunge(uid_set).await
+        delegate_write!(self, released(), uid_expunge(uid_set))
     }
     async fn create_mailbox_arg(&mut self, arg: &str) -> super::write::WriteResult<()> {
-        self.session.create_mailbox_arg(arg).await
+        delegate_write!(
+            self,
+            super::write::WriteError::Provider(released()),
+            create_mailbox_arg(arg)
+        )
     }
     async fn rename_mailbox_arg(&mut self, source: &str, destination: &str) -> ProviderResult<()> {
-        self.session.rename_mailbox_arg(source, destination).await
+        delegate_write!(self, released(), rename_mailbox_arg(source, destination))
     }
 
     async fn delete_mailbox_arg(&mut self, arg: &str) -> ProviderResult<()> {
-        self.session.delete_mailbox_arg(arg).await
+        delegate_write!(self, released(), delete_mailbox_arg(arg))
     }
     async fn append(
         &mut self,
@@ -260,10 +386,11 @@ impl super::write::ImapWriteSession for LeasedSession {
         flags: &[String],
         content: &[u8],
     ) -> super::write::WriteResult<()> {
-        // Delegate to the inner `AsyncImapSession`'s own `ImapWriteSession::
-        // append` (which validates, encodes modified UTF-7, and uses the
-        // library `append`); `ConnectedSession` is an `AsyncImapSession`.
-        super::write::ImapWriteSession::append(&mut self.session, mailbox, flags, content).await
+        delegate_write!(
+            self,
+            super::write::WriteError::Provider(released()),
+            append(mailbox, flags, content)
+        )
     }
 }
 

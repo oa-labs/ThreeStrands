@@ -189,13 +189,17 @@ pub trait ImapSession: Send {
     async fn create_mailbox(&mut self, mailbox: &str) -> Result<(), ProviderError>;
 
     /// LOGOUT and close the session.
+    ///
+    /// A pooled command session (the production `LeasedSession`) treats this as
+    /// a release instead: it is handed back to the account's warm slot for the
+    /// next operation and only really logs out when it expires or breaks.
     async fn logout(&mut self) -> Result<(), ProviderError>;
 
     /// Own the connection while watching INBOX, renewing IDLE on a fixed deadline.
     /// The default keeps read-only test sources compatible without claiming IDLE support.
     async fn watch_inbox(
         self: Box<Self>,
-        _changed: std::sync::Arc<dyn Fn() + Send + Sync>,
+        _watch: crate::provider::InboxWatch,
     ) -> Result<(), ProviderError> {
         Err(ProviderError::InvalidOperation(
             "IDLE is not supported by this session".into(),
@@ -242,6 +246,72 @@ where
             enable_condstore: false,
         }
     }
+
+    /// `NOOP` as a liveness probe for a parked session. Unsolicited responses
+    /// it flushed out are discarded: nothing reads them, and the channel is
+    /// bounded.
+    ///
+    /// Written out by hand: `async-imap`'s `noop` reports success when the
+    /// stream has already ended, which is exactly the case this probe exists
+    /// to catch. Only a tagged `OK` counts.
+    pub async fn noop(&mut self) -> Result<(), ProviderError> {
+        use async_imap::imap_proto::{Response, Status};
+        let id = self
+            .session
+            .run_command("NOOP")
+            .await
+            .map_err(|e| map_imap_error(&e))?;
+        loop {
+            let response = self
+                .session
+                .read_response()
+                .await
+                .map_err(|io| map_imap_error(&async_imap::error::Error::Io(io)))?
+                .ok_or_else(|| map_imap_error(&async_imap::error::Error::ConnectionLost))?;
+            match response.parsed() {
+                Response::Data {
+                    status: Status::Bye,
+                    ..
+                } => return Err(map_imap_error(&async_imap::error::Error::ConnectionLost)),
+                Response::Done {
+                    tag,
+                    status,
+                    outcome,
+                } if tag.as_bytes() == id.as_bytes() => {
+                    if *status != Status::Ok {
+                        return Err(classify_tagged_response(
+                            status,
+                            outcome.code.as_ref(),
+                            outcome.information.as_deref().unwrap_or_default(),
+                        )
+                        .into_provider_error());
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        while self.session.unsolicited_responses.try_recv().is_ok() {}
+        Ok(())
+    }
+}
+
+/// A command session the connection pool can park: an [`ImapSession`] with the
+/// write surface and a liveness probe.
+#[async_trait]
+pub trait PooledSession: super::write::ImapWriteSession + Send {
+    /// Verify the connection is still usable before reusing it.
+    async fn noop(&mut self) -> Result<(), ProviderError>;
+}
+
+#[async_trait]
+impl<T> PooledSession for AsyncImapSession<T>
+where
+    T: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    async fn noop(&mut self) -> Result<(), ProviderError> {
+        AsyncImapSession::noop(self).await
+    }
 }
 
 #[async_trait]
@@ -257,7 +327,7 @@ where
     }
     async fn watch_inbox(
         self: Box<Self>,
-        changed: std::sync::Arc<dyn Fn() + Send + Sync>,
+        watch: crate::provider::InboxWatch,
     ) -> Result<(), ProviderError> {
         use super::policy::{IDLE_COMMAND_TIMEOUT, IDLE_RENEW_INTERVAL};
         use async_imap::extensions::idle::IdleResponse;
@@ -272,7 +342,8 @@ where
                 .map_err(|error| map_imap_error(&error))?;
             // Catch up after connecting or renewing: changes between the last sync
             // and EXAMINE/IDLE may already be reflected in the selected mailbox.
-            changed();
+            // `idle_started` both marks IDLE healthy and requests that catch-up.
+            watch.idle_started();
             let outcome = {
                 let (wait, _interrupt) = idle.wait_with_timeout(IDLE_RENEW_INTERVAL);
                 // The outer deadline is absolute: server keepalives must not postpone renewal.
@@ -289,7 +360,7 @@ where
                 Ok(Err(error)) => return Err(map_imap_error(&error)),
             };
             if notified {
-                changed();
+                watch.changed();
             }
             session = tokio::time::timeout(IDLE_COMMAND_TIMEOUT, idle.done())
                 .await

@@ -5005,6 +5005,7 @@ mod search_pins;
 mod search_exec;
 
 mod idle;
+mod warm_pool;
 
 mod all_mail;
 mod condstore;
