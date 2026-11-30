@@ -80,7 +80,7 @@ describe("split inbox search shortcuts", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Reply Message" })).not.toBeInTheDocument());
   });
 
-  it("reveals Starred after starring without switching and hides an emptied tab after leaving", async () => {
+  it("reveals Starred after starring without switching", async () => {
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
     let followUp = { ...(await mailClient.listThreads())[0]!, starred: false };
     vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([]);
@@ -97,48 +97,28 @@ describe("split inbox search shortcuts", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Star (s)" }));
     const starred = await screen.findByRole("tab", { name: "★ Starred · 1" });
     expect(starred).toHaveAttribute("aria-selected", "false");
+    // Staying in the tab once emptied, and hiding it after leaving, are useMailNavigation.test.ts's.
     fireEvent.click(starred);
     expect(await screen.findByRole("listbox", { name: "Starred" })).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "Archive (e)" }));
-    await waitFor(() => expect(followUp.archived).toBe(true));
     expect(screen.getByRole("tab", { name: "★ Starred · 1" })).toHaveAttribute("aria-selected", "true");
-    fireEvent.click(await screen.findByRole("button", { name: "Unstar (s)" }));
-    expect(await screen.findByRole("tab", { name: "★ Starred · 0" })).toHaveAttribute("aria-selected", "true");
-    await waitFor(() => expect(within(screen.getByRole("listbox", { name: "Starred" })).queryAllByRole("option")).toHaveLength(0));
-    fireEvent.click(screen.getByRole("tab", { name: /^Main/ }));
-    await waitFor(() => expect(screen.queryByRole("tab", { name: /Starred/ })).not.toBeInTheDocument());
   });
 
-  it.each([
-    ["Inbox", "listThreadsPage"],
-    ["All Mail", "listAllMailPage"],
-    ["Sent", "listSentPage"],
-    ["Trash", "listTrashPage"],
-    ["Work", "listSplitInboxPage"],
-  ] as const)("uses the same page source for initial and subsequent %s results", async (folder, method) => {
+  // Each folder's page source and offsets are useMailboxThreads.test.ts's; one row
+  // checks that the Load More Results button reaches the hook.
+  it("loads the next page of results from the Load More Results button", async () => {
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
     const threads = await mailClient.listThreads();
     expect(threads.length).toBeGreaterThanOrEqual(3);
-    const fetchPage = vi.spyOn(mailClient, method)
+    const fetchPage = vi.spyOn(mailClient, "listThreadsPage")
       .mockResolvedValueOnce({ threads: threads.slice(0, 2), hasMore: true })
       .mockResolvedValueOnce({ threads: threads.slice(2, 3), hasMore: false });
-    vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([{
-      id: "work-split", name: "Work", matchKind: "label", matchValue: "work", sortOrder: 0,
-      createdAt: "2026-03-01T00:00:00Z", accountId: "demo@example.com",
-    }]);
 
     render(<App />);
-    await screen.findByRole("tab", { name: "Work" });
-    if (folder === "Work") fireEvent.click(screen.getByRole("tab", { name: "Work" }));
-    else if (folder !== "Inbox") selectFolder(folder);
-
-    const sourceId = folder === "Work" ? "work-split" : "demo@example.com";
-    await waitFor(() => expect(fetchPage).toHaveBeenCalledWith(sourceId, 0, 50));
-    const list = screen.getByRole("listbox", { name: folder });
+    const list = await screen.findByRole("listbox", { name: "Inbox" });
     await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2));
     fireEvent.click(screen.getByRole("button", { name: "Load More Results" }));
 
-    await waitFor(() => expect(fetchPage).toHaveBeenCalledWith(sourceId, 2, 50));
+    await waitFor(() => expect(fetchPage).toHaveBeenCalledWith("demo@example.com", 2, 50));
     await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(3));
     expect(screen.queryByRole("button", { name: "Load More Results" })).not.toBeInTheDocument();
   });

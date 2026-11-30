@@ -134,6 +134,31 @@ describe("Mail's right column", () => {
     vi.mocked(mailClient.listCalendarAccounts).mockResolvedValue([]);
   });
 
+  it("opens Calendar Accounts instead of the schedule until a calendar is connected", async () => {
+    vi.mocked(mailClient.listCalendarAccounts).mockResolvedValue([]);
+    const openSettingsAt = vi.fn();
+    const hook = renderHook(() => useWorkspaces({
+      settingsOpen: false, settingsSection: "general" as never, visibleDetail: null, readingMessageId: null,
+      readingMessageIdRef: { current: null }, openSettingsAt, setNotice: vi.fn(),
+    }));
+
+    await act(async () => { hook.result.current.toggleSchedule(); });
+
+    expect(openSettingsAt).toHaveBeenCalledExactlyOnceWith("calendarAccounts");
+    expect(hook.result.current.sideColumn).toBe("context");
+    expect(hook.result.current.scheduleShown).toBe(false);
+  });
+
+  it("shows the context when a remembered schedule has no connected calendar", async () => {
+    localStorage.setItem("threestrands.workspace.sideColumn", "schedule");
+    vi.mocked(mailClient.listCalendarAccounts).mockResolvedValue([]);
+    const hook = render();
+    await waitFor(() => expect(vi.mocked(mailClient.listCalendarAccounts)).toHaveBeenCalled());
+    expect(hook.result.current.sideColumn).toBe("schedule");
+    expect(hook.result.current.calendarConnected).toBe(false);
+    expect(hook.result.current.scheduleShown).toBe(false);
+  });
+
   it("brings the context back for actions that show something in it, such as picking a person", async () => {
     vi.mocked(mailClient.listCalendarAccounts).mockResolvedValue(connected);
     const hook = render(thread("t1"));

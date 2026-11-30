@@ -68,6 +68,31 @@ describe("TaskEditorDialog", () => {
     })));
   });
 
+  it("requires an account from the combined view's choices and submits the chosen one", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <TaskEditorDialog
+        initial={{ title: "", kind: "action", dueKind: "none" }}
+        accountOptions={["demo@example.com", "work@example.com"]}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Task" }), { target: { value: "Review plan" } });
+    const add = screen.getByRole("button", { name: "Add Task" });
+    expect(add).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Account" })).toBeRequired();
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(
+      expect.arrayContaining(["Choose an account", "demo@example.com", "work@example.com"]),
+    );
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Account" }), { target: { value: "work@example.com" } });
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ title: "Review plan" }), "work@example.com"));
+  });
+
   it("rejects an invalid timezone before submitting a dated task", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     render(

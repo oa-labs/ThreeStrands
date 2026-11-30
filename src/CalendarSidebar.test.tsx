@@ -2,21 +2,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { openUrl } from "@tauri-apps/plugin-opener";
 import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
 import { CALENDAR_SCROLL_TOP_KEY, CalendarSidebar, EventViewer, eventCalendarLabel, scheduleRequestFor } from "./CalendarSidebar";
 import { mailClient } from "./data/client";
 import { clearScheduleCache } from "./calendarScheduleCache";
-import { UPCOMING_MEETING_DAYS } from "./ContactMeetings";
+import { dayRequests } from "./test/scheduleRequests";
 import { readStylesheet } from "./test/readStylesheet";
-
-/**
- * Schedule requests for a single day, excluding the context panel's
- * upcoming-meetings range, which also loads once a calendar is connected.
- */
-function dayRequests(listEvents: { mock: { calls: [string, string, string][] } }) {
-  // Count whole calendar days, so a window crossing a clock change (23 or 25 hours long) still counts as its full days.
-  return listEvents.mock.calls.filter(([timeMin, timeMax]) => Math.round((Date.parse(timeMax) - Date.parse(timeMin)) / 86_400_000) < UPCOMING_MEETING_DAYS);
-}
 
 /** Declarations of the stylesheet rules that list exactly this selector. */
 function declarations(selector: string) {
@@ -272,96 +262,6 @@ describe("calendar sidebar", () => {
     rerender(<EventViewer event={{ ...event, canRespond: true }} onDismiss={() => {}} onUpdated={() => {}} />);
     expect(screen.getByRole("dialog", { name: "Sync details" })).not.toHaveTextContent("Your response");
     expect(within(screen.getByRole("group", { name: "Going?" })).getByRole("button", { name: "Yes" })).toHaveAttribute("aria-pressed", "true");
-  });
-
-  it("routes T to Calendar Accounts until a calendar is connected", async () => {
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([]);
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-
-    fireEvent.keyDown(window, { key: "t" });
-
-    expect(await screen.findByRole("region", { name: "Calendar Accounts" })).toBeInTheDocument();
-    expect(screen.getByText("No calendars connected")).toBeInTheDocument();
-    expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
-  });
-
-  it("loads live events in the right sidebar and closes it with Escape", async () => {
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-      {
-        email: "calendar@example.com",
-        connectedAt: "2026-09-18T00:00:00Z",
-        status: "connected",
-      },
-    ]);
-    const listEvents = vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({
-      events: [
-        {
-          id: "planning",
-          accountId: "calendar@example.com",
-          title: "Product planning",
-          start: "2026-09-18T10:00:00-07:00",
-          end: "2026-09-18T10:30:00-07:00",
-          allDay: false,
-        },
-      ],
-      errors: [],
-    });
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-
-    fireEvent.keyDown(window, { key: "T" });
-
-    const sidebar = await screen.findByRole("complementary", { name: "Schedule" });
-    await waitFor(() => expect(sidebar).toHaveTextContent("Product planning"));
-    expect(dayRequests(listEvents)).toHaveLength(1);
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() =>
-      expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument(),
-    );
-  });
-
-  it("remembers the schedule column across view changes and launches", async () => {
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-      { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-    ]);
-    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
-    const first = render(<App />);
-    await screen.findByRole("region", { name: "Inbox" });
-    fireEvent.keyDown(window, { key: "t" });
-    await screen.findByRole("complementary", { name: "Schedule" });
-    // Mail keeps one right column: no extra grid column is added for the schedule.
-    expect(first.container.querySelector("main")?.className).not.toMatch(/calendar-open|mail-context-open/);
-
-    fireEvent.keyDown(window, { key: "3" });
-    expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
-    // T in Tasks returns to Mail with the schedule in place of the conversation context.
-    fireEvent.keyDown(window, { key: "T" });
-    expect(await screen.findByRole("complementary", { name: "Schedule" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Inbox" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Conversation" })).toBeInTheDocument();
-    expect(screen.queryByRole("complementary", { name: "Conversation context" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Tasks" })).not.toBeInTheDocument();
-    expect(first.container.querySelector("main")?.className).not.toMatch(/calendar-open|mail-context-open/);
-
-    fireEvent.keyDown(window, { key: "3" });
-    expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "1" });
-    expect(await screen.findByRole("complementary", { name: "Schedule" })).toBeInTheDocument();
-    first.unmount();
-
-    render(<App />);
-    expect(await screen.findByRole("complementary", { name: "Schedule" })).toBeInTheDocument();
-    expect(screen.queryByRole("complementary", { name: "Conversation context" })).not.toBeInTheDocument();
-  });
-
-  it("shows the conversation context when a remembered schedule has no connected calendar", async () => {
-    localStorage.setItem("threestrands.workspace.sideColumn", "schedule");
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([]);
-    render(<App />);
-    expect(await screen.findByRole("complementary", { name: "Conversation context" })).toBeInTheDocument();
-    expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
   });
 
   it.each([false, true])("keeps day navigation tooltips inside the right edge (embedded: %s)", async (embedded) => {
