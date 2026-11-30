@@ -102,7 +102,7 @@ export function AccountSwitcher({
               aria-label={[name, unreadCount > 0 ? `${unreadCount} unread` : null, needsReconnect ? "Needs reconnect" : null].filter(Boolean).join(", ")}
               draggable
               className={`account-icon ${selected ? "active" : ""}${selected && selectionChanged ? " just-selected" : ""} ${draggedEmail === account.email ? "dragging" : ""} ${dragOverEmail === account.email && draggedEmail !== account.email ? "drag-over" : ""}`}
-              style={{ background: account.color, "--account-ring": account.color } as CSSProperties}
+              style={{ "--account-mark-background": account.color, "--account-ring": account.color } as CSSProperties}
               onClick={() => (selected ? onReselect() : onSwitch(account.email))}
               onDragStart={(event) => {
                 draggedEmailRef.current = account.email;

@@ -111,11 +111,16 @@ describe("mail account settings", () => {
   });
 
   it("shows the organization logo on its linked account card", () => {
-    const logo = "data:image/png;base64,dGVzdA==";
+    const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGOQMsn6D8QMDCACiBsAKJQEYMc9KqoAAAAASUVORK5CYII=";
     const { container } = renderAccounts(vi.fn(), { accountLogos: new Map([[account.email, logo]]) });
     const avatar = container.querySelector(".account-card-avatar");
     expect(avatar?.querySelector("img")).toHaveAttribute("src", logo);
     expect(avatar).not.toHaveTextContent("M");
+    expect(avatar?.matches(":has(> .account-logo)")).toBe(true);
+
+    fireEvent.error(avatar!.querySelector("img")!);
+    expect(avatar?.matches(":has(> .account-logo)")).toBe(false);
+    expect(avatar).toHaveTextContent("M");
   });
 
   it("keeps nickname edits available after a failed save and prevents duplicate saves", async () => {

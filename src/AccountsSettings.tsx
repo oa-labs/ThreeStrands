@@ -5,7 +5,7 @@ import {
   Mail,
   Plus,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { Account, AuthStatus } from "./domain";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 import { GoogleOAuthClientPicker } from "./GoogleOAuthClientPicker";
@@ -705,7 +705,7 @@ function AccountColorInput({
   // The avatar is the swatch: the picker input covers it invisibly, so the
   // account's color is changed where it is shown.
   return (
-    <span className="account-card-avatar account-avatar-color" style={{ background: value }} title="Change account color">
+    <span className="account-card-avatar account-avatar-color" style={{ "--account-mark-background": value } as CSSProperties} title="Change account color">
       <AccountMark name={name} logo={logo} />
       <input
         type="color"

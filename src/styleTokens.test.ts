@@ -311,6 +311,20 @@ describe("elevation and state", () => {
 });
 
 describe("colors", () => {
+  it("shows organization logos without an avatar background or crop", () => {
+    const backgrounds: string[] = [];
+    css.walkRules(":is(.account-icon, .account-card-avatar):has(> .account-logo)", (rule) => {
+      rule.walkDecls("background", (declaration) => { backgrounds.push(declaration.value); });
+    });
+    expect(backgrounds).toEqual(["transparent"]);
+    const logo = new Map<string, string>();
+    css.walkRules(".account-logo", (rule) => {
+      rule.walkDecls((declaration) => { logo.set(declaration.prop, declaration.value); });
+    });
+    expect(logo.get("object-fit")).toBe("contain");
+    expect(logo.has("border-radius")).toBe(false);
+  });
+
   it("keeps literal colors in the theme tokens, except the accent palette preview and the all-accounts mark", () => {
     const literal = /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i;
     const raw = componentDeclarations(/.*/)
