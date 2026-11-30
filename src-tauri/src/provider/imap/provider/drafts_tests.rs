@@ -302,6 +302,7 @@ fn provider(server: Arc<Mutex<DraftsServer>>, with_drafts: bool) -> ImapProvider
             ..crate::test_util::fixtures::imap_settings()
         },
         source: Arc::new(Source(server)),
+        manager: None,
         now: || 1_700_000_000,
         limits: SyncLimits::inbox(),
         sent_round_budget: None,

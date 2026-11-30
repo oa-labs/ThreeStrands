@@ -2183,6 +2183,15 @@ impl AccountAuth {
         }
     }
 
+    /// Fills this account's credential cache on a blocking thread, so the
+    /// keychain read never runs on an async worker. Cheap and a no-op once
+    /// warm. Gmail needs nothing here.
+    pub async fn prime(&self) {
+        if let Self::Imap(credential) = self {
+            credential.prime().await;
+        }
+    }
+
     pub fn accept_identity(&self, email: &str) -> Result<(), String> {
         match self {
             Self::Gmail(credential) => credential.accept_identity(email),
@@ -2255,13 +2264,11 @@ fn build_imap_provider(
     // keychain miss (locked keyring, a momentary backend hiccup) to
     // `TransientTransport` keeps a healthy account from being wrongly flagged
     // `needs_reauth` — it is retried on the next poll instead.
-    let password = ImapCredential::for_account(account_id)
-        .load()
-        .map_err(|error| {
-            ProviderError::TransientTransport(format!(
-                "{account_id} IMAP password is unavailable: {error}"
-            ))
-        })?;
+    let password = credential.load().map_err(|error| {
+        ProviderError::TransientTransport(format!(
+            "{account_id} IMAP password is unavailable: {error}"
+        ))
+    })?;
 
     let pinned = settings
         .pinned_fingerprints
@@ -2305,6 +2312,31 @@ pub struct ImapCredential {
     key: Arc<Mutex<String>>,
     // All provider instances for this account share the command and IDLE slots.
     manager: Arc<Mutex<Option<crate::provider::imap::ImapConnectionManager>>>,
+    // Shared across clones, like `OAuthCredential`'s token and availability
+    // caches, so the keychain is read once rather than on every poll.
+    cache: Arc<Mutex<ImapCredentialCache>>,
+    #[cfg(test)]
+    fake_keychain: Option<Arc<tests_support::FakeImapKeychain>>,
+}
+
+/// What an [`ImapCredential`] remembers of its keychain entry.
+#[derive(Default)]
+struct ImapCredentialCache {
+    password: Option<crate::credentials::ImapPassword>,
+    /// `None` until known. Only a successful read (or `disconnect`) sets it:
+    /// a failed read is not remembered, so a locked keychain is retried.
+    available: Option<bool>,
+    /// Bumped by every save, disconnect, and invalidation so a keychain read
+    /// that started before one of them cannot store its stale result.
+    generation: u64,
+}
+
+impl ImapCredentialCache {
+    fn clear(&mut self) {
+        self.password = None;
+        self.available = None;
+        self.generation += 1;
+    }
 }
 
 impl ImapCredential {
@@ -2314,6 +2346,9 @@ impl ImapCredential {
             service: MAIL_SERVICE.to_string(),
             key: Arc::new(Mutex::new(key.to_string())),
             manager: Arc::new(Mutex::new(None)),
+            cache: Arc::default(),
+            #[cfg(test)]
+            fake_keychain: None,
         }
     }
 
@@ -2324,7 +2359,11 @@ impl ImapCredential {
         let mut manager = self.manager.lock().unwrap();
         manager
             .get_or_insert_with(|| {
+                // The hook holds only the cache, not `self`, so the manager
+                // (which this credential owns) does not form a cycle.
+                let cache = self.cache.clone();
                 crate::provider::imap::ImapConnectionManager::new(config.clone())
+                    .with_auth_rejected_hook(Arc::new(move || cache.lock().unwrap().clear()))
             })
             .with_config(config)
     }
@@ -2336,23 +2375,83 @@ impl ImapCredential {
 
     /// Whether a password is stored for this account. Mirrors
     /// [`OAuthCredential::available`]: an entry that reads back is connected.
+    /// Served from the cache once known; a cold call reads the keychain
+    /// synchronously, so async code calls [`Self::prime`] first.
     pub fn available(&self) -> bool {
-        self.entry()
-            .and_then(|entry| entry.get_password().map_err(|error| error.to_string()))
-            .is_ok()
+        if let Some(value) = self.cache.lock().unwrap().available {
+            return value;
+        }
+        let _ = self.fill_from_keychain();
+        self.cache.lock().unwrap().available.unwrap_or(false)
     }
 
     /// Stores (or replaces) this account's password credential, encrypted at
     /// rest by the OS keychain exactly like an OAuth token.
     pub fn save(&self, password: &crate::credentials::ImapPassword) -> Result<(), String> {
         let value = StoredCredential::ImapPassword(password.clone()).encode()?;
-        self.entry()?.set_password(&value).map_err(display)
+        // Invalidate around the write so a read racing it cannot cache the old
+        // value, then remember what was just stored.
+        self.cache.lock().unwrap().clear();
+        self.keychain_set(&value)?;
+        let mut cache = self.cache.lock().unwrap();
+        cache.clear();
+        cache.password = Some(password.clone());
+        cache.available = Some(true);
+        Ok(())
     }
 
-    /// Reads this account's stored password credential.
+    /// Reads this account's stored password credential, from the cache when
+    /// it is already loaded.
     pub fn load(&self) -> Result<crate::credentials::ImapPassword, String> {
-        let value = self.entry()?.get_password().map_err(display)?;
-        match StoredCredential::decode(&value)? {
+        if let Some(password) = self.cache.lock().unwrap().password.clone() {
+            return Ok(password);
+        }
+        self.fill_from_keychain()
+    }
+
+    pub fn disconnect(&self) -> Result<(), String> {
+        let result = self.keychain_delete();
+        let mut cache = self.cache.lock().unwrap();
+        cache.clear();
+        if result.is_ok() {
+            cache.available = Some(false);
+        }
+        result
+    }
+
+    /// Forgets the cached password and availability so the next read goes to
+    /// the keychain. The connection manager's auth-rejected hook does the same
+    /// when the server rejects the login (the user may have replaced the saved
+    /// password since it was cached); this is the explicit form.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "production invalidation goes through the manager hook"
+        )
+    )]
+    pub fn invalidate(&self) {
+        self.cache.lock().unwrap().clear();
+    }
+
+    /// Fills the cache from the keychain on a blocking thread, so the read
+    /// never runs on an async worker. Returns at once when already warm.
+    pub async fn prime(&self) {
+        if self.cache.lock().unwrap().available.is_some() {
+            return;
+        }
+        let credential = self.clone();
+        let _ = tokio::task::spawn_blocking(move || credential.fill_from_keychain()).await;
+    }
+
+    /// Reads the keychain once and records what it found, unless a save,
+    /// disconnect, or invalidation happened meanwhile.
+    fn fill_from_keychain(&self) -> Result<crate::credentials::ImapPassword, String> {
+        let generation = self.cache.lock().unwrap().generation;
+        let value = self.keychain_get()?;
+        // A value that reads back but does not decode still means the entry
+        // exists, so availability is recorded either way.
+        let decoded = StoredCredential::decode(&value).and_then(|stored| match stored {
             StoredCredential::ImapPassword(password) => Ok(password),
             StoredCredential::GoogleOAuth(_) => {
                 Err("expected an IMAP password but found an OAuth token credential".to_string())
@@ -2360,10 +2459,38 @@ impl ImapCredential {
             StoredCredential::GoogleOAuthClientSecret { .. } => {
                 Err("expected an IMAP password but found an OAuth client secret".to_string())
             }
+        });
+        let mut cache = self.cache.lock().unwrap();
+        if cache.generation == generation {
+            cache.available = Some(true);
+            if let Ok(password) = &decoded {
+                cache.password = Some(password.clone());
+            }
         }
+        decoded
     }
 
-    pub fn disconnect(&self) -> Result<(), String> {
+    fn keychain_get(&self) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake_keychain {
+            return fake.get();
+        }
+        self.entry()?.get_password().map_err(display)
+    }
+
+    fn keychain_set(&self, value: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake_keychain {
+            return fake.set(value);
+        }
+        self.entry()?.set_password(value).map_err(display)
+    }
+
+    fn keychain_delete(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake_keychain {
+            return fake.delete();
+        }
         match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.to_string()),
@@ -2372,6 +2499,256 @@ impl ImapCredential {
 
     fn entry(&self) -> Result<Entry, String> {
         Entry::new(&self.service, &self.key()).map_err(display)
+    }
+}
+
+/// An in-memory stand-in for one keychain entry, so the IMAP credential cache
+/// tests can count keychain reads without touching the real keychain.
+#[cfg(test)]
+mod tests_support {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+
+    #[derive(Default)]
+    pub struct FakeImapKeychain {
+        value: Mutex<Option<String>>,
+        pub reads: AtomicUsize,
+    }
+
+    impl FakeImapKeychain {
+        pub fn get(&self) -> Result<String, String> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.value
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "No matching entry found in secure storage".to_string())
+        }
+
+        pub fn set(&self, value: &str) -> Result<(), String> {
+            *self.value.lock().unwrap() = Some(value.to_string());
+            Ok(())
+        }
+
+        pub fn delete(&self) -> Result<(), String> {
+            *self.value.lock().unwrap() = None;
+            Ok(())
+        }
+
+        pub fn reads(&self) -> usize {
+            self.reads.load(Ordering::SeqCst)
+        }
+    }
+}
+
+#[cfg(test)]
+mod imap_credential_cache_tests {
+    use super::tests_support::FakeImapKeychain;
+    use super::*;
+    use crate::credentials::ImapPassword;
+    use crate::provider::imap::{ConnectionConfig, SecurityMode};
+    use crate::provider::ProviderError;
+
+    fn password(imap: &str) -> ImapPassword {
+        ImapPassword {
+            imap: imap.into(),
+            smtp: None,
+        }
+    }
+
+    fn fake_credential(key: &str) -> (ImapCredential, Arc<FakeImapKeychain>) {
+        let fake = Arc::new(FakeImapKeychain::default());
+        let mut credential = ImapCredential::for_account(key);
+        credential.fake_keychain = Some(fake.clone());
+        (credential, fake)
+    }
+
+    /// A credential whose keychain already holds `imap`, with a cold cache.
+    fn stored(key: &str, imap: &str) -> (ImapCredential, Arc<FakeImapKeychain>) {
+        let (credential, fake) = fake_credential(key);
+        credential.save(&password(imap)).unwrap();
+        credential.invalidate();
+        (credential, fake)
+    }
+
+    fn config() -> ConnectionConfig {
+        ConnectionConfig {
+            host: "mail.example.com".into(),
+            port: 993,
+            tls_mode: SecurityMode::ImplicitTls.tls_mode(),
+            pinned_fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn load_and_available_read_the_keychain_once() {
+        let (credential, fake) = stored("cache@example.com", "first");
+        assert_eq!(credential.load().unwrap().imap, "first");
+        assert!(credential.available());
+        assert_eq!(credential.load().unwrap().imap, "first");
+        assert!(credential.available());
+        assert_eq!(fake.reads(), 1);
+    }
+
+    #[test]
+    fn clones_share_the_cache() {
+        let (credential, fake) = stored("clone@example.com", "shared");
+        let clone = credential.clone();
+        assert_eq!(credential.load().unwrap().imap, "shared");
+        assert_eq!(clone.load().unwrap().imap, "shared");
+        assert!(clone.available());
+        assert_eq!(fake.reads(), 1);
+        clone.invalidate();
+        assert_eq!(credential.load().unwrap().imap, "shared");
+        assert_eq!(fake.reads(), 2);
+    }
+
+    #[test]
+    fn a_cold_availability_check_also_loads_the_password() {
+        let (credential, fake) = fake_credential("only-available@example.com");
+        credential.save(&password("pw")).unwrap();
+        credential.invalidate();
+        assert!(credential.available());
+        // The read that answered availability also loaded the password.
+        assert_eq!(credential.load().unwrap().imap, "pw");
+        assert_eq!(fake.reads(), 1);
+    }
+
+    #[test]
+    fn save_fills_the_cache_without_reading_the_keychain() {
+        let (credential, fake) = fake_credential("save@example.com");
+        assert!(!credential.available());
+        credential.save(&password("saved")).unwrap();
+        assert!(credential.available());
+        assert_eq!(credential.load().unwrap().imap, "saved");
+        // Only the initial cold availability check read the keychain.
+        assert_eq!(fake.reads(), 1);
+    }
+
+    #[test]
+    fn save_replaces_a_cached_password() {
+        let (credential, _fake) = stored("replace@example.com", "old");
+        assert_eq!(credential.load().unwrap().imap, "old");
+        credential.clone().save(&password("new")).unwrap();
+        assert_eq!(credential.load().unwrap().imap, "new");
+    }
+
+    #[test]
+    fn disconnect_clears_the_password_and_reports_unavailable() {
+        let (credential, fake) = stored("gone@example.com", "pw");
+        assert!(credential.load().is_ok());
+        credential.disconnect().unwrap();
+        let reads = fake.reads();
+        assert!(!credential.available());
+        assert!(credential.load().is_err());
+        // Unavailable was remembered by disconnect; only the failed load read.
+        assert_eq!(fake.reads(), reads + 1);
+    }
+
+    #[test]
+    fn invalidate_forces_a_reread_that_sees_a_replaced_password() {
+        let (credential, fake) = stored("replaced@example.com", "old");
+        assert_eq!(credential.load().unwrap().imap, "old");
+        // Another handle (e.g. a settings command) replaces the password.
+        let value = StoredCredential::ImapPassword(password("new"))
+            .encode()
+            .unwrap();
+        fake.set(&value).unwrap();
+        assert_eq!(credential.load().unwrap().imap, "old");
+        credential.invalidate();
+        assert_eq!(credential.load().unwrap().imap, "new");
+    }
+
+    #[test]
+    fn a_failed_read_is_not_cached() {
+        let (credential, fake) = fake_credential("late@example.com");
+        assert!(!credential.available());
+        assert!(credential.load().is_err());
+        let value = StoredCredential::ImapPassword(password("arrived"))
+            .encode()
+            .unwrap();
+        fake.set(&value).unwrap();
+        assert!(credential.available());
+        assert_eq!(credential.load().unwrap().imap, "arrived");
+    }
+
+    #[tokio::test]
+    async fn prime_fills_the_cache_on_a_blocking_thread_once() {
+        let (credential, fake) = stored("prime@example.com", "pw");
+        let auth = AccountAuth::Imap(credential.clone());
+        auth.prime().await;
+        auth.prime().await;
+        assert_eq!(fake.reads(), 1);
+        assert!(credential.available());
+        assert_eq!(credential.load().unwrap().imap, "pw");
+        assert_eq!(fake.reads(), 1);
+        credential.invalidate();
+        auth.prime().await;
+        assert_eq!(fake.reads(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_server_auth_rejection_invalidates_but_transient_errors_do_not() {
+        let (credential, fake) = stored("reject@example.com", "pw");
+        let manager = credential.connection_manager(config());
+        assert!(credential.load().is_ok());
+
+        manager.note_error(&ProviderError::TransientTransport("reset".into()));
+        manager.note_error(&ProviderError::CertificateChanged("pin".into()));
+        manager.note_error(&ProviderError::Other("boom".into()));
+        assert!(credential.load().is_ok());
+        assert_eq!(fake.reads(), 1);
+
+        manager.note_error(&ProviderError::ReauthenticationRequired("bad".into()));
+        assert!(credential.load().is_ok());
+        assert_eq!(fake.reads(), 2);
+
+        // The hook belongs to the account's shared manager, so a manager
+        // derived later (new settings) reaches it too.
+        let again = credential.clone().connection_manager(ConnectionConfig {
+            host: "other.example.com".into(),
+            ..config()
+        });
+        again.note_error(&ProviderError::ReauthenticationRequired("bad".into()));
+        assert!(credential.load().is_ok());
+        assert_eq!(fake.reads(), 3);
+    }
+
+    fn database_with_settings(account: &str) -> Arc<crate::db::Database> {
+        let database = Arc::new(crate::db::Database::open_memory());
+        database
+            .adopt_mail_account(account, MailProviderKind::Imap)
+            .unwrap();
+        database
+            .save_imap_account_settings(account, &crate::test_util::fixtures::imap_settings())
+            .unwrap();
+        database
+    }
+
+    #[test]
+    fn build_imap_provider_uses_the_passed_credentials_cache() {
+        let account = "build@example.com";
+        let database = database_with_settings(account);
+        let (credential, fake) = stored(account, "pw");
+        assert!(build_imap_provider(&database, &credential).is_ok());
+        assert!(build_imap_provider(&database, &credential.clone()).is_ok());
+        assert_eq!(fake.reads(), 1);
+        credential.invalidate();
+        assert!(build_imap_provider(&database, &credential).is_ok());
+        assert_eq!(fake.reads(), 2);
+    }
+
+    #[test]
+    fn build_imap_provider_maps_a_missing_password_to_a_transient_error() {
+        let account = "missing@example.com";
+        let database = database_with_settings(account);
+        let (credential, _fake) = fake_credential(account);
+        assert!(matches!(
+            build_imap_provider(&database, &credential),
+            Err(ProviderError::TransientTransport(_))
+        ));
     }
 }
 

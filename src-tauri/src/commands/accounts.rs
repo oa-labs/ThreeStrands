@@ -51,6 +51,9 @@ fn record_mail_account(state: &State<'_, AppState>, account: &Account) -> AppRes
 pub(crate) async fn google_auth_status(state: State<'_, AppState>) -> AppResult<AuthStatus> {
     let primary = state.database.primary_account_id();
     let auth = resolve_account(&state, Some(&primary), |account| account.auth.clone()).await;
+    if let Ok(auth) = &auth {
+        auth.prime().await;
+    }
     let gmail_configured = state.auth_config.has_gmail_oauth();
     let calendar_configured = state.auth_config.has_calendar_oauth();
     Ok(AuthStatus {
@@ -902,7 +905,16 @@ pub(crate) async fn update_imap_connection(
         .password
         .clone()
         .filter(|password| !password.is_empty());
-    let credential = crate::auth::ImapCredential::for_account(&email);
+    // Save through the credential the restarted account will use, so its
+    // cache holds the new password rather than a stale one.
+    let auth = state
+        .auth_config
+        .mail_account(MailProviderKind::Imap, &email)?;
+    let AccountAuth::Imap(credential) = &auth else {
+        return Err("expected an IMAP credential for an IMAP account".into());
+    };
+    let credential = credential.clone();
+    credential.prime().await;
     let saved_password = credential.load().ok();
     let password = match &new_password {
         Some(password) => crate::credentials::ImapPassword {
@@ -940,9 +952,6 @@ pub(crate) async fn update_imap_connection(
     .map_err(|error| AppError::message(imap::plain_language(&error)))?;
 
     let settings = merge_imap_connection_update(previous.clone(), &update, imap_pin, smtp_pin);
-    let auth = state
-        .auth_config
-        .mail_account(MailProviderKind::Imap, &email)?;
     let _guard = state.correspondence.gate.write().await;
     let service = state
         .accounts

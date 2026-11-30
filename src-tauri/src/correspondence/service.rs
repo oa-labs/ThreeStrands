@@ -255,9 +255,11 @@ impl Correspondence {
         self.auth_for(&self.database.primary_account_id()).await
     }
     pub async fn is_connected(&self) -> bool {
-        self.primary_auth()
-            .await
-            .is_some_and(|auth| auth.available())
+        let Some(auth) = self.primary_auth().await else {
+            return false;
+        };
+        auth.prime().await;
+        auth.available()
     }
     /// Learns the primary account's address only while it is unknown: a
     /// pre-upgrade install, or a connect that never finished. An account's
@@ -277,6 +279,7 @@ impl Correspondence {
             .primary_auth()
             .await
             .ok_or("No mail account is configured")?;
+        auth.prime().await;
         let identity = auth
             .provider(&self.database)
             .map_err(error)?

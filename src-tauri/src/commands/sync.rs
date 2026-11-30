@@ -60,22 +60,32 @@ pub(crate) async fn sync_account(
     // moments ago or still backing off from a refused sync. Both refresh and
     // catch-up share an Inbox check that is already in progress.
     let catch_up = catch_up.unwrap_or(false);
-    let services = {
+    // Hold the accounts lock only long enough to clone the services: checking
+    // whether each is connected can read the keychain, which must not happen
+    // under an async mutex or on an async worker.
+    let candidates = {
         let accounts = state.accounts.lock().await;
         accounts
-            .iter()
-            .filter(|(_, connected)| connected.sync.is_connected())
-            // Report against the account's live key rather than the map key,
-            // which is still the placeholder until the first identity refresh
-            // rekeys it.
-            .map(|(_, connected)| (connected.sync.account_id(), connected.sync.clone()))
-            .filter(|(email, _)| {
-                account_id
-                    .as_ref()
-                    .is_none_or(|requested| requested == email)
-            })
+            .values()
+            .map(|connected| connected.sync.clone())
             .collect::<Vec<_>>()
     };
+    let mut services = Vec::new();
+    for service in candidates {
+        if !service.is_connected().await {
+            continue;
+        }
+        // Report against the account's live key rather than the map key,
+        // which is still the placeholder until the first identity refresh
+        // rekeys it.
+        let email = service.account_id();
+        if account_id
+            .as_ref()
+            .is_none_or(|requested| requested == &email)
+        {
+            services.push((email, service));
+        }
+    }
     if services.is_empty() {
         return Err(match account_id {
             Some(account) => format!("{account} is not connected. Reconnect it before refreshing."),

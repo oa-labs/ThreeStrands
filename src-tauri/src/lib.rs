@@ -934,6 +934,9 @@ fn spawn_synced_account(
     );
     let polling_service = service.clone();
     let poll_task = tauri::async_runtime::spawn(async move {
+        // Warm the IMAP credential cache off the async workers before any
+        // sync work reads it.
+        polling_service.prime_auth().await;
         polling_service.polling_loop(sync_immediately).await;
     });
     ConnectedAccount {
@@ -960,7 +963,7 @@ async fn primary_service(handle: &tauri::AppHandle) -> Option<SyncService> {
     let service = resolve_account(&state, Some(&primary), |account| account.sync.clone())
         .await
         .ok()?;
-    service.is_connected().then_some(service)
+    service.is_connected().await.then_some(service)
 }
 
 /// Lets an in-flight mutate_thread IPC land in SQLite before flushing.

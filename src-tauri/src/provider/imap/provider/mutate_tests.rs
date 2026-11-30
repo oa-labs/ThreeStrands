@@ -844,6 +844,7 @@ fn provider_with_database(
         label_model: LabelModel::ImapLabelFolders,
         settings: test_settings(),
         source: Arc::new(MutSource { server }),
+        manager: None,
         now: || 1_700_000_000,
         limits: SyncLimits::inbox(),
         sent_round_budget: None,
