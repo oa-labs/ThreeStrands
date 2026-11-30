@@ -36,6 +36,8 @@ struct FakeMessage {
     /// `In-Reply-To`/`References`, as some servers do. The raw body still has
     /// them, so this exercises the cached-body threading fallback.
     sparse_wire_headers: bool,
+    /// CONDSTORE mod-sequence of the message's last change (0 without one).
+    modseq: u64,
 }
 
 /// One named mailbox (folder) on the fake server: its UIDVALIDITY, next
@@ -57,6 +59,10 @@ struct FakeFolder {
     search_stalls: bool,
     /// Whole-body fetches answer this tagged `NO` text instead of the body.
     body_fetch_no: Option<String>,
+    /// CONDSTORE `HIGHESTMODSEQ`; 0 means the folder has no persistent
+    /// modseqs and EXAMINE reports none. Changes made through the folder's
+    /// helpers bump it; direct edits to `messages` do not.
+    highestmodseq: u64,
 }
 
 impl FakeFolder {
@@ -70,11 +76,43 @@ impl FakeFolder {
             omit_uidvalidity: false,
             search_stalls: false,
             body_fetch_no: None,
+            highestmodseq: 0,
         }
+    }
+    /// Give this folder persistent modseqs (CONDSTORE).
+    fn enable_modseq(&mut self, highestmodseq: u64) {
+        self.highestmodseq = highestmodseq;
+        for message in &mut self.messages {
+            message.modseq = highestmodseq;
+        }
+    }
+    /// The next modseq, when the folder has modseqs.
+    fn bump_modseq(&mut self) -> u64 {
+        if self.highestmodseq > 0 {
+            self.highestmodseq += 1;
+        }
+        self.highestmodseq
+    }
+    /// Replace a message's flags as another client would, bumping its modseq.
+    fn set_flags(&mut self, uid: u32, flags: &[&str]) {
+        let modseq = self.bump_modseq();
+        let message = self
+            .messages
+            .iter_mut()
+            .find(|message| message.uid == uid)
+            .expect("message present");
+        message.flags = flags.iter().map(|f| f.to_string()).collect();
+        message.modseq = modseq;
+    }
+    /// Expunge a message as another client would, bumping the modseq.
+    fn expunge(&mut self, uid: u32) {
+        self.bump_modseq();
+        self.messages.retain(|message| message.uid != uid);
     }
     fn add_sized(&mut self, flags: &[&str], raw: &str, advertised_size: Option<usize>) -> u32 {
         let uid = self.uidnext;
         self.uidnext += 1;
+        let modseq = self.bump_modseq();
         self.messages.push(FakeMessage {
             uid,
             flags: flags.iter().map(|f| f.to_string()).collect(),
@@ -83,6 +121,7 @@ impl FakeFolder {
             gmail_message_id: None,
             gmail_labels: None,
             sparse_wire_headers: false,
+            modseq,
         });
         uid
     }
@@ -105,6 +144,8 @@ struct FakeMailbox {
     folders: std::collections::BTreeMap<String, FakeFolder>,
     capabilities: Vec<String>,
     search_log: Arc<Mutex<Vec<(String, String)>>>,
+    /// Every `UID FETCH` command as `(mailbox, command)`, across sessions.
+    fetch_log: Arc<Mutex<Vec<(String, String)>>>,
     /// Per-mailbox `(searches, body_fetches, identity_fetches)` counters,
     /// accumulated across every session opened against this snapshot's
     /// shared handle. Shared so a test reads them after sync.
@@ -127,6 +168,7 @@ impl FakeMailbox {
             folders,
             capabilities: vec!["IMAP4rev1".into()],
             search_log: Arc::new(Mutex::new(Vec::new())),
+            fetch_log: Arc::new(Mutex::new(Vec::new())),
             command_counts: Arc::new(Mutex::new(Default::default())),
             list_fails: false,
             noselect: Vec::new(),
@@ -178,7 +220,11 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
     let logout_stalls = mailbox.logout_stalls;
     let capabilities = mailbox.capabilities.clone();
     let search_log = mailbox.search_log.clone();
+    let fetch_log = mailbox.fetch_log.clone();
+    let condstore = capabilities.iter().any(|cap| cap == "CONDSTORE");
     let task = tokio::spawn(async move {
+        // RFC 7162: HIGHESTMODSEQ is reported once the client enabled CONDSTORE.
+        let mut condstore_enabled = false;
         let mut server = BufReader::new(server);
         server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
         let mut body_fetches = 0usize;
@@ -197,6 +243,13 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
             let empty = FakeFolder::default();
             if upper.starts_with("LOGIN") {
                 reply(&mut server, &format!("{tag} OK logged in\r\n")).await;
+            } else if upper == "ENABLE CONDSTORE" && condstore {
+                condstore_enabled = true;
+                reply(
+                    &mut server,
+                    &format!("* ENABLED CONDSTORE\r\n{tag} OK enabled\r\n"),
+                )
+                .await;
             } else if upper == "CAPABILITY" {
                 reply(
                     &mut server,
@@ -251,8 +304,13 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 } else {
                     format!("* OK [UIDVALIDITY {}] .\r\n", folder.uidvalidity)
                 };
+                let modseq_line = if condstore_enabled && folder.highestmodseq > 0 {
+                    format!("* OK [HIGHESTMODSEQ {}] .\r\n", folder.highestmodseq)
+                } else {
+                    String::new()
+                };
                 let body = format!(
-                    "* {} EXISTS\r\n{uidvalidity_line}* OK [UIDNEXT {}] .\r\n{tag} OK [READ-ONLY] done\r\n",
+                    "* {} EXISTS\r\n{uidvalidity_line}* OK [UIDNEXT {}] .\r\n{modseq_line}{tag} OK [READ-ONLY] done\r\n",
                     folder.messages.len(),
                     folder.uidnext
                 );
@@ -273,11 +331,25 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                     // Never answer anything again on this connection.
                     std::future::pending::<()>().await;
                 }
-                let uids: Vec<String> = folder.messages.iter().map(|m| m.uid.to_string()).collect();
+                let query = rest["UID SEARCH".len().min(rest.len())..].trim();
+                let uids: Vec<String> = search_uids(query, folder)
+                    .iter()
+                    .map(u32::to_string)
+                    .collect();
                 let body = format!("* SEARCH {}\r\n{tag} OK done\r\n", uids.join(" "));
                 reply(&mut server, &body).await;
             } else if upper.starts_with("UID FETCH") {
+                fetch_log
+                    .lock()
+                    .unwrap()
+                    .push((selected.clone(), rest.to_string()));
                 let folder = folders.get(&selected).unwrap_or(&empty);
+                // `(CHANGEDSINCE n)` returns only messages changed after n,
+                // with their MODSEQ (RFC 7162 §3.1.4).
+                let changed_since = upper
+                    .split_once("(CHANGEDSINCE ")
+                    .and_then(|(_, tail)| tail.split(')').next())
+                    .and_then(|value| value.trim().parse::<u64>().ok());
                 let wants_body = upper.contains("BODY.PEEK[]");
                 let is_identity = upper.contains("HEADER.FIELDS");
                 {
@@ -321,6 +393,9 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 let mut out = String::new();
                 for (seq, uid) in set.iter().enumerate() {
                     if let Some(message) = folder.messages.iter().find(|m| &m.uid == uid) {
+                        if changed_since.is_some_and(|since| message.modseq <= since) {
+                            continue;
+                        }
                         out.push_str(&fetch_response(
                             seq as u32 + 1,
                             message,
@@ -328,6 +403,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                             flags_only,
                             wants_gmail_id,
                             upper.contains("X-GM-LABELS"),
+                            changed_since.is_some(),
                         ));
                     }
                 }
@@ -359,15 +435,63 @@ fn parse_uid_set(command: &str, folder: &FakeFolder) -> Vec<u32> {
     // The set is the token after "UID FETCH ".
     let after = command["UID FETCH ".len().min(command.len())..].trim_start();
     let set_token = after.split_whitespace().next().unwrap_or("");
+    uids_in_set(set_token, folder)
+}
+
+/// The folder's UIDs, ascending, that a UID set (`1,3:5,9:*`) names.
+fn uids_in_set(set_token: &str, folder: &FakeFolder) -> Vec<u32> {
+    let mut present: Vec<u32> = folder.messages.iter().map(|m| m.uid).collect();
+    present.sort_unstable();
+    let highest = present.last().copied().unwrap_or(0);
+    let bound = |text: &str| {
+        if text == "*" {
+            Some(highest)
+        } else {
+            text.parse::<u32>().ok()
+        }
+    };
     let mut uids = Vec::new();
     for part in set_token.split(',') {
-        if let Ok(uid) = part.parse::<u32>() {
-            if folder.messages.iter().any(|m| m.uid == uid) {
-                uids.push(uid);
-            }
-        }
+        let (low, high) = match part.split_once(':') {
+            Some((a, b)) => match (bound(a), bound(b)) {
+                (Some(a), Some(b)) => (a.min(b), a.max(b)),
+                _ => continue,
+            },
+            None => match part.parse::<u32>() {
+                Ok(uid) => (uid, uid),
+                Err(_) => continue,
+            },
+        };
+        uids.extend(
+            present
+                .iter()
+                .copied()
+                .filter(|uid| (low..=high).contains(uid)),
+        );
     }
     uids
+}
+
+/// Answer a `UID SEARCH`: a sequence range (`n:*`) selects messages by
+/// position, `UID <set>` by UID, and any other query matches every message.
+fn search_uids(query: &str, folder: &FakeFolder) -> Vec<u32> {
+    let mut present: Vec<u32> = folder.messages.iter().map(|m| m.uid).collect();
+    present.sort_unstable();
+    if let Some(set) = query
+        .strip_prefix("UID ")
+        .or_else(|| query.strip_prefix("uid "))
+    {
+        return uids_in_set(set.trim(), folder);
+    }
+    if let Some(start) = query
+        .strip_suffix(":*")
+        .and_then(|start| start.parse::<usize>().ok())
+    {
+        // `n:*` past the last message still names the last one (RFC 3501).
+        let skip = start.saturating_sub(1).min(present.len().saturating_sub(1));
+        return present.into_iter().skip(skip).collect();
+    }
+    present
 }
 
 /// Render one FETCH response line for a message. `wants_body` is the whole
@@ -380,8 +504,14 @@ fn fetch_response(
     flags_only: bool,
     wants_gmail_id: bool,
     wants_labels: bool,
+    wants_modseq: bool,
 ) -> String {
     let flags = message.flags.join(" ");
+    let modseq = if wants_modseq {
+        format!(" MODSEQ ({})", message.modseq)
+    } else {
+        String::new()
+    };
     let labels = message
         .gmail_labels
         .as_ref()
@@ -410,7 +540,7 @@ fn fetch_response(
         )
     } else if flags_only {
         format!(
-            "* {seq} FETCH (UID {} FLAGS ({}){labels})\r\n",
+            "* {seq} FETCH (UID {} FLAGS ({}){labels}{modseq})\r\n",
             message.uid, flags
         )
     } else {
@@ -1547,6 +1677,8 @@ async fn inbox_is_published_before_folders_and_cancelled_history_resumes_from_it
         &[],
         &message("<newer@sample>", "Newer sent message", ""),
     );
+    // An empty mailbox needs no search, so the stalled Trash holds a message.
+    server.add_to("Trash", 301, &[], &message("<trash@sample>", "Trash", ""));
     server.folder("Trash", 301).search_stalls = true;
     let server = Arc::new(Mutex::new(server));
     let (mut provider, store) = provider_with(server.clone());
@@ -5025,6 +5157,7 @@ mod search_exec;
 mod idle;
 
 mod all_mail;
+mod condstore;
 mod identity_contract;
 
 #[tokio::test]

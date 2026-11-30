@@ -698,6 +698,7 @@ mod discovery_tests {
             uid_validity: Some(uid_validity),
             permanent_keywords: keywords,
             permanent_flags: flags.iter().map(|f| f.to_string()).collect(),
+            highest_modseq: None,
         }
     }
 

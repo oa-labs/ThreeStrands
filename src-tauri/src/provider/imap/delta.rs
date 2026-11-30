@@ -10,8 +10,8 @@
 //!   drops that mailbox's locations (keeping cached bodies, which are keyed by
 //!   the stable message id) and resyncs the mailbox from scratch. Signalled by
 //!   [`MailboxDelta::uidvalidity_reset`].
-//! * **New mail** — UIDs the server has that we do not, from the window-
-//!   selected `UID SEARCH ALL` result (UIDs `>= uidnext_local` are necessarily
+//! * **New mail** — UIDs the server has that we do not, from the newest-
+//!   window `UID SEARCH` result (UIDs `>= uidnext_local` are necessarily
 //!   new, but a comparison against the full local set also catches a UID we
 //!   never recorded).
 //! * **Flag changes** — UIDs present both sides whose flags differ.
@@ -41,14 +41,15 @@ pub struct LocalMailboxView {
     pub flags_by_uid: BTreeMap<u32, Vec<String>>,
 }
 
-/// The server's current view, as the sync routine gathered it from EXAMINE and
-/// a `UID SEARCH ALL` + per-UID `FLAGS` fetch over the acquisition window
-/// and any retained locations outside it.
+/// The server's current view, as the sync routine gathered it from EXAMINE, a
+/// `UID SEARCH` over the newest window and any retained locations below it,
+/// and a per-UID `FLAGS` fetch over those.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerMailboxView {
     /// The server's current `UIDVALIDITY` (from EXAMINE).
     pub uidvalidity: i64,
-    /// Every UID the mailbox currently holds (`UID SEARCH ALL`), unordered.
+    /// The mailbox's UIDs in the newest window plus retained UIDs still on the
+    /// server, unordered. Older UIDs nobody retains need not be listed.
     pub all_uids: Vec<u32>,
     /// `uid -> flags` for the UIDs whose flags were fetched this round (the
     /// acquisition window and retained UIDs). An absent UID is not compared.

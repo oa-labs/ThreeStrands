@@ -1194,6 +1194,24 @@ impl ImapStateStore {
         })
     }
 
+    /// The CONDSTORE watermark `(uidvalidity, highestmodseq)` this mailbox was
+    /// last reconciled to, or `None` when it has none (never synced, or the
+    /// server reported no `HIGHESTMODSEQ`).
+    pub fn mailbox_modseq(&self, mailbox: &str) -> DbResult<Option<(i64, i64)>> {
+        self.database.with_connection(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT modseq_uidvalidity, highestmodseq
+                     FROM imap_mailbox_sync_state
+                     WHERE account_id = ?1 AND mailbox = ?2
+                       AND modseq_uidvalidity IS NOT NULL AND highestmodseq IS NOT NULL",
+                    rusqlite::params![self.account_id, mailbox],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok())
+        })
+    }
+
     /// The reserved `imap_mailbox_sync_state` pseudo-mailbox key that carries
     /// the ACCOUNT-level periodic catalog-refresh clock (item 3). It uses a
     /// control character no real IMAP mailbox name contains, so it never
@@ -1892,6 +1910,7 @@ impl ImapStateStore {
                         ],
                     )?;
                     Self::apply_sent_backfill_low_uid(transaction, &self.account_id, mailbox, round)?;
+                    Self::apply_mailbox_modseq(transaction, &self.account_id, mailbox, round)?;
                 }
                 // Pins are metadata and may be written on an otherwise-empty
                 // round (a TTL-release-only round, or a re-pin that found the
@@ -2060,6 +2079,7 @@ impl ImapStateStore {
                     ],
                 )?;
                 Self::apply_sent_backfill_low_uid(transaction, &self.account_id, mailbox, round)?;
+                Self::apply_mailbox_modseq(transaction, &self.account_id, mailbox, round)?;
             }
             Self::apply_pins(transaction, &self.account_id, round)?;
             Ok(next as u64)
@@ -2085,6 +2105,23 @@ impl ImapStateStore {
                 rusqlite::params![account_id, mailbox, value],
             )?;
         }
+        Ok(())
+    }
+
+    /// Record the round's CONDSTORE watermark on its `mailbox_state` row. A
+    /// round without one clears it, so the next visit compares flags in full.
+    fn apply_mailbox_modseq(
+        connection: &rusqlite::Connection,
+        account_id: &str,
+        mailbox: &str,
+        round: &SyncRoundWrite,
+    ) -> rusqlite::Result<()> {
+        let (uidvalidity, modseq) = round.mailbox_modseq.unzip();
+        connection.execute(
+            "UPDATE imap_mailbox_sync_state SET modseq_uidvalidity = ?3, highestmodseq = ?4
+             WHERE account_id = ?1 AND mailbox = ?2",
+            rusqlite::params![account_id, mailbox, uidvalidity, modseq],
+        )?;
         Ok(())
     }
 
@@ -2270,6 +2307,10 @@ pub struct SyncRoundWrite {
     /// `mailbox_state` to be set for the same mailbox (the watermark lives on
     /// that row); ignored otherwise.
     pub sent_backfill_low_uid: Option<Option<i64>>,
+    /// The CONDSTORE watermark `(uidvalidity, highestmodseq)` this round
+    /// reconciled the mailbox to, written to the `mailbox_state` row in the
+    /// same transaction. `None` clears it. Ignored without `mailbox_state`.
+    pub mailbox_modseq: Option<(i64, i64)>,
     /// Search pins to insert or refresh this round (schema v70, Phase 5 run 3):
     /// `(mailbox, uidvalidity, uid, pinned_at)`. Written in the SAME
     /// transaction as the acquired locations they protect, so a failed acquire

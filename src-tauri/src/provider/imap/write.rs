@@ -2048,6 +2048,7 @@ mod tests {
             uid_validity: Some(1),
             permanent_keywords: keywords,
             permanent_flags: flags.iter().map(|f| f.to_string()).collect(),
+            highest_modseq: None,
         }
     }
 
