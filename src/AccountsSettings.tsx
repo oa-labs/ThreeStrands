@@ -675,7 +675,9 @@ function AccountNameInput({
  * first flicker of color ever got saved. Local `value` gives smooth
  * dragging; `color` (the saved value) is only adopted once no locally
  * committed save is still in flight, so a slow save can't snap the swatch
- * back to a stale color out from under the user.
+ * back to a stale color out from under the user. A pick still waiting on
+ * the debounce when the swatch unmounts (Settings closed) is saved at once
+ * rather than dropped.
  */
 function AccountColorInput({
   email,
@@ -693,13 +695,29 @@ function AccountColorInput({
   const [value, setValue] = useState(color);
   const pendingCount = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unsaved = useRef<string | null>(null);
+  const commit = useRef(onCommit);
+  commit.current = onCommit;
+
+  const save = () => {
+    timer.current = null;
+    const next = unsaved.current;
+    unsaved.current = null;
+    if (next === null) return;
+    pendingCount.current++;
+    commit.current(next)
+      .catch(logBackgroundFailure("Account color save"))
+      .finally(() => { pendingCount.current--; });
+  };
 
   useEffect(() => {
     if (pendingCount.current === 0) setValue(color);
   }, [color]);
 
   useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
+    if (!timer.current) return;
+    clearTimeout(timer.current);
+    save();
   }, []);
 
   // The avatar is the swatch: the picker input covers it invisibly, so the
@@ -714,13 +732,9 @@ function AccountColorInput({
         onChange={(event) => {
           const next = event.target.value;
           setValue(next);
+          unsaved.current = next;
           if (timer.current) clearTimeout(timer.current);
-          timer.current = setTimeout(() => {
-            pendingCount.current++;
-            onCommit(next)
-              .catch(logBackgroundFailure("Account color save"))
-              .finally(() => { pendingCount.current--; });
-          }, 200);
+          timer.current = setTimeout(save, 200);
         }}
       />
     </span>

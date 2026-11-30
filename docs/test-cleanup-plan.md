@@ -1,7 +1,8 @@
 # Test suite cleanup plan
 
-**Status:** Chunks 1–3 landed. Chunks 4 and 5 in progress. Based on an audit
-of the whole suite on 2026-11-29 at commit `db78624a`.
+**Status:** Done. All 13 chunks landed by 2026-11-30. Decision 5 (demo client
+scope) is still open. Based on an audit of the whole suite on 2026-11-29 at
+commit `db78624a`.
 
 This plan turns that audit into chunks of work. Each chunk is one branch, sized
 to land on its own, and ordered so the risky items go first. Follow the
@@ -16,6 +17,10 @@ which tests can move, which can go, and what must never be weakened.
 | Rust, `src-tauri` (`cargo test`) | 3,024 | 504 s (`db::` alone: 194 s) | all pass |
 | Rust crates (`cargo test --workspace`) | ~330 | not timed | not run in the audit |
 | Playwright (`tests/e2e`, `tests/site`) | 14 + 1 spec files | not run | not run in the audit |
+
+After the cleanup, `pnpm test` runs 5,392 tests and `cargo test` in
+`src-tauri` runs 3,049 in about 93 s. All pass, as do 249 e2e tests and the
+site tests.
 
 The suite is healthy overall:
 
@@ -61,16 +66,16 @@ The work below is mostly targeted:
 | 1 | [Production bugs found by the audit](#1-production-bugs-found-by-the-audit) | security and correctness | S | ☑ |
 | 2 | [Tests that will start failing](#2-tests-that-will-start-failing) | first failure about 2027-02-12 | S | ☑ |
 | 3 | [Personal data in fixtures](#3-personal-data-in-fixtures) | privacy | XS | ☑ |
-| 4 | [CI coverage and the command contract](#4-ci-coverage-and-the-command-contract) | suites that never run | M (decided) | ☐ |
-| 5 | [Test hygiene and run noise](#5-test-hygiene-and-run-noise) | false passes, warnings | S | ☐ |
-| 6 | [Data-safety coverage (frontend)](#6-data-safety-coverage-frontend) | untested failure paths | M | ☐ |
-| 7 | [Data-safety coverage (Rust)](#7-data-safety-coverage-rust) | retries, migrations | M | ☐ |
-| 8 | [Slim the App-level tests](#8-slim-the-app-level-tests) | CI time, duplicates | L (split in two) | ☐ |
-| 9 | [Email rendering test structure](#9-email-rendering-test-structure) | boundary gaps, 4.7 s test | M | ☐ |
-| 10 | [Frontend helpers and can't-fail tests](#10-frontend-helpers-and-cant-fail-tests) | maintenance | M | ☐ |
-| 11 | [Rust test infrastructure and speed](#11-rust-test-infrastructure-and-speed) | 504 s run, copy-paste | M | ☐ |
-| 12 | [Mobile app tests](#12-mobile-app-tests) | untested sync screen | S | ☐ |
-| 13 | [End-to-end, site, and script tests](#13-end-to-end-site-and-script-tests) | fixed waits, brittle checks | S | ☐ |
+| 4 | [CI coverage and the command contract](#4-ci-coverage-and-the-command-contract) | suites that never run | M (decided) | ☑ |
+| 5 | [Test hygiene and run noise](#5-test-hygiene-and-run-noise) | false passes, warnings | S | ☑ |
+| 6 | [Data-safety coverage (frontend)](#6-data-safety-coverage-frontend) | untested failure paths | M | ☑ |
+| 7 | [Data-safety coverage (Rust)](#7-data-safety-coverage-rust) | retries, migrations | M | ☑ |
+| 8 | [Slim the App-level tests](#8-slim-the-app-level-tests) | CI time, duplicates | L (split in two) | ☑ |
+| 9 | [Email rendering test structure](#9-email-rendering-test-structure) | boundary gaps, 4.7 s test | M | ☑ |
+| 10 | [Frontend helpers and can't-fail tests](#10-frontend-helpers-and-cant-fail-tests) | maintenance | M | ☑ |
+| 11 | [Rust test infrastructure and speed](#11-rust-test-infrastructure-and-speed) | 504 s run, copy-paste | M | ☑ |
+| 12 | [Mobile app tests](#12-mobile-app-tests) | untested sync screen | S | ☑ |
+| 13 | [End-to-end, site, and script tests](#13-end-to-end-site-and-script-tests) | fixed waits, brittle checks | S | ☑ |
 
 Chunks 1–3 are independent and small; do them first, in any order. Chunk 4
 needs your decisions before an agent starts. Chunks 5–13 can run in parallel
@@ -646,7 +651,7 @@ Restructuring:
 
 These came up in the audit but are product or policy calls, not test cleanups:
 
-1. **CI scope:** the four questions in [chunk 4](#4-ci-coverage-and-the-command-contract).
+1. **Decided and done: CI scope.** See the four questions in [chunk 4](#4-ci-coverage-and-the-command-contract).
 2. **Decided and done: `src-tauri/src/recording/policy.rs` dead code
    removed.** The unbuilt recap and offer stages' staged items were deleted
    with their tests (`recap_summary_fits`, `worker_memory_exceeded`,
@@ -656,16 +661,15 @@ These came up in the audit but are product or policy calls, not test cleanups:
    `CLOUD_DEFAULT_MODEL_FIREWORKS`), and the file's `allow(dead_code)` is gone
    so the compiler guards it. `transcribe/worker.rs` keeps its own memory
    check.
-3. **Two numeric limits sit outside `src/emailRenderingPolicy.ts`**, which
-   AGENTS.md forbids: the 200-character font-family cap inside a regex, and the
-   header field counts 3 and 4 in `quotedHistory.ts:202` and :518. Move them
-   into the policy, with boundary tests?
-4. **Provider-specific link analysis:** `senderSignals.ts:135-138`
-   special-cases Google and Microsoft Safe Links redirect URLs. It's link-trust
-   analysis, not rendering, but it is the only provider-specific code in the
-   email area. Is it acceptable as-is, or should it become a provider-neutral
-   redirect rule?
-5. **Demo client scope:** about 15 tests in `src/data/` re-test logic the Rust
+3. **Decided and done: numeric limits moved into
+   `src/emailRenderingPolicy.ts`.** The 200-character font-family cap is
+   `EMAIL_CSS_LIMITS.maxFontFamilyLength`, and the header field counts 3 and 4
+   are `EMAIL_QUOTE_FOLDING_LIMITS.minHeaderClusterFields` and
+   `.completeHeaderClusterFields`, each with boundary tests.
+4. **Decided: provider-specific link analysis stays as-is.**
+   `senderSignals.ts` special-cases Google and Microsoft Safe Links redirect
+   URLs. It's link-trust analysis, not rendering.
+5. **Still open: demo client scope.** about 15 tests in `src/data/` re-test logic the Rust
    side owns: co-recipient ranking (`demoClient.test.ts:919-1043`),
    availability and clock changes (:794-918), and the "as natively" tests in
    `demoNotes`, `demoPlans` and `demoMeetings`. The proposal is to keep them
@@ -674,4 +678,6 @@ These came up in the audit but are product or policy calls, not test cleanups:
 6. **Decided and done: old sync vectors are frozen.** The `regenerate`
    helper in `crates/sync-envelope/tests/golden_vectors.rs` no longer writes
    `key_rotation_v3.hex`; it regenerates only the current format's vectors.
-7. **Snippet delete without confirmation** (`SnippetPicker.tsx:98`): intended?
+7. **Decided and done: snippet deletes ask first.** Deleting a snippet asks
+   for confirmation, both in the snippet picker and in **Settings →
+   Snippets**.
