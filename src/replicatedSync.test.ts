@@ -59,22 +59,21 @@ describe("replicated sync invoke wrappers", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("checks whether the engine is enabled in this build", async () => {
-    vi.mocked(invoke).mockResolvedValue(true);
-    expect(await replicatedSyncEnabled()).toBe(true);
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_enabled");
-  });
-
-  it("fetches transport status", async () => {
-    vi.mocked(invoke).mockResolvedValue([]);
-    await replicatedSyncStatus();
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_status");
-  });
-
-  it("adds a folder with no arguments beyond the command", async () => {
-    vi.mocked(invoke).mockResolvedValue(null);
-    expect(await replicatedSyncAddFolder()).toBeNull();
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_add_folder");
+  it.each([
+    ["replicatedSyncEnabled", replicatedSyncEnabled, "replicated_sync_enabled", true],
+    ["replicatedSyncStatus", replicatedSyncStatus, "replicated_sync_status", []],
+    ["replicatedSyncAddFolder", replicatedSyncAddFolder, "replicated_sync_add_folder", null],
+    ["replicatedSyncNow", replicatedSyncNow, "replicated_sync_now", undefined],
+    ["replicatedSyncConflicts", replicatedSyncConflicts, "replicated_sync_conflicts", []],
+    ["replicatedSyncEnrollmentStatus", replicatedSyncEnrollmentStatus, "replicated_sync_enrollment_status", { state: "notStarted" }],
+    ["replicatedSyncPendingRequests", replicatedSyncPendingRequests, "replicated_sync_pending_requests", []],
+    ["replicatedSyncDeviceRoster", replicatedSyncDeviceRoster, "replicated_sync_device_roster", []],
+    ["replicatedSyncInspectSpace", replicatedSyncInspectSpace, "replicated_sync_inspect_space", "existing"],
+  ] as const)("%s invokes its command with no arguments and returns the result unchanged", async (_name, call, command, result) => {
+    vi.mocked(invoke).mockResolvedValue(result);
+    expect(await (call as () => Promise<unknown>)()).toEqual(result);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith(command);
   });
 
   it("adds an IPFS RPC endpoint with the base URL and token", async () => {
@@ -213,22 +212,10 @@ describe("replicated sync invoke wrappers", () => {
     });
   });
 
-  it("triggers a manual sync", async () => {
-    vi.mocked(invoke).mockResolvedValue(undefined);
-    await replicatedSyncNow();
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_now");
-  });
-
   it("reports no conflicts outside a desktop build without invoking anything", async () => {
     Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
     expect(await replicatedSyncConflicts()).toEqual([]);
     expect(invoke).not.toHaveBeenCalled();
-  });
-
-  it("fetches frontier conflicts", async () => {
-    vi.mocked(invoke).mockResolvedValue([]);
-    await replicatedSyncConflicts();
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_conflicts");
   });
 
   it("resolves a conflict with the entity/field identity and the chosen operation id", async () => {
@@ -267,23 +254,6 @@ describe("replicated sync invoke wrappers", () => {
     expect(invoke).toHaveBeenCalledWith("replicated_sync_set_beta_enabled", { on: true });
   });
 
-  it("fetches enrollment status", async () => {
-    vi.mocked(invoke).mockResolvedValue({ state: "notStarted" });
-    const status = await replicatedSyncEnrollmentStatus();
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_enrollment_status");
-    expect(status).toEqual({ state: "notStarted" });
-  });
-
-  it("fetches pending incoming requests and the device roster", async () => {
-    vi.mocked(invoke).mockResolvedValue([]);
-    await replicatedSyncPendingRequests();
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_pending_requests");
-
-    vi.mocked(invoke).mockResolvedValue([]);
-    await replicatedSyncDeviceRoster();
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_device_roster");
-  });
-
   it("labels devices, leaves the space, and checks recovery phrases", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     await replicatedSyncSetDeviceLabel("device-b", "Work laptop");
@@ -295,12 +265,6 @@ describe("replicated sync invoke wrappers", () => {
     vi.mocked(invoke).mockResolvedValue({ wordCount: 2, unknownWordPositions: [1], valid: false });
     expect(await replicatedSyncCheckRecoveryPhrase("abandon nope")).toEqual({ wordCount: 2, unknownWordPositions: [1], valid: false });
     expect(invoke).toHaveBeenCalledWith("replicated_sync_check_recovery_phrase", { phrase: "abandon nope" });
-  });
-
-  it("inspects the configured transports for an existing sync space", async () => {
-    vi.mocked(invoke).mockResolvedValue("existing");
-    expect(await replicatedSyncInspectSpace()).toBe("existing");
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_inspect_space");
   });
 
   it("begins genesis without overriding the existing-space guard unless asked, and requests enrollment", async () => {

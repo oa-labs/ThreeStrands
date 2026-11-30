@@ -50,7 +50,7 @@ describe("split inbox settings cards", () => {
     localStorage.removeItem("threestrands.settings.showStarredInbox");
   });
 
-  it("starts the name and rule at the same card edge as the actions", () => {
+  it("puts the identity first in the card, with no avatar, beside the card actions", () => {
     renderSettings();
 
     const card = screen.getByRole("listitem");

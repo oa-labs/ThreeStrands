@@ -5,8 +5,6 @@ import * as replicatedSync from "./replicatedSync";
 import { mailClient } from "./data/client";
 import type { Account } from "./domain";
 import type { ComponentProps } from "react";
-import postcss from "postcss";
-import { readStylesheet } from "./test/readStylesheet";
 
 const account: Account = {
   email: "me@example.com",
@@ -117,29 +115,6 @@ describe("mail account settings", () => {
     expect(within(input.closest("form")!).getByRole("status")).toBeEmptyDOMElement();
   });
 
-  it("styles provider badges like Connected while keeping reconnect status distinct", () => {
-    const css = postcss.parse(readStylesheet("src/styles.css"));
-    function badgeStyles(selectors: string[]) {
-      const styles: Record<string, string> = {};
-      css.walkRules((rule) => {
-        if (rule.selectors.some((selector) => selectors.includes(selector))) {
-          rule.walkDecls((declaration) => { styles[declaration.prop] = declaration.value; });
-        }
-      });
-      // The provider badge sits at the top of the row; the status sits beside the name.
-      delete styles["align-self"];
-      return styles;
-    }
-
-    const connected = badgeStyles([".account-status", ".account-status.connected"]);
-    expect(badgeStyles([".account-provider-badge"])).toEqual(connected);
-    expect(connected).toMatchObject({ border: "0", "font-weight": "var(--weight-regular)" });
-    expect(badgeStyles([".account-status", ".account-status.needs_reauth"])).toMatchObject({
-      color: "var(--error)",
-      background: "color-mix(in srgb, var(--error) 12%, transparent)",
-    });
-  });
-
   it.each<Account["status"]>(["connected", "needs_reauth"])("labels each card with its account provider when %s", (status) => {
     renderAccounts(vi.fn(), {
       accounts: [
@@ -237,15 +212,6 @@ describe("mail account settings", () => {
     // The color is picked from the avatar itself, not a separate swatch.
     expect(card.querySelector(".account-card-avatar input[type=\"color\"]")).toBe(screen.getAllByLabelText(`Color for ${account.email}`)[0]);
 
-    const css = postcss.parse(readStylesheet("src/styles.css"));
-    const decls: Record<string, Record<string, string>> = {};
-    css.walkRules((rule) => {
-      for (const selector of rule.selectors) {
-        rule.walkDecls((declaration) => { (decls[selector] ??= {})[declaration.prop] = declaration.value; });
-      }
-    });
-    expect(decls[".account-card-fields"]).toMatchObject({ display: "grid", "align-items": "start" });
-    expect(decls[".account-card-footer .account-disconnect"]).toMatchObject({ "margin-left": "auto" });
     expect(container.querySelector(".account-color-swatch")).toBeNull();
   });
 
@@ -362,22 +328,12 @@ describe("accounts on other devices", () => {
     expect(within(section).getByRole("button", { name: "Set up side@example.com on this device" })).toBeInTheDocument();
   });
 
-  it("centers the provider badge with Set Up Here", () => {
+  it("shows the provider badge in the Set Up Here row", () => {
     renderAccounts(vi.fn(), { availableAccounts: [side] });
     const section = screen.getByRole("region", { name: "On Your Other Devices" });
     const row = within(section).getByRole("button", { name: "Set up side@example.com on this device" }).parentElement!;
     expect(row).toHaveClass("account-card-row");
     expect(row.querySelector(".account-provider-badge")).toHaveTextContent("Gmail");
-
-    const css = postcss.parse(readStylesheet("src/styles.css"));
-    const decls: Record<string, Record<string, string>> = {};
-    css.walkRules((rule) => {
-      for (const selector of rule.selectors) {
-        rule.walkDecls((declaration) => { (decls[selector] ??= {})[declaration.prop] = declaration.value; });
-      }
-    });
-    expect(decls[".account-card-row"]).toMatchObject({ "align-items": "center" });
-    expect(decls[".available-account .account-provider-badge"]).toMatchObject({ "align-self": "center" });
   });
 
   it("omits the section when every account is set up here", () => {

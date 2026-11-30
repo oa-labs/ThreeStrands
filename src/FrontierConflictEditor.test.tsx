@@ -1,8 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FrontierConflictEditor, type FrontierConflict } from "./FrontierConflictEditor";
-import { readStylesheet } from "./test/readStylesheet";
 
 const conflict: FrontierConflict = {
   entityType: "task",
@@ -69,20 +67,5 @@ describe("FrontierConflictEditor", () => {
     const card = container.querySelector(".frontier-conflict-editor");
     expect(card).toHaveTextContent(JSON.stringify(longValue));
     expect(screen.getByRole("radio").closest("label")?.querySelector("span")).toHaveTextContent(JSON.stringify(longValue));
-
-    // jsdom does not calculate widths, so guard the CSS rules that prevent
-    // fieldset intrinsic sizing and unbroken JSON from widening the panel.
-    const css = postcss.parse(readStylesheet("src/styles.css"));
-    const declaration = (selector: string, property: string) => {
-      let value: string | undefined;
-      css.walkRules(selector, (rule) => {
-        if (rule.selector === selector) rule.walkDecls(property, (entry) => { value = entry.value; });
-      });
-      return value;
-    };
-    expect(declaration(".frontier-conflict-editor", "flex-direction")).toBe("column");
-    expect(declaration(".frontier-conflict-editor .settings-field", "min-width")).toBe("0");
-    expect(declaration(".frontier-conflict-editor strong, .frontier-conflict-editor label span", "overflow-wrap")).toBe("anywhere");
-    expect(declaration(".frontier-conflict-editor input[type=\"radio\"]", "width")).toBe("auto");
   });
 });

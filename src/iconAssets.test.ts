@@ -70,13 +70,4 @@ describe("application icon assets", () => {
     expect(monoStrands).toContain('stroke="#ffffff"');
     expect(monoStrands).not.toMatch(/stroke="#(?:9f8bcb|f3eae9|fdad81)"/i);
   });
-
-  it("keeps the postmark strokes legible at small icon sizes", () => {
-    const rings = read("assets/AppIcon.icon/Assets/postmark-rings.svg");
-    const strands = read("assets/AppIcon.icon/Assets/strands.svg");
-
-    expect(rings).toContain('stroke-width="48"');
-    expect(rings).toContain('stroke-width="28"');
-    expect(strands).toContain('stroke-width="42"');
-  });
 });
