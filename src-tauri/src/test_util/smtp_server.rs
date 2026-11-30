@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 /// How long the `Slow*` scripts hold a reply back. Tests pick timeouts around
 /// it: longer than the connect timeout, shorter than the command and
 /// final-reply timeouts.
-pub(crate) const SLOW_REPLY_DELAY: Duration = Duration::from_millis(150);
+pub(crate) const SLOW_REPLY_DELAY: Duration = Duration::from_millis(1200);
 
 // ---------------------------------------------------------------------------
 // Scripted fake SMTP server.

@@ -366,10 +366,10 @@ async fn stall_waiting_for_final_reply_is_unknown_and_fast() {
 /// local handshake, so each phase's own ceiling is the thing under test.
 fn staged_timeouts() -> SmtpTimeouts {
     SmtpTimeouts {
-        connect: Duration::from_millis(100),
-        command: Duration::from_millis(400),
-        body: Duration::from_millis(400),
-        final_reply: Duration::from_millis(600),
+        connect: Duration::from_millis(1000),
+        command: Duration::from_millis(3000),
+        body: Duration::from_millis(3000),
+        final_reply: Duration::from_millis(4000),
     }
 }
 

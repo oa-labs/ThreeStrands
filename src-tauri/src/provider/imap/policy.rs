@@ -1351,6 +1351,25 @@ mod tests {
         assert!(MAX_SEARCH_TARGET_MAILBOXES > 0);
         // The search deadline is a positive wall-clock budget.
         assert!(SEARCH_DEADLINE.as_millis() > 0);
+        // Limits whose literal value is the only guard. Changing one is a
+        // deliberate edit here too.
+        assert!(MAX_SMTP_ADDRESS_BYTES == 254); // RFC 5321 path cap
+        assert!(MAX_SMTP_RECIPIENTS == 100);
+        assert!(MAX_SMTP_REPLY_TEXT_BYTES == 512);
+        assert!(SMTP_PREPARE_RETRY_INTERVAL_MS == 60_000);
+        assert!(MAX_DNS_LABEL_BYTES == 63);
+        assert!(MAX_DNS_NAME_BYTES == 253);
+        assert!(MAX_SEARCH_TERMS == 16);
+        assert!(MAX_SEARCH_TERM_BYTES == 256);
+        assert!(MAX_SEARCH_QUERY_BYTES == 1024);
+        assert!(MAX_SEARCH_TARGET_MAILBOXES == 12);
+        assert!(MAX_SEARCH_ACQUIRE == 50);
+        assert!(SEARCH_DEADLINE.as_secs() == 20);
+        assert!(MAX_SEARCH_PINS == 2_000);
+        assert!(SEARCH_PIN_TTL == 30 * 24 * 60 * 60);
+        assert!(MAX_MESSAGE_ID_SEARCH_HITS == 64);
+        assert!(MAX_MAILBOX_NAME_BYTES == 1024);
+        assert!(MAX_FLAGS_PER_COMMAND == 64);
     };
 
     // Each limit is tested just below, exactly at, and just above the
