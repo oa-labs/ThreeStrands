@@ -140,6 +140,90 @@ fn prune_orphaned_message_metadata_removes_payloads_whose_message_is_gone() {
 }
 
 #[test]
+fn prune_orphaned_message_metadata_batches_large_cleanups_and_prunes_action_logs() {
+    let database = database();
+    clear_seed_threads(&database);
+    database
+        .upsert_thread(
+            "work@example.com",
+            &[message("live-msg", "t1", "2026-01-01T00:00:00Z", "body")],
+        )
+        .unwrap();
+    let orphan_count = ORPHAN_PRUNE_BATCH_SIZE + 25;
+    database
+        .with_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO sender_rules(id, account_id, match_kind, match_value, action, created_at)
+                 VALUES ('r1', 'work@example.com', 'address', 'a@example.com', 'mute', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO sender_rule_actions(account_id, message_id, rule_id, acted_at)
+                 VALUES ('work@example.com', 'live-msg', 'r1', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            for i in 0..orphan_count {
+                let id = format!("orphan-{i}");
+                tx.execute(
+                    "INSERT INTO message_metadata(id, payload) VALUES (?1, '{}')",
+                    [&id],
+                )?;
+                tx.execute(
+                    "INSERT INTO sender_rule_actions(account_id, message_id, rule_id, acted_at)
+                     VALUES ('work@example.com', ?1, 'r1', '2026-01-01T00:00:00Z')",
+                    [&id],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(
+        database.prune_orphaned_message_metadata().unwrap(),
+        orphan_count
+    );
+    assert!(database.message_metadata("live-msg").unwrap().is_some());
+    assert_eq!(database.prune_orphaned_message_metadata().unwrap(), 0);
+    let remaining_actions: i64 = database
+        .connection()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM sender_rule_actions", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(remaining_actions, 1);
+}
+
+#[test]
+fn prune_orphaned_message_metadata_skips_the_writer_lock_when_no_orphans_exist() {
+    let temp = TempDbPath::new();
+    let database = Database::open(&temp.path).unwrap();
+    clear_seed_threads(&database);
+    database
+        .upsert_thread(
+            "work@example.com",
+            &[message("live-msg", "t1", "2026-01-01T00:00:00Z", "body")],
+        )
+        .unwrap();
+
+    std::thread::scope(|scope| {
+        let writer = database.connection().unwrap();
+        let (finished, completion) = std::sync::mpsc::channel();
+        let database = &database;
+        let worker = scope.spawn(move || {
+            let removed = database.prune_orphaned_message_metadata().unwrap();
+            let _ = finished.send(removed);
+        });
+        let removed = completion
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("empty orphan prune should not wait on the writer lock");
+        assert_eq!(removed, 0);
+        drop(writer);
+        worker.join().unwrap();
+    });
+}
+
+#[test]
 fn pre_migration_backup_creates_a_versioned_snapshot_and_prunes_old_ones() {
     let temp = TempDbPath::new();
     // Opening already takes its own v0000 snapshot (this schema starts

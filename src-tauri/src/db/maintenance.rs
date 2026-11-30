@@ -7,6 +7,8 @@ use chrono::Utc;
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
+const ORPHAN_PRUNE_BATCH_SIZE: usize = 100;
+
 impl Database {
     /// Checkpoints and truncates the WAL file back down. Called from the
     /// periodic maintenance loop so a long-running session doesn't leave an
@@ -174,19 +176,62 @@ impl Database {
     /// Deletes raw payloads whose message is gone. Replacing or deleting a
     /// thread cascades to `messages` but not to `message_metadata`, nor to
     /// the log of messages a mute rule acted on, which is pruned alongside.
+    ///
+    /// Scans for orphan keys on the reader pool first so a pass with nothing to
+    /// prune never takes the writer lock, and deletes in bounded transactions so
+    /// large backlogs do not stall concurrent writers.
     pub fn prune_orphaned_message_metadata(&self) -> DbResult<usize> {
-        self.with_connection(|connection| {
-            connection.execute(
-                "DELETE FROM sender_rule_actions
-                 WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = sender_rule_actions.message_id)",
-                [],
-            )?;
-            Ok(connection.execute(
-                "DELETE FROM message_metadata
-                 WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = message_metadata.id)",
-                [],
-            )?)
-        })
+        let (orphaned_actions, orphaned_metadata): (Vec<(String, String)>, Vec<String>) =
+            self.with_read_connection(|connection| {
+                let mut actions_stmt = connection.prepare(
+                    "SELECT account_id, message_id FROM sender_rule_actions
+                     WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = sender_rule_actions.message_id)",
+                )?;
+                let actions = actions_stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                let mut metadata_stmt = connection.prepare(
+                    "SELECT id FROM message_metadata
+                     WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = message_metadata.id)",
+                )?;
+                let metadata = metadata_stmt
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                Ok((actions, metadata))
+            })?;
+
+        for chunk in orphaned_actions.chunks(ORPHAN_PRUNE_BATCH_SIZE) {
+            self.with_transaction(|transaction| {
+                let mut stmt = transaction.prepare(
+                    "DELETE FROM sender_rule_actions
+                     WHERE account_id = ?1 AND message_id = ?2
+                       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = sender_rule_actions.message_id)",
+                )?;
+                for (account_id, message_id) in chunk {
+                    stmt.execute(params![account_id, message_id])?;
+                }
+                Ok(())
+            })?;
+        }
+
+        let mut removed = 0usize;
+        for chunk in orphaned_metadata.chunks(ORPHAN_PRUNE_BATCH_SIZE) {
+            removed += self.with_transaction(|transaction| {
+                let mut stmt = transaction.prepare(
+                    "DELETE FROM message_metadata
+                     WHERE id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = message_metadata.id)",
+                )?;
+                let mut batch_removed = 0usize;
+                for id in chunk {
+                    batch_removed += stmt.execute([id])?;
+                }
+                Ok(batch_removed)
+            })?;
+        }
+        Ok(removed)
     }
 }
 

@@ -42,7 +42,7 @@ impl Database {
         filter: &str,
         params: impl rusqlite::Params,
     ) -> DbResult<Vec<OutboxItem>> {
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             let mut q = c.prepare(&format!(
                 "SELECT id,payload,state,deadline,error,provider_id,archive_on_send,schedule_json,last_attempt_at,sent_copy_state,sent_copy_error FROM outbox_messages {filter} ORDER BY rowid DESC"
             ))?;
@@ -83,7 +83,7 @@ impl Database {
         })
     }
     pub(crate) fn archive_on_send(&self, id: &str) -> DbResult<bool> {
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             Ok(c.query_row(
                 "SELECT archive_on_send FROM outbox_messages WHERE id=?1",
                 [id],
@@ -93,16 +93,12 @@ impl Database {
     }
     /// The prepared MIME of a queued send.
     pub(crate) fn outbox_raw(&self, id: &str) -> DbResult<Vec<u8>> {
-        self.with_connection(|c| {
-            Ok(
-                c.query_row("SELECT raw FROM outbox_messages WHERE id=?1", [id], |r| {
-                    r.get(0)
-                })?,
-            )
+        self.with_read_connection(|c| {
+            Ok(c.query_row("SELECT raw FROM outbox_raw WHERE id=?1", [id], |r| r.get(0))?)
         })
     }
     pub(crate) fn has_scheduled_sends(&self) -> DbResult<bool> {
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             Ok(c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM outbox_messages WHERE schedule_json IS NOT NULL)",
                 [],
@@ -111,7 +107,7 @@ impl Database {
         })
     }
     pub fn pending_undo(&self) -> DbResult<bool> {
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             Ok(c.query_row(
                 "SELECT count(*) FROM outbox_messages WHERE state='undo_pending' AND deadline>?1",
                 [unix_millis()],
@@ -139,7 +135,8 @@ impl Database {
                 return Err(DatabaseError::invalid("Draft changed while preparing send"));
             }
             Self::draft_left_drafts(tx, &d.id, unix_millis())?;
-            tx.execute("INSERT INTO outbox_messages(id,draft_id,revision,account,state,deadline,payload,raw,archive_on_send) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![item.id,d.id,revision,d.account,item.state,item.deadline,payload,raw,item.archive_on_send])?;
+            tx.execute("INSERT INTO outbox_messages(id,draft_id,revision,account,state,deadline,payload,archive_on_send) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![item.id,d.id,revision,d.account,item.state,item.deadline,payload,item.archive_on_send])?;
+            tx.execute("INSERT INTO outbox_raw(id, raw) VALUES (?1, ?2)", params![item.id, raw])?;
             Ok(())
         })
     }
@@ -377,7 +374,7 @@ impl Database {
 
     /// Accounts with a Sent-copy job due at `at`.
     pub(crate) fn sent_copy_job_accounts(&self, at: i64) -> DbResult<Vec<String>> {
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             let mut q = c.prepare(
                 "SELECT DISTINCT account FROM outbox_messages
                  WHERE sent_copy_state IN ('pending','verify') AND sent_copy_next_at <= ?1",
@@ -394,13 +391,14 @@ impl Database {
         limit: i64,
     ) -> DbResult<Vec<SentCopyJob>> {
         let available = serde_json::to_string(accounts).map_err(serialization_error)?;
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             let mut q = c.prepare(
-                "SELECT id, account, raw, sent_copy_state, sent_copy_attempts, \
-                 sent_copy_append_attempted FROM outbox_messages \
-                 WHERE sent_copy_state IN ('pending','verify') AND sent_copy_next_at <= ?1 \
-                 AND account IN (SELECT value FROM json_each(?3)) \
-                 ORDER BY sent_copy_next_at ASC, rowid ASC LIMIT ?2",
+                "SELECT o.id, o.account, r.raw, o.sent_copy_state, o.sent_copy_attempts, \
+                 o.sent_copy_append_attempted FROM outbox_messages o \
+                 JOIN outbox_raw r ON r.id = o.id \
+                 WHERE o.sent_copy_state IN ('pending','verify') AND o.sent_copy_next_at <= ?1 \
+                 AND o.account IN (SELECT value FROM json_each(?3)) \
+                 ORDER BY o.sent_copy_next_at ASC, o.rowid ASC LIMIT ?2",
             )?;
             let rows = q.query_map(params![at, limit, available], |r| {
                 Ok(SentCopyJob {

@@ -88,6 +88,7 @@ const MIGRATIONS: &[Migration] = &[
     (IMAP_BODY_CACHE_VERSION, to_v139),
     (140, to_v140),
     (141, to_v141),
+    (142, to_v142),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1629,6 +1630,41 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     Ok(())
 }
 
+/// Moves `outbox_messages.raw` out of the main outbox table so summary, due,
+/// and schedule-existence queries do not walk past MIME blob overflow pages on
+/// historical rows, and indexes `(state, deadline)` and scheduled rows.
+fn to_v142(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS outbox_raw (
+             id TEXT PRIMARY KEY REFERENCES outbox_messages(id) ON DELETE CASCADE,
+             raw BLOB NOT NULL
+         );",
+    )
+    .map_err(error)?;
+    let has_raw_column = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox_messages') WHERE name = 'raw')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(error)?;
+    if has_raw_column {
+        tx.execute_batch(
+            "INSERT OR REPLACE INTO outbox_raw(id, raw)
+                 SELECT id, raw FROM outbox_messages;
+             ALTER TABLE outbox_messages DROP COLUMN raw;",
+        )
+        .map_err(error)?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS outbox_due
+             ON outbox_messages(state, deadline);
+         CREATE INDEX IF NOT EXISTS outbox_scheduled
+             ON outbox_messages(id) WHERE schedule_json IS NOT NULL;",
+    )
+    .map_err(error)
+}
+
 /// Lets ingestion replace a thread's search row by rowid. `thread_search`
 /// keeps `thread_id` UNINDEXED, so `DELETE ... WHERE thread_id = ?` decodes
 /// every indexed conversation (bodies included) while the sync holds the
@@ -2826,6 +2862,9 @@ mod tests {
         "table:organizations",
         "table:mail_account_organizations",
         "index:mail_account_organizations_by_org",
+        "table:outbox_raw",
+        "index:outbox_due",
+        "index:outbox_scheduled",
     ];
 
     #[test]
@@ -4381,6 +4420,99 @@ mod tests {
                 .unwrap(),
             1,
             "a mapping goes with its thread"
+        );
+    }
+
+    #[test]
+    fn a_v141_database_moves_outbox_raw_and_adds_outbox_indexes() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(crate::schema::INITIAL_SCHEMA)
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "DROP INDEX IF EXISTS outbox_due;
+                 DROP INDEX IF EXISTS outbox_scheduled;
+                 DROP TABLE IF EXISTS outbox_raw;
+                 ALTER TABLE outbox_messages ADD COLUMN raw BLOB NOT NULL DEFAULT x'';
+                 INSERT INTO outbox_messages(
+                     id, draft_id, revision, account, state, deadline, payload, raw, schedule_json
+                 ) VALUES
+                     ('o-sent', 'd1', 1, 'a@example.com', 'sent', 100, '{}', x'48656c6c6f', NULL),
+                     ('o-sched', 'd2', 1, 'a@example.com', 'scheduled', 200, '{}', x'576f726c64', '{\"at\":200}');",
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 141).unwrap();
+        super::migrate(&mut connection).unwrap();
+
+        let has_raw_column: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox_messages') WHERE name = 'raw')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!has_raw_column, "v142 must drop raw from outbox_messages");
+
+        let sent_raw: Vec<u8> = connection
+            .query_row(
+                "SELECT raw FROM outbox_raw WHERE id = 'o-sent'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sent_raw, b"Hello");
+        let sched_raw: Vec<u8> = connection
+            .query_row(
+                "SELECT raw FROM outbox_raw WHERE id = 'o-sched'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sched_raw, b"World");
+
+        let due_plan: String = connection
+            .query_row(
+                "EXPLAIN QUERY PLAN
+                 SELECT id FROM outbox_messages
+                 WHERE deadline <= 150 AND state IN ('undo_pending','ready','scheduled','uncertain')",
+                [],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(due_plan.contains("outbox_due"), "due plan: {due_plan}");
+
+        let scheduled_plan: Vec<String> = connection
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT EXISTS(SELECT 1 FROM outbox_messages WHERE schedule_json IS NOT NULL)",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            scheduled_plan
+                .iter()
+                .any(|detail| detail.contains("outbox_scheduled")),
+            "scheduled plan: {scheduled_plan:?}"
+        );
+
+        connection
+            .execute("DELETE FROM outbox_messages WHERE id = 'o-sent'", [])
+            .unwrap();
+        let remaining_raw: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM outbox_raw WHERE id = 'o-sent'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            remaining_raw, 0,
+            "deleting an outbox row must cascade to outbox_raw"
         );
     }
 

@@ -239,6 +239,37 @@ fn last_finished_in_scope_conn(
     )?)
 }
 
+fn agent_run_active_conn(conn: &Connection, agent_id: AgentId) -> DbResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM inbox_agent_runs
+             WHERE agent_id = ?1 AND state IN ('queued', 'running')
+         )",
+        [agent_id.as_str()],
+        |r| r.get(0),
+    )?)
+}
+
+/// A scheduled agent is due when its interval has elapsed since its last
+/// finished run and it has no queued or running run that enqueueing would
+/// skip anyway.
+fn scheduled_config_due_conn(
+    conn: &Connection,
+    cfg: &InboxAgentConfig,
+    now: i64,
+) -> DbResult<bool> {
+    let Some(hours) = cfg.schedule_hours else {
+        return Ok(false);
+    };
+    if !cfg.enabled || agent_run_active_conn(conn, cfg.agent_id)? {
+        return Ok(false);
+    }
+    Ok(
+        last_finished_in_scope_conn(conn, cfg.agent_id, cfg.account_id.as_deref())?
+            .is_none_or(|last| last.saturating_add(hours.saturating_mul(3600)) <= now),
+    )
+}
+
 fn ensure_config_row(conn: &Connection, agent_id: AgentId, now: i64) -> DbResult<()> {
     let def = default_config(agent_id);
     conn.execute(
@@ -338,15 +369,7 @@ fn enqueue_run_conn(
             "Inbox assistants are paused. Resume them before running.",
         ));
     }
-    let already_active: bool = conn.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM inbox_agent_runs
-             WHERE agent_id = ?1 AND state IN ('queued', 'running')
-         )",
-        [agent_id.as_str()],
-        |r| r.get(0),
-    )?;
-    if already_active {
+    if agent_run_active_conn(conn, agent_id)? {
         return Ok(false);
     }
     let effective_ai = match ai_config {
@@ -698,22 +721,27 @@ impl Database {
     }
 
     pub(crate) fn enqueue_due_scheduled_inbox_agents(&self, now: i64) -> DbResult<()> {
+        let has_due = self.with_read_snapshot(|conn| {
+            if !runner_enabled_conn(conn)? {
+                return Ok(false);
+            }
+            for cfg in load_configs_conn(conn)? {
+                if scheduled_config_due_conn(conn, &cfg, now)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
+        if !has_due {
+            return Ok(());
+        }
         self.with_transaction(|conn| {
             if !runner_enabled_conn(conn)? {
                 return Ok(());
             }
             let configs = load_configs_conn(conn)?;
             for cfg in configs {
-                let Some(hours) = cfg.schedule_hours else {
-                    continue;
-                };
-                if !cfg.enabled {
-                    continue;
-                }
-                let due =
-                    last_finished_in_scope_conn(conn, cfg.agent_id, cfg.account_id.as_deref())?
-                        .is_none_or(|last| last.saturating_add(hours.saturating_mul(3600)) <= now);
-                if due {
+                if scheduled_config_due_conn(conn, &cfg, now)? {
                     let _ =
                         enqueue_run_conn(conn, cfg.agent_id, None, cfg.account_id.as_deref(), now)?;
                 }
@@ -727,6 +755,23 @@ impl Database {
         owner: &str,
         now: i64,
     ) -> DbResult<Option<(InboxAgentRun, Option<AiRunConfig>)>> {
+        let has_claimable = self.with_read_snapshot(|conn| {
+            if !runner_enabled_conn(conn)? {
+                return Ok(false);
+            }
+            Ok(conn.query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM inbox_agent_runs
+                     WHERE state = 'queued'
+                        OR (state = 'running' AND lease_until IS NOT NULL AND lease_until <= ?1)
+                 )",
+                [now],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })?;
+        if !has_claimable {
+            return Ok(None);
+        }
         self.with_transaction(|conn| {
             if !runner_enabled_conn(conn)? {
                 return Ok(None);
