@@ -236,6 +236,117 @@ fn mailbox_unread_counts_ignores_a_split_rule_from_a_different_account() {
     assert!(counts.splits.is_empty());
 }
 
+/// Seeds one inbox thread per entry, newest first, from `sender` on
+/// `account`, unread when asked.
+fn seed_inbox(database: &crate::db::Database, threads: &[(&str, &str, &str, bool)]) {
+    for (index, (account, thread_id, sender, unread)) in threads.iter().enumerate() {
+        let mut item = message(
+            &format!("{thread_id}-message"),
+            thread_id,
+            &format!("2026-01-{:02}T00:00:00Z", 28 - index),
+            "body",
+        );
+        item.from = (*sender).into();
+        if *unread {
+            item.labels.push("UNREAD".into());
+        }
+        database.upsert_thread(account, &[item]).unwrap();
+    }
+}
+
+#[test]
+fn list_threads_page_with_split_rules_pages_through_unclaimed_threads_in_order() {
+    let database = database();
+    clear_seed_threads(&database);
+    let claimed = "Team <team@product.example>";
+    let person = "person@example.com";
+    seed_inbox(
+        &database,
+        &[
+            ("work", "a", person, false),
+            ("work", "b", claimed, false),
+            ("home", "c", claimed, false),
+            ("work", "d", claimed, false),
+            ("work", "e", person, false),
+            ("work", "f", person, false),
+            ("work", "g", claimed, false),
+        ],
+    );
+    database
+        .create_split_inbox("Product", "domain", "product.example", "work")
+        .unwrap();
+
+    let ids = |page: &crate::models::ThreadPage| {
+        page.threads
+            .iter()
+            .map(|thread| thread.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let first = database.list_threads_page(None, 0, 2).unwrap();
+    assert_eq!(ids(&first), ["work:a", "home:c"]);
+    assert!(first.has_more);
+    let second = database.list_threads_page(None, 2, 2).unwrap();
+    assert_eq!(ids(&second), ["work:e", "work:f"]);
+    assert!(
+        !second.has_more,
+        "only a claimed thread follows the last unclaimed one"
+    );
+    assert!(database
+        .list_threads_page(None, 4, 2)
+        .unwrap()
+        .threads
+        .is_empty());
+
+    let work = database.list_threads_page(Some("work"), 1, 1).unwrap();
+    assert_eq!(ids(&work), ["work:e"]);
+    assert!(work.has_more);
+    let empty = database.list_threads_page(None, 0, 0).unwrap();
+    assert!(empty.threads.is_empty());
+    assert!(empty.has_more);
+}
+
+#[test]
+fn mailbox_unread_counts_count_only_unread_inbox_threads_with_and_without_rules() {
+    let database = database();
+    clear_seed_threads(&database);
+    let claimed = "Team <team@product.example>";
+    let person = "person@example.com";
+    seed_inbox(
+        &database,
+        &[
+            ("work", "a", person, true),
+            ("work", "b", claimed, true),
+            ("work", "c", claimed, false),
+            ("home", "d", claimed, true),
+            ("home", "e", person, false),
+        ],
+    );
+    let plain = database.mailbox_unread_counts(None).unwrap();
+    assert_eq!(plain.inbox, 3, "read threads never count");
+    assert!(plain.splits.is_empty());
+    assert_eq!(
+        database.mailbox_unread_counts(Some("home")).unwrap().inbox,
+        1
+    );
+
+    let split = database
+        .create_split_inbox("Product", "domain", "product.example", "work")
+        .unwrap();
+    let all = database.mailbox_unread_counts(None).unwrap();
+    assert_eq!(all.inbox, 2, "work:a and home:d, which no home rule claims");
+    assert_eq!(
+        all.splits.get(&split.id),
+        Some(&1),
+        "the read work:c is not counted"
+    );
+    let home = database.mailbox_unread_counts(Some("home")).unwrap();
+    assert_eq!(home.inbox, 1);
+    assert!(home.splits.is_empty());
+    let work = database.mailbox_unread_counts(Some("work")).unwrap();
+    assert_eq!(work.inbox, 1);
+    assert_eq!(work.splits.get(&split.id), Some(&1));
+}
+
 #[test]
 fn thread_summary_round_trips_through_get_thread() {
     let database = database();
