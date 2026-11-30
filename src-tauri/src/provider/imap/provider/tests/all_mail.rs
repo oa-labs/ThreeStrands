@@ -137,8 +137,21 @@ async fn old_all_mail_hits_are_searchable_pinned_and_deduplicated_with_bounded_b
         let server = mb.lock().unwrap();
         assert_eq!(
             server.counts("All Mail").1,
-            3,
-            "each archived body fetched once"
+            2,
+            "UID 3 is fetched during baseline and UIDs 1:2 are batched together on search acquire"
+        );
+        let all_mail_body_sets: Vec<String> = server
+            .fetch_log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(mailbox, cmd)| mailbox == "All Mail" && cmd.contains("BODY.PEEK[]"))
+            .map(|(_, cmd)| cmd.split_whitespace().nth(2).unwrap_or("").to_string())
+            .collect();
+        assert_eq!(
+            all_mail_body_sets,
+            vec!["3".to_string(), "1:2".to_string()],
+            "each archived body fetched once, and UID 4 reused from INBOX cache"
         );
         if native {
             assert!(server

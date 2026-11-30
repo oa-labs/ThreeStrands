@@ -34,6 +34,8 @@
 //! synthetic response, ready for the day the trait is backed by `imap-next`
 //! (which exposes attributes) — the swap stays local to the session impl.
 
+use std::collections::{HashMap, HashSet};
+
 #[cfg(test)]
 use super::identity::derive_message_id;
 use super::identity::IdentityInputs;
@@ -323,6 +325,17 @@ pub trait BodyFetcher: Send {
             None => BodyRead::Missing,
         })
     }
+
+    async fn read_batch_for_sync(
+        &mut self,
+        uids: &[u32],
+    ) -> Result<HashMap<u32, BodyRead>, ProviderError> {
+        let mut results = HashMap::with_capacity(uids.len());
+        for &uid in uids {
+            results.insert(uid, self.read_for_sync(uid).await?);
+        }
+        Ok(results)
+    }
 }
 
 /// The production [`BodyFetcher`]: `BODY.PEEK[]` over a real [`ImapSession`].
@@ -367,6 +380,61 @@ impl BodyFetcher for SessionBodyFetcher<'_> {
             Some(bytes) => BodyRead::Bytes(bytes.to_vec()),
             None => BodyRead::Missing,
         })
+    }
+
+    async fn read_batch_for_sync(
+        &mut self,
+        uids: &[u32],
+    ) -> Result<HashMap<u32, BodyRead>, ProviderError> {
+        if uids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        if uids.len() == 1 {
+            let uid = uids[0];
+            return Ok(HashMap::from([(uid, self.read_for_sync(uid).await?)]));
+        }
+
+        let set = policy::uid_ranges(uids);
+        let fetches = self.session.uid_fetch(&set, &BODY_ITEMS).await?;
+        let wanted: HashSet<u32> = uids.iter().copied().collect();
+        let mut out: HashMap<u32, BodyRead> = HashMap::with_capacity(wanted.len());
+        let mut omitted_uid_body = false;
+
+        for fetch in &fetches {
+            let Some(bytes) = fetch.body() else {
+                continue;
+            };
+            match fetch.uid {
+                Some(uid) if wanted.contains(&uid) => {
+                    out.entry(uid).or_insert_with(|| {
+                        if policy::check_raw_message_bytes(bytes.len()).is_err() {
+                            BodyRead::TooLarge(bytes.len())
+                        } else {
+                            BodyRead::Bytes(bytes.to_vec())
+                        }
+                    });
+                }
+                Some(_) => {}
+                None => {
+                    // Never guess which UID a UID-less response belongs to in a
+                    // multi-UID batch; fall back to single-UID fetches below.
+                    omitted_uid_body = true;
+                }
+            }
+        }
+
+        if omitted_uid_body && out.len() < wanted.len() {
+            for &uid in uids {
+                if !out.contains_key(&uid) {
+                    out.insert(uid, self.read_for_sync(uid).await?);
+                }
+            }
+        }
+
+        for &uid in uids {
+            out.entry(uid).or_insert(BodyRead::Missing);
+        }
+        Ok(out)
     }
 }
 
@@ -453,6 +521,7 @@ pub async fn resolve_and_cache_body(
 }
 
 /// What [`cache_body`] did with one uncached body.
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum CachedBody {
     /// Over the cache limit: the message syncs from its headers alone.
@@ -466,6 +535,7 @@ pub(super) enum CachedBody {
 /// the UID round using their headers. With `read_threading`, a stored body's
 /// threading headers come back too, so a sparse wire header block can be
 /// completed without reading the body back out of the cache.
+#[cfg(test)]
 pub(super) async fn cache_body(
     body_fetcher: &mut dyn BodyFetcher,
     cache: &BodyCache,
@@ -525,6 +595,134 @@ pub(super) async fn cache_body(
         // local TooLarge result is safe to skip.
         Err(error) => Err(error),
     }
+}
+
+/// One uncached message scheduled for batched body fetching during sync.
+pub(super) struct PendingBodyFetch<'a> {
+    pub uid: u32,
+    pub message_id: &'a str,
+    pub advertised_size: usize,
+    pub read_threading: bool,
+}
+
+/// Fetch and cache uncached bodies in size- and count-bounded batches.
+///
+/// Small and medium messages (`1..=BODY_BATCH_MAX_BYTES`) are grouped into
+/// pipelined `UID FETCH <set> BODY.PEEK[]` round trips and committed to the
+/// body cache in one transaction per batch. Large (`> BODY_BATCH_MAX_BYTES`)
+/// and unknown-size (`0`) messages fetch solo. Advertised-oversize messages
+/// (`> MAX_RAW_MESSAGE_BYTES`) are skipped before any wire fetch. Returns the
+/// stored message IDs and any in-memory threading headers requested via
+/// `read_threading`.
+pub(super) async fn cache_bodies(
+    body_fetcher: &mut dyn BodyFetcher,
+    cache: &BodyCache,
+    pending: &[PendingBodyFetch<'_>],
+    fetched_at: i64,
+) -> Result<
+    (
+        Vec<String>,
+        HashMap<String, super::rfc822::ThreadingHeaders>,
+    ),
+    ProviderError,
+> {
+    if pending.is_empty() {
+        return Ok((Vec::new(), HashMap::new()));
+    }
+
+    let mut eligible: Vec<&PendingBodyFetch<'_>> = Vec::with_capacity(pending.len());
+    for item in pending {
+        if policy::check_raw_message_bytes(item.advertised_size).is_err() {
+            log::warn!(
+                "imap sync: skipping body for {} (advertised {} bytes over cache limit)",
+                item.message_id,
+                item.advertised_size
+            );
+            continue;
+        }
+        eligible.push(item);
+    }
+    if eligible.is_empty() {
+        return Ok((Vec::new(), HashMap::new()));
+    }
+
+    let sizes: Vec<usize> = eligible.iter().map(|item| item.advertised_size).collect();
+    let batches = policy::plan_body_batches(
+        &sizes,
+        policy::BODY_BATCH_MAX_BYTES,
+        policy::BODY_BATCH_MAX_MESSAGES,
+    );
+
+    let mut stored_ids = Vec::with_capacity(eligible.len());
+    let mut threading_headers = HashMap::new();
+
+    for batch in batches {
+        let uids: Vec<u32> = batch.iter().map(|&idx| eligible[idx].uid).collect();
+        let mut reads = body_fetcher.read_batch_for_sync(&uids).await?;
+
+        let mut to_store: Vec<(String, Vec<u8>, bool)> = Vec::with_capacity(batch.len());
+        let mut missing_message_id: Option<String> = None;
+
+        for &idx in &batch {
+            let item = eligible[idx];
+            match reads.remove(&item.uid).unwrap_or(BodyRead::Missing) {
+                BodyRead::TooLarge(size) => {
+                    log::warn!(
+                        "imap sync: skipping body for {} ({size} bytes over cache limit)",
+                        item.message_id
+                    );
+                }
+                BodyRead::Bytes(raw) => {
+                    if policy::check_raw_message_bytes(raw.len()).is_err() {
+                        log::warn!(
+                            "imap sync: skipping body for {} ({} bytes over cache limit)",
+                            item.message_id,
+                            raw.len()
+                        );
+                        continue;
+                    }
+                    to_store.push((item.message_id.to_owned(), raw, item.read_threading));
+                }
+                BodyRead::Missing => {
+                    missing_message_id.get_or_insert_with(|| item.message_id.to_owned());
+                }
+            }
+        }
+
+        if !to_store.is_empty() {
+            let cache = cache.clone();
+            let (batch_ids, batch_threading) = crate::mail_work::run(move || {
+                let mut batch_threading = HashMap::new();
+                let mut batch_ids = Vec::with_capacity(to_store.len());
+                for (message_id, raw, read_threading) in &to_store {
+                    if *read_threading {
+                        batch_threading.insert(
+                            message_id.clone(),
+                            threading_headers_from_header_section(raw),
+                        );
+                    }
+                    batch_ids.push(message_id.clone());
+                }
+                let entries: Vec<(&str, &[u8], i64)> = to_store
+                    .iter()
+                    .map(|(message_id, raw, _)| (message_id.as_str(), raw.as_slice(), fetched_at))
+                    .collect();
+                cache.put_batch(&entries).map_err(db_to_provider)?;
+                Ok((batch_ids, batch_threading))
+            })
+            .await?;
+            stored_ids.extend(batch_ids);
+            threading_headers.extend(batch_threading);
+        }
+
+        if let Some(message_id) = missing_message_id {
+            return Err(ProviderError::TransientTransport(format!(
+                "no body returned for {message_id}; treating as a dropped fetch"
+            )));
+        }
+    }
+
+    Ok((stored_ids, threading_headers))
 }
 
 #[cfg(test)]
@@ -1087,6 +1285,227 @@ mod tests {
         assert!(mine.get("imap:other@example.com:x").unwrap().is_none());
         assert_eq!(mine.total_size().unwrap(), 0);
         assert_eq!(theirs.total_size().unwrap(), 6);
+    }
+
+    #[tokio::test]
+    async fn session_read_batch_for_sync_handles_out_of_order_unsolicited_oversize_and_missing() {
+        let body1 = "Subject: One\r\n\r\none";
+        let body2 = "Subject: Two\r\n\r\ntwo";
+        let body_unsolicited = "Subject: Extra\r\n\r\nextra";
+        let huge = "x".repeat(policy::MAX_RAW_FETCH_BYTES);
+        let response = format!(
+            concat!(
+                "* 99 FETCH (UID 99 BODY[]<0> {{{u_len}}}\r\n{u_body})\r\n",
+                "* 5 FETCH (UID 5 FLAGS (\\Seen))\r\n",
+                "* 5 FETCH (UID 5 BODY[]<0> {{{b5_len}}}\r\n{b5})\r\n",
+                "* 1 FETCH (UID 1 BODY[]<0> {{{b1_len}}}\r\n{b1})\r\n",
+                "* 2 FETCH (UID 2 BODY[]<0> {{{huge_len}}}\r\n{huge})\r\n",
+                "{{tag}} OK done\r\n",
+            ),
+            u_len = body_unsolicited.len(),
+            u_body = body_unsolicited,
+            b5_len = body2.len(),
+            b5 = body2,
+            b1_len = body1.len(),
+            b1 = body1,
+            huge_len = huge.len(),
+            huge = huge,
+        );
+        drop(huge);
+
+        let (mut session, server) = scripted_session(vec![(
+            format!("UID FETCH 1:2,5,8 {}", BODY_ITEMS.as_str()),
+            response,
+        )])
+        .await;
+        let mut fetcher = SessionBodyFetcher {
+            session: &mut session,
+        };
+        let mut results = fetcher.read_batch_for_sync(&[1, 2, 5, 8]).await.unwrap();
+        server.await.unwrap();
+
+        assert!(
+            matches!(results.remove(&1), Some(BodyRead::Bytes(raw)) if raw == body1.as_bytes())
+        );
+        assert!(matches!(
+            results.remove(&2),
+            Some(BodyRead::TooLarge(size)) if size == policy::MAX_RAW_FETCH_BYTES
+        ));
+        assert!(
+            matches!(results.remove(&5), Some(BodyRead::Bytes(raw)) if raw == body2.as_bytes())
+        );
+        assert!(matches!(results.remove(&8), Some(BodyRead::Missing)));
+        assert!(results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_read_batch_for_sync_falls_back_when_uid_is_omitted() {
+        let body1 = "Subject: One\r\n\r\none";
+        let body2 = "Subject: Two\r\n\r\ntwo";
+        let (mut session, server) = scripted_session(vec![
+            (
+                format!("UID FETCH 1:2 {}", BODY_ITEMS.as_str()),
+                format!(
+                    "* 1 FETCH (BODY[]<0> {{{}}}\r\n{body1})\r\n{{tag}} OK done\r\n",
+                    body1.len()
+                ),
+            ),
+            (
+                format!("UID FETCH 1 {}", BODY_ITEMS.as_str()),
+                format!(
+                    "* 1 FETCH (BODY[]<0> {{{}}}\r\n{body1})\r\n{{tag}} OK done\r\n",
+                    body1.len()
+                ),
+            ),
+            (
+                format!("UID FETCH 2 {}", BODY_ITEMS.as_str()),
+                format!(
+                    "* 2 FETCH (BODY[]<0> {{{}}}\r\n{body2})\r\n{{tag}} OK done\r\n",
+                    body2.len()
+                ),
+            ),
+        ])
+        .await;
+        let mut fetcher = SessionBodyFetcher {
+            session: &mut session,
+        };
+        let mut results = fetcher.read_batch_for_sync(&[1, 2]).await.unwrap();
+        server.await.unwrap();
+
+        assert!(
+            matches!(results.remove(&1), Some(BodyRead::Bytes(raw)) if raw == body1.as_bytes())
+        );
+        assert!(
+            matches!(results.remove(&2), Some(BodyRead::Bytes(raw)) if raw == body2.as_bytes())
+        );
+    }
+
+    #[tokio::test]
+    async fn cache_bodies_skips_oversize_extracts_threading_and_errors_on_missing() {
+        struct MapFetcher {
+            responses: HashMap<u32, BodyRead>,
+            batch_calls: Vec<Vec<u32>>,
+        }
+
+        #[async_trait]
+        impl BodyFetcher for MapFetcher {
+            async fn fetch_raw_body(
+                &mut self,
+                _uid: u32,
+            ) -> Result<Option<Vec<u8>>, ProviderError> {
+                unreachable!("cache_bodies uses read_batch_for_sync")
+            }
+
+            async fn read_batch_for_sync(
+                &mut self,
+                uids: &[u32],
+            ) -> Result<HashMap<u32, BodyRead>, ProviderError> {
+                self.batch_calls.push(uids.to_vec());
+                let mut out = HashMap::new();
+                for &uid in uids {
+                    if let Some(read) = self.responses.remove(&uid) {
+                        out.insert(uid, read);
+                    }
+                }
+                Ok(out)
+            }
+        }
+
+        let store = store();
+        let cache = BodyCache::new(store.clone());
+
+        // Advertised oversize (UID 4) is skipped without reaching the fetcher.
+        // UID 2 has understated oversize (BodyRead::TooLarge) and is skipped without failing.
+        // UID 1 and UID 3 are valid; UID 1 requests threading header parsing.
+        let mut responses = HashMap::new();
+        responses.insert(
+            1,
+            BodyRead::Bytes(
+                b"Message-ID: <1@x>\r\nIn-Reply-To: <0@x>\r\nReferences: <0@x>\r\n\r\nbody1"
+                    .to_vec(),
+            ),
+        );
+        responses.insert(2, BodyRead::TooLarge(policy::MAX_RAW_FETCH_BYTES));
+        responses.insert(
+            3,
+            BodyRead::Bytes(b"Message-ID: <3@x>\r\n\r\nbody3".to_vec()),
+        );
+
+        let mut fetcher = MapFetcher {
+            responses,
+            batch_calls: Vec::new(),
+        };
+        let pending = vec![
+            PendingBodyFetch {
+                uid: 1,
+                message_id: "id-1",
+                advertised_size: 100,
+                read_threading: true,
+            },
+            PendingBodyFetch {
+                uid: 2,
+                message_id: "id-2",
+                advertised_size: 100,
+                read_threading: false,
+            },
+            PendingBodyFetch {
+                uid: 3,
+                message_id: "id-3",
+                advertised_size: 100,
+                read_threading: false,
+            },
+            PendingBodyFetch {
+                uid: 4,
+                message_id: "id-4",
+                advertised_size: policy::MAX_RAW_MESSAGE_BYTES + 1,
+                read_threading: false,
+            },
+        ];
+
+        let (stored, threading) = cache_bodies(&mut fetcher, &cache, &pending, 77)
+            .await
+            .unwrap();
+        assert_eq!(fetcher.batch_calls, vec![vec![1, 2, 3]]);
+        assert_eq!(stored, vec!["id-1".to_string(), "id-3".to_string()]);
+        assert_eq!(threading.len(), 1);
+        assert_eq!(threading["id-1"].in_reply_to.as_deref(), Some("<0@x>"));
+        assert!(cache.contains("id-1").unwrap());
+        assert!(!cache.contains("id-2").unwrap());
+        assert!(cache.contains("id-3").unwrap());
+        assert!(!cache.contains("id-4").unwrap());
+
+        // Partial missing in a batch still caches valid bodies received in that batch,
+        // then returns TransientTransport so the sync round rolls back and retries.
+        let mut partial_responses = HashMap::new();
+        partial_responses.insert(
+            5,
+            BodyRead::Bytes(b"Message-ID: <5@x>\r\n\r\nbody5".to_vec()),
+        );
+        partial_responses.insert(6, BodyRead::Missing);
+        let mut partial_fetcher = MapFetcher {
+            responses: partial_responses,
+            batch_calls: Vec::new(),
+        };
+        let partial_pending = vec![
+            PendingBodyFetch {
+                uid: 5,
+                message_id: "id-5",
+                advertised_size: 50,
+                read_threading: false,
+            },
+            PendingBodyFetch {
+                uid: 6,
+                message_id: "id-6",
+                advertised_size: 50,
+                read_threading: false,
+            },
+        ];
+        let err = cache_bodies(&mut partial_fetcher, &cache, &partial_pending, 88)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ProviderError::TransientTransport(_)));
+        assert!(cache.contains("id-5").unwrap());
+        assert!(!cache.contains("id-6").unwrap());
     }
 
     // Optional live coverage against the Dovecot test container. GATED on

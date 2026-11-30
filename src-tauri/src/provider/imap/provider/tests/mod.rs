@@ -367,18 +367,6 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                         reply(&mut server, &format!("{tag} NO {text}\r\n")).await;
                         continue;
                     }
-                    if let Some(limit) = folder.fail_after_body_fetches {
-                        if body_fetches >= limit {
-                            let uid = parse_uid_set(rest, folder).first().copied().unwrap_or(0);
-                            reply(
-                                &mut server,
-                                &format!("* 1 FETCH (UID {uid} BODY[]<0> {{4096}}\r\n"),
-                            )
-                            .await;
-                            break;
-                        }
-                    }
-                    body_fetches += 1;
                 }
                 let flags_only = !wants_body && !is_identity;
                 let wants_gmail_id = upper.contains("X-GM-MSGID");
@@ -392,10 +380,24 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 }
                 let set = parse_uid_set(rest, folder);
                 let mut out = String::new();
+                let mut dropped = false;
                 for (seq, uid) in set.iter().enumerate() {
                     if let Some(message) = folder.messages.iter().find(|m| &m.uid == uid) {
                         if changed_since.is_some_and(|since| message.modseq <= since) {
                             continue;
+                        }
+                        if wants_body {
+                            if let Some(limit) = folder.fail_after_body_fetches {
+                                if body_fetches >= limit {
+                                    out.push_str(&format!(
+                                        "* {} FETCH (UID {uid} BODY[]<0> {{4096}}\r\n",
+                                        seq + 1
+                                    ));
+                                    dropped = true;
+                                    break;
+                                }
+                            }
+                            body_fetches += 1;
                         }
                         out.push_str(&fetch_response(
                             seq as u32 + 1,
@@ -407,6 +409,10 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                             changed_since.is_some(),
                         ));
                     }
+                }
+                if dropped {
+                    reply(&mut server, &out).await;
+                    break;
                 }
                 out.push_str(&format!("{tag} OK done\r\n"));
                 reply(&mut server, &out).await;
@@ -1680,7 +1686,7 @@ async fn a_fetched_body_threads_a_reply_when_the_wire_header_block_is_sparse() {
         Some(root.as_str()),
         "the reply joins its parent from the fetched body's headers"
     );
-    assert_eq!(server.lock().unwrap().counts("INBOX").1, 2);
+    assert_eq!(server.lock().unwrap().counts("INBOX").1, 1);
 }
 
 #[tokio::test]
@@ -1744,7 +1750,7 @@ async fn a_hot_uid_chunk_threads_from_the_header_pass_without_reading_raw_bodies
             .as_deref(),
         Some(root.as_str())
     );
-    assert_eq!(server.lock().unwrap().counts("INBOX").1, 2);
+    assert_eq!(server.lock().unwrap().counts("INBOX").1, 1);
     assert!(
         provider.cache.get(&locations[0].message_id).is_err(),
         "raw body reads are blocked by the test"
@@ -5408,4 +5414,177 @@ async fn snoozed_mail_recovers_by_message_reference_after_locations_are_lost() {
         .unwrap()
         .iter()
         .all(|item| item.state == "active"));
+}
+
+#[tokio::test]
+async fn inbox_sync_batches_small_bodies_by_count_limit() {
+    let total = policy::BODY_BATCH_MAX_MESSAGES + 5;
+    let mut mb = FakeMailbox::new(100);
+    for i in 1..=total {
+        mb.add(
+            &[],
+            &message(&format!("<batch-{i}@x>"), &format!("Subject {i}"), ""),
+        );
+    }
+    let mailbox = Arc::new(Mutex::new(mb));
+    let (provider, store) = provider_with(mailbox.clone());
+
+    provider.inbox_baseline().await.unwrap();
+
+    let locations = store.locations_in_mailbox("INBOX").unwrap();
+    assert_eq!(locations.len(), total);
+    for location in &locations {
+        assert!(provider.cache.contains(&location.message_id).unwrap());
+    }
+
+    let server = mailbox.lock().unwrap();
+    assert_eq!(server.counts("INBOX").1, 2);
+    let body_commands: Vec<String> = server
+        .fetch_log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(mailbox, cmd)| mailbox == "INBOX" && cmd.contains("BODY.PEEK[]"))
+        .map(|(_, cmd)| cmd.clone())
+        .collect();
+    assert_eq!(body_commands.len(), 2);
+    assert!(
+        body_commands[0].starts_with(&format!("UID FETCH 1:{} ", policy::BODY_BATCH_MAX_MESSAGES))
+    );
+    assert!(body_commands[1].starts_with(&format!(
+        "UID FETCH {}:{} ",
+        policy::BODY_BATCH_MAX_MESSAGES + 1,
+        total
+    )));
+}
+
+#[tokio::test]
+async fn inbox_sync_batches_by_size_isolates_large_and_unknown_and_skips_cached_or_oversize() {
+    let mut mb = FakeMailbox::new(100);
+    let half_limit = policy::BODY_BATCH_MAX_BYTES / 2;
+    let uid1_small = mb.add_sized(&[], &message("<b1@x>", "Small 1", ""), Some(1_000));
+    let _uid2_cached = mb.add_sized(&[], &message("<b2@x>", "Cached", ""), Some(1_000));
+    let uid3_unknown = mb.add_sized(&[], &message("<b3@x>", "Unknown", ""), Some(0));
+    let uid4_large = mb.add_sized(
+        &[],
+        &message("<b4@x>", "Large", ""),
+        Some(policy::BODY_BATCH_MAX_BYTES + 1),
+    );
+    let uid5_oversize = mb.add_sized(
+        &[],
+        &message("<b5@x>", "Oversize", ""),
+        Some(policy::MAX_RAW_MESSAGE_BYTES + 1),
+    );
+    let uid6_med1 = mb.add_sized(&[], &message("<b6@x>", "Med 1", ""), Some(half_limit));
+    let uid7_med2 = mb.add_sized(&[], &message("<b7@x>", "Med 2", ""), Some(half_limit + 1));
+
+    let mailbox = Arc::new(Mutex::new(mb));
+    let (provider, store) = provider_with(mailbox.clone());
+
+    // Pre-cache uid2_cached with its derived stable ID so sync skips fetching it.
+    let cached_inputs = IdentityInputs {
+        message_id: Some("<b2@x>".into()),
+        date: Some("Mon, 06 Oct 2025 09:00:00 +0000".into()),
+        from: Some("alice@example.com".into()),
+        subject: Some("Cached".into()),
+        rfc822_size: 1_000,
+        ..Default::default()
+    };
+    let cached_id = super::super::identity::derive_message_id(store.account_id(), &cached_inputs);
+    provider.cache.put(&cached_id, b"pre-cached", 1).unwrap();
+
+    provider.inbox_baseline().await.unwrap();
+
+    let server = mailbox.lock().unwrap();
+    let body_sets: Vec<String> = server
+        .fetch_log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(mailbox, cmd)| mailbox == "INBOX" && cmd.contains("BODY.PEEK[]"))
+        .map(|(_, cmd)| cmd.split_whitespace().nth(2).unwrap_or("").to_string())
+        .collect();
+    // Batch 1: uid1_small (1000) + uid6_med1 (half_limit) <= 4 MiB.
+    // Batch 2: uid7_med2 (half_limit + 1) cannot fit with uid1 + uid6.
+    // Solo at end: uid3_unknown (size 0), uid4_large (> 4 MiB).
+    // Skipped: uid2_cached, uid5_oversize (> MAX_RAW_MESSAGE_BYTES).
+    assert_eq!(
+        body_sets,
+        vec![
+            format!("{uid1_small},{uid6_med1}"),
+            format!("{uid7_med2}"),
+            format!("{uid3_unknown}"),
+            format!("{uid4_large}"),
+        ]
+    );
+    drop(server);
+
+    // Pre-cached body untouched; oversize skipped; all other 5 cached.
+    assert_eq!(
+        provider.cache.get(&cached_id).unwrap().unwrap().fetched_at,
+        1
+    );
+    for uid in [uid1_small, uid3_unknown, uid4_large, uid6_med1, uid7_med2] {
+        let id = store
+            .location_message_id("INBOX", 100, uid as i64)
+            .unwrap()
+            .unwrap();
+        assert!(provider.cache.contains(&id).unwrap(), "uid {uid} cached");
+    }
+    let oversize_id = store
+        .location_message_id("INBOX", 100, uid5_oversize as i64)
+        .unwrap()
+        .unwrap();
+    assert!(!provider.cache.contains(&oversize_id).unwrap());
+}
+
+#[tokio::test]
+async fn duplicate_message_id_in_same_chunk_fetches_body_once_and_threads_both() {
+    let mut mb = FakeMailbox::new(100);
+    mb.add(&[], &message("<root@dup>", "Root", ""));
+    let reply = message(
+        "<dup-reply@dup>",
+        "Reply",
+        "In-Reply-To: <root@dup>\r\nReferences: <root@dup>\r\n",
+    );
+    let uid_copy1 = mb.add(&[], &reply);
+    let uid_copy2 = mb.add(&[], &reply);
+    mb.inbox().messages[uid_copy1 as usize - 1].sparse_wire_headers = true;
+    mb.inbox().messages[uid_copy2 as usize - 1].sparse_wire_headers = true;
+
+    let mailbox = Arc::new(Mutex::new(mb));
+    let (provider, store) = provider_with(mailbox.clone());
+
+    provider.inbox_baseline().await.unwrap();
+
+    // All 3 UIDs exist, but the duplicate message_id only fetches its body once:
+    // 1 batched UID FETCH for [1, uid_copy1] (skipping uid_copy2).
+    let server = mailbox.lock().unwrap();
+    assert_eq!(server.counts("INBOX").1, 1);
+    let body_cmds: Vec<String> = server
+        .fetch_log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(mailbox, cmd)| mailbox == "INBOX" && cmd.contains("BODY.PEEK[]"))
+        .map(|(_, cmd)| cmd.clone())
+        .collect();
+    assert_eq!(body_cmds.len(), 1);
+    assert!(body_cmds[0].starts_with(&format!("UID FETCH 1:{uid_copy1} ")));
+    drop(server);
+
+    let root_id = store.location_message_id("INBOX", 100, 1).unwrap().unwrap();
+    let copy1_id = store
+        .location_message_id("INBOX", 100, uid_copy1 as i64)
+        .unwrap()
+        .unwrap();
+    let copy2_id = store
+        .location_message_id("INBOX", 100, uid_copy2 as i64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(copy1_id, copy2_id);
+    assert_eq!(
+        store.thread_of_message(&copy1_id).unwrap(),
+        store.thread_of_message(&root_id).unwrap()
+    );
 }
