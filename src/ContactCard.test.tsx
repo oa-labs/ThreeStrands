@@ -5,11 +5,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { ContactCard, useContactLookup } from "./ContactCard";
 import { mailClient } from "./data/client";
 import type { ContactProfile } from "./domain";
+import { contactProfile } from "./test/contactProfile";
 
 vi.mock("./data/client",()=>({mailClient:{getContactProfile:vi.fn(),resolveContactIds:vi.fn(),saveContactProfile:vi.fn(),contactActivity:vi.fn()}}));
 vi.mock("@tauri-apps/plugin-opener",()=>({openUrl:vi.fn()}));
 
-const bob:ContactProfile={id:"contact:bob@example.com",displayName:"Bob Lee",role:null,company:"Acme",location:null,bio:null,notes:null,links:[],photoData:null,favorite:false,addresses:["bob@example.com"],sentCount:1,receivedCount:1,lastInteractedAt:null,birthday:null,keepInTouch:{intervalDays:null,startedAt:null,snoozedUntil:null,snoozedAt:null,lastTouchAt:null},keepInTouchDueAt:null};
+const bob:ContactProfile=contactProfile({id:"contact:bob@example.com",displayName:"Bob Lee",company:"Acme",addresses:["bob@example.com"],sentCount:1,receivedCount:1});
 
 /** Hosts the card the way its callers do: saved profiles and errors flow back in. */
 function Host({ initial, onOpenContact = vi.fn(), facts = [] }: { initial: ContactProfile | null; onOpenContact?: (id: string) => void; facts?: string[] }) {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { mailClient } from "./data/client";
 import { DEMO_ACCOUNT_ID } from "./data/demoClient";
+import { installTauriInternals } from "./test/tauriInternals";
 
 // Isolated in its own file (like App.settingsImport.test.tsx) because it puts
 // the app in "real Tauri" mode via `__TAURI_INTERNALS__`, which would
@@ -14,14 +15,7 @@ describe("background unread count updates", () => {
 
   beforeEach(() => {
     localStorage.clear();
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      configurable: true,
-      value: {
-        transformCallback,
-        unregisterCallback: vi.fn(),
-        invoke,
-      },
-    });
+    installTauriInternals({ transformCallback, unregisterCallback: vi.fn(), invoke });
     Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
       configurable: true,
       value: { unregisterListener: vi.fn() },

@@ -8,6 +8,7 @@ import type { Account } from "./domain";
 import { queuePortablePreferences } from "./syncedPreferences";
 import { WritingProfileSettings } from "./WritingProfileSettings";
 import { WRITING_PROFILE_LIMITS, readWritingProfiles, resetWritingProfilesForTests, setWritingProfile } from "./writingProfiles";
+import { installTauriInternals } from "./test/tauriInternals";
 
 describe("Writing profile settings", () => {
   const accounts = [
@@ -18,7 +19,7 @@ describe("Writing profile settings", () => {
     localStorage.clear();
     resetWritingProfilesForTests();
     vi.clearAllMocks();
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    installTauriInternals();
     vi.mocked(invoke).mockResolvedValue(undefined);
   });
   afterEach(cleanup);

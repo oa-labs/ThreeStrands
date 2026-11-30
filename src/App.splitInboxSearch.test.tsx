@@ -7,6 +7,7 @@ import { RECENT_SEARCHES_KEY } from "./recentSearches";
 import { saveSearch, SAVED_SEARCHES_KEY } from "./savedSearches";
 import { REMOTE_SEARCH_DELAY_MS } from "./useMailboxThreads";
 import { announceAppUpdate } from "./UpdateNotice";
+import { selectFolder, withWorkAccount } from "./test/appHarness";
 
 // Server search starts only after the query holds still. Tests that wait for it
 // run on advanceable fake timers and move the clock past that pause.
@@ -18,11 +19,6 @@ async function advancePastServerSearchDelay() {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_DELAY_MS + 200);
   });
-}
-
-function selectFolder(name: string) {
-  fireEvent.click(screen.getByRole("button", { name: /Choose folder, current folder/ }));
-  fireEvent.click(within(screen.getByRole("group", { name: "Folders" })).getByRole("button", { name }));
 }
 
 describe("split inbox search shortcuts", () => {
@@ -128,10 +124,7 @@ describe("split inbox search shortcuts", () => {
     ["work@example.com", true],
     [null, false],
   ] as const)("reopens a saved search in scope %s after account navigation restores its tab", async (accountId, inboxOnly) => {
-    const [primary] = await mailClient.listAccounts();
-    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([
-      primary!, { ...primary!, email: "work@example.com", displayName: "Work", sortOrder: 1 },
-    ]);
+    await withWorkAccount();
     vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([{
       id: "work-split", name: "Work split", matchKind: "pattern", matchValue: "sender@example.com", sortOrder: 0,
       createdAt: "2026-03-01T00:00:00Z", accountId: "work@example.com",
@@ -272,11 +265,7 @@ describe("split inbox search shortcuts", () => {
   });
 
   it("restores each account's last folder after keyboard and mouse account switches", async () => {
-    const [primary] = await mailClient.listAccounts();
-    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([
-      primary!,
-      { ...primary!, email: "work@example.com", displayName: "Work", color: "#34A853", sortOrder: 1 },
-    ]);
+    await withWorkAccount({ color: "#34A853" });
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
 
     render(<App />);

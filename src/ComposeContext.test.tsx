@@ -8,6 +8,8 @@ import { offersFindTimes, searchedRange, SLOTS_PER_DAY } from "./scheduling";
 import { saveAiProvider } from "./aiSettings";
 import type { Draft } from "./correspondence";
 import type { Account, AvailabilityPreferences, ContactActivity, ContactProfile, ContactSuggestion } from "./domain";
+import { contactProfile } from "./test/contactProfile";
+import { baseDraft } from "./test/draftFixture";
 
 vi.mock("./data/client", () => ({ mailClient: {
   listContactSuggestions: vi.fn(), resolveContactIds: vi.fn(), getContactProfile: vi.fn(), contactActivity: vi.fn(),
@@ -16,11 +18,7 @@ vi.mock("./data/client", () => ({ mailClient: {
 } }));
 
 const accounts = [{ email: "me@acme.com" }, { email: "me@gmail.com" }] as Account[];
-const draft: Draft = {
-  id: "draft-1", revision: 0, account: "me@acme.com", mode: "new",
-  sourceId: null, threadId: null, replyId: null, references: [],
-  to: "", cc: "", bcc: "", subject: "Planning", body: "", attachments: [], updatedAt: 0,
-};
+const draft: Draft = baseDraft({ account: "me@acme.com", subject: "Planning" });
 const preferences: AvailabilityPreferences = {
   timeZone: "UTC",
   workingWindows: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, start: "09:00", end: "17:00" })),
@@ -28,12 +26,10 @@ const preferences: AvailabilityPreferences = {
   slotIncrementMinutes: 30,
   driveTimeBufferMinutes: 0,
 };
-const ann: ContactProfile = {
-  id: "contact:ann", displayName: "Ann Lee", role: "CTO", company: "Partner Co", location: null, bio: null,
-  notes: "Prefers short emails", links: [], photoData: null, favorite: false, addresses: ["ann@partner.com"],
-  sentCount: 4, receivedCount: 6, lastInteractedAt: null, birthday: null,
-  keepInTouch: { intervalDays: null, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null }, keepInTouchDueAt: null,
-};
+const ann: ContactProfile = contactProfile({
+  id: "contact:ann", displayName: "Ann Lee", role: "CTO", company: "Partner Co",
+  notes: "Prefers short emails", addresses: ["ann@partner.com"], sentCount: 4, receivedCount: 6,
+});
 const activity: ContactActivity = { sentCount: 4, receivedCount: 6, threadCount: 3, firstAt: "2025-02-01T00:00:00Z", lastSentAt: "2026-09-20T00:00:00Z", recentReceivedAt: [] };
 const known = (email: string, sentCount: number, displayName: string | null = null): ContactSuggestion =>
   ({ email, displayName, sentCount, receivedCount: 1, lastInteractedAt: "2026-09-01T00:00:00Z", pinned: false });

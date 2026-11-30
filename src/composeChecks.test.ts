@@ -12,12 +12,9 @@ import {
   type KnownCorrespondents,
 } from "./composeChecks";
 import type { ContactGroupRecipients, ContactSuggestion } from "./domain";
+import { baseDraft } from "./test/draftFixture";
 
-const base: Draft = {
-  id: "draft-1", revision: 0, account: "me@acme.com", mode: "new",
-  sourceId: null, threadId: null, replyId: null, references: [],
-  to: "", cc: "", bcc: "", subject: "Plans", body: "", attachments: [], updatedAt: 0,
-};
+const base: Draft = baseDraft({ account: "me@acme.com", subject: "Plans" });
 const draft = (overrides: Partial<Draft>): Draft => ({ ...base, ...overrides });
 const suggestion = (email: string, sentCount: number, receivedCount = 0, displayName: string | null = null, pinned = false): ContactSuggestion =>
   ({ email, displayName, sentCount, receivedCount, lastInteractedAt: "2026-09-01T00:00:00Z", pinned });

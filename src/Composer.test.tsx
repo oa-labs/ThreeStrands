@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createRef } from "react";
 import DOMPurify from "dompurify";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer, type ComposerHandle } from "./Composer";
 import type { Draft, OutboxItem } from "./correspondence";
 import { mailClient } from "./data/client";
-import type { Account, Snippet } from "./domain";
+import type { Account } from "./domain";
 import { draftSignatureSnapshot, sanitizeSignatureHtml, signatureBody, type SignatureState } from "./signatures";
 import {
   clearAiApiKey,
@@ -18,24 +18,10 @@ import {
   setAiApiKey,
 } from "./aiSettings";
 import { readStylesheet } from "./test/readStylesheet";
+import { baseDraft } from "./test/draftFixture";
+import { composerProps, renderComposer as renderComposerWith } from "./test/composerHarness";
 
-const draft: Draft = {
-  id: "draft-1",
-  revision: 0,
-  account: "first@example.com",
-  mode: "new",
-  sourceId: null,
-  threadId: null,
-  replyId: null,
-  references: [],
-  to: "",
-  cc: "",
-  bcc: "",
-  subject: "",
-  body: "",
-  attachments: [],
-  updatedAt: 0,
-};
+const draft: Draft = baseDraft({ id: "draft-1", account: "first@example.com" });
 
 const accounts: Account[] = ["first@example.com", "second@example.com"].map((email, sortOrder) => ({
   email,
@@ -50,12 +36,8 @@ const accounts: Account[] = ["first@example.com", "second@example.com"].map((ema
   onThisDevice: true,
 }));
 
-const snippetProps = {
-  snippets: [] as Snippet[],
-  onCreateSnippet: vi.fn(),
-  onUpdateSnippet: vi.fn(),
-  onDeleteSnippet: vi.fn(),
-};
+/** Renders a Composer on this file's two connected accounts; `props` overrides any default. */
+const renderComposer = (props: Parameters<typeof renderComposerWith>[0]) => renderComposerWith({ accounts, ...props });
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -75,7 +57,7 @@ describe("Composer signatures", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
   it.each(["new", "reply", "replyAll", "forward"] as const)("keeps signature management below the editor without changing the %s draft", async (mode) => {
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={{ ...draft, mode, body: "Keep this message", signature: draftSignatureSnapshot(full, true) }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: { ...draft, mode, body: "Keep this message", signature: draftSignatureSnapshot(full, true) }, signatures });
     const picker = screen.getByRole("combobox", { name: "Signature" });
     const body = screen.getByRole("textbox", { name: "Message Body" });
     expect(body.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -93,7 +75,7 @@ describe("Composer signatures", () => {
 
   it("never adds the caret line to the signature, so a cleared signature saves empty", async () => {
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={{ ...draft, body: "Hello", signature: draftSignatureSnapshot(full, true) }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: { ...draft, body: "Hello", signature: draftSignatureSnapshot(full, true) }, signatures });
     const signature = screen.getByRole("textbox", { name: "Message Signature" });
     signature.focus();
     signature.innerHTML = "";
@@ -107,7 +89,7 @@ describe("Composer signatures", () => {
   it("keeps the signature separate from authored text and quotes, including AI replacement and draft reopening", async () => {
     const ref = createRef<ComposerHandle>();
     const initial = { ...draft, mode: "reply" as const, body: "\n\nOn Monday, Ann wrote:\n> Quoted", signature: draftSignatureSnapshot(full, true) };
-    const view = render(<Composer ref={ref} draft={initial} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    const view = renderComposer({ ref, draft: initial, signatures });
     const body = screen.getByRole("textbox", { name: "Message Body" });
     const signature = screen.getByRole("textbox", { name: "Message Signature" });
     const quote = document.querySelector('[aria-label="Quoted Text"]')!;
@@ -125,7 +107,7 @@ describe("Composer signatures", () => {
     expect(saved.signature?.automatic).toBe(true);
     expect(saved.signature?.textOffset).toBe(5);
     view.unmount();
-    render(<Composer draft={saved} accounts={accounts} signatures={{ ...signatures, signatures: [] }} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: saved, signatures: { ...signatures, signatures: [] } });
     expect(screen.getAllByRole("textbox", { name: "Message Signature" })).toHaveLength(1);
     expect(screen.getByRole("textbox", { name: "Message Body" })).toHaveTextContent("Hi 😀");
     expect(screen.getByRole("textbox", { name: "Message Body" })).not.toHaveTextContent("Alex Example");
@@ -134,7 +116,7 @@ describe("Composer signatures", () => {
 
   it("replaces and removes signatures without appending or changing the written message", async () => {
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={{ ...draft, body: "Written message", signature: draftSignatureSnapshot(full, true) }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: { ...draft, body: "Written message", signature: draftSignatureSnapshot(full, true) }, signatures });
     fireEvent.change(screen.getByRole("combobox", { name: "Signature" }), { target: { value: "short" } });
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Message Signature" })).toHaveTextContent(/^Alex$/));
     let saved!: Draft; await act(async () => { saved = await ref.current!.flush(); });
@@ -148,14 +130,14 @@ describe("Composer signatures", () => {
   });
 
   it.each(["reply", "replyAll"] as const)("hides the picker for a %s with no applied signature", (mode) => {
-    render(<Composer draft={{ ...draft, mode, signature: draftSignatureSnapshot(null, true) }} accounts={accounts} signatures={{ ...signatures, defaults: [{ id: "account", account: draft.account, address: "", newSignatureId: full.id, replySignatureId: null }] }} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: { ...draft, mode, signature: draftSignatureSnapshot(null, true) }, signatures: { ...signatures, defaults: [{ id: "account", account: draft.account, address: "", newSignatureId: full.id, replySignatureId: null }] } });
     expect(screen.queryByRole("combobox", { name: "Signature" })).toBeNull();
     expect(screen.queryByRole("group", { name: "Writing tools" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Message Signature" })).toBeNull();
   });
 
   it.each(["new", "forward"] as const)("retains the picker for %s messages with no applied signature", (mode) => {
-    render(<Composer draft={{ ...draft, mode, signature: draftSignatureSnapshot(null, true) }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: { ...draft, mode, signature: draftSignatureSnapshot(null, true) }, signatures });
     expect(screen.getByRole("combobox", { name: "Signature" })).toHaveValue("");
   });
 
@@ -167,7 +149,7 @@ describe("Composer signatures", () => {
     const ref = createRef<ComposerHandle>();
     const canonical = sanitizeSignatureHtml(html);
     const snapshot = draftSignatureSnapshot({ ...full, html: canonical, text: "Custom plain text" }, true);
-    render(<Composer ref={ref} draft={{ ...draft, mode: "reply", signature: snapshot, bodyHtml: '<p>Hello<img src="https://images.example/body.png"></p>' }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: { ...draft, mode: "reply", signature: snapshot, bodyHtml: '<p>Hello<img src="https://images.example/body.png"></p>' }, signatures });
     const root = screen.getByRole("textbox", { name: "Message Signature" });
     await waitFor(() => expect(root.querySelector("img")).toHaveAttribute("src", "data:image/png;base64,aA=="));
     expect(root.querySelector("button,[role=slider],[data-compose-image]")).toBeNull();
@@ -179,7 +161,7 @@ describe("Composer signatures", () => {
   it.each(["data:image/svg+xml;base64,PHN2Zz4=", "https://images.example/redirect.png"])("keeps unsupported proxy results blocked in the signature: %s", async (data) => {
     vi.spyOn(mailClient, "fetchRemoteImage").mockResolvedValue(data);
     const snapshot = draftSignatureSnapshot({ ...full, html: '<p>Alex<img src="https://images.example/logo.png"></p>' }, true);
-    render(<Composer draft={{ ...draft, signature: snapshot }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: { ...draft, signature: snapshot }, signatures });
     expect(await screen.findByRole("alert")).toHaveTextContent("did not return a supported image");
     expect(screen.getByRole("textbox", { name: "Message Signature" }).querySelector("img")).not.toHaveAttribute("src");
   });
@@ -187,11 +169,11 @@ describe("Composer signatures", () => {
   it("keeps the signature above plain forwarded history when a written draft is reopened", async () => {
     const ref = createRef<ComposerHandle>();
     const initial = { ...draft, mode: "forward" as const, body: "\n\n---------- Forwarded message ----------\nFrom: Ann <ann@example.com>\n\nOriginal plain message", signature: draftSignatureSnapshot(full, true) };
-    const view = render(<Composer ref={ref} draft={initial} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    const view = renderComposer({ ref, draft: initial, signatures });
     const body = screen.getByRole("textbox", { name: "Message Body" }); body.innerHTML = "Take a look"; fireEvent.input(body);
     let saved!: Draft; await act(async () => { saved = await ref.current!.flush(); });
     view.unmount();
-    render(<Composer ref={ref} draft={saved} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: saved, signatures });
     expect(screen.getByRole("textbox", { name: "Message Body" })).toHaveTextContent(/^Take a look$/);
     expect(document.querySelector('[aria-label="Quoted Text"]')).toHaveTextContent("Original plain message");
     await act(async () => { saved = await ref.current!.flush(); });
@@ -200,7 +182,7 @@ describe("Composer signatures", () => {
 
   it("snapshots inline signature edits without modifying the saved template", async () => {
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={{ ...draft, signature: draftSignatureSnapshot(full, true) }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: { ...draft, signature: draftSignatureSnapshot(full, true) }, signatures });
     const editor = screen.getByRole("textbox", { name: "Message Signature" });
     editor.innerHTML = "<b>Cheers, Alex</b>"; fireEvent.input(editor);
     let saved!: Draft; await act(async () => { saved = await ref.current!.flush(); });
@@ -211,12 +193,12 @@ describe("Composer signatures", () => {
   it("preserves custom signature plain text through composing and draft reopening", async () => {
     const ref = createRef<ComposerHandle>();
     const snapshot = draftSignatureSnapshot({ ...full, html: "<p>Alex Example</p>", text: "Alex — custom plain text" }, true);
-    const view = render(<Composer ref={ref} draft={{ ...draft, signature: snapshot }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    const view = renderComposer({ ref, draft: { ...draft, signature: snapshot }, signatures });
     const body = screen.getByRole("textbox", { name: "Message Body" }); body.innerHTML = "Hello"; fireEvent.input(body);
     let saved!: Draft; await act(async () => { saved = await ref.current!.flush(); });
     expect(saved.signature?.text).toBe(snapshot.text); expect(saved.signature?.automatic).toBe(true);
     view.unmount();
-    render(<Composer ref={ref} draft={saved} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: saved, signatures });
     const visual = screen.getByRole("textbox", { name: "Message Signature" }); visual.innerHTML = "<p>Alex Updated</p>"; fireEvent.input(visual);
     await act(async () => { saved = await ref.current!.flush(); });
     expect(saved.signature?.text).toBe(snapshot.text); expect(saved.signature?.automatic).toBe(false);
@@ -227,7 +209,7 @@ describe("Composer signatures", () => {
     const ref = createRef<ComposerHandle>();
     const fetch = vi.spyOn(mailClient, "fetchRemoteImage").mockResolvedValue("data:image/png;base64,aA==");
     const snapshot = draftSignatureSnapshot({ ...full, html: '<p>Alex<img src="https://images.example/large.png" alt="Logo" width="120"></p>', text: "AlexLogo" }, true);
-    const view = render(<Composer ref={ref} draft={{ ...draft, signature: snapshot }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    const view = renderComposer({ ref, draft: { ...draft, signature: snapshot }, signatures });
     const editor = screen.getByRole("textbox", { name: "Message Signature" });
     await waitFor(() => expect(editor.querySelector("img")).toHaveAttribute("src", "data:image/png;base64,aA=="));
     expect(editor.querySelector("[data-compose-image]" )).toBeNull();
@@ -237,7 +219,7 @@ describe("Composer signatures", () => {
     expect(saved.signature?.text).toBe("AlexLogo");
     expect(saved.signature?.automatic).toBe(true);
     view.unmount();
-    render(<Composer ref={ref} draft={saved} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: saved, signatures });
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Message Signature" }).querySelector("img")).toHaveAttribute("src", "data:image/png;base64,aA=="));
     let reopened!: Draft; await act(async () => { reopened = await ref.current!.flush(); });
     expect(reopened.signature?.html).toContain('src="https://images.example/large.png"');
@@ -249,7 +231,7 @@ describe("Composer signatures", () => {
     const ref = createRef<ComposerHandle>();
     const read = vi.spyOn(mailClient, "readInlineImage").mockResolvedValue("data:image/png;base64,aA==");
     const snapshot = draftSignatureSnapshot({ ...full, html: '<p>Alex<img src="cid:logo@local" alt="Logo" width="24"></p>', text: "AlexLogo" }, true);
-    render(<Composer ref={ref} draft={{ ...draft, signature: snapshot, attachments: [{ id: "inline", name: "logo.png", mime: "image/png", size: 1, ready: true, inline: true, contentId: "logo@local", messageId: null, providerId: null }] }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: { ...draft, signature: snapshot, attachments: [{ id: "inline", name: "logo.png", mime: "image/png", size: 1, ready: true, inline: true, contentId: "logo@local", messageId: null, providerId: null }] }, signatures });
     const editor = screen.getByRole("textbox", { name: "Message Signature" });
     await waitFor(() => expect(editor.querySelector("img")).toHaveAttribute("src", "data:image/png;base64,aA=="));
     expect(read).toHaveBeenCalledWith(draft.id, "inline");
@@ -262,7 +244,7 @@ describe("Composer signatures", () => {
   it("allows deleting a signature image as a per-message edit without overlay controls", async () => {
     const ref = createRef<ComposerHandle>();
     const snapshot = draftSignatureSnapshot({ ...full, html: '<p>Alex<img src="data:image/png;base64,aA==" alt="Logo"></p>', text: "AlexLogo" }, true);
-    render(<Composer ref={ref} draft={{ ...draft, signature: snapshot }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: { ...draft, signature: snapshot }, signatures });
     const editor = screen.getByRole("textbox", { name: "Message Signature" });
     expect(within(editor).queryByRole("button", { name: "Remove Pasted Image" })).toBeNull();
     editor.querySelector("img")!.remove(); fireEvent.input(editor);
@@ -273,7 +255,7 @@ describe("Composer signatures", () => {
   it("reflects the native automatic signature when changing From and preserves body edits", async () => {
     const ref = createRef<ComposerHandle>();
     vi.spyOn(mailClient, "setDraftAccount").mockImplementation(async (_id, account) => ({ ...draft, account, body: "My message", bodyHtml: "My message", signature: draftSignatureSnapshot(short, true), revision: 3 }));
-    render(<Composer ref={ref} draft={{ ...draft, body: "My message", signature: draftSignatureSnapshot(full, true) }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: { ...draft, body: "My message", signature: draftSignatureSnapshot(full, true) }, signatures });
     fireEvent.change(screen.getByRole("combobox", { name: "Send From" }), { target: { value: accounts[1].email } });
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Message Signature" })).toHaveTextContent(/^Alex$/));
     await act(async () => { await ref.current!.flush(); });
@@ -283,7 +265,7 @@ describe("Composer signatures", () => {
   it.each((["new", "reply", "replyAll", "forward"] as const).flatMap((mode) => [true, false].map((automatic) => ({ mode, automatic }))))("closing a signature-only $mode discards it only when automatic=$automatic", async ({ mode, automatic }) => {
     const discard = vi.spyOn(mailClient, "discardDraft").mockResolvedValue(undefined);
     const onClose = vi.fn();
-    render(<Composer draft={{ ...draft, mode, to: mode === "new" || mode === "forward" ? "" : "sender@example.com", subject: mode === "new" ? "" : "Original subject", signature: draftSignatureSnapshot(full, automatic) }} accounts={accounts} signatures={signatures} {...snippetProps} onClose={onClose} onQueued={vi.fn()} />);
+    renderComposer({ draft: { ...draft, mode, to: mode === "new" || mode === "forward" ? "" : "sender@example.com", subject: mode === "new" ? "" : "Original subject", signature: draftSignatureSnapshot(full, automatic) }, signatures, onClose });
     fireEvent.click(screen.getByRole("button", { name: "Save and Close Draft" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(discard).toHaveBeenCalledTimes(automatic ? 1 : 0);
@@ -301,7 +283,7 @@ describe("Composer linked task", () => {
 
   it("says which open task sending completes, under the header", async () => {
     vi.spyOn(mailClient, "listTasks").mockResolvedValue([openTask, { ...openTask, id: "other", title: "Other task" }]);
-    render(<Composer draft={linked} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: linked });
     const line = await screen.findByText(/^Completes:/);
     expect(line).toHaveTextContent("Completes: Send the contract");
     expect(screen.queryByText(/Other task/)).not.toBeInTheDocument();
@@ -314,14 +296,14 @@ describe("Composer linked task", () => {
     ["cancelled", [{ ...openTask, status: "cancelled" as const }]],
   ])("shows nothing when the task is %s", async (_name, tasks) => {
     const list = vi.spyOn(mailClient, "listTasks").mockResolvedValue(tasks);
-    render(<Composer draft={linked} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: linked });
     await waitFor(() => expect(list).toHaveBeenCalled());
     expect(screen.queryByText(/^Completes:/)).not.toBeInTheDocument();
   });
 
   it("shows nothing for a draft with no link, without reading tasks", () => {
     const list = vi.spyOn(mailClient, "listTasks").mockResolvedValue([openTask]);
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft });
     expect(screen.queryByText(/^Completes:/)).not.toBeInTheDocument();
     expect(list).not.toHaveBeenCalled();
   });
@@ -329,7 +311,7 @@ describe("Composer linked task", () => {
   it("unlinks the task and saves the draft without the link", async () => {
     vi.spyOn(mailClient, "listTasks").mockResolvedValue([openTask]);
     const save = vi.mocked(mailClient.saveDraft);
-    render(<Composer draft={linked} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: linked });
     fireEvent.click(await screen.findByRole("button", { name: "Unlink Send the contract" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: "draft-1", completesTaskId: null })));
     await waitFor(() => expect(screen.queryByText(/^Completes:/)).not.toBeInTheDocument());
@@ -347,7 +329,7 @@ describe("Composer offered times", () => {
     const ref = createRef<ComposerHandle>();
     const lunch = { start: "2099-12-03T18:00:00Z", end: "2099-12-03T19:00:00Z" };
     const earlier = { start: "2099-12-02T18:00:00Z", end: "2099-12-02T19:00:00Z" };
-    render(<Composer ref={ref} draft={{ ...draft, body: "Hi Stan,", offeredTimes: [earlier] }} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: { ...draft, body: "Hi Stan,", offeredTimes: [earlier] } });
     act(() => {
       ref.current!.insertText("Thu, Dec 3 · 1:00 – 2:00 PM");
       // The same instant written with another offset counts once.
@@ -373,7 +355,7 @@ describe("Composer From selector", () => {
       account: "second@example.com",
     });
 
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft });
     const selector = screen.getByRole("combobox", { name: "Send From" });
 
     expect(fireEvent.pointerDown(selector, { button: 0, pointerId: 1 })).toBe(true);
@@ -384,7 +366,7 @@ describe("Composer From selector", () => {
   });
 
   it("keeps the From selector inside the composer's keyboard focus loop", () => {
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft });
     const selector = screen.getByRole("combobox", { name: "Send From" });
 
     selector.focus();
@@ -394,10 +376,10 @@ describe("Composer From selector", () => {
   });
 
   it("gives a new message a taller body than a reply", () => {
-    const { unmount } = render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    const { unmount } = renderComposer({ draft });
     expect(screen.getByRole("dialog", { name: "New Message" })).toHaveClass("composer-new");
     unmount();
-    render(<Composer draft={{ ...draft, mode: "reply" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, mode: "reply" } });
     expect(screen.getByRole("dialog", { name: "Reply Message" })).not.toHaveClass("composer-new");
 
     const css = readStylesheet("src/styles.css");
@@ -412,7 +394,7 @@ describe("Composer recipient visibility and shortcuts", () => {
   });
 
   it("shows populated copy fields by default and toggles only blank fields from the To label", () => {
-    render(<Composer draft={{ ...draft, cc: "copy@example.com" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, cc: "copy@example.com" } });
 
     expect(screen.getByRole("textbox", { name: "Cc" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Bcc" })).not.toBeInTheDocument();
@@ -436,7 +418,7 @@ describe("Composer recipient visibility and shortcuts", () => {
     ["c", "Cc"],
     ["b", "Bcc"],
   ])("focuses the %s recipient using its shortcut", (key, label) => {
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft });
 
     fireEvent.keyDown(screen.getByRole("dialog"), { key, metaKey: true, shiftKey: true });
 
@@ -461,7 +443,7 @@ describe("Composer formatting hints", () => {
   };
 
   it("trades the undo reminder for formatting shortcuts only while body text is selected", () => {
-    render(<Composer draft={{ ...draft, body: "Hello there" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, body: "Hello there" } });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     expect(screen.getByText(/Send has a 10-second undo window/)).toBeInTheDocument();
     // Plain t types into the draft, so the idle line names the shortcuts that work from it.
@@ -489,7 +471,7 @@ describe("Composer formatting hints", () => {
     const execute = vi.fn(() => true);
     Object.defineProperty(document, "execCommand", { configurable: true, value: execute });
     const nativePrompt = vi.spyOn(window, "prompt");
-    render(<Composer draft={{ ...draft, body: "Hello there" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, body: "Hello there" } });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     const text = editor.firstChild!;
 
@@ -512,7 +494,7 @@ describe("Composer formatting hints", () => {
   });
 
   it("keeps the undo reminder for selections outside the message body", () => {
-    render(<Composer draft={{ ...draft, subject: "Status", body: "Hello there" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, subject: "Status", body: "Hello there" } });
     select(screen.getByText(/Send has a 10-second undo window/).firstChild!, 0, 6);
     expect(screen.queryByLabelText("Formatting shortcuts")).not.toBeInTheDocument();
   });
@@ -528,7 +510,7 @@ describe("Composer list marker shortcuts", () => {
     ["*", "ul > li"],
     ["1.", "ol > li"],
   ])("starts a list when space follows %s", (marker, selector) => {
-    render(<Composer draft={{ ...draft, body: marker }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, body: marker } });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     const text = editor.firstChild!;
     const range = document.createRange();
@@ -562,7 +544,7 @@ describe("Composer pasted links", () => {
     const initial = quoted
       ? { ...draft, mode: "reply" as const, bodyHtml: 'Answer<br><br>On Monday, Sender wrote:<blockquote type="cite">Read the docs</blockquote>' }
       : { ...draft, body: "Read the docs" };
-    render(<Composer draft={initial} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: initial });
     if (quoted) fireEvent.click(screen.getByRole("button", { name: "Show Quoted Text" }));
     const editor = screen.getByRole("textbox", { name: quoted ? "Quoted Text" : "Message Body" });
     const text = quoted ? editor.querySelector("blockquote")!.firstChild! : editor.firstChild!;
@@ -694,7 +676,7 @@ describe("Composer body input responsiveness", () => {
 
   it("defers cloning and sanitizing the message body until the autosave boundary", async () => {
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     const cloneNode = vi.spyOn(editor, "cloneNode");
 
@@ -720,8 +702,8 @@ describe("Composer body input responsiveness", () => {
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const quoted = Array.from({ length: 200 }, (_, index) => `> Quoted line ${index}`).join("\n");
     const reply: Draft = { ...draft, mode: "replyAll", to: "a@example.com", body: `\n\nOn Monday, A wrote:\n${quoted}` };
-    const props = { draft: reply, accounts, ...snippetProps, onClose: () => {}, onQueued: () => {} };
-    const { rerender } = render(<Composer {...props} />);
+    const props = composerProps({ draft: reply, accounts });
+    const { rerender } = renderComposerWith(props);
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     expect(screen.getByLabelText("Quoted Text").textContent).toContain("Quoted line 199");
     const sanitize = vi.spyOn(DOMPurify, "sanitize");
@@ -741,7 +723,7 @@ describe("Composer body input responsiveness", () => {
   it("captures the latest body immediately when a send or close flushes the draft", async () => {
     const ref = createRef<ComposerHandle>();
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
-    render(<Composer ref={ref} draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
 
     editor.innerHTML = "<strong>Send this text</strong>";
@@ -761,7 +743,7 @@ describe("Composer body input responsiveness", () => {
       .mockImplementationOnce(() => first.promise)
       .mockImplementationOnce(() => second.promise);
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     editor.innerHTML = "First version";
     fireEvent.input(editor);
@@ -798,7 +780,7 @@ describe("Composer body input responsiveness", () => {
       .mockImplementationOnce(() => first.promise)
       .mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const onClose = vi.fn();
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={() => {}} />);
+    renderComposer({ draft, onClose });
     fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Keep me" } });
     fireEvent.click(screen.getByRole("button", { name: "Save and Close Draft" }));
     expect(onClose).not.toHaveBeenCalled();
@@ -836,7 +818,7 @@ describe("Composer body input responsiveness", () => {
     const queueDraft = vi.spyOn(mailClient, "queueDraft").mockResolvedValue(item);
     const onQueued = vi.fn();
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={onQueued} />);
+    renderComposer({ ref, draft, onQueued });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     editor.innerHTML = "Autosaved text";
     fireEvent.input(editor);
@@ -856,7 +838,7 @@ describe("Composer body input responsiveness", () => {
   it("saves during continuous input and cancels autosave timers on unmount", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
-    const { unmount } = render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    const { unmount } = renderComposer({ draft });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     for (let index = 0; index < 15; index++) {
       editor.textContent = `Continuous input ${index}`;
@@ -877,7 +859,7 @@ describe("Composer body input responsiveness", () => {
     const discardDraft = vi.spyOn(mailClient, "discardDraft").mockResolvedValue();
     const pushDraft = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
     const saveDraft = vi.spyOn(mailClient, "saveDraft");
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={() => {}} />);
+    renderComposer({ draft, onClose });
 
     fireEvent.click(screen.getByRole("button", { name: "Save and Close Draft" }));
 
@@ -899,7 +881,7 @@ describe("Composer body input responsiveness", () => {
     const discard = vi.spyOn(mailClient, "discardDraft").mockResolvedValue();
     const push = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
     const onClose = vi.fn();
-    render(<Composer draft={initial} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={vi.fn()} />);
+    renderComposer({ draft: initial, onClose });
     fireEvent.click(screen.getByRole("button", { name: "Save and Close Draft" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(discard).toHaveBeenCalledWith(initial.id);
@@ -914,7 +896,7 @@ describe("Composer body input responsiveness", () => {
     vi.spyOn(mailClient, "attachFiles").mockResolvedValue({ ...initial, attachments: [{ id: "added", name: "notes.txt", mime: "text/plain", size: 12, ready: true, messageId: null, providerId: null }] });
     const ref = createRef<ComposerHandle>();
     const onClose = vi.fn();
-    render(<Composer ref={ref} draft={initial} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: initial, onClose });
     if (["body", "image", "quote"].includes(change)) {
       if (change === "quote") fireEvent.click(screen.getByRole("button", { name: "Show Quoted Text" }));
       const editor = change === "quote" ? screen.getByRole("textbox", { name: "Quoted Text" }) : screen.getByRole("textbox", { name: "Message Body" });
@@ -930,11 +912,12 @@ describe("Composer body input responsiveness", () => {
     expect(push).toHaveBeenCalledWith(initial.id);
   });
 
-  it("keeps a draft with authored content when the composer closes", async () => {
+  it("keeps a draft with authored content, and pushes it to the server without waiting, when the composer closes", async () => {
     const onClose = vi.fn();
     const discardDraft = vi.spyOn(mailClient, "discardDraft").mockResolvedValue();
+    const pushDraft = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={() => {}} />);
+    renderComposer({ draft, onClose });
 
     fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Keep this draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save and Close Draft" }));
@@ -942,18 +925,6 @@ describe("Composer body input responsiveness", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(saveDraft).toHaveBeenCalledWith(expect.objectContaining({ subject: "Keep this draft" }));
     expect(discardDraft).not.toHaveBeenCalled();
-  });
-
-  it("pushes a kept draft to the server without waiting when the composer closes", async () => {
-    const onClose = vi.fn();
-    const pushDraft = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
-    vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={() => {}} />);
-
-    fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Keep this draft" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save and Close Draft" }));
-
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(pushDraft).toHaveBeenCalledWith("draft-1");
   });
 
@@ -962,7 +933,7 @@ describe("Composer body input responsiveness", () => {
     vi.spyOn(mailClient, "pushDraft").mockRejectedValue(new Error("offline"));
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={() => {}} />);
+    renderComposer({ draft, onClose });
 
     fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Keep this draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save and Close Draft" }));
@@ -971,7 +942,7 @@ describe("Composer body input responsiveness", () => {
   });
 });
 
-describe("Composer body caret", () => {
+describe("Composer caret line and saving", () => {
   beforeEach(() => {
     vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
@@ -979,79 +950,14 @@ describe("Composer body caret", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
-    delete (Range.prototype as Partial<Range>).getBoundingClientRect;
     window.getSelection()?.removeAllRanges();
   });
 
-  function mockContentBounds(top: number, bottom: number) {
-    Range.prototype.getBoundingClientRect = () => ({ top, bottom, left: 0, right: 40, width: 40, height: bottom - top, x: 0, y: top, toJSON() { return {}; } }) as DOMRect;
-  }
-  function select(node: Node, offset: number, focusNode = node, focusOffset = offset) {
-    const selection = window.getSelection()!;
-    selection.removeAllRanges();
-    selection.setBaseAndExtent(node, offset, focusNode, focusOffset);
-  }
-  function caretIsAtEnd(body: HTMLElement) {
-    const end = document.createRange();
-    end.selectNodeContents(body);
-    end.collapse(false);
-    const selection = window.getSelection()!;
-    return selection.isCollapsed && selection.rangeCount === 1 && selection.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START, end) === 0;
-  }
   function renderBody(props: Partial<Draft> = {}) {
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={{ ...draft, ...props }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: { ...draft, ...props } });
     return { ref, body: screen.getByRole("textbox", { name: "Message Body" }) };
   }
-
-  it("puts a caret in an empty message body when its blank area is clicked", () => {
-    const { body } = renderBody();
-
-    fireEvent.click(body, { button: 0, clientY: 240 });
-
-    expect(body).toHaveFocus();
-    expect(body.querySelector("br[data-caret-anchor]")).toBeInTheDocument();
-    const selection = window.getSelection();
-    expect(selection?.isCollapsed).toBe(true);
-    expect(selection?.anchorNode && body.contains(selection.anchorNode)).toBe(true);
-  });
-
-  it("moves the caret to the end when the click falls below the text", () => {
-    const { body } = renderBody({ body: "Hello" });
-    mockContentBounds(10, 30);
-
-    fireEvent.click(body, { button: 0, clientY: 200 });
-
-    expect(caretIsAtEnd(body)).toBe(true);
-  });
-
-  it("leaves a click on existing text alone", () => {
-    const { body } = renderBody({ body: "Hello" });
-    // The press has already focused the body and placed the caret by click time.
-    body.focus();
-    select(body.firstChild!, 1);
-    mockContentBounds(10, 30);
-
-    fireEvent.click(body, { button: 0, clientY: 20 });
-
-    expect(window.getSelection()?.anchorOffset).toBe(1);
-  });
-
-  it("keeps a drag or Shift-click selection that ends in the blank area", () => {
-    const { body } = renderBody({ body: "Hello" });
-    mockContentBounds(10, 30);
-    const text = body.firstChild!;
-    body.focus();
-
-    expect(fireEvent.pointerDown(body, { button: 0, clientY: 200 })).toBe(true);
-    select(text, 0, text, 5);
-    fireEvent.click(body, { button: 0, clientY: 200 });
-    expect(window.getSelection()?.toString()).toBe("Hello");
-
-    select(text, 2);
-    fireEvent.click(body, { button: 0, clientY: 200, shiftKey: true });
-    expect(window.getSelection()?.anchorOffset).toBe(2);
-  });
 
   it("brings the caret line back after the body is cleared and does not save it", async () => {
     const { ref, body } = renderBody({ body: "Hello" });
@@ -1080,42 +986,6 @@ describe("Composer body caret", () => {
     const saved = await ref.current!.flush();
     expect(saved.body).toBe("World");
   });
-
-  it("keeps the caret line as a real break once it holds a line inside a block", () => {
-    const { body } = renderBody();
-    body.focus();
-    body.innerHTML = '<div><br data-caret-anchor="true"></div><div>Next</div>';
-    fireEvent.input(body);
-
-    expect(body.querySelector("br[data-caret-anchor]")).toBeNull();
-    expect(body.querySelectorAll("div > br")).toHaveLength(1);
-  });
-
-  it("returns the caret to where it was when focus comes back to the body", () => {
-    const { body } = renderBody({ body: "Hello there" });
-    body.focus();
-    select(body.firstChild!, 5);
-    screen.getByRole("textbox", { name: "Subject" }).focus();
-
-    body.focus();
-
-    expect(window.getSelection()?.anchorNode).toBe(body.firstChild);
-    expect(window.getSelection()?.anchorOffset).toBe(5);
-  });
-
-  it("does not move the caret when focus lands on a control inside the body", () => {
-    const { body } = renderBody();
-    const slider = document.createElement("span");
-    slider.tabIndex = 0;
-    slider.contentEditable = "false";
-    body.append(slider);
-
-    slider.focus();
-
-    expect(slider).toHaveFocus();
-    expect(body.querySelector("br[data-caret-anchor]")).toBeNull();
-    expect(window.getSelection()?.anchorNode).not.toBe(body);
-  });
 });
 
 describe("Composer pasted images", () => {
@@ -1129,7 +999,7 @@ describe("Composer pasted images", () => {
     const attachInline = vi.spyOn(mailClient, "attachInlineImage").mockResolvedValue({ ...draft, revision: 1, attachments: [inlineAttachment] });
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const removeAttachment = vi.spyOn(mailClient, "removeAttachment").mockResolvedValue({ ...draft, revision: 3 });
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     Object.defineProperty(editor, "clientWidth", { configurable: true, value: 800 });
     const imageFile = new File([new Uint8Array([137, 80, 78, 71])], "screenshot.png", { type: "image/png" });
@@ -1166,7 +1036,7 @@ describe("Composer pasted images", () => {
     };
     const readInline = vi.spyOn(mailClient, "readInlineImage").mockResolvedValue("data:image/png;base64,iVBORw==");
 
-    render(<Composer draft={savedDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: savedDraft });
 
     const image = screen.getByRole("img", { name: "Screenshot" });
     await waitFor(() => expect(image).toHaveAttribute("src", "data:image/png;base64,iVBORw=="));
@@ -1183,7 +1053,7 @@ describe("Composer forwarded content and attachments", () => {
 
   it.each(["new", "reply"] as const)("lists file attachments beside the Attach button instead of below the %s signature and quote", (mode) => {
     const file = { id: "file", name: "plan.pdf", mime: "application/pdf", size: 2048, ready: true, messageId: null, providerId: null };
-    const { container } = render(<Composer draft={{ ...draft, mode, attachments: [file] }} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    const { container } = renderComposer({ draft: { ...draft, mode, attachments: [file] } });
     const list = screen.getByRole("list", { name: "Attachments" });
     expect(within(list).getByText("plan.pdf")).toBeInTheDocument();
     expect(list.closest(".composer-content")).toBeNull();
@@ -1200,7 +1070,7 @@ describe("Composer forwarded content and attachments", () => {
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const proxy = vi.spyOn(mailClient, "fetchRemoteImage");
     const ref = createRef<ComposerHandle>();
-    const { unmount } = render(<Composer ref={ref} draft={forwarded} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    const { unmount } = renderComposer({ ref, draft: forwarded });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     expect(editor).toBeEmptyDOMElement();
     const frame = within(screen.getByRole("region", { name: "Forwarded message" })).getByLabelText("Message content") as HTMLIFrameElement;
@@ -1221,7 +1091,7 @@ describe("Composer forwarded content and attachments", () => {
     await act(async () => { saved = await ref.current!.flush(); });
     expect(saveDraft).toHaveBeenCalledWith(expect.objectContaining({ bodyHtml: "<b>See below.</b>", body: "See below.", forwardedContent }));
     unmount();
-    render(<Composer draft={saved} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: saved });
     expect(screen.getByRole("textbox", { name: "Message Body" })).toHaveTextContent("See below.");
     expect(screen.getByLabelText("Message content")).toHaveAttribute("srcdoc", frame.srcdoc);
   });
@@ -1230,7 +1100,7 @@ describe("Composer forwarded content and attachments", () => {
     const url = "https://images.example.com/forward-security.png";
     const proxy = vi.spyOn(mailClient, "fetchRemoteImage").mockResolvedValue("data:image/png;base64,cG5n");
     const forwardedContent = { html: `<p onclick="parent.compromised=true" style="position:fixed;background-image:url(${url})">Invitation</p><img src="${url}" onerror="parent.compromised=true" srcset="https://tracker.invalid/a 2x"><script>parent.compromised=true</script><iframe src="https://tracker.invalid"></iframe><a href="javascript:alert(1)">Unsafe</a>`, text: "Invitation" };
-    render(<Composer draft={{ ...draft, mode: "forward", forwardedContent }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} messageAppearance={{ theme: "light" }} />);
+    renderComposer({ draft: { ...draft, mode: "forward", forwardedContent }, messageAppearance: { theme: "light" } });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     expect(editor).toBeEmptyDOMElement();
     const frame = screen.getByLabelText("Message content") as HTMLIFrameElement;
@@ -1263,7 +1133,7 @@ describe("Composer forwarded content and attachments", () => {
       .mockRejectedValueOnce(new Error("Inline image is unavailable"))
       .mockResolvedValue("data:image/png;base64,cG5n");
     const proxy = vi.spyOn(mailClient, "fetchRemoteImage");
-    render(<Composer draft={forwarded} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: forwarded });
     const frame = screen.getByLabelText("Message content") as HTMLIFrameElement;
     frame.contentDocument!.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
     fireEvent.load(frame);
@@ -1283,7 +1153,7 @@ describe("Composer forwarded content and attachments", () => {
     const forwarded: Draft = { ...draft, mode: "forward", subject: "Fwd: Golf Monday", forwardedContent };
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const ref = createRef<ComposerHandle>();
-    const { unmount } = render(<Composer ref={ref} draft={forwarded} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    const { unmount } = renderComposer({ ref, draft: forwarded });
     const region = screen.getByRole("region", { name: "Forwarded message" });
     expect(within(region).getByText("Forwarded message")).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Forwarded Message" })).not.toBeInTheDocument();
@@ -1311,7 +1181,7 @@ describe("Composer forwarded content and attachments", () => {
     expect(savedDraft.forwardedEdit?.text).toContain("Bring clubs.");
 
     unmount();
-    render(<Composer draft={saved} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: saved });
     expect(screen.getByRole("textbox", { name: "Forwarded Message" })).toHaveTextContent("(dress code: casual)");
     expect(screen.getByRole("button", { name: "Restore Original" })).toBeInTheDocument();
   });
@@ -1320,7 +1190,7 @@ describe("Composer forwarded content and attachments", () => {
     const url = "https://images.example.com/forward-edit-security.png";
     const proxy = vi.spyOn(mailClient, "fetchRemoteImage");
     const forwardedContent = { html: `<p onclick="parent.compromised=true" style="position:fixed;background-image:url(${url})">Invitation</p><img src="${url}" onerror="parent.compromised=true" srcset="https://tracker.invalid/a 2x"><style>p{background:url(https://tracker.invalid/css)}</style><script>parent.compromised=true</script><iframe src="https://tracker.invalid"></iframe><a href="javascript:alert(1)">Unsafe</a>`, text: "Invitation" };
-    render(<Composer draft={{ ...draft, mode: "forward", forwardedContent }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, mode: "forward", forwardedContent } });
     fireEvent.click(screen.getByRole("button", { name: "Edit Forwarded Message" }));
     const editable = screen.getByRole("textbox", { name: "Forwarded Message" });
     expect(editable).toHaveTextContent("Invitation");
@@ -1337,7 +1207,7 @@ describe("Composer forwarded content and attachments", () => {
     const edited: Draft = { ...draft, mode: "forward", forwardedContent, forwardedEdit: { html: "<p>Edited agenda</p>", text: "Edited agenda" } };
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={edited} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: edited });
     expect(screen.getByRole("textbox", { name: "Forwarded Message" })).toHaveTextContent("Edited agenda");
 
     fireEvent.click(screen.getByRole("button", { name: "Restore Original" }));
@@ -1359,7 +1229,7 @@ describe("Composer forwarded content and attachments", () => {
     const forwarded: Draft = { ...draft, mode: "forward", attachments: [attachment], forwardedContent: { html: '<p>Photos</p><img src="cid:photo@example.com" alt="Photo">', text: "Photos" } };
     vi.spyOn(mailClient, "readInlineImage").mockResolvedValue("data:image/png;base64,cG5n");
     const removeAttachment = vi.spyOn(mailClient, "removeAttachment");
-    render(<Composer draft={forwarded} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: forwarded });
     fireEvent.click(screen.getByRole("button", { name: "Edit Forwarded Message" }));
     const editable = screen.getByRole("textbox", { name: "Forwarded Message" });
     await waitFor(() => expect(editable.querySelector("img")).toHaveAttribute("src", "data:image/png;base64,cG5n"));
@@ -1403,7 +1273,7 @@ describe("Composer forwarded content and attachments", () => {
     const queueDraft = vi.spyOn(mailClient, "queueDraft").mockResolvedValue(queued);
     const onQueued = vi.fn();
 
-    render(<Composer draft={forwarded} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={onQueued} />);
+    renderComposer({ draft: forwarded, onQueued });
 
     await waitFor(() => expect(fetchAttachment).toHaveBeenCalledWith("draft-1", "forwarded-image"));
     await waitFor(() => expect(screen.getByText(/Ready/)).toBeInTheDocument());
@@ -1423,7 +1293,7 @@ describe("Composer drafts synced from other devices", () => {
   it("follows a newer version when nothing here is unsaved", async () => {
     const onRemoteVersion = vi.fn();
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={saved} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} onRemoteVersion={onRemoteVersion} />);
+    renderComposer({ ref, draft: saved, onRemoteVersion });
     act(() => { ref.current!.remoteChanged(saved); });
     act(() => { ref.current!.remoteChanged({ ...saved, revision: 2 }); });
     await act(async () => {});
@@ -1439,7 +1309,7 @@ describe("Composer drafts synced from other devices", () => {
       .mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const onRemoteVersion = vi.fn();
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={saved} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} onRemoteVersion={onRemoteVersion} />);
+    renderComposer({ ref, draft: saved, onRemoteVersion });
     fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Plans, revised" } });
     await expect(ref.current!.flush()).rejects.toThrow("changed elsewhere");
     act(() => { ref.current!.remoteChanged(elsewhere); });
@@ -1455,7 +1325,7 @@ describe("Composer drafts synced from other devices", () => {
     vi.spyOn(mailClient, "saveDraft").mockRejectedValue(new Error("Draft changed elsewhere. Reopen it before editing."));
     const onRemoteVersion = vi.fn();
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={saved} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} onRemoteVersion={onRemoteVersion} />);
+    renderComposer({ ref, draft: saved, onRemoteVersion });
     fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Mine" } });
     act(() => { ref.current!.remoteChanged(elsewhere); });
     fireEvent.click(await screen.findByRole("button", { name: "Use Other Version" }));
@@ -1466,7 +1336,7 @@ describe("Composer drafts synced from other devices", () => {
     const listDrafts = vi.spyOn(mailClient, "listDrafts").mockResolvedValueOnce([saved]).mockResolvedValue([]);
     const onClose = vi.fn();
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={saved} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={vi.fn()} onRemoteVersion={vi.fn()} />);
+    renderComposer({ ref, draft: saved, onClose, onRemoteVersion: vi.fn() });
     act(() => { ref.current!.remoteChanged(null); });
     await waitFor(() => expect(listDrafts).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(/on another device/)).not.toBeInTheDocument();
@@ -1480,7 +1350,7 @@ describe("Composer drafts synced from other devices", () => {
     const fetchAttachment = vi.spyOn(mailClient, "fetchAttachment");
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const file = { id: "file", name: "plan.pdf", mime: "application/pdf", size: 2048, ready: false, messageId: null, providerId: null };
-    render(<Composer draft={{ ...saved, attachments: [file] }} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: { ...saved, attachments: [file] } });
     expect(screen.getByText(/Attached on another device · Attach it again here/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Download" })).not.toBeInTheDocument();
     await act(async () => {});
@@ -1489,26 +1359,17 @@ describe("Composer drafts synced from other devices", () => {
 
   it("opens a draft written in another app without its unsafe markup", () => {
     const imported = { ...saved, body: "Hello", bodyHtml: '<p onclick="parent.compromised=true">Hello <b>there</b></p><img src="x" onerror="parent.compromised=true"><script>parent.compromised=true</script><iframe src="https://tracker.invalid"></iframe><a href="javascript:alert(1)">link</a>' };
-    render(<Composer draft={imported} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: imported });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     expect(editor).toHaveTextContent("Hello there");
     expect(editor.querySelector("b")).not.toBeNull();
     expect(editor.querySelector("script, iframe, [onclick], [onerror], a[href^='javascript']")).toBeNull();
   });
-  it("no longer mentions a device sync size limit", async () => {
-    // Drafts now reach other devices through the account's server drafts.
-    vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1, tooLargeToSync: true } as Draft));
-    const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={saved} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
-    fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Huge" } });
-    await act(async () => { await ref.current!.flush(); });
-    expect(screen.getByRole("status")).toHaveTextContent(/^Draft saved$/);
-  });
   it("asks which version to keep when the draft also changed in another app", async () => {
     const onRemoteVersion = vi.fn();
     const other = { ...saved, revision: 9, body: "Edited on my phone", serverDraft: { state: "saved" as const } };
     const resolve = vi.spyOn(mailClient, "resolveDraftConflict").mockResolvedValue(other);
-    render(<Composer draft={{ ...saved, serverDraft: { state: "conflict" } }} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} onRemoteVersion={onRemoteVersion} />);
+    renderComposer({ draft: { ...saved, serverDraft: { state: "conflict" } }, onRemoteVersion });
     expect(screen.getByRole("status")).toHaveTextContent("Draft saved · Also changed in another app");
     expect(screen.getByText("This draft was also changed in another app.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Use Other Version" }));
@@ -1517,7 +1378,7 @@ describe("Composer drafts synced from other devices", () => {
   });
   it("keeps this version and saves it over the other one", async () => {
     const resolve = vi.spyOn(mailClient, "resolveDraftConflict").mockResolvedValue({ ...saved, serverDraft: { state: "pending" } });
-    render(<Composer draft={{ ...saved, serverDraft: { state: "conflict" } }} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft: { ...saved, serverDraft: { state: "conflict" } } });
     fireEvent.click(screen.getByRole("button", { name: "Keep This Version" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saving…"));
     expect(resolve).toHaveBeenCalledWith(saved.id, false);
@@ -1531,7 +1392,7 @@ describe("Composer drafts synced from other devices", () => {
   ])("says where the server copy stands after a save (%o)", async (serverDraft, text, detail) => {
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1, serverDraft }));
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={saved} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ ref, draft: saved });
     fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Plans for Friday" } });
     await act(async () => { await ref.current!.flush(); });
     const status = screen.getByRole("status");
@@ -1577,7 +1438,7 @@ describe("Composer Reply Assist", () => {
   });
 
   it.each(["reply", "replyAll"] as const)("groups writing tools with the quote toggle below the %s body", async (mode) => {
-    render(<Composer draft={{ ...replyDraft, mode }} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} review={{ enabled: true, available: true }} />);
+    renderComposer({ draft: { ...replyDraft, mode }, review: { enabled: true, available: true } });
     const tools = await screen.findByRole("group", { name: "Writing tools" });
     const trigger = await within(tools).findByRole("button", { name: "Draft Reply" });
     const review = within(tools).getByRole("button", { name: "Review" });
@@ -1600,7 +1461,7 @@ describe("Composer Reply Assist", () => {
     await clearAiApiKey();
     const replyAssistContext = vi.spyOn(mailClient, "replyAssistContext");
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: replyDraft });
     const trigger = await screen.findByRole("button", { name: /Draft Reply/ });
     expect(trigger.querySelector("svg.lucide-sparkles")).not.toBeNull();
     expect(trigger).toHaveAttribute("title", "Draft a reply with AI (Ctrl+J)");
@@ -1618,7 +1479,7 @@ describe("Composer Reply Assist", () => {
 
   it("leaves Draft Reply out when no AI provider is chosen", async () => {
     saveAiProvider("none");
-    render(<Composer draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: replyDraft });
     await screen.findByRole("textbox", { name: "Message Body" });
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByRole("button", { name: /Draft Reply/ })).not.toBeInTheDocument();
@@ -1633,7 +1494,7 @@ describe("Composer Reply Assist", () => {
 
     // Settle the initial asynchronous API-key check before activating the tool.
     await act(async () => {
-      render(<Composer draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+      renderComposer({ draft: replyDraft });
     });
     fireEvent.click(await screen.findByRole("button", { name: /Draft Reply/ }));
 
@@ -1672,7 +1533,7 @@ describe("Composer Reply Assist", () => {
     vi.spyOn(mailClient, "replyAssistContext").mockResolvedValue(context);
     const generate = vi.spyOn(mailClient, "generateReply").mockResolvedValue({ body: "Thanks for the update." });
     await act(async () => {
-      render(<Composer draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+      renderComposer({ draft: replyDraft });
     });
     fireEvent.click(await screen.findByRole("button", { name: /Draft Reply/ }));
     const assist = await screen.findByRole("dialog", { name: "Reply Assist" });
@@ -1688,7 +1549,7 @@ describe("Composer Reply Assist", () => {
 
   it("opens a reply with the quoted source as a citation and saves a quoted text alternative", async () => {
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
-    render(<Composer draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: replyDraft });
 
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     const quoted = screen.getByLabelText("Quoted Text");
@@ -1707,15 +1568,7 @@ describe("Composer Reply Assist", () => {
 
   it("inserts selected availability text above the editable quoted reply", async () => {
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
-    render(
-      <Composer
-        draft={replyDraft}
-        accounts={accounts} {...snippetProps}
-        onClose={() => {}}
-        onQueued={() => {}}
-        availabilityText={'Here are some times that work for me:\n\n- Tuesday, September 22, 2026 · 9:00 AM–9:30 AM EDT'}
-      />,
-    );
+    renderComposer({ draft: replyDraft, availabilityText: 'Here are some times that work for me:\n\n- Tuesday, September 22, 2026 · 9:00 AM–9:30 AM EDT' });
 
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     await waitFor(() => expect(editor).toHaveTextContent("September 22, 2026"));
@@ -1726,15 +1579,7 @@ describe("Composer Reply Assist", () => {
   it("shows a task-derived instruction in Reply Assist without generating automatically", async () => {
     vi.spyOn(mailClient, "replyAssistContext").mockResolvedValue(context);
     const generate = vi.spyOn(mailClient, "generateReply");
-    render(
-      <Composer
-        draft={replyDraft}
-        accounts={accounts} {...snippetProps}
-        onClose={() => {}}
-        onQueued={() => {}}
-        replyAssistInstruction="Draft a concise follow-up about the launch date."
-      />,
-    );
+    renderComposer({ draft: replyDraft, replyAssistInstruction: "Draft a concise follow-up about the launch date." });
 
     const assist = await screen.findByRole("dialog", { name: "Reply Assist" });
     expect(within(assist).getByText(/Task-derived instruction:/)).toBeInTheDocument();
@@ -1744,15 +1589,7 @@ describe("Composer Reply Assist", () => {
   it.each(["Provider unavailable", "The AI model ran out of output space before answering."])("preserves the editable draft when Reply Assist fails: %s", async (failure) => {
     vi.spyOn(mailClient, "replyAssistContext").mockResolvedValue(context);
     vi.spyOn(mailClient, "generateReply").mockRejectedValue(new Error(failure));
-    render(
-      <Composer
-        draft={replyDraft}
-        accounts={accounts} {...snippetProps}
-        onClose={() => {}}
-        onQueued={() => {}}
-        replyAssistInstruction="Draft a concise follow-up."
-      />,
-    );
+    renderComposer({ draft: replyDraft, replyAssistInstruction: "Draft a concise follow-up." });
 
     fireEvent.click(await screen.findByRole("button", { name: "Generate Draft" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(failure);
@@ -1765,7 +1602,7 @@ describe("Composer Reply Assist", () => {
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const existing = { ...replyDraft, body: `My existing words.${replyDraft.body}` };
 
-    render(<Composer draft={existing} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: existing });
     fireEvent.click(await screen.findByRole("button", { name: /Draft Reply/ }));
     await screen.findByText("Can we meet Friday?");
     fireEvent.click(screen.getByRole("button", { name: "Generate Draft" }));
@@ -1785,7 +1622,7 @@ describe("Composer Reply Assist", () => {
     vi.spyOn(mailClient, "replyAssistContext").mockResolvedValue(context);
     const ref = createRef<ComposerHandle>();
 
-    render(<Composer ref={ref} draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: replyDraft });
     await screen.findByRole("button", { name: /Draft Reply/ });
 
     ref.current?.draftReplyWithAI();
@@ -1795,7 +1632,7 @@ describe("Composer Reply Assist", () => {
 
   it("opens over the composer, focuses the instruction, and restores focus when dismissed", async () => {
     vi.spyOn(mailClient, "replyAssistContext").mockResolvedValue(context);
-    const { container } = render(<Composer draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    const { container } = renderComposer({ draft: replyDraft });
     const trigger = await screen.findByRole("button", { name: /Draft Reply/ });
     trigger.focus();
 
@@ -1820,7 +1657,7 @@ describe("Composer Reply Assist", () => {
   it("keeps a dismissed task-opened assist closed until the user opens it again", async () => {
     vi.spyOn(mailClient, "replyAssistContext").mockResolvedValue(context);
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} replyAssistInstruction="Ask for available times." />);
+    renderComposer({ ref, draft: replyDraft, replyAssistInstruction: "Ask for available times." });
 
     const assist = await screen.findByRole("dialog", { name: "Reply Assist" });
     fireEvent.click(within(assist).getByRole("button", { name: "Close" }));
@@ -1835,7 +1672,7 @@ describe("Composer Reply Assist", () => {
     const replyAssistContext = vi.spyOn(mailClient, "replyAssistContext").mockResolvedValue(context);
     const ref = createRef<ComposerHandle>();
 
-    render(<Composer ref={ref} draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: replyDraft });
     ref.current?.draftReplyWithAI();
 
     expect(screen.queryByText("Reply Assist")).not.toBeInTheDocument();
@@ -1845,7 +1682,7 @@ describe("Composer Reply Assist", () => {
   it("does not reopen or reload Reply Assist when it is already open", async () => {
     const replyAssistContext = vi.spyOn(mailClient, "replyAssistContext").mockResolvedValue(context);
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={replyDraft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: replyDraft });
     await screen.findByRole("button", { name: /Draft Reply/ });
 
     act(() => ref.current?.draftReplyWithAI());
@@ -1878,7 +1715,7 @@ describe("Composer quoted history", () => {
   });
 
   it("keeps a reply's quoted history out of the body editor, collapsed until shown", () => {
-    render(<Composer draft={reply} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: reply });
     const body = screen.getByRole("textbox", { name: "Message Body" });
     const quoted = screen.getByLabelText("Quoted Text");
     const toggle = screen.getByRole("button", { name: "Show Quoted Text" });
@@ -1902,7 +1739,7 @@ describe("Composer quoted history", () => {
 
   it("saves edits to the shown quoted history after the authored text", async () => {
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
-    render(<Composer draft={reply} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: reply });
     const body = screen.getByRole("textbox", { name: "Message Body" });
     fireEvent.click(screen.getByRole("button", { name: "Show Quoted Text" }));
     const quoted = screen.getByRole("textbox", { name: "Quoted Text" });
@@ -1919,7 +1756,7 @@ describe("Composer quoted history", () => {
   });
 
   it("shows an explicitly selected quote immediately and keeps focus in the reply body", () => {
-    render(<Composer draft={reply} accounts={accounts} {...snippetProps} expandQuotedText onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: reply, expandQuotedText: true });
     expect(screen.getByRole("textbox", { name: "Message Body" })).toHaveFocus();
     expect(screen.getByRole("textbox", { name: "Quoted Text" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Hide Quoted Text" })).toHaveAttribute("aria-expanded", "true");
@@ -1935,7 +1772,7 @@ describe("Composer quoted history", () => {
       bodyHtml: 'Friday <b>works</b>.<br><br>On Sep 16, Sender wrote:<blockquote type="cite">Can we meet Friday?</blockquote>',
     };
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={reopened} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: reopened });
 
     expect(screen.getByRole("textbox", { name: "Message Body" })).toHaveTextContent(/^Friday works\.$/);
     expect(screen.getByLabelText("Quoted Text")).not.toBeVisible();
@@ -1947,12 +1784,12 @@ describe("Composer quoted history", () => {
   });
 
   it("leaves new messages and inline answers in a single body editor", () => {
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft });
     expect(screen.queryByRole("button", { name: "Show Quoted Text" })).toBeNull();
     cleanup();
 
     const inline: Draft = { ...reply, bodyHtml: 'On Sep 16, Sender wrote:<blockquote type="cite">Can we meet Friday?</blockquote>Yes, Friday.' };
-    render(<Composer draft={inline} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: inline });
     expect(screen.queryByRole("button", { name: "Show Quoted Text" })).toBeNull();
     expect(screen.getByRole("textbox", { name: "Message Body" })).toHaveTextContent("Can we meet Friday?");
   });
@@ -1978,30 +1815,11 @@ describe("Composer recipient autocomplete", () => {
     pinned: false,
   };
 
-  it("ignores outdated autocomplete responses during debounce and after clearing", async () => {
-    const old = deferred<typeof contact[]>();
-    const current = deferred<typeof contact[]>();
-    const suggest = vi.spyOn(mailClient, "listContactSuggestions")
-      .mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-    const to = screen.getByRole("textbox", { name: "To" });
-    fireEvent.change(to, { target: { value: "ja" } });
-    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
-    fireEvent.change(to, { target: { value: "jo" } });
-    await act(async () => { old.resolve([contact]); });
-    expect(screen.queryByRole("option", { name: /Jane Doe/ })).not.toBeInTheDocument();
-    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
-    expect(suggest).toHaveBeenCalledTimes(2);
-    fireEvent.change(to, { target: { value: "" } });
-    await act(async () => { current.resolve([contact]); });
-    expect(screen.queryByRole("option", { name: /Jane Doe/ })).not.toBeInTheDocument();
-  });
-
   it("shares visible recipient context across fields, excludes Bcc seeds, and refreshes on account changes", async () => {
     const lookup = vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([]);
     const initial = { ...draft, to: "Alice <alice@example.com>, ", cc: "carol@example.com, ", bcc: "secret@example.com, " };
     vi.spyOn(mailClient, "setDraftAccount").mockResolvedValue({ ...initial, account: "second@example.com", revision: 1 });
-    render(<Composer draft={initial} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: initial });
     const bcc = screen.getByRole("textbox", { name: "Bcc" });
     await act(async () => { bcc.focus(); await vi.advanceTimersByTimeAsync(150); });
     const context = { seeds: ["alice@example.com", "carol@example.com"], excluded: ["alice@example.com", "carol@example.com", "secret@example.com"] };
@@ -2012,42 +1830,14 @@ describe("Composer recipient autocomplete", () => {
     expect(lookup).toHaveBeenLastCalledWith("second@example.com", "", 8, context);
   });
 
-  it("keeps a fully typed address searchable until it is committed as a recipient", async () => {
-    const lookup = vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([contact]);
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-    const to = screen.getByRole("textbox", { name: "To" });
-    fireEvent.change(to, { target: { value: "jane@example.com" } });
-    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
-    expect(lookup).toHaveBeenLastCalledWith("first@example.com", "jane@example.com", 8);
-    fireEvent.mouseDown(screen.getByRole("option", { name: /Jane Doe/ }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
-    expect(lookup).toHaveBeenLastCalledWith("first@example.com", "", 8, { seeds: ["jane@example.com"], excluded: ["jane@example.com"] });
-    expect(screen.getByRole("button", { name: "Remove Jane Doe" })).toBeInTheDocument();
-  });
-
   it("loads contact groups once while a composer remains open", async () => {
     const groups = vi.spyOn(mailClient, "listContactGroupRecipients").mockResolvedValue([]);
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft });
     const to = screen.getByRole("textbox", { name: "To" });
     await act(async () => { to.focus(); });
     const subject = screen.getByRole("textbox", { name: "Subject" });
     await act(async () => { subject.focus(); to.focus(); });
     expect(groups).toHaveBeenCalledTimes(1);
-  });
-
-  it("suggests a past correspondent from local history and fills the field on selection", async () => {
-    const suggest = vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([contact]);
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-    const to = screen.getByRole("textbox", { name: "To" });
-
-    fireEvent.change(to, { target: { value: "ja" } });
-    await vi.advanceTimersByTimeAsync(150);
-    expect(suggest).toHaveBeenCalledWith("first@example.com", "ja", 8);
-
-    const option = await screen.findByRole("option", { name: /Jane Doe/ });
-    fireEvent.mouseDown(option);
-    expect(screen.getByRole("button", { name: "Remove Jane Doe" })).toBeInTheDocument();
-    expect(to).toHaveValue("");
   });
 
   const board = {
@@ -2065,7 +1855,7 @@ describe("Composer recipient autocomplete", () => {
     vi.spyOn(mailClient, "listContactGroupRecipients").mockResolvedValue([board, { id: "empty", name: "Boardgames", members: [] }]);
     const onDraftChange = vi.fn();
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => next);
-    render(<Composer draft={{ ...draft, to: "Jane Doe <jane@example.com>, " }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} onDraftChange={onDraftChange} />);
+    renderComposer({ draft: { ...draft, to: "Jane Doe <jane@example.com>, " }, onDraftChange });
     const to = screen.getByRole("textbox", { name: "To" });
     fireEvent.focus(to);
     fireEvent.change(to, { target: { value: "boa" } });
@@ -2099,7 +1889,7 @@ describe("Composer recipient autocomplete", () => {
     ] }]);
     const save = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => next);
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft });
     const to = screen.getByRole("textbox", { name: "To" });
     fireEvent.focus(to);
     fireEvent.change(to, { target: { value: "eo" } });
@@ -2113,7 +1903,7 @@ describe("Composer recipient autocomplete", () => {
   it("reads an older draft's unquoted comma as one recipient and saves it quoted", async () => {
     const save = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => next);
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={{ ...draft, to: "Fischgrund, Justin <justin@example.com>, Kelly Sjol <kelly@example.com>, " }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: { ...draft, to: "Fischgrund, Justin <justin@example.com>, Kelly Sjol <kelly@example.com>, " } });
     expect(screen.getByRole("button", { name: "Remove Fischgrund, Justin" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove Fischgrund" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "EO All Chapter Event" } });
@@ -2121,133 +1911,11 @@ describe("Composer recipient autocomplete", () => {
     expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ to: '"Fischgrund, Justin" <justin@example.com>, Kelly Sjol <kelly@example.com>, ' }));
   });
 
-  it("moves through group and contact suggestions with the arrow keys", async () => {
-    vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([{ ...contact, displayName: "Board Chair", email: "chair@example.com" }]);
-    vi.spyOn(mailClient, "listContactGroupRecipients").mockResolvedValue([board]);
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-    const to = screen.getByRole("textbox", { name: "To" });
-    fireEvent.focus(to);
-    fireEvent.change(to, { target: { value: "board" } });
-    await vi.advanceTimersByTimeAsync(150);
-    await screen.findByRole("option", { name: /Board Chair/ });
-    fireEvent.keyDown(to, { key: "ArrowDown" });
-    expect(to).toHaveAttribute("aria-activedescendant", "to-suggestion-0");
-    fireEvent.keyDown(to, { key: "Enter" });
-    expect(screen.getByRole("button", { name: "Remove Board Chair" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Remove Ada Park" })).not.toBeInTheDocument();
-  });
-
-  it("pins a suggested contact without inserting it into the field", async () => {
-    vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([contact]);
-    const pin = vi.spyOn(mailClient, "pinContact").mockResolvedValue();
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-    const to = screen.getByRole("textbox", { name: "To" });
-
-    fireEvent.change(to, { target: { value: "ja" } });
-    await vi.advanceTimersByTimeAsync(150);
-    await screen.findByRole("option", { name: /Jane Doe/ });
-
-    fireEvent.click(screen.getByRole("button", { name: "Pin jane@example.com" }));
-    expect(pin).toHaveBeenCalledWith("first@example.com", "jane@example.com", "Jane Doe");
-    expect(to).toHaveValue("ja");
-  });
-
-  it("offers to pin a brand-new address that has no mail history at all", async () => {
-    vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([]);
-    const pin = vi.spyOn(mailClient, "pinContact").mockResolvedValue();
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-    const to = screen.getByRole("textbox", { name: "To" });
-
-    fireEvent.change(to, { target: { value: "wife@example.com" } });
-    await vi.advanceTimersByTimeAsync(150);
-
-    const option = await screen.findByRole("option", { name: /Pin wife@example.com as a contact/ });
-    fireEvent.mouseDown(option);
-
-    expect(pin).toHaveBeenCalledWith("first@example.com", "wife@example.com", null);
-    expect(screen.getByRole("button", { name: "Remove wife@example.com" })).toBeInTheDocument();
-    expect(to).toHaveValue("");
-  });
-
-  it("shows a prefilled reply recipient as a badge immediately, with no mail history query needed", () => {
-    vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([]);
-    const prefilled = { ...draft, to: "hello@threestrands.local" };
-    render(<Composer draft={prefilled} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-
-    expect(screen.getByRole("button", { name: "Remove hello@threestrands.local" })).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "To" })).toHaveValue("");
-  });
-
-  it("removes a recipient badge via its remove button and via Backspace on an empty field", () => {
-    const prefilled = { ...draft, to: "a@example.com, b@example.com" };
-    render(<Composer draft={prefilled} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Remove a@example.com" }));
-    expect(screen.queryByRole("button", { name: "Remove a@example.com" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove b@example.com" })).toBeInTheDocument();
-
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "To" }), { key: "Backspace" });
-    expect(screen.queryByRole("button", { name: "Remove b@example.com" })).not.toBeInTheDocument();
-  });
-
-  it("removes a newly added recipient without activating the first recipient's remove button", () => {
-    const prefilled = { ...draft, to: "original@example.com" };
-    render(<Composer draft={prefilled} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-    const to = screen.getByRole("textbox", { name: "To" });
-
-    fireEvent.change(to, { target: { value: "added@example.com" } });
-    fireEvent.keyDown(to, { key: "Enter" });
-
-    // The chip buttons must not be descendants of the input's label. Native
-    // label activation would otherwise forward a click to the first button.
-    expect(to.closest("label")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Remove added@example.com" }));
-
-    expect(screen.getByRole("button", { name: "Remove original@example.com" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Remove added@example.com" })).not.toBeInTheDocument();
-  });
-
-  it("keeps typed text that isn't an address out of the badges, with a hint until it's edited", async () => {
-    vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([]);
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-    const to = screen.getByRole("textbox", { name: "To" });
-
-    fireEvent.change(to, { target: { value: "Jane Doe" } });
-    fireEvent.keyDown(to, { key: "," });
-    expect(screen.queryByRole("button", { name: "Remove Jane Doe" })).not.toBeInTheDocument();
-    expect(to).toHaveValue("Jane Doe");
-    expect(to).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByRole("alert")).toHaveTextContent("“Jane Doe” isn't an email address. Choose a contact or type a full address.");
-
-    fireEvent.change(to, { target: { value: "Jane Doe <jane@example.com>" } });
-    expect(to).not.toHaveAttribute("aria-invalid");
-    fireEvent.keyDown(to, { key: "Enter" });
-    expect(screen.getByRole("button", { name: "Remove Jane Doe" })).toBeInTheDocument();
-    expect(to).toHaveValue("");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-
-    // Leaving the field keeps what was typed.
-    fireEvent.change(to, { target: { value: "bob" } });
-    fireEvent.blur(to);
-    expect(to).toHaveValue("bob");
-    expect(screen.getByRole("alert")).toHaveTextContent("“bob” isn't an email address.");
-  });
-
-  it("adds the addresses in a pasted list and leaves the rest to fix", () => {
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
-    const to = screen.getByRole("textbox", { name: "To" });
-    fireEvent.paste(to, { clipboardData: { getData: () => "a@example.com, bob\nc@example.com" } });
-    expect(screen.getByRole("button", { name: "Remove a@example.com" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove c@example.com" })).toBeInTheDocument();
-    expect(to).toHaveValue("bob");
-    expect(screen.getByRole("alert")).toHaveTextContent("“bob” isn't an email address.");
-  });
-
   it("won't send or schedule while a recipient isn't an address, and points at the field", async () => {
     const queue = vi.spyOn(mailClient, "queueDraft");
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (value) => ({ ...value, revision: value.revision + 1 }));
     // A saved draft's malformed badge and leftover text, as they come back.
-    render(<Composer draft={{ ...draft, to: "a@example.com", cc: "bob, c@example.com" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, to: "a@example.com", cc: "bob, c@example.com" } });
     const cc = screen.getByRole("textbox", { name: "Cc" });
     expect(screen.getByText("bob").closest(".recipient-chip")).toHaveClass("invalid");
     expect(screen.getByText("a@example.com").closest(".recipient-chip")).not.toHaveClass("invalid");
@@ -2279,7 +1947,7 @@ describe("Composer recipient autocomplete", () => {
   ] as const)("moves a badge from %s to %s through the label or input without losing other recipients", (from, to) => {
     const labels = { to: "To", cc: "Cc", bcc: "Bcc" };
     const prefilled = { ...draft, to: "", cc: "", bcc: "", [from]: '"Doe, Jane" <jane@example.com>, keep@example.com', [to]: "existing@example.com" };
-    render(<Composer draft={prefilled} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: prefilled });
     fireEvent.click(screen.getByRole("button", { name: "To" }));
     const source = screen.getByRole("textbox", { name: labels[from] }).closest(".compose-field") as HTMLElement;
     const destination = screen.getByRole("textbox", { name: labels[to] }).closest(".compose-field") as HTMLElement;
@@ -2315,7 +1983,7 @@ describe("Composer recipient autocomplete", () => {
 
   describe("recipient badge selection and clipboard", () => {
     function renderRecipients(to: string) {
-      render(<Composer draft={{ ...draft, to, cc: "", bcc: "" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+      renderComposer({ draft: { ...draft, to, cc: "", bcc: "" } });
       fireEvent.click(screen.getByRole("button", { name: "To" }));
       return { to: screen.getByRole("textbox", { name: "To" }), bcc: screen.getByRole("textbox", { name: "Bcc" }) };
     }
@@ -2520,7 +2188,7 @@ describe("Composer recipient autocomplete", () => {
   });
 
   it("leaves a cancelled or same-field drag in place and deduplicates a destination address", () => {
-    render(<Composer draft={{ ...draft, to: "Jane <jane@example.com>", cc: "JANE@example.com" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, to: "Jane <jane@example.com>", cc: "JANE@example.com" } });
     const source = screen.getByRole("textbox", { name: "To" }).closest(".compose-field") as HTMLElement;
     const destination = screen.getByRole("textbox", { name: "Cc" }).closest(".compose-field") as HTMLElement;
     const chip = within(source).getByRole("button", { name: "Remove Jane" }).closest(".recipient-chip")!;
@@ -2562,7 +2230,7 @@ describe("Composer context panel actions", () => {
     const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const ref = createRef<ComposerHandle>();
     const initial: Draft = { ...draft, mode: "reply", to: "Ann <ann@example.com>", bodyHtml: 'Hello world<br><br>On Monday, Sender wrote:<blockquote type="cite">Quoted words</blockquote>' };
-    render(<Composer ref={ref} draft={initial} accounts={accounts} {...snippetProps} snippets={[{ id: "greeting", name: "Greeting", body: "<b>{first_name}</b>", createdAt: "2026-01-01" }]} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: initial, snippets: [{ id: "greeting", name: "Greeting", body: "<b>{first_name}</b>", createdAt: "2026-01-01" }] });
     if (quoted) fireEvent.click(screen.getByRole("button", { name: "Show Quoted Text" }));
     const editor = screen.getByRole("textbox", { name: quoted ? "Quoted Text" : "Message Body" });
     editor.focus();
@@ -2591,7 +2259,7 @@ describe("Composer context panel actions", () => {
   it("inserts a hostile recipient name as text, not markup", () => {
     const name = "<img/src=x/onerror=alert(1)>";
     const initial: Draft = { ...draft, to: `"${name}" <ann@example.com>`, bodyHtml: "Hello" };
-    render(<Composer draft={initial} accounts={accounts} {...snippetProps} snippets={[{ id: "greeting", name: "Greeting", body: "<b>{first_name}</b>", createdAt: "2026-01-01" }]} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: initial, snippets: [{ id: "greeting", name: "Greeting", body: "<b>{first_name}</b>", createdAt: "2026-01-01" }] });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
     editor.focus();
     fireEvent.keyDown(editor, { key: ";", ctrlKey: true });
@@ -2605,7 +2273,7 @@ describe("Composer context panel actions", () => {
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const onDraftChange = vi.fn();
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} onDraftChange={onDraftChange} />);
+    renderComposer({ ref, draft, onDraftChange });
     fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Lunch" } });
     expect(onDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ subject: "Lunch" }));
 
@@ -2619,7 +2287,7 @@ describe("Composer context panel actions", () => {
     const onDraftChange = vi.fn();
     const ref = createRef<ComposerHandle>();
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => next);
-    render(<Composer ref={ref} draft={{ ...draft, to: "Ann <ann@example.com>, bob@example.com, ", cc: "cy@example.com", bcc: "" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} onDraftChange={onDraftChange} />);
+    renderComposer({ ref, draft: { ...draft, to: "Ann <ann@example.com>, bob@example.com, ", cc: "cy@example.com", bcc: "" }, onDraftChange });
     act(() => ref.current!.moveRecipientsToBcc(["ANN@example.com", "cy@example.com"]));
     expect(onDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ to: "bob@example.com", cc: "", bcc: "Ann <ann@example.com>, cy@example.com" }));
     expect(screen.getByRole("textbox", { name: "Bcc" })).toBeInTheDocument();
@@ -2629,7 +2297,7 @@ describe("Composer context panel actions", () => {
     const onDraftChange = vi.fn();
     const ref = createRef<ComposerHandle>();
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => next);
-    render(<Composer ref={ref} draft={{ ...draft, to: "Ann <ann@example.com>, jonh@example.com, " }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} onDraftChange={onDraftChange} />);
+    renderComposer({ ref, draft: { ...draft, to: "Ann <ann@example.com>, jonh@example.com, " }, onDraftChange });
     act(() => ref.current!.replaceRecipient("JONH@example.com", "John <john@example.com>"));
     expect(onDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ to: "Ann <ann@example.com>, John <john@example.com>" }));
     expect(screen.getByText("John")).toBeInTheDocument();
@@ -2638,7 +2306,7 @@ describe("Composer context panel actions", () => {
   it("returns focus and inserts text where the caret was before the body lost focus, else at the top", () => {
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => next);
     const ref = createRef<ComposerHandle>();
-    render(<Composer ref={ref} draft={{ ...draft, body: "Hi Ann,\nBest, Me" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ ref, draft: { ...draft, body: "Hi Ann,\nBest, Me" } });
     const editor = screen.getByRole("textbox", { name: "Message Body" });
 
     act(() => ref.current!.insertText("Top line"));
@@ -2673,7 +2341,7 @@ describe("Composer send options", () => {
   it("keeps secondary delivery actions in a keyboard-accessible menu and restores focus on Escape", () => {
     const onClose = vi.fn();
     const onSendAndArchive = vi.fn();
-    render(<Composer draft={{ ...draft, mode: "reply" }} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={vi.fn()} onSendAndArchive={onSendAndArchive} />);
+    renderComposer({ draft: { ...draft, mode: "reply" }, onClose, onSendAndArchive });
     const trigger = screen.getByRole("button", { name: "Send Options" });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send Later" })).not.toBeInTheDocument();
@@ -2702,7 +2370,7 @@ describe("Composer send options", () => {
   });
 
   it("offers only scheduling when archive is unavailable and dismisses on outside clicks or focus leaving", () => {
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft });
     const trigger = screen.getByRole("button", { name: "Send Options" });
     fireEvent.click(trigger);
     expect(screen.getAllByRole("menuitem")).toHaveLength(1);
@@ -2720,7 +2388,7 @@ describe("Composer send options", () => {
   it.each([false, true])("honors shifted send from the menu with metaKey=%s without activating scheduling", async (metaKey) => {
     const archive = vi.fn();
     const schedule = vi.spyOn(mailClient, "schedulingInfo");
-    render(<Composer draft={{ ...draft, mode: "reply" }} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} onSendAndArchive={archive} />);
+    renderComposer({ draft: { ...draft, mode: "reply" }, onSendAndArchive: archive });
     fireEvent.click(screen.getByRole("button", { name: "Send Options" }));
     fireEvent.keyDown(screen.getByRole("menuitem", { name: "Send Later…" }), { key: "Enter", metaKey, ctrlKey: !metaKey, shiftKey: true });
     expect(archive).toHaveBeenCalledOnce();
@@ -2730,7 +2398,7 @@ describe("Composer send options", () => {
 
   it("sends normally from a focused menu item without opening scheduling", async () => {
     const queue = vi.spyOn(mailClient, "queueDraft").mockResolvedValue({ id: "queued", draft, state: "undo_pending", deadline: 10000, error: null });
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft });
     fireEvent.click(screen.getByRole("button", { name: "Send Options" }));
     fireEvent.keyDown(screen.getByRole("menuitem", { name: "Send Later…" }), { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(queue).toHaveBeenCalledWith("draft-1", 0));
@@ -2741,7 +2409,7 @@ describe("Composer send options", () => {
     const pending = deferred<Draft>();
     vi.spyOn(mailClient, "saveDraft").mockImplementation(() => pending.promise);
     vi.spyOn(mailClient, "queueDraft").mockResolvedValue({ id: "queued", draft, state: "undo_pending", deadline: 10000, error: null });
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={vi.fn()} onQueued={vi.fn()} />);
+    renderComposer({ draft });
     fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Sending" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
@@ -2756,7 +2424,7 @@ describe("Composer send options", () => {
     const queued:OutboxItem={id:"scheduled",draft,state:"scheduled",deadline:Date.now()+3600000,error:null};
     const schedule=vi.spyOn(mailClient,"scheduleDraft").mockResolvedValue(queued);
     const immediate=vi.spyOn(mailClient,"queueDraft");const onQueued=vi.fn(),onClose=vi.fn();
-    render(<Composer draft={{...draft,to:"client@example.com"}} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={onQueued}/>);
+    renderComposer({ draft: { ...draft, to: "client@example.com" }, onClose, onQueued });
     fireEvent.change(screen.getByRole("textbox",{name:"Subject"}),{target:{value:"Saved before scheduling"}});
     fireEvent.click(screen.getByRole("button", { name: "Send Options" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Send Later…" }));
@@ -2770,7 +2438,7 @@ describe("Composer send options", () => {
   it("requires an explicit offset for repeated times and Escape keeps the composer open",async () => {
     vi.spyOn(mailClient,"schedulingInfo").mockResolvedValue({deviceName:"Desktop",sharing:false});
     vi.spyOn(mailClient,"scheduleChoices").mockResolvedValue([{scheduledAt:Date.now()+3600000,offsetSeconds:-14400},{scheduledAt:Date.now()+7200000,offsetSeconds:-18000}]);
-    const close=vi.fn();render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={close} onQueued={vi.fn()}/>);
+    const close=vi.fn();renderComposer({ draft, onClose: close });
     fireEvent.click(screen.getByRole("button", { name: "Send Options" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Send Later…" }));
     await waitFor(() => expect(screen.getByRole("combobox",{name:"UTC Offset"})).toBeInTheDocument());
@@ -2793,7 +2461,7 @@ describe("Composer send, discard and schedule failures", () => {
   it("keeps the draft open with its content and shows an error when sending fails", async () => {
     vi.spyOn(mailClient, "queueDraft").mockRejectedValue(new Error("Outbox is unavailable"));
     const onClose = vi.fn(), onQueued = vi.fn();
-    render(<Composer draft={ready} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={onQueued} />);
+    renderComposer({ draft: ready, onClose, onQueued });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Outbox is unavailable");
     expect(onQueued).not.toHaveBeenCalled();
@@ -2806,7 +2474,7 @@ describe("Composer send, discard and schedule failures", () => {
   it("discards the draft and closes", async () => {
     const discard = vi.spyOn(mailClient, "discardDraft").mockResolvedValue(undefined as never);
     const onClose = vi.fn();
-    render(<Composer draft={ready} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={vi.fn()} />);
+    renderComposer({ draft: ready, onClose });
     fireEvent.click(screen.getByRole("button", { name: "Discard Draft" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(discard).toHaveBeenCalledWith("draft-1");
@@ -2815,7 +2483,7 @@ describe("Composer send, discard and schedule failures", () => {
   it("keeps the draft open and says so when discarding fails", async () => {
     vi.spyOn(mailClient, "discardDraft").mockRejectedValue(new Error("Could not delete the draft"));
     const onClose = vi.fn();
-    render(<Composer draft={ready} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={vi.fn()} />);
+    renderComposer({ draft: ready, onClose });
     fireEvent.click(screen.getByRole("button", { name: "Discard Draft" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not delete the draft");
     expect(onClose).not.toHaveBeenCalled();
@@ -2827,7 +2495,7 @@ describe("Composer send, discard and schedule failures", () => {
     vi.spyOn(mailClient, "scheduleChoices").mockResolvedValue([{ scheduledAt: Date.now() + 3600000, offsetSeconds: 0 }]);
     vi.spyOn(mailClient, "scheduleDraft").mockRejectedValue(new Error("Could not schedule"));
     const onClose = vi.fn(), onQueued = vi.fn();
-    render(<Composer draft={ready} accounts={accounts} {...snippetProps} onClose={onClose} onQueued={onQueued} />);
+    renderComposer({ draft: ready, onClose, onQueued });
     fireEvent.click(screen.getByRole("button", { name: "Send Options" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Send Later…" }));
     const dialog = screen.getByRole("dialog", { name: "Send Later" });
@@ -2867,7 +2535,7 @@ describe("Composer sending-address picker", () => {
 
   it("hides the picker when the account has a single identity", async () => {
     vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: "me@proton.me" }]);
-    render(<Composer draft={imapDraft} accounts={imapAccounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: imapDraft, accounts: imapAccounts });
     await waitFor(() => expect(mailClient.listIdentities).toHaveBeenCalledWith("me@proton.me"));
     expect(screen.queryByRole("combobox", { name: "Send From" })).not.toBeInTheDocument();
   });
@@ -2876,7 +2544,7 @@ describe("Composer sending-address picker", () => {
     vi.spyOn(mailClient, "listIdentities").mockResolvedValue(twoIdentities);
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const setDraftFrom = vi.spyOn(mailClient, "setDraftFrom").mockResolvedValue({ ...imapDraft, mode, revision: 5, from: "work@proton.me" });
-    render(<Composer draft={{ ...imapDraft, mode }} accounts={imapAccounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...imapDraft, mode }, accounts: imapAccounts });
     const picker = await screen.findByRole("combobox", { name: "Send From" });
     expect(within(picker).getByRole("option", { name: "Work <work@proton.me>" })).toBeInTheDocument();
     await act(async () => { fireEvent.change(picker, { target: { value: "identity:work@proton.me" } }); });
@@ -2886,7 +2554,7 @@ describe("Composer sending-address picker", () => {
   it("combines accounts and aliases in one From menu and clears the alias when changing accounts", async () => {
     vi.spyOn(mailClient, "listIdentities").mockImplementation(async (account) => account === imapDraft.account ? twoIdentities : [{ address: "other@example.com" }]);
     const setAccount = vi.spyOn(mailClient, "setDraftAccount").mockResolvedValue({ ...imapDraft, account: "other@example.com", from: null, revision: 5 });
-    render(<Composer draft={{ ...imapDraft, from: "work@proton.me" }} accounts={[...imapAccounts, { ...imapAccounts[0], email: "other@example.com" }]} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...imapDraft, from: "work@proton.me" }, accounts: [...imapAccounts, { ...imapAccounts[0], email: "other@example.com" }] });
     const picker = await screen.findByRole("combobox", { name: "Send From" });
     await waitFor(() => expect(within(picker).getByRole("option", { name: "Work <work@proton.me>" })).toBeInTheDocument());
     expect(screen.getAllByRole("combobox", { name: /From|Sending Address/ })).toHaveLength(1);
@@ -2901,7 +2569,7 @@ describe("Composer sending-address picker", () => {
     vi.spyOn(mailClient, "listIdentities").mockResolvedValue(twoIdentities);
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     const setDraftFrom = vi.spyOn(mailClient, "setDraftFrom").mockResolvedValue({ ...imapDraft, revision: 5, from: null });
-    render(<Composer draft={{ ...imapDraft, from: "work@proton.me" }} accounts={imapAccounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...imapDraft, from: "work@proton.me" }, accounts: imapAccounts });
     const picker = await screen.findByRole("combobox", { name: "Send From" });
     await act(async () => { fireEvent.change(picker, { target: { value: "me@proton.me" } }); });
     await waitFor(() => expect(setDraftFrom).toHaveBeenCalledWith("draft-1", null));
@@ -2909,7 +2577,7 @@ describe("Composer sending-address picker", () => {
 
   it("shows the draft's chosen from in the picker value", async () => {
     vi.spyOn(mailClient, "listIdentities").mockResolvedValue(twoIdentities);
-    render(<Composer draft={{ ...imapDraft, from: "work@proton.me" }} accounts={imapAccounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...imapDraft, from: "work@proton.me" }, accounts: imapAccounts });
     const picker = await screen.findByRole("combobox", { name: "Send From" }) as HTMLSelectElement;
     expect(picker.value).toBe("identity:work@proton.me");
   });
@@ -2917,7 +2585,7 @@ describe("Composer sending-address picker", () => {
   it("keeps a removed Gmail alias visible and allows choosing the primary address", async () => {
     vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
     const setFrom = vi.spyOn(mailClient, "setDraftFrom").mockResolvedValue({ ...draft, from: null, revision: 5 });
-    render(<Composer draft={{ ...draft, from: "removed@example.org" }} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: { ...draft, from: "removed@example.org" } });
     const picker = await screen.findByRole("combobox", { name: "Send From" });
     expect(picker).toHaveValue("identity:removed@example.org");
     expect(screen.getByRole("option", { name: "removed@example.org (unavailable)" })).toBeDisabled();
@@ -2927,7 +2595,7 @@ describe("Composer sending-address picker", () => {
 
   it("refreshes an already-open Gmail From picker when aliases are refreshed in settings", async () => {
     const list = vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
-    render(<Composer draft={draft} accounts={accounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft });
     await waitFor(() => expect(list).toHaveBeenCalled());
     list.mockResolvedValue([{ address: draft.account }, { address: "work@example.org", displayName: "Work" }]);
     act(() => { window.dispatchEvent(new CustomEvent("threestrands:sending-identities-changed", { detail: draft.account })); });
@@ -2937,7 +2605,7 @@ describe("Composer sending-address picker", () => {
 
   it("hides the picker when fetching identities fails and never blocks sending", async () => {
     vi.spyOn(mailClient, "listIdentities").mockRejectedValue(new Error("offline"));
-    render(<Composer draft={imapDraft} accounts={imapAccounts} {...snippetProps} onClose={() => {}} onQueued={() => {}} />);
+    renderComposer({ draft: imapDraft, accounts: imapAccounts });
     await waitFor(() => expect(mailClient.listIdentities).toHaveBeenCalled());
     expect(screen.queryByRole("combobox", { name: "Send From" })).not.toBeInTheDocument();
     // Send is still available (not disabled by the failed fetch).

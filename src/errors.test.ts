@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { warn as nativeLogWarn } from "@tauri-apps/plugin-log";
 import { errorMessage, logBackgroundFailure } from "./errors";
+import { installTauriInternals } from "./test/tauriInternals";
 
 vi.mock("@tauri-apps/plugin-log", () => ({
   error: vi.fn(() => Promise.resolve()),
@@ -39,7 +40,7 @@ describe("logBackgroundFailure", () => {
   it("also writes the failure to the app's log file in the desktop app", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.mocked(nativeLogWarn).mockClear();
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installTauriInternals();
     try {
       await Promise.reject(new Error("offline")).catch(logBackgroundFailure("Unread count refresh"));
       await Promise.reject("Gmail is unreachable").catch(logBackgroundFailure("Sync flush"));
