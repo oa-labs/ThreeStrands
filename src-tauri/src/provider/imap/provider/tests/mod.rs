@@ -515,6 +515,7 @@ fn provider_with_database(
         label_model: LabelModel::ImapLabelFolders,
         settings: test_settings(),
         source: Arc::new(FakeSource { mailbox }),
+        manager: None,
         now: || 1_700_000_000,
         limits: SyncLimits::inbox(),
         sent_round_budget: None,

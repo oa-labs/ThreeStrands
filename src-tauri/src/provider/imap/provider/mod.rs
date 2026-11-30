@@ -291,6 +291,9 @@ pub struct ImapProvider {
     /// roles. Carried here so no call reaches back for a database handle.
     settings: ImapAccountSettings,
     source: std::sync::Arc<dyn ImapSessionSource>,
+    /// The account's connection manager, kept so an SMTP credential rejection
+    /// reaches the same auth-rejected hook as an IMAP LOGIN rejection.
+    manager: Option<ImapConnectionManager>,
     /// Injected clock for deterministic `fetched_at` in tests; wall clock in
     /// production.
     now: fn() -> i64,
@@ -517,8 +520,9 @@ pub fn label_model_for(storage: LabelStorage) -> LabelModel {
 
 impl ImapProvider {
     pub fn new(config: ImapProviderConfig) -> Self {
+        let manager = config.manager;
         let source = std::sync::Arc::new(ManagerSessionSource {
-            manager: config.manager,
+            manager: manager.clone(),
             username: config.username.clone(),
             password: config.password.clone(),
         });
@@ -530,6 +534,7 @@ impl ImapProvider {
             label_model: config.label_model,
             settings: config.settings,
             source,
+            manager: Some(manager),
             now: unix_now,
             limits: SyncLimits::inbox(),
             sent_round_budget: None,

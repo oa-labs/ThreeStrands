@@ -256,6 +256,10 @@ pub struct ImapConnectionManager {
     command_lock: Arc<Mutex<()>>,
     /// Held by the single long-lived IDLE connection.
     idle_lock: Arc<Mutex<()>>,
+    /// Called when the server rejects the account's credentials, so the owner
+    /// of any cached copy of the password can drop it. Never called for
+    /// transient or network errors.
+    on_auth_rejected: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// The two connection roles, so a caller names which slot it is taking.
@@ -297,6 +301,23 @@ impl ImapConnectionManager {
             connections: Arc::new(Semaphore::new(Self::MAX_CONNECTIONS)),
             command_lock: Arc::new(Mutex::new(())),
             idle_lock: Arc::new(Mutex::new(())),
+            on_auth_rejected: None,
+        }
+    }
+
+    /// Registers the callback run when a server rejects this account's login.
+    pub fn with_auth_rejected_hook(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_auth_rejected = Some(hook);
+        self
+    }
+
+    /// Reports `error` to the auth-rejected hook when it is a credential
+    /// rejection (not a transient failure, and not a certificate change).
+    pub fn note_error(&self, error: &ProviderError) {
+        if matches!(error, ProviderError::ReauthenticationRequired(_)) {
+            if let Some(hook) = &self.on_auth_rejected {
+                hook();
+            }
         }
     }
 
@@ -348,7 +369,9 @@ impl ImapConnectionManager {
         password: &str,
     ) -> Result<(ConnectedSession, ConnectionLease), ProviderError> {
         let lease = self.reserve(role).await;
-        let session = connect(&self.config, username, password).await?;
+        let session = connect(&self.config, username, password)
+            .await
+            .inspect_err(|error| self.note_error(error))?;
         Ok((session, lease))
     }
 }

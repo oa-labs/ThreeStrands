@@ -72,7 +72,12 @@ impl MailSend for ImapProvider {
         // class, TLS/connect/timeout stays TransientTransport, etc.).
         let session = crate::provider::imap::smtp::SmtpSession::connect(&endpoint, &creds)
             .await
-            .map_err(crate::provider::imap::send::prepare_failure_to_error)?;
+            .map_err(crate::provider::imap::send::prepare_failure_to_error)
+            .inspect_err(|error| {
+                if let Some(manager) = &self.manager {
+                    manager.note_error(error);
+                }
+            })?;
 
         // The permit owns the live session plus what send_once needs to derive
         // the envelope and the receipt: the account address (for the provider

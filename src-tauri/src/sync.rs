@@ -287,6 +287,10 @@ impl SyncService {
                 if *self.retired.borrow() {
                     return None;
                 }
+                // Every provider built inside `work` reads the credential
+                // cache; fill it here so that never falls back to a
+                // synchronous keychain read on this worker.
+                self.auth.prime().await;
                 Some(mail_work::with_account_gate(guard, self.activity.blocking_slots.clone(), work).await)
             } => result,
         }
@@ -306,8 +310,18 @@ impl SyncService {
         self.retired.send_replace(false);
     }
 
+    /// Warms this account's credential cache on a blocking thread. A no-op
+    /// once warm and for Gmail.
+    pub(crate) async fn prime_auth(&self) {
+        self.auth.prime().await;
+    }
+
     /// Whether this service's account currently has usable Google credentials.
-    pub fn is_connected(&self) -> bool {
+    ///
+    /// Async so an IMAP account's keychain read is done on a blocking thread
+    /// (see [`AccountAuth::prime`]) rather than on an async worker.
+    pub async fn is_connected(&self) -> bool {
+        self.auth.prime().await;
         self.auth.available()
             && !self
                 .database
@@ -495,6 +509,7 @@ impl SyncService {
         if self.database.sync_status(&account_id)?.pending_mutations == 0 {
             return Ok(self.database.sync_status(&account_id)?);
         }
+        self.auth.prime().await;
         if !self.auth.available() {
             return Ok(self.database.sync_status(&account_id)?);
         }
@@ -522,7 +537,7 @@ impl SyncService {
     /// provider that cannot search the server) reports `Complete`: there is
     /// nothing to caveat.
     pub async fn backfill_search(&self, query: &str) -> Result<SearchReport, String> {
-        if query.trim().is_empty() || !self.is_connected() {
+        if query.trim().is_empty() || !self.is_connected().await {
             return Ok(SearchReport::not_searched());
         }
         self.exclusive(async {
@@ -672,7 +687,7 @@ impl SyncService {
         };
         retry_mail_watch(
             || async {
-                if !self.is_connected() {
+                if !self.is_connected().await {
                     return Ok(());
                 }
                 match self.auth.provider(&self.database) {
@@ -702,7 +717,7 @@ impl SyncService {
         };
         let mut allow_notifications = true;
         if sync_immediately {
-            if self.is_connected() {
+            if self.is_connected().await {
                 (delay, allow_notifications) = self.poll_once(MIN_POLL_INTERVAL).await;
             } else if matches!(&self.auth, AccountAuth::Imap(credential) if !credential.available())
             {
@@ -725,6 +740,7 @@ impl SyncService {
                 jitter,
             )
             .await;
+            self.auth.prime().await;
             if !self.auth.available() {
                 delay = AUTH_UNAVAILABLE_RETRY_INTERVAL;
                 allow_notifications = false;
@@ -761,7 +777,7 @@ impl SyncService {
         self.folders_ready.notified().await;
         tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
         loop {
-            if self.is_connected() && !self.backing_off(Instant::now()) {
+            if self.is_connected().await && !self.backing_off(Instant::now()) {
                 let result = self
                     .run_interruptible_folders(self.sync_imap_folders())
                     .await;
@@ -817,6 +833,7 @@ impl SyncService {
     }
 
     async fn sync_imap_folders(&self) -> InboxResult {
+        self.auth.prime().await;
         let account = self.account_id();
         let provider = self.auth.provider(&self.database)?;
         let changed = sync_folders_with(&self.database, &account, provider.as_ref()).await?;
