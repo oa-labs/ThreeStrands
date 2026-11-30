@@ -187,7 +187,8 @@ export interface MailClient extends CorrespondenceClient {
   /** Promises in the user's sent mail from the last two weeks that nothing sent since appears to keep, newest first. */
   listOpenPromises(accountId?: string): Promise<OpenPromise[]>;
   listCommitmentReplies(accountId: string | null, cachedAi: boolean): Promise<CommitmentReply[]>;
-  getThread(id: string): Promise<ThreadDetail>;
+  getThread(id: string, options?: { headersOnly?: boolean }): Promise<ThreadDetail>;
+  getReaderMessageBody(threadId: string, messageId: string): Promise<import("../domain").ReaderMessageBody>;
   openAttachment(messageId: string, attachmentId: string): Promise<void>;
   saveAttachment(messageId: string, attachmentId: string): Promise<void>;
   /** Fetches a remote image on the reader's behalf and resolves to a `data:` URI; see SafeMessage's `resolveImage` prop. */
@@ -721,7 +722,8 @@ export const tauriClient: MailClient = {
   listTodayMail: (accountId) => read("list_today_mail", { accountId }),
   listOpenPromises: (accountId) => read("list_open_promises", { accountId }),
   listCommitmentReplies: (accountId, cachedAi) => read("list_commitment_replies", { accountId, cachedAi }),
-  getThread: (id) => complete("get_thread", { id }),
+  getThread: (id, options) => complete("get_thread", { id, headersOnly: options?.headersOnly }),
+  getReaderMessageBody: (threadId, messageId) => complete("get_reader_message_body", { threadId, messageId }),
   openAttachment: (messageId, attachmentId) => complete("open_attachment", { messageId, attachmentId }),
   saveAttachment: (messageId, attachmentId) => complete("save_attachment", { messageId, attachmentId }),
   fetchRemoteImage: (url) => complete("fetch_remote_image", { url }),

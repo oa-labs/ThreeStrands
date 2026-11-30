@@ -24,7 +24,7 @@ export function useThreadDetail(selectedId: string | null, threads: Thread[], se
     // send. Clear immediately only when the user selected a different thread.
     setDetail((current) => current?.thread.id === selectedId ? current : null);
     setDetailLoading(true);
-    void mailClient.getThread(selectedId)
+    void mailClient.getThread(selectedId, { headersOnly: true })
       .then((next) => {
         if (requestId !== detailRequest.current || next.thread.id !== selectedId) return;
         setDetail(next);

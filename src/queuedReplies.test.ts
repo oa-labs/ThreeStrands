@@ -73,6 +73,16 @@ describe("messagesWithQueuedReplies", () => {
         sentAt: new Date().toISOString(),
       }],
     };
+    const pendingProviderDetail = {
+      ...providerDetail,
+      messages: providerDetail.messages.map((message) => message.id === "gmail-sent-reply"
+        ? { ...message, bodyPending: true, bodyText: "", bodyHtml: "" }
+        : message),
+    };
+    expect(messagesWithQueuedReplies(pendingProviderDetail, [{ ...queued, state: "sent" }]).at(-1)?.id)
+      .toBe("outbox-queued-reply");
+    expect(messagesWithQueuedReplies(providerDetail, [{ ...queued, state: "sent" }]))
+      .toHaveLength(providerDetail.messages.length);
     expect(messagesWithQueuedReplies(providerDetail, [{ ...queued, state: "sent", providerId: "gmail-sent-reply" }]))
       .toHaveLength(providerDetail.messages.length);
     expect(messagesWithQueuedReplies(detail, [{ ...queued, state: "canceled" }]))

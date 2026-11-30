@@ -82,6 +82,7 @@ const MIGRATIONS: &[Migration] = &[
     (135, to_v135),
     (136, to_v136),
     (137, to_v137),
+    (138, to_v138),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1613,6 +1614,21 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
          DROP TABLE temp.sender_rule_actions_v119;",
     )
     .map_err(error)?;
+    Ok(())
+}
+
+fn to_v138(tx: &rusqlite::Transaction) -> Result<(), String> {
+    let has_preview = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='reader_preview')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !has_preview {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN reader_preview TEXT;")
+            .map_err(|error| error.to_string())?;
+    }
     Ok(())
 }
 

@@ -6,7 +6,8 @@ use super::DatabaseError;
 use super::{decode_json, Database, DbResult};
 use crate::mime::{readable_body_text, UnsubscribeMetadata};
 use crate::models::{
-    BriefEvidence, MailboxUnreadCounts, Message, Thread, ThreadDetail, ThreadPage,
+    BriefEvidence, MailboxUnreadCounts, Message, ReaderMessageBody, Thread, ThreadDetail,
+    ThreadPage,
 };
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
@@ -244,29 +245,50 @@ impl Database {
     }
 
     pub fn get_thread(&self, id: &str) -> DbResult<ThreadDetail> {
+        self.read_thread(id, false)
+    }
+
+    pub(crate) fn get_reader_thread(&self, id: &str) -> DbResult<ThreadDetail> {
+        self.read_thread(id, true)
+    }
+
+    fn read_thread(&self, id: &str, headers_only: bool) -> DbResult<ThreadDetail> {
         self.with_connection(|connection| {
-            let lookup = |id: &str| connection.query_row(
-                &format!("SELECT {THREAD_COLUMNS} FROM threads AS t WHERE t.id = ?1"),
-                [id], thread_from_row,
-            ).optional();
+            let lookup = |id: &str| {
+                connection
+                    .query_row(
+                        &format!("SELECT {THREAD_COLUMNS} FROM threads AS t WHERE t.id = ?1"),
+                        [id],
+                        thread_from_row,
+                    )
+                    .optional()
+            };
             let thread = match lookup(id)? {
                 Some(thread) => thread,
                 None => {
                     let Some((account, provider_id)) = id.split_once(':') else {
                         return Err(DatabaseError::NotFound("Thread"));
                     };
-                    let target = super::note_entities::conversation_id(connection, account, provider_id)?
-                        .filter(|target| target != provider_id)
-                        .ok_or(DatabaseError::NotFound("Thread"))?;
-                    lookup(&local_thread_id(account, &target))?.ok_or(DatabaseError::NotFound("Thread"))?
+                    let target =
+                        super::note_entities::conversation_id(connection, account, provider_id)?
+                            .filter(|target| target != provider_id)
+                            .ok_or(DatabaseError::NotFound("Thread"))?;
+                    lookup(&local_thread_id(account, &target))?
+                        .ok_or(DatabaseError::NotFound("Thread"))?
                 }
             };
 
-            let mut statement = connection.prepare(
-                "SELECT id, thread_id, sender, recipients_json, sent_at, body_html, body_text,
-                            body_html_z, body_text_z, unsubscribe_json, unread, attachments_json, cc_json
-                     FROM messages WHERE thread_id = ?1 ORDER BY sent_at",
-            )?;
+            // Keep message headers available without reading the compressed body blobs.
+            let body_columns = if headers_only {
+                "'', '', NULL, NULL"
+            } else {
+                "body_html, body_text, body_html_z, body_text_z"
+            };
+            let mut statement = connection.prepare(&format!(
+                "SELECT id, thread_id, sender, recipients_json, sent_at, {body_columns},
+                        unsubscribe_json, unread, attachments_json, cc_json, reader_preview
+                 FROM messages WHERE thread_id = ?1 ORDER BY sent_at",
+            ))?;
             let rows = statement.query_map([&thread.id], |row| {
                 Ok(Message {
                     sent_by_account: None,
@@ -276,8 +298,18 @@ impl Database {
                     recipients: decode_json(row.get::<_, String>(3)?)?,
                     cc: decode_json(row.get::<_, String>(12)?)?,
                     sent_at: row.get(4)?,
-                    body_html: resolve_body(7, row.get(5)?, row.get(7)?)?,
-                    body_text: readable_body_text(resolve_body(8, row.get(6)?, row.get(8)?)?),
+                    body_html: if headers_only {
+                        String::new()
+                    } else {
+                        resolve_body(7, row.get(5)?, row.get(7)?)?
+                    },
+                    body_text: if headers_only {
+                        String::new()
+                    } else {
+                        readable_body_text(resolve_body(8, row.get(6)?, row.get(8)?)?)
+                    },
+                    body_pending: headers_only,
+                    reader_preview: if headers_only { row.get(13)? } else { None },
                     unsubscribe: row
                         .get::<_, Option<String>>(9)?
                         .and_then(|value| serde_json::from_str::<UnsubscribeMetadata>(&value).ok())
@@ -297,13 +329,38 @@ impl Database {
             let mut messages = rows.collect::<Result<Vec<_>, _>>()?;
             let own = super::sending_addresses_for_account(connection, &thread.account_id);
             for message in &mut messages {
-                message.sent_by_account = own.contains(&super::normalize_sender(&message.sender).0).then(|| thread.account_id.clone());
+                message.sent_by_account = own
+                    .contains(&super::normalize_sender(&message.sender).0)
+                    .then(|| thread.account_id.clone());
                 for attachment in &mut message.attachments {
                     attachment.filename =
                         crate::attachment_security::normalize_filename(&attachment.filename);
                 }
             }
             Ok(ThreadDetail { thread, messages })
+        })
+    }
+
+    pub(crate) fn get_reader_message_body(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+    ) -> DbResult<ReaderMessageBody> {
+        let (html, text, html_z, text_z) = self.with_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT body_html, body_text, body_html_z, body_text_z
+                 FROM messages WHERE thread_id = ?1 AND id = ?2",
+                    params![thread_id, message_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?
+                .ok_or(DatabaseError::NotFound("Message"))
+        })?;
+        // Decompress outside the shared connection lock so sync and other readers can proceed.
+        Ok(ReaderMessageBody {
+            body_html: resolve_body(2, html, html_z)?,
+            body_text: readable_body_text(resolve_body(3, text, text_z)?),
         })
     }
 

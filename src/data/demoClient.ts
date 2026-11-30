@@ -692,6 +692,12 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       };
       return detail;
     },
+    async getReaderMessageBody(threadId, messageId) {
+      const { messages } = await this.getThread(threadId);
+      const message = messages.find(({ id }) => id === messageId);
+      if (!message) throw new Error("Message not found");
+      return { bodyHtml: message.bodyHtml, bodyText: message.bodyText };
+    },
     async openAttachment(_messageId, _attachmentId) {
       const url = URL.createObjectURL(new Blob(["ThreeStrands keyboard shortcuts\n\nj/k: move\ne: archive\ns: star\n"], { type: "text/plain" }));
       window.open(url, "_blank", "noopener,noreferrer");

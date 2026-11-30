@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { App, NOTICE_TIMEOUT_MS } from "./App";
 import { mailClient } from "./data/client";
-import type { ThreadTask } from "./domain";
+import type { ReaderMessageBody, ThreadTask } from "./domain";
 import { SEARCH_DEBOUNCE_MS } from "./SearchField";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { contactProfile } from "./test/contactProfile";
@@ -237,6 +237,34 @@ describe("conversation labels", () => {
 
 describe("message cards", () => {
   useConversationFixture();
+
+  it("shows headers while the latest body is pending and reads an older body only when expanded", async () => {
+    const original = await mailClient.getThread("welcome");
+    const latest = { ...original.messages.at(-1)!, unread: false, bodyPending: true, bodyText: "", bodyHtml: "" };
+    const older = { ...latest, id: "earlier-message", sender: "Earlier Sender <earlier@example.com>", readerPreview: "Earlier preview" };
+    const getThread = mailClient.getThread.bind(mailClient);
+    vi.spyOn(mailClient, "getThread").mockImplementation((id, options) => id === "welcome" && options?.headersOnly
+      ? Promise.resolve({ ...original, messages: [older, latest] })
+      : getThread(id, options));
+    let resolveActiveBody!: (body: ReaderMessageBody) => void;
+    const activeBody = new Promise<ReaderMessageBody>((resolve) => { resolveActiveBody = resolve; });
+    const getBody = vi.spyOn(mailClient, "getReaderMessageBody")
+      .mockReturnValueOnce(activeBody)
+      .mockResolvedValueOnce({ bodyText: "Earlier body", bodyHtml: "" });
+
+    render(<App />);
+    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    const earlier = screen.getByRole("button", { name: /Earlier Sender.*Earlier preview/ });
+    expect(earlier).toHaveAttribute("aria-expanded", "false");
+    expect(await screen.findByText("Loading message…")).toHaveAttribute("role", "status");
+    await waitFor(() => expect(getBody.mock.calls).toEqual([["welcome", latest.id]]));
+
+    await act(async () => { resolveActiveBody({ bodyText: "Latest body", bodyHtml: "" }); });
+    expect(await screen.findByText("Latest body")).toBeInTheDocument();
+    fireEvent.click(earlier);
+    expect(await screen.findByText("Earlier body")).toBeInTheDocument();
+    expect(getBody.mock.calls).toEqual([["welcome", latest.id], ["welcome", older.id]]);
+  });
 
   // Plain versus HTML selections are read by selectedMessageQuote.test.ts; these rows only
   // check that each mode and both entry points (key, button) carry a selection into a draft.

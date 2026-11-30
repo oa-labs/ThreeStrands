@@ -18,10 +18,11 @@ describe("useThreadDetail", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("loads the selected conversation", async () => {
-    vi.spyOn(mailClient, "getThread").mockImplementation(async (id) => detail(id));
+    const getThread = vi.spyOn(mailClient, "getThread").mockImplementation(async (id) => detail(id));
     const { result } = renderHook(() => useThreadDetail("a", threads, notice));
     expect(result.current.detailLoading).toBe(true);
     await waitFor(() => expect(result.current.visibleDetail?.thread.id).toBe("a"));
+    expect(getThread).toHaveBeenCalledWith("a", { headersOnly: true });
     expect(result.current.detailLoading).toBe(false);
   });
 

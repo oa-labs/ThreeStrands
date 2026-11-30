@@ -59,11 +59,22 @@ export function useTaskActions({
       taskWorkspaceRef.current?.startNew();
       return;
     }
-    if (visibleDetail) {
+    if (visibleDetail && !visibleDetail.messages.at(-1)?.bodyPending) {
       setTaskEditor({ kind: "new", thread: visibleDetail });
       return;
     }
     if (!selectedId) return;
+
+    const latest = visibleDetail?.messages.at(-1);
+    if (visibleDetail && latest) {
+      void mailClient.getReaderMessageBody(visibleDetail.thread.id, latest.id)
+        .then((body) => setTaskEditor({ kind: "new", thread: {
+          ...visibleDetail,
+          messages: [...visibleDetail.messages.slice(0, -1), { ...latest, ...body, bodyPending: false }],
+        } }))
+        .catch((reason: unknown) => setNotice({ message: errorMessage(reason) }));
+      return;
+    }
 
     // The Tasks workspace can become interactive before the selected mail
     // conversation has finished loading. Resolve it on demand so the global

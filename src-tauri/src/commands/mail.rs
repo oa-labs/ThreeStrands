@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::db::Database;
 use crate::models::{
     CommitmentReply, CreateLabelRequest, Label, MailboxUnreadCounts, OpenPromise,
     SearchThreadsRequest, SentInRange, Thread, ThreadDetail, ThreadMutation, ThreadPage,
@@ -281,10 +282,19 @@ pub(crate) async fn find_completed_message(
 }
 
 #[tauri::command]
-pub(crate) async fn get_thread(id: String, state: State<'_, AppState>) -> AppResult<ThreadDetail> {
+pub(crate) async fn get_thread(
+    id: String,
+    headers_only: Option<bool>,
+    state: State<'_, AppState>,
+) -> AppResult<ThreadDetail> {
+    let read = if headers_only.unwrap_or(false) {
+        Database::get_reader_thread
+    } else {
+        Database::get_thread
+    };
     let database = state.database.clone();
     let lookup_id = id.clone();
-    match run_database_task(move || database.get_thread(&lookup_id)).await {
+    match run_database_task(move || read(&database, &lookup_id)).await {
         Err(AppError::Database(crate::db::DatabaseError::NotFound("Thread"))) => {}
         result => return result,
     }
@@ -294,7 +304,17 @@ pub(crate) async fn get_thread(id: String, state: State<'_, AppState>) -> AppRes
     let service = resolve_account(&state, Some(&email), |account| account.sync.clone()).await?;
     service.recover_converted_gmail_thread(&provider_id).await?;
     let database = state.database.clone();
-    run_database_task(move || database.get_thread(&id)).await
+    run_database_task(move || read(&database, &id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn get_reader_message_body(
+    thread_id: String,
+    message_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<models::ReaderMessageBody> {
+    let database = state.database.clone();
+    run_database_task(move || database.get_reader_message_body(&thread_id, &message_id)).await
 }
 
 #[tauri::command]

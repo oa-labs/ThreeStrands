@@ -185,7 +185,7 @@ export function useMailNavigation({
 
     contextOpenedThreadRef.current = threadId;
     setDetailLoading(true);
-    void mailClient.getThread(threadId)
+    void mailClient.getThread(threadId, { headersOnly: true })
       .then((thread) => openThread(thread.thread, thread))
       .catch((reason: unknown) => {
         if (contextOpenedThreadRef.current === threadId) contextOpenedThreadRef.current = null;

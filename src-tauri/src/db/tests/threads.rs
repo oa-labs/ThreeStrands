@@ -3,6 +3,70 @@ use crate::models::ThreadMutation;
 use chrono::Utc;
 
 #[test]
+fn reader_headers_and_a_selected_body_ignore_unrelated_body_blobs() {
+    let database = database();
+    let older = message(
+        "reader-old",
+        "reader",
+        "2026-01-01T10:00:00Z",
+        "Older message",
+    );
+    let latest = message(
+        "reader-new",
+        "reader",
+        "2026-01-01T11:00:00Z",
+        "Latest message",
+    );
+    database
+        .apply_ingested_threads("default", &[("reader".into(), vec![older, latest], vec![])])
+        .unwrap();
+    let thread_id = "default:reader";
+    database
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE messages SET body_text_z = X'00' WHERE id = 'reader-old'",
+            [],
+        )
+        .unwrap();
+
+    let detail = database.get_reader_thread(thread_id).unwrap();
+    assert_eq!(detail.messages.len(), 2);
+    assert_eq!(detail.messages[0].id, "reader-old");
+    assert_eq!(
+        detail.messages[0].reader_preview.as_deref(),
+        Some("Older message")
+    );
+    assert!(detail.messages.iter().all(|message| {
+        message.body_pending && message.body_html.is_empty() && message.body_text.is_empty()
+    }));
+    let body = database
+        .get_reader_message_body(thread_id, "reader-new")
+        .unwrap();
+    assert_eq!(body.body_text, "Latest message");
+    assert!(database
+        .get_reader_message_body("another-thread", "reader-new")
+        .is_err());
+    assert!(database
+        .get_reader_message_body(thread_id, "reader-old")
+        .is_err());
+
+    database
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE messages SET body_text = 'Legacy text', body_text_z = NULL,
+                             reader_preview = NULL WHERE id = 'reader-old'",
+            [],
+        )
+        .unwrap();
+    let legacy_body = database
+        .get_reader_message_body(thread_id, "reader-old")
+        .unwrap();
+    assert_eq!(legacy_body.body_text, "Legacy text");
+}
+
+#[test]
 fn mailbox_pages_report_remaining_rows() {
     let database = database();
     let first = database.list_threads_page(None, 0, 1).unwrap();

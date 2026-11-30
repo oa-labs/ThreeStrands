@@ -299,7 +299,10 @@ export function ThreadOutlineSection({ detail, accounts, onShowMessage }: {
   const previews = useMemo(() => {
     if (messages.length < THREAD_OUTLINE_MIN_MESSAGES) return new Map<string, string>();
     const index = threadTextIndex(messages);
-    return new Map(messages.map((message, position) => [message.id, messagePreview(message, index.before(position))]));
+    return new Map(messages.map((message, position) => [
+      message.id,
+      message.bodyPending ? message.readerPreview ?? "" : messagePreview(message, index.before(position)),
+    ]));
   }, [messages]);
   if (messages.length < THREAD_OUTLINE_MIN_MESSAGES) return null;
   const shown = messages.slice().reverse();

@@ -488,6 +488,9 @@ export type Message = {
   sentAt: string;
   bodyHtml: string;
   bodyText: string;
+  /** Present on reader headers until this message's body has been read. */
+  bodyPending?: boolean;
+  readerPreview?: string | null;
   unread: boolean;
   unsubscribe?: UnsubscribeInfo | null;
   attachments: MessageAttachment[];
@@ -510,6 +513,8 @@ export type ThreadDetail = {
   thread: Thread;
   messages: Message[];
 };
+
+export type ReaderMessageBody = Pick<Message, "bodyHtml" | "bodyText">;
 
 export type TriageEvent = {
   threadId: string;

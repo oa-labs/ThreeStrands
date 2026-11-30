@@ -136,7 +136,7 @@ import { sharedChatAttachments, ThreadChat } from "./ThreadChat";
 import { ThreadList, ThreadRow } from "./ThreadList";
 import { ThreadTasks } from "./ThreadTasks";
 import { threadTextIndex } from "./threadTextIndex";
-import { bulkMessage, type TrustLink } from "./senderSignals";
+import { bulkMessage, latestInbound, type TrustLink } from "./senderSignals";
 import { UnsubscribeConfirm } from "./UnsubscribeConfirm";
 import { SenderSplitDialog } from "./SenderSplitDialog";
 import type { SenderHygieneHandlers } from "./SenderHygieneActions";
@@ -172,6 +172,7 @@ import { useNotice } from "./useNotice";
 import { useSendTaskSuggestion } from "./useSendTaskSuggestion";
 import { useReaderActions } from "./useReaderActions";
 import { useReaderState } from "./useReaderState";
+import { useReaderMessageBodies } from "./useReaderMessageBodies";
 import { useSettingsIntegration } from "./useSettingsIntegration";
 import { useSnippets } from "./useSnippets";
 import { useSplitInboxes } from "./useSplitInboxes";
@@ -303,13 +304,13 @@ export function App() {
     reviewLast: () => void recording.openLatestReview(),
   } : undefined, [recording]);
   const threadDetail = useThreadDetail(selectedId, threads, setNotice);
-  const { detail, setDetail, visibleDetail, detailLoading } = threadDetail;
+  const { detail, setDetail, visibleDetail: readerHeaders, detailLoading } = threadDetail;
   const { applyThreadSummary } = useMailStateActions({ mailboxThreads, threadDetail });
   const snippetLibrary = useSnippets();
   const signatureLibrary = useSignatures();
   const suggestAfterSend = useRef<(item: OutboxItem) => void>(() => {});
   const correspondence = useCorrespondence(
-    accounts, visibleDetail?.messages.at(-1)?.id, visibleDetail?.thread.accountId,
+    accounts, readerHeaders?.messages.at(-1)?.id, readerHeaders?.thread.accountId,
     snippetLibrary.snippets, snippetLibrary.create, snippetLibrary.update, snippetLibrary.remove,
     selectedId,
     { theme: effectiveThemeValue, fontScale: fontScale / 100, fontFamily, emailZoom, emailMinimumFontSize, emailTextColors, loadImages: loadRemoteImages },
@@ -321,9 +322,9 @@ export function App() {
   const composerBelongsToVisibleThread = Boolean(
     correspondence.activeDraft
     && correspondence.activeDraft.mode !== "new"
-    && (visibleDetail?.messages.some((message) => message.id === correspondence.activeDraft?.sourceId)
+    && (readerHeaders?.messages.some((message) => message.id === correspondence.activeDraft?.sourceId)
       // A reply written in another app knows its conversation, not its message.
-      || (visibleDetail && !correspondence.activeDraft.sourceId && threadDrafts([correspondence.activeDraft], visibleDetail.thread).length > 0)),
+      || (readerHeaders && !correspondence.activeDraft.sourceId && threadDrafts([correspondence.activeDraft], readerHeaders.thread).length > 0)),
   );
   // A new message, a forward, or a draft opened from the list: the reader
   // shows only the composer, so the context panel follows the draft instead.
@@ -335,6 +336,9 @@ export function App() {
       : [],
     [accounts, composerBelongsToVisibleThread, correspondence.liveDraft],
   );
+  const [bodyDemand, setBodyDemand] = useState<{ threadId: string; ids: string[] } | null>(null);
+  const { detail: visibleDetail, outcomes: readerBodyOutcomes, retry: retryReaderBody } =
+    useReaderMessageBodies(readerHeaders, bodyDemand?.threadId === readerHeaders?.thread.id ? bodyDemand?.ids ?? [] : []);
   const displayedMessages = useMemo(
     () => visibleDetail ? messagesWithQueuedReplies(visibleDetail, correspondence.outboxDetails) : [],
     [visibleDetail, correspondence.outboxDetails],
@@ -355,7 +359,7 @@ export function App() {
   );
   const reader = useReaderState({
     selectedThreadId: selectedId,
-    detail: visibleDetail,
+    detail: readerHeaders,
     displayedMessages,
     composerOpen: composerBelongsToVisibleThread,
   });
@@ -390,6 +394,27 @@ export function App() {
     scheduleShown, setSideColumn, showMailContext, narrowLayout, sideDrawerOpen, setSideDrawerOpen, mailPanel,
     contextPersonEmail, openCalendarView, openTodayView, notesRequest, consumeNotesRequest, openNote,
   } = workspaces;
+  useEffect(() => {
+    if (!visibleDetail || !reader.presentationReady || composingApart || rightWorkspace !== null) {
+      setBodyDemand(null);
+      return;
+    }
+    const expanded = displayedMessages.filter((message) => message.bodyPending
+      && (messageExpansionOverrides.get(message.id) ?? (message.id === latestDisplayedMessageId || message.unread)));
+    // Read the active expanded message first. Sender checks also need the
+    // latest inbound body, even when the reader is focused on a sent reply.
+    const active = expanded.find((message) => message.id === activeMessageId);
+    const inbound = scheduleShown ? null : latestInbound(visibleDetail, new Set(accounts.map(({ email }) => email.toLocaleLowerCase())));
+    const ids = [...new Set([
+      ...(active ? [active.id] : []),
+      ...expanded.reverse().map(({ id }) => id),
+      ...(inbound?.bodyPending ? [inbound.id] : []),
+    ])];
+    setBodyDemand({ threadId: visibleDetail.thread.id, ids });
+  }, [
+    accounts, activeMessageId, composingApart, displayedMessages, latestDisplayedMessageId,
+    messageExpansionOverrides, reader.presentationReady, rightWorkspace, scheduleShown, visibleDetail,
+  ]);
   openTrayMeetingRef.current = (event?: ScheduleEvent) => {
     if (event) openCalendarView(new Date(event.start), event);
     else openTodayView();
@@ -1807,10 +1832,13 @@ export function App() {
           >
             {visibleDetail && (!correspondence.activeDraft || composerBelongsToVisibleThread) ? displayedMessages.map((message, index) => {
                 const isLatest = index === displayedMessages.length - 1;
+                const outcome = readerBodyOutcomes.get(message.id);
                 return (
                   <MessageCard
                     key={message.id}
                     message={message}
+                    bodyError={outcome && "error" in outcome ? outcome.error : undefined}
+                    onRetryBody={retryReaderBody}
                     invitationActions={message.id === invitationMessage?.id ? {
                       calendarConnected,
                       preferences: threadAvailability,

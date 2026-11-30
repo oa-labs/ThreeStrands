@@ -242,7 +242,7 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
         {bulk && !reply && !hasProposedTimes ? null : availability}{actions}{assist}
       </div> : null}
       {detail && related ? related(person, [...meetingPeople.values()]) : null}
-      {inbound ? <TrustSection key={inbound.id} message={inbound} subject={detail?.thread.subject ?? ""} bulk={Boolean(bulk)} prior={inboundPrior}
+      {inbound && !inbound.bodyPending ? <TrustSection key={inbound.id} message={inbound} subject={detail?.thread.subject ?? ""} bulk={Boolean(bulk)} prior={inboundPrior}
         onShowLink={onShowLink && detail ? (link) => onShowLink(detail.thread.id, inbound.id, link) : undefined} /> : null}
       {detail ? <ThreadOutlineSection detail={detail} accounts={accounts} onShowMessage={showMessage} /> : null}
       {detail && reply && !recipient ? <p className="context-status compose-context-empty">Add a recipient to see your history with them.</p> : null}

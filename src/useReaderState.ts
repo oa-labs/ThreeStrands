@@ -247,6 +247,7 @@ export function useReaderState({
   }, [messageExpansionOverrides]);
 
   return {
+    presentationReady: detailThreadId != null && detailThreadId === restoredThreadId,
     messageExpansionOverrides,
     setMessageExpansionOverrides,
     latestMessageRef,

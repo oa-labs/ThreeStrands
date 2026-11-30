@@ -32,6 +32,8 @@ export type MessageResponseKind = "reply" | "replyAll" | "forward";
 
 type MessageCardProps = {
   message: Message;
+  bodyError?: string;
+  onRetryBody?: (messageId: string) => void;
   invitationActions?: InvitationActions;
   index: number;
   isLatest: boolean;
@@ -82,6 +84,8 @@ type MessageCardProps = {
  */
 export const MessageCard = memo(function MessageCard({
   message,
+  bodyError,
+  onRetryBody,
   invitationActions,
   index,
   isLatest,
@@ -123,7 +127,7 @@ export const MessageCard = memo(function MessageCard({
     subject: subject ?? "",
     bulk,
     prior: priorThreadText,
-    enabled: isExpanded && subject !== undefined && !senderAccount && !queuedItem,
+    enabled: isExpanded && !message.bodyPending && subject !== undefined && !senderAccount && !queuedItem,
   });
   const showTrustLink = useMemo(() => onShowLink ? (link: TrustLink) => onShowLink(message.id, link) : undefined, [onShowLink, message.id]);
   const markSpam = useMemo(() => onMarkSpam ? () => onMarkSpam(message.threadId) : undefined, [onMarkSpam, message.threadId]);
@@ -185,7 +189,7 @@ export const MessageCard = memo(function MessageCard({
             onKeyDown={toggleOnEnter}
           >
             <span className="message-card-sender">{senderDisplayName}</span>
-            <CollapsedSnippet bodyText={message.bodyText} />
+            <CollapsedSnippet bodyText={message.bodyPending ? message.readerPreview ?? "" : message.bodyText} />
             {downloadableAttachments.length > 0 ? <Paperclip size={ICON_SIZE.xs} aria-label="Has attachments" /> : null}
             <time>{formatMailTimestamp(message.sentAt)}</time>
             <ChevronDown size={ICON_SIZE.sm} className="message-card-chevron" />
@@ -312,6 +316,14 @@ export const MessageCard = memo(function MessageCard({
         </button>
       </header>
       <div id={cardBodyId} className="message-card-body">
+        {message.bodyPending ? (
+          bodyError !== undefined ? (
+            <div className="context-status">
+              <p role="alert">Could not load message body. {bodyError}</p>
+              {onRetryBody ? <button type="button" className="btn btn-sm" onClick={() => onRetryBody(message.id)}>Retry</button> : null}
+            </div>
+          ) : <p className="context-status" role="status">Loading message…</p>
+        ) : <>
         {trust ? <TrustBanner messageId={message.id} report={trust} onShowLink={showTrustLink} inSpam={inSpam} onMarkSpam={markSpam} onNotSpam={notSpam} /> : null}
         <SafeMessage
           html={message.bodyHtml}
@@ -363,6 +375,7 @@ export const MessageCard = memo(function MessageCard({
             ))}
           </div>
         ) : null}
+        </>}
       </div>
     </article>
   );

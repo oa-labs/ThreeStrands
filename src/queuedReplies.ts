@@ -33,6 +33,7 @@ function comparableMessageBody(value: string): string {
 }
 
 function providerMessageMatchesDraft(message: Message, draft: Draft): boolean {
+  if (message.bodyPending) return false;
   if (parseAddress(message.sender).email.toLocaleLowerCase() !== draft.account.toLocaleLowerCase()) return false;
   if (new Date(message.sentAt).getTime() < draft.updatedAt - DRAFT_MATCH_CLOCK_SKEW_MS) return false;
   const actual = comparableMessageBody(message.bodyText);

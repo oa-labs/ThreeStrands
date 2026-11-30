@@ -688,6 +688,10 @@ pub struct Message {
     pub sent_at: String,
     pub body_html: String,
     pub body_text: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub body_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reader_preview: Option<String>,
     pub unread: bool,
     pub unsubscribe: Option<UnsubscribeInfo>,
     pub attachments: Vec<MessageAttachment>,
@@ -716,6 +720,13 @@ pub struct UnsubscribeResult {
 pub struct ThreadDetail {
     pub thread: Thread,
     pub messages: Vec<Message>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReaderMessageBody {
+    pub body_html: String,
+    pub body_text: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

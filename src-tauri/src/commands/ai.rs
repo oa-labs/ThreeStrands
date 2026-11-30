@@ -847,6 +847,8 @@ mod invitation_proposal_tests {
 
     fn message(id: &str, filename: &str, mime_type: &str) -> Message {
         Message {
+            body_pending: false,
+            reader_preview: None,
             sent_by_account: None,
             id: id.into(),
             thread_id: "thread".into(),
