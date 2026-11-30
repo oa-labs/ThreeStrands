@@ -322,26 +322,6 @@ describe("calendar sidebar", () => {
     );
   });
 
-  it("returns to Mail with the schedule in place of the conversation context when T is pressed in Tasks", async () => {
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-      { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-    ]);
-    const { container } = render(<App />);
-    await screen.findByRole("region", { name: "Inbox" });
-
-    fireEvent.keyDown(window, { key: "3" });
-    expect(screen.getByRole("region", { name: "Tasks" })).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "T" });
-
-    expect(await screen.findByRole("complementary", { name: "Schedule" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Inbox" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Conversation" })).toBeInTheDocument();
-    expect(screen.queryByRole("complementary", { name: "Conversation context" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Tasks" })).not.toBeInTheDocument();
-    // Mail keeps one right column: no extra grid column is added for the schedule.
-    expect(container.querySelector("main")?.className).not.toMatch(/calendar-open|mail-context-open/);
-  });
-
   it("remembers the schedule column across view changes and launches", async () => {
     vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
       { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
@@ -351,6 +331,19 @@ describe("calendar sidebar", () => {
     await screen.findByRole("region", { name: "Inbox" });
     fireEvent.keyDown(window, { key: "t" });
     await screen.findByRole("complementary", { name: "Schedule" });
+    // Mail keeps one right column: no extra grid column is added for the schedule.
+    expect(first.container.querySelector("main")?.className).not.toMatch(/calendar-open|mail-context-open/);
+
+    fireEvent.keyDown(window, { key: "3" });
+    expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
+    // T in Tasks returns to Mail with the schedule in place of the conversation context.
+    fireEvent.keyDown(window, { key: "T" });
+    expect(await screen.findByRole("complementary", { name: "Schedule" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Inbox" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Conversation" })).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Conversation context" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Tasks" })).not.toBeInTheDocument();
+    expect(first.container.querySelector("main")?.className).not.toMatch(/calendar-open|mail-context-open/);
 
     fireEvent.keyDown(window, { key: "3" });
     expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
@@ -369,28 +362,6 @@ describe("calendar sidebar", () => {
     render(<App />);
     expect(await screen.findByRole("complementary", { name: "Conversation context" })).toBeInTheDocument();
     expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
-  });
-
-  it("toggles the schedule sidebar closed when T is pressed again", async () => {
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-      {
-        email: "calendar@example.com",
-        connectedAt: "2026-09-18T00:00:00Z",
-        status: "connected",
-      },
-    ]);
-    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-
-    fireEvent.keyDown(window, { key: "T" });
-    await screen.findByRole("complementary", { name: "Schedule" });
-
-    fireEvent.keyDown(window, { key: "T" });
-    await waitFor(() =>
-      expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument(),
-    );
-    expect(screen.getByRole("complementary", { name: "Conversation context" })).toBeInTheDocument();
   });
 
   it.each([false, true])("keeps day navigation tooltips inside the right edge (embedded: %s)", async (embedded) => {

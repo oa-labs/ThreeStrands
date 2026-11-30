@@ -16,11 +16,10 @@ afterEach(() => {
   cleanup();
   // Found times are kept between cards; each test finds its own.
   clearAvailabilityCache();
-  sessionStorage.removeItem("threestrands.notes.search");
-  localStorage.removeItem("threestrands.workspace.last");
-  localStorage.removeItem("threestrands.workspace.sideColumn");
-  localStorage.removeItem("threestrands.readingPositions");
-  localStorage.removeItem("threestrands.readerPresentation");
+  // The app persists view, selection and layout choices; none may carry into
+  // the next test, whatever order the tests run in.
+  sessionStorage.clear();
+  localStorage.clear();
 });
 
 Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
