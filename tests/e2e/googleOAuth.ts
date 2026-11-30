@@ -9,9 +9,9 @@ async function submitPicker(settings: Locator, submitName: string) {
   const picker = settings.locator(".oauth-client-picker");
   await expect(picker).toBeVisible();
   if ((await picker.getByRole("radio").count()) === 0) {
-    await picker.getByRole("button", { name: "Import OAuth JSON…", exact: true }).click();
+    await picker.getByRole("button", { name: "Import Setup File…", exact: true }).click();
     // Accept the suggested client name.
-    await settings.getByRole("button", { name: "Save OAuth Client", exact: true }).click();
+    await settings.getByRole("button", { name: "Save Setup", exact: true }).click();
   }
   const submit = picker.getByRole("button", { name: submitName, exact: true });
   await expect(submit).toBeEnabled();

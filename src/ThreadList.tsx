@@ -121,7 +121,8 @@ export const ThreadRow = memo(function ThreadRow({
         {thread.hasAttachments ? <Paperclip className="thread-attachment" size={ICON_SIZE.xs} aria-label="Has attachments" /> : null}
       </span>
       {checked ? <span className="sr-only">Selected for batch actions</span> : null}
-      <span className={`unread-dot ${thread.unread ? "visible" : ""}`} />
+      {thread.unread ? <span className="sr-only">Unread</span> : null}
+      <span className={`unread-dot ${thread.unread ? "visible" : ""}`} aria-hidden="true" />
       <span className="thread-content">
         <span className="thread-meta">
           <span className="thread-sender">

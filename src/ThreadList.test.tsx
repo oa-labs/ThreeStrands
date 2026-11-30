@@ -217,6 +217,13 @@ describe("ThreadList", () => {
     expect(screen.queryByText("Inbox", { selector: ".thread-location-tag" })).not.toBeInTheDocument();
   });
 
+  it("exposes unread state in the row's accessible name, and only while the thread is unread", () => {
+    const { rerender } = render(<ThreadRow thread={thread} selected={false} checked={false} showAccount={false} onSelect={() => {}} onToggleCheck={() => {}} />);
+    expect(screen.getByRole("option")).toHaveAccessibleName(/Unread/);
+    rerender(<ThreadRow thread={{ ...thread, unread: false }} selected={false} checked={false} showAccount={false} onSelect={() => {}} onToggleCheck={() => {}} />);
+    expect(screen.getByRole("option")).not.toHaveAccessibleName(/Unread/);
+  });
+
   it("shows a list paperclip only when a thread has attachments", () => {
     const row = (hasAttachments: boolean) => render(
       <ThreadRow

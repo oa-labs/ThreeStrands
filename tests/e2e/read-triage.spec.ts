@@ -6,7 +6,7 @@ const threadOptions = (page: import("@playwright/test").Page) => page.getByRole(
 for (const count of [0, 1, 3]) {
   test(`aligns ${count === 0 ? "the Get Brief icon" : count === 1 ? "a brief paragraph" : `${count} brief bullets`}, wrapped text, and the section header with Find Times`, async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator(".context-panel")).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Conversation context" })).toBeVisible();
     // Render the production components together, with a long brief that wraps
     // at the panel's normal width. No screenshot or visual judgement is needed.
     await page.evaluate(async (lineCount) => {
@@ -87,7 +87,7 @@ for (const count of [0, 1, 3]) {
 
 test("keeps brief refresh status and cancellation inside a narrow panel at larger text sizes", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".context-panel")).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Conversation context" })).toBeVisible();
   await page.evaluate(async () => {
     const resources = performance.getEntriesByType("resource");
     const reactPath = resources.find((entry) => new URL(entry.name).pathname.endsWith("/react.js"))!.name;
@@ -159,7 +159,7 @@ test("keeps brief refresh status and cancellation inside a narrow panel at large
 
 test("keeps a long suggested task inside the right panel", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".context-panel")).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Conversation context" })).toBeVisible();
 
   const layout = await page.evaluate(() => {
     const panel = document.querySelector<HTMLElement>(".context-panel");
@@ -179,7 +179,7 @@ test("keeps a long suggested task inside the right panel", async ({ page }) => {
 
 test("gives the conversation shortcut key breathing room", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".context-panel")).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Conversation context" })).toBeVisible();
 
   const padding = await page.evaluate(() => {
     const prompt = document.createElement("button");
@@ -198,7 +198,7 @@ test("gives the conversation shortcut key breathing room", async ({ page }) => {
 
 test("keeps meeting titles and recent email subjects on one line in the context panel", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".context-panel")).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Conversation context" })).toBeVisible();
 
   const layout = await page.evaluate(() => {
     const panel = document.querySelector(".context-panel")!;
@@ -388,7 +388,7 @@ test("searches and opens the command palette", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("textbox", { name: "Search Mail" })).toHaveCount(0);
   await expect(page.locator(".thread-header").getByRole("button", { name: "Filters" })).toBeVisible();
-  await expect(page.locator(".sidebar").getByRole("button", { name: "Refresh Mail" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Mailboxes" }).getByRole("button", { name: "Refresh Mail" })).toBeVisible();
   await page.keyboard.press("/");
   const search = page.getByRole("textbox", { name: "Search Mail" });
   await expect(search).toBeFocused();
@@ -442,12 +442,7 @@ test("shows and dismisses dedicated keyboard shortcut help", async ({ page }) =>
   await page.keyboard.press("Shift+/");
   const help = page.getByRole("dialog", { name: "Keyboard Shortcuts" });
   await expect(help).toBeVisible();
-  await expect(help.getByRole("heading", { name: "Navigation" })).toBeVisible();
-  await expect(help).toContainText("Go to Inbox");
-  await expect(help).toContainText("Manage Labels");
-  await expect(help).toContainText("New Message");
-  await expect(help).toContainText("Command Palette");
-  await expect(help).toContainText("Undo Last Action");
+  // The catalog's labels are covered by the AppChrome unit test.
 
   await page.keyboard.press("Escape");
   await expect(help).not.toBeVisible();
@@ -640,6 +635,7 @@ test("reorders navbar accounts by dragging their icons", async ({ page }) => {
 });
 
 test("the account color picker keeps the last color picked, even while dragging rapidly", async ({ page }) => {
+  await page.clock.install();
   await page.goto("/");
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
@@ -659,16 +655,15 @@ test("the account color picker keeps the last color picked, even while dragging 
       setter.call(input, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     }, value);
-    await page.waitForTimeout(50);
   }
 
   await expect(swatch).toHaveValue("#abcdef");
-  // Give the debounced save well past its window to land.
-  await page.waitForTimeout(500);
-  await expect(swatch).toHaveValue("#abcdef");
+  // Let the debounced save fire; closing Settings before then drops the pick.
+  await page.clock.fastForward(500);
 
   // Reopening the panel re-fetches from the store; the final pick, not an
-  // intermediate flicker, must be what was actually saved.
+  // intermediate flicker, must be what was actually saved. (The debounce
+  // itself is unit-tested in AccountsSettings.test.tsx.)
   await page.keyboard.press("Escape");
   await expect(settings).not.toBeVisible();
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
@@ -745,7 +740,7 @@ test("marks an unread conversation read after the configured delay", async ({ pa
   await expect(page.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeVisible();
 
   const welcome = threadOptions(page).filter({ hasText: "Welcome to ThreeStrands" });
-  await expect(welcome.locator(".unread-dot")).toHaveClass(/visible/);
+  await expect(welcome).toHaveAccessibleName(/\bUnread\b/);
 
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
@@ -753,11 +748,12 @@ test("marks an unread conversation read after the configured delay", async ({ pa
   await settings.getByRole("spinbutton", { name: "Mark Read Delay in Seconds" }).fill("1");
   await page.keyboard.press("Escape");
 
-  await expect(welcome.locator(".unread-dot")).not.toHaveClass(/visible/, { timeout: 3_000 });
+  await expect(welcome).not.toHaveAccessibleName(/\bUnread\b/, { timeout: 3_000 });
   await expect(page.getByRole("button", { name: "Mark Unread" })).toBeVisible();
 });
 
 test("leaves an opened conversation unread when mark read after opening is Never", async ({ page }) => {
+  await page.clock.install();
   await page.addInitScript(() => {
     localStorage.setItem("threestrands.settings.autoReadDelaySeconds", "60");
   });
@@ -772,9 +768,10 @@ test("leaves an opened conversation unread when mark read after opening is Never
   await expect(settings.getByRole("spinbutton", { name: "Mark Read Delay in Seconds" })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
-  await page.waitForTimeout(2_000);
+  // Well past the 1 second delay the setting had before Never replaced it.
+  await page.clock.fastForward(5_000);
   const welcome = threadOptions(page).filter({ hasText: "Welcome to ThreeStrands" });
-  await expect(welcome.locator(".unread-dot")).toHaveClass(/visible/);
+  await expect(welcome).toHaveAccessibleName(/\bUnread\b/);
   await expect(page.getByRole("button", { name: "Mark Read (u)" })).toBeVisible();
 });
 

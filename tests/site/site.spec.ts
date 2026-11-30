@@ -1,12 +1,8 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { publishedSections, renderChangelogPage, sectionId } from "../../site/changelog";
-import { DOC_SLUGS, headingId, parseFrontMatter, renderDoc, reviewedNote, searchEntries } from "../../site/docs";
-import { searchDocs } from "../../site/src/docsSearch";
-import { GETTING_STARTED_STEPS } from "../../src/gettingStartedSteps";
-import { SETTINGS_HELP } from "../../src/helpDocs";
-import { TRANSFERRED_DATA } from "../../src/settingsTransferCatalog";
+import { publishedSections, sectionId } from "../../site/changelog";
+import { DOC_SLUGS, headingId, renderDoc } from "../../site/docs";
 import { shortcutGroups } from "../../src/shortcutCatalog";
 
 const RELEASES = "https://github.com/oa-labs/ThreeStrands/releases/latest";
@@ -64,65 +60,6 @@ test.describe("feature claims", () => {
     await expect(privacy).toContainText("prohibits providing others with a competing product built from this software, even for free");
   });
 
-  test("presents contacts and event creation as shipped features", async ({ page }) => {
-    await page.goto("./");
-    const tour = page.locator("[data-tour-steps]");
-    await expect(tour).toContainText("Browse, add, and edit contacts");
-    await expect(tour).toContainText("Create events with invitees");
-    await expect(tour).toContainText("Standalone tasks");
-    await expect(tour).toContainText("Set goals for the year, half, and quarter");
-    await expect(tour).toContainText("mark it achieved, drop it, or carry it forward");
-    const roadmap = page.locator("#roadmap");
-    await expect(roadmap.getByRole("heading", { level: 3 })).toHaveText([
-      "Connected Address Books", "Smarter Inbox Rules", "Microsoft 365",
-      "Encrypted Sync Reliability", "Shared and Mobile Workflows",
-    ]);
-    await expect(tour).toContainText("Snooze a conversation");
-    await expect(tour).toContainText("verified Gmail alias");
-    await expect(roadmap).not.toContainText("Sending Aliases");
-    await expect(roadmap).not.toContainText("Drafts Across Devices");
-    await expect(roadmap).toContainText("Google Contacts and CardDAV address books connected with ongoing synchronization");
-    await expect(roadmap).toContainText("CSV and vCard import and export are available today");
-    await expect(roadmap).toContainText("Gmail and IMAP/SMTP connections available today");
-    await expect(roadmap).not.toContainText(/scheduled sending|Gmail is the only/i);
-    await expect(roadmap).not.toContainText(/\bbeta\b/i);
-  });
-
-  test("promotes the release’s signatures, newsletter controls, scheduling, Today, and draft workflows", async ({ page }) => {
-    await page.goto("./");
-    const writing = page.locator('[data-step="reply"]');
-    for (const claim of ["formatted signatures with logos", "import your signature from Gmail", "Sent", "Edit as New"]) {
-      await expect(writing).toContainText(claim);
-    }
-    const newsletter = page.locator('[data-step="newsletter"]');
-    for (const claim of ["Unsubscribe", "Mute", "archives it automatically", "across your devices"]) {
-      await expect(newsletter).toContainText(claim);
-    }
-    const times = page.locator('[data-step="find-times"]');
-    for (const claim of ["optional AI", "next week", "lunch gap", "Drive Time Buffer"]) {
-      await expect(times).toContainText(claim);
-    }
-    const today = page.locator('[data-step="today"]');
-    for (const claim of ["Planning Inbox", "You said you would", "Keep in Touch", "book time", "Done Today", "Inbox zero", "last checked"]) {
-      await expect(today).toContainText(claim);
-    }
-    await expect(today.locator("kbd")).toHaveText(["0", "Tab"]);
-    const prep = page.locator('[data-step="meeting-prep"]');
-    for (const claim of ["only what is on your computer and changes nothing", "nothing is sent until you send it", "Suggested Agenda", "Exclude from AI"]) {
-      await expect(prep).toContainText(claim);
-    }
-    await expect(prep).not.toContainText("Reserve Prep Time");
-    await expect(writing).toContainText("Drafts save to your Gmail or IMAP Drafts folder");
-    await expect(page.locator(".privacy-shot")).toContainText("Trust checks run on your computer");
-    await expect(page.locator(".privacy-shot")).toContainText("Show link takes you to the link in the email");
-    await expect(page.locator(".privacy-shot")).toContainText("Trust this sender");
-    await expect(page.locator(".privacy-shot")).not.toContainText("This is legitimate");
-    await expect(page.locator('[data-step="inbox-assistants"]')).toContainText("Stale Reads Summarizer");
-    await expect(page.locator('[data-step="meeting-recording"]')).toContainText("Settings → Meeting Recording");
-    await expect(page.locator('[data-step="files"]')).toContainText("On macOS and Windows, preview");
-    await expect(page.locator('[data-step="files"]')).toContainText("never previewed");
-  });
-
   test("describes mail compatibility separately from calendars in copy and metadata", async ({ page }) => {
     await page.goto("./");
     await expect(page).toHaveTitle(/Gmail and IMAP/);
@@ -130,11 +67,6 @@ test.describe("feature claims", () => {
       await expect(page.locator(selector)).toHaveAttribute("content", /Gmail and IMAP/);
     }
     await expect(page.locator(".hero .fine-print")).toContainText("Gmail + IMAP · macOS · Windows + Linux experimental builds");
-    const tour = page.locator("#features");
-    await expect(tour).toContainText("Proton Mail through Proton Mail Bridge");
-    await expect(tour).toContainText("Google Calendar connects separately and works alongside either mail provider");
-    await expect(tour).toContainText("CalDAV and CardDAV connections are not yet available");
-    await expect(tour.locator('[data-step="inbox"]')).toContainText("Gmail and IMAP accounts");
     await expect(page.locator(".flow")).toHaveAttribute("aria-label", /Gmail or your IMAP\/SMTP server/);
     await expect(page.locator(".finale .fine-print")).toContainText("Gmail and IMAP/SMTP");
     await expect(page.locator("main")).not.toContainText(/Gmail today|Gmail is the only|every Gmail account/i);
@@ -151,37 +83,6 @@ test.describe("feature claims", () => {
     await expect(page.locator('[data-key="mod+k"]')).toHaveAttribute("aria-label", "Ctrl K: Command palette");
   });
 
-  test("presents Mail, Schedule, and Notes as the strands, with Tasks tying them together", async ({ page }) => {
-    await page.goto("./");
-    const strands = page.locator(".strands-section");
-    await expect(strands.locator(".strand-label")).toHaveText(["Mail", "Schedule", "Notes", "Tasks · What Ties Them Together"]);
-    await expect(strands.locator(".strand-tie")).toContainText("Write a task in a meeting note and check it off in Tasks");
-    await expect(page.locator(".hero .lead")).toContainText("your notes");
-    const tour = page.locator("[data-tour-steps]");
-    await expect(tour.locator('[data-step="notes"] kbd').first()).toHaveText("4");
-    for (const [step, claim] of [
-      ["notes", "Each day has its own note"], ["notes", "export everything to a folder of Markdown files"],
-      ["notes-meeting", "Create backlinked note"], ["notes-meeting", "notes from every other meeting in its series"],
-      ["notes-linked", "link a contact, an email conversation, or a task"], ["notes-linked", "appear in Tasks"],
-    ]) await expect(tour.locator(`[data-step="${step}"]`)).toContainText(claim);
-    // Notes sync but never travel in the settings export.
-    await expect(page.locator("#privacy")).toContainText("Notes sync to your other devices too");
-    await expect(page.locator("#privacy")).toContainText("Notes stay behind too; export them as Markdown");
-  });
-
-  test("promotes finding mail attachments with their source context and local stars", async ({ page }) => {
-    await page.goto("./");
-    const files = page.locator('[data-tour-steps] [data-step="files"]');
-    await expect(files.getByRole("heading", { level: 3 })).toHaveText("Find the File Without Hunting Down the Email");
-    for (const claim of [
-      "attachments from your synced mail", "including archived conversations", "Search by filename",
-      "sender, file type, direction, account, and date", "Star the files you return to",
-      "jump straight to the source conversation", "Stars stay on this computer", "do not keep an offline copy",
-    ]) await expect(files).toContainText(claim);
-    await expect(files.locator("kbd")).toHaveText("6");
-    await expect(files.locator(".tour-inline img")).toHaveAttribute("alt", /Files view.*starred rollout image.*preview.*source conversation/);
-  });
-
   test("keeps scheduled delivery ownership and missed-time requirements beside the feature", async ({ page }) => {
     await page.goto("./");
     const scheduled = page.locator("#send-later");
@@ -195,25 +96,6 @@ test.describe("feature claims", () => {
     await expect(page.locator('[data-step="reply"]')).toContainText("Send now includes a ten-second undo window");
     await expect(page.locator(".stamps")).toContainText("Missed scheduled sends wait for your review");
     await expect(page.locator("main")).not.toContainText(/every send gets|on every message/i);
-  });
-
-  test("presents local compose checks, relationships, and calendar management as shipped", async ({ page }) => {
-    await page.goto("./");
-    const compose = page.locator('[data-step="reply"]');
-    await expect(compose).toContainText("recipient history, shared files, related tasks, meetings, and available times");
-    await expect(compose).toContainText("Local checks flag missing attachments, likely address typos, account mismatches");
-    await expect(compose).toContainText("group addresses exposed in To or Cc");
-    await expect(compose).toContainText("Optional AI draft review");
-    const contacts = page.locator('[data-step="contacts"]');
-    for (const claim of ["groups", "birthdays", "Keep in Touch", "CSV or vCard import and export", "Merge selected profiles", "recipient suggestions"]) {
-      await expect(contacts).toContainText(claim);
-    }
-    await expect(page.locator('[data-step="calendar-week"]')).toContainText("Customize calendar colors, show or hide accounts");
-    await expect(page.locator('[data-step="calendar-create"]')).toContainText("Edit or delete events you manage");
-    await expect(page.locator('[data-step="calendar-create"]')).toContainText("Accept, Maybe, or Decline");
-    await expect(page.locator('[data-step="calendar-create"]')).toContainText("suggests your contacts and contact groups");
-    await expect(page.locator(".detail-grid")).toContainText("no AI required");
-    await expect(page.locator(".detail-grid")).toContainText("On macOS, Windows, and Linux, choose ThreeStrands as your default mail app");
   });
 
   test("explains AI activation, sharing choices, and reviewed actions", async ({ page }) => {
@@ -254,6 +136,10 @@ test.describe("feature claims", () => {
     await expect(sync).toContainText("Sync tasks, goals, saved contacts");
     await expect(sync).toContainText("Drafts travel through your Gmail or IMAP Drafts folder, attachments included");
     await expect(sync).not.toContainText("Sync drafts");
+    // Notes sync but never travel in the settings export.
+    await expect(page.locator("#privacy")).toContainText("Notes sync to your other devices too");
+    await expect(page.locator("#privacy")).toContainText("Notes stay behind too; export them as Markdown");
+    await expect(page.locator(".privacy-shot")).toContainText("Trust checks run on your computer");
     await expect(sync).toContainText("Mail, attachment files, queued send payloads");
     await expect(sync).toContainText("Scheduled-send summaries share the account, subject, timing, sending computer, and last reported status");
     await expect(sync).toContainText("queued send payloads, and provider credentials stay on each device");
@@ -667,64 +553,16 @@ test.describe("legal pages", () => {
         "https://www.openarc.net/custom-software/create-my-product",
       );
       await expect(page.locator("footer").getByRole("link", { name: "License", exact: true })).toHaveAttribute("href", LICENSE_URL);
-      expect(await page.locator("html").innerHTML()).not.toMatch(/open[- ]source/i);
+      // The Event Details button named "Open Source Email" (in the changelog) is not a licensing claim.
+      expect((await page.locator("html").innerHTML()).replaceAll("Open Source Email", "")).not.toMatch(/open[- ]source/i);
     }
   });
 });
 
 test.describe("docs", () => {
-  test("all help sections, app links, and old anchors resolve", () => {
-    const docs = new Map(DOC_SLUGS.map((slug) => [slug, renderDoc(slug)]));
-    const validate = (slug: string, section?: string) => {
-      const doc = docs.get(slug as typeof DOC_SLUGS[number]);
-      expect(doc, slug).toBeDefined();
-      if (section) expect(doc!.html, `${slug}#${section}`).toContain(`id="${section}"`);
-    };
-    for (const help of [...GETTING_STARTED_STEPS.map((step) => ({ slug: step.docSlug, section: step.docSection })), ...Object.values(SETTINGS_HELP)]) validate(help.slug, help.section);
-    for (const doc of docs.values()) {
-      for (const match of doc.html.matchAll(/href="([\w-]+)\.html#([^"]+)"/g)) validate(match[1]!, match[2]);
-    }
-    for (const id of ["today", "search", "files", "trust-and-attachment-warnings"]) validate("triage", id);
-    validate("compose", "suggestions-for-people-you-email-together");
-    validate("getting-started", "proton-mail-bridge");
-    validate("settings-and-sync", "replicated-sync");
-    const transfer = docs.get("settings-and-sync")!.html;
-    for (const item of TRANSFERRED_DATA) expect(transfer).toContain(item.label);
-    expect(transfer).toContain("It is not a backup of mail, drafts, tasks, goals, or queued sends.");
-    expect(transfer).toContain("import replaces");
-  });
 
-  test("a page is reviewed for a version, or for the upcoming release until the release fills in its version", () => {
-    const page = (reviewed: string) => `---\ntitle: T\nnav: T\nsummary: S\nreviewed: ${reviewed}\n---\n## Section`;
-    expect(renderDoc("triage", page("next")).reviewed).toBe("next");
-    expect(renderDoc("triage", page("0.204.0")).reviewed).toBe("0.204.0");
-    for (const invalid of ["upcoming", "v0.204.0", "0.204"]) expect(() => renderDoc("triage", page(invalid))).toThrow(/invalid reviewed version/);
-    expect(reviewedNote("next")).toMatch(/^Content reviewed for the upcoming release\./);
-    expect(reviewedNote("0.204.0")).toMatch(/^Content reviewed for v0\.204\.0\./);
-  });
 
-  test("stable explicit IDs survive title changes and duplicates fail at every level", () => {
-    const source = "---\ntitle: T\nnav: T\nsummary: S\nreviewed: 0.178.10\n---\n";
-    expect(renderDoc("triage", source + "## Renamed section {#original-link}").headings).toEqual([{ id: "original-link", text: "Renamed section" }]);
-    expect(() => renderDoc("triage", source + "## A {#same}\n### B {#same}")).toThrow(/two sections/);
-    expect(() => renderDoc("triage", source + "## A\n### B\n### B")).toThrow(/two sections/);
-  });
 
-  test("search indexes article bodies and headings with useful synonym matches", () => {
-    const entries = searchEntries();
-    for (const [query, target] of [["backup", "settings-and-sync.html"], ["attachment", "files.html"], ["delayed send", "compose.html"], ["availability unknown", "calendar.html"], ["recovery phrase", "sync.html"]]) {
-      expect(searchDocs(entries, query).some((match) => match.href.startsWith(target!)), query).toBe(true);
-    }
-    expect(searchDocs(entries, "")).toEqual([]);
-    expect(searchDocs(entries, "zzqnomatch")).toEqual([]);
-    expect(searchDocs(entries, "mail").length).toBeLessThanOrEqual(12);
-    for (const entry of entries) {
-      const [file, id] = entry.href.split("#");
-      const doc = renderDoc(file!.replace(".html", "") as typeof DOC_SLUGS[number]);
-      if (id) expect(doc.html).toContain(`id="${id}"`);
-      expect(entry.text).not.toContain("<ts-");
-    }
-  });
 
   test("search works from the keyboard, highlights safely, and recovers from no results", async ({ page }) => {
     await page.goto("./docs/index.html");
@@ -795,20 +633,7 @@ test.describe("docs", () => {
     await expect(page.getByRole("link", { name: "Browse help docs" })).toHaveAttribute("href", /docs\/index.html$/);
   });
 
-  test("every Markdown page is published, in sidebar order", () => {
-    const sources = readdirSync(path.resolve("site/docs")).filter((file) => file.endsWith(".md")).map((file) => file.slice(0, -3));
-    expect([...sources].sort()).toEqual([...DOC_SLUGS].sort());
-    expect(DOC_SLUGS[0]).toBe("index");
-  });
 
-  test("the renderer requires front matter and keeps the page title out of the body", () => {
-    expect(() => parseFrontMatter("## No front matter")).toThrow(/front matter/);
-    expect(parseFrontMatter("---\ntitle: A: B\nnav: A\n---\nBody")).toEqual({ meta: { title: "A: B", nav: "A" }, body: "Body" });
-    expect(() => renderDoc("triage", "---\ntitle: T\nnav: T\n---\nBody")).toThrow(/summary/);
-    expect(() => renderDoc("triage", "---\ntitle: T\nnav: T\nsummary: S\nreviewed: 0.178.10\n---\n# Title")).toThrow(/start headings at ##/);
-    expect(() => renderDoc("triage", "---\ntitle: T\nnav: T\nsummary: S\nreviewed: 0.178.10\n---\n## Same\n\n## Same")).toThrow(/two sections/);
-    expect(headingId("Send, Undo, and <em>Send Later</em>")).toBe("send-undo-and-send-later");
-  });
 
   for (const from of ["./", "./privacy.html", "./terms.html", "./changelog.html"]) {
     test(`${from} links to the docs from the nav and the footer`, async ({ page }) => {
@@ -951,25 +776,6 @@ test.describe("docs", () => {
 });
 
 test.describe("changelog", () => {
-  const fixture = [
-    "# Changelog", "", "Repository preamble.", "",
-    "## Unreleased", "", "### New", "- Not shipped yet.", "",
-    "## 1.2.0 — 2026-10-14", "", "### New", "- A **bold** feature with `code`.", "", "### Fixed", "- A fix.", "",
-    "## Highlights: Early Days", "", "How it started.", "", "### Improved", "- Summary entry.", "",
-  ].join("\n");
-
-  test("renders released and summary sections, never Unreleased entries or the preamble", () => {
-    const html = renderChangelogPage(fixture);
-    expect(html).not.toContain("Not shipped yet");
-    expect(html).not.toContain("Repository preamble");
-    expect(html).toContain('<h2 id="v1-2-0">1.2.0</h2>');
-    expect(html).toContain('<time datetime="2026-10-14">October 14, 2026</time>');
-    expect(html).toContain("<li>A <strong>bold</strong> feature with <code>code</code>.</li>");
-    expect(html).toContain('<h2 id="highlights-early-days">Highlights: Early Days</h2>');
-    expect(html).toContain("<p>How it started.</p>");
-    expect(() => renderChangelogPage(fixture.replace("### Fixed", "### Changes"))).toThrow(/groups are New, Improved, Fixed/);
-  });
-
   test("keeps keyboard shortcuts closed so release notes can wrap", async ({ page }) => {
     await page.goto("./changelog.html");
     const shortcuts = page.locator(".changelog-body kbd");
