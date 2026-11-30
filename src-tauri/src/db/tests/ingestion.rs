@@ -523,3 +523,157 @@ mod quarantine_reports {
         assert_ne!(entries[0].created_at, "2026-01-01T00:00:00+00:00");
     }
 }
+
+fn search_rows(database: &Database, thread_id: &str) -> Vec<(i64, String)> {
+    let connection = database.connection().unwrap();
+    let mut statement = connection
+        .prepare("SELECT rowid, body FROM thread_search WHERE thread_id = ?1 ORDER BY rowid")
+        .unwrap();
+    let rows = statement
+        .query_map([thread_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    rows
+}
+
+#[test]
+fn replacing_a_threads_search_row_goes_through_its_mapped_rowid_not_a_scan() {
+    let database = database();
+    let account = "work@example.com";
+    let thread_id = "work@example.com:indexed";
+    let ingest = |body: &str| {
+        let m = message("m1", "indexed", "2026-01-01T00:00:00Z", body);
+        database
+            .apply_ingested_threads(account, &[("indexed".into(), vec![m], vec![])])
+            .unwrap();
+    };
+    ingest("first words");
+    let first = search_rows(&database, thread_id);
+    assert_eq!(first.len(), 1);
+    let mapped: i64 = database
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT search_rowid FROM thread_search_rows WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(mapped, first[0].0);
+
+    // Re-ingesting replaces the row and keeps the mapping pointing at it.
+    ingest("second words");
+    let second = search_rows(&database, thread_id);
+    assert_eq!(second.len(), 1);
+    assert!(second[0].1.contains("second"), "{second:?}");
+    let mapped: i64 = database
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT search_rowid FROM thread_search_rows WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(mapped, second[0].0);
+
+    // A mapping whose row a bulk delete already removed is harmless, and the
+    // next ingest still leaves exactly one row.
+    database
+        .connection()
+        .unwrap()
+        .execute(
+            "DELETE FROM thread_search WHERE thread_id = ?1",
+            [thread_id],
+        )
+        .unwrap();
+    ingest("third words");
+    assert_eq!(search_rows(&database, thread_id).len(), 1);
+
+    // Deleting the thread drops its mapping.
+    database
+        .connection()
+        .unwrap()
+        .execute("DELETE FROM threads WHERE id = ?1", [thread_id])
+        .unwrap();
+    let left: i64 = database
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM thread_search_rows WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn another_threads_search_row_survives_a_reused_rowid() {
+    let database = database();
+    let account = "work@example.com";
+    let ingest = |provider: &str, body: &str| {
+        let m = message(
+            &format!("m-{provider}"),
+            provider,
+            "2026-01-01T00:00:00Z",
+            body,
+        );
+        database
+            .apply_ingested_threads(account, &[(provider.into(), vec![m], vec![])])
+            .unwrap();
+    };
+    ingest("one", "alpha");
+    let one = search_rows(&database, "work@example.com:one")[0].0;
+    // A bulk delete removes thread one's row but leaves its mapping, so the
+    // next thread's row reuses that rowid.
+    database
+        .connection()
+        .unwrap()
+        .execute(
+            "DELETE FROM thread_search WHERE thread_id = 'work@example.com:one'",
+            [],
+        )
+        .unwrap();
+    ingest("two", "beta");
+    assert_eq!(search_rows(&database, "work@example.com:two")[0].0, one);
+    ingest("one", "gamma");
+    assert_eq!(search_rows(&database, "work@example.com:two").len(), 1);
+    assert_eq!(search_rows(&database, "work@example.com:one").len(), 1);
+    ingest("one", "delta");
+    assert_eq!(
+        search_rows(&database, "work@example.com:two").len(),
+        1,
+        "a mapping is never trusted over another thread's row"
+    );
+    assert_eq!(search_rows(&database, "work@example.com:one").len(), 1);
+}
+
+#[test]
+fn deleting_or_finding_a_threads_search_row_uses_the_row_mapping_instead_of_scanning_the_index() {
+    let database = database();
+    let connection = database.connection().unwrap();
+    // Every path that targets one thread's search row (sync ingestion, the
+    // background reindex, single-thread deletes, Gmail thread repair) goes
+    // through these two statements.
+    for sql in [
+        crate::db::ingestion::DELETE_THREAD_SEARCH_SQL,
+        crate::db::ingestion::THREAD_SEARCH_ROWID_SQL,
+    ] {
+        let plan: Vec<String> = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(["x"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text = plan.join("\n");
+        assert!(text.contains("thread_search_rows"), "{text}");
+        // FTS5 reports a rowid lookup as `INDEX 0:=`; a full scan has no `=`.
+        assert!(
+            text.contains("VIRTUAL TABLE INDEX 0:="),
+            "{sql} must be a rowid lookup, not a scan: {text}"
+        );
+    }
+}

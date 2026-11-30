@@ -87,6 +87,7 @@ const MIGRATIONS: &[Migration] = &[
     (138, to_v138),
     (IMAP_BODY_CACHE_VERSION, to_v139),
     (140, to_v140),
+    (141, to_v141),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1625,6 +1626,30 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     Ok(())
 }
 
+/// Lets ingestion replace a thread's search row by rowid. `thread_search`
+/// keeps `thread_id` UNINDEXED, so `DELETE ... WHERE thread_id = ?` decodes
+/// every indexed conversation (bodies included) while the sync holds the
+/// writer lock. This maps each indexed thread to its row. Only ingestion and
+/// the demo seed insert search rows and both record the mapping; bulk
+/// removals still delete by `thread_id`, and cascade from `threads` drops the
+/// mapping with its thread.
+fn to_v141(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS thread_search_rows(
+             thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+             search_rowid INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         INSERT OR REPLACE INTO thread_search_rows(thread_id, search_rowid)
+             SELECT s.thread_id, max(s.rowid) FROM thread_search s
+               JOIN threads t ON t.id = s.thread_id GROUP BY s.thread_id;
+         -- Older builds could leave a second row for one thread; keep the newest.
+         DELETE FROM thread_search
+          WHERE rowid NOT IN (SELECT search_rowid FROM thread_search_rows)
+            AND thread_id IN (SELECT thread_id FROM thread_search_rows);",
+    )
+    .map_err(error)
+}
+
 /// The CONDSTORE watermark each synced IMAP mailbox was last reconciled to:
 /// its `HIGHESTMODSEQ` and the `UIDVALIDITY` that modseq belongs to. NULL
 /// until a CONDSTORE-capable server reports one, which keeps the full flag
@@ -2716,6 +2741,7 @@ mod tests {
 
     /// Objects each migration above the v74 baseline adds, in `schema_objects` form.
     const ABOVE_BASELINE_OBJECTS: &[&str] = &[
+        "table:thread_search_rows",
         "table:split_inbox_label_bindings",
         "table:imap_gmail_message_threads",
         "table:imap_gmail_threads",
@@ -4294,6 +4320,64 @@ mod tests {
             (modseq, uidvalidity),
             (None, None),
             "a mailbox synced before the upgrade compares flags in full first"
+        );
+    }
+
+    #[test]
+    fn a_v140_database_maps_each_indexed_thread_to_its_newest_search_row() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(crate::schema::INITIAL_SCHEMA)
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE thread_search_rows;
+                 INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json,
+                     last_message_at, unread, starred, archived, labels_json, trashed, account_id,
+                     has_attachments, last_received_at)
+                 VALUES ('a:1', '1', 's', 's', '[]', '2026-01-01T00:00:00Z', 0, 0, 0, '[]', 0, 'a', 0, '2026-01-01T00:00:00Z'),
+                        ('a:2', '2', 's', 's', '[]', '2026-01-01T00:00:00Z', 0, 0, 0, '[]', 0, 'a', 0, '2026-01-01T00:00:00Z');
+                 INSERT INTO thread_search(rowid, thread_id, subject, snippet, participants, body)
+                 VALUES (5, 'a:1', 'old', '', '', 'stale duplicate'),
+                        (9, 'a:1', 'new', '', '', 'current'),
+                        (7, 'a:2', 'two', '', '', 'only row'),
+                        (8, 'gone', 'orphan', '', '', 'no thread');",
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 140).unwrap();
+        super::migrate(&mut connection).unwrap();
+
+        let rows: Vec<(String, i64)> = connection
+            .prepare("SELECT thread_id, search_rowid FROM thread_search_rows ORDER BY thread_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![("a:1".to_string(), 9), ("a:2".to_string(), 7)]);
+        let remaining: Vec<i64> = connection
+            .prepare("SELECT rowid FROM thread_search ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            remaining,
+            vec![7, 8, 9],
+            "the older duplicate goes; rows of unknown threads are left alone"
+        );
+        connection
+            .execute("DELETE FROM threads WHERE id = 'a:2'", [])
+            .unwrap();
+        assert_eq!(
+            connection
+                .query_row("SELECT count(*) FROM thread_search_rows", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1,
+            "a mapping goes with its thread"
         );
     }
 

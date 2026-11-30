@@ -7,7 +7,7 @@ use super::threads::local_thread_id;
 use super::{contacts, serialization_error, Database, DatabaseError, DbResult};
 use crate::mime::NormalizedMessage;
 use chrono::Utc;
-use rusqlite::{params, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction};
 
 /// A provider thread id, its normalized messages, and the `(message_id, error)`
 /// pairs quarantined from it.
@@ -159,10 +159,7 @@ impl Database {
         // The account's "sent by me" identity set, loaded ONCE per thread and
         // reused for every message below — not once per message (no N+1).
         let mine = crate::db::sending_addresses_for_account(transaction, account_id);
-        transaction.execute(
-            "DELETE FROM thread_search WHERE thread_id = ?1",
-            [&thread_id],
-        )?;
+        delete_thread_search(transaction, &thread_id)?;
         for message in messages {
             store_message_metadata(transaction, &message.id, &message.metadata_json)?;
             let message_unread = message.labels.iter().any(|label| label == "UNREAD");
@@ -225,6 +222,7 @@ impl Database {
                 text.body
             ],
         )?;
+        record_thread_search_row(transaction, &thread_id)?;
         transaction.execute(
             "DELETE FROM pending_search_reindex WHERE thread_id = ?1",
             [&thread_id],
@@ -296,7 +294,7 @@ impl Database {
                     "UPDATE tasks SET thread_id = ?3 WHERE account_id = ?1 AND thread_id = ?2",
                     params![account_id, old_local, survivor_local],
                 )?;
-                transaction.execute("DELETE FROM thread_search WHERE thread_id = ?1", [&old_local])?;
+                delete_thread_search(transaction, &old_local)?;
                 transaction.execute("DELETE FROM threads WHERE id = ?1 AND account_id = ?2",
                     params![old_local, account_id])?;
                 transaction.execute(
@@ -354,6 +352,53 @@ impl Database {
             Ok(())
         })
     }
+}
+
+/// `thread_search.thread_id` is UNINDEXED, so filtering on it alone scans and
+/// decodes the whole full-text index. Both statements find the row by rowid
+/// through `thread_search_rows` and keep `thread_id` only as a guard.
+pub(in crate::db) const DELETE_THREAD_SEARCH_SQL: &str = "DELETE FROM thread_search
+  WHERE rowid = (SELECT search_rowid FROM thread_search_rows WHERE thread_id = ?1)
+    AND thread_id = ?1";
+pub(in crate::db) const THREAD_SEARCH_ROWID_SQL: &str = "SELECT s.rowid FROM thread_search s
+  WHERE s.rowid = (SELECT search_rowid FROM thread_search_rows WHERE thread_id = ?1)
+    AND s.thread_id = ?1";
+
+/// Removes a thread's search row through `thread_search_rows`. The `thread_id`
+/// guard makes a stale mapping (its row removed by a bulk delete, its rowid
+/// since reused) a no-op, and a thread with no mapping has no search row.
+pub(in crate::db) fn delete_thread_search(
+    connection: &rusqlite::Connection,
+    thread_id: &str,
+) -> DbResult<()> {
+    connection
+        .prepare_cached(DELETE_THREAD_SEARCH_SQL)?
+        .execute([thread_id])?;
+    Ok(())
+}
+
+/// The rowid of a thread's search row, found through `thread_search_rows`
+/// rather than by scanning the UNINDEXED `thread_id` column. The same
+/// `thread_id` guard as [`delete_thread_search`] ignores a stale mapping.
+pub(in crate::db) fn thread_search_rowid(
+    connection: &rusqlite::Connection,
+    thread_id: &str,
+) -> DbResult<Option<i64>> {
+    Ok(connection
+        .prepare_cached(THREAD_SEARCH_ROWID_SQL)?
+        .query_row([thread_id], |row| row.get(0))
+        .optional()?)
+}
+
+/// Records the row the preceding `thread_search` insert created.
+fn record_thread_search_row(transaction: &Transaction<'_>, thread_id: &str) -> DbResult<()> {
+    transaction
+        .prepare_cached(
+            "INSERT INTO thread_search_rows(thread_id, search_rowid) VALUES (?1, ?2)
+             ON CONFLICT(thread_id) DO UPDATE SET search_rowid = excluded.search_rowid",
+        )?
+        .execute(params![thread_id, transaction.last_insert_rowid()])?;
+    Ok(())
 }
 
 fn is_system_label(id: &str) -> bool {
