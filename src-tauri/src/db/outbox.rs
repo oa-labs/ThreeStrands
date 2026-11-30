@@ -22,12 +22,31 @@ impl Database {
         self.read_outbox(None)
     }
     pub(super) fn read_outbox(&self, id: Option<&str>) -> DbResult<Vec<OutboxItem>> {
+        let filter = if id.is_some() {
+            "WHERE id=?1"
+        } else {
+            "WHERE ?1 IS NULL"
+        };
+        self.query_outbox(filter, [id])
+    }
+
+    pub(crate) fn due_outbox(&self, at: i64) -> DbResult<Vec<OutboxItem>> {
+        self.query_outbox(
+            "WHERE deadline<=?1 AND state IN ('undo_pending','ready','scheduled','uncertain')",
+            [at],
+        )
+    }
+
+    fn query_outbox(
+        &self,
+        filter: &str,
+        params: impl rusqlite::Params,
+    ) -> DbResult<Vec<OutboxItem>> {
         self.with_connection(|c| {
-            let filter = if id.is_some() { "WHERE id=?1" } else { "WHERE ?1 IS NULL" };
             let mut q = c.prepare(&format!(
                 "SELECT id,payload,state,deadline,error,provider_id,archive_on_send,schedule_json,last_attempt_at,sent_copy_state,sent_copy_error FROM outbox_messages {filter} ORDER BY rowid DESC"
             ))?;
-            let rows = q.query_map([id], |r| {
+            let rows = q.query_map(params, |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
