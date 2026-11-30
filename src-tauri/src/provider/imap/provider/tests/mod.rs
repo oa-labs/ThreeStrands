@@ -689,6 +689,7 @@ fn provider_with_database(
         folder_rounds_per_poll_override: None,
         search_deadline_override: None,
         thread_state_loads: Default::default(),
+        drafts_list_cache: Default::default(),
     };
     (provider, store)
 }

@@ -9,7 +9,7 @@ use std::{
 };
 
 use rand::RngExt;
-use tokio::sync::{watch, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{watch, Mutex, Notify, OwnedSemaphorePermit, RwLock, Semaphore};
 
 use crate::{
     auth::AccountAuth,
@@ -261,6 +261,10 @@ pub struct SyncService {
     database: Arc<Database>,
     auth: AccountAuth,
     gate: Arc<Mutex<()>>,
+    /// Read-locked by gate-free local DB operations (such as IMAP `list_labels`)
+    /// and write-locked by [`Self::retire`], so account removal waits for any
+    /// in-flight cache write without blocking local reads behind sync's `gate`.
+    local_ops: Arc<RwLock<()>>,
     /// Set while the account is being removed; see [`Self::retire`]. Shared
     /// by every clone, so it reaches runs started outside the polling loop.
     retired: Arc<watch::Sender<bool>>,
@@ -301,6 +305,7 @@ impl SyncService {
             database,
             auth,
             gate: Arc::new(Mutex::new(())),
+            local_ops: Arc::new(RwLock::new(())),
             retired: Arc::new(watch::Sender::new(false)),
             last_attempt: Arc::new(StdMutex::new(None)),
             backoff_until: Arc::new(StdMutex::new(None)),
@@ -392,6 +397,7 @@ impl SyncService {
     pub(crate) async fn retire(&self) {
         self.retired.send_replace(true);
         let _guard = self.gate.lock().await;
+        let _local = self.local_ops.write().await;
     }
 
     /// Undoes [`Self::retire`] when removal fails and the account stays.
@@ -660,6 +666,26 @@ impl SyncService {
     }
 
     pub async fn list_labels(&self) -> Result<Vec<Label>, String> {
+        if matches!(self.auth, AccountAuth::Imap(_)) {
+            if *self.retired.borrow() {
+                return Err(ACCOUNT_REMOVED.to_string());
+            }
+            let guard = self.local_ops.clone().read_owned().await;
+            if *self.retired.borrow() {
+                return Err(ACCOUNT_REMOVED.to_string());
+            }
+            let database = self.database.clone();
+            let account_id = self.account_id();
+            return tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                let labels = crate::provider::imap::list_labels_from_db(&database, &account_id)
+                    .map_err(|error| error.to_string())?;
+                crate::db::cache_label_listing(&database, &account_id, &labels);
+                Ok(labels)
+            })
+            .await
+            .map_err(|error| format!("Label listing task stopped unexpectedly: {error}"))?;
+        }
         self.exclusive(async {
             let labels = self
                 .auth
@@ -5400,5 +5426,68 @@ mod tests {
             1,
             "no repeated work"
         );
+    }
+
+    fn imap_label_test_service() -> (Arc<Database>, SyncService) {
+        let account = "me@proton.me";
+        let database = Arc::new(Database::open_memory());
+        database
+            .adopt_mail_account(account, crate::models::MailProviderKind::Imap)
+            .unwrap();
+        let settings = crate::provider::imap::ImapAccountSettings {
+            label_storage: crate::provider::imap::LabelStorage::Folders,
+            label_container: Some("Labels".into()),
+            ..crate::test_util::fixtures::imap_settings()
+        };
+        database
+            .save_imap_account_settings(account, &settings)
+            .unwrap();
+        let store = crate::provider::imap::ImapStateStore::new(database.clone(), account);
+        for (name, special) in [("INBOX", None), ("Labels/Clients", None)] {
+            store
+                .upsert_mailbox(&crate::provider::imap::ImapMailbox {
+                    name: name.into(),
+                    delimiter: Some("/".into()),
+                    special_use: special.map(str::to_string),
+                    uidvalidity: 1,
+                    uidnext: 1,
+                    highestmodseq: None,
+                    permanent_flags_json: None,
+                    permanent_keywords: None,
+                })
+                .unwrap();
+        }
+        let service = SyncService::new(
+            database.clone(),
+            AccountAuth::Imap(crate::auth::ImapCredential::for_account(account)),
+        );
+        (database, service)
+    }
+
+    #[tokio::test]
+    async fn imap_list_labels_does_not_block_on_sync_gate() {
+        let (database, service) = imap_label_test_service();
+        let _held_gate = service.gate.lock().await;
+
+        let labels = tokio::time::timeout(Duration::from_secs(2), service.list_labels())
+            .await
+            .expect("IMAP list_labels must not wait on SyncService::gate")
+            .expect("IMAP list_labels succeeds from local DB");
+        let clients = labels
+            .iter()
+            .find(|label| label.name == "Clients")
+            .expect("expected Labels/Clients in labels");
+        assert_eq!(
+            database.label_ids_named("me@proton.me", "Clients").unwrap(),
+            vec![clients.id.clone()]
+        );
+    }
+
+    #[tokio::test]
+    async fn imap_list_labels_rejects_retired_account() {
+        let (_database, service) = imap_label_test_service();
+        service.retire().await;
+        let error = service.list_labels().await.unwrap_err();
+        assert!(error.contains(ACCOUNT_REMOVED), "{error}");
     }
 }

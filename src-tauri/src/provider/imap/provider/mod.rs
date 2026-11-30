@@ -72,6 +72,8 @@ mod self_echo;
 mod server_search;
 mod snoozes;
 
+pub(crate) use mutate::list_labels_from_db;
+
 /// The INBOX name, the only mailbox this slice syncs.
 const INBOX: &str = "INBOX";
 
@@ -465,6 +467,9 @@ pub struct ImapProvider {
     /// store. That rebuild reads every cached body, so a round with no new
     /// mail must not do it; tests assert on this.
     thread_state_loads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Shared across short-lived provider instances for this account so periodic
+    /// draft listing skips `UID SEARCH` + header fetches when Drafts is unchanged.
+    drafts_list_cache: std::sync::Arc<super::connection::DraftsListCache>,
 }
 
 /// Everything needed to build an [`ImapProvider`] for one account, assembled by
@@ -651,6 +656,7 @@ pub fn label_model_for(storage: LabelStorage) -> LabelModel {
 impl ImapProvider {
     pub fn new(config: ImapProviderConfig) -> Self {
         let manager = config.manager;
+        let drafts_list_cache = manager.drafts_list_cache();
         let source = std::sync::Arc::new(ManagerSessionSource {
             manager: manager.clone(),
             username: config.username.clone(),
@@ -674,6 +680,7 @@ impl ImapProvider {
             folder_rounds_per_poll_override: None,
             search_deadline_override: None,
             thread_state_loads: Default::default(),
+            drafts_list_cache,
         }
     }
 

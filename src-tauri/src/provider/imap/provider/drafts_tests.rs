@@ -25,6 +25,8 @@ struct DraftsServer {
     permanent_flags: Vec<String>,
     uidvalidity: u32,
     next_uid: u32,
+    omit_uidnext: bool,
+    highest_modseq: Option<u64>,
     messages: Vec<Stored>,
     commands: Vec<String>,
     /// The next APPEND stores the message but drops the connection before
@@ -39,6 +41,8 @@ impl DraftsServer {
             permanent_flags: vec!["\\Seen".into(), "\\Draft".into(), "\\Deleted".into()],
             uidvalidity: 42,
             next_uid: 1,
+            omit_uidnext: false,
+            highest_modseq: None,
             messages: Vec::new(),
             commands: Vec::new(),
             drop_after_append: false,
@@ -91,13 +95,20 @@ fn respond(state: &mut DraftsServer, tag: &str, rest: &str) -> String {
         if !rest.contains("Drafts") {
             return format!("{tag} NO [NONEXISTENT] no mailbox\r\n");
         }
-        format!(
-            "* {} EXISTS\r\n* OK [PERMANENTFLAGS ({})] ok\r\n* OK [UIDVALIDITY {}] ok\r\n* OK [UIDNEXT {}] ok\r\n{tag} OK done\r\n",
+        let mut out = format!(
+            "* {} EXISTS\r\n* OK [PERMANENTFLAGS ({})] ok\r\n* OK [UIDVALIDITY {}] ok\r\n",
             state.messages.len(),
             state.permanent_flags.join(" "),
             state.uidvalidity,
-            state.next_uid
-        )
+        );
+        if !state.omit_uidnext {
+            out.push_str(&format!("* OK [UIDNEXT {}] ok\r\n", state.next_uid));
+        }
+        if let Some(modseq) = state.highest_modseq {
+            out.push_str(&format!("* OK [HIGHESTMODSEQ {modseq}] ok\r\n"));
+        }
+        out.push_str(&format!("{tag} OK done\r\n"));
+        out
     } else if upper.starts_with("UID SEARCH") {
         let live = state.live();
         let hits: Vec<u32> = if let Some(start) = rest.find('"') {
@@ -265,6 +276,14 @@ impl ImapSessionSource for Source {
 }
 
 fn provider(server: Arc<Mutex<DraftsServer>>, with_drafts: bool) -> ImapProvider {
+    provider_with_cache(server, with_drafts, Default::default())
+}
+
+fn provider_with_cache(
+    server: Arc<Mutex<DraftsServer>>,
+    with_drafts: bool,
+    drafts_list_cache: Arc<super::super::connection::DraftsListCache>,
+) -> ImapProvider {
     let database = Arc::new(Database::open_memory());
     database
         .adopt_mail_account("me@example.com", crate::models::MailProviderKind::Imap)
@@ -312,6 +331,7 @@ fn provider(server: Arc<Mutex<DraftsServer>>, with_drafts: bool) -> ImapProvider
         folder_rounds_per_poll_override: None,
         search_deadline_override: None,
         thread_state_loads: Default::default(),
+        drafts_list_cache,
     }
 }
 
@@ -503,4 +523,270 @@ async fn a_copy_that_is_gone_or_from_another_uidvalidity_reports_not_found() {
         Err(ProviderError::NotFound)
     ));
     assert_eq!(imap.server_draft_version("not-an-id").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn listing_uses_examine_and_skips_search_and_fetch_when_unchanged() {
+    let server = DraftsServer::new();
+    {
+        let mut state = server.lock().unwrap();
+        state.messages.push(Stored {
+            uid: 1,
+            flags: vec![],
+            raw: draft(OURS, "one"),
+        });
+        state.messages.push(Stored {
+            uid: 2,
+            flags: vec![],
+            raw: draft("other@example.com", "two"),
+        });
+        state.next_uid = 3;
+    }
+    let imap = provider(server.clone(), true);
+
+    let first: Vec<String> = imap
+        .list_server_drafts()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(first, ["42:1", "42:2"]);
+    {
+        let state = server.lock().unwrap();
+        assert_eq!(state.count("EXAMINE"), 1);
+        assert_eq!(state.count("SELECT"), 0);
+        assert_eq!(state.count("UID SEARCH"), 1);
+        assert_eq!(state.count("UID FETCH"), 1);
+    }
+
+    let second: Vec<String> = imap
+        .list_server_drafts()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(second, first);
+    let state = server.lock().unwrap();
+    assert_eq!(state.count("EXAMINE"), 2);
+    assert_eq!(state.count("SELECT"), 0);
+    assert_eq!(state.count("UID SEARCH"), 1);
+    assert_eq!(state.count("UID FETCH"), 1);
+}
+
+#[tokio::test]
+async fn listing_empty_drafts_uses_only_examine() {
+    let server = DraftsServer::new();
+    let imap = provider(server.clone(), true);
+
+    assert!(imap.list_server_drafts().await.unwrap().is_empty());
+    let state = server.lock().unwrap();
+    assert_eq!(state.count("EXAMINE"), 1);
+    assert_eq!(state.count("SELECT"), 0);
+    assert_eq!(state.count("UID SEARCH"), 0);
+    assert_eq!(state.count("UID FETCH"), 0);
+}
+
+#[tokio::test]
+async fn listing_rescans_when_exists_uidnext_uidvalidity_or_modseq_changes() {
+    let server = DraftsServer::new();
+    {
+        let mut state = server.lock().unwrap();
+        state.highest_modseq = Some(10);
+        state.messages.push(Stored {
+            uid: 1,
+            flags: vec![],
+            raw: draft(OURS, "one"),
+        });
+        state.next_uid = 2;
+    }
+    let imap = provider(server.clone(), true);
+    let initial: Vec<String> = imap
+        .list_server_drafts()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(initial, ["42:1"]);
+    assert_eq!(server.lock().unwrap().count("UID SEARCH"), 1);
+
+    // 1. Replacing a draft keeps EXISTS=1 but bumps UIDNEXT.
+    {
+        let mut state = server.lock().unwrap();
+        state.messages = vec![Stored {
+            uid: 2,
+            flags: vec![],
+            raw: draft(OURS, "two"),
+        }];
+        state.next_uid = 3;
+    }
+    let after_uidnext: Vec<String> = imap
+        .list_server_drafts()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(after_uidnext, ["42:2"]);
+    assert_eq!(server.lock().unwrap().count("UID SEARCH"), 2);
+
+    // 2. Expunging decreases EXISTS without changing UIDNEXT.
+    server.lock().unwrap().messages.clear();
+    assert!(imap.list_server_drafts().await.unwrap().is_empty());
+    assert_eq!(server.lock().unwrap().count("UID SEARCH"), 2);
+
+    // Re-populate and warm cache.
+    {
+        let mut state = server.lock().unwrap();
+        state.messages.push(Stored {
+            uid: 3,
+            flags: vec![],
+            raw: draft(OURS, "three"),
+        });
+        state.next_uid = 4;
+    }
+    assert_eq!(imap.list_server_drafts().await.unwrap().len(), 1);
+    assert_eq!(server.lock().unwrap().count("UID SEARCH"), 3);
+
+    // 3. UIDVALIDITY change triggers a rescan even with identical EXISTS/UIDNEXT.
+    server.lock().unwrap().uidvalidity = 43;
+    let after_validity: Vec<String> = imap
+        .list_server_drafts()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(after_validity, ["43:3"]);
+    assert_eq!(server.lock().unwrap().count("UID SEARCH"), 4);
+
+    // 4. HIGHESTMODSEQ change (e.g., external \Deleted flag) triggers a rescan.
+    {
+        let mut state = server.lock().unwrap();
+        state.highest_modseq = Some(11);
+        state.messages[0].flags.push("\\Deleted".into());
+    }
+    assert!(imap.list_server_drafts().await.unwrap().is_empty());
+    assert_eq!(server.lock().unwrap().count("UID SEARCH"), 5);
+}
+
+#[tokio::test]
+async fn listing_does_not_trust_cache_when_server_omits_uidnext() {
+    let server = DraftsServer::new();
+    {
+        let mut state = server.lock().unwrap();
+        state.omit_uidnext = true;
+        state.messages.push(Stored {
+            uid: 1,
+            flags: vec![],
+            raw: draft(OURS, "one"),
+        });
+        state.next_uid = 2;
+    }
+    let imap = provider(server.clone(), true);
+
+    assert_eq!(imap.list_server_drafts().await.unwrap().len(), 1);
+    assert_eq!(imap.list_server_drafts().await.unwrap().len(), 1);
+    let state = server.lock().unwrap();
+    assert_eq!(state.count("UID SEARCH"), 2);
+    assert_eq!(state.count("UID FETCH"), 2);
+}
+
+#[tokio::test]
+async fn write_and_delete_draft_invalidate_cached_listing() {
+    let server = DraftsServer::new();
+    server.lock().unwrap().uidplus = false;
+    let imap = provider(server.clone(), true);
+
+    let created = imap
+        .create_server_draft(&draft(OURS, "First"), None)
+        .await
+        .unwrap();
+    assert_eq!(imap.list_server_drafts().await.unwrap().len(), 1);
+    assert_eq!(server.lock().unwrap().count("UID SEARCH"), 3);
+
+    // Non-UIDPLUS delete marks \Deleted without changing EXISTS or UIDNEXT.
+    imap.delete_server_draft(&created.id).await.unwrap();
+    assert!(imap.list_server_drafts().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn listing_upgrades_to_select_only_when_removing_stale_duplicates() {
+    let server = DraftsServer::new();
+    {
+        let mut state = server.lock().unwrap();
+        state.messages.push(Stored {
+            uid: 1,
+            flags: vec![],
+            raw: draft(OURS, "old"),
+        });
+        state.messages.push(Stored {
+            uid: 2,
+            flags: vec![],
+            raw: draft(OURS, "new"),
+        });
+        state.next_uid = 3;
+    }
+    let imap = provider(server.clone(), true);
+
+    let first: Vec<String> = imap
+        .list_server_drafts()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(first, ["42:2"]);
+    {
+        let state = server.lock().unwrap();
+        assert_eq!(state.count("EXAMINE"), 1);
+        assert_eq!(state.count("SELECT"), 1);
+        assert_eq!(state.count("UID STORE"), 1);
+        assert_eq!(state.count("UID EXPUNGE"), 1);
+        assert_eq!(state.count("UID SEARCH"), 1);
+    }
+
+    // Cache was cleared after mutation, so the next poll rescans cleanly.
+    assert_eq!(imap.list_server_drafts().await.unwrap().len(), 1);
+    {
+        let state = server.lock().unwrap();
+        assert_eq!(state.count("EXAMINE"), 2);
+        assert_eq!(state.count("SELECT"), 1);
+        assert_eq!(state.count("UID SEARCH"), 2);
+    }
+
+    // Third call hits the cache with only EXAMINE.
+    assert_eq!(imap.list_server_drafts().await.unwrap().len(), 1);
+    let state = server.lock().unwrap();
+    assert_eq!(state.count("EXAMINE"), 3);
+    assert_eq!(state.count("SELECT"), 1);
+    assert_eq!(state.count("UID SEARCH"), 2);
+}
+
+#[tokio::test]
+async fn drafts_list_cache_is_shared_across_fresh_providers_with_same_cache() {
+    let server = DraftsServer::new();
+    {
+        let mut state = server.lock().unwrap();
+        state.messages.push(Stored {
+            uid: 1,
+            flags: vec![],
+            raw: draft(OURS, "shared"),
+        });
+        state.next_uid = 2;
+    }
+    let cache = Arc::new(super::super::connection::DraftsListCache::default());
+    let first_provider = provider_with_cache(server.clone(), true, cache.clone());
+    let second_provider = provider_with_cache(server.clone(), true, cache);
+
+    assert_eq!(first_provider.list_server_drafts().await.unwrap().len(), 1);
+    assert_eq!(second_provider.list_server_drafts().await.unwrap().len(), 1);
+
+    let state = server.lock().unwrap();
+    assert_eq!(state.count("EXAMINE"), 2);
+    assert_eq!(state.count("SELECT"), 0);
+    assert_eq!(state.count("UID SEARCH"), 1);
+    assert_eq!(state.count("UID FETCH"), 1);
 }

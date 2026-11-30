@@ -355,10 +355,36 @@ pub(crate) async fn backfill_search_threads(
     // account's clean `Complete`. A provider ERROR (one account offline) is
     // still collected into `errors` and fails the command exactly as before —
     // the UI's existing "unavailable" state is unchanged.
+    let tasks = services
+        .into_iter()
+        .map(|service| {
+            let query = query.clone();
+            async move { service.backfill_search(&query).await }
+        })
+        .collect();
+    run_parallel_backfill(tasks).await
+}
+
+async fn run_parallel_backfill<F>(tasks: Vec<F>) -> AppResult<crate::provider::SearchReport>
+where
+    F: std::future::Future<Output = Result<crate::provider::SearchReport, String>> + Send + 'static,
+{
+    let mut join_set = tokio::task::JoinSet::new();
+    let mut results: Vec<Option<Result<crate::provider::SearchReport, String>>> =
+        vec![None; tasks.len()];
+    for (index, task) in tasks.into_iter().enumerate() {
+        join_set.spawn(async move { (index, task.await) });
+    }
     let mut errors = Vec::new();
+    while let Some(joined) = join_set.join_next().await {
+        match joined {
+            Ok((index, outcome)) => results[index] = Some(outcome),
+            Err(error) => errors.push(format!("Search task failed unexpectedly: {error}")),
+        }
+    }
     let mut report = crate::provider::SearchReport::not_searched();
-    for service in services {
-        match service.backfill_search(&query).await {
+    for outcome in results.into_iter().flatten() {
+        match outcome {
             Ok(account_report) => report = report.combine(account_report),
             Err(error) => errors.push(error),
         }
@@ -563,4 +589,96 @@ async fn resolve_sync(
     resolve_account(state, account_id, |account| account.sync.clone())
         .await
         .map_err(AppError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use tokio::sync::{oneshot, Barrier};
+
+    use super::run_parallel_backfill;
+    use crate::provider::{PartialSearchReason, SearchReport, SearchReportStatus};
+
+    #[tokio::test]
+    async fn parallel_backfill_runs_accounts_concurrently() {
+        let barrier = Arc::new(Barrier::new(4));
+        let tasks = (0..4)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                async move {
+                    barrier.wait().await;
+                    Ok(SearchReport::complete())
+                }
+            })
+            .collect();
+
+        let report = tokio::time::timeout(Duration::from_secs(2), run_parallel_backfill(tasks))
+            .await
+            .expect("all 4 account tasks run concurrently without deadlocking")
+            .unwrap();
+        assert_eq!(report.server_searched_accounts, 4);
+        assert_eq!(report.status, SearchReportStatus::Complete);
+    }
+
+    #[tokio::test]
+    async fn parallel_backfill_combines_reports_and_errors_in_account_order() {
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        let tasks: Vec<
+            std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<SearchReport, String>> + Send>,
+            >,
+        > = vec![
+            Box::pin(async move {
+                let _ = done_rx.await;
+                Ok(SearchReport {
+                    status: SearchReportStatus::Partial {
+                        reasons: vec![PartialSearchReason::Deadline],
+                    },
+                    unsynced_mailboxes: 1,
+                    skipped_over_cap: 0,
+                    server_searched_accounts: 1,
+                })
+            }),
+            Box::pin(async move {
+                let _ = done_tx.send(());
+                Ok(SearchReport {
+                    status: SearchReportStatus::Partial {
+                        reasons: vec![PartialSearchReason::Budget],
+                    },
+                    unsynced_mailboxes: 2,
+                    skipped_over_cap: 0,
+                    server_searched_accounts: 1,
+                })
+            }),
+        ];
+
+        let report = run_parallel_backfill(tasks).await.unwrap();
+        assert_eq!(
+            report.status,
+            SearchReportStatus::Partial {
+                reasons: vec![PartialSearchReason::Deadline, PartialSearchReason::Budget],
+            }
+        );
+        assert_eq!(report.unsynced_mailboxes, 3);
+        assert_eq!(report.server_searched_accounts, 2);
+
+        let (err_tx, err_rx) = oneshot::channel::<()>();
+        let err_tasks: Vec<
+            std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<SearchReport, String>> + Send>,
+            >,
+        > = vec![
+            Box::pin(async move {
+                let _ = err_rx.await;
+                Err("first".to_string())
+            }),
+            Box::pin(async move {
+                let _ = err_tx.send(());
+                Err("second".to_string())
+            }),
+        ];
+        let error = run_parallel_backfill(err_tasks).await.unwrap_err();
+        assert_eq!(error.to_string(), "first\nsecond");
+    }
 }

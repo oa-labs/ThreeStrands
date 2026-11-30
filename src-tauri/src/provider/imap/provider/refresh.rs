@@ -600,7 +600,7 @@ impl ImapProvider {
         mail_work::run(move || Self::build_sync_plan_on(&store, &settings, forced.as_ref())).await
     }
 
-    fn build_sync_plan_on(
+    pub(super) fn build_sync_plan_on(
         store: &ImapStateStore,
         settings: &ImapAccountSettings,
         forced: Option<&std::collections::BTreeSet<String>>,
