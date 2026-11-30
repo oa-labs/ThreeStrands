@@ -196,6 +196,13 @@ fn list_threads_page_excludes_threads_claimed_by_a_split_inbox() {
 
     let after = database.list_threads_page(None, 0, 10).unwrap();
     assert_eq!(
+        database
+            .cached_inbox_ids_for_diagnostics("default")
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
         after
             .threads
             .iter()
@@ -203,6 +210,26 @@ fn list_threads_page_excludes_threads_claimed_by_a_split_inbox() {
             .collect::<Vec<_>>(),
         vec!["welcome"]
     );
+}
+
+#[test]
+fn diagnostic_inbox_snapshot_tracks_account_membership_changes() {
+    let database = database();
+    let mut first = message("first", "synthetic-first", "2026-01-02T00:00:00Z", "One");
+    let second = message("second", "synthetic-second", "2026-01-03T00:00:00Z", "Two");
+    let account = "diagnostics@example.test";
+    database.upsert_thread(account, &[first.clone()]).unwrap();
+    let before = database.cached_inbox_ids_for_diagnostics(account).unwrap();
+
+    first.labels.clear();
+    database.upsert_thread(account, &[first]).unwrap();
+    database.upsert_thread(account, &[second]).unwrap();
+    let after = database.cached_inbox_ids_for_diagnostics(account).unwrap();
+
+    assert_eq!(before.len(), 1);
+    assert_eq!(after.len(), 1);
+    assert_eq!(before.difference(&after).count(), 1);
+    assert_eq!(after.difference(&before).count(), 1);
 }
 
 #[test]

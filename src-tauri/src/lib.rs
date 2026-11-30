@@ -33,6 +33,7 @@ mod google_oauth_json;
 mod http_client;
 mod image_format;
 mod image_proxy;
+mod imap_diagnostics;
 mod ipfs_transport;
 mod launch_args;
 mod limits;
@@ -1121,6 +1122,9 @@ pub fn run() {
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
+                // Keep the full lead-up to a sync timeout through log rotation.
+                .max_file_size(512 * 1024)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(3))
                 .targets([
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
                         file_name: None,

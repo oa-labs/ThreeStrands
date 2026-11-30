@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use crate::provider::{
     MailSync, ProviderError, ProviderResult, SearchReport, SyncBatch, SyncCursor, ThreadPage,
 };
-use crate::{mail_work, mime::RawMessage};
+use crate::{imap_diagnostics, mail_work, mime::RawMessage};
 
 use crate::provider::imap::fetch::{
     cache_bodies, fetch_identity_index, threading_headers_from_header_section, PendingBodyFetch,
@@ -799,6 +799,12 @@ impl ImapProvider {
         force_sweep: bool,
     ) -> ProviderResult<u64> {
         let mailbox = entry.mailbox.as_str();
+        let mailbox_role = if entry.is_inbox {
+            "inbox"
+        } else {
+            entry.role.map_or("folder", |role| role.attribute())
+        };
+        let trace = imap_diagnostics::current_run();
         // INBOX honors the provider's `limits` knob (tests shrink the window
         // there); every other mailbox uses its plan class's limits, with an
         // optional test override of the window ceiling (eviction semantics
@@ -1381,6 +1387,15 @@ impl ImapProvider {
             // (item 4) without bumping the generation. commit_sync_round handles
             // the mailbox_state write on an empty round.
             let generation = store.commit_sync_round(&round).map_err(db_err)?;
+            if let Some(trace) = trace {
+                trace.mailbox_commit(
+                    mailbox_role,
+                    server_exists,
+                    uidvalidity_changed,
+                    &round,
+                    generation,
+                );
+            }
             store.prune_journal().map_err(db_err)?;
             Ok(generation)
         })
