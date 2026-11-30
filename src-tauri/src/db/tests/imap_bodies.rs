@@ -177,3 +177,20 @@ fn a_corrupt_cache_is_rebuilt_without_replacing_the_primary_database() {
     cache.put("m", b"refetched", 2).unwrap();
     assert_eq!(cache.get("m").unwrap().unwrap().raw, b"refetched");
 }
+
+#[test]
+fn cached_message_ids_reads_only_requested_keys_for_one_account() {
+    let database = Arc::new(Database::open_memory());
+    let primary = cache(&database, ACCOUNT);
+    primary.put("same", b"one", 1).unwrap();
+    primary.put("second", b"two", 2).unwrap();
+    cache(&database, OTHER_ACCOUNT)
+        .put("same", b"other", 3)
+        .unwrap();
+
+    let found = primary
+        .cached_message_ids(&["same".into(), "missing".into()])
+        .unwrap();
+    assert_eq!(found, std::collections::HashSet::from(["same".to_string()]));
+    assert!(primary.cached_message_ids(&[]).unwrap().is_empty());
+}

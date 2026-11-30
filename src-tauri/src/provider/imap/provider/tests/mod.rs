@@ -8,10 +8,14 @@ use crate::provider::{
 
 use crate::db::Database;
 use crate::provider::imap::fetch::BodyCache;
+use crate::provider::imap::identity::IdentityInputs;
 use crate::provider::imap::policy::{self, SyncLimits};
+use crate::provider::imap::rfc822::{threading_headers_from_raw, ThreadingHeaders};
 use crate::provider::imap::session::ImapSession;
 use crate::provider::imap::settings::{ImapAccountSettings, LabelStorage};
 use crate::provider::imap::threading::{self, ThreadingInput};
+
+use super::refresh::complete_threading_headers;
 use crate::provider::imap::{ImapLocation, ImapStateStore, SyncRoundWrite};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
@@ -28,6 +32,10 @@ struct FakeMessage {
     advertised_size: Option<usize>,
     gmail_message_id: Option<u64>,
     gmail_labels: Option<Vec<String>>,
+    /// The header-only fetch answers with the identity fields but omits
+    /// `In-Reply-To`/`References`, as some servers do. The raw body still has
+    /// them, so this exercises the cached-body threading fallback.
+    sparse_wire_headers: bool,
 }
 
 /// One named mailbox (folder) on the fake server: its UIDVALIDITY, next
@@ -74,6 +82,7 @@ impl FakeFolder {
             advertised_size,
             gmail_message_id: None,
             gmail_labels: None,
+            sparse_wire_headers: false,
         });
         uid
     }
@@ -408,12 +417,36 @@ fn fetch_response(
         // Header fields block = the message's header section (up to the
         // blank line). The real server returns only the requested fields,
         // but returning the whole header block is a valid superset the
-        // parser tolerates.
-        let header_block = message
+        // parser tolerates. A sparse fixture drops just the threading fields
+        // while keeping the identity fields, so the identity is still stable.
+        let all_headers = message
             .raw
             .split_once("\r\n\r\n")
             .map(|(h, _)| format!("{h}\r\n\r\n"))
             .unwrap_or_else(|| message.raw.clone());
+        let header_block = if message.sparse_wire_headers {
+            let mut kept = String::new();
+            let mut skip_folded = false;
+            for line in all_headers.split_inclusive('\n') {
+                let trimmed = line.trim_start().to_ascii_lowercase();
+                let is_threading =
+                    trimmed.starts_with("in-reply-to:") || trimmed.starts_with("references:");
+                if line.starts_with([' ', '\t']) {
+                    if skip_folded {
+                        continue;
+                    }
+                } else {
+                    skip_folded = is_threading;
+                    if is_threading {
+                        continue;
+                    }
+                }
+                kept.push_str(line);
+            }
+            kept
+        } else {
+            all_headers
+        };
         let size = message.advertised_size.unwrap_or(message.raw.len());
         let external = message
             .gmail_message_id
@@ -1345,6 +1378,123 @@ async fn the_genuinely_older_thread_survives_a_merge_regardless_of_id_hash_order
     );
     assert!(outcome.changed_threads.contains(&older_tid));
     assert!(outcome.changed_threads.contains(&newer_tid));
+}
+
+#[test]
+fn wire_threading_headers_win_and_only_missing_fields_come_from_the_cached_body() {
+    let wire = ThreadingHeaders {
+        message_id: Some("<wire@x>".into()),
+        in_reply_to: Some("<parent@x>".into()),
+        references: None,
+    };
+    let cached = ThreadingHeaders {
+        message_id: Some("<raw@x>".into()),
+        in_reply_to: Some("<other@x>".into()),
+        references: Some("<root@x> <other@x>".into()),
+    };
+    let merged = complete_threading_headers(wire, Some(cached), Some("<identity@x>".into()));
+    assert_eq!(merged.message_id.as_deref(), Some("<wire@x>"));
+    assert_eq!(merged.in_reply_to.as_deref(), Some("<parent@x>"));
+    assert_eq!(merged.references.as_deref(), Some("<root@x> <other@x>"));
+
+    // No cached evidence: only the identity pass's Message-ID survives.
+    let merged = complete_threading_headers(
+        ThreadingHeaders::default(),
+        None,
+        Some("<identity@x>".into()),
+    );
+    assert_eq!(merged.message_id.as_deref(), Some("<identity@x>"));
+    assert_eq!(merged.in_reply_to, None);
+    assert_eq!(merged.references, None);
+}
+
+#[test]
+fn a_sparse_wire_block_uses_the_cached_bodys_threading_headers() {
+    // Two structurally different raw bodies: one with an explicit Message-ID
+    // and a single reference, one with a folded References list and no
+    // Message-ID. Neither parsing path may overwrite wire evidence.
+    let explicit =
+        b"Message-ID: <raw@x>\r\nIn-Reply-To: <root@x>\r\nReferences: <root@x>\r\n\r\nbody";
+    let folded =
+        b"From: a@b.com\r\nSubject: Reply\r\nReferences: <root@x>\r\n <next@x>\r\n\r\nbody";
+    let from_explicit = complete_threading_headers(
+        ThreadingHeaders::default(),
+        Some(threading_headers_from_raw(explicit)),
+        Some("<identity@x>".into()),
+    );
+    assert_eq!(from_explicit.message_id.as_deref(), Some("raw@x"));
+    assert_eq!(from_explicit.in_reply_to.as_deref(), Some("root@x"));
+    assert_eq!(from_explicit.references.as_deref(), Some("root@x"));
+
+    let from_folded = complete_threading_headers(
+        ThreadingHeaders::default(),
+        Some(threading_headers_from_raw(folded)),
+        Some("<identity@x>".into()),
+    );
+    assert_eq!(from_folded.message_id.as_deref(), Some("<identity@x>"));
+    assert_eq!(from_folded.in_reply_to, None);
+    assert_eq!(from_folded.references.as_deref(), Some("root@x next@x"));
+}
+
+#[tokio::test]
+async fn a_cached_body_threads_a_reply_when_the_wire_header_block_is_sparse() {
+    let mut server = FakeMailbox::new(101);
+    server.add(&[], &message("<root@sample>", "Root", ""));
+    let reply = message(
+        "<reply@sample>",
+        "Reply",
+        "In-Reply-To: <root@sample>\r\nReferences: <root@sample>\r\n",
+    );
+    let reply_uid = server.add(&[], &reply);
+    server.inbox().messages[reply_uid as usize - 1].sparse_wire_headers = true;
+    let server = Arc::new(Mutex::new(server));
+    let (provider, store) = provider_with(server.clone());
+
+    // The copy in the cache is keyed by the id the identity pass derives from
+    // the (still present) identity fields, so this is the pre-existing-body
+    // case: no whole-body fetch may be needed.
+    let inputs = IdentityInputs {
+        message_id: Some("<reply@sample>".into()),
+        date: Some("Mon, 06 Oct 2025 09:00:00 +0000".into()),
+        from: Some("a@b.com".into()),
+        subject: Some("Reply".into()),
+        rfc822_size: reply.len() as u32,
+        ..Default::default()
+    };
+    let id = store
+        .resolve_message_identity("INBOX", 101, i64::from(reply_uid), &inputs)
+        .unwrap();
+    provider.cache.put(&id, reply.as_bytes(), 1).unwrap();
+
+    provider.inbox_baseline().await.unwrap();
+    let locations = store.locations_in_mailbox("INBOX").unwrap();
+    assert_eq!(locations.len(), 2);
+    let root = store
+        .thread_of_message(&locations[0].message_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .thread_of_message(&locations[1].message_id)
+            .unwrap()
+            .as_deref(),
+        Some(root.as_str()),
+        "the reply joins its parent from the cached body's headers"
+    );
+    assert_eq!(
+        locations[1].message_id, id,
+        "the pre-cached body was keyed by the resolved identity"
+    );
+    assert_eq!(
+        provider.cache.get(&id).unwrap().unwrap().fetched_at,
+        1,
+        "the reply's body was not fetched again"
+    );
+    assert_eq!(
+        server.lock().unwrap().counts("INBOX").1,
+        1,
+        "only the uncached root had to be fetched"
+    );
 }
 
 #[tokio::test]

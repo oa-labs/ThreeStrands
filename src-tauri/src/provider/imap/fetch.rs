@@ -48,11 +48,12 @@ use crate::provider::ProviderError;
 pub const IDENTITY_ITEMS: &str =
     "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM SUBJECT)])";
 
-/// The index-tier identity pass (Phase 2 Slice 5b-1): the same cheap,
-/// `\Seen`-safe `BODY.PEEK[HEADER.FIELDS (...)]` as [`IDENTITY_ITEMS`] but
-/// also carrying the two threading headers (`IN-REPLY-TO`, `REFERENCES`), so a
-/// mailbox synced index-only (no body fetched) still threads from headers
-/// alone. The hash inputs ([`derive_message_id`](super::derive_message_id):
+/// The identity-and-threading pass: the same cheap, `\Seen`-safe
+/// `BODY.PEEK[HEADER.FIELDS (...)]` as [`IDENTITY_ITEMS`] but also carrying the
+/// two threading headers (`IN-REPLY-TO`, `REFERENCES`). Every ingest tier uses
+/// this pass, so threading comes from wire headers and only a missing header
+/// needs a cached body as evidence. The hash inputs
+/// ([`derive_message_id`](super::derive_message_id):
 /// message-id/date/from/subject/size) are unchanged, so the same message keeps
 /// ONE stable id whether it is fetched via this pass or [`IDENTITY_ITEMS`].
 pub const INDEX_IDENTITY_ITEMS: &str =
@@ -263,8 +264,9 @@ pub enum BodyRead {
     TooLarge(usize),
 }
 
-/// The single operation [`resolve_and_cache_body`] needs from the wire: fetch one UID's
-/// whole body with `BODY.PEEK[]`.
+/// The whole-body wire seam: fetch one UID's body with `BODY.PEEK[]`.
+/// Production caching goes through [`cache_body`] and the test-only
+/// [`resolve_and_cache_body`] uses the same trait.
 ///
 /// This is a NARROW seam over [`ImapSession`], not a widening of it: the real
 /// implementation ([`SessionBodyFetcher`]) wraps an `ImapSession` and calls its
@@ -339,9 +341,10 @@ fn db_to_provider(error: crate::db::DatabaseError) -> ProviderError {
 
 /// A FLAGS-only fetch item: no body, no header fields, no RFC822.SIZE. Used by
 /// the per-poll flag sweep, which only needs each UID's current flags and must
-/// not re-fetch headers for up to a full window of messages every poll
-/// ([`IDENTITY_ITEMS`] stays the new-mail identity pass). `UID` is implicit in
-/// a `UID FETCH` response but asked for so the response always carries it.
+/// not re-fetch headers for up to a full window of messages every poll.
+/// [`IDENTITY_ITEMS`] remains the lighter pass for move and label reconciliation;
+/// new-mail ingest uses [`INDEX_IDENTITY_ITEMS`]. `UID` is implicit in a
+/// `UID FETCH` response but asked for so the response always carries it.
 pub const FLAGS_ITEMS: &str = "(UID FLAGS)";
 
 #[cfg(test)]
