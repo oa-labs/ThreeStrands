@@ -1945,10 +1945,11 @@ impl ImapProvider {
 
     /// Run the one-time, idempotent, bounded-batch, crash-resumable upgrade
     /// backfill that fills `imap_message_tokens` for threads that predate v59
-    /// (a database with threaded mail from 0.94.x has no token rows). This is
-    /// the ONLY place that still parses cached bodies. A message with no cached
-    /// body gets only its stable-id token (matching c77fa3f's absent-body
-    /// behaviour). It runs just before the first threading that needs tokens;
+    /// (a database with threaded mail from 0.94.x has no token rows). It reads
+    /// each cached body's header section with the same parser as the wire
+    /// header pass, so backfilled tokens match what live ingest would write. A
+    /// message with no cached body gets only its stable-id token (matching
+    /// c77fa3f's absent-body behaviour). It runs just before the first threading that needs tokens;
     /// a new account is already marked done, so this returns immediately.
     ///
     /// Each message's tokens are written in their own transaction and the
@@ -1978,8 +1979,7 @@ impl ImapProvider {
                 // stable-id anchor, exactly as c77fa3f seeded such a message.
                 let tokens = match cache.get(message_id).map_err(db_err)? {
                     Some(cached) => {
-                        let headers =
-                            crate::provider::imap::rfc822::threading_headers_from_raw(&cached.raw);
+                        let headers = threading_headers_from_header_section(&cached.raw);
                         let input = ThreadingInput {
                             message_id: message_id.clone(),
                             message_id_header: headers
@@ -2039,10 +2039,11 @@ impl ImapProvider {
         mail_work::run(move || store.commit_sync_round(&round).map_err(db_err)).await
     }
 
-    /// TEST-ONLY ORACLE: the pre-5b1 body-parsing seeder, kept verbatim so the
+    /// TEST-ONLY ORACLE: the pre-5b1 body-parsing seeder, kept so the
     /// equivalence tests can assert the token loader threads identically. It
-    /// reads and parses every cached body (what 5b-1 removed from the hot
-    /// path); it must never be called from production.
+    /// reads every cached body's header section (what 5b-1 removed from the
+    /// hot path) with the same parser as the backfill; it must never be called
+    /// from production.
     #[cfg(test)]
     pub(super) fn load_thread_state(&self) -> ProviderResult<ThreadState> {
         use crate::provider::imap::identity::normalize_message_id;
@@ -2066,8 +2067,7 @@ impl ImapProvider {
             for message_id in &message_ids {
                 tokens.push(message_id.clone());
                 if let Some(cached) = self.cache.get(message_id).map_err(db_err)? {
-                    let headers =
-                        crate::provider::imap::rfc822::threading_headers_from_raw(&cached.raw);
+                    let headers = threading_headers_from_header_section(&cached.raw);
                     let input = ThreadingInput {
                         message_id: message_id.clone(),
                         message_id_header: headers.message_id.clone(),

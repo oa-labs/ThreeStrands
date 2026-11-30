@@ -2540,6 +2540,62 @@ async fn a_message_with_no_cached_body_backfills_only_its_stable_id() {
     );
 }
 
+#[tokio::test]
+async fn backfilled_tokens_match_what_live_ingest_derives_from_the_same_headers() {
+    let mb = FakeMailbox::new(100);
+    let (provider, store) = provider_with(Arc::new(Mutex::new(mb)));
+    let id = "imap:me@example.com:folded";
+    store
+        .commit_sync_round(&SyncRoundWrite {
+            thread_assignments: vec![(id.into(), "imap:t:folded".into())],
+            changed_threads: vec!["imap:t:folded".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    // A folded References list, and a quoted header line in the body that is
+    // not this message's own header.
+    let raw = "Message-ID: <Folded@X>\r\nIn-Reply-To: <next@x>\r\n\
+               References: <root@x>\r\n\t<next@x>\r\n\r\n\
+               References: <quoted@x>\r\n";
+    provider.cache.put(id, raw.as_bytes(), 1).unwrap();
+    store
+        .database()
+        .test_with_connection(|c| {
+            c.execute("DELETE FROM imap_message_tokens", [])?;
+            c.execute("UPDATE imap_sync_state SET tokens_backfilled = 0", [])?;
+            Ok(())
+        })
+        .unwrap();
+    provider.ensure_tokens_backfilled().unwrap();
+
+    let mut stored: Vec<String> = store
+        .database()
+        .test_with_connection(|c| {
+            let mut st =
+                c.prepare("SELECT token FROM imap_message_tokens WHERE message_id = ?1")?;
+            let rows = st
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    stored.sort();
+    // What the live wire header pass would hand the threader.
+    let wire = crate::provider::imap::fetch::parse_threading_headers(
+        b"Message-ID: <Folded@X>\r\nIn-Reply-To: <next@x>\r\nReferences: <root@x>\r\n\t<next@x>\r\n",
+    );
+    let mut live = ThreadingInput {
+        message_id: id.into(),
+        message_id_header: wire.message_id,
+        in_reply_to: wire.in_reply_to,
+        references: wire.references,
+    }
+    .token_set();
+    live.sort();
+    assert_eq!(stored, live);
+    assert!(!stored.contains(&"quoted@x".to_string()));
+}
+
 // ---- SLICE5A_FIXES item 6: gated live test against the Dovecot harness --
 //
 // ------------------------------------------------------------------
