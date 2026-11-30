@@ -10,6 +10,9 @@ export default defineConfig({
     baseURL: "http://127.0.0.1:1420",
     // Wide enough for Mail's three columns; below 1360px the right column is a drawer.
     viewport: { width: 1440, height: 720 },
+    // Match the unit test runner so date and time text is the same everywhere.
+    timezoneId: "America/New_York",
+    locale: "en-US",
     trace: "on-first-retry",
   },
   webServer: {

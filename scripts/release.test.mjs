@@ -9,6 +9,7 @@ import {
   INTEL_SKIP_LINE, includesIntel, intelNotice, macosBuilds, prepareReleaseAssets, readTagMessage, releaseMetadata, releaseTagMessage,
   setAppVersion, stampReviewed, updaterPublicKey, verifyUpdateSignature,
 } from "./release.mjs";
+import { findStep, job, readWorkflow, steps as jobSteps, value } from "./workflowYaml.mjs";
 
 describe("developer evaluator packaging", () => {
   it("requires an opt-in feature so Cargo and Tauri exclude ai-eval from normal builds", () => {
@@ -31,43 +32,38 @@ describe("developer evaluator packaging", () => {
 });
 
 describe("Linux CI container builds", () => {
-  for (const [path, job] of [["release.yml", "linux"], ["linux-build.yml", "linux-amd64"]]) {
+  for (const [path, jobName] of [["release.yml", "linux"], ["linux-build.yml", "linux-amd64"]]) {
     it(`${path} selects an OCI-capable builder before building the amd64 devcontainer`, async () => {
-      const workflow = await readFile(new URL(`../.github/workflows/${path}`, import.meta.url), "utf8");
-      const jobBlock = workflow.split(`\n  ${job}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0];
-      assert.ok(jobBlock, `Missing ${job} job`);
-      const steps = jobBlock.split(/\n {6}- /).slice(1);
-      const buildIndex = steps.findIndex((step) => /uses: devcontainers\/ci@/.test(step));
+      const jobBlock = job(await readWorkflow(path), jobName);
+      assert.ok(jobBlock, `Missing ${jobName} job`);
+      const steps = jobSteps(jobBlock);
+      const buildIndex = steps.findIndex((step) => /^uses: devcontainers\/ci@/m.test(step));
       assert.ok(buildIndex >= 0, "Missing devcontainer build step");
       const setup = steps.slice(0, buildIndex).findLast((step) => /uses: docker\/setup-buildx-action@/.test(step));
       assert.ok(setup, "OCI export requires Buildx setup before the devcontainer build");
-      assert.match(setup, /^ {10}driver: docker-container$/m);
-      assert.match(setup, /^ {10}use: true$/m);
-      assert.match(steps[buildIndex], /^ {10}platform: linux\/amd64$/m);
+      assert.match(setup, /^\s+driver: docker-container$/m);
+      assert.match(setup, /^\s+use: true$/m);
+      assert.match(steps[buildIndex], /^\s+platform: linux\/amd64$/m);
     });
 
     it(`${path} frees runner disk before building the devcontainer`, async () => {
-      const workflow = await readFile(new URL(`../.github/workflows/${path}`, import.meta.url), "utf8");
-      const jobBlock = workflow.split(`\n  ${job}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0];
-      const steps = jobBlock?.split(/\n {6}- /).slice(1) ?? [];
-      const cleanupIndex = steps.findIndex((step) => /^ {8}run: \.\/scripts\/free-ci-disk\.sh$/m.test(step));
-      const setupIndex = steps.findIndex((step) => /uses: docker\/setup-buildx-action@/.test(step));
+      const steps = jobSteps(job(await readWorkflow(path), jobName) ?? "");
+      const cleanupIndex = steps.findIndex((step) => value(step, "run") === "./scripts/free-ci-disk.sh");
+      const setupIndex = steps.findIndex((step) => /^uses: docker\/setup-buildx-action@/m.test(step));
       assert.ok(cleanupIndex >= 0, "Missing disk cleanup step");
       assert.ok(cleanupIndex < setupIndex, "Disk cleanup must run before the image is built");
     });
 
     it(`${path} forwards resource limits into the Linux build container`, async () => {
-      const workflow = await readFile(new URL(`../.github/workflows/${path}`, import.meta.url), "utf8");
-      const jobBlock = workflow.split(`\n  ${job}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0];
-      const buildStep = jobBlock?.split(/\n {6}- /).find((step) => /uses: devcontainers\/ci@/.test(step));
+      const buildStep = findStep(jobSteps(job(await readWorkflow(path), jobName) ?? ""), (step) => /^uses: devcontainers\/ci@/m.test(step));
       assert.ok(buildStep, "Missing devcontainer build step");
-      for (const [name, value] of [
+      for (const [name, val] of [
         ["CARGO_BUILD_JOBS", "2"], ["CARGO_INCREMENTAL", "0"],
         ["CARGO_PROFILE_DEV_DEBUG", "line-tables-only"],
         ["CARGO_PROFILE_TEST_DEBUG", "line-tables-only"],
       ]) {
-        assert.match(buildStep, new RegExp(`^ {10}${name}: "${value}"$`, "m"));
-        assert.match(buildStep, new RegExp(`^ {12}${name}$`, "m"), `${name} must reach the container`);
+        assert.match(buildStep, new RegExp(`^\\s+${name}: "${val}"$`, "m"));
+        assert.match(buildStep, new RegExp(`^\\s+${name}$`, "m"), `${name} must reach the container`);
       }
     });
   }
@@ -376,13 +372,13 @@ if (action === process.env.RELEASE_TEST_FAIL_AT) process.exit(7);
 
 describe("Windows release build", () => {
   it("adds a Windows job that the release job collects, building updater artifacts", async () => {
-    const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-    const jobBlock = workflow.split("\n  windows:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
+    const workflow = await readWorkflow("release.yml");
+    const jobBlock = job(workflow, "windows");
     assert.ok(jobBlock, "Missing windows job");
-    assert.match(jobBlock, /^ {4}runs-on: windows-latest$/m);
-    assert.match(jobBlock, /^ {4}needs: validate$/m);
+    assert.equal(value(jobBlock, "runs-on"), "windows-latest");
+    assert.equal(value(jobBlock, "needs"), "validate");
     // The release job must wait for and gather the Windows artifact.
-    assert.match(workflow, /^ {4}needs: \[validate, macos, linux, windows\]$/m);
+    assert.equal(value(job(workflow, "release"), "needs"), "[validate, macos, linux, windows]");
     assert.match(jobBlock, /name: threestrands-release-windows-x86_64/);
     // The NSIS .exe is both installer and update package, so the updater
     // config must be applied for the build to emit the .exe.sig.
@@ -394,9 +390,7 @@ describe("Windows release build", () => {
   });
 
   it("gates Authenticode signing on the Azure secrets so a missing key ships unsigned", async () => {
-    const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-    const jobBlock = workflow.split("\n  windows:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
-    const signingStep = jobBlock?.split(/\n {6}- /).find((step) => /id: signing/.test(step));
+    const signingStep = findStep(jobSteps(job(await readWorkflow("release.yml"), "windows") ?? ""), (step) => value(step, "id") === "signing");
     assert.ok(signingStep, "Missing the signing-preparation step");
     // All four Azure inputs must be required before signing turns on.
     for (const secret of ["AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_TENANT_ID", "AZURE_SIGNING_CLIENT_ID", "AZURE_SIGNING_CLIENT_SECRET"]) {
@@ -414,10 +408,9 @@ describe("Windows release build", () => {
 
 describe("optional release platforms", () => {
   it("creates the draft once macOS builds, leaving out whichever optional platform failed", async () => {
-    const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-    const jobBlock = workflow.split("\n  release:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
+    const jobBlock = job(await readWorkflow("release.yml"), "release");
     assert.ok(jobBlock, "Missing release job");
-    assert.match(jobBlock, /^ {4}if: \$\{\{ !cancelled\(\) && needs\.validate\.result == 'success' && needs\.macos\.result == 'success' \}\}$/m);
+    assert.match(jobBlock, /^if: \$\{\{ !cancelled\(\) && needs\.validate\.result == 'success' && needs\.macos\.result == 'success' \}\}$/m);
     assert.match(jobBlock, /needs\.linux\.result != 'success' && 'linux-amd64'/);
     assert.match(jobBlock, /needs\.windows\.result != 'success' && 'windows-x86_64'/);
     assert.match(jobBlock, /Not in this release/);
@@ -425,8 +418,7 @@ describe("optional release platforms", () => {
 });
 
 describe("Intel Mac builds", () => {
-  const workflow = () => readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const job = (text, name) => text.split(`\n  ${name}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0];
+  const workflow = () => readWorkflow("release.yml");
 
   it("are built unless a line in the release tag, which the workflow reads back, opts out", () => {
     assert.deepEqual(releaseTagMessage("v0.56.0"), ["-m", "ThreeStrands v0.56.0"]);
@@ -476,19 +468,18 @@ describe("Intel Mac builds", () => {
   it("are wired through the workflow: the validated tag picks the macOS builds, and the release skips Intel otherwise", async () => {
     const text = await workflow();
     const validate = job(text, "validate");
-    assert.match(validate, /git fetch --no-tags --force origin "\+refs\/tags\/\$RELEASE_TAG:refs\/tags\/\$RELEASE_TAG"\n {10}node scripts\/release\.mjs validate "\$RELEASE_TAG"/);
-    assert.match(validate, /^ {6}macos_builds: \$\{\{ steps\.version\.outputs\.macos_builds \}\}$/m);
-    assert.match(validate, /^ {6}intel: \$\{\{ steps\.version\.outputs\.intel \}\}$/m);
+    assert.match(validate, /git fetch --no-tags --force origin "\+refs\/tags\/\$RELEASE_TAG:refs\/tags\/\$RELEASE_TAG"\n\s+node scripts\/release\.mjs validate "\$RELEASE_TAG"/);
+    assert.equal(value(validate, "macos_builds"), "${{ steps.version.outputs.macos_builds }}");
+    assert.equal(value(validate, "intel"), "${{ steps.version.outputs.intel }}");
 
     const macos = job(text, "macos");
-    assert.match(macos, /^ {8}include: \$\{\{ fromJSON\(needs\.validate\.outputs\.macos_builds\) \}\}$/m);
+    assert.equal(value(macos, "include"), "${{ fromJSON(needs.validate.outputs.macos_builds) }}");
     assert.doesNotMatch(macos, /target: x86_64-apple-darwin/, "Intel must come only from the validated tag");
-    const steps = macos.split(/\n {6}- /);
+    const steps = jobSteps(macos);
     for (const name of ["Run JavaScript tests", "Run Rust tests", "Run shared crate tests"]) {
-      const step = steps.find((candidate) => candidate.startsWith(`name: ${name}\n`));
-      assert.match(step, /^ {8}if: \$\{\{ matrix\.tests \}\}$/m, name);
+      assert.equal(value(findStep(steps, name) ?? "", "if"), "${{ matrix.tests }}", name);
     }
-    assert.doesNotMatch(steps.find((step) => step.startsWith("name: Build, sign")), /matrix\.tests/);
+    assert.doesNotMatch(findStep(steps, (step) => value(step, "name")?.startsWith("Build, sign")), /matrix\.tests/);
 
     const release = job(text, "release");
     assert.match(release, /needs\.validate\.outputs\.intel != 'true' && 'macos-x86_64'/);
@@ -787,9 +778,8 @@ if (input.includes("ENCODED")) { fail("connect", 255); fail("job", 3); }`,
   });
 
   it("is chosen by a repository variable, with GitHub's Macs when it is unset", async () => {
-    const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-    const macos = workflow.split("\n  macos:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
-    assert.match(macos, /^ {4}runs-on: \$\{\{ vars\.MACOS_RELEASE_RUNNER && fromJSON\(vars\.MACOS_RELEASE_RUNNER\) \|\| 'macos-26' \}\}$/m);
+    const workflow = await readWorkflow("release.yml");
+    assert.equal(value(job(workflow, "macos"), "runs-on"), "${{ vars.MACOS_RELEASE_RUNNER && fromJSON(vars.MACOS_RELEASE_RUNNER) || 'macos-26' }}");
     // Only the macOS builds move; the other jobs stay on GitHub's runners.
     assert.equal(workflow.match(/vars\.MACOS_RELEASE_RUNNER/g)?.length, 2);
   });
@@ -797,24 +787,22 @@ if (input.includes("ENCODED")) { fail("connect", 255); fail("job", 3); }`,
 
 describe("marketing site refresh", () => {
   it("redeploys the site from master only after a stable release is built", async () => {
-    const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-    const jobBlock = workflow.split("\n  site:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
+    const jobBlock = job(await readWorkflow("release.yml"), "site");
     assert.ok(jobBlock, "Missing site job");
-    assert.match(jobBlock, /^ {4}needs: \[validate, release\]$/m);
-    assert.match(jobBlock, /^ {4}if: \$\{\{ !cancelled\(\) && needs\.release\.result == 'success' && needs\.validate\.outputs\.prerelease == 'false' \}\}$/m);
-    assert.match(jobBlock, /^ {6}actions: write$/m);
+    assert.equal(value(jobBlock, "needs"), "[validate, release]");
+    assert.match(jobBlock, /^if: \$\{\{ !cancelled\(\) && needs\.release\.result == 'success' && needs\.validate\.outputs\.prerelease == 'false' \}\}$/m);
+    assert.match(jobBlock, /^\s+actions: write$/m);
     assert.doesNotMatch(jobBlock, /contents: write|secrets\./, "Site trigger needs no write or signing access");
     assert.match(jobBlock, /run: gh workflow run site\.yml --ref master$/m);
 
-    const site = await readFile(new URL("../.github/workflows/site.yml", import.meta.url), "utf8");
-    assert.match(site, /^ {2}workflow_dispatch:$/m, "site.yml must accept the dispatch");
+    assert.match(await readWorkflow("site.yml"), /^\s+workflow_dispatch:\s*$/m, "site.yml must accept the dispatch");
   });
 });
 
 describe("release notes", () => {
   it("builds GitHub release notes from CHANGELOG.md, counting from the last published release", async () => {
-    const workflow = await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-    const jobBlock = workflow.split("\n  release:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
+    const workflow = await readWorkflow("release.yml");
+    const jobBlock = job(workflow, "release");
     assert.ok(jobBlock, "Missing release job");
     assert.doesNotMatch(jobBlock, /--generate-notes/, "Commit-title notes replace the changelog");
     assert.match(jobBlock, /gh release list --exclude-drafts .*> "\$RUNNER_TEMP\/published-tags"/);
@@ -1213,4 +1201,36 @@ describe("host release bump", () => {
     assert.equal(mismatch.stdout, "");
     assert.equal(await fixture.read("package.json"), sources("0.55.0").packageJson);
   });
+});
+
+describe("workflow YAML helper", () => {
+  // Indent each line of a template by the nesting unit, so the same workflow
+  // can be written at different indentations and job orders.
+  const workflow = (unit, order) => {
+    const nest = (depth, text) => text.split("\n").map((line) => " ".repeat(unit * depth) + line).join("\n");
+    const one = [
+      "runs-on: ubuntu", "needs: [zero]", "steps:",
+      nest(1, "- name: Build\n  uses: example/build@v1\n  with:\n" + nest(1, "flag: on")),
+      nest(1, "- id: check\n  name: Check\n  if: ${{ ok }}\n  run: make check"),
+    ].join("\n");
+    const jobs = [["one", one], ["two", "runs-on: windows"]];
+    if (order === "reverse") jobs.reverse();
+    return ["name: W", "jobs:", ...jobs.map(([name, body]) => nest(1, `${name}:\n${nest(1, body)}`))].join("\n");
+  };
+
+  for (const unit of [2, 4]) for (const order of ["forward", "reverse"]) {
+    it(`finds jobs, steps, and keys by name with ${unit}-space indentation and ${order} job order`, () => {
+      const text = workflow(unit, order);
+      const one = job(text, "one");
+      assert.equal(value(one, "runs-on"), "ubuntu");
+      assert.equal(value(one, "needs"), "[zero]");
+      assert.equal(value(job(text, "two"), "runs-on"), "windows");
+      assert.equal(job(text, "three"), undefined);
+      const steps = jobSteps(one);
+      assert.equal(steps.length, 2);
+      assert.equal(value(findStep(steps, "Check"), "if"), "${{ ok }}");
+      assert.equal(value(findStep(steps, (step) => value(step, "id") === "check"), "run"), "make check");
+      assert.equal(value(findStep(steps, "Build"), "flag"), "on");
+    });
+  }
 });

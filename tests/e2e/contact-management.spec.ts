@@ -15,9 +15,15 @@ test("merges saved people and suppresses suggestions while allowing an explicit 
   await contacts.getByRole("button", { name: "Select", exact: true }).click();
   await contacts.getByRole("checkbox", { name: "Select Primary Person" }).check();
   await contacts.getByRole("checkbox", { name: "Select Other Person" }).check();
+  // The dialog lists whichever checked contacts the list has loaded when it
+  // opens, and Merge… stays disabled until saved edits settle. Wait for both
+  // before choosing, so a slow list refresh can't leave an option missing.
+  await expect(contacts.getByText("2 selected")).toBeVisible();
   await contacts.getByRole("button", { name: "Merge…" }).click();
   const merge = page.getByRole("dialog", { name: "Merge Contacts" });
-  await merge.getByLabel("Profile to keep").selectOption({ label: "Primary Person — primary@example.com" });
+  const keep = merge.getByRole("combobox", { name: "Profile to Keep" });
+  await expect(keep.getByRole("option")).toHaveText(["Other Person — other@example.com", "Primary Person — primary@example.com"]);
+  await keep.selectOption({ label: "Primary Person — primary@example.com" });
   await merge.getByRole("button", { name: "Merge 2 contacts" }).click();
   await expect(merge).not.toBeVisible();
   await expect(contacts.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Primary Person");

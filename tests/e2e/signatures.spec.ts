@@ -139,7 +139,7 @@ test("imports a Gmail signature after review and applies it to new messages", as
   await expect(importer).toHaveCount(0);
   // The name shows twice by design: on its signature card and as the
   // account's New messages default. Replies keep their own default.
-  await expect(settings.locator(".signature-card").getByText("Gmail Copy", { exact: true })).toBeVisible();
+  await expect(settings.getByRole("listitem").locator("strong", { hasText: "Gmail Copy" })).toBeVisible();
   const defaults = settings.getByRole("definition").filter({ hasText: "Gmail Copy" });
   await expect(defaults).toHaveCount(1);
   await expect(defaults.locator("xpath=preceding-sibling::dt")).toHaveText("New messages");
