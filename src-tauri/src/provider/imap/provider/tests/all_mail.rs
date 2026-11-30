@@ -266,6 +266,55 @@ async fn inbox_membership_learned_through_all_mail_survives_inbox_reconciliation
 }
 
 #[tokio::test]
+async fn a_still_live_inbox_uid_survives_incomplete_native_labels_until_removed() {
+    let mut server = mailbox(true);
+    add(
+        &mut server,
+        "INBOX",
+        1,
+        &["\\Inbox"],
+        "Synthetic conversation",
+    );
+    add(
+        &mut server,
+        "All Mail",
+        1,
+        &["\\Inbox"],
+        "Synthetic conversation",
+    );
+    let server = Arc::new(Mutex::new(server));
+    let (provider, store) = provider_with(server.clone());
+    let db = store.database();
+    sync_n(&provider, db, 1).await;
+
+    // Only the labels change. The UID and its body are still in INBOX.
+    server.lock().unwrap().inbox().messages[0].gmail_labels = Some(vec!["Projects".into()]);
+    crate::sync::sync_inbox_with(db, "me@example.com", &provider)
+        .await
+        .unwrap();
+
+    let page = provider.list_inbox(None).await.unwrap();
+    assert_eq!(page.thread_ids.len(), 1);
+    let messages = provider.fetch_thread(&page.thread_ids[0]).await.unwrap();
+    assert!(messages[0].label_ids.iter().any(|label| label == "INBOX"));
+    assert_eq!(db.list_threads(Some("me@example.com")).unwrap().len(), 1);
+
+    // A later real archive removes the UID, leaving only an All Mail copy.
+    server.lock().unwrap().inbox().messages.clear();
+    crate::sync::sync_inbox_with(db, "me@example.com", &provider)
+        .await
+        .unwrap();
+    assert!(provider
+        .list_inbox(None)
+        .await
+        .unwrap()
+        .thread_ids
+        .is_empty());
+    assert!(db.list_threads(Some("me@example.com")).unwrap().is_empty());
+    assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn search_does_not_pin_a_folder_outside_the_background_sync_cap() {
     let mut mb = mailbox(false);
     for index in 0..=policy::MAX_SYNCED_MAILBOXES {

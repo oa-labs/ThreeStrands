@@ -516,6 +516,30 @@ describe("conversation shortcuts", () => {
     expect(sync).toHaveBeenCalledWith({ catchUp: false });
   });
 
+  it("keeps a reply focused when a refreshed inbox drops its conversation", async () => {
+    const page = vi.spyOn(mailClient, "listThreadsPage");
+    render(<App />);
+    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    const inbox = screen.getByRole("listbox", { name: "Inbox" });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "r" }));
+    });
+    const composer = await screen.findByRole("dialog", { name: "Reply Message" });
+    const body = within(composer).getByRole("textbox", { name: "Message Body" });
+    body.focus();
+    body.textContent = "I am still writing this reply.";
+    fireEvent.input(body);
+
+    const others = (await mailClient.listThreads()).filter((thread) => thread.id !== "welcome");
+    page.mockResolvedValue({ threads: others, hasMore: false });
+    await act(async () => { fireEvent.wheel(inbox, { deltaY: -100 }); });
+
+    expect(within(inbox).queryByRole("option", { name: /Welcome to ThreeStrands/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Reply Message" })).toBe(composer);
+    expect(body).toHaveTextContent("I am still writing this reply.");
+    expect(body).toHaveFocus();
+  });
+
   it("switches from pointer hover to keyboard navigation after clicking a conversation", async () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });

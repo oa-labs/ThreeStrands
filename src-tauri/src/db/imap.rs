@@ -120,9 +120,8 @@ impl ImapStateStore {
         self.database
             .with_connection(|c| native_label_model_on(c, &self.account_id))
     }
-    /// Inbox membership can be learned through All Mail even when the Inbox
-    /// copy is outside its acquisition window. Authoritative absence also
-    /// overrides a stale physical Inbox location during reconciliation.
+    /// A tracked Inbox location establishes membership. Native labels can
+    /// also establish it when there is only a copy in another mailbox.
     pub(crate) fn inbox_thread_ids(&self) -> DbResult<Vec<String>> {
         self.database.with_connection(|c| {
             let mut query = c.prepare("SELECT DISTINCT t.thread_id FROM imap_threads t
@@ -130,8 +129,8 @@ impl ImapStateStore {
                 WHERE t.account_id=?1
                   AND EXISTS(SELECT 1 FROM imap_locations live WHERE live.account_id=t.account_id AND live.message_id=t.message_id)
                   AND ((s.labels_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(s.labels_json) WHERE lower(value)=lower(?2)))
-                    OR (s.labels_json IS NULL AND EXISTS(SELECT 1 FROM imap_locations l
-                        WHERE l.account_id=t.account_id AND l.message_id=t.message_id AND lower(l.mailbox)='inbox')))
+                    OR EXISTS(SELECT 1 FROM imap_locations l
+                        WHERE l.account_id=t.account_id AND l.message_id=t.message_id AND lower(l.mailbox)='inbox'))
                 ORDER BY t.thread_id")?;
             let rows = query.query_map(rusqlite::params![self.account_id, "\\Inbox"], |row| row.get(0))?;
             rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)

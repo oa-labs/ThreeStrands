@@ -66,14 +66,12 @@ impl ImapProvider {
         locations: &[ImapLocation],
     ) -> ProviderResult<Vec<String>> {
         if let Some(membership) = store.message_labels(message_id).map_err(db_err)? {
-            let preferred = locations
+            // A UID still present in the Inbox is direct evidence of
+            // membership even when Gmail omits it from X-GM-LABELS.
+            let inbox = locations
                 .iter()
-                .find(|l| {
-                    l.mailbox.eq_ignore_ascii_case(INBOX)
-                        && membership
-                            .iter()
-                            .any(|label| label.eq_ignore_ascii_case("\\Inbox"))
-                })
+                .find(|l| l.mailbox.eq_ignore_ascii_case(INBOX));
+            let preferred = inbox
                 .or_else(|| {
                     locations.iter().find(|l| {
                         plan.entry_for(&l.mailbox).is_some_and(|e| {
@@ -85,11 +83,15 @@ impl ImapProvider {
             let flags = preferred
                 .and_then(|l| serde_json::from_str::<Vec<String>>(&l.flags_json).ok())
                 .unwrap_or_default();
-            return Ok(crate::provider::imap::labels::labels_for_server_membership(
+            let mut labels = crate::provider::imap::labels::labels_for_server_membership(
                 plan,
                 &membership,
                 &flags,
-            ));
+            );
+            if inbox.is_some() && !labels.iter().any(|label| label == INBOX) {
+                labels.push(INBOX.to_string());
+            }
+            return Ok(labels);
         }
         let per_copy: Vec<Vec<String>> = locations
             .iter()

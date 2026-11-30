@@ -35,6 +35,7 @@ type Options = {
   activeAccountId: string | null;
   mailbox: MailboxKind;
   activeSplitInboxId: string | null;
+  preserveSelectionRef?: { current: boolean };
   setSelectedId: Dispatch<SetStateAction<string | null>>;
   refreshUnreadCounts: () => void;
   refreshMailboxUnreadCounts: () => void;
@@ -43,7 +44,7 @@ type Options = {
 /** Owns mailbox pages and local/remote search, including stale-response guards. */
 export function useMailboxThreads({
   activeAccountId, mailbox, activeSplitInboxId, setSelectedId, refreshUnreadCounts,
-  refreshMailboxUnreadCounts, savedSearch,
+  refreshMailboxUnreadCounts, savedSearch, preserveSelectionRef,
 }: Options) {
   const savedQuery = savedSearch?.query ?? "";
   const savedInboxOnly = savedSearch?.inboxOnly ?? false;
@@ -144,11 +145,15 @@ export function useMailboxThreads({
         refreshUnreadCounts();
         refreshMailboxUnreadCounts();
       }
-      setSelectedId((current) =>
-        current && (page.threads.some((thread) => thread.id === current) || contextOpenedThreadRef.current === current)
-          ? current
-          : (page.threads[0]?.id ?? null),
-      );
+      // An automatic selection change closes an inline reply. The list can
+      // still refresh while the user keeps editing the current conversation.
+      if (!preserveSelectionRef?.current) {
+        setSelectedId((current) =>
+          current && (page.threads.some((thread) => thread.id === current) || contextOpenedThreadRef.current === current)
+            ? current
+            : (page.threads[0]?.id ?? null),
+        );
+      }
       return true;
     };
     try {
@@ -242,7 +247,7 @@ export function useMailboxThreads({
     }
   }, [
     mailbox, activeSplitInboxId, activeAccountId, inboxOnly, savedQuery, savedInboxOnly, setSelectedId,
-    refreshUnreadCounts, refreshMailboxUnreadCounts, fetchMailboxPage, cancelRemoteSearch,
+    refreshUnreadCounts, refreshMailboxUnreadCounts, fetchMailboxPage, cancelRemoteSearch, preserveSelectionRef,
   ]);
 
   // Sync round trips can outlive a mailbox/split-inbox switch. Reading

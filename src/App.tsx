@@ -270,7 +270,9 @@ export function App() {
     const view = splitInboxCatalog.views.find((view) => view.id === activeSplitInboxId && view.accountId === activeAccountId);
     return view && isSavedSearchView(view) ? view.savedSearch : null;
   }, [mailbox, splitInboxCatalog.views, activeSplitInboxId, activeAccountId]);
+  const preserveMailSelection = useRef(false);
   const mailboxThreads = useMailboxThreads({
+    preserveSelectionRef: preserveMailSelection,
     savedSearch: activeSavedSearch,
     activeAccountId, mailbox, activeSplitInboxId, setSelectedId, refreshUnreadCounts,
     refreshMailboxUnreadCounts,
@@ -319,6 +321,7 @@ export function App() {
     activeAccountId,
     (item) => suggestAfterSend.current(item),
   );
+  preserveMailSelection.current = Boolean(correspondence.activeDraft);
   const draftSelection = useDraftSelection(correspondence.drafts, correspondence.activeDraft?.id ?? null);
   const composerBelongsToVisibleThread = Boolean(
     correspondence.activeDraft
