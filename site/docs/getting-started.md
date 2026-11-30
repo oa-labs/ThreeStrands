@@ -1,8 +1,8 @@
 ---
 title: Getting Started
 nav: Getting Started
-summary: Install ThreeStrands, connect Gmail or an IMAP account, and set up the few things worth changing on day one.
-reviewed: 0.212.0
+summary: Install ThreeStrands and connect Google Workspace Gmail, personal Gmail with an app password, IMAP, or Google Calendar.
+reviewed: next
 ---
 
 ## Install the App {#install-the-app}
@@ -20,14 +20,19 @@ ThreeStrands stores your mail cache in a local database on your computer. Sign-i
 
 ## Connect Gmail {#connect-gmail}
 
-1. Open **Settings** with <kbd>⌘/Ctrl + ,</kbd> (or **Settings…** from the macOS application menu), or click **Add Account** in the empty inbox.
-2. In **Mail Accounts**, click **Add Account**, then choose **Gmail**.
-3. Sign in to Google in your browser. The button reads **Waiting for Google…** until you finish.
-4. When the browser says *ThreeStrands is connected*, close the tab. Your mail starts syncing.
+Open **Settings → Mail Accounts → Add Account**, or click **Add Account** in the empty inbox. For **Google Workspace Gmail**, ask your organization for its OAuth setup file or join code. For a **personal Gmail** address, choose **Gmail with an app password**.
+
+### Google Workspace Gmail {#google-workspace-gmail}
+
+1. Choose **Gmail**. Your organization supplies a Google Cloud Desktop OAuth JSON file or a `TSORG1-` organization join code. If you set up Google Workspace for your team, follow the [Google Workspace setup guide](google-workspace.html).
+2. Choose **Import OAuth JSON…** and select the file, or choose **Import Org Join Code…**, paste the code, and click **Continue**. Review the client and click **Save OAuth Client**. If the code is for a live organization channel, choose **Subscribe & Save**. You can also select a client you already imported.
+3. Select your organization’s client and choose **Sign in with Google**. In the browser, sign in with your work or school mailbox and allow access. Mail starts syncing after you finish.
+
+If you already connected this mailbox through Google sign-in on an earlier version, [change its OAuth client in place](mail-accounts.html#change-a-gmail-oauth-client). Set up and authorize the account on each computer where you use it.
 
 ### Gmail with an app password {#gmail-with-an-app-password}
 
-Choose **Gmail with an app password** in **Add Account**. Enter your Gmail address and the app password from Google, click **Test and Save**, and review the mailbox mapping before you start syncing. ThreeStrands fills in the incoming and outgoing server settings for Gmail. If you previously added a Gmail address as a generic IMAP account, open **More actions (`⋯`) → Switch to Gmail via IMAP…** in **Settings → Mail Accounts**.
+Choose **Gmail with an app password** in **Add Account**. Enter your Gmail address and the app password from Google, click **Test and Save**, and review the mailbox mapping before you start syncing. ThreeStrands fills in the incoming and outgoing server settings for Gmail. If the mailbox is already connected through Google sign-in or generic IMAP, [review how to switch the existing account](mail-accounts.html#switch-gmail-to-imap).
 
 Google requires 2-Step Verification to create an app password. Some Google accounts, including accounts with Advanced Protection or certain work or school policies, may lack that option. [Create or manage a Google app password](https://support.google.com/accounts/answer/185833).
 
@@ -35,7 +40,7 @@ To replace a revoked app password, click **Reconnect** when prompted or open **M
 
 ## Connect an IMAP Account {#connect-an-imap-account}
 
-Choose **IMAP** instead of Gmail to connect any IMAP/SMTP server.
+Choose **IMAP** to connect another provider that supports IMAP/SMTP with a password or app password.
 
 1. Enter your **Email Address** and click **Find Settings Automatically**. If your provider publishes its settings, ThreeStrands fills in the servers for you.
 2. Otherwise, fill in **Incoming Mail (IMAP)** and **Outgoing Mail (SMTP)**: host, port, and security. **STARTTLS** defaults to ports 143 and 587, and **Implicit TLS** to 993 and 465.
@@ -46,6 +51,10 @@ Choose **IMAP** instead of Gmail to connect any IMAP/SMTP server.
 ### Proton Mail Bridge {#proton-mail-bridge}
 
 Proton Mail needs the local Bridge application and its own credentials. Follow [Connect Proton Mail Bridge](proton-bridge.html) for server settings, certificate checks, and recovery.
+
+## Connect Google Calendar {#connect-google-calendar}
+
+Open **Settings → Calendar Accounts → Connect Calendar**. Calendar uses its own Google sign-in and works on its own or alongside any mail account. See [Connect Google Calendar](calendar.html#connect-google-calendar) for the built-in and Workspace options.
 
 ## Make Your Accounts Recognizable {#make-your-accounts-recognizable}
 

@@ -2,7 +2,7 @@
 title: ThreeStrands Docs
 nav: Overview
 summary: Guides for setup, daily work, privacy, data transfer, and troubleshooting in ThreeStrands.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ThreeStrands is a keyboard-first desktop email client (with an [Android companion app](android.html)) that keeps your follow-ups, notes, and schedule beside your mail. Everything runs on your computer or phone: there is no ThreeStrands account or server.
@@ -11,7 +11,8 @@ ThreeStrands is a keyboard-first desktop email client (with an [Android companio
 
 ## What Are You Trying to Do? {#what-are-you-trying-to-do}
 
-- [Connect Gmail (sign-in or app password) or IMAP](getting-started.html), or [connect Proton Mail Bridge](proton-bridge.html).
+- [Connect Gmail or IMAP](getting-started.html#connect-gmail), [set up Google Workspace for your team](google-workspace.html), or [connect Proton Mail Bridge](proton-bridge.html).
+- [Connect Google Calendar](calendar.html#connect-google-calendar).
 - [Learn the basics in ten minutes](first-steps.html).
 - [Automate repetitive triage with Inbox Assistants](inbox-assistants.html).
 - [Record and transcribe meetings on macOS](meeting-recording.html).
@@ -31,7 +32,7 @@ Use the grouped navigation to browse daily work, setup and data, or reference pa
 
 ## Compatibility at a Glance {#compatibility-at-a-glance}
 
-Mail connects through Google sign-in, Gmail with an app password, or IMAP/SMTP (including switching an existing Gmail IMAP setup); Proton Mail needs Bridge. Calendar uses a separate Google Calendar connection. Contacts support CSV/vCard transfer plus read-only Apple **Mac Contacts** on macOS, with no ongoing Google Contacts or CardDAV connection. macOS is regularly tested; Android covers ARM64 devices running Android 9+; Windows and Linux builds are experimental. See [Compatibility and Limitations](compatibility.html).
+Mail supports Workspace Gmail with your organization’s OAuth app, personal Gmail with a Google app password, and IMAP/SMTP. Proton Mail connects through Bridge. Google Calendar has its own connection. Contacts support CSV/vCard transfer plus read-only Apple **Mac Contacts** on macOS, with no ongoing Google Contacts or CardDAV connection. macOS is regularly tested. Android covers ARM64 devices running Android 9 and later. Windows and Linux builds are experimental. See [Compatibility and Limitations](compatibility.html).
 
 ## Getting Help {#getting-help}
 

@@ -2,18 +2,20 @@
 title: Manage Mail Accounts
 nav: Mail Accounts
 summary: Connect, recognize, reconnect, and remove accounts without confusing local setup with other devices.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Connect an Account {#connect-an-account}
 
-Use [Getting Started](getting-started.html#connect-gmail) for Google sign-in, **Gmail with an app password**, or [IMAP setup](getting-started.html#connect-an-imap-account). If you previously added a Gmail address as a generic IMAP account, use **More actions (`⋯`) → Switch to Gmail via IMAP…** (or reconnect it cleanly as Gmail). Proton Mail needs [Bridge](proton-bridge.html). Calendar connects separately under **Settings → Calendar Accounts**.
+Use Getting Started to [connect Google Workspace Gmail](getting-started.html#google-workspace-gmail) with your organization’s OAuth client, [connect personal Gmail with an app password](getting-started.html#gmail-with-an-app-password), or [set up another IMAP account](getting-started.html#connect-an-imap-account). Proton Mail needs [Bridge](proton-bridge.html). Calendar connects separately under [**Settings → Calendar Accounts**](calendar.html#connect-google-calendar).
 
 For IMAP servers that support label-based archiving, archived mail stays in All Mail and keeps its other labels. Setup does not require a separate Archive mailbox for those accounts. Other IMAP accounts continue to use their chosen Archive mailbox.
 
 For IMAP servers with native label support (including Gmail via IMAP), **Manage Labels** lets you create, rename, and delete labels and apply or remove them without configuring a label folder container. Enter a full nested path to create a nested label. For folder-based IMAP servers, **Manage Folders…** lets you create folders and map keyword labels.
 
 ## Gmail Sending Addresses {#gmail-sending-addresses}
+
+These steps apply to Workspace Gmail connected with OAuth. For **Gmail with an app password**, use [IMAP Sending Addresses](#imap-sending-addresses).
 
 Add and verify aliases in Gmail's **Settings → Accounts → Send mail as**. ThreeStrands discovers them when it syncs; after changing them in Gmail, open **More actions (`⋯`) → Aliases…** (or **Sending Addresses…**) in **Settings → Mail Accounts** and click **Refresh from Gmail** to update immediately. If your account only has its primary address, open **More actions (`⋯`) → Aliases…** to find the instructions and refresh control. Accounts with aliases show the full list, including the default address and any Reply-To destination. A custom Reply-To on the primary address stays visible even when the alias controls are collapsed. ThreeStrands reads these settings using your existing Gmail connection; it does not create or verify aliases for you.
 
@@ -35,11 +37,21 @@ In **Settings → Mail Accounts**, set an **Account Nickname**, **Sender Name**,
 
 ## Reconnect an Account {#reconnect-an-account}
 
-If an account needs attention, open **Settings → Mail Accounts** and click **Reconnect** (or **Server → Edit server settings…** to change an IMAP password proactively). Complete Gmail sign-in in the system browser, or review IMAP credentials and certificate status. Check **Outbox** afterward: missed scheduled messages still wait for review, and an uncertain delivery should be checked in Sent before retrying.
+If an account needs attention, open **Settings → Mail Accounts** and click **Reconnect**. For Workspace Gmail, sign in with the mailbox already connected here. For Gmail with an app password or another IMAP account, review the password and server settings. You can also change an IMAP password under **Server → Edit server settings…**. After reconnecting, review missed scheduled sends in **Outbox** and check Sent before retrying an uncertain delivery.
+
+### Change a Gmail OAuth client {#change-a-gmail-oauth-client}
+
+If you originally connected Workspace Gmail through ThreeStrands’ public Gmail sign-in or your administrator gave you a replacement client, open **Settings → Mail Accounts → ⋯ → Change OAuth client…** for the existing account. Import or select the organization’s client, click **Sign in with Google**, and choose the same mailbox in the browser. This updates the connection in place and keeps the account’s local mail, drafts, and queued sends. Repeat on each computer that uses the account.
+
+### Switch an existing Gmail account to IMAP {#switch-gmail-to-imap}
+
+**Before switching**, check that drafts you want to keep appear in Gmail and save anything you need from local drafts and **Outbox**. Review scheduled sends and pending mail changes. Switching clears these items from the account on this computer. Mail stored in Gmail stays there, and other computers keep their connections.
+
+For an existing Gmail OAuth account or a Gmail address set up as generic IMAP, open **Settings → Mail Accounts → ⋯ → Switch to Gmail via IMAP…**. Enter a [Google app password](getting-started.html#gmail-with-an-app-password), choose **Test Connection**, and review the changes before you confirm **Switch to Gmail via IMAP**. Choose a Gmail label for each Split Inbox that needs one and check any task links flagged for review.
 
 ## Accounts on Other Devices {#accounts-on-other-devices}
 
-Accounts imported or learned through encrypted sync do not transfer credentials. Under **On Your Other Devices**, choose **Set Up Here** for the accounts you want on this computer and authenticate them. You do not have to connect every account on every computer. For IMAP accounts synced across devices, you can pick which device handles mailbox edits under **More actions (`⋯`) → IMAP Editing Device…** (or in [Sync](sync.html)).
+Accounts imported or learned through encrypted sync do not transfer credentials. Under **On Your Other Devices**, choose **Set Up Here** for the accounts you want on this computer and authenticate them. For Workspace Gmail, select or import the organization client on this computer and sign in again. For IMAP accounts synced across devices, you can pick which device handles mailbox edits under **More actions (`⋯`) → IMAP Editing Device…** (or in [Sync](sync.html)).
 
 ## Remove an Account {#remove-an-account}
 

@@ -2,14 +2,14 @@
 title: Settings Transfer and Sync
 nav: Settings Transfer
 summary: Move selected settings safely, compare transfer with sync, and replace a computer.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Export and Import Settings {#export-and-import-settings}
 
 Use an encrypted export to move selected settings or keep a settings backup. **It is not a backup of mail, drafts, tasks, goals, or queued sends.** Notes and meeting recordings aren't included either. Mail and drafts belong to the mail provider, and meeting recordings stay on the Mac where they were recorded; use [encrypted sync](sync.html) for tasks, goals, and notes. To keep a copy of your notes as files, use [Export to Markdown Folder](notes.html#export-your-notes).
 
-The file includes preferences, account list, Split Inboxes, retention setting, snippets, signatures and their defaults, each account's **Writing Profile**, muted and blocked senders, and saved contacts and groups. It never includes sign-in tokens, passwords, or API keys.
+The file includes preferences, account list, Split Inboxes, retention setting, snippets, signatures and their defaults, each account's **Writing Profile**, muted and blocked senders, and saved contacts and groups. Sign-in tokens, imported Google OAuth client secrets, passwords, and API keys stay on the device.
 
 **Before importing:** import replaces the destination's preferences, Split Inboxes, signatures and defaults, snippets, saved contacts and groups, muted and blocked senders, and retention setting. Existing connected accounts stay connected. Export the destination's settings first if you may need to restore them.
 
@@ -55,7 +55,7 @@ Replicated Sync keeps application data in step across computers—and syncs Note
 1. Keep the old computer available. Check that drafts have reached the provider and that encrypted sync is healthy if you use it.
 2. Review **Outbox** on the old computer. Resolve scheduled or uncertain sends there; another computer will not take them over. Check Sent before recreating a message with uncertain delivery.
 3. Export settings if needed, then import them on the replacement, or join the existing sync group. Use the matrix above to decide which data each method covers.
-4. Sign in to mail and calendar accounts separately, and set up your AI key again if wanted.
+4. Sign in to mail and calendar accounts separately, and set up your AI key again if wanted. For organization-managed Google connections, import the OAuth JSON or organization join code on the replacement computer first. Settings exports and Replicated Sync leave those credentials on the original device. See [Workspace Gmail setup](getting-started.html#google-workspace-gmail).
 5. Confirm that the replacement has the tasks, notes, contacts, drafts, and accounts you need before retiring the old device. Review device revocation in [Sync](sync.html#revoke-or-leave).
 
 Do not assume an encrypted settings file or sync connector contains every local artifact. Preserve any needed local-only data separately.
