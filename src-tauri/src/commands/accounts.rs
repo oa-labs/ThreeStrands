@@ -1315,8 +1315,8 @@ pub(crate) async fn reconnect_account(
                 auth::delete_mail_oauth_keychain_entry(&email, current_client_id.as_deref()),
             );
         }
-        service.sync().await?;
         record_mail_account(&state, &account)?;
+        start_first_sync(service);
         return Ok(account);
     }
 
@@ -1345,7 +1345,7 @@ pub(crate) async fn reconnect_account(
         match accounts.get(&email) {
             Some(connected) => connected.sync.clone(),
             None => {
-                // Reconnect awaits the first sync below, so the poller itself
+                // Reconnect starts the first sync below, so the poller itself
                 // must not launch a duplicate initial sync.
                 let connected = spawn_synced_account(state.database.clone(), auth, false, app);
                 let service = connected.sync.clone();
@@ -1354,11 +1354,21 @@ pub(crate) async fn reconnect_account(
             }
         }
     };
-    // A completed reconnect means credentials were accepted *and* the first
-    // mailbox synchronization finished (or returned a useful error).
-    service.sync().await?;
     record_mail_account(&state, &account)?;
+    start_first_sync(service);
     Ok(account)
+}
+
+/// Starts a reconnected account's first sync without making the reconnect
+/// wait for it. A completed reconnect means Google accepted the credentials;
+/// catching up can take minutes after a long disconnection, and Settings
+/// would otherwise keep saying it is waiting for Google until it finished.
+/// The sync reports progress and failures through the account's sync status
+/// like any other run.
+fn start_first_sync(service: crate::sync::SyncService) {
+    tauri::async_runtime::spawn(async move {
+        log_failure("first sync after reconnecting", service.sync().await);
+    });
 }
 
 #[tauri::command(async)]
