@@ -2,7 +2,7 @@
 title: Compatibility and Limitations
 nav: Compatibility
 summary: Check mail, calendar, platform, recording, Android, offline, and delivery support before setting up.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Platforms {#platforms}
@@ -18,9 +18,9 @@ Safe attachment previews are available on macOS and Windows. Linux does not curr
 
 | Feature | Available connection | Limitations |
 | --- | --- | --- |
-| Mail | Gmail sign-in; **Gmail with an app password**; IMAP/SMTP passwords or app passwords | **Switch to Gmail via IMAP…** converts an existing Gmail account per device; no dedicated Microsoft 365 sign-in |
+| Mail | [Google Workspace Gmail](getting-started.html#google-workspace-gmail) with an organization-managed Internal OAuth app, [personal Gmail with a Google app password](getting-started.html#gmail-with-an-app-password), and IMAP/SMTP with a password or app password | App passwords depend on Google account eligibility. [Switching Gmail to IMAP](mail-accounts.html#switch-gmail-to-imap) is per device. Microsoft 365 has no dedicated sign-in. |
 | Proton Mail | Local Proton Mail Bridge | Bridge must be running; use its credentials |
-| Calendar | Google Calendar | Separate connection from mail; no CalDAV connection |
+| Calendar | [Google Calendar](calendar.html#connect-google-calendar) with built-in Google sign-in when available, or a Workspace OAuth client | Separate connection from mail. CalDAV is unavailable. |
 | Contacts | Local profiles; CSV and vCard import/export; read-only **Mac Contacts** (macOS) | No ongoing Google Contacts or CardDAV synchronization |
 | AI | Supported providers or a compatible custom endpoint | Optional; requires your own key and provider access |
 

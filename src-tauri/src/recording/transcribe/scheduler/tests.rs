@@ -118,6 +118,8 @@ struct Script {
     fail_open: Option<JobError>,
     /// Block requests until stopped (cancelled or interrupted).
     block: bool,
+    /// How many times a blocked request has asked whether to stop.
+    stop_polls: usize,
     /// Text for a (track, start ms); a default otherwise.
     texts: HashMap<(Track, u64), String>,
     /// What the worker reports holding after the file starting at (track,
@@ -196,7 +198,9 @@ impl TranscriptionSession for FakeSession {
         };
         if block {
             loop {
-                if let Some(reason) = self.stop.stop_reason() {
+                let reason = self.stop.stop_reason();
+                self.script.lock().unwrap().stop_polls += 1;
+                if let Some(reason) = reason {
                     return Err(reason);
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -1396,7 +1400,15 @@ fn after_stop_only_critical_pressure_stops_a_job_which_goes_on_once_pressure_is_
         std::thread::sleep(Duration::from_millis(5));
     }
     *h.memory.pressure.lock().unwrap() = MemoryPressure::Warning;
-    std::thread::sleep(Duration::from_millis(100));
+    // Wait until the blocked request has checked for a stop twice since the
+    // warning was raised (the first check may have read the old pressure),
+    // rather than sleeping and hoping it had.
+    let polled = h.script().stop_polls;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.script().stop_polls < polled + 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         !stepping.is_finished(),
         "warning doesn't stop a job after Stop"

@@ -402,12 +402,8 @@ mod tests {
 
     #[test]
     fn suggestion_suppression_survives_database_reopen() {
-        let directory = std::env::temp_dir().join(format!(
-            "threestrands-contact-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("contacts.sqlite");
+        let temp = crate::db::test_support::TempDbPath::new();
+        let path = temp.path.clone();
         {
             let db = Database::open(&path).unwrap();
             db.set_contact_suppressed("person@example.com", true)
@@ -420,7 +416,6 @@ mod tests {
                 ["person@example.com"]
             );
         }
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

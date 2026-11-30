@@ -704,11 +704,7 @@ mod fake_server {
                 .route("/api/v0/pin/rm", post(pin_rm))
                 .route("/api/v0/block/get", post(block_get))
                 .with_state(state.clone());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move {
-                axum::serve(listener, app).await.unwrap();
-            });
+            let (addr, _) = crate::test_util::serve_at(app).await;
             Self { addr, state }
         }
 

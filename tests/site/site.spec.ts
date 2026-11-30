@@ -67,9 +67,21 @@ test.describe("feature claims", () => {
       await expect(page.locator(selector)).toHaveAttribute("content", /Gmail and IMAP/);
     }
     await expect(page.locator(".hero .fine-print")).toContainText("Gmail + IMAP · macOS · Windows + Linux experimental builds");
+    const tour = page.locator("#features");
+    await expect(tour).toContainText("Proton Mail through Proton Mail Bridge");
+    await expect(tour).toContainText("Google Calendar connects separately");
+    await expect(tour).toContainText("with any supported mail account or on its own");
+    await expect(tour).toContainText("CalDAV and CardDAV connections are not yet available");
+    await expect(tour.locator('[data-step="inbox"]')).toContainText("Gmail and IMAP accounts");
     await expect(page.locator(".flow")).toHaveAttribute("aria-label", /Gmail or your IMAP\/SMTP server/);
     await expect(page.locator(".finale .fine-print")).toContainText("Gmail and IMAP/SMTP");
     await expect(page.locator("main")).not.toContainText(/Gmail today|Gmail is the only|every Gmail account/i);
+
+    await page.getByRole("link", { name: "See account setup options" }).click();
+    await expect(page).toHaveURL(/docs\/getting-started\.html#connect-gmail$/);
+    for (const section of ["google-workspace-gmail", "gmail-with-an-app-password", "connect-google-calendar"]) {
+      await expect(page.getByRole("heading").and(page.locator(`#${section}`))).toBeVisible();
+    }
   });
 
   test("shows each ⌘ shortcut with Ctrl off Apple platforms", async ({ page }) => {
@@ -480,7 +492,8 @@ test.describe("legal pages", () => {
     await expect(body).toContainText("AI is off until you choose a provider");
     await expect(body).toContainText("Remote images in email are blocked by default");
     const deletion = body.locator("#deletion");
-    await expect(deletion).toContainText("Removing it also revokes the app's access with Google, unless you keep the account on your other computers");
+    await expect(deletion).toContainText("ThreeStrands revokes Google access when you remove the connection everywhere");
+    await expect(deletion).toContainText("It may keep the grant active for a linked Gmail or Calendar connection, or when you keep the account on other computers");
     await expect(deletion).toContainText("Uninstalling alone leaves your data in place");
     const removeEverything = deletion.getByRole("link", { name: "Remove Everything From This Computer" });
     await expect(removeEverything).toHaveAttribute("href", "docs/privacy.html#remove-everything");
@@ -489,6 +502,7 @@ test.describe("legal pages", () => {
       await expect(page.getByRole("heading", { level: 3, name: system })).toBeVisible();
     }
     await page.goBack();
+    await expect(body.locator("#device")).toContainText("imported OAuth client secrets");
     await expect(body.locator("#device")).toContainText("IMAP/SMTP passwords or app passwords");
     await expect(body.locator("#device")).toContainText("Meeting recordings");
     await expect(body.locator("#device")).toContainText("Mac Contacts");
@@ -553,8 +567,9 @@ test.describe("legal pages", () => {
         "https://www.openarc.net/custom-software/create-my-product",
       );
       await expect(page.locator("footer").getByRole("link", { name: "License", exact: true })).toHaveAttribute("href", LICENSE_URL);
-      // The Event Details button named "Open Source Email" (in the changelog) is not a licensing claim.
-      expect((await page.locator("html").innerHTML()).replaceAll("Open Source Email", "")).not.toMatch(/open[- ]source/i);
+      const html = await page.locator("html").innerHTML();
+      const licenseClaims = file === "changelog.html" ? html.replaceAll("<strong>Open Source Email</strong>", "") : html;
+      expect(licenseClaims).not.toMatch(/open[- ]source/i);
     }
   });
 });

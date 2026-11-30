@@ -773,16 +773,12 @@ mod tests {
                 }))
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
+        let (endpoint, _) = crate::test_util::serve(app).await;
         let ai = AiRunConfig {
             provider: AiProvider::Custom,
             model: "test-model".into(),
             fast_model: None,
-            endpoint: Some(format!("http://{addr}")),
+            endpoint: Some(endpoint),
             reasoning: Reasoning::Default,
         };
         let candidate = sample_candidate();
@@ -923,17 +919,13 @@ mod tests {
                 }))
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
+        let (endpoint, _) = crate::test_util::serve(app).await;
 
         let ai = AiRunConfig {
             provider: AiProvider::Custom,
             model: "test-model".into(),
             fast_model: None,
-            endpoint: Some(format!("http://{addr}")),
+            endpoint: Some(endpoint),
             reasoning: Reasoning::Default,
         };
         let result = analyze_candidate(

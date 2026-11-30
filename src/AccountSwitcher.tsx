@@ -2,10 +2,12 @@ import { CircleAlert } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Account, UnreadCounts } from "./domain";
 import { HoverTooltip } from "./AppChrome";
+import { AccountMark } from "./AccountMark";
 import { ICON_SIZE } from "./iconSizes";
 
 export function AccountSwitcher({
   accounts,
+  accountLogos,
   unreadCounts,
   activeAccountId,
   onSwitch,
@@ -16,6 +18,7 @@ export function AccountSwitcher({
   mailInView = true,
 }: {
   accounts: Account[];
+  accountLogos?: ReadonlyMap<string, string>;
   showAllAccounts?: boolean;
   unreadCounts: UnreadCounts;
   activeAccountId: string | null;
@@ -122,7 +125,7 @@ export function AccountSwitcher({
               }}
               onDragEnd={clearDragState}
             >
-              {name.charAt(0).toUpperCase()}
+              <AccountMark name={name} logo={accountLogos?.get(account.email)} />
               {unreadCount > 0 ? <UnreadBadge count={unreadCount} /> : null}
               {needsReconnect ? <span className="account-reconnect-badge" aria-hidden="true"><CircleAlert size={ICON_SIZE.sm} strokeWidth={2.5} /></span> : null}
             </button>

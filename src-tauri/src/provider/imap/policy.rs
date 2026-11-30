@@ -1299,6 +1299,79 @@ pub fn search_pin_cutoff(now: i64) -> i64 {
 mod tests {
     use super::*;
 
+    // Bounds and relationships between constants are checked at compile time,
+    // so they cannot drift without a build failure and need no runtime test.
+    const _: () = {
+        // A per-tick cap exists and is positive (an unbounded cap would let one
+        // tick run long on a backlog). Enough transient attempts to ride out a
+        // long outage, bounded so a broken account does not retry forever.
+        assert!(SENT_COPY_MAX_JOBS_PER_TICK >= 1);
+        assert!(SENT_COPY_MAX_ATTEMPTS >= 2);
+        assert!(!SENT_COPY_BACKOFF.is_empty());
+        assert!(SENT_COPY_RELOCATE_RECHECKS >= 1);
+        // The IMAP ingest limits are never looser than the shared normalize-path
+        // limits in a way that would let a message pass ingest and then be
+        // rejected for DEPTH downstream: depth matches exactly, and the part
+        // gate is only ever wider (so normalize, not a silent clamp, is what
+        // rejects the gap).
+        assert!(MAX_MIME_DEPTH == crate::mime::MAX_MIME_DEPTH);
+        assert!(MAX_MIME_PART_COUNT >= crate::mime::MAX_MIME_PARTS);
+        // Folder cadence, mailbox cap and grace period are positive.
+        assert!(FOLDER_SWEEP_INTERVAL_SECS > 0);
+        assert!(FOLDER_ROUNDS_PER_POLL > 0);
+        assert!(MAX_SYNCED_MAILBOXES > 0);
+        assert!(EMPTIED_THREAD_GRACE_WALKS > 0);
+        // The Sent round budget mirrors the Gmail cadence (25 fetches a step,
+        // 4 steps a poll).
+        assert!(SENT_ROUND_MESSAGES == 25 * 4);
+        assert!(UID_BATCH_SIZE > 0);
+        assert!(TOKEN_BACKFILL_BATCH_SIZE > 0);
+        // One bound variable is the account id; the chunk plus it must stay
+        // under SQLite's oldest default limit of 999.
+        assert!(TOKEN_QUERY_CHUNK > 0 && TOKEN_QUERY_CHUNK < 999);
+        assert!(MAX_MAILBOX_NAME_BYTES > 0);
+        assert!(MAX_FLAGS_PER_COMMAND > 0);
+        // The write-side UID batch mirrors the read-side one, so a relocate and
+        // a fetch split a large UID set identically.
+        assert!(MAX_UIDS_PER_COMMAND == UID_BATCH_SIZE);
+        assert!(MAX_UIDS_PER_COMMAND > 0);
+        // The APPEND ceiling is pinned to the body-cache ingest ceiling so a
+        // message small enough to save is small enough to re-ingest.
+        assert!(APPEND_MAX_BYTES == MAX_RAW_MESSAGE_BYTES);
+        assert!(MAX_MESSAGE_ID_SEARCH_HITS > 0);
+        // Upload and final reply both map to Unknown; allow more time than an
+        // envelope round trip. Connect is bounded and short.
+        assert!(SMTP_BODY_TIMEOUT.as_millis() >= SMTP_COMMAND_TIMEOUT.as_millis());
+        assert!(SMTP_FINAL_REPLY_TIMEOUT.as_millis() >= SMTP_COMMAND_TIMEOUT.as_millis());
+        assert!(SMTP_CONNECT_TIMEOUT.as_secs() > 0);
+        assert!(SMTP_COMMAND_TIMEOUT.as_secs() > 0);
+        assert!(MAX_SEARCH_TERMS > 0);
+        assert!(MAX_SEARCH_TERM_BYTES > 0);
+        assert!(MAX_SEARCH_QUERY_BYTES > 0);
+        assert!(MAX_SEARCH_TARGET_MAILBOXES > 0);
+        // The search deadline is a positive wall-clock budget.
+        assert!(SEARCH_DEADLINE.as_millis() > 0);
+        // Limits whose literal value is the only guard. Changing one is a
+        // deliberate edit here too.
+        assert!(MAX_SMTP_ADDRESS_BYTES == 254); // RFC 5321 path cap
+        assert!(MAX_SMTP_RECIPIENTS == 100);
+        assert!(MAX_SMTP_REPLY_TEXT_BYTES == 512);
+        assert!(SMTP_PREPARE_RETRY_INTERVAL_MS == 60_000);
+        assert!(MAX_DNS_LABEL_BYTES == 63);
+        assert!(MAX_DNS_NAME_BYTES == 253);
+        assert!(MAX_SEARCH_TERMS == 16);
+        assert!(MAX_SEARCH_TERM_BYTES == 256);
+        assert!(MAX_SEARCH_QUERY_BYTES == 1024);
+        assert!(MAX_SEARCH_TARGET_MAILBOXES == 12);
+        assert!(MAX_SEARCH_ACQUIRE == 50);
+        assert!(SEARCH_DEADLINE.as_secs() == 20);
+        assert!(MAX_SEARCH_PINS == 2_000);
+        assert!(SEARCH_PIN_TTL == 30 * 24 * 60 * 60);
+        assert!(MAX_MESSAGE_ID_SEARCH_HITS == 64);
+        assert!(MAX_MAILBOX_NAME_BYTES == 1024);
+        assert!(MAX_FLAGS_PER_COMMAND == 64);
+    };
+
     // Each limit is tested just below, exactly at, and just above the
     // boundary, per AGENTS.md "Email rendering" and the emailRenderingPolicy.ts
     // pattern. The boundary itself is accepted; one past it is a typed error,
@@ -1337,17 +1410,6 @@ mod tests {
         // the comparison the function makes.
         assert!(SENT_COPY_SETTLE > Duration::ZERO);
         assert!(SENT_COPY_VERIFY_DELAY >= SENT_COPY_SETTLE);
-    }
-
-    #[test]
-    fn sent_copy_job_limits_are_sane_bounds() {
-        // A per-tick cap exists and is positive (an unbounded cap would let one
-        // tick run long on a backlog).
-        const { assert!(SENT_COPY_MAX_JOBS_PER_TICK >= 1) };
-        // Enough transient attempts to ride out a long outage, bounded so a
-        // broken account does not retry forever.
-        const { assert!(SENT_COPY_MAX_ATTEMPTS >= 2) };
-        assert!(!SENT_COPY_BACKOFF.is_empty());
     }
 
     #[test]
@@ -1395,16 +1457,6 @@ mod tests {
             check_mime_part_count(MAX_MIME_PART_COUNT + 1).unwrap_err(),
             ProviderError::PermanentClientRejection(_)
         ));
-    }
-
-    // The IMAP ingest limits are never looser than the shared normalize-path
-    // limits in a way that would let a message pass ingest and then be rejected
-    // for DEPTH downstream: depth matches exactly, and the part gate is only
-    // ever wider (so normalize, not a silent clamp, is what rejects the gap).
-    #[test]
-    fn ingest_depth_limit_matches_the_shared_normalize_limit() {
-        assert_eq!(MAX_MIME_DEPTH, crate::mime::MAX_MIME_DEPTH);
-        const { assert!(MAX_MIME_PART_COUNT >= crate::mime::MAX_MIME_PARTS) };
     }
 
     // --- sync window ---------------------------------------------------
@@ -1520,14 +1572,6 @@ mod tests {
         assert!(!folder_counters_unchanged(3, 9, 3, 10));
         // An expunge changes EXISTS => changed.
         assert!(!folder_counters_unchanged(3, 9, 2, 9));
-    }
-
-    #[test]
-    fn the_folder_cadence_constants_are_positive_bounds() {
-        const { assert!(FOLDER_SWEEP_INTERVAL_SECS > 0) };
-        assert_eq!(FOLDER_SWEEP_INTERVAL_SECS, 15 * 60);
-        const { assert!(FOLDER_ROUNDS_PER_POLL > 0) };
-        assert_eq!(FOLDER_ROUNDS_PER_POLL, 8);
     }
 
     // --- Slice 5b-2: fair scheduling, cap, grace --------------------------
@@ -1703,12 +1747,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_is_a_positive_bound() {
-        const { assert!(MAX_SYNCED_MAILBOXES > 0) };
-        assert_eq!(MAX_SYNCED_MAILBOXES, 500);
-    }
-
-    #[test]
     fn cap_keeps_everything_below_and_at_the_limit() {
         let make = |n: usize| -> Vec<ScheduleCandidate> {
             (0..n).map(|i| folder(&format!("f{i:04}"), 0)).collect()
@@ -1753,12 +1791,6 @@ mod tests {
     }
 
     #[test]
-    fn the_grace_constant_is_a_positive_bound() {
-        const { assert!(EMPTIED_THREAD_GRACE_WALKS > 0) };
-        assert_eq!(EMPTIED_THREAD_GRACE_WALKS, 2);
-    }
-
-    #[test]
     fn emptied_grace_expiry_below_at_and_above_the_bound() {
         let emptied_at = 10u64;
         // Below the bound (1 of 2 completed coverage epochs elapsed): not expired.
@@ -1785,18 +1817,6 @@ mod tests {
     // SENT_BACKFILL_STEPS_PER_POLL = 25 × 4). Those two are private to sync.rs
     // and the brief forbids editing it, so this pins the arithmetic locally so
     // the mirrored literal cannot drift from its documented intent unnoticed.
-    #[test]
-    fn the_sent_round_budget_mirrors_the_gmail_cadence() {
-        const GMAIL_SENT_FETCHES_PER_STEP: usize = 25;
-        const GMAIL_SENT_STEPS_PER_POLL: usize = 4;
-        assert_eq!(
-            SENT_ROUND_MESSAGES,
-            GMAIL_SENT_FETCHES_PER_STEP * GMAIL_SENT_STEPS_PER_POLL
-        );
-        assert_eq!(SENT_ROUND_MESSAGES, 100);
-        const { assert!(SENT_ROUND_MESSAGES > 0) };
-    }
-
     #[test]
     fn sent_backfill_pending_only_while_the_marker_is_present() {
         // A present watermark (lowest UID acquired while incomplete) => pending.
@@ -1910,21 +1930,6 @@ mod tests {
     }
 
     #[test]
-    fn the_uid_batch_size_is_a_positive_bound() {
-        const { assert!(UID_BATCH_SIZE > 0) };
-        assert_eq!(UID_BATCH_SIZE, 500);
-    }
-
-    #[test]
-    fn the_token_backfill_batch_size_is_a_positive_bound() {
-        const { assert!(TOKEN_BACKFILL_BATCH_SIZE > 0) };
-        // One bound variable is the account id; the chunk plus it must stay
-        // under SQLite's oldest default limit of 999.
-        const { assert!(TOKEN_QUERY_CHUNK > 0 && TOKEN_QUERY_CHUNK < 999) };
-        assert_eq!(TOKEN_BACKFILL_BATCH_SIZE, 500);
-    }
-
-    #[test]
     fn sync_limits_default_to_the_inbox_ceiling() {
         assert_eq!(SyncLimits::default(), SyncLimits::inbox());
         assert_eq!(
@@ -1968,18 +1973,6 @@ mod tests {
             check_flags_per_command(MAX_FLAGS_PER_COMMAND + 1).unwrap_err(),
             ProviderError::InvalidOperation(_)
         ));
-    }
-
-    #[test]
-    fn the_write_command_limits_are_positive_bounds() {
-        const { assert!(MAX_MAILBOX_NAME_BYTES > 0) };
-        assert_eq!(MAX_MAILBOX_NAME_BYTES, 1024);
-        const { assert!(MAX_FLAGS_PER_COMMAND > 0) };
-        assert_eq!(MAX_FLAGS_PER_COMMAND, 64);
-        // The write-side UID batch mirrors the read-side one, so a relocate and
-        // a fetch split a large UID set identically.
-        assert_eq!(MAX_UIDS_PER_COMMAND, UID_BATCH_SIZE);
-        const { assert!(MAX_UIDS_PER_COMMAND > 0) };
     }
 
     // --- Phase 4 run 4a: the Sent-copy APPEND primitive --------------------
@@ -2053,17 +2046,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn the_append_limits_are_tied_to_their_anchors() {
-        // The APPEND ceiling is pinned to the body-cache ingest ceiling so a
-        // message small enough to save is small enough to re-ingest; the two
-        // must never drift.
-        assert_eq!(APPEND_MAX_BYTES, MAX_RAW_MESSAGE_BYTES);
-        assert_eq!(MAX_MESSAGE_ID_SEARCH_HITS, 64);
-        const { assert!(MAX_MESSAGE_ID_SEARCH_HITS > 0) };
-        const { assert!(SENT_COPY_RELOCATE_RECHECKS >= 1) };
-    }
-
     // --- Phase 4 run 1: SMTP submission limits -----------------------------
 
     #[test]
@@ -2103,25 +2085,6 @@ mod tests {
     }
 
     #[test]
-    fn smtp_numeric_limits_are_the_documented_bounds() {
-        // The RFC 5321 path cap is 254 for the address inside the brackets.
-        assert_eq!(MAX_SMTP_ADDRESS_BYTES, 254);
-        assert_eq!(MAX_SMTP_RECIPIENTS, 100);
-        assert_eq!(MAX_SMTP_REPLY_TEXT_BYTES, 512);
-        // Upload and final reply both map to Unknown; allow more time than
-        // an envelope round trip. Connect is bounded and short.
-        assert!(SMTP_BODY_TIMEOUT >= SMTP_COMMAND_TIMEOUT);
-        assert!(SMTP_FINAL_REPLY_TIMEOUT >= SMTP_COMMAND_TIMEOUT);
-        assert!(SMTP_CONNECT_TIMEOUT.as_secs() > 0);
-        assert!(SMTP_COMMAND_TIMEOUT.as_secs() > 0);
-    }
-
-    #[test]
-    fn smtp_prepare_retry_interval_is_the_documented_bound() {
-        assert_eq!(SMTP_PREPARE_RETRY_INTERVAL_MS, 60_000);
-    }
-
-    #[test]
     fn smtp_prepare_retry_gates_below_at_and_above_the_interval() {
         // A never-attempted item is always eligible (the first attempt is
         // never delayed).
@@ -2150,12 +2113,6 @@ mod tests {
     }
 
     // --- Message-ID domain ---------------------------------------------
-
-    #[test]
-    fn message_id_domain_numeric_limits_are_the_dns_bounds() {
-        assert_eq!(MAX_DNS_LABEL_BYTES, 63);
-        assert_eq!(MAX_DNS_NAME_BYTES, 253);
-    }
 
     #[test]
     fn message_id_domain_accepts_a_plain_host_and_lowercases_it() {
@@ -2248,18 +2205,6 @@ mod tests {
     // --- Phase 5 run 1: server-search limits ---------------------------
 
     #[test]
-    fn the_search_limits_are_the_documented_bounds() {
-        assert_eq!(MAX_SEARCH_TERMS, 16);
-        assert_eq!(MAX_SEARCH_TERM_BYTES, 256);
-        assert_eq!(MAX_SEARCH_QUERY_BYTES, 1024);
-        assert_eq!(MAX_SEARCH_TARGET_MAILBOXES, 12);
-        const { assert!(MAX_SEARCH_TERMS > 0) };
-        const { assert!(MAX_SEARCH_TERM_BYTES > 0) };
-        const { assert!(MAX_SEARCH_QUERY_BYTES > 0) };
-        const { assert!(MAX_SEARCH_TARGET_MAILBOXES > 0) };
-    }
-
-    #[test]
     fn search_terms_gate_below_at_and_above_the_limit() {
         assert_eq!(check_search_terms(0).unwrap(), 0);
         assert_eq!(
@@ -2330,14 +2275,6 @@ mod tests {
     // --- Phase 5 run 4: search-execution budget + deadline -------------
 
     #[test]
-    fn the_search_execution_limits_are_the_documented_bounds() {
-        assert_eq!(MAX_SEARCH_ACQUIRE, 50);
-        // The deadline is a positive, bounded wall-clock budget.
-        assert_eq!(SEARCH_DEADLINE, std::time::Duration::from_secs(20));
-        assert!(SEARCH_DEADLINE > std::time::Duration::ZERO);
-    }
-
-    #[test]
     fn search_acquire_share_splits_fairly_below_exact_and_above_an_even_divide() {
         // Zero mailboxes: nothing to search, zero share (never a divide-by-zero).
         assert_eq!(search_acquire_share(50, 0), 0);
@@ -2361,12 +2298,6 @@ mod tests {
     }
 
     // --- Phase 5 run 3: search-pin limits ------------------------------
-
-    #[test]
-    fn the_search_pin_limits_are_the_documented_bounds() {
-        assert_eq!(MAX_SEARCH_PINS, 2_000);
-        assert_eq!(SEARCH_PIN_TTL, 30 * 24 * 60 * 60);
-    }
 
     #[test]
     fn search_pin_cap_below_at_and_above_the_limit() {

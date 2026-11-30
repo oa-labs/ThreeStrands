@@ -10,10 +10,7 @@ const OWNER: &str = "00000000-0000-4000-8000-000000000001";
 const AT: i64 = 1_900_000_000_000;
 
 fn db() -> Database {
-    let db = Database::open_memory();
-    db.adopt_account(ACCOUNT).unwrap();
-    db.set_compose_identity(ACCOUNT).unwrap();
-    db
+    crate::test_util::fixtures::database_with_account(ACCOUNT)
 }
 
 /// A conversation with one received message, `{thread}-message`.

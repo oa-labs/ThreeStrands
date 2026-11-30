@@ -46,6 +46,7 @@ pub(crate) struct GoogleOAuthClientSummary {
     pub project_id: Option<String>,
     pub created_at: String,
     pub secret_available: bool,
+    pub org_id: Option<String>,
     pub mail_accounts: Vec<String>,
     pub calendar_accounts: Vec<String>,
 }
@@ -79,6 +80,7 @@ pub(crate) fn summarize_record_with(
         project_id: record.project_id,
         created_at: record.created_at,
         secret_available,
+        org_id: record.org_id,
         mail_accounts,
         calendar_accounts,
     })
@@ -170,10 +172,14 @@ fn stage_google_oauth_org_code_with(
     } else {
         None
     };
-    let suggested_name = existing
-        .as_ref()
-        .map(|record| record.display_name.clone())
-        .unwrap_or(default_name);
+    let suggested_name = if is_live_channel {
+        decoded.org_name.clone()
+    } else {
+        existing
+            .as_ref()
+            .map(|record| record.display_name.clone())
+            .unwrap_or(default_name)
+    };
 
     let summary = ParsedGoogleOAuthFile {
         client_id,
@@ -197,7 +203,7 @@ async fn save_staged_import_with(
     display_name: &str,
     allow_http_for_test: bool,
     in_memory_auth_for_test: bool,
-) -> AppResult<GoogleOAuthClientSummary> {
+) -> AppResult<Option<GoogleOAuthClientSummary>> {
     let staged =
         staged_slot.0.lock().unwrap().take().ok_or_else(|| {
             "No OAuth JSON file or organization code is staged to save.".to_string()
@@ -220,11 +226,22 @@ async fn save_staged_import_with(
             trimmed_name,
             None,
             in_memory_auth_for_test,
-        ),
+        )
+        .map(Some),
         StagedOAuthImport::OrgCode(code) => {
             if let Some(channel) = code.channel.clone() {
                 let org_id_hex = hex_encode(code.org_id.as_slice());
                 let verify_key_hex = hex_encode(channel.verify_key.as_slice());
+                let previous = database.get_org_subscription(&org_id_hex)?;
+                if previous.as_ref().is_some_and(|sub| {
+                    verify_key_hex != sub.verify_key_hex
+                        && sub.pending_verify_key_hex.as_deref() != Some(verify_key_hex.as_str())
+                }) {
+                    *staged_slot.0.lock().unwrap() = Some(StagedOAuthImport::OrgCode(code));
+                    return Err(AppError::message(
+                        "This join code has a different signing key from your saved organization.",
+                    ));
+                }
                 let sources_meta = sources_meta_from_channel(&channel.sources);
                 let poll_interval_secs = clamp_poll_interval(channel.poll_interval_secs);
 
@@ -267,14 +284,14 @@ async fn save_staged_import_with(
                         &oauth.client_secret,
                         oauth.project_id.as_deref(),
                         trimmed_name,
-                        Some(&org_id_hex),
+                        Some((&org_id_hex, &code.org_name)),
                         in_memory_auth_for_test,
                     )?;
                     primary_client_id = Some(record.client_id);
                 }
 
-                // Poll initial manifest now.
-                match poll_and_apply_subscription(
+                // A published update can contain organization branding alone.
+                let client_id = match poll_and_apply_subscription(
                     database,
                     auth_config,
                     secrets,
@@ -287,64 +304,38 @@ async fn save_staged_import_with(
                     Ok(OrgPollOutcome::Applied {
                         imported_client_ids,
                         ..
-                    }) => {
-                        if let Some(first_id) =
-                            imported_client_ids.first().cloned().or(primary_client_id)
-                        {
-                            let record =
-                                database
-                                    .get_google_oauth_client(&first_id)?
-                                    .ok_or_else(|| {
-                                        AppError::message("Imported Google OAuth client not found.")
-                                    })?;
-                            return summarize_record_with(database, auth_config, record);
-                        }
-                        if code.google_oauth.is_none() {
+                    }) => imported_client_ids.into_iter().next().or(primary_client_id),
+                    Ok(OrgPollOutcome::UpToDate) => match primary_client_id {
+                        Some(id) => Some(id),
+                        None => database
+                            .list_google_oauth_clients_for_org(&org_id_hex)?
+                            .into_iter()
+                            .next()
+                            .map(|client| client.client_id),
+                    },
+                    Err(_) if primary_client_id.is_some() => primary_client_id,
+                    Err(err) => {
+                        if previous.is_none() {
                             cleanup_subscription(
                                 database,
                                 secrets,
                                 &org_id_hex,
                                 channel.sources.len(),
                             );
-                            return Err(AppError::message(
-                                "This organization manifest does not contain any Google OAuth clients yet.",
-                            ));
                         }
-                        unreachable!("inline oauth sets primary_client_id");
-                    }
-                    Ok(OrgPollOutcome::UpToDate) => {
-                        if let Some(id) = primary_client_id {
-                            let record =
-                                database.get_google_oauth_client(&id)?.ok_or_else(|| {
-                                    AppError::message("Imported Google OAuth client not found.")
-                                })?;
-                            return summarize_record_with(database, auth_config, record);
-                        }
-                        let org_clients =
-                            database.list_google_oauth_clients_for_org(&org_id_hex)?;
-                        if let Some(first) = org_clients.into_iter().next() {
-                            return summarize_record_with(database, auth_config, first);
-                        }
-                        cleanup_subscription(database, secrets, &org_id_hex, channel.sources.len());
-                        return Err(AppError::message(
-                            "This organization manifest does not contain any Google OAuth clients yet.",
-                        ));
-                    }
-                    Err(err) => {
-                        if let Some(id) = primary_client_id {
-                            // Hybrid code: inline OAuth client is saved and background polling will retry.
-                            let record =
-                                database.get_google_oauth_client(&id)?.ok_or_else(|| {
-                                    AppError::message("Imported Google OAuth client not found.")
-                                })?;
-                            return summarize_record_with(database, auth_config, record);
-                        }
-                        // Channel-only code: restore staged code and clean up partial subscription on failure.
-                        cleanup_subscription(database, secrets, &org_id_hex, channel.sources.len());
                         *staged_slot.0.lock().unwrap() = Some(StagedOAuthImport::OrgCode(code));
                         return Err(AppError::message(err));
                     }
-                }
+                };
+
+                client_id
+                    .map(|id| {
+                        let record = database.get_google_oauth_client(&id)?.ok_or_else(|| {
+                            AppError::message("Imported Google OAuth client not found.")
+                        })?;
+                        summarize_record_with(database, auth_config, record)
+                    })
+                    .transpose()
             } else if let Some(oauth) = code.google_oauth.as_ref() {
                 let org_id_hex = hex_encode(code.org_id.as_slice());
                 save_single_oauth_client_with(
@@ -356,9 +347,10 @@ async fn save_staged_import_with(
                     &oauth.client_secret,
                     oauth.project_id.as_deref(),
                     trimmed_name,
-                    Some(&org_id_hex),
+                    Some((&org_id_hex, &code.org_name)),
                     in_memory_auth_for_test,
                 )
+                .map(Some)
             } else {
                 Err(AppError::message(
                     "Organization join code contains neither an OAuth client nor a channel.",
@@ -391,7 +383,7 @@ fn save_single_oauth_client_with(
     client_secret: &str,
     project_id: Option<&str>,
     display_name: &str,
-    org_id: Option<&str>,
+    organization: Option<(&str, &str)>,
     #[allow(unused_variables)] in_memory_auth_for_test: bool,
 ) -> AppResult<GoogleOAuthClientSummary> {
     let existed_before = database.get_google_oauth_client(client_id)?.is_some();
@@ -412,7 +404,12 @@ fn save_single_oauth_client_with(
         *staged_slot.0.lock().unwrap() = Some(restore_value);
         return Err(error.into());
     }
-    match database.upsert_google_oauth_client_for_org(client_id, display_name, project_id, org_id) {
+    match database.upsert_google_oauth_client_for_org(
+        client_id,
+        display_name,
+        project_id,
+        organization,
+    ) {
         Ok(record) => summarize_record_with(database, auth_config, record),
         Err(error) => {
             #[cfg(not(test))]
@@ -528,7 +525,7 @@ pub(crate) fn export_google_oauth_org_code(
 pub(crate) async fn save_staged_google_oauth_client(
     display_name: String,
     state: State<'_, AppState>,
-) -> AppResult<GoogleOAuthClientSummary> {
+) -> AppResult<Option<GoogleOAuthClientSummary>> {
     save_staged_import_with(
         &state.database,
         &state.auth_config,
@@ -605,12 +602,12 @@ mod tests {
 
     #[tokio::test]
     async fn read_bounded_oauth_json_caps_huge_files_cleanly() {
-        let path = std::env::temp_dir().join(format!("oauth-huge-{}.json", uuid::Uuid::new_v4()));
+        let dir = crate::test_util::TempDir::named("oauth-huge");
+        let path = dir.join("client.json");
         tokio::fs::write(&path, vec![b'a'; MAX_OAUTH_JSON_BYTES + 1024])
             .await
             .unwrap();
         let bytes = read_bounded_oauth_json(&path).await.unwrap();
-        let _ = tokio::fs::remove_file(&path).await;
         assert_eq!(bytes.len(), MAX_OAUTH_JSON_BYTES + 1);
         let err = parse_desktop_client_json(&bytes).unwrap_err();
         assert!(err.contains("too large"), "{err}");
@@ -658,8 +655,8 @@ mod tests {
 
     #[tokio::test]
     async fn stages_and_subscribes_live_channel_only_and_hybrid_org_codes() {
-        let dir = std::env::temp_dir().join(format!("org-ch-cmd-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = crate::test_util::TempDir::named("org-ch-cmd");
+        let dir = temp.path().to_path_buf();
         let org_id_bytes = [0x56; ORG_ID_LEN];
         let signer = SigningKey::from_bytes(&[0x34; 32]);
         let manifest = OrgManifest {
@@ -673,6 +670,7 @@ mod tests {
                 domains: vec![],
             }],
             next_verify_key: None,
+            logo_png: None,
         };
         let bytes = seal_org_manifest(&signer, org_id_bytes, 1, None, &manifest).unwrap();
         std::fs::write(dir.join(DEFAULT_MANIFEST_FILENAME), bytes).unwrap();
@@ -719,11 +717,40 @@ mod tests {
             true,
         )
         .await
+        .unwrap()
         .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(saved.client_id, "ch-1.apps.googleusercontent.com");
         assert!(saved.secret_available);
         assert_eq!(database.list_org_subscriptions().unwrap().len(), 1);
+
+        let logo = crate::org_channels::test_org_logo(3, 3);
+        let logo_only = OrgManifest {
+            google_oauth_clients: vec![],
+            logo_png: Some(ByteBuf::from(logo.clone())),
+            ..manifest
+        };
+        let bytes = seal_org_manifest(&signer, org_id_bytes, 2, None, &logo_only).unwrap();
+        std::fs::write(dir.join(DEFAULT_MANIFEST_FILENAME), bytes).unwrap();
+        let subscriber = Database::open_memory();
+        let staged_summary =
+            stage_google_oauth_org_code_with(&subscriber, &staged, &channel_only).unwrap();
+        let saved = save_staged_import_with(
+            &subscriber,
+            &auth_config,
+            &staged,
+            &secrets,
+            &staged_summary.suggested_name,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(saved.is_none());
+        assert_eq!(
+            subscriber.list_organizations().unwrap()[0].logo_png,
+            Some(logo)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

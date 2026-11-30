@@ -459,6 +459,7 @@ mod tests {
 
     #[test]
     fn a_new_server_draft_preserves_its_sending_alias_for_review_and_later_validation() {
+        let root = crate::test_util::TempDir::named("draft-pull");
         let raw = message("alias-draft@example.org", "Alias draft", "body").replacen(
             "From: you@example.com",
             "From: Work <work@example.org>",
@@ -472,14 +473,9 @@ mod tests {
             },
             thread_id: None,
         };
-        let imported = draft_from_server_copy(
-            &fetched,
-            "you@example.com",
-            "local-id",
-            None,
-            &std::env::temp_dir(),
-        )
-        .unwrap();
+        let imported =
+            draft_from_server_copy(&fetched, "you@example.com", "local-id", None, root.path())
+                .unwrap();
         assert_eq!(imported.from.as_deref(), Some("work@example.org"));
     }
 
@@ -587,7 +583,7 @@ mod tests {
             ("notes.pdf", "application/pdf", true)
         );
         assert_eq!(
-            std::fs::read(harness.root.0.join(&attachment.id)).unwrap(),
+            std::fs::read(harness.root.join(&attachment.id)).unwrap(),
             b"%PDF-1"
         );
     }

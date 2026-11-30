@@ -82,9 +82,8 @@ mod tests {
 
     #[test]
     fn a_stale_save_cannot_clear_a_newer_durable_draft() {
-        let directory = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        std::fs::create_dir(&directory).unwrap();
-        let path = directory.join("notes.sqlite");
+        let temp = crate::db::test_support::TempDbPath::new();
+        let path = temp.path.clone();
         let draft = |body: &str| MobileDraft {
             title: "Library".into(),
             body: body.into(),
@@ -113,6 +112,5 @@ mod tests {
                 .unwrap();
             assert!(database.mobile_draft("note").unwrap().is_none());
         }
-        std::fs::remove_dir_all(directory).unwrap();
     }
 }

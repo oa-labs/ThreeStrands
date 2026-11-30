@@ -10,7 +10,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
-use threestrands_sync_envelope::limits::{MAX_ORG_MANIFEST_ENVELOPE_BYTES, MAX_ORG_NAME_CHARS};
+use threestrands_sync_envelope::limits::{
+    MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_MANIFEST_ENVELOPE_BYTES, MAX_ORG_NAME_CHARS,
+};
 use threestrands_sync_envelope::{
     open_org_manifest, SigningKey, VerifyingKey, ORG_ID_LEN, ORG_READ_KEY_LEN, ORG_VERIFY_KEY_LEN,
 };
@@ -32,6 +34,59 @@ const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(crate) const ORG_CLIENTS_CHANGED_EVENT: &str = "google-oauth-clients-changed";
+
+pub(crate) fn clean_organization_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_ORG_NAME_CHARS {
+        return Err("Organization name must be between 1 and 80 characters.".into());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("Organization name cannot contain control characters.".into());
+    }
+    Ok(name)
+}
+
+pub(crate) fn validate_org_logo(bytes: &[u8]) -> Result<(), String> {
+    const MAX_SIDE: u32 = 512;
+    if bytes.len() > MAX_ORG_LOGO_PNG_BYTES {
+        return Err("Choose a PNG logo up to 128 KB.".into());
+    }
+
+    let invalid = |_: png::DecodingError| "Choose a valid PNG logo.".to_string();
+    let mut decoder = png::Decoder::new_with_limits(
+        std::io::Cursor::new(bytes),
+        png::Limits {
+            bytes: 4 * 1024 * 1024,
+        },
+    );
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let header = decoder.read_header_info().map_err(invalid)?;
+    if header.width > MAX_SIDE || header.height > MAX_SIDE {
+        return Err("Choose a PNG logo up to 512 × 512 pixels.".into());
+    }
+    let mut reader = decoder.read_info().map_err(invalid)?;
+    if reader.info().animation_control.is_some() {
+        return Err("Choose a still PNG logo.".into());
+    }
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut pixels).map_err(invalid)?;
+    reader.finish().map_err(invalid)?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn test_org_logo(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&vec![0; (width * height) as usize])
+        .unwrap();
+    bytes
+}
 
 pub(crate) fn clamp_poll_interval(secs: Option<u32>) -> u32 {
     secs.unwrap_or(DEFAULT_POLL_INTERVAL_SECS)
@@ -500,6 +555,18 @@ pub(crate) async fn poll_and_apply_subscription(
         }
     };
 
+    let logo_png = opened
+        .manifest
+        .logo_png
+        .as_deref()
+        .map(|bytes| bytes.as_slice());
+    if let Some(logo) = logo_png {
+        if let Err(message) = validate_org_logo(logo) {
+            let _ = database.record_org_subscription_error(&sub.org_id, &message);
+            return Err(message);
+        }
+    }
+
     let mut active_ids = Vec::with_capacity(opened.manifest.google_oauth_clients.len());
     for oauth in &opened.manifest.google_oauth_clients {
         let label = oauth
@@ -518,7 +585,7 @@ pub(crate) async fn poll_and_apply_subscription(
                 &oauth.client_id,
                 label,
                 oauth.project_id.as_deref(),
-                Some(&sub.org_id),
+                Some((&sub.org_id, &opened.manifest.org_name)),
             )
             .map_err(|err| err.to_string())?;
         active_ids.push(oauth.client_id.clone());
@@ -566,6 +633,7 @@ pub(crate) async fn poll_and_apply_subscription(
             &used_verify_key_hex,
             pending_verify_key_hex.as_deref(),
             opened.revision,
+            logo_png,
         )
         .map_err(|err| err.to_string())?;
 
@@ -692,11 +760,7 @@ mod tests {
                 ),
             )
             .with_state(app_state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        });
+        let (origin, _) = crate::test_util::serve(router).await;
 
         let database = Database::open_memory();
         let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
@@ -723,7 +787,7 @@ mod tests {
                 true,
                 &[OrgSourceMeta {
                     kind: "https".to_string(),
-                    config_json: format!(r#"{{"url":"http://127.0.0.1:{port}/org.cbor"}}"#),
+                    config_json: format!(r#"{{"url":"{origin}/org.cbor"}}"#),
                     has_secrets: true,
                 }],
                 3600,
@@ -731,6 +795,7 @@ mod tests {
             .unwrap();
 
         // Revision 1: two OAuth clients ("c1" and "c2"), plaintext/encrypted.
+        let logo = test_org_logo(2, 2);
         let m1 = OrgManifest {
             published_at_ms: 1_800_000_000_000,
             org_name: "Acme Workspace".to_string(),
@@ -751,6 +816,7 @@ mod tests {
                 },
             ],
             next_verify_key: Some(ByteBuf::from(key_2.verifying_key().to_bytes().to_vec())),
+            logo_png: Some(logo.clone().into()),
         };
         *manifest_bytes.lock().unwrap() =
             seal_org_manifest(&key_1, org_id_bytes, 1, Some(&read_key), &m1).unwrap();
@@ -769,6 +835,11 @@ mod tests {
                     "c2.apps.googleusercontent.com".to_string(),
                 ],
             }
+        );
+
+        assert_eq!(
+            database.list_organizations().unwrap()[0].logo_png,
+            Some(logo)
         );
 
         // Same revision again -> UpToDate.
@@ -799,6 +870,7 @@ mod tests {
                 domains: vec![],
             }],
             next_verify_key: None,
+            logo_png: None,
         };
         *manifest_bytes.lock().unwrap() =
             seal_org_manifest(&key_2, org_id_bytes, 2, Some(&read_key), &m2).unwrap();
@@ -827,6 +899,8 @@ mod tests {
         assert!(!remaining_ids.contains(&"c2.apps.googleusercontent.com".to_string()));
         assert!(remaining_ids.contains(&"c3.apps.googleusercontent.com".to_string()));
 
+        assert_eq!(database.list_organizations().unwrap()[0].logo_png, None);
+
         // Rollback to revision 1 (even if re-signed with key_2) is rejected.
         *manifest_bytes.lock().unwrap() =
             seal_org_manifest(&key_2, org_id_bytes, 1, Some(&read_key), &m1).unwrap();
@@ -846,10 +920,20 @@ mod tests {
         assert!(retired_err.contains("signature"), "{retired_err}");
     }
 
+    #[test]
+    fn organization_logo_validation_rejects_other_formats_and_oversized_or_truncated_pngs() {
+        let logo = test_org_logo(512, 512);
+        assert!(validate_org_logo(&logo).is_ok());
+        assert!(validate_org_logo(&test_org_logo(513, 1)).is_err());
+        assert!(validate_org_logo(&vec![0; MAX_ORG_LOGO_PNG_BYTES + 1]).is_err());
+        assert!(validate_org_logo(&logo[..logo.len() / 2]).is_err());
+        assert!(validate_org_logo(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_err());
+    }
+
     #[tokio::test]
     async fn folder_source_poll_fetches_and_verifies_encrypted_manifest() {
-        let temp_dir = std::env::temp_dir().join(format!("org-folder-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&temp_dir).unwrap();
+        let temp = crate::test_util::TempDir::named("org-folder");
+        let temp_dir = temp.path().to_path_buf();
         let database = Database::open_memory();
         let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
         let secrets = MemorySecretStore::default();
@@ -886,6 +970,7 @@ mod tests {
                 domains: vec![],
             }],
             next_verify_key: None,
+            logo_png: None,
         };
         let envelope =
             seal_org_manifest(&signing_key, org_id_bytes, 1, Some(&read_key), &manifest).unwrap();
@@ -895,7 +980,6 @@ mod tests {
             poll_and_apply_subscription(&database, &auth_config, &secrets, &org_id, false, true)
                 .await
                 .unwrap();
-        let _ = std::fs::remove_dir_all(&temp_dir);
         assert_eq!(
             outcome,
             OrgPollOutcome::Applied {

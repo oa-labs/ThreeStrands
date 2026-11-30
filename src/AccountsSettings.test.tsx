@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountsSettings } from "./AccountsSettings";
+import { OrganizationsSettings } from "./OrganizationsSettings";
+import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 import * as replicatedSync from "./replicatedSync";
 import { mailClient } from "./data/client";
 import type { Account } from "./domain";
@@ -35,6 +37,15 @@ function renderAccounts(
     onReorder={vi.fn()}
     {...overrides}
   />);
+}
+
+function renderOrganizationSetup(googleSetup: GoogleOAuthClientsState) {
+  return render(<OrganizationsSettings accounts={[]} googleSetup={googleSetup} settings={{
+    organizations: [],
+    accountLogos: new Map(),
+    add: vi.fn(), remove: vi.fn(), chooseLogo: vi.fn(), removeLogo: vi.fn(),
+    setMailAccountOrganization: vi.fn(),
+  }} />);
 }
 
 describe("mail account settings", () => {
@@ -91,6 +102,14 @@ describe("mail account settings", () => {
     fireEvent.change(input, { target: { value: "   " } });
     await act(async () => { fireEvent.submit(input.closest("form")!); });
     expect(onSetNickname).toHaveBeenCalledWith(account.email, null);
+  });
+
+  it("shows the organization logo on its linked account card", () => {
+    const logo = "data:image/png;base64,dGVzdA==";
+    const { container } = renderAccounts(vi.fn(), { accountLogos: new Map([[account.email, logo]]) });
+    const avatar = container.querySelector(".account-card-avatar");
+    expect(avatar?.querySelector("img")).toHaveAttribute("src", logo);
+    expect(avatar).not.toHaveTextContent("M");
   });
 
   it("keeps nickname edits available after a failed save and prevents duplicate saves", async () => {
@@ -601,26 +620,18 @@ describe("switching Gmail to IMAP", () => {
     const rename = vi.fn().mockResolvedValue({ ...clientA, displayName: "Org A Renamed" });
     const remove = vi.fn().mockResolvedValue(undefined);
 
-    const { rerender } = renderAccounts(vi.fn(), {
-      accounts: [{
-        ...account,
-        oauthClientId: clientA.clientId,
-        oauthClientName: clientA.displayName,
-        oauthClientMissing: false,
-      }],
-      oauthClients: {
-        clients: [clientA, clientB],
-        refresh: vi.fn().mockResolvedValue([clientA, clientB]),
-        pickFile: vi.fn().mockResolvedValue(null),
-        stageOrgCode: vi.fn(),
-        saveStaged: vi.fn(),
-        cancelStaged: vi.fn().mockResolvedValue(undefined),
-        rename,
-        remove,
-        exportOrgCode: vi.fn(),
-      },
-      onReconnect,
-    });
+    const oauthClients: GoogleOAuthClientsState = {
+      clients: [clientA, clientB],
+      refresh: vi.fn().mockResolvedValue([clientA, clientB]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      stageOrgCode: vi.fn(),
+      saveStaged: vi.fn(),
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename,
+      remove,
+      exportOrgCode: vi.fn(),
+    };
+    const { unmount } = renderOrganizationSetup(oauthClients);
 
     // Remove is disabled while bound to an account, enabled on unused clientB.
     const removeButtons = screen.getAllByRole("button", { name: "Remove" });
@@ -634,6 +645,18 @@ describe("switching Gmail to IMAP", () => {
     fireEvent.change(screen.getByLabelText("Name for Org A"), { target: { value: "Org A Renamed" } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
     expect(rename).toHaveBeenCalledWith(clientA.clientId, "Org A Renamed");
+
+    unmount();
+    const { rerender } = renderAccounts(vi.fn(), {
+      accounts: [{
+        ...account,
+        oauthClientId: clientA.clientId,
+        oauthClientName: clientA.displayName,
+        oauthClientMissing: false,
+      }],
+      oauthClients,
+      onReconnect,
+    });
 
     // Change Google Sign-in Setup… menu item opens picker and passes selected clientId to onReconnect.
     fireEvent.click(screen.getByRole("button", { name: `More actions for ${account.email}` }));
@@ -681,7 +704,7 @@ describe("switching Gmail to IMAP", () => {
     expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeVisible();
   });
 
-  it("exports and imports TSORG1- organization join codes from Mail Accounts and the Gmail picker", async () => {
+  it("exports and imports TSORG1- organization join codes from Organizations and the Gmail picker", async () => {
     const clientWithSecret = {
       clientId: "acme.apps.googleusercontent.com",
       displayName: "Acme Workspace",
@@ -727,20 +750,18 @@ describe("switching Gmail to IMAP", () => {
       configurable: true,
     });
 
-    renderAccounts(vi.fn(), {
-      accounts: [],
-      oauthClients: {
-        clients: [clientWithSecret, clientWithoutSecret],
-        refresh: vi.fn().mockResolvedValue([clientWithSecret, clientWithoutSecret]),
-        pickFile: vi.fn().mockResolvedValue(null),
-        stageOrgCode,
-        saveStaged,
-        cancelStaged: vi.fn().mockResolvedValue(undefined),
-        rename: vi.fn(),
-        remove: vi.fn().mockResolvedValue(undefined),
-        exportOrgCode,
-      },
-    });
+    const googleSetup: GoogleOAuthClientsState = {
+      clients: [clientWithSecret, clientWithoutSecret],
+      refresh: vi.fn().mockResolvedValue([clientWithSecret, clientWithoutSecret]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      stageOrgCode,
+      saveStaged,
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+      exportOrgCode,
+    };
+    const { unmount } = renderOrganizationSetup(googleSetup);
 
     const clientId = screen.getByText(clientWithSecret.clientId);
     expect(clientId).not.toBeVisible();
@@ -771,7 +792,7 @@ describe("switching Gmail to IMAP", () => {
     expect(screen.queryByLabelText("Organization Join Code")).not.toBeInTheDocument();
 
     // Use a Join Code… in GoogleOAuthClientsSection surfaces errors then stages cleanly.
-    const section = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".oauth-clients-section")!;
+    const section = screen.getByRole("region", { name: "Organizations" }).querySelector(".oauth-clients-section")!;
     fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Use a Join Code…" }));
     fireEvent.change(within(section as HTMLElement).getByLabelText("Organization Join Code"), {
       target: { value: "not-a-code" },
@@ -796,6 +817,8 @@ describe("switching Gmail to IMAP", () => {
     expect(saveStaged).toHaveBeenCalledWith("Northwind Org");
 
     // Importing via TSORG1- inside the Gmail picker works as well.
+    unmount();
+    renderAccounts(vi.fn(), { accounts: [], oauthClients: googleSetup });
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
     fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
     const picker = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!;
@@ -867,29 +890,26 @@ describe("switching Gmail to IMAP", () => {
       hasInlineOAuth: false,
       sourceSummary: "HTTPS · https://config.channel.example/org.cbor",
     });
-    const saveStaged = vi.fn().mockResolvedValue(savedClient);
+    const saveStaged = vi.fn().mockResolvedValue(null);
 
-    renderAccounts(vi.fn(), {
-      accounts: [],
-      oauthClients: {
-        clients: [savedClient],
-        subscriptions: [subscription],
-        managedChannels: [managed],
-        refresh: vi.fn().mockResolvedValue([savedClient]),
-        pickFile: vi.fn().mockResolvedValue(null),
-        stageOrgCode,
-        saveStaged,
-        cancelStaged: vi.fn().mockResolvedValue(undefined),
-        rename: vi.fn(),
-        remove: vi.fn().mockResolvedValue(undefined),
-        exportOrgCode: vi.fn(),
-        pollSubscription,
-        unsubscribe,
-        createManagedChannel,
-        publishManagedChannel,
-        exportManagedJoinCode,
-        deleteManagedChannel,
-      },
+    renderOrganizationSetup({
+      clients: [savedClient],
+      subscriptions: [subscription],
+      managedChannels: [managed],
+      refresh: vi.fn().mockResolvedValue([savedClient]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      stageOrgCode,
+      saveStaged,
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+      exportOrgCode: vi.fn(),
+      pollSubscription,
+      unsubscribe,
+      createManagedChannel,
+      publishManagedChannel,
+      exportManagedJoinCode,
+      deleteManagedChannel,
     });
 
     // Updates From Your Organization: Check for Updates & Stop Team Updates.
@@ -928,6 +948,7 @@ describe("switching Gmail to IMAP", () => {
     // Set Up Team Updates… form.
     fireEvent.click(screen.getByRole("button", { name: "Set Up Team Updates…" }));
     fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "New Org" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Acme Workspace" }));
     fireEvent.change(screen.getByLabelText("Update File URL"), {
       target: { value: "https://config.neworg.example/org.cbor" },
     });
@@ -945,7 +966,7 @@ describe("switching Gmail to IMAP", () => {
     );
 
     // Staging a channel-only TSORG1- code shows "Enable Team Updates" without an empty Client ID.
-    const section = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".oauth-clients-section")!;
+    const section = screen.getByRole("region", { name: "Organizations" }).querySelector(".oauth-clients-section")!;
     fireEvent.click(within(section as HTMLElement).getByRole("button", { name: "Use a Join Code…" }));
     fireEvent.change(within(section as HTMLElement).getByLabelText("Organization Join Code"), {
       target: { value: "TSORG1-channel-only" },
@@ -958,5 +979,6 @@ describe("switching Gmail to IMAP", () => {
       fireEvent.click(screen.getByRole("button", { name: "Enable Team Updates" }));
     });
     expect(saveStaged).toHaveBeenCalledWith("Channel Only Org");
+    expect(screen.getByRole("status")).toHaveTextContent("Team updates are on.");
   });
 });

@@ -43,7 +43,7 @@ mod setup;
 mod smtp;
 mod threading;
 pub(crate) use threading::gmail_thread_id;
-mod tls;
+pub(crate) mod tls;
 mod write;
 
 // Connection layer and certificate pinning, used by account setup.

@@ -10,6 +10,7 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use super::organizations::ensure_organization;
 use super::{serialization_error, Database, DatabaseError, DbResult};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,7 +146,8 @@ impl Database {
                  ON CONFLICT(org_id) DO UPDATE SET
                      org_name = excluded.org_name,
                      verify_key_hex = excluded.verify_key_hex,
-                     pending_verify_key_hex = NULL,
+                     pending_verify_key_hex = CASE WHEN org_subscriptions.verify_key_hex = excluded.verify_key_hex
+                         THEN org_subscriptions.pending_verify_key_hex END,
                      has_read_key = excluded.has_read_key,
                      sources_json = excluded.sources_json,
                      poll_interval_secs = excluded.poll_interval_secs,
@@ -188,10 +190,12 @@ impl Database {
         verify_key_hex: &str,
         pending_verify_key_hex: Option<&str>,
         revision: u64,
+        logo_png: Option<&[u8]>,
     ) -> DbResult<OrgSubscriptionRecord> {
         let now = Utc::now().to_rfc3339();
         self.with_connection(|connection| {
-            let changed = connection.execute(
+            let tx = connection.unchecked_transaction()?;
+            tx.execute(
                 "UPDATE org_subscriptions
                  SET org_name = ?1,
                      verify_key_hex = ?2,
@@ -199,27 +203,27 @@ impl Database {
                      last_revision = ?4,
                      last_polled_at = ?5,
                      last_applied_at = ?5,
-                     last_error = NULL
-                 WHERE org_id = ?6",
+                     last_error = NULL,
+                     logo_png = ?7
+                 WHERE org_id = ?6 AND last_revision < ?4",
                 params![
                     org_name,
                     verify_key_hex,
                     pending_verify_key_hex,
                     revision as i64,
                     now,
-                    org_id
+                    org_id,
+                    logo_png,
                 ],
             )?;
-            if changed == 0 {
-                return Err(DatabaseError::NotFound("Organization subscription"));
-            }
-            connection
-                .query_row(
-                    &format!("SELECT {SUB_COLUMNS} FROM org_subscriptions WHERE org_id = ?1"),
-                    [org_id],
-                    subscription_from_row,
-                )
-                .map_err(DatabaseError::from)
+            let record = tx.query_row(
+                &format!("SELECT {SUB_COLUMNS} FROM org_subscriptions WHERE org_id = ?1"),
+                [org_id],
+                subscription_from_row,
+            )?;
+            ensure_organization(&tx, org_id, &record.org_name)?;
+            tx.commit()?;
+            Ok(record)
         })
     }
 
@@ -286,7 +290,9 @@ impl Database {
         let client_ids_json = serde_json::to_string(client_ids).map_err(serialization_error)?;
         let now = Utc::now().to_rfc3339();
         self.with_connection(|connection| {
-            connection.execute(
+            let tx = connection.unchecked_transaction()?;
+            ensure_organization(&tx, org_id, org_name)?;
+            tx.execute(
                 "INSERT INTO managed_org_channels(
                      org_id, org_name, verify_key_hex, has_read_key, sources_json,
                      poll_interval_secs, published_revision, last_published_at, client_ids_json, created_at
@@ -302,13 +308,15 @@ impl Database {
                     now,
                 ],
             )?;
-            connection
+            let record = tx
                 .query_row(
                     &format!("SELECT {MANAGED_COLUMNS} FROM managed_org_channels WHERE org_id = ?1"),
                     [org_id],
                     managed_from_row,
                 )
-                .map_err(DatabaseError::from)
+                ?;
+            tx.commit()?;
+            Ok(record)
         })
     }
 
@@ -414,6 +422,7 @@ mod tests {
                 &"bb".repeat(32),
                 Some(&"cc".repeat(32)),
                 3,
+                None,
             )
             .unwrap();
         assert_eq!(applied.org_name, "Acme Corp");

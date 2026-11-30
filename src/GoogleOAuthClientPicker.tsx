@@ -30,7 +30,7 @@ export function GoogleOAuthClientPicker({
   busy?: boolean;
   onPickFile(): Promise<ParsedGoogleOAuthFile | null>;
   onStageOrgCode?(code: string): Promise<ParsedGoogleOAuthFile>;
-  onSaveStaged(displayName: string): Promise<GoogleOAuthClientSummary>;
+  onSaveStaged(displayName: string): Promise<GoogleOAuthClientSummary | null>;
   onCancelStaged(): Promise<void>;
   onSubmit(choice: { oauthClientId?: string; useDefaultClient?: boolean }): Promise<void>;
   onCancel(): void;
@@ -47,6 +47,7 @@ export function GoogleOAuthClientPicker({
   };
 
   const [selected, setSelected] = useState<string>(computeInitialSelection);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [staged, setStaged] = useState<ParsedGoogleOAuthFile | null>(null);
   const [displayName, setDisplayName] = useState("");
   const [pastingOrgCode, setPastingOrgCode] = useState(false);
@@ -126,8 +127,12 @@ export function GoogleOAuthClientPicker({
       const saved = await onSaveStaged(displayName);
       setStaged(null);
       setDisplayName("");
-      setSelected(saved.clientId);
-      setTimeout(() => submitRef.current?.focus(), 0);
+      if (saved) {
+        setSelected(saved.clientId);
+        setTimeout(() => submitRef.current?.focus(), 0);
+      } else {
+        setStatusMessage("Team updates are on. Ask your administrator for a Google setup file to connect this account.");
+      }
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -278,6 +283,7 @@ export function GoogleOAuthClientPicker({
 
   return (
     <div className="oauth-client-picker">
+      {statusMessage ? <p className="settings-hint" role="status">{statusMessage}</p> : null}
       {clients.length === 0 && !allowDefaultOption ? (
         <p className="settings-hint">
           {mode === "mail"

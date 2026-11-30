@@ -79,9 +79,7 @@ mod tests {
     use super::*;
     #[test]
     fn projects_metadata_without_retaining_bodies_or_forwarded_originals() {
-        let db = Database::open_memory();
-        db.set_compose_identity("you@example.com").unwrap();
-        db.adopt_account("you@example.com").unwrap();
+        let db = crate::test_util::fixtures::database_with_account("you@example.com");
         let mut draft = db
             .create_draft("new", None, "you@example.com", &[])
             .unwrap();
@@ -113,7 +111,8 @@ mod tests {
         assert!(!encoded.contains("FORWARDED_"));
         assert!(encoded.len() < 2000);
         assert_eq!(db.draft(&draft.id).unwrap().body, draft.body);
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let root_dir = crate::test_util::TempDir::new();
+        let root = root_dir.path().to_path_buf();
         let item = db
             .queue(&draft.id, draft.revision, false, &[], None, &root)
             .unwrap();
@@ -127,7 +126,6 @@ mod tests {
             draft.body_html
         );
         assert!(db.outbox_item("missing").is_err());
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

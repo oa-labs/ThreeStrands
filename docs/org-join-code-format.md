@@ -95,6 +95,7 @@ All protocol bounds are enforced in `crates/sync-envelope/src/limits.rs`:
 | `MAX_ORG_SOURCE_SECRETS_BYTES` | `8 * 1024` bytes |
 | `MAX_ORG_MANIFEST_ENVELOPE_BYTES` | `256 * 1024` bytes |
 | `MAX_ORG_MANIFEST_OAUTH_CLIENTS` | `8` Google OAuth clients |
+| `MAX_ORG_LOGO_PNG_BYTES` | `128 * 1024` bytes |
 
 ## Security Invariants
 
@@ -135,3 +136,9 @@ OrgManifestEnvelope = canonical_dag_cbor({
 ## Frozen Vector Contract
 
 Canonical encodings are pinned in `crates/sync-envelope/tests/org_code_vectors.rs` (`org_code_v1_static.txt`, `org_code_v1_hybrid.txt`, `org_manifest_v1_plain.hex`, and `org_manifest_v1_encrypted.hex`). Existing v1 codes and manifests must continue decoding identically across all future builds; incompatible format changes must bump `ORG_CODE_VERSION` or `ORG_MANIFEST_VERSION` while keeping v1 decoding intact.
+
+### Organization logo
+
+An optional `logo_png` byte string in `OrgManifest` carries a still PNG up to 128 KiB and 512 × 512 pixels. ThreeStrands verifies the signed update before decoding and storing the image. A newer revision without a logo clears the previously shared logo. Earlier readers can ignore the additive field and still apply their supported Google OAuth settings. Joining a channel that only carries organization settings requires a build with Organizations support.
+
+Mail account links are chosen explicitly on each device and are excluded from the join code, signed update, personal replicated sync, and encrypted settings transfer. The published logo only applies to mail accounts linked to that organization.

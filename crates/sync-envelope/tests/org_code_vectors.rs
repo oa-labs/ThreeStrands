@@ -46,6 +46,7 @@ fn golden_manifest() -> OrgManifest {
             domains: vec!["northwind.example".to_string()],
         }],
         next_verify_key: Some(ByteBuf::from(next_key.to_bytes().to_vec())),
+        logo_png: None,
     }
 }
 

@@ -579,19 +579,8 @@ mod tests {
     /// A local implicit-TLS server with a fresh self-signed certificate, its
     /// fingerprint, and a log of whether any bytes arrived after the handshake.
     async fn self_signed_server() -> (u16, Sha256Fingerprint, tokio::task::JoinHandle<bool>) {
-        use rustls::pki_types::PrivatePkcs8KeyDer;
         use tokio::io::AsyncReadExt;
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-        let fingerprint = Sha256Fingerprint::of_certificate(cert.cert.der());
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.cert.der().clone()],
-                PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
-            )
-            .unwrap();
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let (acceptor, fingerprint) = crate::test_util::self_signed_acceptor("127.0.0.1");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {

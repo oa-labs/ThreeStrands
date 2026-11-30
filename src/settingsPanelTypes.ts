@@ -11,6 +11,7 @@ import type {
   CreateManagedOrgChannelRequest,
   GoogleOAuthClientSummary,
   ManagedOrgChannelSummary,
+  OrganizationSummary,
   OrgSubscriptionSummary,
   ParsedGoogleOAuthFile,
   PublishOrgManifestResult,
@@ -23,7 +24,7 @@ import type { Accent } from "./accent";
 import type { Theme } from "./theme";
 import type { AfterTriage, FontFamily } from "./settings";
 
-export type SettingsSection = "reading" | "replicatedSync" | "appearance" | "defaultApps" | "accounts" | "calendarAccounts" | "availability" | "availabilityAccounts" | "meetingTypes" | "splitInboxes" | "mutedSenders" | "snippets" | "signatures" | "writingProfile" | "notes" | "meetingRecording" | "meetingTranscription" | "meetingSummaries" | "ai" | "privacy" | "diagnostics" | "data";
+export type SettingsSection = "reading" | "replicatedSync" | "appearance" | "defaultApps" | "accounts" | "organizations" | "calendarAccounts" | "availability" | "availabilityAccounts" | "meetingTypes" | "splitInboxes" | "mutedSenders" | "snippets" | "signatures" | "writingProfile" | "notes" | "meetingRecording" | "meetingTranscription" | "meetingSummaries" | "ai" | "privacy" | "diagnostics" | "data";
 
 export type SyncDiagnosticsActions = {
   retryFailed(): Promise<void>;
@@ -83,7 +84,7 @@ export type GoogleOAuthClientsState = {
   refresh(): Promise<GoogleOAuthClientSummary[]>;
   pickFile(): Promise<ParsedGoogleOAuthFile | null>;
   stageOrgCode(code: string): Promise<ParsedGoogleOAuthFile>;
-  saveStaged(displayName: string): Promise<GoogleOAuthClientSummary>;
+  saveStaged(displayName: string): Promise<GoogleOAuthClientSummary | null>;
   cancelStaged(): Promise<void>;
   rename(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
   remove(clientId: string): Promise<void>;
@@ -98,6 +99,16 @@ export type GoogleOAuthClientsState = {
   ): Promise<PublishOrgManifestResult>;
   exportManagedJoinCode?(orgId: string, includeInlineOAuth: boolean): Promise<string>;
   deleteManagedChannel?(orgId: string): Promise<void>;
+};
+
+export type OrganizationSettingsState = {
+  organizations: OrganizationSummary[];
+  accountLogos: ReadonlyMap<string, string>;
+  add(name: string): Promise<void>;
+  remove(orgId: string): Promise<void>;
+  chooseLogo(orgId: string): Promise<void>;
+  removeLogo(orgId: string): Promise<void>;
+  setMailAccountOrganization(email: string, orgId: string | null): Promise<void>;
 };
 
 export type MailAccountSettings = {

@@ -779,11 +779,8 @@ mod tests {
 
     #[tokio::test]
     async fn connector_operations_dispatch_to_the_folder_adapter() {
-        let path = std::env::temp_dir().join(format!(
-            "threestrands-connector-ops-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&path).unwrap();
+        let dir = crate::test_util::TempDir::named("threestrands-connector-ops");
+        let path = dir.path();
         let config = TransportConfig::Folder(FolderConfig {
             path: path.to_string_lossy().into_owned(),
             label: None,
@@ -802,7 +799,6 @@ mod tests {
             connector.transport().get_object(&cid).await,
             Err(threestrands_sync_transport::TransportError::NotFound)
         );
-        std::fs::remove_dir_all(&path).unwrap();
     }
 
     #[tokio::test]

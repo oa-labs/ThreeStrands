@@ -5,6 +5,7 @@ import type { SettingsSection } from "./settingsPanelTypes";
 /** Context links are shared with docs validation; credentials never enter URLs. */
 export const SETTINGS_HELP: Record<SettingsSection, { slug: string; section?: string }> = {
   accounts: { slug: "mail-accounts" },
+  organizations: { slug: "mail-accounts", section: "organizations" },
   calendarAccounts: { slug: "calendar", section: "connect-google-calendar" },
   availability: { slug: "calendar", section: "schedule" },
   availabilityAccounts: { slug: "calendar", section: "availability-profiles" },

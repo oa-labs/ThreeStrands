@@ -17,7 +17,7 @@ const docsRoot = path.join(siteRoot, "docs");
 export const DOC_GROUPS = [
   { title: "Start", slugs: ["index", "getting-started", "first-steps"] },
   { title: "Daily work", slugs: ["today", "triage", "compose", "search", "calendar", "meeting-recording", "tasks-and-goals", "notes", "contacts", "files", "inbox-assistants"] },
-  { title: "Setup and data", slugs: ["mail-accounts", "proton-bridge", "appearance", "privacy", "settings-and-sync", "sync", "android", "ai"] },
+  { title: "Setup and data", slugs: ["mail-accounts", "google-workspace", "proton-bridge", "appearance", "privacy", "settings-and-sync", "sync", "android", "ai"] },
   { title: "Help and reference", slugs: ["troubleshooting", "keyboard-shortcuts", "compatibility", "get-help"] },
 ] as const;
 export const DOC_SLUGS = DOC_GROUPS.flatMap((group) => [...group.slugs]);
@@ -151,6 +151,7 @@ const RELATED: Partial<Record<DocSlug, DocSlug[]>> = {
   files: ["search", "privacy", "troubleshooting"],
   "inbox-assistants": ["triage", "ai", "tasks-and-goals"],
   "mail-accounts": ["getting-started", "proton-bridge", "troubleshooting"],
+  "google-workspace": ["getting-started", "mail-accounts", "calendar"],
   "proton-bridge": ["mail-accounts", "compose", "troubleshooting"],
   appearance: ["privacy", "keyboard-shortcuts", "today"],
   privacy: ["triage", "meeting-recording", "ai"],

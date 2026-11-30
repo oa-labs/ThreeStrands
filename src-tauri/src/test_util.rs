@@ -1,0 +1,120 @@
+//! Helpers shared by tests across the crate: temporary directories, local
+//! test servers, a fake SMTP server, and self-signed certificates.
+
+pub(crate) mod fixtures;
+pub(crate) mod smtp_server;
+
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+
+/// A fresh directory under the system temp directory, removed on drop. Drop
+/// runs while a failing test unwinds, so a failure does not leave it behind.
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new() -> Self {
+        Self::named("threestrands-test")
+    }
+
+    /// Like [`TempDir::new`], with `prefix` in the directory name so a leaked
+    /// directory is traceable to its test.
+    pub fn named(prefix: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Writes `contents` at `relative`, creating parent directories.
+    pub fn write(&self, relative: impl AsRef<Path>, contents: impl AsRef<[u8]>) {
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    pub fn join(&self, name: impl AsRef<Path>) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Binds `router` to an ephemeral loopback port and serves it on a background
+/// task. Returns the base URL (`http://127.0.0.1:port`) and the task handle;
+/// abort the handle to stop the server.
+pub(crate) async fn serve(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    let (address, handle) = serve_at(router).await;
+    (format!("http://{address}"), handle)
+}
+
+/// Like [`serve`], returning the bound socket address instead of a URL.
+pub(crate) async fn serve_at(
+    router: axum::Router,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (address, handle)
+}
+
+/// A fresh self-signed certificate for `host`, ready to serve.
+pub(crate) struct SelfSigned {
+    pub acceptor: tokio_rustls::TlsAcceptor,
+    /// The certificate's SHA-256 fingerprint, for a client to pin.
+    pub fingerprint: crate::provider::imap::tls::Sha256Fingerprint,
+    /// The certificate in DER, for a client to trust as a root.
+    pub der: Vec<u8>,
+}
+
+pub(crate) fn self_signed(host: &str) -> SelfSigned {
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let cert = rcgen::generate_simple_self_signed(vec![host.to_string()]).unwrap();
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.cert.der().clone()],
+            PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+        )
+        .unwrap();
+    SelfSigned {
+        acceptor: tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config)),
+        fingerprint: crate::provider::imap::tls::Sha256Fingerprint::of_certificate(cert.cert.der()),
+        der: cert.cert.der().to_vec(),
+    }
+}
+
+/// [`self_signed`]'s acceptor and fingerprint, for servers whose client pins
+/// the certificate.
+pub(crate) fn self_signed_acceptor(
+    host: &str,
+) -> (
+    tokio_rustls::TlsAcceptor,
+    crate::provider::imap::tls::Sha256Fingerprint,
+) {
+    let cert = self_signed(host);
+    (cert.acceptor, cert.fingerprint)
+}

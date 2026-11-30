@@ -1056,9 +1056,7 @@ mod tests {
         let app = Router::new()
             .route("/models", axum::routing::get(respond))
             .with_state(captured.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (base_url, server) = crate::test_util::serve(app).await;
 
         let models = fetch_models(AiProvider::OpenRouter, &base_url, Some("secret-key"))
             .await
@@ -1327,11 +1325,7 @@ mod tests {
             let app = Router::new()
                 .route("/chat/completions", post(respond))
                 .with_state((Arc::clone(&requests), status));
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let endpoint = format!("http://{}", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move {
-                axum::serve(listener, app).await.unwrap();
-            });
+            let (endpoint, server) = crate::test_util::serve(app).await;
             let result = call_provider(AiCall {
                 feature: crate::ai::manifest::Feature::Connection,
                 provider: AiProvider::Custom,
@@ -1457,9 +1451,7 @@ mod tests {
             let app = Router::new()
                 .route("/chat/completions", post(respond))
                 .with_state((Arc::clone(&requests), rejects_reasoning, rejects_schema));
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base_url = format!("http://{}", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (base_url, server) = crate::test_util::serve(app).await;
 
             let request = ProviderRequest {
                 context: None,
@@ -1507,9 +1499,7 @@ mod tests {
         let app = Router::new()
             .route("/chat/completions", post(respond))
             .with_state(Arc::clone(&calls));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (base_url, server) = crate::test_util::serve(app).await;
         let request = ProviderRequest {
             context: None,
             feature: crate::ai::manifest::Feature::Connection,
@@ -1553,12 +1543,10 @@ mod tests {
             Json(json!({"choices":[{"message":{"content":"Recovered"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3}})).into_response()
         }
         let calls = Arc::new(Mutex::new(0));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
             .route("/chat/completions", post(respond))
             .with_state(calls.clone());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (endpoint, server) = crate::test_util::serve(app).await;
         let runtime = super::super::requests::Runtime::new();
         let control = super::super::requests::RequestControl {
             request_id: uuid::Uuid::new_v4().to_string(),
@@ -1669,16 +1657,8 @@ mod tests {
                 json!({"choices": [{"message": {"content": payload["model"]}, "finish_reason": "length"}]}),
             )
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route("/chat/completions", post(handler)),
-            )
-            .await
-            .unwrap();
-        });
+        let (endpoint, server) =
+            crate::test_util::serve(Router::new().route("/chat/completions", post(handler))).await;
         for content in [
             "A plausible but incomplete reply",
             r#"{"answer":"A valid JSON object"}"#,
@@ -1715,16 +1695,8 @@ mod tests {
             };
             Json(json!({"choices": [{"message": {"content": ""}, "finish_reason": finish_reason}]}))
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route("/chat/completions", post(handler)),
-            )
-            .await
-            .unwrap();
-        });
+        let (endpoint, server) =
+            crate::test_util::serve(Router::new().route("/chat/completions", post(handler))).await;
         test_connection(AiProvider::Custom, "reasons", Some(&endpoint), "key")
             .await
             .unwrap();
@@ -1745,16 +1717,8 @@ mod tests {
                 "private email, profile, and secret key",
             )
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route("/chat/completions", post(handler)),
-            )
-            .await
-            .unwrap();
-        });
+        let (endpoint, server) =
+            crate::test_util::serve(Router::new().route("/chat/completions", post(handler))).await;
         let error = call_provider(AiCall {
             feature: crate::ai::manifest::Feature::Connection,
             provider: AiProvider::Custom,

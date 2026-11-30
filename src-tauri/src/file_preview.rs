@@ -447,6 +447,7 @@ mod windows_shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::TempDir;
 
     const PNG_1X1: &[u8] = &[
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
@@ -489,7 +490,8 @@ mod tests {
 
     #[tokio::test]
     async fn returns_no_preview_for_a_risky_file_without_touching_disk() {
-        let directory = std::env::temp_dir().join(format!("preview-test-{}", uuid::Uuid::new_v4()));
+        let scratch_dir = TempDir::named("preview-test");
+        let directory = scratch_dir.path().to_path_buf();
         let root = PreviewRoot::new(directory.clone()).unwrap();
         assert_eq!(
             preview_data_uri(&root, "setup.exe", b"MZ\x90\x00")
@@ -498,7 +500,6 @@ mod tests {
             None
         );
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
-        let _ = fs::remove_dir_all(directory);
     }
 
     /// A one-page PDF with a filled square, small enough to inline.
@@ -540,7 +541,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn draws_a_pdf_page_through_quick_look_and_cleans_up() {
-        let directory = std::env::temp_dir().join(format!("preview-test-{}", uuid::Uuid::new_v4()));
+        let scratch_dir = TempDir::named("preview-test");
+        let directory = scratch_dir.path().to_path_buf();
         let root = PreviewRoot::new(directory.clone()).unwrap();
         let uri = preview_data_uri(&root, "Slides.pdf", &tiny_pdf())
             .await
@@ -548,15 +550,14 @@ mod tests {
             .expect("a preview");
         assert!(uri.starts_with("data:image/png;base64,"));
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
-        let _ = fs::remove_dir_all(directory);
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[tokio::test]
     async fn attachment_thumbnails_are_small_and_leave_originals_untouched() {
         use base64::Engine;
-        let directory =
-            std::env::temp_dir().join(format!("thumbnail-test-{}", uuid::Uuid::new_v4()));
+        let scratch_dir = TempDir::named("thumbnail-test");
+        let directory = scratch_dir.path().to_path_buf();
         let root = PreviewRoot::new(directory.clone()).unwrap();
         for (name, bytes) in [
             (
@@ -580,7 +581,6 @@ mod tests {
             assert_eq!(bytes, before);
             assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
         }
-        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -627,7 +627,8 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn the_shell_draws_a_photo_thumbnail_within_the_chip_edge() {
-        let directory = std::env::temp_dir().join(format!("shell-test-{}", uuid::Uuid::new_v4()));
+        let scratch_dir = TempDir::named("shell-test");
+        let directory = scratch_dir.path().to_path_buf();
         fs::create_dir_all(&directory).unwrap();
         let source = directory.join("photo.jpg");
         fs::write(
@@ -643,14 +644,14 @@ mod tests {
             crate::image_format::ATTACHMENT_THUMBNAIL_EDGE,
         );
         let png = fs::read(&output);
-        let _ = fs::remove_dir_all(&directory);
         assert!(drawn.expect("the Shell draws a JPEG thumbnail"));
         assert!(crate::image_format::valid_thumbnail(&png.unwrap()));
     }
 
     #[test]
     fn clears_leftover_scratch_space_at_startup_and_after_each_preview() {
-        let directory = std::env::temp_dir().join(format!("preview-test-{}", uuid::Uuid::new_v4()));
+        let scratch_dir = TempDir::named("preview-test");
+        let directory = scratch_dir.path().to_path_buf();
         fs::create_dir_all(directory.join("stale")).unwrap();
         let root = PreviewRoot::new(directory.clone()).unwrap();
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
@@ -660,7 +661,6 @@ mod tests {
             assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         }
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
-        let _ = fs::remove_dir_all(directory);
     }
 
     /// Exercises the real Shell -> HBITMAP -> GDI -> PNG pipeline on Windows.
@@ -672,7 +672,8 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn draws_an_image_through_the_shell_and_cleans_up() {
-        let directory = std::env::temp_dir().join(format!("preview-test-{}", uuid::Uuid::new_v4()));
+        let scratch_dir = TempDir::named("preview-test");
+        let directory = scratch_dir.path().to_path_buf();
         let root = PreviewRoot::new(directory.clone()).unwrap();
         let result = preview_data_uri(&root, "photo.png", PNG_1X1)
             .await
@@ -681,6 +682,5 @@ mod tests {
             assert!(uri.starts_with("data:image/png;base64,"));
         }
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
-        let _ = fs::remove_dir_all(directory);
     }
 }

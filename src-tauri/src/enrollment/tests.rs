@@ -3315,29 +3315,10 @@ mod join_code_flows {
         sign_invitation, sign_invitation_redemption, Invitation, InvitationRedemption, SigningKey,
     };
 
-    struct SharedFolder {
-        path: std::path::PathBuf,
-    }
-
-    impl SharedFolder {
-        fn new() -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("threestrands-join-code-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
-            Self { path }
-        }
-
-        fn choice(&self, index: usize) -> JoinFolderChoice {
-            JoinFolderChoice {
-                connector_index: index,
-                path: self.path.to_string_lossy().into_owned(),
-            }
-        }
-    }
-
-    impl Drop for SharedFolder {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
+    fn folder_choice(folder: &crate::test_util::TempDir, index: usize) -> JoinFolderChoice {
+        JoinFolderChoice {
+            connector_index: index,
+            path: folder.path().to_string_lossy().into_owned(),
         }
     }
 
@@ -3433,10 +3414,10 @@ mod join_code_flows {
     }
 
     /// A (genesis) and C (joined by recovery phrase) sharing `folder`.
-    async fn group(folder: &SharedFolder) -> (Device, Device) {
+    async fn group(folder: &crate::test_util::TempDir) -> (Device, Device) {
         let a = Device::new();
         a.database
-            .add_folder_transport("folder-a", &folder.path)
+            .add_folder_transport("folder-a", folder.path())
             .unwrap();
         let phrase = begin_genesis(
             &a.database,
@@ -3449,7 +3430,7 @@ mod join_code_flows {
         .unwrap();
         let c = Device::new();
         c.database
-            .add_folder_transport("folder-c", &folder.path)
+            .add_folder_transport("folder-c", folder.path())
             .unwrap();
         join_with_recovery_phrase(
             &c.database,
@@ -3481,7 +3462,7 @@ mod join_code_flows {
     async fn join(
         device: &Device,
         code: &str,
-        folder: &SharedFolder,
+        folder: &crate::test_util::TempDir,
         now: i64,
     ) -> EnrollmentResult<()> {
         join_with_code(
@@ -3489,7 +3470,7 @@ mod join_code_flows {
             &device.identity,
             &device.epoch_keys,
             code,
-            &[folder.choice(0)],
+            &[folder_choice(&folder, 0)],
             vec![],
             now,
         )
@@ -3511,7 +3492,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn a_join_code_adds_a_device_that_every_member_then_trusts() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, c) = group(&folder).await;
         a.database
             .record_replicated_write(
@@ -3641,7 +3622,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn a_device_joining_by_code_after_a_rotation_reads_history_from_every_epoch() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         a.database
             .record_replicated_write(
@@ -3692,7 +3673,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn a_join_code_for_a_group_from_an_earlier_build_is_refused() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         let now = now_ms();
         let code = create(&a, now).await;
@@ -3722,7 +3703,7 @@ mod join_code_flows {
     /// it, not leave it for the next cycle.
     #[tokio::test]
     async fn one_sweep_records_a_redemption_scanned_before_its_invitation() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, c) = group(&folder).await;
         let now = now_ms();
         let code = create(&a, now).await;
@@ -3775,7 +3756,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn a_code_admits_only_its_first_redemption() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, c) = group(&folder).await;
         let now = now_ms();
         let code = create(&a, now).await;
@@ -3809,7 +3790,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn a_redemption_arriving_after_expiry_is_rejected_and_the_old_key_stops_working() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         let now = now_ms();
         let code = create(&a, now).await;
@@ -3856,7 +3837,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn an_unused_code_expires_with_a_rotation_and_its_invitation_is_deleted() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         let now = now_ms();
         let code = create(&a, now).await;
@@ -3884,7 +3865,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn cancelling_a_code_rotates_and_refuses_later_joins() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         let now = now_ms();
         let code = create(&a, now).await;
@@ -3932,7 +3913,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn a_redemption_that_raced_a_cancellation_is_rejected() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         let now = now_ms();
         let code = create(&a, now).await;
@@ -3960,7 +3941,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn a_code_pointing_at_the_wrong_object_or_with_the_wrong_secret_saves_nothing() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         let now = now_ms();
         let code = decode_join_code(&create(&a, now).await).unwrap();
@@ -3996,7 +3977,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn a_planted_look_alike_invitation_is_never_used() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         let now = now_ms();
         let code = decode_join_code(&create(&a, now).await).unwrap();
@@ -4054,7 +4035,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn a_redemption_without_the_code_or_reusing_a_device_id_is_never_admitted() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, c) = group(&folder).await;
         let now = now_ms();
         let code = decode_join_code(&create(&a, now).await).unwrap();
@@ -4156,7 +4137,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn joining_is_refused_for_an_enrolled_device_or_an_expired_code() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, c) = group(&folder).await;
         let now = now_ms();
         let code = create(&a, now).await;
@@ -4189,7 +4170,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn leaving_the_group_forgets_join_codes() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         create(&a, now_ms()).await;
         let b = Device::new();
@@ -4215,7 +4196,7 @@ mod join_code_flows {
 
     #[tokio::test]
     async fn creating_a_code_validates_lifetime_and_connectors() {
-        let folder = SharedFolder::new();
+        let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         let now = now_ms();
         let transports = a.transports().await;

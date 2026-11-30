@@ -72,6 +72,28 @@ describe("AccountSwitcher", () => {
     expect(screen.queryByRole("radio", { name: /^All accounts/i })).not.toBeInTheDocument();
   });
 
+  it("uses the logo for an explicitly linked account and falls back to the nickname initial", async () => {
+    const [account] = await mailClient.listAccounts();
+    const accounts = [
+      { ...account!, email: "team@example.com", nickname: "Team", provider: "imap" as const },
+      { ...account!, email: "personal@example.com", nickname: "Personal" },
+    ];
+    const logo = "data:image/png;base64,dGVzdA==";
+    render(<AccountSwitcher accounts={accounts} accountLogos={new Map([[accounts[0]!.email, logo]])}
+      unreadCounts={{ "team@example.com": 3 }} activeAccountId="team@example.com"
+      onSwitch={vi.fn()} onShowAll={vi.fn()} onReselect={vi.fn()} onReorder={vi.fn()} />);
+
+    const team = screen.getByRole("radio", { name: "Team, 3 unread" });
+    const image = team.querySelector("img")!;
+    expect(image).toHaveAttribute("src", logo);
+    expect(team).toHaveTextContent("3");
+    expect(screen.getByRole("radio", { name: "Personal" })).toHaveTextContent("P");
+
+    fireEvent.error(image);
+    expect(team).toHaveTextContent("T3");
+    expect(team.querySelector("img")).not.toBeInTheDocument();
+  });
+
   it("keeps All accounts selectable for saved views with only one connected account", async () => {
     const [account] = await mailClient.listAccounts();
     const onShowAll = vi.fn();

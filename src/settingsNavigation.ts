@@ -6,6 +6,7 @@ const sections: Record<SettingsSection, true> = {
   reading: true,
   defaultApps: true,
   accounts: true,
+  organizations: true,
   calendarAccounts: true,
   availability: true,
   availabilityAccounts: true,

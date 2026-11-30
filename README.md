@@ -56,8 +56,10 @@ Download the latest installer from
 - **macOS:** the `.dmg` for Apple Silicon (`aarch64`) or Intel (`x64`).
 - **Linux (x86-64):** a `.deb`, `.rpm`, or `.AppImage` package.
 
-Launch ThreeStrands and add a Gmail account with Google sign-in, or connect an
-IMAP/SMTP account in **Settings → Mail Accounts**.
+In **Settings → Mail Accounts**, connect work Gmail through your organization’s
+Google Workspace setup, personal Gmail with a Google app password, or another
+IMAP/SMTP account. Google Calendar connects separately. See the
+[account setup guide](https://www.threestrands.app/docs/getting-started.html#connect-gmail).
 
 ## Product principles
 

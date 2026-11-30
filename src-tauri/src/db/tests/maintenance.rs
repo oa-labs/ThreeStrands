@@ -5,7 +5,8 @@ use uuid::Uuid;
 
 #[test]
 fn reclaim_space_returns_every_free_page() {
-    let path = std::env::temp_dir().join(format!("dispatch-{}.sqlite", Uuid::new_v4()));
+    let temp = crate::db::test_support::TempDbPath::new();
+    let path = temp.path.clone();
     {
         let database = Database::open(&path).unwrap();
         database.vacuum_to_incremental().unwrap();
@@ -30,9 +31,6 @@ fn reclaim_space_returns_every_free_page() {
 
         assert_eq!(free_pages(&database.connection().unwrap()), 0);
     }
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
-    let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
 }
 
 #[test]

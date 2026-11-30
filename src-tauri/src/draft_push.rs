@@ -479,10 +479,7 @@ enum PushError {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{
-        path::PathBuf,
-        sync::{Mutex as StdMutex, MutexGuard},
-    };
+    use std::sync::{Mutex as StdMutex, MutexGuard};
 
     use super::*;
     use crate::{
@@ -795,16 +792,7 @@ pub(crate) mod tests {
         pub(crate) service: Correspondence,
         pub(crate) server: Arc<FakeDrafts>,
         pub(crate) events: Arc<StdMutex<Vec<DraftEvent>>>,
-        pub(crate) root: TempRoot,
-    }
-
-    /// An attachment root removed when the test ends.
-    pub(crate) struct TempRoot(pub(crate) PathBuf);
-
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        pub(crate) root: crate::test_util::TempDir,
     }
 
     impl Harness {
@@ -812,19 +800,15 @@ pub(crate) mod tests {
             Self::with_server(FakeDrafts::new())
         }
         pub(crate) fn with_server(server: Arc<FakeDrafts>) -> Self {
-            let database = Database::open_memory();
-            database.set_compose_identity(ACCOUNT).unwrap();
-            database.adopt_account(ACCOUNT).unwrap();
+            let database = crate::test_util::fixtures::database_with_account(ACCOUNT);
             let events = Arc::new(StdMutex::new(Vec::new()));
             let recorded = events.clone();
-            let root =
-                TempRoot(std::env::temp_dir().join(format!("drafts-{}", uuid::Uuid::new_v4())));
-            std::fs::create_dir_all(&root.0).unwrap();
+            let root = crate::test_util::TempDir::named("drafts");
             let service = Correspondence {
                 sending_identity: Arc::new(|_| Ok("00000000-0000-4000-8000-000000000001".into())),
                 database: Arc::new(database),
                 accounts: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-                root: root.0.clone(),
+                root: root.path().to_path_buf(),
                 gate: Arc::new(tokio::sync::Mutex::new(())),
                 edits: Arc::new(tokio::sync::Mutex::new(())),
                 scheduling: Arc::new(tokio::sync::Mutex::new(())),
@@ -1362,7 +1346,7 @@ pub(crate) mod tests {
         let harness = Harness::new();
         let mut draft = harness.edit(harness.new_draft(), "With a file");
         let file = uuid::Uuid::new_v4().to_string();
-        std::fs::write(harness.root.0.join(&file), b"notes").unwrap();
+        std::fs::write(harness.root.join(&file), b"notes").unwrap();
         draft.attachments.push(crate::correspondence::Attachment {
             id: file.clone(),
             name: "notes.txt".into(),
@@ -1387,7 +1371,7 @@ pub(crate) mod tests {
         harness.db().discard_draft(&draft.id).unwrap();
         harness.service.cleanup().unwrap();
         assert!(
-            harness.root.0.join(&file).exists(),
+            harness.root.join(&file).exists(),
             "Undo brings the file back too"
         );
 
@@ -1399,7 +1383,7 @@ pub(crate) mod tests {
             .execute("UPDATE discarded_drafts SET discarded_at=?1", [expired])
             .unwrap();
         harness.service.cleanup().unwrap();
-        assert!(!harness.root.0.join(&file).exists());
+        assert!(!harness.root.join(&file).exists());
         assert!(harness.db().restore_discarded_draft(&draft.id).is_err());
     }
 

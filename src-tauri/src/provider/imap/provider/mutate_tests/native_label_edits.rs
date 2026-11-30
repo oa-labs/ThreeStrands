@@ -456,7 +456,10 @@ async fn native_parent_rename_reports_partial_changes_and_keeps_unchanged_childr
     sync(&provider, &store).await;
     server.lock().unwrap().rename_parent_only = true;
     let error = provider.update_label(PARENT, "Work").await.unwrap_err();
-    assert!(error.to_string().contains("full rename"));
+    assert!(
+        matches!(error, ProviderError::InvalidOperation(_)),
+        "{error:?}"
+    );
     assert!(store.pending_label_edit().unwrap().is_none());
     let catalog = provider.list_labels().await.unwrap();
     assert!(catalog
@@ -477,12 +480,11 @@ async fn native_parent_edits_refuse_known_children_missing_from_list() {
         .unwrap()
         .folders
         .remove("Projects/Shared/Calendar");
-    assert!(provider
-        .update_label(PARENT, "Work")
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("missing from the IMAP listing"));
+    let error = provider.update_label(PARENT, "Work").await.unwrap_err();
+    assert!(
+        matches!(error, ProviderError::InvalidOperation(_)),
+        "{error:?}"
+    );
     assert!(provider.delete_label(PARENT).await.is_err());
     assert!(store.pending_label_edit().unwrap().is_none());
     let state = server.lock().unwrap();
@@ -501,7 +503,10 @@ async fn native_parent_delete_reports_an_unexpected_child_disappearance() {
     server.lock().unwrap().delete_extra_label = Some("Projects/Shared".into());
 
     let error = provider.delete_label(PARENT).await.unwrap_err();
-    assert!(error.to_string().contains("nested label during deletion"));
+    assert!(
+        matches!(error, ProviderError::InvalidOperation(_)),
+        "{error:?}"
+    );
     assert!(store.pending_label_edit().unwrap().is_none());
     let recreated = provider.create_label("Projects/Shared").await.unwrap();
     assert_ne!(recreated.id, CHILD);

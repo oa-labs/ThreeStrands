@@ -1378,12 +1378,8 @@ mod tests {
     }
 
     async fn start_token_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        (format!("http://{address}/token"), task)
+        let (base, task) = crate::test_util::serve(app).await;
+        (format!("{base}/token"), task)
     }
 
     fn auth_with_token_url(token_url: &str) -> OAuthCredential {

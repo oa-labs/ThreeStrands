@@ -1537,12 +1537,22 @@ export type FailedMutation = {
   createdAt: string;
 };
 
+export type OrganizationSummary = {
+  orgId: string;
+  orgName: string;
+  logoDataUrl: string | null;
+  managesUpdates: boolean;
+  receivesUpdates: boolean;
+  mailAccounts: string[];
+};
+
 export type GoogleOAuthClientSummary = {
   clientId: string;
   displayName: string;
   projectId: string | null;
   createdAt: string;
   secretAvailable: boolean;
+  orgId?: string | null;
   mailAccounts: string[];
   calendarAccounts: string[];
 };
@@ -1587,6 +1597,7 @@ export type ManagedOrgChannelSummary = {
 };
 
 export type CreateManagedOrgChannelRequest = {
+  orgId?: string;
   orgName: string;
   clientIds: string[];
   encrypted: boolean;

@@ -28,6 +28,7 @@ import type {
   Account,
   GoogleOAuthClientSummary,
   ParsedGoogleOAuthFile,
+  OrganizationSummary,
   OrgSubscriptionSummary,
   ManagedOrgChannelSummary,
   ActionAnalysis,
@@ -119,6 +120,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
   let calendarAccounts = seed.calendarAccounts;
   let googleOAuthClients: GoogleOAuthClientSummary[] = [];
   let stagedGoogleOAuthClient: ParsedGoogleOAuthFile | null = null;
+  let organizations: OrganizationSummary[] = [];
+  let stagedOrganizationId: string | null = null;
   let orgSubscriptions: OrgSubscriptionSummary[] = [];
   let managedOrgChannels: ManagedOrgChannelSummary[] = [];
   let calendarOptions = seed.calendarOptions;
@@ -1475,6 +1478,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       }));
     },
     async pickGoogleOAuthClientFile() {
+      stagedOrganizationId = null;
       stagedGoogleOAuthClient = {
         clientId: `demo-${googleOAuthClients.length + 1}.apps.googleusercontent.com`,
         suggestedName: `Workspace OAuth ${googleOAuthClients.length + 1}`,
@@ -1488,6 +1492,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       if (!compact.startsWith("TSORG1-") || compact.length <= "TSORG1-".length) {
         throw new Error("This isn't a ThreeStrands organization join code.");
       }
+      stagedOrganizationId = crypto.randomUUID();
       stagedGoogleOAuthClient = {
         clientId: `demo-org-${googleOAuthClients.length + 1}.apps.googleusercontent.com`,
         suggestedName: `Workspace Org ${googleOAuthClients.length + 1}`,
@@ -1506,15 +1511,24 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         projectId: stagedGoogleOAuthClient.projectId,
         createdAt: new Date().toISOString(),
         secretAvailable: true,
+        orgId: stagedOrganizationId,
         mailAccounts: [],
         calendarAccounts: [],
       };
+      if (stagedOrganizationId) {
+        organizations.push({
+          orgId: stagedOrganizationId, orgName: trimmed, logoDataUrl: null,
+          managesUpdates: false, receivesUpdates: false, mailAccounts: [],
+        });
+      }
       stagedGoogleOAuthClient = null;
+      stagedOrganizationId = null;
       googleOAuthClients = [...googleOAuthClients.filter((item) => item.clientId !== client.clientId), client];
       return structuredClone(client);
     },
     async cancelStagedGoogleOAuthClient() {
       stagedGoogleOAuthClient = null;
+      stagedOrganizationId = null;
     },
     async renameGoogleOAuthClient(clientId, displayName) {
       const trimmed = displayName.trim();
@@ -1538,6 +1552,36 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const label = (orgName?.trim() || target.displayName).slice(0, 24);
       return `TSORG1-demo-${encodeURIComponent(label)}`;
     },
+    async listOrganizations() {
+      return structuredClone(organizations.map((org) => ({
+        ...org,
+        managesUpdates: managedOrgChannels.some((channel) => channel.orgId === org.orgId),
+        receivesUpdates: orgSubscriptions.some((sub) => sub.orgId === org.orgId),
+      })));
+    },
+    async addOrganization(name) {
+      organizations.push({
+        orgId: crypto.randomUUID(), orgName: name.trim(), logoDataUrl: null,
+        managesUpdates: false, receivesUpdates: false, mailAccounts: [],
+      });
+    },
+    async removeOrganization(orgId) {
+      organizations = organizations.filter((org) => org.orgId !== orgId);
+    },
+    async chooseOrganizationLogo() {
+      return false;
+    },
+    async removeOrganizationLogo(orgId) {
+      const org = organizations.find((item) => item.orgId === orgId);
+      if (org) org.logoDataUrl = null;
+    },
+    async setMailAccountOrganization(email, orgId) {
+      if (!accounts.some((account) => account.email === email)) throw new Error("Mail account not found.");
+      for (const org of organizations) {
+        org.mailAccounts = org.mailAccounts.filter((accountEmail) => accountEmail !== email);
+        if (org.orgId === orgId) org.mailAccounts.push(email);
+      }
+    },
     async listOrgSubscriptions() {
       return structuredClone(orgSubscriptions);
     },
@@ -1555,10 +1599,15 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       return structuredClone(managedOrgChannels);
     },
     async createManagedOrgChannel(request) {
-      const orgId = `demo-org-${managedOrgChannels.length + 1}`;
+      const orgId = request.orgId ?? crypto.randomUUID();
+      const organization = organizations.find((org) => org.orgId === orgId);
+      const orgName = organization?.orgName ?? request.orgName.trim();
+      if (!organization) {
+        organizations.push({ orgId, orgName, logoDataUrl: null, managesUpdates: false, receivesUpdates: false, mailAccounts: [] });
+      }
       const created: ManagedOrgChannelSummary = {
         orgId,
-        orgName: request.orgName.trim(),
+        orgName,
         verifyKeyHex: "11".repeat(32),
         hasReadKey: request.encrypted,
         sourceKind: request.sourceKind,
@@ -1629,6 +1678,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     },
     async removeAccount(email) {
       accounts = accounts.filter((account) => account.email !== email);
+      for (const org of organizations) org.mailAccounts = org.mailAccounts.filter((accountEmail) => accountEmail !== email);
     },
     async discoverImapSettings() {
       // The demo backend has no network; always fall through to manual setup.

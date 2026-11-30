@@ -129,9 +129,9 @@
                 <li><strong>Crash reports</strong> — if you opt in, redacted crash reports are stored locally so you can review and share them yourself.</li>
               </ul>
               <p>
-                Google sign-in tokens, IMAP/SMTP passwords or app passwords, AI provider keys, and sync keys are stored in your operating system's credential
-                store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux, or Android Keystore on Android) — never in a plain
-                file. You can set a retention period in Settings to remove older cached mail and meeting recordings automatically.
+                ThreeStrands stores Google sign-in tokens, imported OAuth client secrets, IMAP/SMTP passwords or app passwords, AI provider keys, and sync keys in your operating system's credential
+                store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux, or Android Keystore on Android).
+                You can set a retention period in Settings to remove older cached mail and meeting recordings automatically.
               </p>
             </section>
 
@@ -160,9 +160,10 @@
 
             <section id="google" aria-labelledby="google-title">
               <h2 id="google-title">Google User Data</h2>
-              <p>When you add a Gmail account, you grant ThreeStrands these permissions:</p>
+              <p>Google Workspace Gmail uses the internal OAuth app supplied by your organization. Gmail with an app password uses IMAP and SMTP. Google Calendar has its own sign-in and uses ThreeStrands’ Calendar-only OAuth app or an OAuth app supplied by your organization.</p>
+              <p>Each Google sign-in asks for the permissions that apply to the connection you choose.</p>
               <ul>
-                <li><strong>Gmail</strong> (<code>gmail.modify</code>) — read, send, label, archive, and trash your mail, and manage labels.</li>
+                <li><strong>Google Workspace Gmail</strong> (<code>gmail.modify</code>) — read, send, label, archive, and trash your mail, and manage labels.</li>
                 <li><strong>Google Calendar</strong> (<code>calendar.readonly</code>, <code>calendar.events</code>) — an optional, separate grant to show your calendars and free time, create, edit, or delete events you manage, and reply to invitations. When you create an event with invitees, Google emails them the invitation.</li>
                 <li><strong>Basic profile</strong> (<code>openid</code>, <code>email</code>) — your email address, to identify the account.</li>
               </ul>
@@ -239,8 +240,8 @@
               <h2 id="deletion-title">Removing Your Data</h2>
               <p>You are in control of all of it:</p>
               <ul>
-                <li><strong>Remove an account</strong> in Settings to delete its cached mail, drafts, queued mail, tasks, and credentials from your computer, including from the app's backups. Removing it also revokes the app's access with Google, unless you keep the account on your other computers with Replicated Sync.</li>
-                <li><strong>Revoke access</strong> at any time from your <a href="https://myaccount.google.com/permissions" rel="noopener">Google Account permissions</a>.</li>
+                <li><strong>Remove an account</strong> in Settings to delete its cached mail, drafts, queued mail, tasks, and credentials from your computer, including from the app's backups. ThreeStrands revokes Google access when you remove the connection everywhere and it can still access the grant. It may keep the grant active for a linked Gmail or Calendar connection, or when you keep the account on other computers.</li>
+                <li><strong>Revoke access</strong> at any time from your <a href="https://myaccount.google.com/permissions" rel="noopener">Google Account permissions</a>. An organization-managed app may appear under the name your administrator chose.</li>
                 <li><strong>Remove everything</strong> by following <a href="docs/privacy.html#remove-everything">Remove Everything From This Computer</a>. Uninstalling alone leaves your data in place: remove your accounts, uninstall, then delete the app's data and log folders (including any local macOS <code>recordings/</code> folder) and the entries in your operating system's credential store whose names contain <code>app.threestrands</code>. On Windows, the uninstaller can delete the folders for you. On Android, uninstalling the companion app removes its local database and Android Keystore credentials. This also removes saved contacts, notes, settings, and logs, which outlive a removed account.</li>
                 <li><strong>Remove synced data</strong> by leaving the sync group and deleting the files in your chosen storage location.</li>
               </ul>

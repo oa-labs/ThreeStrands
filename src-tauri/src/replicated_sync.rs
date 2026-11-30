@@ -3680,10 +3680,8 @@ mod replicator_tests {
     }
 
     fn draft_device() -> Database {
-        let database = Database::open_memory();
+        let database = crate::test_util::fixtures::database_with_account("you@example.com");
         database.set_beta_features_enabled(true).unwrap();
-        database.set_compose_identity("you@example.com").unwrap();
-        database.adopt_account("you@example.com").unwrap();
         database
     }
 
@@ -4423,36 +4421,16 @@ mod replicator_tests {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+    use crate::test_util::TempDir;
     use serde_json::json;
     use uuid::Uuid;
-
-    struct TempFolder {
-        path: std::path::PathBuf,
-    }
-
-    impl TempFolder {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "threestrands-replicated-sync-config-test-{}",
-                Uuid::new_v4()
-            ));
-            std::fs::create_dir_all(&path).unwrap();
-            Self { path }
-        }
-    }
-
-    impl Drop for TempFolder {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
 
     #[test]
     fn add_folder_transport_persists_and_lists_it() {
         let database = Database::open_memory();
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         database
-            .add_folder_transport("folder-1", &folder.path)
+            .add_folder_transport("folder-1", folder.path())
             .unwrap();
 
         let rows = database.configured_transports().unwrap();
@@ -4463,7 +4441,7 @@ mod config_tests {
         assert_eq!(
             rows[0].config(),
             Some(TransportConfig::Folder(FolderConfig {
-                path: folder.path.to_string_lossy().into_owned(),
+                path: folder.path().to_string_lossy().into_owned(),
                 label: None
             }))
         );
@@ -4472,9 +4450,9 @@ mod config_tests {
     #[test]
     fn remove_transport_clears_config_and_deliveries() {
         let database = Database::open_memory();
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         database
-            .add_folder_transport("folder-1", &folder.path)
+            .add_folder_transport("folder-1", folder.path())
             .unwrap();
         database
             .test_connection()
@@ -4503,9 +4481,9 @@ mod config_tests {
     #[tokio::test]
     async fn build_configured_transports_skips_a_disabled_or_unopenable_row() {
         let database = Database::open_memory();
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         database
-            .add_folder_transport("folder-1", &folder.path)
+            .add_folder_transport("folder-1", folder.path())
             .unwrap();
         database
             .test_connection()
@@ -4520,7 +4498,7 @@ mod config_tests {
             .unwrap()
             .execute(
                 "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled) VALUES ('folder-3','folder',?1,1,0)",
-                params![serde_json::json!({"path": folder.path.to_string_lossy()}).to_string()],
+                params![serde_json::json!({"path": folder.path().to_string_lossy()}).to_string()],
             )
             .unwrap();
 
@@ -5011,9 +4989,9 @@ mod config_tests {
     fn update_connector_refuses_mismatched_credentials_long_names_and_unknown_ids() {
         let database = Arc::new(Database::open_memory());
         let engine = ReplicatedSync::new(database.clone());
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         database
-            .add_folder_transport("folder-1", &folder.path)
+            .add_folder_transport("folder-1", folder.path())
             .unwrap();
 
         let token: ConnectorCredentials =
@@ -5058,9 +5036,9 @@ mod config_tests {
     #[tokio::test]
     async fn status_offers_data_deletion_for_folders_but_not_ipfs() {
         let database = Database::open_memory();
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         database
-            .add_folder_transport("folder-1", &folder.path)
+            .add_folder_transport("folder-1", folder.path())
             .unwrap();
         database
             .add_ipfs_rpc_transport(
@@ -5083,9 +5061,9 @@ mod config_tests {
     #[tokio::test]
     async fn status_reports_health_and_a_storage_estimate_for_a_real_folder() {
         let database = Database::open_memory();
-        let folder = TempFolder::new();
+        let folder = TempDir::new();
         database
-            .add_folder_transport("folder-1", &folder.path)
+            .add_folder_transport("folder-1", folder.path())
             .unwrap();
 
         let engine = ReplicatedSync::new(Arc::new(database));

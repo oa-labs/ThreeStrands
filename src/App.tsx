@@ -1284,6 +1284,7 @@ export function App() {
         <AccountSwitcher
           showAllAccounts={rightWorkspace === "tasks" || splitInboxCatalog.views.some(isSavedSearchView)}
           accounts={accounts}
+          accountLogos={googleOAuthClients.organizationSettings.accountLogos}
           unreadCounts={unreadCounts}
           activeAccountId={activeAccountId}
           mailInView={mailInView}
@@ -2456,6 +2457,7 @@ export function App() {
             preferences={preferences}
             mailAccounts={mailAccountSettings}
             oauthClients={googleOAuthClients}
+            organizationSettings={googleOAuthClients.organizationSettings}
             onManageFolders={setFolderAccountId}
             calendarAccounts={calendar}
             splitInboxes={{

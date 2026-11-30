@@ -33,7 +33,7 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
   {
     id: "connectMail",
     title: "Connect a mail account",
-    description: "Sign in with Gmail, or add an IMAP account such as Proton Mail Bridge.",
+    description: "Connect work Gmail through your organization, personal Gmail with an app password, or an IMAP account.",
     actionLabel: "Add Account",
     docSlug: "getting-started",
     fact: "mailConnected",

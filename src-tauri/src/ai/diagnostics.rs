@@ -256,9 +256,7 @@ mod tests {
     #[tokio::test]
     async fn validation_records_reasons_and_isolates_requests_with_capture_opt_in() {
         use super::super::proposals::validate_proposal_items;
-        let directory =
-            std::env::temp_dir().join(format!("ai-diagnostics-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = crate::test_util::TempDir::named("ai-diagnostics");
         let path = directory.join("diagnostics.json");
         initialize(path.clone());
         let task = serde_json::json!({
@@ -369,6 +367,5 @@ mod tests {
         let saved: Vec<Entry> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(saved.is_empty());
         *STORE.lock().unwrap_or_else(|e| e.into_inner()) = Store::default();
-        std::fs::remove_dir_all(directory).unwrap();
     }
 }
