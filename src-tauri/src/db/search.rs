@@ -70,7 +70,7 @@ impl Database {
         request: &SearchThreadsRequest,
         account_id: Option<&str>,
     ) -> DbResult<Vec<Thread>> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             let limit = request.limit.unwrap_or(50).min(200) as i64;
             let offset = request.offset.unwrap_or(0) as i64;
             let query = fts_query(&request.query);
@@ -136,7 +136,7 @@ impl Database {
             return Err(DatabaseError::invalid(limit.message()));
         }
 
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             let limit = request.limit.unwrap_or(50).min(200) as i64;
             let offset = request.offset.unwrap_or(0) as i64;
 

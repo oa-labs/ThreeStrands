@@ -14,8 +14,8 @@ impl Database {
     /// already performs on its own.
     ///
     /// Runs on a dedicated maintenance connection when the database has a
-    /// file, so copying WAL pages back never holds the shared connection
-    /// mutex that UI reads wait on. Under WAL, readers keep working
+    /// file, so copying WAL pages back never holds the writer connection
+    /// mutex. Under WAL, readers keep working
     /// throughout; writers only wait for the checkpoint's final truncate.
     pub fn checkpoint_wal(&self) -> DbResult<()> {
         let checkpoint = |connection: &Connection| -> DbResult<()> {
@@ -46,8 +46,8 @@ impl Database {
     /// in-memory test database, which has no path to snapshot alongside.
     ///
     /// `VACUUM INTO` copies the whole file, so it reads from its own WAL
-    /// snapshot on a dedicated connection instead of holding the shared
-    /// connection mutex (and with it every UI read) for the full copy.
+    /// snapshot on a dedicated connection instead of holding the writer
+    /// connection mutex for the full copy.
     pub fn create_periodic_backup(&self) -> DbResult<()> {
         let Some(path) = self.path.as_deref() else {
             return Ok(());

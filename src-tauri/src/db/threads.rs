@@ -1,7 +1,7 @@
 //! Thread persistence.
 
 use super::messages::resolve_body;
-use super::split_inboxes::split_inbox_matches;
+use super::split_inboxes::{list_local_split_inboxes_on, split_inbox_matches};
 use super::DatabaseError;
 use super::{decode_json, Database, DbResult};
 use crate::mime::{readable_body_text, UnsubscribeMetadata};
@@ -10,7 +10,7 @@ use crate::models::{
     ThreadPage,
 };
 use chrono::Utc;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 
 /// Conversations holding a message one of the account's addresses sent.
@@ -20,6 +20,7 @@ const SENT_FILTER: &str =
     "trashed = 0 AND EXISTS (SELECT 1 FROM json_each(t.labels_json) WHERE value = 'SENT')";
 /// Follow-ups remain visible after reading or archiving; Trash and Spam never qualify.
 pub(super) const STARRED_FILTER: &str = "t.starred = 1 AND t.trashed = 0 AND NOT EXISTS (SELECT 1 FROM json_each(t.labels_json) WHERE value = 'SPAM')";
+pub(super) const INBOX_FILTER: &str = "archived = 0 AND trashed = 0 AND NOT EXISTS(SELECT 1 FROM conversation_snoozes s WHERE s.id=t.id AND json_extract(s.record_json, '$.state')='active')";
 /// The Inbox orders by what others sent; the other folders by latest activity.
 const RECEIVED_ORDER: &str = "last_received_at DESC";
 const LATEST_ORDER: &str = "last_message_at DESC";
@@ -70,7 +71,7 @@ impl Database {
     }
 
     pub fn list_threads(&self, account_id: Option<&str>) -> DbResult<Vec<Thread>> {
-        self.list_threads_where(account_id, "archived = 0 AND trashed = 0 AND NOT EXISTS(SELECT 1 FROM conversation_snoozes s WHERE s.id=t.id AND json_extract(s.record_json, '$.state')='active')")
+        self.list_threads_where(account_id, INBOX_FILTER)
     }
 
     pub fn list_all_mail(&self, account_id: Option<&str>) -> DbResult<Vec<Thread>> {
@@ -82,7 +83,7 @@ impl Database {
     }
 
     pub fn count_unread_inbox(&self) -> DbResult<i64> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             Ok(connection.query_row(
                 "SELECT COUNT(*) FROM threads WHERE archived = 0 AND trashed = 0 AND unread = 1 AND NOT EXISTS(SELECT 1 FROM conversation_snoozes s WHERE s.id=threads.id AND json_extract(s.record_json, '$.state')='active')",
                 [],
@@ -92,7 +93,7 @@ impl Database {
     }
 
     pub fn list_unread_counts(&self) -> DbResult<HashMap<String, i64>> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT account_id, COUNT(*)
                  FROM threads
@@ -118,28 +119,26 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
-        let rules = self.list_local_split_inboxes()?;
-        if rules.is_empty() {
-            return self.list_threads_page_where(
-                account_id,
-                "archived = 0 AND trashed = 0 AND NOT EXISTS(SELECT 1 FROM conversation_snoozes s WHERE s.id=t.id AND json_extract(s.record_json, '$.state')='active')",
-                offset,
-                limit,
-            );
-        }
-        let matched: Vec<Thread> = self
-            .list_threads(account_id)?
-            .into_iter()
-            .filter(|thread| {
+        self.with_read_snapshot(|connection| {
+            let rules = list_local_split_inboxes_on(connection)?;
+            if rules.is_empty() {
+                return list_threads_page_on(
+                    connection,
+                    account_id,
+                    INBOX_FILTER,
+                    RECEIVED_ORDER,
+                    offset,
+                    limit,
+                );
+            }
+            let threads = list_threads_on(connection, account_id, INBOX_FILTER)?;
+            let matched = threads.into_iter().filter(|thread| {
                 !rules.iter().any(|rule| {
                     rule.account_id == thread.account_id && split_inbox_matches(rule, thread)
                 })
-            })
-            .collect();
-        let page_limit = limit.min(200);
-        let has_more = matched.len() > offset.saturating_add(page_limit);
-        let threads = matched.into_iter().skip(offset).take(page_limit).collect();
-        Ok(ThreadPage { threads, has_more })
+            });
+            Ok(page_filtered_threads(matched, offset, limit))
+        })
     }
 
     pub fn list_all_mail_page(
@@ -172,25 +171,7 @@ impl Database {
     }
 
     fn list_threads_where(&self, account_id: Option<&str>, filter: &str) -> DbResult<Vec<Thread>> {
-        self.with_connection(|connection| {
-            let sql = format!(
-                "SELECT {THREAD_COLUMNS}
-                 FROM threads AS t
-                 WHERE {filter} {}
-                 ORDER BY last_received_at DESC",
-                if account_id.is_some() {
-                    "AND account_id = ?1"
-                } else {
-                    ""
-                }
-            );
-            let mut statement = connection.prepare(&sql)?;
-            let rows = match account_id {
-                Some(id) => statement.query_map([id], thread_from_row)?,
-                None => statement.query_map([], thread_from_row)?,
-            };
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })
+        self.with_read_connection(|connection| list_threads_on(connection, account_id, filter))
     }
 
     fn list_threads_page_where(
@@ -211,36 +192,8 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
-        self.with_connection(|connection| {
-            let page_limit = limit.min(200);
-            let fetch_limit = page_limit.saturating_add(1) as i64;
-            let sql = format!(
-                "SELECT {THREAD_COLUMNS}
-                 FROM threads AS t
-                 WHERE {filter} {}
-                 ORDER BY {order}
-                 LIMIT ?{} OFFSET ?{}",
-                if account_id.is_some() {
-                    "AND account_id = ?1"
-                } else {
-                    ""
-                },
-                if account_id.is_some() { 2 } else { 1 },
-                if account_id.is_some() { 3 } else { 2 },
-            );
-            let mut statement = connection.prepare(&sql)?;
-            let rows = match account_id {
-                Some(id) => {
-                    statement.query_map(params![id, fetch_limit, offset as i64], thread_from_row)?
-                }
-                None => {
-                    statement.query_map(params![fetch_limit, offset as i64], thread_from_row)?
-                }
-            };
-            let mut threads = rows.collect::<Result<Vec<_>, _>>()?;
-            let has_more = threads.len() > page_limit;
-            threads.truncate(page_limit);
-            Ok(ThreadPage { threads, has_more })
+        self.with_read_connection(|connection| {
+            list_threads_page_on(connection, account_id, filter, order, offset, limit)
         })
     }
 
@@ -253,7 +206,7 @@ impl Database {
     }
 
     fn read_thread(&self, id: &str, headers_only: bool) -> DbResult<ThreadDetail> {
-        self.with_connection(|connection| {
+        self.with_read_snapshot(|connection| {
             let lookup = |id: &str| {
                 connection
                     .query_row(
@@ -346,7 +299,7 @@ impl Database {
         thread_id: &str,
         message_id: &str,
     ) -> DbResult<ReaderMessageBody> {
-        let (html, text, html_z, text_z) = self.with_connection(|connection| {
+        let (html, text, html_z, text_z) = self.with_read_connection(|connection| {
             connection
                 .query_row(
                     "SELECT body_html, body_text, body_html_z, body_text_z
@@ -357,7 +310,7 @@ impl Database {
                 .optional()?
                 .ok_or(DatabaseError::NotFound("Message"))
         })?;
-        // Decompress outside the shared connection lock so sync and other readers can proceed.
+        // Return the connection to the pool before decompressing the body.
         Ok(ReaderMessageBody {
             body_html: resolve_body(2, html, html_z)?,
             body_text: readable_body_text(resolve_body(3, text, text_z)?),
@@ -458,7 +411,7 @@ impl Database {
 
     pub fn get_thread_for_message(&self, message_id: &str) -> DbResult<ThreadDetail> {
         let thread_id = self
-            .with_connection(|connection| {
+            .with_read_connection(|connection| {
                 Ok(connection
                     .query_row(
                         "SELECT thread_id FROM messages WHERE id = ?1",
@@ -589,36 +542,110 @@ impl Database {
     /// `list_threads_page` applies — a split inbox never pulls mail out of a
     /// different account's inbox.
     pub fn mailbox_unread_counts(&self, account_id: Option<&str>) -> DbResult<MailboxUnreadCounts> {
-        let rules = self.list_local_split_inboxes()?;
-        let threads = self.list_threads(account_id)?;
-        let mut splits: HashMap<String, i64> = HashMap::new();
-        let mut inbox = 0i64;
-        for thread in &threads {
-            if !thread.unread {
-                continue;
-            }
-            let mut matched_any = false;
-            for rule in &rules {
-                if rule.account_id == thread.account_id && split_inbox_matches(rule, thread) {
-                    *splits.entry(rule.id.clone()).or_insert(0) += 1;
-                    matched_any = true;
+        self.with_read_snapshot(|connection| {
+            let rules = list_local_split_inboxes_on(connection)?;
+            let threads = list_threads_on(connection, account_id, INBOX_FILTER)?;
+            let mut splits: HashMap<String, i64> = HashMap::new();
+            let mut inbox = 0i64;
+            for thread in &threads {
+                if !thread.unread {
+                    continue;
+                }
+                let mut matched_any = false;
+                for rule in &rules {
+                    if rule.account_id == thread.account_id && split_inbox_matches(rule, thread) {
+                        *splits.entry(rule.id.clone()).or_insert(0) += 1;
+                        matched_any = true;
+                    }
+                }
+                if !matched_any {
+                    inbox += 1;
                 }
             }
-            if !matched_any {
-                inbox += 1;
-            }
-        }
-        let connection = self.connection()?;
-        let starred = connection.query_row(
-            &format!("SELECT COUNT(*) FROM threads t WHERE {STARRED_FILTER} AND (?1 IS NULL OR t.account_id = ?1)"),
-            [account_id], |row| row.get(0),
-        )?;
-        Ok(MailboxUnreadCounts {
-            inbox,
-            splits,
-            starred,
+            let starred = connection.query_row(
+                &format!("SELECT COUNT(*) FROM threads t WHERE {STARRED_FILTER} AND (?1 IS NULL OR t.account_id = ?1)"),
+                [account_id], |row| row.get(0),
+            )?;
+            Ok(MailboxUnreadCounts {
+                inbox,
+                splits,
+                starred,
+            })
         })
     }
+}
+
+pub(super) fn list_threads_on(
+    connection: &Connection,
+    account_id: Option<&str>,
+    filter: &str,
+) -> DbResult<Vec<Thread>> {
+    let sql = format!(
+        "SELECT {THREAD_COLUMNS}
+         FROM threads AS t
+         WHERE {filter} {}
+         ORDER BY last_received_at DESC",
+        if account_id.is_some() {
+            "AND account_id = ?1"
+        } else {
+            ""
+        }
+    );
+    let mut statement = connection.prepare(&sql)?;
+    let rows = match account_id {
+        Some(id) => statement.query_map([id], thread_from_row)?,
+        None => statement.query_map([], thread_from_row)?,
+    };
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn list_threads_page_on(
+    connection: &Connection,
+    account_id: Option<&str>,
+    filter: &str,
+    order: &str,
+    offset: usize,
+    limit: usize,
+) -> DbResult<ThreadPage> {
+    let page_limit = limit.min(200);
+    let fetch_limit = page_limit.saturating_add(1) as i64;
+    let sql = format!(
+        "SELECT {THREAD_COLUMNS}
+         FROM threads AS t
+         WHERE {filter} {}
+         ORDER BY {order}
+         LIMIT ?{} OFFSET ?{}",
+        if account_id.is_some() {
+            "AND account_id = ?1"
+        } else {
+            ""
+        },
+        if account_id.is_some() { 2 } else { 1 },
+        if account_id.is_some() { 3 } else { 2 },
+    );
+    let mut statement = connection.prepare(&sql)?;
+    let rows = match account_id {
+        Some(id) => {
+            statement.query_map(params![id, fetch_limit, offset as i64], thread_from_row)?
+        }
+        None => statement.query_map(params![fetch_limit, offset as i64], thread_from_row)?,
+    };
+    let mut threads = rows.collect::<Result<Vec<_>, _>>()?;
+    let has_more = threads.len() > page_limit;
+    threads.truncate(page_limit);
+    Ok(ThreadPage { threads, has_more })
+}
+
+pub(super) fn page_filtered_threads(
+    threads: impl Iterator<Item = Thread>,
+    offset: usize,
+    limit: usize,
+) -> ThreadPage {
+    let page_limit = limit.min(200);
+    let mut threads: Vec<_> = threads.skip(offset).take(page_limit + 1).collect();
+    let has_more = threads.len() > page_limit;
+    threads.truncate(page_limit);
+    ThreadPage { threads, has_more }
 }
 
 /// `threads.id`, derived from the pair that's actually unique: Gmail thread

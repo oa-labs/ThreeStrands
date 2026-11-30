@@ -63,6 +63,179 @@ fn rejected_input_and_missing_records_keep_distinct_categories() {
     assert_eq!(String::from(rejected), "Split inbox name cannot be empty");
 }
 
+mod wal_readers {
+    use super::*;
+    use crate::db::recovery::insert_demo;
+    use crate::db::test_support::{clear_seed_threads, TempDbPath};
+    use crate::models::SearchThreadsRequest;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn mail_reads_finish_while_the_writer_holds_uncommitted_changes() {
+        let path = TempDbPath::new();
+        let database = Database::open(&path.path).unwrap();
+        clear_seed_threads(&database);
+        database
+            .with_transaction(|tx| {
+                for (id, participant) in [("elm", "Gardener"), ("fir", "Forester")] {
+                    insert_demo(
+                        tx,
+                        id,
+                        "Seedlings",
+                        "Seedling inventory",
+                        participant,
+                        "2026-01-02T00:00:00Z",
+                        true,
+                        true,
+                        "<p>Seedling inventory</p>",
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let split = database
+            .create_split_inbox("Forest", "pattern", "forester", "default")
+            .unwrap();
+
+        let search = |query: &str| SearchThreadsRequest {
+            query: query.into(),
+            limit: None,
+            offset: None,
+            include_archived: None,
+        };
+        thread::scope(|scope| {
+            let mut writer = database.connection().unwrap();
+            let tx = writer.transaction().unwrap();
+            tx.execute_batch(
+                "UPDATE threads SET archived = 1, unread = 0, starred = 0 WHERE id = 'elm';
+                 UPDATE messages SET body_text = 'Revised inventory' WHERE id = 'elm-message';
+                 UPDATE thread_search SET body = 'Revised inventory', snippet = 'Revised inventory'
+                 WHERE thread_id = 'elm';",
+            )
+            .unwrap();
+
+            let (finished, completion) = mpsc::channel();
+            let database = &database;
+            let split_id = &split.id;
+            let reader = scope.spawn(move || {
+                let inbox = database.list_threads_page(None, 0, 10).unwrap();
+                assert_eq!(inbox.threads.len(), 1);
+                assert_eq!(inbox.threads[0].id, "elm");
+                assert_eq!(
+                    database
+                        .list_split_inbox_page(split_id, 0, 10)
+                        .unwrap()
+                        .threads[0]
+                        .id,
+                    "fir"
+                );
+                assert_eq!(
+                    database.get_thread("elm").unwrap().messages[0].body_text,
+                    "Seedling inventory"
+                );
+                assert!(database.get_reader_thread("elm").unwrap().messages[0].body_pending);
+                assert_eq!(
+                    database
+                        .get_reader_message_body("elm", "elm-message")
+                        .unwrap()
+                        .body_text,
+                    "Seedling inventory"
+                );
+                for query in ["seedling", "is:unread seedling"] {
+                    let hits = database.search_threads(&search(query), None).unwrap();
+                    assert_eq!(hits.len(), 2, "{query}");
+                    assert!(hits.iter().any(|hit| hit.id == "elm"));
+                }
+                let counts = database.mailbox_unread_counts(None).unwrap();
+                assert_eq!(counts.inbox, 1);
+                assert_eq!(counts.splits.get(split_id), Some(&1));
+                assert_eq!(counts.starred, 2);
+                assert_eq!(database.count_unread_inbox().unwrap(), 2);
+                assert_eq!(
+                    database.list_unread_counts().unwrap().get("default"),
+                    Some(&2)
+                );
+                let _ = finished.send(());
+            });
+            let completed_while_writing = completion.recv_timeout(READ_TIMEOUT);
+            tx.commit().unwrap();
+            drop(writer);
+            reader.join().unwrap();
+            completed_while_writing.expect("mail reads should finish before the writer commits");
+        });
+
+        assert!(database
+            .list_threads_page(None, 0, 10)
+            .unwrap()
+            .threads
+            .is_empty());
+        assert_eq!(
+            database
+                .get_reader_message_body("elm", "elm-message")
+                .unwrap()
+                .body_text,
+            "Revised inventory"
+        );
+        assert_eq!(database.mailbox_unread_counts(None).unwrap().inbox, 0);
+        assert_eq!(database.count_unread_inbox().unwrap(), 1);
+        let hits = database.search_threads(&search("seedling"), None).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "fir");
+    }
+
+    #[test]
+    fn readers_are_read_only_and_can_use_different_committed_snapshots() {
+        let path = TempDbPath::new();
+        let database = Database::open(&path.path).unwrap();
+        let count = |connection: &Connection| -> DbResult<i64> {
+            Ok(connection.query_row("SELECT COUNT(*) FROM threads", [], |row| row.get(0))?)
+        };
+
+        thread::scope(|scope| {
+            database
+                .with_read_snapshot(|first| {
+                    assert!(first.is_readonly("main")?);
+                    let journal_mode: String =
+                        first.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+                    assert_eq!(journal_mode, "wal");
+                    let error = first.execute("DELETE FROM threads", []).unwrap_err();
+                    assert_eq!(
+                        error.sqlite_error_code(),
+                        Some(rusqlite::ErrorCode::ReadOnly)
+                    );
+                    let before = count(first)?;
+
+                    let (finished, completion) = mpsc::channel();
+                    let database = &database;
+                    scope.spawn(move || {
+                        database
+                            .with_connection(|writer| {
+                                writer.execute("DELETE FROM threads", [])?;
+                                Ok(())
+                            })
+                            .unwrap();
+                        let after = database.with_read_connection(count).unwrap();
+                        let _ = finished.send(after);
+                    });
+
+                    assert_eq!(
+                        completion.recv_timeout(READ_TIMEOUT).expect(
+                            "writer and second reader should finish with a snapshot still open"
+                        ),
+                        0
+                    );
+                    assert!(before > 0);
+                    assert_eq!(count(first)?, before);
+                    Ok(())
+                })
+                .unwrap();
+        });
+        assert_eq!(database.with_read_connection(count).unwrap(), 0);
+    }
+}
+
 mod template_copy {
     use super::*;
 

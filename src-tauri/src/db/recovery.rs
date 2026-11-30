@@ -92,8 +92,7 @@ impl Database {
         let had_pending_wal = wal_sidecar_nonempty(path);
         let mut connection = Connection::open(path)?;
         restrict_to_owner(path);
-        super::files::register_functions(&connection)?;
-        super::correspondence_summaries::register_functions(&connection)?;
+        register_connection_functions(&connection)?;
         connection.execute_batch(crate::schema::INITIAL_SCHEMA)?;
         let reset_running = connection.execute(
             "UPDATE mutations SET state = 'pending', last_error = 'Interrupted before acknowledgement'
@@ -115,6 +114,7 @@ impl Database {
         }
         seed_if_empty(&connection)?;
         let database = Self {
+            readers: Some(super::readers::ReaderPool::open(path)?),
             connection: Mutex::new(connection),
             path: Some(path.to_path_buf()),
             replicated_sync_projecting: Mutex::new(HashMap::new()),
@@ -152,8 +152,7 @@ impl Database {
     #[cfg(test)]
     pub(crate) fn open_memory_migrating() -> Self {
         let mut connection = Connection::open_in_memory().unwrap();
-        super::files::register_functions(&connection).unwrap();
-        super::correspondence_summaries::register_functions(&connection).unwrap();
+        register_connection_functions(&connection).unwrap();
         connection
             .execute_batch(crate::schema::INITIAL_SCHEMA)
             .unwrap();
@@ -168,6 +167,7 @@ impl Database {
     #[cfg(test)]
     fn from_memory_connection(connection: Connection) -> Self {
         Self {
+            readers: None,
             connection: Mutex::new(connection),
             path: None,
             replicated_sync_projecting: Mutex::new(HashMap::new()),
@@ -175,6 +175,11 @@ impl Database {
             deferred_control_objects: Mutex::new(Default::default()),
         }
     }
+}
+
+pub(super) fn register_connection_functions(connection: &Connection) -> rusqlite::Result<()> {
+    super::files::register_functions(connection)?;
+    super::correspondence_summaries::register_functions(connection)
 }
 
 /// Copies a database into a new in-memory connection and repeats the
@@ -201,8 +206,7 @@ fn copy_memory_database(source: &Connection) -> Connection {
             "SQLite backup failed: step {step}, finish {finish}"
         );
     }
-    super::files::register_functions(&destination).unwrap();
-    super::correspondence_summaries::register_functions(&destination).unwrap();
+    register_connection_functions(&destination).unwrap();
     // The pragma lines of `INITIAL_SCHEMA`; the journal mode is stored in the
     // database and does not apply to memory databases.
     destination

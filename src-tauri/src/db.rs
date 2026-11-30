@@ -1,8 +1,8 @@
 //! Shared database connection and error infrastructure.
 //!
 //! All persistence lives under `db/`: feature modules own their SQL and tests,
-//! and the rest of the app calls named `Database` methods. The connection is
-//! private to this module, and `db/tests/boundary.rs` rejects SQL or
+//! and the rest of the app calls named `Database` methods. Connection
+//! handles are private to this module, and `db/tests/boundary.rs` rejects SQL or
 //! `rusqlite` in production code anywhere else.
 //! Operations that coordinate features (ingestion and settings transfer) keep
 //! a single caller-owned transaction.
@@ -60,6 +60,7 @@ pub(crate) use note_additions::{AddToNoteRequest, NoteAddition};
 pub(crate) use note_entities::{MeetingCapture, NoteDocument, NoteTask};
 pub(crate) mod offered_holds;
 mod outbox;
+mod readers;
 pub(crate) mod receipts;
 pub(crate) mod recordings;
 mod recovery;
@@ -146,6 +147,8 @@ impl From<DatabaseError> for String {
 }
 
 pub struct Database {
+    // Drop readers first so the writer can checkpoint when it closes.
+    readers: Option<readers::ReaderPool>,
     connection: Mutex<Connection>,
     /// `None` only for the in-memory test database, which has no file to
     /// snapshot or checkpoint alongside.
@@ -168,7 +171,7 @@ pub struct Database {
 }
 
 impl Database {
-    // These three stay private to `db`: persistence goes through named
+    // Connection helpers stay private to `db`: persistence goes through named
     // `Database` methods. Tests elsewhere use the `test_*` accessors in
     // `test_support`.
     fn connection(&self) -> DbResult<MutexGuard<'_, Connection>> {
@@ -177,10 +180,35 @@ impl Database {
             .map_err(|_| DatabaseError::ConnectionPoisoned)
     }
 
-    /// Runs one read or write operation while holding the connection guard.
+    /// Runs an operation while holding the writer connection guard.
     fn with_connection<R>(&self, work: impl FnOnce(&Connection) -> DbResult<R>) -> DbResult<R> {
         let connection = self.connection()?;
         work(&connection)
+    }
+
+    /// Runs a query on a pooled file reader. In-memory test databases have
+    /// their own private SQLite database and read through their sole connection.
+    fn with_read_connection<R>(
+        &self,
+        work: impl FnOnce(&Connection) -> DbResult<R>,
+    ) -> DbResult<R> {
+        match &self.readers {
+            Some(readers) => readers.with_connection(work),
+            None => self.with_connection(work),
+        }
+    }
+
+    /// Pins one committed snapshot across related queries while sync writes.
+    fn with_read_snapshot<R>(&self, work: impl FnOnce(&Connection) -> DbResult<R>) -> DbResult<R> {
+        self.with_read_connection(|connection| {
+            let snapshot = rusqlite::Transaction::new_unchecked(
+                connection,
+                rusqlite::TransactionBehavior::Deferred,
+            )?;
+            let result = work(&snapshot)?;
+            snapshot.commit()?;
+            Ok(result)
+        })
     }
 
     /// Runs an operation in a transaction and commits only when the operation

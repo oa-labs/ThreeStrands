@@ -1,5 +1,6 @@
 //! Split-inbox rule persistence.
 
+use super::threads::{list_threads_on, page_filtered_threads, INBOX_FILTER};
 use super::DatabaseError;
 use super::{normalize_sender, Database, DbResult};
 use crate::models::{SplitInbox, Thread, ThreadPage};
@@ -52,9 +53,16 @@ pub(super) fn local_split_inbox_on(connection: &Connection, id: &str) -> DbResul
         .ok_or(DatabaseError::NotFound("Split inbox"))?)
 }
 
+pub(super) fn list_local_split_inboxes_on(connection: &Connection) -> DbResult<Vec<SplitInbox>> {
+    let query = format!("{LOCAL_SPLIT_LIST} ORDER BY s.sort_order");
+    let mut statement = connection.prepare(&query)?;
+    let rows = statement.query_map([], split_inbox_from_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 impl Database {
     pub fn list_split_inboxes(&self) -> DbResult<Vec<SplitInbox>> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT id, name, match_kind, match_value, sort_order, created_at, account_id
                  FROM split_inboxes ORDER BY sort_order",
@@ -65,16 +73,11 @@ impl Database {
     }
 
     pub(crate) fn list_local_split_inboxes(&self) -> DbResult<Vec<SplitInbox>> {
-        self.with_connection(|connection| {
-            let query = format!("{LOCAL_SPLIT_LIST} ORDER BY s.sort_order");
-            let mut statement = connection.prepare(&query)?;
-            let rows = statement.query_map([], split_inbox_from_row)?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })
+        self.with_read_connection(list_local_split_inboxes_on)
     }
 
     pub(crate) fn local_split_inbox(&self, id: &str) -> DbResult<SplitInbox> {
-        self.with_connection(|connection| local_split_inbox_on(connection, id))
+        self.with_read_connection(|connection| local_split_inbox_on(connection, id))
     }
 
     pub(crate) fn split_label_bindings(&self, id: &str) -> DbResult<Vec<SplitLabelBinding>> {
@@ -249,16 +252,14 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
-        let rule = self.local_split_inbox(split_inbox_id)?;
-        let matched: Vec<Thread> = self
-            .list_threads(Some(&rule.account_id))?
-            .into_iter()
-            .filter(|thread| split_inbox_matches(&rule, thread))
-            .collect();
-        let page_limit = limit.min(200);
-        let has_more = matched.len() > offset.saturating_add(page_limit);
-        let threads = matched.into_iter().skip(offset).take(page_limit).collect();
-        Ok(ThreadPage { threads, has_more })
+        self.with_read_snapshot(|connection| {
+            let rule = local_split_inbox_on(connection, split_inbox_id)?;
+            let threads = list_threads_on(connection, Some(&rule.account_id), INBOX_FILTER)?;
+            let matched = threads
+                .into_iter()
+                .filter(|thread| split_inbox_matches(&rule, thread));
+            Ok(page_filtered_threads(matched, offset, limit))
+        })
     }
 }
 

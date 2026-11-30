@@ -135,7 +135,7 @@ impl Database {
         if !is_canonical_gmail_id(thread) {
             return Ok(None);
         }
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             let available: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM accounts a
                  WHERE a.email=?1 AND a.provider='imap' AND a.on_this_device=1 AND (
