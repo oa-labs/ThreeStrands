@@ -948,9 +948,7 @@ fn spawn_synced_account_after(
     );
     let polling_service = service.clone();
     let poll_task = tauri::async_runtime::spawn(async move {
-        if !start_delay.is_zero() {
-            tokio::time::sleep(start_delay).await;
-        }
+        polling_service.wait_for_staggered_start(start_delay).await;
         // Warm the IMAP credential cache off the async workers before any
         // sync work reads it.
         polling_service.prime_auth().await;
@@ -1908,6 +1906,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::sync::sync_status,
         commands::mail::mail_sync_activity,
         commands::sync::sync_account,
+        commands::sync::prioritize_account,
         commands::sync::flush_pending_mutations,
         commands::sync::retry_failed_mutations,
         commands::sync::dismiss_sync_problems,

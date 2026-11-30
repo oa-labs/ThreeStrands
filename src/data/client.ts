@@ -360,6 +360,11 @@ export interface MailClient extends CorrespondenceClient {
   syncStatus(): Promise<SyncStatus>;
   /** Accounts checking their provider for mail right now; `mail-sync-activity` events report changes. */
   mailSyncActivity(): Promise<string[]>;
+  /**
+   * Tells the app which account is on screen. An account still waiting for
+   * its staggered startup turn starts syncing now; otherwise nothing happens.
+   */
+  prioritizeAccount(accountId: string): Promise<void>;
   /** Requeues every permanently failed mailbox operation for another attempt. */
   retryFailedMutations(): Promise<SyncStatus>;
   /** Clears failed-operation and quarantined-message reports once reviewed. */
@@ -818,6 +823,7 @@ export const tauriClient: MailClient = {
   flushPending: () => complete("flush_pending_mutations"),
   syncStatus: () => read("sync_status"),
   mailSyncActivity: () => read("mail_sync_activity"),
+  prioritizeAccount: (accountId) => complete("prioritize_account", { accountId }),
   retryFailedMutations: () => complete("retry_failed_mutations"),
   dismissSyncProblems: () => complete("dismiss_sync_problems"),
   recoveryStatus: () => read("recovery_status"),

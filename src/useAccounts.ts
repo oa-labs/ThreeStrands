@@ -149,6 +149,13 @@ export function useAccounts(settingsOpen: boolean) {
 
   useEffect(refreshMailboxUnreadCounts, [refreshMailboxUnreadCounts, activeAccountId]);
 
+  // At launch the other accounts start syncing one after another; the one on
+  // screen should not wait for its turn.
+  useEffect(() => {
+    if (!activeAccountId) return;
+    void mailClient.prioritizeAccount(activeAccountId).catch(logBackgroundFailure("Account prioritization"));
+  }, [activeAccountId]);
+
   useEffect(() => {
     const interval = window.setInterval(refreshAccounts, ACCOUNT_STATUS_REFRESH_MS);
     return () => window.clearInterval(interval);

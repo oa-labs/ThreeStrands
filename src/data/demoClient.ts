@@ -1453,6 +1453,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     async mailSyncActivity() {
       return [];
     },
+    async prioritizeAccount() {},
     async retryFailedMutations() {
       return { ...status };
     },

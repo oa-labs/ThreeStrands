@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
+import { saveSelectedAccountId } from "./settings";
 import { ACCOUNT_STATUS_REFRESH_MS, useAccounts } from "./useAccounts";
 
 afterEach(() => {
@@ -201,4 +202,29 @@ it("clears another account's Starred count immediately and ignores its late resp
   await waitFor(() => expect(result.current.mailboxUnreadCounts.starred).toBe(2));
   await act(async () => resolveOld({ inbox: 0, splits: {}, starred: 99 }));
   expect(result.current.mailboxUnreadCounts.starred).toBe(2);
+});
+
+it("asks the app to prioritize the visible account at launch and whenever it changes", async () => {
+  const prioritize = vi.spyOn(mailClient, "prioritizeAccount").mockResolvedValue();
+  saveSelectedAccountId("work@example.com");
+  const { result } = renderHook(() => useAccounts(false));
+  await waitFor(() => expect(prioritize).toHaveBeenCalledWith("work@example.com"));
+
+  act(() => result.current.setActiveAccountId("home@example.com"));
+  await waitFor(() => expect(prioritize).toHaveBeenLastCalledWith("home@example.com"));
+  const calls = prioritize.mock.calls.length;
+
+  act(() => result.current.setActiveAccountId(null));
+  await act(async () => {});
+  expect(prioritize).toHaveBeenCalledTimes(calls);
+  saveSelectedAccountId(null);
+});
+
+it("keeps working when prioritizing the account fails", async () => {
+  vi.spyOn(mailClient, "prioritizeAccount").mockRejectedValue(new Error("not connected"));
+  saveSelectedAccountId("work@example.com");
+  const { result } = renderHook(() => useAccounts(false));
+  await waitFor(() => expect(mailClient.prioritizeAccount).toHaveBeenCalled());
+  expect(result.current.activeAccountId).toBe("work@example.com");
+  saveSelectedAccountId(null);
 });

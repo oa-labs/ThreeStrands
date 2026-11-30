@@ -35,6 +35,11 @@ describe("native AI request payloads", () => {
     expect(invoke).toHaveBeenLastCalledWith("sync_account", { accountId: undefined, catchUp: false });
   });
 
+  it("tells the native app which account is on screen", async () => {
+    await client.prioritizeAccount("work@example.com");
+    expect(invoke).toHaveBeenLastCalledWith("prioritize_account", { accountId: "work@example.com" });
+  });
+
   it("opens native single-note import without accepting a filesystem path", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(null);
     expect(await client.importNoteFile()).toBeNull();

@@ -17,6 +17,20 @@ pub(crate) async fn sync_status(state: State<'_, AppState>) -> AppResult<SyncSta
     run_database_task(move || combined_sync_status(database.as_ref())).await
 }
 
+/// Tells startup which account the user is looking at. If that account is
+/// still waiting for its staggered turn, it starts syncing now; otherwise
+/// nothing happens.
+#[tauri::command]
+pub(crate) async fn prioritize_account(
+    account_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let service =
+        resolve_account(&state, Some(&account_id), |account| account.sync.clone()).await?;
+    service.prioritize();
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn retry_failed_mutations(state: State<'_, AppState>) -> AppResult<SyncStatus> {
     let database = state.database.clone();

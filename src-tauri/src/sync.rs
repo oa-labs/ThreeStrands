@@ -266,6 +266,9 @@ pub struct SyncService {
     inbox_flight: Arc<watch::Sender<Option<InboxFlight>>>,
     folders_ready: Arc<Notify>,
     folders_requested: Arc<Notify>,
+    /// Ends this account's staggered startup wait early; see
+    /// [`Self::prioritize`].
+    start_promoted: Arc<Notify>,
     on_synced: Option<MailChangedListener>,
 }
 
@@ -296,6 +299,7 @@ impl SyncService {
             inbox_flight: Arc::new(watch::Sender::new(None)),
             folders_ready: Arc::new(Notify::new()),
             folders_requested: Arc::new(Notify::new()),
+            start_promoted: Arc::new(Notify::new()),
             on_synced: None,
         }
     }
@@ -315,6 +319,24 @@ impl SyncService {
         if let Some(listener) = &self.on_synced {
             listener(&self.account_id());
         }
+    }
+
+    /// Waits out `delay` before this account starts, unless it is
+    /// [prioritized](Self::prioritize) first, which ends the wait at once.
+    pub(crate) async fn wait_for_staggered_start(&self, delay: Duration) {
+        if delay.is_zero() {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {},
+            _ = self.start_promoted.notified() => {},
+        }
+    }
+
+    /// The user is looking at this account: if its staggered startup is
+    /// still waiting, start it now. A no-op once it has started.
+    pub fn prioritize(&self) {
+        self.start_promoted.notify_one();
     }
 
     /// Window focus controls polling cadence for every connected account.
@@ -2005,6 +2027,47 @@ mod tests {
             Arc::new(Database::open_memory()),
             AccountAuth::Gmail(credential),
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_staggered_account_starts_after_its_delay() {
+        let service = offline_service();
+        let started = tokio::time::Instant::now();
+        service
+            .wait_for_staggered_start(Duration::from_secs(3))
+            .await;
+        assert_eq!(started.elapsed(), Duration::from_secs(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prioritizing_an_account_ends_its_startup_wait_early() {
+        let service = offline_service();
+        let waiting = service.clone();
+        let start = tokio::spawn(async move {
+            waiting
+                .wait_for_staggered_start(Duration::from_secs(60))
+                .await;
+        });
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!start.is_finished());
+
+        service.prioritize();
+        tokio::time::timeout(Duration::from_millis(1), start)
+            .await
+            .expect("the account starts as soon as it is prioritized")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prioritizing_before_the_wait_begins_is_not_lost() {
+        let service = offline_service();
+        service.prioritize();
+        let started = tokio::time::Instant::now();
+        service
+            .wait_for_staggered_start(Duration::from_secs(60))
+            .await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]
