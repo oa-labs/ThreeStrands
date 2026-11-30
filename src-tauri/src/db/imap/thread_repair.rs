@@ -44,7 +44,7 @@ impl ThreadRepair {
 }
 
 pub(super) fn record_evidence(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     account: &str,
     message: &str,
     native_thread: &str,
@@ -61,7 +61,7 @@ pub(super) fn record_evidence(
 }
 
 pub(super) fn bind_thread(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     account: &str,
     native: &str,
     local: &str,

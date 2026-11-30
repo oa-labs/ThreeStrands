@@ -1347,6 +1347,39 @@ async fn the_genuinely_older_thread_survives_a_merge_regardless_of_id_hash_order
     assert!(outcome.changed_threads.contains(&newer_tid));
 }
 
+#[tokio::test]
+async fn a_hot_uid_chunk_threads_from_the_header_pass_without_reading_raw_bodies() {
+    let mut server = FakeMailbox::new(101);
+    server.add(&[], &message("<root@sample>", "Root", ""));
+    server.add(
+        &[],
+        &message("<reply@sample>", "Reply", "In-Reply-To: <root@sample>\r\n"),
+    );
+    let server = Arc::new(Mutex::new(server));
+    let (provider, store) = provider_with(server.clone());
+    provider.cache.deny_raw_reads_for_test().unwrap();
+
+    provider.inbox_baseline().await.unwrap();
+    let locations = store.locations_in_mailbox("INBOX").unwrap();
+    assert_eq!(locations.len(), 2);
+    let root = store
+        .thread_of_message(&locations[0].message_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .thread_of_message(&locations[1].message_id)
+            .unwrap()
+            .as_deref(),
+        Some(root.as_str())
+    );
+    assert_eq!(server.lock().unwrap().counts("INBOX").1, 2);
+    assert!(
+        provider.cache.get(&locations[0].message_id).is_err(),
+        "raw body reads are blocked by the test"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn inbox_is_published_before_folders_and_cancelled_history_resumes_from_its_checkpoint() {
     const ACCOUNT: &str = "me@example.com";

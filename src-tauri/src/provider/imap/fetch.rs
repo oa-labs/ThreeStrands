@@ -39,6 +39,7 @@ use super::identity::derive_message_id;
 use super::identity::IdentityInputs;
 use super::policy;
 use super::session::{flag_to_wire, ImapSession};
+#[cfg(test)]
 use super::ImapStateStore;
 use crate::provider::ProviderError;
 
@@ -184,7 +185,7 @@ pub async fn fetch_identity(
     Ok(rows)
 }
 
-/// Collect index-tier rows for a UID set via [`INDEX_IDENTITY_ITEMS`], pairing
+/// Collect identity and threading rows for a UID set via [`INDEX_IDENTITY_ITEMS`], pairing
 /// each identity row with the threading headers (`IN-REPLY-TO`, `REFERENCES`,
 /// and the `Message-ID` for the threader) parsed from the SAME header block.
 /// For a mailbox synced index-only (no body fetched) these headers are the
@@ -343,6 +344,7 @@ fn db_to_provider(error: crate::db::DatabaseError) -> ProviderError {
 /// a `UID FETCH` response but asked for so the response always carries it.
 pub const FLAGS_ITEMS: &str = "(UID FLAGS)";
 
+#[cfg(test)]
 /// The outcome of resolving a message's id and caching its body WITHOUT
 /// writing its location row — the location is deferred to the atomic round
 /// commit so a mid-round failure writes nothing durable.
@@ -374,6 +376,7 @@ pub struct ResolvedBody {
 /// the body fetch still propagate.
 ///
 /// `fetched_at` is caller-supplied for deterministic tests.
+#[cfg(test)]
 pub async fn resolve_and_cache_body(
     body_fetcher: &mut dyn BodyFetcher,
     store: &ImapStateStore,
@@ -398,33 +401,36 @@ pub async fn resolve_and_cache_body(
     })
     .await?;
 
-    // Body once: a cached id (reached from any mailbox) is never refetched.
-    if cached {
-        return Ok(ResolvedBody {
-            message_id,
-            body_skipped: false,
-        });
-    }
+    let body_cached =
+        cached || cache_body(body_fetcher, cache, row, &message_id, fetched_at).await?;
+    Ok(ResolvedBody {
+        message_id,
+        body_skipped: !body_cached,
+    })
+}
 
+/// Fetch and store one uncached body. True means the body is now available.
+/// Oversize messages still participate in the UID round using their headers.
+pub(super) async fn cache_body(
+    body_fetcher: &mut dyn BodyFetcher,
+    cache: &BodyCache,
+    row: &IdentityRow,
+    message_id: &str,
+    fetched_at: i64,
+) -> Result<bool, ProviderError> {
     // Advertised oversize: skip the body, record the message anyway.
     if policy::check_raw_message_bytes(row.inputs.rfc822_size as usize).is_err() {
         log::warn!(
             "imap sync: skipping body for {message_id} (advertised {} bytes over cache limit)",
             row.inputs.rfc822_size
         );
-        return Ok(ResolvedBody {
-            message_id,
-            body_skipped: true,
-        });
+        return Ok(false);
     }
 
     match body_fetcher.read_for_sync(row.uid).await {
         Ok(BodyRead::TooLarge(size)) => {
             log::warn!("imap sync: skipping body for {message_id} ({size} bytes over cache limit)");
-            Ok(ResolvedBody {
-                message_id,
-                body_skipped: true,
-            })
+            Ok(false)
         }
         Ok(BodyRead::Bytes(raw)) => {
             // A body larger than the limit despite an honest advertised size
@@ -434,20 +440,15 @@ pub async fn resolve_and_cache_body(
                     "imap sync: skipping body for {message_id} ({} bytes over cache limit)",
                     raw.len()
                 );
-                return Ok(ResolvedBody {
-                    message_id,
-                    body_skipped: true,
-                });
+                return Ok(false);
             }
             let cache = cache.clone();
+            let message_id = message_id.to_owned();
             crate::mail_work::run(move || {
                 cache
                     .put(&message_id, &raw, fetched_at)
                     .map_err(db_to_provider)?;
-                Ok(ResolvedBody {
-                    message_id,
-                    body_skipped: false,
-                })
+                Ok(true)
             })
             .await
         }

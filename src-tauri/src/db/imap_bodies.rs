@@ -204,13 +204,45 @@ impl BodyCache {
         ).optional()?)
     }
 
+    /// Read only keys for one UID chunk. A cached body's bytes are needed
+    /// later, when the engine actually loads the message for normalization.
+    pub(crate) fn cached_message_ids(
+        &self,
+        message_ids: &[String],
+    ) -> DbResult<std::collections::HashSet<String>> {
+        let ids = serde_json::to_string(message_ids).map_err(super::serialization_error)?;
+        let connection = self.cache().connection()?;
+        let mut query = connection.prepare_cached(
+            "SELECT b.message_id FROM json_each(?2) AS ids
+             CROSS JOIN bodies b ON b.account_id = ?1 AND b.message_id = ids.value",
+        )?;
+        let rows = query.query_map(params![self.store.account_id(), ids], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Check for a body without reading its bytes.
+    #[cfg(test)]
     pub fn contains(&self, message_id: &str) -> DbResult<bool> {
         Ok(self.cache().connection()?.query_row(
             "SELECT EXISTS(SELECT 1 FROM bodies WHERE account_id = ?1 AND message_id = ?2)",
             params![self.store.account_id(), message_id],
             |row| row.get(0),
         )?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deny_raw_reads_for_test(&self) -> DbResult<()> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        self.cache()
+            .connection()?
+            .authorizer(Some(|context: AuthContext<'_>| match context.action {
+                AuthAction::Read {
+                    table_name: "bodies",
+                    column_name: "raw",
+                } => Authorization::Deny,
+                _ => Authorization::Allow,
+            }))?;
+        Ok(())
     }
 
     #[cfg(test)]
