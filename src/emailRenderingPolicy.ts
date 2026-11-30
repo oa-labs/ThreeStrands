@@ -20,6 +20,8 @@ export const EMAIL_CSS_LIMITS = {
   maxOpacity: 1,
   maxGradientAngleDeg: 360,
   maxFrameHeightPx: 50_000,
+  /** Longest font-family value, in characters. */
+  maxFontFamilyLength: 200,
 } as const;
 
 /** Reader-owned magnification; sender CSS cannot opt into this capability. */
@@ -141,6 +143,10 @@ export const EMAIL_QUOTE_FOLDING_LIMITS = {
   maxAttributionLength: 500,
   /** Longest From/Sent/To/Subject header cluster, in non-blank lines. */
   maxHeaderClusterLines: 12,
+  /** Distinct header fields (including From) a cluster needs to count as a quoted header. */
+  minHeaderClusterFields: 3,
+  /** Distinct header fields (with a Sent or Date) that make a cluster complete rather than partial. */
+  completeHeaderClusterFields: 4,
   /** Evidence points a boundary needs, including the point for current content. */
   foldScoreThreshold: 4,
   /** Words per shingle when matching text repeated from earlier messages in the thread. */
@@ -234,7 +240,7 @@ function opacity(value: string): string | null {
   return Number(trimmed) <= EMAIL_CSS_LIMITS.maxOpacity ? trimmed : null;
 }
 
-const safeFontFamily = /^(?=.{1,200}$)[a-z0-9 _,'"-]+$/i;
+const safeFontFamily = new RegExp(`^(?=.{1,${EMAIL_CSS_LIMITS.maxFontFamilyLength}}$)[a-z0-9 _,'"-]+$`, "i");
 const safeBorderWidthKeyword = /^(?:thin|medium|thick)$/;
 const orderedBorder = new RegExp(`^(${cssNumber}(?:${lengthUnit}))\\s+(none|solid|dashed|dotted|double|groove|ridge|inset|outset)(?:\\s+(.+))?$`);
 function border(value: string): string | null {

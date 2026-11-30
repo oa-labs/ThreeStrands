@@ -128,6 +128,11 @@ function webUrl(value: string | null): URL | null {
  * hosts or ambiguous queries from suppressing warnings. Decode only once and
  * leave nested/unknown redirects visible to the ordinary mismatch check.
  * The original href remains the click target, including Safe Links protection.
+ *
+ * The Google and Microsoft Safe Links hosts below are a deliberate exception
+ * to the no-provider-branching rule for email rendering. This is link-trust
+ * analysis, not rendering: it only decides whether a link's visible
+ * destination matches where it goes. The developer kept it on purpose.
  */
 function wrappedDestination(url: URL): URL | null {
   if (url.protocol !== "https:" || url.port || url.username || url.password) return null;

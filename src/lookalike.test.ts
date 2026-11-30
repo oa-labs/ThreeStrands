@@ -108,9 +108,11 @@ describe("look-alike words in text", () => {
   });
 
   it("judges capitals only in words of at least the minimum length", () => {
-    expect(DISGUISED_WORD_MIN_LETTERS).toBe(4);
-    expect(tricks("ABlC")).toEqual(["ABlC: a lowercase l in place of I"]);
-    expect(tricks("AlC")).toEqual([]);
-    expect(tricks("ABlCD")).toEqual(["ABlCD: a lowercase l in place of I"]);
+    // A capital word of n letters with a lowercase l where a capital I belongs.
+    const word = (letters: number) => `${"A".repeat(letters - 2)}lC`;
+    const min = DISGUISED_WORD_MIN_LETTERS;
+    expect(tricks(word(min - 1))).toEqual([]);
+    expect(tricks(word(min))).toEqual([`${word(min)}: a lowercase l in place of I`]);
+    expect(tricks(word(min + 1))).toEqual([`${word(min + 1)}: a lowercase l in place of I`]);
   });
 });

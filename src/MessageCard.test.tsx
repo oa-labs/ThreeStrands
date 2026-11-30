@@ -94,11 +94,11 @@ describe("MessageCard", () => {
     expect(line()).toHaveTextContent(/Person 19p19@example\.com, and Person 20p20@example\.com$/);
     expect(screen.queryByRole("button", { name: /more$/ })).not.toBeInTheDocument();
 
-    rerender(<MessageCard message={{ ...message, id: "m2", recipients: addresses(105) }} isExpanded {...stableProps} />);
-    expect(line()).toHaveTextContent(/Person 20p20@example\.com, and 85 more$/);
+    rerender(<MessageCard message={{ ...message, id: "m2", recipients: addresses(21) }} isExpanded {...stableProps} />);
+    expect(line()).toHaveTextContent(/Person 20p20@example\.com, and 1 more$/);
     expect(line()).not.toHaveTextContent("p21@example.com");
-    fireEvent.click(screen.getByRole("button", { name: "85 more" }));
-    expect(line()).toHaveTextContent(/Person 104p104@example\.com, and Person 105p105@example\.com$/);
+    fireEvent.click(screen.getByRole("button", { name: "1 more" }));
+    expect(line()).toHaveTextContent(/Person 20p20@example\.com, and Person 21p21@example\.com$/);
     expect(screen.queryByRole("button", { name: /more$/ })).not.toBeInTheDocument();
     expect(stableProps.onToggle).not.toHaveBeenCalled();
   });

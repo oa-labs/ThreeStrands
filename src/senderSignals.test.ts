@@ -543,13 +543,12 @@ describe("trust signals from the user's own history", () => {
     expect(recent.summary).toBeNull();
   });
 
-  it("stays new for 13.9 days, and not at exactly 14 or after", () => {
+  it("stays new until the new-sender window, and not at it or after", () => {
     const at = (days: number) => new Date(Date.parse("2026-11-24T12:00:00Z") - days * 86_400_000).toISOString();
     const state = (days: number) => titles(input({ bulk: true, familiarity: { ...stranger, receivedBefore: true, firstReceivedAt: at(days) } }));
-    expect(NEW_SENDER_DAYS).toBe(14);
-    expect(state(13.9)).toContain("New sender");
-    expect(state(14)).not.toContain("New sender");
-    expect(state(30)).not.toContain("New sender");
+    expect(state(NEW_SENDER_DAYS - 0.1)).toContain("New sender");
+    expect(state(NEW_SENDER_DAYS)).not.toContain("New sender");
+    expect(state(NEW_SENDER_DAYS * 2)).not.toContain("New sender");
   });
 
   describe("a name that doesn't match the address it was sent from", () => {
@@ -657,9 +656,16 @@ describe("trust signals from the user's own history", () => {
   });
 
   it("names a few disguised subject words and counts the rest", () => {
-    const detail = warnings(input({ subject: "VERlFY ACCOUNT ClAIM PRlZE NOW BEFORE lT FAlLS TODAY" }))[0].detail;
-    expect(detail).toBe(`“VERlFY”, “ClAIM”, and “PRlZE” use a lowercase l in place of I (and 1 more)`);
-    expect(TRUST_SUBJECT_WORD_LIMIT).toBe(3);
+    // Distinct disguised words, each with a lowercase l where a capital I belongs.
+    const disguised = (count: number) => Array.from({ length: count }, (_, index) => `${String.fromCharCode(65 + index)}BlC`);
+    const detail = (count: number) => warnings(input({ subject: `VERIFY ACCOUNT ${disguised(count).join(" ")} NOW` }))[0].detail;
+    const listed = disguised(TRUST_SUBJECT_WORD_LIMIT);
+    expect(detail(TRUST_SUBJECT_WORD_LIMIT - 1)).not.toContain("more");
+    expect(detail(TRUST_SUBJECT_WORD_LIMIT)).not.toContain("more");
+    for (const word of listed) expect(detail(TRUST_SUBJECT_WORD_LIMIT + 2)).toContain(`“${word}”`);
+    expect(detail(TRUST_SUBJECT_WORD_LIMIT + 1)).toMatch(/\(and 1 more\)$/);
+    expect(detail(TRUST_SUBJECT_WORD_LIMIT + 2)).toMatch(/\(and 2 more\)$/);
+    expect(detail(TRUST_SUBJECT_WORD_LIMIT + 1)).not.toContain(`“${disguised(TRUST_SUBJECT_WORD_LIMIT + 1).at(-1)}”`);
   });
 
   it("says nothing about ordinary subjects, even from someone the user writes to", () => {

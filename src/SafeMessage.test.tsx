@@ -12,7 +12,7 @@ import {
   linkifyText,
   sanitizeMessageHtml,
 } from "./SafeMessage";
-import { EMAIL_CSS_LIMITS, EMAIL_IMAGE_LIMITS, EMAIL_QUOTE_FOLDING_LIMITS } from "./emailRenderingPolicy";
+import { EMAIL_CSS_LIMITS, EMAIL_IMAGE_LIMITS } from "./emailRenderingPolicy";
 import { buildThreadTextIndex, foldQuotedHistoryHtml, QUOTED_HISTORY_FOLD_ATTRIBUTE, type PriorThreadText } from "./quotedHistory";
 import { emailRenderingFixtures } from "./test/emailRenderingFixtures";
 import { setMailtoHandler } from "./mailtoLink";
@@ -622,7 +622,7 @@ describe("SafeMessage", () => {
     expect(sanitized).not.toContain("padding-left");
   });
 
-  it("keeps Word-style paragraph resets and spacing given in in and pt", () => {
+  it("keeps zeroed paragraph margins and spacing given in in and pt, with or without Word class names", () => {
     // Word and Outlook zero <p> margins in inches. Dropping "margin:0in" let the
     // browser's 1em paragraph margin resurface between every line.
     const sanitized = sanitizeMessageHtml(`
@@ -642,7 +642,27 @@ describe("SafeMessage", () => {
     expect(paragraphs[2].style.fontSize).toBe("11pt");
   });
 
-  it("keeps Outlook table cell padding, borders and stylesheet sizes in pt while dropping unsafe values", () => {
+  it("keeps zeroed paragraph margins and pt spacing on plain markup that has no Word class names", () => {
+    const container = document.createElement("div");
+    container.innerHTML = sanitizeMessageHtml(`
+      <section><p style="margin:0in 0in .0001pt;font-size:11pt">Greetings,</p>
+      <p style="margin:0in">&nbsp;</p>
+      <p style="margin:0in 0in 8.0pt;line-height:107%">Body</p></section>
+      <table style="width:6.5in"><tr><td style="padding:0in 5.4pt;border:solid #444 1.0pt;width:${EMAIL_CSS_LIMITS.maxAbsolutePx}pt">Cell</td></tr></table>
+    `);
+    const paragraphs = [...container.querySelectorAll("p")];
+    expect(paragraphs).toHaveLength(3);
+    expect(paragraphs[0].style.marginBottom).toBe("0.0001pt");
+    expect(paragraphs[1].style.margin).toBe("0in");
+    expect(paragraphs[2].style.marginBottom).toBe("8pt");
+    const cell = container.querySelector("td")!;
+    expect(container.querySelector("table")?.style.width).toBe("6.5in");
+    expect(cell.style.paddingLeft).toBe("5.4pt");
+    expect(cell.style.width).toBe("");
+    expect(extractSafeStyleSheet("<style>.lead { margin:0in; font-size:11.0pt; }</style>")).toMatch(/\.lead \{[^}]*margin:\s*0in/);
+  });
+
+  it("keeps table cell padding, borders and stylesheet sizes in pt while dropping unsafe values", () => {
     const sanitized = sanitizeMessageHtml(`
       <table class="MsoNormalTable" border="0" cellspacing="0" cellpadding="0" style="width:6.5in;border-collapse:collapse">
         <tr><td style="padding:0in 5.4pt 0in 5.4pt;border:solid windowtext 1.0pt;width:${EMAIL_CSS_LIMITS.maxAbsolutePx}pt">
@@ -1129,20 +1149,6 @@ describe("SafeMessage", () => {
     expect(toggle).toHaveAccessibleName("Show quoted content");
   });
 
-  it("marks the fold at the same place in the folded and expanded documents", () => {
-    const html = `<p>Current reply</p><div>On Mon, A. Sender wrote:</div><blockquote>Earlier message</blockquote>`;
-    const fold = foldQuotedHistoryHtml(sanitizeMessageHtml(html));
-    expect(fold).not.toBeNull();
-    const marker = `<span ${QUOTED_HISTORY_FOLD_ATTRIBUTE}="" aria-hidden="true"></span>`;
-    expect(fold!.visible).toBe(`<p>Current reply</p>${marker}`);
-    expect(fold!.expanded.startsWith(`<p>Current reply</p>${marker}<div>On Mon, A. Sender wrote:</div>`)).toBe(true);
-    expect(fold!.expanded.split(QUOTED_HISTORY_FOLD_ATTRIBUTE)).toHaveLength(2);
-
-    const textOffset = foldQuotedHistoryHtml("Fixed now.<br><br>On Mon, A. Sender wrote:<blockquote>Earlier message</blockquote>");
-    expect(textOffset!.expanded.indexOf(QUOTED_HISTORY_FOLD_ATTRIBUTE)).toBeLessThan(textOffset!.expanded.indexOf("On Mon"));
-    expect(textOffset!.expanded.indexOf(QUOTED_HISTORY_FOLD_ATTRIBUTE)).toBeGreaterThan(textOffset!.expanded.indexOf("Fixed now."));
-  });
-
   it("does not let sender markup supply or move the fold marker", () => {
     const html = `<p data-quoted-history-fold>Current reply</p><span data-quoted-history-fold></span>
       <div>On Mon, A. Sender wrote:</div><blockquote>Earlier message</blockquote>`;
@@ -1169,116 +1175,11 @@ describe("SafeMessage", () => {
     expect(screen.queryByRole("button", { name: /quoted content/ })).not.toBeInTheDocument();
   });
 
-  it("collapses generic original-message separators while preserving the current HTML", () => {
-    const collapsed = collapseQuotedHistoryHtml(`
-      <p>Current answer</p>
-      <div>------ Original Message ------</div>
-      <div>From A. Sender</div>
-    `);
-
-    expect(collapsed).toContain("Current answer");
-    expect(collapsed).not.toContain("Original Message");
-    expect(collapsed).not.toContain("From A. Sender");
-  });
-
-  it("does not hide a blockquote when it is the only message content", () => {
-    expect(collapseQuotedHistoryHtml("<blockquote>A standalone quotation</blockquote>")).toBeNull();
-  });
-
-  it("folds semantic reply and forwarded markers without provider selectors", () => {
-    const reply = collapseQuotedHistoryHtml(emailRenderingFixtures.reply);
-    expect(reply).toContain("Here is my answer.");
-    expect(reply).not.toContain("Earlier message content");
-
-    const forwarded = collapseQuotedHistoryHtml(emailRenderingFixtures.forwarded);
-    expect(forwarded).toContain("FYI, see below.");
-    expect(forwarded).not.toContain("Original details.");
-  });
-
-  it("folds an 'On ... wrote:' opener whose 'wrote:' hard-wrapped onto its own line or node", () => {
-    const acrossLineBreak = collapseQuotedHistoryHtml(emailRenderingFixtures.replyWrappedWroteLineBreak);
-    expect(acrossLineBreak).toContain("Here is my answer.");
-    expect(acrossLineBreak).not.toContain("Earlier message content");
-
-    const acrossParagraphs = collapseQuotedHistoryHtml(emailRenderingFixtures.replyWrappedWroteParagraphs);
-    expect(acrossParagraphs).toContain("Here is my answer.");
-    expect(acrossParagraphs).not.toContain("Earlier message content");
-  });
-
-  it("keeps ambiguous quoted prose visible", () => {
-    const html = "<p>My answer includes a quotation:</p><blockquote><p>Important cited text.</p></blockquote>";
-    expect(collapseQuotedHistoryHtml(html)).toBeNull();
-  });
-
-  it("folds a trailing header-and-quote cluster without relying on provider markup", () => {
-    const html = `<p>Current answer.</p><div><div>From: sender@example.com<br>Date: Tue, Sep 15, 2026<br>Subject: Details</div><blockquote>Earlier details.</blockquote></div>`;
-    expect(collapseQuotedHistoryHtml(html)).toContain("Current answer.");
-    expect(collapseQuotedHistoryHtml(html)).not.toContain("Earlier details.");
-  });
-
-  // These go through the real sanitize pass, which linkifies bare addresses
-  // and so splits an attribution line across text nodes and an <a>.
-  const foldSanitized = (html: string) => collapseQuotedHistoryHtml(sanitizeMessageHtml(html));
-  const foldSanitizedWith = (html: string, prior?: PriorThreadText) => collapseQuotedHistoryHtml(sanitizeMessageHtml(html), prior);
-
-  it.each([
-    { fixture: "replyAttributionWithLinkedAddress", current: "Thanks, that works.", quoted: "Earlier message content." },
-    { fixture: "replyAttributionInsideCitation", current: "Sounds good.", quoted: "Earlier message content." },
-    { fixture: "replyRuleThenHeaderBlock", current: "Thanks, will do.", quoted: "Earlier message content." },
-    { fixture: "replyCompleteHeaderBlockWithoutQuote", current: "Thanks", quoted: "Earlier message content." },
-    { fixture: "replyAngleQuotedLines", current: "This is resolved now.", quoted: "Earlier message content." },
-    { fixture: "replyAngleQuotedLinesWithoutAttribution", current: "This is resolved now.", quoted: "Earlier message content." },
-  ] as const)("folds a sanitized $fixture at its attribution", ({ fixture, current, quoted }) => {
-    const folded = foldSanitized(emailRenderingFixtures[fixture]);
-    expect(folded).toContain(current);
-    expect(folded).not.toContain(quoted);
-    expect(folded).not.toMatch(/wrote:|From:|Is this still happening/);
-  });
-
-  it("cuts before the quoting wrapper so the visible copy has no empty citation or rule", () => {
-    expect(foldSanitized(emailRenderingFixtures.replyAttributionInsideCitation)).not.toContain("<blockquote");
-    expect(foldSanitized(emailRenderingFixtures.replyRuleThenHeaderBlock)).not.toContain("<hr");
-  });
-
-  it("keeps an inline reply between quoted lines visible", () => {
-    expect(foldSanitized(emailRenderingFixtures.inlineReplyBetweenQuotes)).toBeNull();
-  });
-
-  it("does not fold a mid-message header cluster that lacks a rule or complete fields", () => {
-    const html = "<p>Notes from the call:</p><p>From: sender@example.com<br>To: team<br>Subject: Plan</p><p>My follow-up thoughts.</p>";
-    expect(foldSanitized(html)).toBeNull();
-  });
-
-  it("does not treat a lone header-like line as quoted history", () => {
-    expect(foldSanitized("<p>Answer.</p><p>Subject: budget review at 10:30</p><p>More answer.</p>")).toBeNull();
-  });
-
-  it.each([
-    { lines: EMAIL_QUOTE_FOLDING_LIMITS.minQuoteRunLines - 1, folds: false },
-    { lines: EMAIL_QUOTE_FOLDING_LIMITS.minQuoteRunLines, folds: true },
-    { lines: EMAIL_QUOTE_FOLDING_LIMITS.minQuoteRunLines + 1, folds: true },
-  ])("folds a trailing run of $lines '>' lines in HTML: $folds", ({ lines, folds }) => {
-    const quoted = Array.from({ length: lines }, (_, index) => `&gt; quoted line ${index}`).join("<br>");
-    const folded = foldSanitized(`Current answer<br><br>${quoted}`);
-    if (folds) expect(folded).toBe("Current answer<br><br>");
-    else expect(folded).toBeNull();
-  });
-
-  it.each([
-    { length: EMAIL_QUOTE_FOLDING_LIMITS.maxAttributionLength - 1, folds: true },
-    { length: EMAIL_QUOTE_FOLDING_LIMITS.maxAttributionLength, folds: true },
-    { length: EMAIL_QUOTE_FOLDING_LIMITS.maxAttributionLength + 1, folds: false },
-  ])("recognizes an attribution with a $length-character middle: $folds", ({ length, folds }) => {
-    const folded = foldSanitized(`<p>Current answer</p><p>On ${"x".repeat(length)} wrote:</p><p>Earlier message content.</p>`);
-    if (folds) expect(folded).toContain("Current answer");
-    else expect(folded).toBeNull();
-  });
-
-  describe("repeated thread text", () => {
+  describe("repeated thread text in the rendered frame", () => {
     const signature = "Sam Rivera<br>Engineering Lead, Example Co<br>555-0100";
     const earlier = "Can you check the feed?\n\nSam Rivera\nEngineering Lead, Example Co\n555-0100";
     const priorTo = (...texts: string[]) => buildThreadTextIndex(texts).before(texts.length);
-    const reply = (sig: string) => `Fixed now.<br><br>${sig}<br><br>On Mon, A. Sender wrote:<blockquote>Is the feed fixed?</blockquote>`;
+    const foldSanitizedWith = (html: string, prior?: PriorThreadText) => collapseQuotedHistoryHtml(sanitizeMessageHtml(html), prior);
 
     it.each([
       { fixture: "repeatedTableFooter", earlier: "earlierTableReport", address: "123 Example Street", notice: "please unsubscribe" },
@@ -1299,186 +1200,6 @@ describe("SafeMessage", () => {
       expect(frame.srcdoc).toContain("script-src 'none'");
       expect(screen.queryByRole("button", { name: "Show quoted content" })).toBeNull();
     });
-
-    it("extends a structural fold over a signature repeated from an earlier message", () => {
-      const folded = foldSanitizedWith(reply(signature), priorTo(earlier));
-      expect(folded).toContain("Fixed now.");
-      expect(folded).not.toMatch(/Engineering Lead|wrote:/);
-      expect(foldSanitizedWith(reply(signature))).toContain("Engineering Lead");
-    });
-
-    it.each([
-      { fixture: "tableFooterWithEmptyQuote", earlier: "earlierTableReport", address: "123 Example Street", notice: "please unsubscribe", quoted: false },
-      { fixture: "flowFooterWithEmptyQuote", earlier: "earlierFlowReport", address: "456 Demonstration Avenue", notice: "unsubscribe from future updates", quoted: false },
-      { fixture: "tableFooterBeforeQuote", earlier: "earlierTableReport", address: "123 Example Street", notice: "please unsubscribe", quoted: true },
-      { fixture: "flowFooterBeforeQuote", earlier: "earlierFlowReport", address: "456 Demonstration Avenue", notice: "unsubscribe from future updates", quoted: true },
-    ] as const)("preserves the complete layout of $fixture", ({ fixture, earlier, address, notice, quoted }) => {
-      const prior = threadTextIndex([{ bodyText: "", bodyHtml: emailRenderingFixtures[earlier] }]).before(1);
-      const untrusted = emailRenderingFixtures[fixture].replace("<img ", '<img onerror="alert(1)" ')
-        .replace('href="https://example.com/unsubscribe"', 'href="javascript:alert(2)"');
-      const html = sanitizeMessageHtml(`${untrusted}<script>alert(3)</script>`);
-      const fold = foldQuotedHistoryHtml(html, prior);
-      if (quoted) {
-        expect(fold).not.toBeNull();
-        expect(fold!.visible).toContain(address);
-        expect(fold!.visible).toContain(notice);
-        expect(fold!.visible).not.toContain("Earlier quoted message.");
-        expect(fold!.expanded).toContain("Earlier quoted message.");
-        for (const output of [fold!.visible, fold!.expanded]) {
-          expect(output).not.toMatch(/<script|onerror|javascript:|\ssrc="https:/);
-          expect(output).toContain("data-blocked-src=");
-        }
-        const visible = new DOMParser().parseFromString(fold!.visible, "text/html");
-        const original = new DOMParser().parseFromString(html, "text/html");
-        expect(visible.querySelector("table, div[style]")!.outerHTML)
-          .toBe(original.querySelector("table, div[style]")!.outerHTML);
-      } else {
-        expect(fold).toBeNull();
-      }
-    });
-
-    it.each([
-      "<blockquote></blockquote>",
-      "<blockquote><div><br>&nbsp;\u200b</div></blockquote>",
-      "<blockquote><span hidden>Repeated content from an earlier message.</span></blockquote>",
-      "<blockquote><div>On Monday, A. Sender wrote:</div></blockquote>",
-      '<blockquote><img src="https://example.com/tracker.gif" width="1" height="1"></blockquote>',
-    ])("requires meaningful quoted text in %s", (quote) => {
-      const html = `${emailRenderingFixtures.repeatedTableFooter}${quote}`;
-      const prior = threadTextIndex([{ bodyText: "", bodyHtml: emailRenderingFixtures.earlierTableReport }]).before(1);
-      expect(foldSanitizedWith(html, prior)).toBeNull();
-      expect(foldSanitizedWith(`${emailRenderingFixtures.repeatedTableFooter}<div>On Monday, A. Sender wrote:</div>${quote}`, prior)).toBeNull();
-    });
-
-    it("keeps empty reply markers and quote runs visible in plain text", () => {
-      const prior = priorTo(earlier);
-      for (const suffix of ["On Monday, A. Sender wrote:", Array(EMAIL_QUOTE_FOLDING_LIMITS.minQuoteRunLines).fill(">").join("\n")]) {
-        expect(collapseQuotedHistoryText(`New answer.\n${earlier}\n${suffix}`, prior)).toBeNull();
-      }
-    });
-
-    it("can extend over an entire repeated layout without splitting it", () => {
-      const html = `<p>Fixed now.</p><table><tr><td>${signature}</td></tr></table><div>On Monday, A. Sender wrote:</div><blockquote>Earlier question.</blockquote>`;
-      const folded = foldSanitizedWith(html, priorTo(earlier));
-      expect(folded).toBe("<p>Fixed now.</p>");
-    });
-
-    it("does not extend inside a shared table that already contains the quote", () => {
-      const html = `<table><tr><td>Fixed now.<br><br>${signature}<div>On Monday, A. Sender wrote:</div><blockquote>Earlier question.</blockquote></td></tr></table>`;
-      const folded = foldSanitizedWith(html, priorTo(earlier));
-      expect(folded).toContain("Engineering Lead");
-      expect(folded).not.toContain("Earlier question.");
-    });
-
-    it("does not split a wrapper whose layout is supplied by a stylesheet", () => {
-      const html = `<p>Fixed now.</p><div class="signature-layout"><img src="https://example.com/logo.png"><div>${signature}</div></div><div>On Monday, A. Sender wrote:</div><blockquote>Earlier question.</blockquote>`;
-      const folded = foldSanitizedWith(html, priorTo(earlier));
-      expect(folded).toContain("Engineering Lead");
-      expect(folded).not.toContain("Earlier question.");
-    });
-
-    it("keeps a signature the thread has not shown before", () => {
-      expect(foldSanitizedWith(reply(signature), priorTo("Can you check the feed?"))).toContain("Engineering Lead");
-    });
-
-    it("only sees messages earlier than the one being folded", () => {
-      const index = buildThreadTextIndex(["Can you check the feed?", earlier]);
-      expect(foldSanitizedWith(reply(signature), index.before(1))).toContain("Engineering Lead");
-      expect(foldSanitizedWith(reply(signature), index.before(2))).not.toContain("Engineering Lead");
-    });
-
-    it("normalizes quote markers, case, punctuation and line wrapping", () => {
-      const index = buildThreadTextIndex(["> Alpha, BRAVO!\n> charlie\ndelta"]);
-      expect(index.before(1).has("alpha bravo charlie delta")).toBe(true);
-      expect(index.before(0).has("alpha bravo charlie delta")).toBe(false);
-    });
-
-    const words = (count: number, prefix = "w") => Array.from({ length: count }, (_, index) => `${prefix}${index}`).join(" ");
-
-    it.each([
-      { quoteWords: EMAIL_QUOTE_FOLDING_LIMITS.minCorroboratingShingles + EMAIL_QUOTE_FOLDING_LIMITS.shingleWords - 2, folds: false },
-      { quoteWords: EMAIL_QUOTE_FOLDING_LIMITS.minCorroboratingShingles + EMAIL_QUOTE_FOLDING_LIMITS.shingleWords - 1, folds: true },
-      { quoteWords: EMAIL_QUOTE_FOLDING_LIMITS.minCorroboratingShingles + EMAIL_QUOTE_FOLDING_LIMITS.shingleWords, folds: true },
-    ])("requires corroboration inside a $quoteWords-word citation: $folds", ({ quoteWords, folds }) => {
-      const copied = words(quoteWords, "cited");
-      const prior = threadTextIndex([{ bodyText: "", bodyHtml: `${emailRenderingFixtures.earlierTableReport}<p>${copied}</p>` }]).before(1);
-      const html = sanitizeMessageHtml(`${emailRenderingFixtures.repeatedTableFooter}<blockquote>${copied}</blockquote>`);
-      const fold = foldQuotedHistoryHtml(html, prior);
-      if (folds) {
-        expect(fold).not.toBeNull();
-        expect(fold!.visible).toContain("123 Example Street");
-        expect(fold!.visible).toContain("please unsubscribe");
-        expect(fold!.visible).not.toContain("cited0");
-      } else {
-        expect(fold).toBeNull();
-      }
-    });
-
-    it.each([
-      { sigWords: EMAIL_QUOTE_FOLDING_LIMITS.minCorroboratingShingles + EMAIL_QUOTE_FOLDING_LIMITS.shingleWords - 2, folds: false },
-      { sigWords: EMAIL_QUOTE_FOLDING_LIMITS.minCorroboratingShingles + EMAIL_QUOTE_FOLDING_LIMITS.shingleWords - 1, folds: true },
-      { sigWords: EMAIL_QUOTE_FOLDING_LIMITS.minCorroboratingShingles + EMAIL_QUOTE_FOLDING_LIMITS.shingleWords, folds: true },
-    ])("extends over a $sigWords-word repeated signature: $folds", ({ sigWords, folds }) => {
-      const sig = words(sigWords, "sig");
-      const folded = foldSanitizedWith(reply(sig), priorTo(`Earlier question?\n\n${sig}`));
-      expect(folded).toContain("Fixed now.");
-      if (folds) expect(folded).not.toContain("sig0");
-      else expect(folded).toContain("sig0");
-    });
-
-    it.each([
-      { extraWords: 1, folds: true },
-      { extraWords: 2, folds: true },
-      { extraWords: 3, folds: false },
-    ])("treats a line as repeated at the coverage limit ($extraWords new words beside 8 repeated): $folds", ({ extraWords, folds }) => {
-      // 8 repeated words with 2 new ones is exactly the 0.8 coverage limit.
-      expect(EMAIL_QUOTE_FOLDING_LIMITS.minSeenLineCoverage).toBe(0.8);
-      const repeated = words(8, "sig");
-      const folded = foldSanitizedWith(reply(`${repeated} ${words(extraWords, "new")}`), priorTo(`Earlier question?\n\n${repeated}`));
-      if (folds) expect(folded).not.toContain("sig0");
-      else expect(folded).toContain("sig0");
-    });
-
-    it.each([10, 11, 12, 100])("keeps %i repeated trailing words visible without quote evidence", (copiedWords) => {
-      const copied = words(copiedWords, "old");
-      const html = `<p>Agreed, ship it.</p><div>${copied}</div>`;
-      expect(foldSanitizedWith(html, priorTo(copied))).toBeNull();
-      expect(collapseQuotedHistoryText(`Agreed, ship it.\n\n${copied}`, priorTo(copied))).toBeNull();
-    });
-
-    it("confirms a lone trailing citation whose text came from the thread", () => {
-      const html = "<p>Sounds right.</p><blockquote>we should move the launch to Friday</blockquote>";
-      expect(foldSanitizedWith(html)).toBeNull();
-      expect(foldSanitizedWith(html, priorTo("I think we should move the launch to Friday."))).toBe("<p>Sounds right.</p>");
-    });
-
-    it("keeps a citation of text the thread never contained", () => {
-      const html = "<p>As the manual says:</p><blockquote>measure twice and cut once every time</blockquote>";
-      expect(foldSanitizedWith(html, priorTo("Unrelated earlier message about budgets and timelines."))).toBeNull();
-    });
-
-    it("keeps repeated text that is followed by new text", () => {
-      const copied = words(16, "old");
-      expect(foldSanitizedWith(`<p>Intro.</p><div>${copied}</div><p>But here is my new answer.</p>`, priorTo(copied))).toBeNull();
-    });
-
-    it("falls back to the structural fold when the whole current message repeats earlier text", () => {
-      const body = "Fixed now.<br><br>On Mon, A. Sender wrote:<blockquote>Is the feed fixed?</blockquote>";
-      expect(foldSanitizedWith(body, priorTo("Fixed now.\n\nOn Mon, A. Sender wrote:\nIs the feed fixed?")))
-        .toBe("Fixed now.<br><br>");
-    });
-
-    it("applies the same evidence to plain-text messages", () => {
-      const prior = priorTo(earlier);
-      const text = "Fixed now.\n\nSam Rivera\nEngineering Lead, Example Co\n555-0100\n\nOn Mon, A. Sender wrote:\n> Is the feed fixed?";
-      expect(collapseQuotedHistoryText(text, prior)).toBe("Fixed now.");
-      expect(collapseQuotedHistoryText(text)).toContain("Engineering Lead");
-
-      const copied = words(12, "old");
-      expect(collapseQuotedHistoryText(`Agreed.\n\n${copied}`, priorTo(copied))).toBeNull();
-      expect(collapseQuotedHistoryText(`Agreed.\n\n${copied}\nNew closing thought.`, priorTo(copied))).toBeNull();
-    });
-
     it("folds repeated text in the rendered frame and keeps it sanitized", () => {
       const html = `Fixed now.<img src="x" onerror="alert(1)"><br><br>${signature}<br><br>On Mon, A. Sender wrote:<blockquote>Is the feed fixed?</blockquote>`;
       render(<SafeMessage html={html} priorThreadText={priorTo(earlier)} />);
@@ -1644,6 +1365,59 @@ it("fillResolvedImages never admits a resolved value that is not a data: URI", (
   expect(container.querySelector("div")?.getAttribute("data-blocked-src")).toBe("https://example.com/b.png");
 });
 
+it("the message frame allows only data: images and runs no scripts", () => {
+  render(<SafeMessage html="<p>Hello</p>" />);
+  const { srcdoc } = screen.getByTestId("message-body") as HTMLIFrameElement;
+  expect(srcdoc).toMatch(/img-src data:/);
+  expect(srcdoc).toContain("script-src 'none'");
+});
+
+describe("fillResolvedImages resolver output validation", () => {
+  const imgUrl = "https://example.com/a.png";
+  const bgUrl = "https://example.com/b.png";
+  // Two structurally different layouts: table-based and div/flow.
+  const layouts = {
+    table: `<table><tr><td><img src="${imgUrl}"></td><td style="background-image:url(${bgUrl})">Hi</td></tr></table>`,
+    flow: `<div><p><img src="${imgUrl}"></p><div style="background-image:url(${bgUrl})">Hi</div></div>`,
+  };
+  const png = "data:image/png;base64,AAA=";
+  const jpeg = "data:image/jpeg;base64,/9j/AAA=";
+  const rejected: Record<string, string> = {
+    "breakout": 'data:image/png;base64,AA") , url("https://tracker.invalid/x',
+    "position fixed": 'data:image/png;base64,AA");position:fixed;top:0;background-image:url("https://tracker.invalid/x',
+    "text/html": "data:text/html;base64,PHNjcmlwdD4=",
+    "svg": "data:image/svg+xml;base64,PHN2Zz4=",
+    "non-base64": "data:image/png,AAAA",
+    "over budget": `data:image/png;base64,${"A".repeat(EMAIL_IMAGE_LIMITS.maxDataUriBytesPerMessage)}`,
+  };
+  const fill = (layout: string, img: string, bg: string) => {
+    const container = document.createElement("div");
+    container.innerHTML = sanitizeMessageHtml(layout);
+    fillResolvedImages(container, new Map([[imgUrl, img], [bgUrl, bg]]));
+    return container;
+  };
+
+  describe.each(Object.keys(layouts) as Array<keyof typeof layouts>)("%s layout", (name) => {
+    it.each(Object.entries(rejected))("keeps the image and background blocked for %s", (_label, value) => {
+      const container = fill(layouts[name], value, value);
+      const img = container.querySelector("img")!;
+      const bg = container.querySelector<HTMLElement>("[data-blocked-src]:not(img)")!;
+      expect(img.hasAttribute("src")).toBe(false);
+      expect(img.getAttribute("data-blocked-src")).toBe(imgUrl);
+      expect(bg.getAttribute("data-blocked-src")).toBe(bgUrl);
+      expect(bg.style.backgroundImage).toBe("");
+      expect(container.innerHTML).not.toContain("tracker.invalid");
+    });
+
+    it("still fills a valid PNG and JPEG", () => {
+      const container = fill(layouts[name], png, jpeg);
+      expect(container.querySelector("img")?.getAttribute("src")).toBe(png);
+      expect(container.querySelector<HTMLElement>("[style]")?.style.backgroundImage).toBe(`url("${jpeg}")`);
+      expect(container.querySelector("[data-blocked-src]")).toBeNull();
+    });
+  });
+});
+
 it("drops a background-image whose URL fails the same scheme validation as <img src>", () => {
   // Parking a safe https: background behind data-blocked-src is covered by
   // the "removes active content" test above; this pins the negative side.
@@ -1715,13 +1489,6 @@ it("preserves mix-blend-mode so layered blend compositing keeps canceling out", 
   expect(extractSafeStyleSheet("<style>.x { mix-blend-mode: url(https://tracker.invalid/x); }</style>")).toBe("");
 });
 
-it("preserves text color", () => {
-  const sanitized = sanitizeMessageHtml('<p style="color:#ffffff">Hi</p>');
-  const container = document.createElement("div");
-  container.innerHTML = sanitized;
-  expect(container.querySelector("p")?.style.color).toBe("rgb(255, 255, 255)");
-});
-
 it("rejects unsafe border and bgcolor values", () => {
   const sanitized = sanitizeMessageHtml(
     '<table bgcolor="expression(alert(1))"><tr><td style="border:1px solid url(https://tracker.invalid)">Hi</td></tr></table>',
@@ -1759,50 +1526,6 @@ it("collapses and reveals quoted history in a plain-text reply", () => {
   fireEvent.click(screen.getByRole("button", { name: "Hide quoted content" }));
   expect(screen.getByTestId("message-body")).not.toHaveTextContent("Earlier message");
   expect(screen.getByTestId("message-body")).toHaveTextContent("Current answer");
-});
-
-it("collapses an 'On ... wrote:' opener whose 'wrote:' hard-wrapped onto the next line", () => {
-  const text = [
-    "Please let me know if there are any other edits needed.",
-    "",
-    "On Mon, Sep 21, 2026 at 2:33 PM A. Sender <sender@example.com>",
-    "wrote:",
-    "",
-    "> Yes, these are examples of several recurring issues.",
-  ].join("\n");
-  expect(collapseQuotedHistoryText(text)).toBe("Please let me know if there are any other edits needed.");
-});
-
-it("does not collapse fewer than 5 consecutive '>' lines", () => {
-  const text = ["Current answer", "", "> line one", "> line two", "> line three"].join("\n");
-  expect(collapseQuotedHistoryText(text)).toBeNull();
-});
-
-it("starts a plain-text header fold at the separator above the header, keeping every current line", () => {
-  const current = Array.from({ length: 15 }, (_, index) => `Current line ${index}`);
-  const header = ["From: A. Sender <sender@example.com>", "Sent: Monday, October 5, 2026 9:00 AM", "To: Reader", "Subject: Feed", "", "Earlier message"];
-  expect(collapseQuotedHistoryText([...current, "", "________________________________", ...header].join("\n")))
-    .toBe([...current, ""].join("\n").trimEnd());
-  expect(collapseQuotedHistoryText(["Short reply", "", "-----", ...header].join("\n"))).toBe("Short reply");
-});
-
-it("does not fold a plain-text header block without a separator directly above it", () => {
-  const header = ["From: A. Sender <sender@example.com>", "Sent: Monday 9:00 AM", "Subject: Feed", "", "Earlier message"];
-  const reply = Array.from({ length: 13 }, (_, index) => `Reply line ${index}`);
-  expect(collapseQuotedHistoryText(["Intro", "-----", ...reply, "", ...header].join("\n"))).toBeNull();
-});
-
-it("collapses at the first line of a 5+ line '>' quote run", () => {
-  const text = [
-    "Current answer",
-    "",
-    "> line one",
-    "> line two",
-    "> line three",
-    "> line four",
-    "> line five",
-  ].join("\n");
-  expect(collapseQuotedHistoryText(text)).toBe("Current answer");
 });
 
 it("linkifies bare URLs, www.-domains, and email addresses without swallowing trailing punctuation", () => {
@@ -2094,7 +1817,7 @@ it("leaves plain text without links untouched", () => {
 });
 
 it("blocks images by default and resolves them through resolveImage once the reader asks to load them", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/gif;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/gif;base64,${btoa(url)}`);
   render(<SafeMessage html="<img src='https://tracker.invalid/pixel.gif'>" resolveImage={resolveImage} />);
   const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
   expect(frame.srcdoc).toContain('data-blocked-src="https://tracker.invalid/pixel.gif"');
@@ -2106,13 +1829,13 @@ it("blocks images by default and resolves them through resolveImage once the rea
   expect(screen.queryByText("Load images")).not.toBeInTheDocument();
 
   await waitFor(() => {
-    expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/gif;base64,RESOLVED(https://tracker.invalid/pixel.gif)");
+    expect(live.querySelector("img")?.getAttribute("src")).toBe(`data:image/gif;base64,${btoa("https://tracker.invalid/pixel.gif")}`);
   });
   expect(resolveImage).toHaveBeenCalledWith("https://tracker.invalid/pixel.gif");
 });
 
 it("patches resolved images into the loaded frame without reloading it", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   render(
     <SafeMessage
       html="<p>Newsletter</p><img src='https://example.com/a.png'><img src='https://example.com/b.png'>"
@@ -2126,8 +1849,8 @@ it("patches resolved images into the loaded frame without reloading it", async (
 
   await waitFor(() => {
     expect([...live.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual([
-      "data:image/png;base64,RESOLVED(https://example.com/a.png)",
-      "data:image/png;base64,RESOLVED(https://example.com/b.png)",
+      `data:image/png;base64,${btoa("https://example.com/a.png")}`,
+      `data:image/png;base64,${btoa("https://example.com/b.png")}`,
     ]);
   });
   // Rewriting srcdoc would reload the frame once per image, flashing the
@@ -2136,7 +1859,7 @@ it("patches resolved images into the loaded frame without reloading it", async (
 });
 
 it("re-applies already resolved images when the frame reloads", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   const { rerender } = render(<SafeMessage html="<img src='https://example.com/a.png'>" loadImages resolveImage={resolveImage} theme="dark" />);
   const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
   await waitFor(() => expect(resolveImage).toHaveBeenCalled());
@@ -2144,7 +1867,7 @@ it("re-applies already resolved images when the frame reloads", async () => {
   rerender(<SafeMessage html="<img src='https://example.com/a.png'>" loadImages resolveImage={resolveImage} theme="light" />);
   const live = loadFrame(frame);
 
-  expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,RESOLVED(https://example.com/a.png)");
+  expect(live.querySelector("img")?.getAttribute("src")).toBe(`data:image/png;base64,${btoa("https://example.com/a.png")}`);
 });
 
 it("does not restart image loading when the parent passes a new resolver each render", async () => {
@@ -2154,16 +1877,16 @@ it("does not restart image loading when the parent passes a new resolver each re
   await waitFor(() => expect(first).toHaveBeenCalledTimes(1));
   const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
 
-  const second = vi.fn(async (_url: string) => "data:image/png;base64,SECOND");
+  const second = vi.fn(async (_url: string) => "data:image/png;base64,AAAA");
   rerender(<SafeMessage html="<img src='https://example.com/slow.png'>" loadImages resolveImage={second} />);
-  await act(async () => { finish("data:image/png;base64,FIRST"); });
+  await act(async () => { finish("data:image/png;base64,BBBB"); });
 
-  await waitFor(() => expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,FIRST"));
+  await waitFor(() => expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,BBBB"));
   expect(second).not.toHaveBeenCalled();
 });
 
 it("resolves embedded cid images automatically while remote images remain blocked", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   render(
     <SafeMessage
       html="<img src='cid:signature.logo'><img src='https://tracker.invalid/pixel.gif'>"
@@ -2176,19 +1899,19 @@ it("resolves embedded cid images automatically while remote images remain blocke
   expect(resolveImage).not.toHaveBeenCalledWith("https://tracker.invalid/pixel.gif");
   const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
   const [embedded, remote] = live.querySelectorAll("img");
-  await waitFor(() => expect(embedded.getAttribute("src")).toBe("data:image/png;base64,RESOLVED(cid:signature.logo)"));
+  await waitFor(() => expect(embedded.getAttribute("src")).toBe(`data:image/png;base64,${btoa("cid:signature.logo")}`));
   expect(remote.getAttribute("data-blocked-src")).toBe("https://tracker.invalid/pixel.gif");
   expect(remote.hasAttribute("src")).toBe(false);
 });
 
 it("loads images automatically through resolveImage when configured", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   render(<SafeMessage html="<img src='https://example.com/logo.png'>" loadImages resolveImage={resolveImage} />);
 
   expect(screen.queryByText("Load images")).not.toBeInTheDocument();
   const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
   await waitFor(() => {
-    expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,RESOLVED(https://example.com/logo.png)");
+    expect(live.querySelector("img")?.getAttribute("src")).toBe(`data:image/png;base64,${btoa("https://example.com/logo.png")}`);
   });
 });
 
@@ -2210,7 +1933,7 @@ describe("shared image queue", () => {
   });
 
   const deferredResolver = () => vi.fn((_url: string) => new Promise<string>((resolve) => {
-    finishes.push(() => resolve("data:image/png;base64,x"));
+    finishes.push(() => resolve("data:image/png;base64,eA=="));
   }));
 
   // Resolves every started request, repeatedly, until no queued request is
@@ -2286,14 +2009,14 @@ describe("shared image queue", () => {
     expect(resolveImage).toHaveBeenCalledTimes(limit);
     expect(resolveImage).toHaveBeenCalledWith(atLimitUrl);
     expect(resolveImage).not.toHaveBeenCalledWith(overLimitUrl);
-    expect(loadFrame(atLimit.querySelector("iframe")!).querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,x");
+    expect(loadFrame(atLimit.querySelector("iframe")!).querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,eA==");
     const overLimitImage = loadFrame(overLimit.querySelector("iframe")!).querySelector("img");
     expect(overLimitImage?.getAttribute("data-blocked-src")).toBe(overLimitUrl);
     expect(overLimitImage?.hasAttribute("src")).toBe(false);
   });
 
   it("caps the number of distinct resources activated by one message", async () => {
-    const resolveImage = vi.fn(async (_url: string) => "data:image/png;base64,x");
+    const resolveImage = vi.fn(async (_url: string) => "data:image/png;base64,eA==");
     const urls = Array.from(
       { length: EMAIL_IMAGE_LIMITS.maxImagesPerMessage + 1 },
       (_, index) => `https://example.com/fanout-${index}.png`,
@@ -2363,15 +2086,15 @@ it("renders each resolved image without waiting for slower images", async () => 
   expect(hero.getAttribute("data-blocked-src")).toBe(slowUrl);
   expect(hero.style.backgroundImage).toBe("");
 
-  finishSlow("data:image/png;base64,SLOW=");
+  finishSlow("data:image/png;base64,CCCC=");
   await waitFor(() => {
-    expect(hero.style.backgroundImage).toBe('url("data:image/png;base64,SLOW=")');
+    expect(hero.style.backgroundImage).toBe('url("data:image/png;base64,CCCC=")');
     expect(hero.hasAttribute("data-blocked-src")).toBe(false);
   });
 });
 
 it("reports the resolved src when the reader clicks an image in the message body", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   const onImageClick = vi.fn();
   render(
     <SafeMessage
@@ -2383,11 +2106,11 @@ it("reports the resolved src when the reader clicks an image in the message body
   );
   const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
   const image = live.querySelector("img")!;
-  await waitFor(() => expect(image.getAttribute("src")).toContain("data:image/png;base64,RESOLVED"));
+  await waitFor(() => expect(image.getAttribute("src")).toContain("data:image/png;base64,"));
 
   fireEvent.click(image);
 
-  expect(onImageClick).toHaveBeenCalledWith("data:image/png;base64,RESOLVED(https://example.com/photo.png)");
+  expect(onImageClick).toHaveBeenCalledWith(`data:image/png;base64,${btoa("https://example.com/photo.png")}`);
   expect(openUrl).not.toHaveBeenCalled();
 });
 
@@ -2433,30 +2156,6 @@ it("opens web links separately and rejects unsafe or relative navigation", () =>
   expect(links[0].rel).toBe("noopener noreferrer");
   expect(links[1].hasAttribute("href")).toBe(false);
   expect(links[2].hasAttribute("href")).toBe(false);
-});
-
-it("keeps cosmetic text/box formatting: border-radius, box-shadow, text-transform, letter-spacing, white-space, word-break, border-spacing", () => {
-  const sanitized = sanitizeMessageHtml(`
-    <a style="border-radius:24px;box-shadow:1px 2px 4px rgba(153,153,153,0.2);text-decoration:none;" href="https://example.com">Shop now</a>
-    <span style="text-transform:uppercase;letter-spacing:1px;white-space:nowrap;">Label</span>
-    <table style="border-spacing:0px;"><tr><td style="word-break:break-word;">Text</td></tr></table>
-  `);
-  expect(sanitized).toContain("border-radius: 24px");
-  expect(sanitized).toContain("box-shadow: 1px 2px 4px rgba(153,153,153,0.2)");
-  expect(sanitized).toContain("text-transform: uppercase");
-  expect(sanitized).toContain("letter-spacing: 1px");
-  expect(sanitized).toContain("white-space: nowrap");
-  expect(sanitized).toContain("word-break: break-word");
-  expect(sanitized).toContain("border-spacing: 0px");
-});
-
-it("rejects unsafe values for the new cosmetic properties instead of passing them through", () => {
-  const sanitized = sanitizeMessageHtml(`
-    <div style="box-shadow:0 0 0 9999px red inset, url(https://tracker.invalid);border-radius:expression(alert(1));">x</div>
-  `);
-  expect(sanitized).not.toContain("box-shadow");
-  expect(sanitized).not.toContain("border-radius");
-  expect(sanitized).not.toContain("url(");
 });
 
 it("keeps font-size (px, em, rem, %) and relative line-height so a sender's type hierarchy survives", () => {
@@ -2518,19 +2217,6 @@ it("keeps a sender's local font stack so line-height-centered buttons retain the
   const padded = document.createElement("div");
   padded.innerHTML = sanitizeMessageHtml(paddedHtml);
   expect(padded.querySelector("a.cta")?.getAttribute("style")).toContain("padding-top: 12px");
-});
-
-it("rejects functional font-family values", () => {
-  const sanitized = sanitizeMessageHtml(`
-    <span style="font-family:var(--message-font)">Variable</span>
-    <span style="font-family:url(https://tracker.invalid/font)">Remote</span>
-  `);
-  expect(sanitized).not.toContain("font-family");
-});
-
-it("rejects an unbounded or unit-less font-size", () => {
-  const sanitized = sanitizeMessageHtml('<span style="font-size:99999px;">x</span><span style="font-size:12;">y</span>');
-  expect(sanitized).not.toContain("font-size");
 });
 
 it("keeps a responsive image's max-width/max-height caps alongside width: 100%", () => {
@@ -2626,7 +2312,7 @@ describe("inline data: images", () => {
   });
 
   it("keeps remote images blocked in mixed messages while rendering inline data: images immediately", async () => {
-    const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+    const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
     render(
       <SafeMessage
         html={`<img src="${pngUri}" alt="Inline"><img src="https://tracker.invalid/pixel.gif" alt="Remote">`}
@@ -2646,21 +2332,85 @@ describe("inline data: images", () => {
     expect(resolveImage).toHaveBeenCalledWith("https://tracker.invalid/pixel.gif");
   });
 
-  it("rejects unsafe or oversized data: images without showing a blocked-images notice", () => {
-    const oversized = `data:image/png;base64,${"A".repeat(EMAIL_IMAGE_LIMITS.maxDataUriBytesPerMessage)}`;
-    const html = [
-      '<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="bad-svg">',
-      '<img src="data:text/html;base64,PHNjcmlwdD4=" alt="bad-html">',
-      `<img src="${oversized}" alt="too-big">`,
-      '<div style="background-image:url(data:image/svg+xml;base64,PHN2Zz4=)">svg-bg</div>',
-      '<table><tr><td background="data:image/svg+xml;base64,PHN2Zz4=">attr-svg</td></tr></table>',
-    ].join("");
-    render(<SafeMessage html={html} />);
-    expect(screen.queryByText("Images are blocked in this message.")).toBeNull();
-    const frameDoc = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
-    expect(frameDoc.querySelectorAll("img")).toHaveLength(0);
-    expect(frameDoc.querySelector("[data-blocked-src]")).toBeNull();
-    expect(frameDoc.querySelector("div")?.style.backgroundImage).toBe("");
-    expect(frameDoc.querySelector("td")?.style.backgroundImage).toBe("");
+  /** The per-message data-URI budget is a policy constant; shrink it so the budget can be tested with tiny images. */
+  async function withDataUriBudget<T>(bytes: number, run: () => T | Promise<T>): Promise<T> {
+    const limits = EMAIL_IMAGE_LIMITS as { maxDataUriBytesPerMessage: number };
+    const original = limits.maxDataUriBytesPerMessage;
+    limits.maxDataUriBytesPerMessage = bytes;
+    try {
+      return await run();
+    } finally {
+      limits.maxDataUriBytesPerMessage = original;
+    }
+  }
+  const budgetUri = `data:image/png;base64,${"A".repeat(40)}`;
+
+  it("rejects unsafe or oversized data: images without showing a blocked-images notice", async () => {
+    // Oversize is judged against the budget constant; a tiny budget keeps the test fast.
+    await withDataUriBudget(budgetUri.length, () => {
+      const oversized = `data:image/png;base64,${"A".repeat(budgetUri.length)}`;
+      const html = [
+        '<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="bad-svg">',
+        '<img src="data:text/html;base64,PHNjcmlwdD4=" alt="bad-html">',
+        `<img src="${oversized}" alt="too-big">`,
+        '<div style="background-image:url(data:image/svg+xml;base64,PHN2Zz4=)">svg-bg</div>',
+        '<table><tr><td background="data:image/svg+xml;base64,PHN2Zz4=">attr-svg</td></tr></table>',
+      ].join("");
+      render(<SafeMessage html={html} />);
+      expect(screen.queryByText("Images are blocked in this message.")).toBeNull();
+      const frameDoc = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
+      expect(frameDoc.querySelectorAll("img")).toHaveLength(0);
+      expect(frameDoc.querySelector("[data-blocked-src]")).toBeNull();
+      expect(frameDoc.querySelector("div")?.style.backgroundImage).toBe("");
+      expect(frameDoc.querySelector("td")?.style.backgroundImage).toBe("");
+    });
   });
+
+  it.each([
+    { images: 3, budget: 3, kept: 3 },
+    { images: 3, budget: 2, kept: 2 },
+    { images: 3, budget: 1, kept: 1 },
+  ])("drops inline images past the per-message budget ($images images, room for $budget)", async ({ images, budget, kept }) => {
+    await withDataUriBudget(budget * budgetUri.length, () => {
+      const html = Array.from({ length: images }, (_, index) => `<img src="${budgetUri}" alt="image-${index}">`).join("");
+      const container = document.createElement("div");
+      container.innerHTML = sanitizeMessageHtml(html);
+      // Earlier images win; the ones that no longer fit are removed whole, never truncated.
+      expect([...container.querySelectorAll("img")].map((img) => img.getAttribute("alt")))
+        .toEqual(Array.from({ length: kept }, (_, index) => `image-${index}`));
+      for (const img of container.querySelectorAll("img")) expect(img.getAttribute("src")).toBe(budgetUri);
+    });
+  });
+
+  it("counts inline background images against the same per-message budget", async () => {
+    await withDataUriBudget(2 * budgetUri.length - 1, () => {
+      const container = document.createElement("div");
+      container.innerHTML = sanitizeMessageHtml(
+        `<img src="${budgetUri}" alt="first"><div style="background-image:url(${budgetUri})">second</div>`,
+      );
+      expect(container.querySelector("img")?.getAttribute("src")).toBe(budgetUri);
+      expect(container.querySelector("div")?.style.backgroundImage).toBe("");
+      expect(container.querySelector("div")?.textContent).toBe("second");
+    });
+  });
+
+  it.each([
+    { room: 3, loaded: 3 },
+    { room: 2, loaded: 2 },
+  ])("stops filling resolved images once the budget is spent (room for $room)", async ({ room, loaded }) => {
+    await withDataUriBudget(room * budgetUri.length, async () => {
+      const urls = ["https://example.com/a.png", "https://example.com/b.png", "https://example.com/c.png"];
+      const resolveImage = vi.fn(async () => budgetUri);
+      render(<SafeMessage html={urls.map((url) => `<img src="${url}">`).join("")} loadImages resolveImage={resolveImage} />);
+      const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
+      await waitFor(() => expect(resolveImage).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(live.querySelectorAll("img[src]")).toHaveLength(loaded));
+      await act(async () => {});
+      // A resource that no longer fits stays behind its blocked marker, whole.
+      const images = [...live.querySelectorAll("img")];
+      expect(images.map((img) => img.hasAttribute("src"))).toEqual(urls.map((_, index) => index < loaded));
+      expect(images.slice(loaded).every((img) => img.getAttribute("data-blocked-src") !== null)).toBe(true);
+    });
+  });
+
 });

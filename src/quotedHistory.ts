@@ -199,8 +199,8 @@ function headerClusterScore(lines: Line[], index: number): number {
     block.push(lines[next].text.trim());
   }
   const fields = new Set(block.map((line) => line.match(headerField)?.[1].toLowerCase()).filter(Boolean));
-  if (!fields.has("from") || fields.size < 3 || !emailOrTimestamp.test(block.join(" "))) return 0;
-  const complete = fields.size >= 4 && (fields.has("sent") || fields.has("date"));
+  if (!fields.has("from") || fields.size < LIMITS.minHeaderClusterFields || !emailOrTimestamp.test(block.join(" "))) return 0;
+  const complete = fields.size >= LIMITS.completeHeaderClusterFields && (fields.has("sent") || fields.has("date"));
   return complete ? SCORE.completeHeaderCluster : SCORE.headerCluster;
 }
 
@@ -515,7 +515,7 @@ function structuralTextCut(lines: string[]): number {
       block.push(lines[next].trim());
     }
     const fields = new Set(block.map((line) => line.match(headerField)?.[1].toLowerCase()).filter(Boolean));
-    if (!fields.has("from") || fields.size < 3 || !emailOrTimestamp.test(block.join(" "))
+    if (!fields.has("from") || fields.size < LIMITS.minHeaderClusterFields || !emailOrTimestamp.test(block.join(" "))
       || !hasMeaningfulQuoteContent(plainLines, index + 1)) continue;
     let separator = index - 1;
     while (separator >= 0 && !lines[separator].trim()) separator--;

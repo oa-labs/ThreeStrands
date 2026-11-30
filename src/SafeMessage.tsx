@@ -555,16 +555,19 @@ export function extractBlockedImageUrls(html: string): string[] {
  * Fills resolved images into an already-parsed document (the live message
  * frame) in place. Patching the loaded frame instead of rebuilding its
  * `srcdoc` means each arriving image no longer reloads the whole frame,
- * which flashed the content and reset scrolling and selection. Only `data:`
- * URIs produced by the native proxy/attachment reader are admitted, the
- * same values the frame's `img-src data:` CSP already allowed.
+ * which flashed the content and reset scrolling and selection. Only inline
+ * raster base64 `data:` URIs (see parseInlineRasterDataUri) are admitted.
  */
 export function fillResolvedImages(root: ParentNode, resolved: ReadonlyMap<string, string>): void {
   if (resolved.size === 0) return;
   root.querySelectorAll<HTMLElement>(`[${blockedSrcAttr}]`).forEach((element) => {
     const url = element.getAttribute(blockedSrcAttr);
-    const dataUri = url ? resolved.get(url) : undefined;
-    if (!dataUri || !/^data:/i.test(dataUri)) return;
+    const candidate = url ? resolved.get(url) : undefined;
+    // The resolver is trusted, but its string shape is not: only an inline
+    // raster base64 data URI within the shared budget is admitted. Anything
+    // else leaves the image blocked, as if the proxy had failed.
+    const dataUri = candidate === undefined ? null : parseInlineRasterDataUri(candidate);
+    if (!dataUri) return;
     element.removeAttribute(blockedSrcAttr);
     if (element.tagName.toLowerCase() === "img") {
       element.setAttribute("src", dataUri);

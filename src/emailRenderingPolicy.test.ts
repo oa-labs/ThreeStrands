@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMAIL_ZOOM, parseEmailZoom, EMAIL_MINIMUM_FONT_SIZE, parseEmailMinimumFontSize, EMAIL_TEXT_COLORS, parseEmailTextColors, belowMinimumContrast, isDeliberatelyHiddenText, EMAIL_CSS_LIMITS, EMAIL_IMAGE_LIMITS, parseInlineRasterDataUri, preservedImageMinWidth, declaredImageAspectRatio, emailFrameHeight, sanitizeCssDeclaration, sanitizeHtmlCellPadding, sanitizeHtmlDimension, sanitizeHtmlFontSize, EMAIL_LEGACY_FONT_SIZE } from "./emailRenderingPolicy";
+import { EMAIL_ZOOM, parseEmailZoom, EMAIL_MINIMUM_FONT_SIZE, parseEmailMinimumFontSize, EMAIL_TEXT_COLORS, parseEmailTextColors, belowMinimumContrast, isDeliberatelyHiddenText, EMAIL_CSS_LIMITS, EMAIL_IMAGE_LIMITS, parseInlineRasterDataUri, preservedImageMinWidth, declaredImageAspectRatio, emailFrameHeight, sanitizeCssDeclaration, sanitizeHtmlCellPadding, sanitizeHtmlDimension, sanitizeHtmlFontSize, EMAIL_LEGACY_FONT_SIZE, safeStyleProperties } from "./emailRenderingPolicy";
 
 describe("email rendering numeric policy", () => {
   it("validates email zoom at both bounds without clamping or accepting CSS", () => {
@@ -439,5 +439,148 @@ describe("inline raster data URI policy", () => {
     ]) {
       expect(parseInlineRasterDataUri(value), value).toBeNull();
     }
+  });
+});
+
+describe("allowed CSS values", () => {
+  // Rows moved from the SafeMessage sanitizer tests: the value grammar is
+  // owned here, and SafeMessage keeps only the wiring checks.
+  it.each([
+    ["border-radius", "24px"],
+    ["box-shadow", "1px 2px 4px rgba(153,153,153,0.2)"],
+    ["text-decoration", "none"],
+    ["text-transform", "uppercase"],
+    ["letter-spacing", "1px"],
+    ["white-space", "nowrap"],
+    ["word-break", "break-word"],
+    ["border-spacing", "0px"],
+    ["color", "#ffffff"],
+    ["font-family", "arial, helvetica, sans-serif"],
+  ])("keeps %s: %s", (property, value) => {
+    expect(sanitizeCssDeclaration(property, value)).toBe(value);
+  });
+
+  it.each([
+    ["box-shadow", "0 0 0 9999px red inset, url(https://tracker.invalid)"],
+    ["border-radius", "expression(alert(1))"],
+    ["font-family", "var(--message-font)"],
+    ["font-family", "url(https://tracker.invalid/font)"],
+    ["font-size", "99999px"],
+    ["font-size", "12"],
+    ["border", "1px solid url(https://tracker.invalid)"],
+  ])("rejects %s: %s", (property, value) => {
+    expect(sanitizeCssDeclaration(property, value)).toBeNull();
+  });
+
+  // The `url(` check in sanitizeCssDeclaration does not see CSS escapes
+  // (`u\72l(`), so each property's own validator is the guard. Every allowed
+  // property must reject every hostile value, bare or beside a plausible one.
+  const hostile = [
+    "url(https://tracker.invalid/x)",
+    "URL( https://tracker.invalid/x )",
+    String.raw`u\72l(https://tracker.invalid/x)`,
+    String.raw`\75rl(https://tracker.invalid/x)`,
+    "expression(alert(1))",
+    "var(--sender-value)",
+    "attr(data-x)",
+    "image-set(url(https://tracker.invalid/x) 1x)",
+    "image-set('https://tracker.invalid/x' 1x)",
+    ";position:fixed",
+    "red;position:fixed",
+    "0;position:fixed",
+    "</style><script>alert(1)</script>",
+    "calc(100% - 10px)",
+    "calc(1px + 1px)",
+    "env(safe-area-inset-top)",
+  ];
+  const companions = ["", "0 ", "red ", "solid ", "none ", "1px solid "];
+
+  it("covers every allowed property", () => {
+    expect(safeStyleProperties.length).toBeGreaterThan(80);
+  });
+
+  it.each(safeStyleProperties)("rejects every hostile value for %s", (property) => {
+    const accepted: string[] = [];
+    for (const value of hostile) {
+      for (const companion of companions) {
+        for (const candidate of [`${companion}${value}`, `${value} ${companion}0`.trim()]) {
+          if (sanitizeCssDeclaration(property, candidate) !== null) accepted.push(candidate);
+        }
+      }
+    }
+    expect(accepted).toEqual([]);
+  });
+
+  it("keeps relative font sizes up to the relative font-size limit", () => {
+    const limit = EMAIL_CSS_LIMITS.maxFontSizeRelative;
+    for (const unit of ["em", "rem"]) {
+      expect(sanitizeCssDeclaration("font-size", `${limit - 1}${unit}`)).toBe(`${limit - 1}${unit}`);
+      expect(sanitizeCssDeclaration("font-size", `${limit}${unit}`)).toBe(`${limit}${unit}`);
+      expect(sanitizeCssDeclaration("font-size", `${limit + 1}${unit}`)).toBeNull();
+      expect(sanitizeCssDeclaration("font", `${limit}${unit} Arial`)).toBe(`${limit}${unit} arial`);
+      expect(sanitizeCssDeclaration("font", `${limit + 1}${unit} Arial`)).toBeNull();
+    }
+  });
+
+  it("applies the relative-length limit to rem as well as em", () => {
+    const limit = EMAIL_CSS_LIMITS.maxRelativeLength;
+    for (const unit of ["em", "rem"]) {
+      expect(sanitizeCssDeclaration("padding", `${limit - 1}${unit}`)).toBe(`${limit - 1}${unit}`);
+      expect(sanitizeCssDeclaration("padding", `${limit}${unit}`)).toBe(`${limit}${unit}`);
+      expect(sanitizeCssDeclaration("padding", `${limit + 1}${unit}`)).toBeNull();
+    }
+  });
+
+  it("keeps CSS percentages below and at the percentage limit", () => {
+    const limit = EMAIL_CSS_LIMITS.maxPercentage;
+    expect(sanitizeCssDeclaration("width", `${limit - 1}%`)).toBe(`${limit - 1}%`);
+    expect(sanitizeCssDeclaration("width", `${limit}%`)).toBe(`${limit}%`);
+    expect(sanitizeCssDeclaration("width", `${limit + 1}%`)).toBeNull();
+  });
+
+  it("bounds font sizes in px and percent below, at, and above their limits", () => {
+    const { maxFontSizePx, maxFontSizePercentage } = EMAIL_CSS_LIMITS;
+    expect(sanitizeCssDeclaration("font-size", `${maxFontSizePx - 1}px`)).toBe(`${maxFontSizePx - 1}px`);
+    expect(sanitizeCssDeclaration("font-size", `${maxFontSizePx}px`)).toBe(`${maxFontSizePx}px`);
+    expect(sanitizeCssDeclaration("font-size", `${maxFontSizePx + 1}px`)).toBeNull();
+    expect(sanitizeCssDeclaration("font-size", `${maxFontSizePercentage - 1}%`)).toBe(`${maxFontSizePercentage - 1}%`);
+    expect(sanitizeCssDeclaration("font-size", `${maxFontSizePercentage}%`)).toBe(`${maxFontSizePercentage}%`);
+    expect(sanitizeCssDeclaration("font-size", `${maxFontSizePercentage + 1}%`)).toBeNull();
+  });
+
+  it.each([
+    ["line-height", EMAIL_CSS_LIMITS.maxLineHeightUnitless],
+    ["flex-grow", EMAIL_CSS_LIMITS.maxUnitlessFactor],
+    ["flex-shrink", EMAIL_CSS_LIMITS.maxUnitlessFactor],
+    ["opacity", EMAIL_CSS_LIMITS.maxOpacity],
+  ])("bounds the unitless %s below, at, and above its limit", (property, limit) => {
+    expect(sanitizeCssDeclaration(property, String(limit - 1))).toBe(String(limit - 1));
+    expect(sanitizeCssDeclaration(property, String(limit))).toBe(String(limit));
+    // One past the limit; opacity's limit is 1, so use a fraction of it too.
+    expect(sanitizeCssDeclaration(property, String(limit + 1))).toBeNull();
+    expect(sanitizeCssDeclaration(property, String(limit + 0.5))).toBeNull();
+    expect(sanitizeCssDeclaration(property, String(limit - 0.5))).toBe(String(limit - 0.5));
+  });
+
+  it("bounds every px length in a box-shadow, positive or negative", () => {
+    const limit = EMAIL_CSS_LIMITS.maxAbsolutePx;
+    for (const sign of ["", "-"]) {
+      expect(sanitizeCssDeclaration("box-shadow", `${sign}${limit - 1}px 0px 0px red`)).toBe(`${sign}${limit - 1}px 0px 0px red`);
+      expect(sanitizeCssDeclaration("box-shadow", `${sign}${limit}px 0px 0px red`)).toBe(`${sign}${limit}px 0px 0px red`);
+      expect(sanitizeCssDeclaration("box-shadow", `${sign}${limit + 1}px 0px 0px red`)).toBeNull();
+      expect(sanitizeCssDeclaration("box-shadow", `0px 0px 0px ${sign}${limit + 1}px red`)).toBeNull();
+    }
+    expect(sanitizeCssDeclaration("box-shadow", "inset 1px 2px 3px 4px rgba(0,0,0,0.2)")).toBe("inset 1px 2px 3px 4px rgba(0,0,0,0.2)");
+  });
+
+  it("bounds a font-family value to its length limit", () => {
+    const limit = EMAIL_CSS_LIMITS.maxFontFamilyLength;
+    for (const length of [1, limit - 1, limit]) {
+      expect(sanitizeCssDeclaration("font-family", "a".repeat(length))).toBe("a".repeat(length));
+    }
+    expect(sanitizeCssDeclaration("font-family", "a".repeat(limit + 1))).toBeNull();
+    expect(sanitizeCssDeclaration("font-family", "")).toBeNull();
+    expect(sanitizeCssDeclaration("font", `14px ${"a".repeat(limit)}`)).toBe(`14px ${"a".repeat(limit)}`);
+    expect(sanitizeCssDeclaration("font", `14px ${"a".repeat(limit + 1)}`)).toBeNull();
   });
 });
