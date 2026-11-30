@@ -16,7 +16,7 @@ Expect last-successful-sync status to update after a successful connection. If t
 
 ## Google Sign-In Fails {#google-sign-in-fails}
 
-- **OAuth client missing.** Re-import the organization’s Desktop OAuth JSON or join code on this computer, or use **Change OAuth client…** to select the replacement your administrator provided. [Change a Gmail OAuth client](mail-accounts.html#change-a-gmail-oauth-client).
+- **Google setup missing.** Re-import the organization’s Desktop OAuth JSON or join code on this computer, or use **Change Google Sign-in Setup…** to select the replacement your administrator provided. [Change a Gmail OAuth client](mail-accounts.html#change-a-gmail-oauth-client).
 - **Google says the app is internal, access is blocked, or you chose the wrong account.** Sign in with the Workspace address the app was set up for. For an existing connection, use the same mailbox or calendar account. If that account is blocked, ask your administrator to check the project’s **Internal** audience and Workspace app access controls. [Google Workspace setup](google-workspace.html#create-an-internal-oauth-app).
 - **Personal Gmail asks for an OAuth client.** Go back to **Add Account** and choose **Gmail with an app password**. Google requires 2-Step Verification and may restrict app passwords for your account. If the mailbox is already connected through Gmail OAuth, [review the switch to IMAP](mail-accounts.html#switch-gmail-to-imap) before proceeding.
 - **Calendar asks for a client or needs to reconnect.** Open **Settings → Calendar Accounts**. Select the built-in client when available, or use a client supplied by your organization that has the Google Calendar API enabled. [Calendar connection options](calendar.html#connect-google-calendar).

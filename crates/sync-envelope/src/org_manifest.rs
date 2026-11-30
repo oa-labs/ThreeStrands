@@ -22,7 +22,8 @@ use crate::crypto;
 use crate::header::NONCE_LEN;
 use crate::ids::Signature;
 use crate::limits::{
-    MAX_ORG_MANIFEST_ENVELOPE_BYTES, MAX_ORG_MANIFEST_OAUTH_CLIENTS, MAX_ORG_NAME_CHARS,
+    MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_MANIFEST_ENVELOPE_BYTES, MAX_ORG_MANIFEST_OAUTH_CLIENTS,
+    MAX_ORG_NAME_CHARS,
 };
 use crate::org_code::{
     validate_google_oauth, validate_trimmed_text, OrgGoogleOAuth, ORG_ID_LEN, ORG_READ_KEY_LEN,
@@ -45,6 +46,8 @@ pub struct OrgManifest {
     pub google_oauth_clients: Vec<OrgGoogleOAuth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_verify_key: Option<ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_png: Option<ByteBuf>,
 }
 
 /// Signed envelope published at a Tier-2 organization channel's read-only source.
@@ -160,6 +163,13 @@ fn validate_manifest(manifest: &OrgManifest) -> Result<(), OrgManifestError> {
         if !seen_ids.insert(&client.client_id) {
             return Err(OrgManifestError::Malformed);
         }
+    }
+    if manifest
+        .logo_png
+        .as_ref()
+        .is_some_and(|logo| logo.len() > MAX_ORG_LOGO_PNG_BYTES)
+    {
+        return Err(OrgManifestError::LimitExceeded("organization logo size"));
     }
     if let Some(next_key) = manifest.next_verify_key.as_ref() {
         let bytes: [u8; ORG_VERIFY_KEY_LEN] = next_key
@@ -356,7 +366,25 @@ mod tests {
             org_name: "Acme Corp".to_string(),
             google_oauth_clients: vec![sample_oauth("1")],
             next_verify_key: next_verify_key.map(|k| ByteBuf::from(k.to_bytes().to_vec())),
+            logo_png: None,
         }
+    }
+
+    #[test]
+    fn signs_optional_logo_bytes_and_enforces_the_wire_limit() {
+        let org_id = [0x24; ORG_ID_LEN];
+        let key = SigningKey::from_bytes(&[0x11; 32]);
+        let mut manifest = sample_manifest(None);
+        manifest.logo_png = Some(ByteBuf::from(vec![1; MAX_ORG_LOGO_PNG_BYTES]));
+        let bytes = seal_org_manifest(&key, org_id, 1, None, &manifest).unwrap();
+        let opened = open_org_manifest(&bytes, &org_id, &key.verifying_key(), None, 0).unwrap();
+        assert_eq!(opened.manifest.logo_png, manifest.logo_png);
+
+        manifest.logo_png = Some(ByteBuf::from(vec![1; MAX_ORG_LOGO_PNG_BYTES + 1]));
+        assert_eq!(
+            seal_org_manifest(&key, org_id, 2, None, &manifest).unwrap_err(),
+            OrgManifestError::LimitExceeded("organization logo size"),
+        );
     }
 
     #[test]
@@ -381,6 +409,7 @@ mod tests {
             org_name: "Acme Corp".to_string(),
             google_oauth_clients: vec![sample_oauth("2")],
             next_verify_key: None,
+            logo_png: None,
         };
         let bytes_2 = seal_org_manifest(&key_2, org_id, 2, Some(&read_key), &manifest_2).unwrap();
         let opened_2 = open_org_manifest(

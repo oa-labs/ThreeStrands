@@ -5,6 +5,7 @@
 //! the OS keychain and is never stored in SQLite, exported in settings
 //! transfers, or replicated across devices.
 
+use super::organizations::ensure_organization;
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 
@@ -119,7 +120,7 @@ impl Database {
         client_id: &str,
         display_name: &str,
         project_id: Option<&str>,
-        org_id: Option<&str>,
+        organization: Option<(&str, &str)>,
     ) -> DbResult<GoogleOAuthClientRecord> {
         let client_id = normalize_client_id(client_id)?;
         let display_name = normalize_display_name(display_name)?;
@@ -127,13 +128,14 @@ impl Database {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
-        let org_id = org_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
+        let org_id = organization.map(|(org_id, _)| org_id);
         let now = Utc::now().to_rfc3339();
         self.with_connection(|connection| {
-            connection.execute(
+            let tx = connection.unchecked_transaction()?;
+            if let Some((org_id, org_name)) = organization {
+                ensure_organization(&tx, org_id, org_name)?;
+            }
+            tx.execute(
                 "INSERT INTO google_oauth_clients(client_id, display_name, project_id, created_at, org_id)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(client_id) DO UPDATE SET
@@ -142,13 +144,13 @@ impl Database {
                      org_id = COALESCE(excluded.org_id, google_oauth_clients.org_id)",
                 params![client_id, display_name, project_id, now, org_id],
             )?;
-            connection
-                .query_row(
-                    &format!("SELECT {CLIENT_COLUMNS} FROM google_oauth_clients WHERE client_id = ?1"),
-                    [&client_id],
-                    row_to_record,
-                )
-                .map_err(DatabaseError::from)
+            let record = tx.query_row(
+                &format!("SELECT {CLIENT_COLUMNS} FROM google_oauth_clients WHERE client_id = ?1"),
+                [&client_id],
+                row_to_record,
+            )?;
+            tx.commit()?;
+            Ok(record)
         })
     }
 

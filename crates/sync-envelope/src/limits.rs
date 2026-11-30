@@ -126,3 +126,5 @@ pub const MAX_ORG_MANIFEST_ENVELOPE_BYTES: usize = 256 * 1024;
 
 /// Most Google Desktop OAuth clients carried in a single organization manifest.
 pub const MAX_ORG_MANIFEST_OAUTH_CLIENTS: usize = 8;
+/// Maximum size of an optional PNG logo in an organization update.
+pub const MAX_ORG_LOGO_PNG_BYTES: usize = 128 * 1024;

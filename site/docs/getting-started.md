@@ -25,7 +25,7 @@ Open **Settings → Mail Accounts → Add Account**, or click **Add Account** in
 ### Google Workspace Gmail {#google-workspace-gmail}
 
 1. Choose **Gmail**. Your organization supplies a Google Cloud Desktop OAuth JSON file or a `TSORG1-` organization join code. If you set up Google Workspace for your team, follow the [Google Workspace setup guide](google-workspace.html).
-2. Choose **Import OAuth JSON…** and select the file, or choose **Import Org Join Code…**, paste the code, and click **Continue**. Review the client and click **Save OAuth Client**. If the code is for a live organization channel, choose **Subscribe & Save**. You can also select a client you already imported.
+2. Choose **Import Setup File…** and select the file, or choose **Use a Join Code…**, paste the code, and click **Continue**. Review the client and click **Save Setup**. If the code includes team updates, choose **Enable Team Updates**. You can also select a client you already imported.
 3. Select your organization’s client and choose **Sign in with Google**. In the browser, sign in with your work or school mailbox and allow access. Mail starts syncing after you finish.
 
 If you already connected this mailbox through Google sign-in on an earlier version, [change its OAuth client in place](mail-accounts.html#change-a-gmail-oauth-client). Set up and authorize the account on each computer where you use it.

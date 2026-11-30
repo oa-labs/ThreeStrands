@@ -81,6 +81,7 @@ const MIGRATIONS: &[Migration] = &[
     (134, to_v134),
     (135, to_v135),
     (136, to_v136),
+    (137, to_v137),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1615,6 +1616,41 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     Ok(())
 }
 
+fn to_v137(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS organizations (
+             org_id TEXT PRIMARY KEY,
+             org_name TEXT NOT NULL,
+             logo_png BLOB
+         );
+         CREATE TABLE IF NOT EXISTS mail_account_organizations (
+             email TEXT PRIMARY KEY REFERENCES accounts(email) ON DELETE CASCADE,
+             org_id TEXT NOT NULL REFERENCES organizations(org_id) ON DELETE CASCADE
+         );
+         CREATE INDEX IF NOT EXISTS mail_account_organizations_by_org ON mail_account_organizations(org_id);
+         INSERT OR IGNORE INTO organizations(org_id, org_name)
+             SELECT org_id, org_name FROM managed_org_channels;
+         INSERT OR IGNORE INTO organizations(org_id, org_name)
+             SELECT org_id, org_name FROM org_subscriptions;
+         INSERT OR IGNORE INTO organizations(org_id, org_name)
+             SELECT org_id, display_name FROM google_oauth_clients
+             WHERE org_id IS NOT NULL ORDER BY created_at, client_id;",
+    )
+    .map_err(error)?;
+    let has_logo: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('org_subscriptions') WHERE name='logo_png')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !has_logo {
+        tx.execute_batch("ALTER TABLE org_subscriptions ADD COLUMN logo_png BLOB;")
+            .map_err(error)?;
+    }
+    Ok(())
+}
+
 fn to_v136(tx: &rusqlite::Transaction) -> Result<(), String> {
     // Tier-2 organization channels (employee subscriptions + admin-managed
     // signing/publishing channels) and optional org provenance on
@@ -2707,6 +2743,9 @@ mod tests {
         "table:google_oauth_clients",
         "table:org_subscriptions",
         "table:managed_org_channels",
+        "table:organizations",
+        "table:mail_account_organizations",
+        "index:mail_account_organizations_by_org",
     ];
 
     #[test]
@@ -2966,6 +3005,52 @@ mod tests {
             assert!(exists, "{index}");
         }
         super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v137_keeps_existing_managed_subscribed_and_static_organizations() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection.execute_batch(
+            "DROP TABLE mail_account_organizations;
+             DROP TABLE organizations;
+             ALTER TABLE org_subscriptions DROP COLUMN logo_png;
+             INSERT INTO managed_org_channels(org_id, org_name, verify_key_hex, sources_json, created_at)
+                 VALUES ('managed', 'Managed team', 'key', '[]', '2026-11-29');
+             INSERT INTO org_subscriptions(org_id, org_name, verify_key_hex, sources_json, created_at)
+                 VALUES ('joined', 'Joined team', 'key', '[]', '2026-11-29');
+             INSERT INTO google_oauth_clients(client_id, display_name, created_at, org_id)
+                 VALUES ('example.apps.googleusercontent.com', 'Static team', '2026-11-29', 'static');
+             PRAGMA user_version=136;",
+        ).unwrap();
+        super::migrate(&mut connection).unwrap();
+
+        let rows = connection
+            .prepare("SELECT org_id, org_name FROM organizations ORDER BY org_id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("joined".to_owned(), "Joined team".to_owned()),
+                ("managed".to_owned(), "Managed team".to_owned()),
+                ("static".to_owned(), "Static team".to_owned()),
+            ]
+        );
+        let logo: Option<Vec<u8>> = connection
+            .query_row(
+                "SELECT logo_png FROM org_subscriptions WHERE org_id = 'joined'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(logo, None);
     }
 
     #[test]

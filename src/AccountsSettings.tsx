@@ -9,7 +9,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { Account, AuthStatus } from "./domain";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 import { GoogleOAuthClientPicker } from "./GoogleOAuthClientPicker";
-import { GoogleOAuthClientsSection } from "./GoogleOAuthClientsSection";
+import { AccountMark } from "./AccountMark";
 import { formatTimeOnly } from "./threadPresentation";
 import { moveItem, useSettingsOperation } from "./settingsOperations";
 import { errorMessage, logBackgroundFailure } from "./errors";
@@ -34,6 +34,8 @@ export function AccountsSettings({
   accounts,
   availableAccounts = [],
   oauthClients,
+  accountLogos,
+  onManageOrganizations,
   onAdd,
   onRemove,
   onRemoveEverywhere,
@@ -52,6 +54,8 @@ export function AccountsSettings({
   /** Accounts set up on another device but not this one. */
   availableAccounts?: Account[];
   oauthClients?: GoogleOAuthClientsState;
+  accountLogos?: ReadonlyMap<string, string>;
+  onManageOrganizations?(): void;
   onAdd(oauthClientId?: string): Promise<void>;
   onRemove(email: string): Promise<void>;
   onRemoveEverywhere(email: string): Promise<void>;
@@ -274,7 +278,8 @@ export function AccountsSettings({
                 <AccountColorInput
                   email={account.email}
                   color={account.color}
-                  initial={name.charAt(0).toUpperCase()}
+                  name={name}
+                  logo={accountLogos?.get(account.email)}
                   onCommit={(color) =>
                     onSetColor(account.email, color).catch((reason: unknown) => {
                       setError(errorMessage(reason));
@@ -546,25 +551,10 @@ export function AccountsSettings({
         </section>
       ) : null}
       {editingDeviceEmail ? <ImapLabelEditorSettings accountId={editingDeviceEmail} onClose={() => setEditingDeviceEmail(null)} /> : null}
-      {oauthClients ? (
-        <GoogleOAuthClientsSection
-          clients={oauthClients.clients}
-          subscriptions={oauthClients.subscriptions}
-          managedChannels={oauthClients.managedChannels}
-          onPickFile={oauthClients.pickFile}
-          onStageOrgCode={oauthClients.stageOrgCode}
-          onSaveStaged={oauthClients.saveStaged}
-          onCancelStaged={oauthClients.cancelStaged}
-          onRename={oauthClients.rename}
-          onDelete={oauthClients.remove}
-          onExportOrgCode={oauthClients.exportOrgCode}
-          onPollSubscription={oauthClients.pollSubscription}
-          onUnsubscribe={oauthClients.unsubscribe}
-          onCreateManagedChannel={oauthClients.createManagedChannel}
-          onPublishManagedChannel={oauthClients.publishManagedChannel}
-          onExportManagedJoinCode={oauthClients.exportManagedJoinCode}
-          onDeleteManagedChannel={oauthClients.deleteManagedChannel}
-        />
+      {onManageOrganizations ? (
+        <div className="oauth-clients-section">
+          <button type="button" className="btn btn-sm" onClick={onManageOrganizations}>Manage Organizations…</button>
+        </div>
       ) : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
     </section>
@@ -690,12 +680,14 @@ function AccountNameInput({
 function AccountColorInput({
   email,
   color,
-  initial,
+  name,
+  logo,
   onCommit,
 }: {
   email: string;
   color: string;
-  initial: string;
+  name: string;
+  logo?: string;
   onCommit(color: string): Promise<void>;
 }) {
   const [value, setValue] = useState(color);
@@ -714,7 +706,7 @@ function AccountColorInput({
   // account's color is changed where it is shown.
   return (
     <span className="account-card-avatar account-avatar-color" style={{ background: value }} title="Change account color">
-      <span aria-hidden="true">{initial}</span>
+      <AccountMark name={name} logo={logo} />
       <input
         type="color"
         aria-label={`Color for ${email}`}

@@ -6,6 +6,7 @@ import {
   AppWindow,
   ArrowLeftRight,
   BellOff,
+  Building2,
   CalendarDays,
   Captions,
   Coffee,
@@ -43,6 +44,7 @@ import { NotesSettings } from "./NotesSettings";
 import { MeetingRecordingSettings, MeetingSummarySettings, MeetingTranscriptionSettings } from "./MeetingRecordingSettings";
 import { useRecording } from "./recordingContext";
 import { AccountsSettings } from "./AccountsSettings";
+import { OrganizationsSettings } from "./OrganizationsSettings";
 import { AvailabilityProfilesSettings } from "./AvailabilitySettings";
 import { AvailabilityAccountDefaultsSettings, MeetingTypeProfilesSettings } from "./AvailabilityChoiceSettings";
 import { CalendarAccountsSettings } from "./CalendarAccountsSettings";
@@ -60,6 +62,7 @@ import type {
   SyncDiagnosticsActions,
   SettingsPreferences,
   GoogleOAuthClientsState,
+  OrganizationSettingsState,
   MailAccountSettings,
   CalendarAccountSettingsState,
   SplitInboxSettingsState,
@@ -88,6 +91,7 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
   { id: "defaultApps", label: "Default Apps", group: "General", description: "Open email links and calendar invitations in ThreeStrands.", keywords: "mailto default email reader mail client ics calendar invitation handler macos windows linux", icon: AppWindow },
   { id: "accounts", label: "Mail Accounts", group: "Accounts", description: "Connect mail accounts and manage their identity and order.", keywords: "gmail imap smtp sender name color reconnect disconnect", icon: Mail },
   { id: "calendarAccounts", label: "Calendar Accounts", group: "Accounts", description: "Connect calendars and choose which ones appear in the sidebar.", keywords: "google calendar connect selection", icon: CalendarDays },
+  { id: "organizations", label: "Organizations", group: "Accounts", description: "Join an organization, link work accounts, and manage team setup and logos.", keywords: "workspace google oauth setup join code updates brand logo", icon: Building2 },
   { id: "reading", label: "Reading & Triage", group: "Workflow", description: "Choose when conversations are marked read and what opens next as you triage.", keywords: "mark read unread delay timer never manually archive archiving trash delete snooze return next older newer advance conversation", icon: Inbox, autosaves: true },
   { id: "splitInboxes", label: "Split Inboxes", group: "Workflow", description: "Create focused inbox views for the messages that matter.", keywords: "filtered inbox domain label address pattern saved search views query", icon: Inbox },
   { id: "mutedSenders", label: "Muted Senders", group: "Workflow", description: "Review senders whose new mail skips the Inbox.", keywords: "mute muted sender newsletter archive automatically skip inbox unmute rule block blocked unblock spam junk", icon: BellOff },
@@ -116,6 +120,7 @@ export function Settings({
   preferences,
   mailAccounts,
   oauthClients,
+  organizationSettings,
   onManageFolders,
   calendarAccounts,
   splitInboxes,
@@ -136,6 +141,7 @@ export function Settings({
   preferences: SettingsPreferences;
   mailAccounts: MailAccountSettings;
   oauthClients?: GoogleOAuthClientsState;
+  organizationSettings?: OrganizationSettingsState;
   onManageFolders?(account: string): void;
   calendarAccounts: CalendarAccountSettingsState;
   splitInboxes: SplitInboxSettingsState;
@@ -319,6 +325,8 @@ export function Settings({
               authStatus={mailAccounts.authStatus}
               accounts={mailAccounts.accounts}
               availableAccounts={mailAccounts.availableAccounts}
+              accountLogos={organizationSettings?.accountLogos}
+              onManageOrganizations={organizationSettings ? () => onSectionChange("organizations") : undefined}
               oauthClients={oauthClients}
               onSignatureDefaults={signatures ? setSignatureAccount : undefined}
               onManageFolders={onManageFolders}
@@ -350,6 +358,9 @@ export function Settings({
               onSetSelection={calendarAccounts.setSelection}
               onSetAvailabilitySelection={calendarAccounts.setAvailabilitySelection}
             />
+          ) : null}
+          {section === "organizations" && organizationSettings ? (
+            <OrganizationsSettings accounts={mailAccounts.accounts} settings={organizationSettings} googleSetup={oauthClients} />
           ) : null}
           {section === "availability" ? (
             <AvailabilityProfilesSettings

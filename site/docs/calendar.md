@@ -18,9 +18,9 @@ With two or more calendar accounts, move them up or down with the arrows. The **
 
 ### Connect a Workspace calendar with your organization’s app {#connect-workspace-calendar}
 
-If your organization requires its own OAuth app, ask your administrator for a client with the Google Calendar API enabled. Choose **Use Workspace OAuth JSON…** when shown, or open the picker through **Connect Calendar**. Select an existing organization client or import the OAuth JSON or organization join code from your administrator. Click **Connect Calendar** and sign in with your Workspace account, even if you already use that account for mail. If your build has no built-in client, the picker opens from **Connect Calendar**. See [Google Workspace setup](google-workspace.html#enable-google-calendar).
+If your organization requires its own OAuth app, ask your administrator for a client with the Google Calendar API enabled. Choose **Use Workspace Setup…** when shown, or open the picker through **Connect Calendar**. Select an existing organization client or import the OAuth JSON or organization join code from your administrator. Click **Connect Calendar** and sign in with your Workspace account, even if you already use that account for mail. If your build has no built-in client, the picker opens from **Connect Calendar**. See [Google Workspace setup](google-workspace.html#enable-google-calendar).
 
-For an existing calendar, use **Change OAuth client…** in **Settings → Calendar Accounts** and sign in again with the same Google account.
+For an existing calendar, use **Change Google Sign-in Setup…** in **Settings → Calendar Accounts** and sign in again with the same Google account.
 
 Google Calendar is the only calendar provider today. CalDAV is not yet supported.
 

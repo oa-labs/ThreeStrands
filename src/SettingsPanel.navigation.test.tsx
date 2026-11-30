@@ -233,12 +233,23 @@ describe("settings section navigation", () => {
     const nav = within(dialog).getByRole("navigation", { name: "Settings sections" });
     expect(within(nav).getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Appearance", "Default Apps",
-      "Mail Accounts", "Calendar Accounts",
+      "Mail Accounts", "Calendar Accounts", "Organizations",
       "Reading & Triage", "Split Inboxes", "Muted Senders", "Signatures", "Snippets", "Writing Profile", "Notes",
       "Profiles", "Account Defaults", "Meeting Types",
       "AI Provider", "Replicated Sync",
       "Privacy", "Diagnostics", "Data Transfer",
     ]);
+  });
+
+  it("opens Organizations from Mail Accounts and shows the join-code workflow", async () => {
+    const dialog = await openSettings();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Mail Accounts" }));
+    expect(within(dialog).queryByRole("button", { name: "Use a Join Code…" })).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Manage Organizations…" }));
+    expect(within(dialog).getByRole("button", { name: "Organizations" })).toHaveAttribute("aria-current", "true");
+    const organizations = within(dialog).getByRole("region", { name: "Organizations" });
+    fireEvent.click(within(organizations).getByRole("button", { name: "Use a Join Code…" }));
+    expect(within(organizations).getByLabelText("Organization Join Code")).toBeVisible();
   });
 
   it("puts both account removal scopes behind one confirmation", async () => {

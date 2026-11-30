@@ -56,6 +56,10 @@ export function SettingsHarness({ initialSection = "appearance" }: { initialSect
       remove: vi.fn().mockResolvedValue(undefined),
       exportOrgCode: vi.fn(),
     }}
+    organizationSettings={{
+      organizations: [], accountLogos: new Map(), add: vi.fn(), remove: vi.fn(),
+      chooseLogo: vi.fn(), removeLogo: vi.fn(), setMailAccountOrganization: vi.fn(),
+    }}
     calendarAccounts={{
       accounts: [], calendars: [], calendarsError: null, calendarsLoaded: true,
       add: vi.fn(), reconnect: vi.fn(), remove: vi.fn(), removeEverywhere: vi.fn(), reorder: vi.fn(),

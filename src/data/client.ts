@@ -25,6 +25,7 @@ import type {
   AuthStatus,
   GoogleOAuthClientSummary,
   ParsedGoogleOAuthFile,
+  OrganizationSummary,
   OrgSubscriptionSummary,
   ManagedOrgChannelSummary,
   CreateManagedOrgChannelRequest,
@@ -368,11 +369,17 @@ export interface MailClient extends CorrespondenceClient {
   listGoogleOAuthClients(): Promise<GoogleOAuthClientSummary[]>;
   pickGoogleOAuthClientFile(): Promise<ParsedGoogleOAuthFile | null>;
   stageGoogleOAuthOrgCode(code: string): Promise<ParsedGoogleOAuthFile>;
-  saveStagedGoogleOAuthClient(displayName: string): Promise<GoogleOAuthClientSummary>;
+  saveStagedGoogleOAuthClient(displayName: string): Promise<GoogleOAuthClientSummary | null>;
   cancelStagedGoogleOAuthClient(): Promise<void>;
   renameGoogleOAuthClient(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
   deleteGoogleOAuthClient(clientId: string): Promise<void>;
   exportGoogleOAuthOrgCode(clientId: string, orgName?: string): Promise<string>;
+  listOrganizations(): Promise<OrganizationSummary[]>;
+  addOrganization(name: string): Promise<void>;
+  removeOrganization(orgId: string): Promise<void>;
+  chooseOrganizationLogo(orgId: string): Promise<boolean>;
+  removeOrganizationLogo(orgId: string): Promise<void>;
+  setMailAccountOrganization(email: string, orgId: string | null): Promise<void>;
   listOrgSubscriptions(): Promise<OrgSubscriptionSummary[]>;
   pollOrgSubscriptionNow(orgId: string): Promise<OrgSubscriptionSummary>;
   unsubscribeOrgChannel(orgId: string): Promise<void>;
@@ -826,6 +833,12 @@ export const tauriClient: MailClient = {
       "export_google_oauth_org_code",
       orgName !== undefined ? { clientId, orgName } : { clientId },
     ),
+  listOrganizations: () => read("list_organizations"),
+  addOrganization: (name) => complete("add_organization", { name }),
+  removeOrganization: (orgId) => complete("remove_organization", { orgId }),
+  chooseOrganizationLogo: (orgId) => complete("choose_organization_logo", { orgId }),
+  removeOrganizationLogo: (orgId) => complete("remove_organization_logo", { orgId }),
+  setMailAccountOrganization: (email, orgId) => complete("set_mail_account_organization", { email, orgId }),
   listOrgSubscriptions: () => read("list_org_subscriptions"),
   pollOrgSubscriptionNow: (orgId) => complete("poll_org_subscription_now", { orgId }),
   unsubscribeOrgChannel: (orgId) => complete("unsubscribe_org_channel", { orgId }),

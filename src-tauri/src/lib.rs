@@ -1833,6 +1833,12 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::oauth_clients::delete_google_oauth_client,
         commands::oauth_clients::export_google_oauth_org_code,
         // Tier-2 organization channels
+        commands::organizations::list_organizations,
+        commands::organizations::add_organization,
+        commands::organizations::remove_organization,
+        commands::organizations::choose_organization_logo,
+        commands::organizations::remove_organization_logo,
+        commands::organizations::set_mail_account_organization,
         commands::org_channels::list_org_subscriptions,
         commands::org_channels::poll_org_subscription_now,
         commands::org_channels::unsubscribe_org_channel,

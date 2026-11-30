@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { mailClient } from "./data/client";
 import type {
   CreateManagedOrgChannelRequest,
   GoogleOAuthClientSummary,
   ManagedOrgChannelSummary,
+  OrganizationSummary,
   OrgSubscriptionSummary,
 } from "./domain";
 import { logBackgroundFailure } from "./errors";
@@ -13,18 +14,40 @@ export function useGoogleOAuthClients(settingsOpen = true) {
   const [clients, setClients] = useState<GoogleOAuthClientSummary[]>([]);
   const [subscriptions, setSubscriptions] = useState<OrgSubscriptionSummary[]>([]);
   const [managedChannels, setManagedChannels] = useState<ManagedOrgChannelSummary[]>([]);
+  const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
+
+  const organizationRequest = useRef(0);
+  const refreshOrganizations = useCallback(async () => {
+    const request = ++organizationRequest.current;
+    const next = await mailClient.listOrganizations();
+    if (request === organizationRequest.current) setOrganizations(next);
+  }, []);
+
+  useEffect(() => {
+    void refreshOrganizations().catch(logBackgroundFailure("Organization listing"));
+  }, [refreshOrganizations]);
+
+  const accountLogos = useMemo(() => {
+    const logos = new Map<string, string>();
+    for (const organization of organizations) {
+      if (!organization.logoDataUrl) continue;
+      for (const email of organization.mailAccounts) logos.set(email, organization.logoDataUrl);
+    }
+    return logos;
+  }, [organizations]);
 
   const refresh = useCallback(async () => {
     const [nextClients, nextSubs, nextManaged] = await Promise.all([
       mailClient.listGoogleOAuthClients(),
       mailClient.listOrgSubscriptions(),
       mailClient.listManagedOrgChannels(),
+      refreshOrganizations(),
     ]);
     setClients(nextClients);
     setSubscriptions(nextSubs);
     setManagedChannels(nextManaged);
     return nextClients;
-  }, []);
+  }, [refreshOrganizations]);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -117,6 +140,29 @@ export function useGoogleOAuthClients(settingsOpen = true) {
   }, [refresh]);
 
   return {
+    organizationSettings: {
+      organizations,
+      accountLogos,
+      async add(name: string) {
+        await mailClient.addOrganization(name);
+        await refreshOrganizations();
+      },
+      async remove(orgId: string) {
+        await mailClient.removeOrganization(orgId);
+        await refreshOrganizations();
+      },
+      async chooseLogo(orgId: string) {
+        if (await mailClient.chooseOrganizationLogo(orgId)) await refreshOrganizations();
+      },
+      async removeLogo(orgId: string) {
+        await mailClient.removeOrganizationLogo(orgId);
+        await refreshOrganizations();
+      },
+      async setMailAccountOrganization(email: string, orgId: string | null) {
+        await mailClient.setMailAccountOrganization(email, orgId);
+        await refreshOrganizations();
+      },
+    },
     clients,
     subscriptions,
     managedChannels,

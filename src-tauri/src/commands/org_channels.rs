@@ -22,7 +22,7 @@ use crate::db::org_channels::{ManagedOrgChannelRecord, OrgSourceMeta, OrgSubscri
 use crate::db::Database;
 use crate::org_channels::{
     admin_read_key_slot, admin_signing_key_slot, admin_source_secret_slot, clamp_poll_interval,
-    hex_decode, hex_encode, load_admin_read_key, load_admin_signing_key,
+    clean_organization_name, hex_decode, hex_encode, load_admin_read_key, load_admin_signing_key,
     poll_and_apply_subscription, save_admin_keys, save_sub_read_key, sub_source_secret_slot,
     summarize_sources, FolderSourceConfig, KeychainOrgSecretStore, OrgSecretStore, S3SourceConfig,
     DEFAULT_MANIFEST_FILENAME,
@@ -65,6 +65,7 @@ pub(crate) struct ManagedOrgChannelSummary {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CreateManagedOrgChannelRequest {
+    pub org_id: Option<String>,
     pub org_name: String,
     pub client_ids: Vec<String>,
     pub encrypted: bool,
@@ -264,11 +265,6 @@ fn resolve_org_oauth_clients(
     auth_config: &AuthConfig,
     client_ids: &[String],
 ) -> AppResult<Vec<OrgGoogleOAuth>> {
-    if client_ids.is_empty() {
-        return Err(AppError::message(
-            "Select at least one Google OAuth client for this organization channel.",
-        ));
-    }
     let mut clients = Vec::with_capacity(client_ids.len());
     for client_id in client_ids {
         let record = database
@@ -307,22 +303,24 @@ fn create_managed_org_channel_with(
     secrets: &dyn OrgSecretStore,
     request: CreateManagedOrgChannelRequest,
 ) -> AppResult<ManagedOrgChannelSummary> {
-    let org_name = request.org_name.trim().to_string();
-    if org_name.is_empty() || org_name.chars().count() > MAX_ORG_NAME_CHARS {
-        return Err(AppError::message(
-            "Organization name must be between 1 and 80 characters.",
-        ));
-    }
-    if org_name.chars().any(char::is_control) {
-        return Err(AppError::message(
-            "Organization name cannot contain control characters.",
-        ));
-    }
+    // Creating updates for a local organization reuses its ID. Serialize
+    // setup so a second request cannot replace the first request's keys.
+    static CREATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _create = CREATE_LOCK
+        .lock()
+        .map_err(|_| AppError::message("Organization setup is unavailable."))?;
+    let (org_id_hex, org_name) = match request.org_id.as_deref() {
+        Some(org_id) => (org_id.to_owned(), database.local_organization_name(org_id)?),
+        None => (
+            hex_encode(&generate_org_id()),
+            clean_organization_name(&request.org_name)
+                .map_err(AppError::message)?
+                .to_owned(),
+        ),
+    };
     let _ = resolve_org_oauth_clients(database, auth_config, &request.client_ids)?;
     let (source_meta, source_secret) = build_managed_source(&request)?;
 
-    let org_id_bytes = generate_org_id();
-    let org_id_hex = hex_encode(&org_id_bytes);
     let signing_key = SigningKey::generate(&mut os_rng());
     let verify_key_hex = hex_encode(&signing_key.verifying_key().to_bytes());
     let read_key = if request.encrypted {
@@ -410,6 +408,7 @@ fn prepare_manifest_for_publish(
         published_at_ms: Utc::now().timestamp_millis(),
         org_name: channel.org_name.clone(),
         google_oauth_clients,
+        logo_png: database.organization_logo(org_id)?.map(ByteBuf::from),
         next_verify_key: next_signing_key
             .as_ref()
             .map(|k| ByteBuf::from(k.verifying_key().to_bytes().to_vec())),
@@ -720,6 +719,12 @@ mod tests {
     #[test]
     fn creates_publishes_with_key_rotation_and_exports_managed_join_code() {
         let database = Database::open_memory();
+        let org_id = hex_encode(&[0x51; ORG_ID_LEN]);
+        let logo = crate::org_channels::test_org_logo(2, 2);
+        database.insert_organization(&org_id, "Acme Corp").unwrap();
+        database
+            .set_organization_logo(&org_id, Some(&logo))
+            .unwrap();
         database
             .upsert_google_oauth_client(
                 "acme-1.apps.googleusercontent.com",
@@ -740,7 +745,8 @@ mod tests {
             &auth,
             &secrets,
             CreateManagedOrgChannelRequest {
-                org_name: "Acme Corp".to_string(),
+                org_id: Some(org_id.clone()),
+                org_name: String::new(),
                 client_ids: vec!["acme-1.apps.googleusercontent.com".to_string()],
                 encrypted: true,
                 source_kind: "https".to_string(),
@@ -760,6 +766,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(created.org_id, org_id);
         assert_eq!(created.poll_interval_secs, 900);
         assert!(created.has_read_key);
 
@@ -789,6 +796,7 @@ mod tests {
         let opened =
             open_org_manifest(&bytes, &org_id_bytes, &verify_key, Some(&read_key), 0).unwrap();
         assert_eq!(opened.revision, 1);
+        assert_eq!(opened.manifest.logo_png, Some(ByteBuf::from(logo)));
         assert_eq!(
             opened.manifest.google_oauth_clients[0].client_id,
             "acme-1.apps.googleusercontent.com"

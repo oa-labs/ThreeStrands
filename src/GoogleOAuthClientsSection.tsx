@@ -4,6 +4,7 @@ import type {
   CreateManagedOrgChannelRequest,
   GoogleOAuthClientSummary,
   ManagedOrgChannelSummary,
+  OrganizationSummary,
   OrgSubscriptionSummary,
   ParsedGoogleOAuthFile,
   PublishOrgManifestResult,
@@ -14,6 +15,7 @@ import { QrCodeSvg } from "./QrCodeSvg";
 
 export function GoogleOAuthClientsSection({
   clients,
+  organizations = [],
   subscriptions = [],
   managedChannels = [],
   onPickFile,
@@ -31,11 +33,12 @@ export function GoogleOAuthClientsSection({
   onDeleteManagedChannel,
 }: {
   clients: GoogleOAuthClientSummary[];
+  organizations?: OrganizationSummary[];
   subscriptions?: OrgSubscriptionSummary[];
   managedChannels?: ManagedOrgChannelSummary[];
   onPickFile(): Promise<ParsedGoogleOAuthFile | null>;
   onStageOrgCode(code: string): Promise<ParsedGoogleOAuthFile>;
-  onSaveStaged(displayName: string): Promise<GoogleOAuthClientSummary>;
+  onSaveStaged(displayName: string): Promise<GoogleOAuthClientSummary | null>;
   onCancelStaged(): Promise<void>;
   onRename(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
   onDelete(clientId: string): Promise<void>;
@@ -64,6 +67,7 @@ export function GoogleOAuthClientsSection({
   const [includeInlineOAuth, setIncludeInlineOAuth] = useState(true);
 
   const [creatingChannel, setCreatingChannel] = useState(false);
+  const [newOrgId, setNewOrgId] = useState("");
   const [newOrgName, setNewOrgName] = useState("");
   const [newSourceKind, setNewSourceKind] = useState<"https" | "folder" | "s3">("https");
   const [newHttpsUrl, setNewHttpsUrl] = useState("");
@@ -77,6 +81,7 @@ export function GoogleOAuthClientsSection({
   const [newS3SecretAccessKey, setNewS3SecretAccessKey] = useState("");
   const [newEncrypted, setNewEncrypted] = useState(true);
   const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
+  const [publishingClientIds, setPublishingClientIds] = useState<string[]>([]);
   const [publishingOrgId, setPublishingOrgId] = useState<string | null>(null);
   const [rotateSigningKey, setRotateSigningKey] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -85,6 +90,7 @@ export function GoogleOAuthClientsSection({
   const [error, setError] = useState<string | null>(null);
   const orgCodeFieldId = useId();
   const orgCodeHintId = useId();
+  const newOrgIdField = useId();
   const newOrgNameId = useId();
   const newSourceKindId = useId();
   const newHttpsUrlId = useId();
@@ -97,7 +103,7 @@ export function GoogleOAuthClientsSection({
   const newS3AccessId = useId();
   const newS3SecretId = useId();
 
-  const usableClients = clients.filter((client) => client.secretAvailable);
+  const localOrganizations = organizations.filter((org) => !org.managesUpdates && !org.receivesUpdates);
 
   const handleImport = async () => {
     setError(null);
@@ -145,6 +151,7 @@ export function GoogleOAuthClientsSection({
     setBusy(true);
     try {
       await onSaveStaged(stagedName);
+      if (staged?.isLiveChannel) setStatusMessage("Team updates are on. Choose which mail accounts to link above.");
       setStaged(null);
       setStagedName("");
     } catch (reason) {
@@ -213,17 +220,14 @@ export function GoogleOAuthClientsSection({
   const handleCreateChannel = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!onCreateManagedChannel) return;
-    const chosenIds =
-      selectedClientIds.length > 0
-        ? selectedClientIds
-        : usableClients.slice(0, 1).map((client) => client.clientId);
     setError(null);
     setStatusMessage(null);
     setBusy(true);
     try {
       await onCreateManagedChannel({
+        orgId: newOrgId || undefined,
         orgName: newOrgName,
-        clientIds: chosenIds,
+        clientIds: selectedClientIds,
         encrypted: newEncrypted,
         sourceKind: newSourceKind,
         httpsUrl: newSourceKind === "https" ? newHttpsUrl : undefined,
@@ -237,6 +241,7 @@ export function GoogleOAuthClientsSection({
         s3SecretAccessKey: newSourceKind === "s3" ? newS3SecretAccessKey : undefined,
       });
       setCreatingChannel(false);
+      setNewOrgId("");
       setNewOrgName("");
       setNewHttpsUrl("");
       setNewBearerToken("");
@@ -260,7 +265,7 @@ export function GoogleOAuthClientsSection({
     setStatusMessage(null);
     setBusy(true);
     try {
-      const result = await onPublishManagedChannel(channel.orgId, channel.clientIds, rotateSigningKey);
+      const result = await onPublishManagedChannel(channel.orgId, publishingClientIds, rotateSigningKey);
       setPublishingOrgId(null);
       setRotateSigningKey(false);
       setStatusMessage(
@@ -285,7 +290,7 @@ export function GoogleOAuthClientsSection({
     try {
       const code = await onExportManagedJoinCode(channel.orgId, inlineOAuth);
       setExportedFor({ kind: "channel", id: channel.orgId, label: channel.orgName, code });
-      setIncludeInlineOAuth(inlineOAuth);
+      if (channel.clientIds.length > 0) setIncludeInlineOAuth(inlineOAuth);
       setExportRevealed(false);
       setExportCopied(false);
     } catch (reason) {
@@ -352,14 +357,14 @@ export function GoogleOAuthClientsSection({
     <div className="oauth-clients-section">
       <div className="oauth-clients-header">
         <div>
-          <h4>Google Workspace Setup</h4>
+          <h4>Join Codes and Team Updates</h4>
           <p className="settings-hint">
-            Use a join code or Google setup file from your administrator to connect your work Gmail or
-            Google Calendar. Sign-in credentials are stored on this device.
+            Use your administrator’s join code to receive team updates. Import a Google setup file
+            to connect work Gmail or Google Calendar. Sign-in credentials are stored on this device.
           </p>
         </div>
         <div className="oauth-clients-header-actions">
-          {onCreateManagedChannel && usableClients.length > 0 ? (
+          {onCreateManagedChannel ? (
             <button
               type="button"
               className="btn btn-sm"
@@ -368,12 +373,7 @@ export function GoogleOAuthClientsSection({
                 setError(null);
                 setStatusMessage(null);
                 setImportingOrgCode(false);
-                setCreatingChannel((open) => {
-                  if (!open && selectedClientIds.length === 0 && usableClients[0]) {
-                    setSelectedClientIds([usableClients[0].clientId]);
-                  }
-                  return !open;
-                });
+                setCreatingChannel(!creatingChannel);
               }}
             >
               Set Up Team Updates…
@@ -431,7 +431,7 @@ export function GoogleOAuthClientsSection({
               </button>
             </div>
             <span id={orgCodeHintId} className="settings-hint">
-              Paste the join code your administrator shared for Google Workspace setup.
+              Paste the organization join code your administrator shared.
             </span>
           </div>
           <div className="oauth-client-picker-actions">
@@ -458,10 +458,19 @@ export function GoogleOAuthClientsSection({
       {creatingChannel && !staged && onCreateManagedChannel ? (
         <form className="org-channel-create-form" onSubmit={handleCreateChannel}>
           <p className="settings-hint">
-            Share Google sign-in updates with your team. After teammates use your join code,
-            ThreeStrands will check for updates you publish.
+            Share an organization logo and, if needed, Google sign-in updates. After teammates
+            use your join code, ThreeStrands will check for updates you publish.
           </p>
-          <div className="oauth-client-name-field">
+          {localOrganizations.length > 0 ? (
+            <div className="oauth-client-name-field">
+              <label htmlFor={newOrgIdField}>Organization</label>
+              <select id={newOrgIdField} value={newOrgId} disabled={busy} onChange={(event) => setNewOrgId(event.target.value)}>
+                <option value="">Add a new organization</option>
+                {localOrganizations.map((org) => <option key={org.orgId} value={org.orgId}>{org.orgName}</option>)}
+              </select>
+            </div>
+          ) : null}
+          {!newOrgId ? <div className="oauth-client-name-field">
             <label htmlFor={newOrgNameId}>Organization Name</label>
             <input
               id={newOrgNameId}
@@ -472,7 +481,7 @@ export function GoogleOAuthClientsSection({
               placeholder="Acme Corp"
               onChange={(event) => setNewOrgName(event.target.value)}
             />
-          </div>
+          </div> : null}
           <div className="oauth-client-name-field">
             <label htmlFor={newSourceKindId}>Where Teammates Get Updates</label>
             <select
@@ -589,29 +598,12 @@ export function GoogleOAuthClientsSection({
               </div>
             </>
           ) : null}
-          <fieldset className="oauth-client-choices">
-            <legend>Google Sign-in Setups to Share</legend>
-            {usableClients.map((client) => {
-              const checked = selectedClientIds.includes(client.clientId);
-              return (
-                <label className="org-channel-checkbox" key={client.clientId}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={busy}
-                    onChange={(event) => {
-                      setSelectedClientIds((current) =>
-                        event.target.checked
-                          ? [...current, client.clientId]
-                          : current.filter((id) => id !== client.clientId),
-                      );
-                    }}
-                  />
-                  <span>{client.displayName}</span>
-                </label>
-              );
-            })}
-          </fieldset>
+          <GoogleSetupsToShare
+            clients={clients}
+            selectedIds={selectedClientIds}
+            onChange={setSelectedClientIds}
+            busy={busy}
+          />
           <label className="org-channel-checkbox">
             <input
               type="checkbox"
@@ -625,7 +617,7 @@ export function GoogleOAuthClientsSection({
             <button
               type="submit"
               className="btn btn-primary btn-sm"
-              disabled={busy || !newOrgName.trim()}
+              disabled={busy || (!newOrgId && !newOrgName.trim())}
             >
               Save Team Setup
             </button>
@@ -648,7 +640,7 @@ export function GoogleOAuthClientsSection({
         <form className="oauth-client-picker oauth-client-stage" onSubmit={handleSaveStaged}>
           {staged.isLiveChannel ? (
             <p className="settings-hint">
-              ThreeStrands will check for Google sign-in updates from your organization.
+              ThreeStrands will check for team updates from your organization.
             </p>
           ) : null}
           {staged.sourceSummary ? (
@@ -688,6 +680,9 @@ export function GoogleOAuthClientsSection({
         </form>
       ) : null}
 
+      <div className="org-channels-subsection">
+        <h5>Google Workspace Setup</h5>
+      </div>
       {clients.length === 0 ? (
         <p className="settings-hint">No Google Workspace setups saved on this device.</p>
       ) : (
@@ -879,6 +874,7 @@ export function GoogleOAuthClientsSection({
             {managedChannels.map((channel) => {
               const showingExport = exportedFor?.kind === "channel" && exportedFor.id === channel.orgId;
               const showingPublish = publishingOrgId === channel.orgId;
+              const needsFirstUpdate = channel.publishedRevision === 0 && channel.clientIds.length === 0;
               return (
                 <li className="oauth-client-row" key={channel.orgId}>
                   <div className="oauth-client-row-main">
@@ -902,6 +898,7 @@ export function GoogleOAuthClientsSection({
                         onClick={() => {
                           setError(null);
                           setRotateSigningKey(false);
+                          setPublishingClientIds(channel.clientIds.filter((id) => clients.some((client) => client.clientId === id)));
                           setPublishingOrgId((current) =>
                             current === channel.orgId ? null : channel.orgId,
                           );
@@ -914,8 +911,9 @@ export function GoogleOAuthClientsSection({
                       <button
                         type="button"
                         className="btn btn-sm"
-                        disabled={busy}
-                        onClick={() => handleExportChannelCode(channel, includeInlineOAuth)}
+                        disabled={busy || needsFirstUpdate}
+                        title={needsFirstUpdate ? "Save the first team update before sharing its join code." : undefined}
+                        onClick={() => handleExportChannelCode(channel, channel.clientIds.length > 0 && includeInlineOAuth)}
                       >
                         Share Team Join Code…
                       </button>
@@ -946,6 +944,8 @@ export function GoogleOAuthClientsSection({
                   </div>
                   {showingPublish && onPublishManagedChannel ? (
                     <div className="oauth-org-code-panel" role="group" aria-label={`Prepare update for ${channel.orgName}`}>
+                      <GoogleSetupsToShare clients={clients} selectedIds={publishingClientIds}
+                        onChange={setPublishingClientIds} busy={busy} />
                       <label className="org-channel-checkbox">
                         <input
                           type="checkbox"
@@ -979,8 +979,8 @@ export function GoogleOAuthClientsSection({
                     ? renderExportPanel(
                         exportedFor.code,
                         channel.orgName,
-                        "Share this code or QR code privately with teammates so ThreeStrands can receive Google sign-in updates for your team.",
-                        <label className="org-channel-checkbox">
+                        "Share this code or QR code privately with teammates so they can receive updates from your organization.",
+                        channel.clientIds.length > 0 ? <label className="org-channel-checkbox">
                           <input
                             type="checkbox"
                             checked={includeInlineOAuth}
@@ -990,7 +990,7 @@ export function GoogleOAuthClientsSection({
                             }
                           />
                           <span>Include the current Google sign-in setup in this code</span>
-                        </label>,
+                        </label> : undefined,
                       )
                     : null}
                 </li>
@@ -1002,5 +1002,35 @@ export function GoogleOAuthClientsSection({
 
       {error ? <p className="form-error" role="alert">{error}</p> : null}
     </div>
+  );
+}
+
+function GoogleSetupsToShare({
+  clients,
+  selectedIds,
+  onChange,
+  busy,
+}: {
+  clients: GoogleOAuthClientSummary[];
+  selectedIds: string[];
+  onChange(ids: string[]): void;
+  busy: boolean;
+}) {
+  const visibleClients = clients.filter((client) => client.secretAvailable || selectedIds.includes(client.clientId));
+  if (visibleClients.length === 0) return null;
+  return (
+    <fieldset className="oauth-client-choices">
+      <legend>Google Sign-in Setups to Share (optional)</legend>
+      {visibleClients.map((client) => (
+        <label className="org-channel-checkbox" key={client.clientId}>
+          <input type="checkbox" checked={selectedIds.includes(client.clientId)} disabled={busy}
+            onChange={(event) => onChange(event.target.checked
+              ? [...selectedIds, client.clientId]
+              : selectedIds.filter((id) => id !== client.clientId))}
+          />
+          <span>{client.displayName}{client.secretAvailable ? "" : " (setup file needed)"}</span>
+        </label>
+      ))}
+    </fieldset>
   );
 }

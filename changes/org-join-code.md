@@ -1,2 +1,2 @@
 ### New
-- Export and import `TSORG1-` organization join codes in **Settings → Mail Accounts** and **Settings → Calendar Accounts** so teams can share their Google Workspace Desktop OAuth client without distributing raw JSON files.
+- Use an organization join code to share Google Workspace sign-in setup. Find join codes in **Settings → Organizations** or enter one while connecting Gmail or Google Calendar.

@@ -19,7 +19,7 @@ ThreeStrands requests `openid` and `email` to identify the account, and `https:/
 
 ## Share the Client With Your Team {#share-the-client}
 
-Share the downloaded JSON through your organization’s private distribution channel. To share a code instead, import the JSON under **Settings → Mail Accounts → Google OAuth Clients**. Next to the client, choose **Export Org Join Code…** and share the `TSORG1-` code or its QR code. The QR code contains the text to paste into **Import Org Join Code…**. Send teammates the [Workspace Gmail connection steps](getting-started.html#google-workspace-gmail).
+Share the downloaded JSON through your organization’s private distribution channel. To share a code instead, choose **Import Setup File…** under **Settings → Organizations**. Next to the setup, choose **Share Join Code…** and share the code or its QR code privately. Teammates enter the code under **Use a Join Code…**. Send teammates the [Workspace Gmail connection steps](getting-started.html#google-workspace-gmail).
 
 Treat the JSON, the code, and its QR image as credentials. An organization join code provides OAuth setup for that organization. [Replicated Sync join codes](sync.html#add-another-computer) are used to add devices to a sync group. Employees import the client and authorize mail on each computer.
 
@@ -27,10 +27,12 @@ Treat the JSON, the code, and its QR image as credentials. An organization join 
 
 Use this option if your organization requires its own Calendar OAuth app. Enable the **Google Calendar API** in the project for the chosen client. ThreeStrands requests `openid`, `email`, `https://www.googleapis.com/auth/calendar.readonly`, and `https://www.googleapis.com/auth/calendar.events` when users connect Calendar. The Calendar connection has its own consent even when you use the same organization client for mail and calendar. [Calendar API scopes](https://developers.google.com/workspace/calendar/api/auth) · [Connect a Workspace calendar](calendar.html#connect-workspace-calendar).
 
-## Distribute Client Updates With a Live Organization Channel {#live-organization-channels}
+## Share Team Updates {#live-organization-channels}
 
-For teams that want to distribute client updates centrally, open **Settings → Mail Accounts → Google OAuth Clients → Create Live Org Channel…**. Select the clients and a shared folder, HTTPS URL, or S3-compatible bucket your teammates can read. ThreeStrands signs the manifest. You can also encrypt it with an organization read key. The manifest contains OAuth client credentials, so restrict access to the team and use read-only credentials for subscribers where applicable.
+Open **Settings → Organizations → Set Up Team Updates…**. Choose an existing organization or enter a new name, then select a shared folder, HTTPS URL, or S3-compatible bucket your teammates can read. You can choose which Google sign-in setups to include. ThreeStrands signs the update file and enables encryption by default. Restrict access to your team and use read-only credentials for teammates where applicable.
 
-Under **Managed Organization Channels**, choose **Publish Manifest…**. For a shared folder, choose **Write Manifest**. For HTTPS or S3, choose **Save Manifest File…** and upload that file to the configured location. Choose **Export Join Code & QR…** and share it privately. Teammates paste the code in **Import Org Join Code…** and choose **Subscribe & Save**. Their app checks for signed updates and can fetch them on demand with **Sync Now** under the organization subscription.
+Under **Team Setups You Manage**, choose **Prepare Update…**. Changes to your organization’s logo are included when you save the update. Use **Save to Shared Folder** for a shared folder. For HTTPS or S3, use **Save Update File…** and upload the file to the configured location.
 
-When a replacement client becomes available, each teammate uses **Change OAuth client…** and signs in again with the same account. Verify mail and any affected Calendar connections before retiring the old client in Google Cloud. See [change a Gmail OAuth client](mail-accounts.html#change-a-gmail-oauth-client).
+Choose **Share Team Join Code…** and share it privately. Teammates paste the code in **Use a Join Code…** and choose **Enable Team Updates**. ThreeStrands checks for updates automatically, and teammates can also select **Check for Updates**. They can then pick which mailboxes show the logo under [**Mail Account Links**](mail-accounts.html#organizations).
+
+When a replacement client becomes available, each teammate uses **Change Google Sign-in Setup…** and signs in again with the same account. Verify mail and any affected Calendar connections before retiring the old client in Google Cloud. See [change a Gmail OAuth client](mail-accounts.html#change-a-gmail-oauth-client).
