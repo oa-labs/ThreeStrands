@@ -127,13 +127,13 @@ async fn the_backfill_path_ingests_an_old_hit_into_the_engine_thread_list() {
     let db = store.database();
     // Baseline so the engine account and cursor exist; with window 1
     // only the newest Archive message is synced.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let before = db.local_provider_thread_ids("me@example.com").unwrap();
 
     crate::sync::search_and_ingest_missing(
-        db.as_ref(),
+        db,
         "me@example.com",
         &provider,
         "in:archive subject:old",
@@ -221,7 +221,7 @@ async fn an_old_out_of_window_hit_is_returned_pinned_and_survives_a_sync() {
     let hit_thread = result.thread_ids[0].clone();
 
     // A following sync does not evict the pinned out-of-window hit.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -924,13 +924,13 @@ mod report_mapping {
         let mailbox = Arc::new(Mutex::new(multi_mailbox()));
         let (provider, store, _opens) = counting_provider(mailbox);
         let db = store.database();
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         // A skipped render: the report must carry Skipped through
         // search_and_ingest_missing.
         let report = crate::sync::search_and_ingest_missing(
-            db.as_ref(),
+            db,
             "me@example.com",
             &provider,
             "category:promotions",

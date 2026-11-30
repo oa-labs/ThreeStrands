@@ -27,7 +27,7 @@ async fn server_identity_mapping_separates_duplicate_headers_across_all_ingest_p
     {
         let db = Arc::new(Database::open(&path.path).unwrap());
         let (provider, store) = provider_with_database(mailbox.clone(), db.clone());
-        sync_n(&provider, db.as_ref(), 1).await;
+        sync_n(&provider, &db, 1).await;
         let locations = store.locations_in_mailbox("INBOX").unwrap();
         assert_eq!(locations.len(), 2);
         let original_id = &locations.iter().find(|l| l.uid == 1).unwrap().message_id;
@@ -104,7 +104,7 @@ async fn server_identity_mapping_separates_duplicate_headers_across_all_ingest_p
     }
     let db = Arc::new(Database::open(&path.path).unwrap());
     let (provider, store) = provider_with_database(mailbox.clone(), db.clone());
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, &db, 2).await;
     assert_eq!(
         store
             .location_message_id("Archive", 200, 77)
@@ -135,7 +135,7 @@ async fn unsupported_servers_never_receive_gmail_identity_fetch_attributes() {
     // internal fixture value also verifies it isn't returned unless requested.
     mailbox.inbox().messages[0].gmail_message_id = Some(100);
     let (provider, store) = provider_with(Arc::new(Mutex::new(mailbox)));
-    sync_n(&provider, store.database().as_ref(), 1).await;
+    sync_n(&provider, store.database(), 1).await;
     let count: i64 = store
         .database()
         .test_with_connection(|c| {
@@ -224,7 +224,7 @@ async fn identity_fixtures_preserve_workflow_links_across_move_reset_and_databas
         {
             let db = Arc::new(Database::open(&path.path).unwrap());
             let (provider, store) = provider_with_database(mailbox.clone(), db.clone());
-            sync_n(&provider, db.as_ref(), 1).await;
+            sync_n(&provider, &db, 1).await;
             root_thread = db.get_thread_for_message(root_id).unwrap().thread.id;
             missing_thread = db.get_thread_for_message(missing_id).unwrap().thread.id;
             assert_eq!(
@@ -263,7 +263,7 @@ async fn identity_fixtures_preserve_workflow_links_across_move_reset_and_databas
         }
         let db = Arc::new(Database::open(&path.path).unwrap());
         let (provider, store) = provider_with_database(mailbox.clone(), db.clone());
-        sync_n(&provider, db.as_ref(), 2).await;
+        sync_n(&provider, &db, 2).await;
         assert_eq!(
             db.get_thread_for_message(root_id).unwrap().thread.id,
             root_thread,
@@ -319,7 +319,7 @@ async fn identity_fixtures_do_not_reuse_the_previous_uidvalidity_owner() {
         let mailbox = Arc::new(Mutex::new(mailbox));
         let (provider, store) = provider_with(mailbox.clone());
         let db = store.database();
-        sync_n(&provider, db.as_ref(), 1).await;
+        sync_n(&provider, db, 1).await;
         let root = &corpus.message("root").expected_id;
         assert_eq!(
             store.location_message_id("INBOX", 100, 1).unwrap().as_ref(),
@@ -333,7 +333,7 @@ async fn identity_fixtures_do_not_reuse_the_previous_uidvalidity_owner() {
             inbox.uidnext = 1;
             assert_eq!(server.add(&[], &corpus.message("unrelated").raw), 1);
         }
-        sync_n(&provider, db.as_ref(), 1).await;
+        sync_n(&provider, db, 1).await;
         let new_owner = &corpus.message("unrelated").expected_id;
         assert_ne!(root, new_owner);
         assert_eq!(store.location_message_id("INBOX", 100, 1).unwrap(), None);
@@ -364,7 +364,7 @@ async fn identity_fixtures_keep_same_subject_mail_separate_and_join_a_late_paren
         let mailbox = Arc::new(Mutex::new(mailbox));
         let (provider, store) = provider_with(mailbox.clone());
         let db = store.database();
-        sync_n(&provider, db.as_ref(), 1).await;
+        sync_n(&provider, db, 1).await;
         let thread_for = |key| {
             db.get_thread_for_message(&corpus.message(key).expected_id)
                 .unwrap()
@@ -381,7 +381,7 @@ async fn identity_fixtures_keep_same_subject_mail_separate_and_join_a_late_paren
                 server.add(&[], &corpus.message(key).raw);
             }
         }
-        sync_n(&provider, db.as_ref(), 1).await;
+        sync_n(&provider, db, 1).await;
         assert_eq!(thread_for("reply"), root);
         assert_eq!(
             thread_for("late-parent"),

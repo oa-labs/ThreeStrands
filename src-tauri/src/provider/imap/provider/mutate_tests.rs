@@ -852,7 +852,7 @@ fn provider_with_database(
         force_user_folders: None,
         folder_rounds_per_poll_override: None,
         search_deadline_override: None,
-        thread_state_loads: std::sync::atomic::AtomicUsize::new(0),
+        thread_state_loads: Default::default(),
     };
     (provider, store)
 }

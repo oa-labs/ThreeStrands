@@ -15,6 +15,7 @@ use crate::{
     auth::AccountAuth,
     backoff::retry_at,
     db::{Database, DatabaseError, PendingMutation, SentBackfillProgress},
+    mail_work,
     mime::{
         normalize, normalized_size, NormalizedMessage, MAX_NORMALIZED_THREAD_BYTES,
         MAX_THREAD_MESSAGES,
@@ -43,6 +44,8 @@ const IMAP_FOLDER_BATCH_TIMEOUT: Duration = Duration::from_secs(30);
 const IMAP_FOLDER_RESUME_DELAY: Duration = Duration::from_secs(2);
 /// Protect the shared mail cache from several accounts importing history at once.
 const IMAP_CONCURRENT_FOLDER_BATCHES: usize = 2;
+/// Leave CPU and blocking-pool capacity for UI requests during account sync.
+const CONCURRENT_SYNC_JOBS: usize = 2;
 
 /// How often the background poll loop re-derives inbox membership from
 /// Gmail's live INBOX listing, independent of history-based incremental
@@ -78,6 +81,16 @@ fn database_provider_error(error: DatabaseError) -> ProviderError {
     ProviderError::Other(error.to_string())
 }
 
+async fn sync_database<T: Send + 'static>(
+    database: &Arc<Database>,
+    account: &str,
+    work: impl FnOnce(&Database, &str) -> crate::db::DbResult<T> + Send + 'static,
+) -> ProviderResult<T> {
+    let database = database.clone();
+    let account = account.to_owned();
+    mail_work::run(move || work(&database, &account).map_err(database_provider_error)).await
+}
+
 type SyncActivityListener = Arc<dyn Fn(&str, bool) + Send + Sync>;
 type MailChangedListener = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -90,6 +103,7 @@ pub struct SyncActivity {
     active: Arc<StdMutex<HashMap<String, usize>>>,
     listener: Option<SyncActivityListener>,
     folder_slots: Arc<Semaphore>,
+    blocking_slots: Arc<Semaphore>,
 }
 
 impl Default for SyncActivity {
@@ -98,6 +112,7 @@ impl Default for SyncActivity {
             active: Arc::default(),
             listener: None,
             folder_slots: Arc::new(Semaphore::new(IMAP_CONCURRENT_FOLDER_BATCHES)),
+            blocking_slots: Arc::new(Semaphore::new(CONCURRENT_SYNC_JOBS)),
         }
     }
 }
@@ -261,20 +276,18 @@ impl SyncService {
 
     /// Runs `work` holding the account's sync gate, unless the account is
     /// retired: then it returns `None` without starting, or drops `work` at
-    /// its next await if retirement arrives mid-run. Every database write is
-    /// its own synchronous transaction, so a dropped run leaves nothing
-    /// half-applied. All work that writes the account's mail goes through
-    /// here.
+    /// its next await if retirement arrives mid-run. Blocking jobs retain
+    /// the account gate until they finish, including after cancellation.
     async fn exclusive<T>(&self, work: impl Future<Output = T>) -> Option<T> {
         let mut retired = self.retired.subscribe();
         tokio::select! {
             _ = retired.wait_for(|retired| *retired) => None,
             result = async {
-                let _guard = self.gate.lock().await;
+                let guard = self.gate.clone().lock_owned().await;
                 if *self.retired.borrow() {
                     return None;
                 }
-                Some(work.await)
+                Some(mail_work::with_account_gate(guard, self.activity.blocking_slots.clone(), work).await)
             } => result,
         }
     }
@@ -355,9 +368,7 @@ impl SyncService {
         let service = self.clone();
         self.share_inbox_check(catch_up, async move { service.run_inbox_check().await })
             .await?;
-        self.database
-            .sync_status(&self.account_id())
-            .map_err(database_provider_error)
+        sync_database(&self.database, &self.account_id(), Database::sync_status).await
     }
 
     /// All callers for the same account await one check. The task owns the
@@ -422,10 +433,8 @@ impl SyncService {
     async fn run_inbox_check(&self) -> InboxResult {
         self.exclusive(async {
             let account_id = self.account_id();
-            let pending_before = self
-                .database
-                .sync_status(&account_id)
-                .map_err(database_provider_error)?
+            let pending_before = sync_database(&self.database, &account_id, Database::sync_status)
+                .await?
                 .pending_mutations;
             let provider = self.auth.provider(&self.database)?;
             let _activity = self.activity.begin(&account_id);
@@ -443,19 +452,19 @@ impl SyncService {
                     if self.inbox_hints.load(Ordering::Relaxed) != hints_before {
                         self.inbox_changed.notify_one();
                     }
-                    let status = self
-                        .database
-                        .sync_status(&account_id)
-                        .map_err(database_provider_error)?;
+                    let status =
+                        sync_database(&self.database, &account_id, Database::sync_status).await?;
                     if mail_changed(changed, status.pending_mutations, pending_before) {
                         self.notify_synced();
                     }
                     Ok(changed)
                 }
                 Err(error) => {
-                    self.database
-                        .fail_sync(&account_id, &error.to_string())
-                        .map_err(database_provider_error)?;
+                    let detail = error.to_string();
+                    sync_database(&self.database, &account_id, move |db, account| {
+                        db.fail_sync(account, &detail)
+                    })
+                    .await?;
                     Err(error)
                 }
             }
@@ -492,7 +501,7 @@ impl SyncService {
         let flushed = self
             .exclusive(async {
                 let provider = self.auth.provider(&self.database)?;
-                flush_pending_with(self.database.as_ref(), &account_id, provider.as_ref()).await
+                flush_pending_with(&self.database, &account_id, provider.as_ref()).await
             })
             .await
             .ok_or_else(|| ACCOUNT_REMOVED.to_string())?;
@@ -529,7 +538,7 @@ impl SyncService {
                 return Ok(SearchReport::not_searched());
             }
             search_and_ingest_missing(
-                self.database.as_ref(),
+                &self.database,
                 &account_id,
                 provider.as_ref(),
                 query,
@@ -732,9 +741,8 @@ impl SyncService {
 
     /// One Inbox check. Reports the next delay and whether IDLE may shorten it.
     async fn poll_once(&self, delay: Duration) -> (Duration, bool) {
-        let before = self
-            .database
-            .sync_status(&self.account_id())
+        let before = sync_database(&self.database, &self.account_id(), Database::sync_status)
+            .await
             .map(|status| status.pending_mutations)
             .unwrap_or_default();
         let result = self.sync_provider(false).await;
@@ -852,7 +860,7 @@ impl SyncService {
                     if !provider.capabilities().server_search {
                         return false;
                     }
-                    backfill_sent_step(self.database.as_ref(), &account_id, provider.as_ref())
+                    backfill_sent_step(&self.database, &account_id, provider.as_ref())
                         .await
                         .unwrap_or(false)
                 })
@@ -887,8 +895,7 @@ impl SyncService {
             let Ok(provider) = self.auth.provider(&self.database) else {
                 return;
             };
-            let _ =
-                reconcile_and_mark(self.database.as_ref(), &account_id, provider.as_ref()).await;
+            let _ = reconcile_and_mark(&self.database, &account_id, provider.as_ref()).await;
         })
         .await;
     }
@@ -975,7 +982,7 @@ fn validate_label_name(name: &str) -> Result<(), String> {
 }
 
 pub async fn flush_pending_with(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailMutate + ?Sized),
 ) -> ProviderResult<()> {
@@ -1007,7 +1014,7 @@ enum SyncScope {
 
 #[cfg(test)]
 pub(crate) async fn sync_with(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
 ) -> ProviderResult<bool> {
@@ -1015,7 +1022,7 @@ pub(crate) async fn sync_with(
 }
 
 pub(crate) async fn sync_inbox_with(
-    database: &Database,
+    database: &Arc<Database>,
     account: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
 ) -> ProviderResult<bool> {
@@ -1023,17 +1030,18 @@ pub(crate) async fn sync_inbox_with(
 }
 
 pub(crate) async fn sync_folders_with(
-    database: &Database,
+    database: &Arc<Database>,
     account: &str,
     provider: &(impl MailSync + ?Sized),
 ) -> ProviderResult<bool> {
-    if database
-        .account_needs_reauth(account)
-        .map_err(database_provider_error)?
-    {
-        return Ok(false);
-    }
-    let Some(cursor) = database.cursor(account).map_err(database_provider_error)? else {
+    let cursor = sync_database(database, account, |db, account| {
+        if db.account_needs_reauth(account)? {
+            return Ok(None);
+        }
+        db.cursor(account)
+    })
+    .await?;
+    let Some(cursor) = cursor else {
         // Inbox recovery owns the cursor until its snapshot is complete.
         return Ok(false);
     };
@@ -1050,22 +1058,23 @@ pub(crate) async fn sync_folders_with(
 
 /// Returns whether the sync ingested or removed any local mail.
 async fn sync_with_scope(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
     scope: SyncScope,
 ) -> ProviderResult<bool> {
-    if database
-        .account_needs_reauth(account_id)
-        .map_err(database_provider_error)?
-    {
+    let (needs_reauth, refresh_identities) = sync_database(database, account_id, |db, account| {
+        let needs_reauth = db.account_needs_reauth(account)?;
+        let refresh_identities = !needs_reauth
+            && db.gmail_identities_refresh_due(account, crate::clock::unix_millis())?;
+        Ok((needs_reauth, refresh_identities))
+    })
+    .await?;
+    if needs_reauth {
         return Ok(false);
     }
     let mut identities_changed = false;
-    if database
-        .gmail_identities_refresh_due(account_id, crate::clock::unix_millis())
-        .map_err(database_provider_error)?
-    {
+    if refresh_identities {
         match provider.refresh_sending_identities(account_id).await {
             Ok(Some(identities)) => {
                 identities_changed = database
@@ -1095,16 +1104,13 @@ async fn sync_with_scope(
 }
 
 async fn sync_active_with(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
     scope: SyncScope,
 ) -> ProviderResult<bool> {
     deliver_mutations(database, account_id, provider).await?;
-    let changed = match database
-        .cursor(account_id)
-        .map_err(database_provider_error)?
-    {
+    let changed = match sync_database(database, account_id, Database::cursor).await? {
         Some(cursor) => {
             match incremental_sync_with_scope(
                 database,
@@ -1123,9 +1129,10 @@ async fn sync_active_with(
         }
         None => full_sync(database, account_id, provider, scope).await,
     }?;
-    let refresh = database
-        .snooze_refresh_ids(account_id, chrono::Utc::now())
-        .map_err(database_provider_error)?;
+    let refresh = sync_database(database, account_id, |db, account| {
+        db.snooze_refresh_ids(account, chrono::Utc::now())
+    })
+    .await?;
     let refreshed = !refresh.is_empty();
     if refreshed {
         let schedules = database
@@ -1143,9 +1150,10 @@ async fn sync_active_with(
         }
         ingest_snoozed_threads(database, account_id, provider, &refresh).await?;
     }
-    let woke = database
-        .wake_verified_snoozes(account_id, chrono::Utc::now(), &refresh)
-        .map_err(database_provider_error)?;
+    let woke = sync_database(database, account_id, move |db, account| {
+        db.wake_verified_snoozes(account, chrono::Utc::now(), &refresh)
+    })
+    .await?;
     if refreshed || woke {
         deliver_mutations(database, account_id, provider).await?;
     }
@@ -1168,7 +1176,7 @@ fn pause_for_permanent_auth_failure<T>(
 }
 
 async fn full_sync(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
     scope: SyncScope,
@@ -1186,7 +1194,7 @@ async fn full_sync(
 
 /// A full sync rebuilds the local snapshot, so it always reports a change.
 async fn full_sync_attempt(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + MailMutate + ?Sized),
     scope: SyncScope,
@@ -1194,13 +1202,12 @@ async fn full_sync_attempt(
     // An interrupted recovery must keep the normal sync cursor cleared rather
     // than running incrementally against an incomplete snapshot. Its separate,
     // durable generation lets the expensive thread refresh resume safely.
-    database
-        .clear_cursor(account_id)
-        .map_err(database_provider_error)?;
-    let starting_cursor = match database
-        .recovery_cursor(account_id)
-        .map_err(database_provider_error)?
-    {
+    let recovery_cursor = sync_database(database, account_id, |db, account| {
+        db.clear_cursor(account)?;
+        db.recovery_cursor(account)
+    })
+    .await?;
+    let starting_cursor = match recovery_cursor {
         Some(cursor) => SyncCursor::new(cursor),
         None => {
             // Capture the cursor before listing. The following incremental
@@ -1212,28 +1219,34 @@ async fn full_sync_attempt(
                 _ => provider.inbox_baseline().await?,
             };
             let server_inbox_ids = list_inbox_thread_ids(provider).await?;
-            let local_inbox_ids = local_inbox_thread_ids(database, account_id)?;
-            let recovery_ids = server_inbox_ids
-                .union(&local_inbox_ids)
-                .cloned()
-                .collect::<Vec<_>>();
-            database
-                .begin_sync_recovery(account_id, cursor.as_str(), &recovery_ids)
-                .map_err(database_provider_error)?;
+            let start = cursor.clone();
+            sync_database(database, account_id, move |db, account| {
+                let local_inbox_ids = db.local_inbox_provider_thread_ids(account)?;
+                let mut recovery_ids = server_inbox_ids;
+                recovery_ids.extend(local_inbox_ids);
+                db.begin_sync_recovery(
+                    account,
+                    start.as_str(),
+                    &recovery_ids.into_iter().collect::<Vec<_>>(),
+                )
+            })
+            .await?;
             cursor
         }
     };
     loop {
-        let batch = database
-            .pending_sync_recovery_threads(account_id, RECOVERY_BATCH_SIZE)
-            .map_err(database_provider_error)?;
+        let batch = sync_database(database, account_id, |db, account| {
+            db.pending_sync_recovery_threads(account, RECOVERY_BATCH_SIZE)
+        })
+        .await?;
         if batch.is_empty() {
             break;
         }
         ingest_threads(database, account_id, provider, batch.clone()).await?;
-        database
-            .complete_sync_recovery_threads(account_id, &batch)
-            .map_err(database_provider_error)?;
+        sync_database(database, account_id, move |db, account| {
+            db.complete_sync_recovery_threads(account, &batch)
+        })
+        .await?;
     }
     incremental_sync_with_scope(database, account_id, provider, &starting_cursor, scope).await?;
     Ok(true)
@@ -1241,7 +1254,7 @@ async fn full_sync_attempt(
 
 #[cfg(test)]
 async fn incremental_sync(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
     cursor: &SyncCursor,
@@ -1251,7 +1264,7 @@ async fn incremental_sync(
 
 /// Returns whether the provider reported any changed threads.
 async fn incremental_sync_with_scope(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
     cursor: &SyncCursor,
@@ -1290,11 +1303,11 @@ async fn incremental_sync_with_scope(
         changed.into_iter().collect(),
     )
     .await?;
-    match scope {
-        SyncScope::Folders => database.finish_folder_sync(account_id, final_cursor.as_str()),
-        _ => database.finish_sync(account_id, final_cursor.as_str()),
-    }
-    .map_err(database_provider_error)?;
+    sync_database(database, account_id, move |db, account| match scope {
+        SyncScope::Folders => db.finish_folder_sync(account, final_cursor.as_str()),
+        _ => db.finish_sync(account, final_cursor.as_str()),
+    })
+    .await?;
     Ok(any_changed)
 }
 
@@ -1330,7 +1343,7 @@ fn local_inbox_thread_ids(
 /// recovery, this periodic safety net deliberately avoids refreshing common
 /// threads.
 async fn reconcile_inbox(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
 ) -> ProviderResult<()> {
@@ -1347,7 +1360,7 @@ async fn reconcile_inbox(
 }
 
 async fn reconcile_and_mark(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
 ) -> ProviderResult<()> {
@@ -1372,7 +1385,7 @@ async fn reconcile_and_mark(
 /// `Complete`. An early return (empty query, zero scan limit) reports
 /// `Complete` without a round trip.
 pub(crate) async fn search_and_ingest_missing(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
     query: &str,
@@ -1427,7 +1440,7 @@ pub(crate) async fn search_and_ingest_missing(
 /// never imports cannot pin the backfill to one page. Returns whether more
 /// work remains.
 async fn backfill_sent_step(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
 ) -> ProviderResult<bool> {
@@ -1507,7 +1520,7 @@ const INGEST_FLUSH_BATCH_SIZE: usize = 10;
 /// ingester tolerates quarantine and empty-thread grace; neither establishes
 /// that returning a snoozed conversation is appropriate.
 async fn ingest_snoozed_threads(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
     ids: &[String],
@@ -1516,9 +1529,7 @@ async fn ingest_snoozed_threads(
         let raw = match provider.fetch_thread(id).await {
             Ok(raw) => raw,
             Err(ProviderError::NotFound) => {
-                database
-                    .delete_thread(account_id, id)
-                    .map_err(database_provider_error)?;
+                delete_ingested_threads(database, account_id, vec![id.clone()]).await?;
                 continue;
             }
             Err(error) => return Err(error),
@@ -1527,30 +1538,30 @@ async fn ingest_snoozed_threads(
             .into_iter()
             .filter(|message| !is_draft_message(message))
             .collect();
-        let (messages, quarantined) = normalize_thread(&raw);
+        let (messages, quarantined) = mail_work::run(move || Ok(normalize_thread(&raw))).await?;
         if messages.is_empty() || !quarantined.is_empty() {
             return Err(ProviderError::TransientTransport(
                 "Snoozed mail could not be verified; its return remains pending".into(),
             ));
         }
-        database
-            .apply_ingested_threads_with_aliases(
-                account_id,
-                &[(id.clone(), messages, quarantined)],
-                &provider.thread_aliases()?,
-            )
-            .map_err(database_provider_error)?;
+        apply_ingested_batch(
+            database,
+            account_id,
+            vec![(id.clone(), messages, quarantined)],
+            Arc::new(provider.thread_aliases().await?),
+        )
+        .await?;
     }
     Ok(())
 }
 
 pub(crate) async fn ingest_threads(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailSync + ?Sized),
     ids: Vec<String>,
 ) -> ProviderResult<()> {
-    let aliases = provider.thread_aliases()?;
+    let aliases = Arc::new(provider.thread_aliases().await?);
     let mut ingested_threads = Vec::with_capacity(INGEST_FLUSH_BATCH_SIZE);
     let mut deleted = Vec::new();
     let mut pending_error = None;
@@ -1599,39 +1610,68 @@ pub(crate) async fn ingest_threads(
             deleted.push(id);
             continue;
         }
-        let (normalized, quarantined) = normalize_thread(&messages);
+        let (normalized, quarantined) =
+            mail_work::run(move || Ok(normalize_thread(&messages))).await?;
         ingested_threads.push((id, normalized, quarantined));
         if ingested_threads.len() >= INGEST_FLUSH_BATCH_SIZE {
-            if aliases.is_empty() {
-                database.apply_ingested_threads(account_id, &ingested_threads)
-            } else {
-                database.apply_ingested_threads_with_aliases(
-                    account_id,
-                    &ingested_threads,
-                    &aliases,
-                )
-            }
-            .map_err(database_provider_error)?;
-            ingested_threads.clear();
+            apply_ingested_batch(
+                database,
+                account_id,
+                std::mem::replace(
+                    &mut ingested_threads,
+                    Vec::with_capacity(INGEST_FLUSH_BATCH_SIZE),
+                ),
+                aliases.clone(),
+            )
+            .await?;
         }
     }
     if !ingested_threads.is_empty() {
-        if aliases.is_empty() {
-            database.apply_ingested_threads(account_id, &ingested_threads)
-        } else {
-            database.apply_ingested_threads_with_aliases(account_id, &ingested_threads, &aliases)
-        }
-        .map_err(database_provider_error)?;
+        apply_ingested_batch(database, account_id, ingested_threads, aliases).await?;
     }
-    for id in deleted {
-        database
-            .delete_thread(account_id, &id)
-            .map_err(database_provider_error)?;
+    if !deleted.is_empty() {
+        delete_ingested_threads(database, account_id, deleted).await?;
     }
     if let Some(error) = pending_error {
         return Err(error);
     }
     Ok(())
+}
+
+type IngestedThread = (String, Vec<NormalizedMessage>, Vec<(String, String)>);
+
+async fn apply_ingested_batch(
+    database: &Arc<Database>,
+    account_id: &str,
+    threads: Vec<IngestedThread>,
+    aliases: Arc<Vec<(String, String)>>,
+) -> ProviderResult<()> {
+    sync_database(database, account_id, move |db, account| {
+        if aliases.is_empty() {
+            db.apply_ingested_threads(account, &threads)
+        } else {
+            db.apply_ingested_threads_with_aliases(account, &threads, &aliases)
+        }
+    })
+    .await
+}
+
+async fn delete_ingested_threads(
+    database: &Arc<Database>,
+    account_id: &str,
+    ids: Vec<String>,
+) -> ProviderResult<()> {
+    let database = database.clone();
+    let account_id = account_id.to_owned();
+    mail_work::run(move || {
+        for id in ids {
+            database
+                .delete_thread(&account_id, &id)
+                .map_err(database_provider_error)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// A message the provider still holds as an unsent draft.
@@ -1708,14 +1748,15 @@ pub(crate) fn normalize_thread(
 }
 
 async fn deliver_mutations(
-    database: &Database,
+    database: &Arc<Database>,
     account_id: &str,
     provider: &(impl MailMutate + ?Sized),
 ) -> ProviderResult<()> {
     loop {
-        let mutations = database
-            .claim_mutations(account_id, 50)
-            .map_err(database_provider_error)?;
+        let mutations = sync_database(database, account_id, |db, account| {
+            db.claim_mutations(account, 50)
+        })
+        .await?;
         if mutations.is_empty() {
             return Ok(());
         }
@@ -1886,6 +1927,46 @@ mod tests {
             Arc::new(Database::open_memory()),
             AccountAuth::Gmail(credential),
         )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn retirement_waits_for_started_blocking_mail_work() {
+        let service = offline_service();
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let async_thread = std::thread::current().id();
+        let run = tokio::spawn({
+            let service = service.clone();
+            async move {
+                service
+                    .exclusive(mail_work::run(move || {
+                        started.send(std::thread::current().id()).unwrap();
+                        // Bounded even if the test fails before releasing this job.
+                        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                        Ok(())
+                    }))
+                    .await
+            }
+        });
+        assert_ne!(entered.await.unwrap(), async_thread);
+
+        let retire = service.retire();
+        tokio::pin!(retire);
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(retire.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+        // Retirement cancels the caller, but the worker still owns the gate.
+        assert!(run.await.unwrap().is_none());
+        assert!(service.gate.try_lock().is_err());
+
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), retire)
+            .await
+            .unwrap();
+        assert!(service.gate.try_lock().is_ok());
     }
 
     #[tokio::test]
@@ -2252,7 +2333,7 @@ mod tests {
     #[tokio::test]
     async fn due_snooze_checks_provider_trash_and_empty_evidence_before_returning() {
         for evidence in ["TRASH", "empty", "safe"] {
-            let database = Database::open_memory();
+            let database = Arc::new(Database::open_memory());
             database.adopt_account("work@example.com").unwrap();
             let initial = ContractProvider::normal();
             sync_with(&database, "work@example.com", &initial)
@@ -2681,7 +2762,7 @@ mod tests {
 
     #[tokio::test]
     async fn sync_reports_whether_local_mail_changed() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let provider = ContractProvider::normal();
 
         // No cursor yet: the full sync rebuilds the local snapshot.
@@ -2699,7 +2780,7 @@ mod tests {
 
     #[tokio::test]
     async fn provider_contract_imports_and_advances_cursor() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let provider = ContractProvider::normal();
         sync_with(&database, "default", &provider).await.unwrap();
         assert_eq!(
@@ -2758,7 +2839,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_multi_page_poll_persists_only_the_cursor_from_its_final_page() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let provider = PagedProvider {
             polls: StdMutex::new(Vec::new()),
         };
@@ -2816,7 +2897,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_poll_page_that_does_not_advance_requests_a_full_resync() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let provider = EndlessPagesProvider {
             repeat_position: true,
             polls: AtomicUsize::new(0),
@@ -2831,7 +2912,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_incremental_round_that_never_ends_is_bounded() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let provider = EndlessPagesProvider {
             repeat_position: false,
             polls: AtomicUsize::new(0),
@@ -2849,7 +2930,7 @@ mod tests {
 
     #[tokio::test]
     async fn remote_search_ingests_only_missing_archived_matches() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let mut archived = ContractProvider::message();
         archived.label_ids.clear();
         archived.snippet = "Historical reference 126".into();
@@ -2920,14 +3001,14 @@ mod tests {
             }
         }
 
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let got = search_and_ingest_missing(&database, "default", &FailingSearch, "126", 200).await;
         assert!(matches!(got, Err(ProviderError::TransientTransport(_))));
     }
 
     #[tokio::test]
     async fn malformed_message_is_quarantined_without_blocking_cursor_or_thread() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let valid = ContractProvider::message();
         let mut malformed = valid.clone();
         malformed.id = "malformed-message".into();
@@ -2965,7 +3046,7 @@ mod tests {
 
     #[tokio::test]
     async fn successful_reingestion_clears_a_message_quarantine() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let mut malformed = ContractProvider::message();
         malformed.payload.body.data = Some("*** invalid base64 ***".into());
         let malformed_provider = ContractProvider {
@@ -3006,7 +3087,7 @@ mod tests {
 
     #[tokio::test]
     async fn unsent_drafts_never_become_conversation_messages() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let sent = ContractProvider::message();
         let mut draft = ContractProvider::message();
         draft.id = "draft-message".into();
@@ -3163,7 +3244,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_history_cursor_recovers_with_full_resync() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database.finish_sync("default", "stale").unwrap();
         let provider = ContractProvider {
             invalidate_stale_cursor: AtomicBool::new(true),
@@ -3179,7 +3260,7 @@ mod tests {
 
     #[tokio::test]
     async fn rate_limit_leaves_claimed_mutation_durable_for_retry() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .mutate_thread(&ThreadMutation::Star {
                 thread_id: "welcome".into(),
@@ -3206,7 +3287,7 @@ mod tests {
 
     #[tokio::test]
     async fn permanent_auth_failure_marks_account_and_pauses_queued_work() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database.adopt_account("work@example.com").unwrap();
         database
             .mutate_thread(&ThreadMutation::Star {
@@ -3255,7 +3336,7 @@ mod tests {
 
     #[tokio::test]
     async fn transient_token_failure_keeps_account_connected_and_retryable() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database.adopt_account("work@example.com").unwrap();
         database
             .mutate_thread(&ThreadMutation::Star {
@@ -3339,7 +3420,7 @@ mod tests {
 
     #[tokio::test]
     async fn permanent_mutation_failure_is_exposed_by_sync_status() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .mutate_thread(&ThreadMutation::Archive {
                 thread_id: "welcome".into(),
@@ -3371,7 +3452,7 @@ mod tests {
     // if that engine behaviour ever regresses into a retry loop.
     #[tokio::test]
     async fn an_invalid_operation_mutation_rolls_back_permanently_and_does_not_wedge() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .mutate_thread(&ThreadMutation::Archive {
                 thread_id: "welcome".into(),
@@ -3423,7 +3504,7 @@ mod tests {
 
     #[test]
     fn reports_a_failed_check_for_new_mail_per_account_until_the_next_success() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .fail_sync("default", "connection timed out")
             .unwrap();
@@ -3442,7 +3523,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_mutations_can_be_retried_or_dismissed() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .mutate_thread(&ThreadMutation::Archive {
                 thread_id: "welcome".into(),
@@ -3489,7 +3570,7 @@ mod tests {
 
     #[tokio::test]
     async fn rate_limit_resets_the_entire_remaining_claimed_batch_to_pending() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let mut second = ContractProvider::message();
         second.id = "message-2".into();
         second.thread_id = "second-thread".into();
@@ -3602,7 +3683,7 @@ mod tests {
 
     #[tokio::test]
     async fn spam_delivery_batches_every_message_with_the_gmail_payload() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let mut first = ContractProvider::message();
         first.id = "message-1".into();
         let mut second = ContractProvider::message();
@@ -3640,7 +3721,7 @@ mod tests {
 
     #[tokio::test]
     async fn metadata_targets_root_and_mark_unread_targets_captured_latest_message() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let mut root = ContractProvider::message();
         root.id = "root-message".into();
         root.internal_date = "1700000000000".into();
@@ -3720,7 +3801,7 @@ mod tests {
 
     #[tokio::test]
     async fn mark_read_and_archive_remain_thread_wide() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let message = ContractProvider::message();
         database
             .upsert_thread("default", &[crate::mime::normalize(&message).unwrap()])
@@ -3765,7 +3846,7 @@ mod tests {
 
     #[tokio::test]
     async fn inactivity_flush_skips_provider_when_nothing_is_pending() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let provider = ContractProvider::normal();
         flush_pending_with(&database, "default", &provider)
             .await
@@ -3881,7 +3962,7 @@ mod tests {
         // A distinct account id so the demo threads `Database::open_memory`
         // seeds under "default" don't factor into the inbox diff.
         let account = "acct";
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
 
         // Locally archived, but Gmail's live INBOX listing says it's back —
         // the exact scenario a missed/delayed label change produces.
@@ -3983,7 +4064,7 @@ mod tests {
     #[tokio::test]
     async fn reconcile_keeps_an_archive_that_has_not_been_delivered_yet() {
         let account = "acct";
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let mut pending = ContractProvider::message();
         pending.id = "pending-message".into();
         pending.thread_id = "pending-thread".into();
@@ -4037,7 +4118,7 @@ mod tests {
     #[tokio::test]
     async fn failed_reconciliation_remains_due_until_a_successful_retry() {
         let account = "acct-reconcile-retry";
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .test_connection()
             .unwrap()
@@ -4091,7 +4172,7 @@ mod tests {
             }
         }
         let account = "work@example.com";
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database.adopt_account(account).unwrap();
 
         assert!(reconcile_and_mark(&database, account, &RevokedProvider)
@@ -4109,7 +4190,7 @@ mod tests {
         // every cached thread here before relisting only the server's
         // current INBOX, permanently losing anything the user had archived.
         let account = "acct-full-sync";
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         // A plain new-account sync_state row, deliberately not going through
         // `adopt_account` — that call migrates `Database::open_memory()`'s
         // local-only demo thread onto the first adopted account, which would
@@ -4193,7 +4274,7 @@ mod tests {
     #[tokio::test]
     async fn interrupted_full_sync_resumes_its_durable_recovery_generation() {
         let account = "acct-resume";
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .test_connection()
             .unwrap()
@@ -4247,7 +4328,7 @@ mod tests {
         // re-fetched the same threads forever and never recorded a
         // successful sync.
         let account = "acct-invalid-thread-id";
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .test_connection()
             .unwrap()
@@ -4308,7 +4389,7 @@ mod tests {
         // whether the thread exists. The local copy stays, the rest of the
         // round is ingested, and the round still records success.
         let account = "acct-rejected-thread";
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .test_connection()
             .unwrap()
@@ -4352,7 +4433,7 @@ mod tests {
 
     #[tokio::test]
     async fn inactivity_flush_delivers_pending_mutations_without_listing() {
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         database
             .mutate_thread(&ThreadMutation::Archive {
                 thread_id: "welcome".into(),
@@ -4464,8 +4545,8 @@ mod tests {
         }
     }
 
-    fn backfill_database() -> Database {
-        let database = Database::open_memory();
+    fn backfill_database() -> Arc<Database> {
+        let database = Arc::new(Database::open_memory());
         database
             .test_connection()
             .unwrap()
@@ -4477,7 +4558,7 @@ mod tests {
         database
     }
 
-    async fn run_sent_backfill(database: &Database, provider: &SentBackfillProvider) -> usize {
+    async fn run_sent_backfill(database: &Arc<Database>, provider: &SentBackfillProvider) -> usize {
         let mut steps = 0;
         while backfill_sent_step(database, BACKFILL_ACCOUNT, provider)
             .await

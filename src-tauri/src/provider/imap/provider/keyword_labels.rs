@@ -105,7 +105,7 @@ impl ImapProvider {
                         round.locations.push(location);
                     }
                 }
-                self.store.commit_sync_round(&round).map_err(db_err)?;
+                self.commit_sync_round(round).await?;
             }
             Ok(())
         }.await;

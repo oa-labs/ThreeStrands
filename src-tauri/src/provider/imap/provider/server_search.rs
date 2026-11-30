@@ -1,6 +1,7 @@
 //! Server search: running a rendered IMAP search plan across mailboxes and
 //! mapping its outcome onto the engine's [`SearchReport`].
 
+use crate::mail_work;
 use crate::provider::{
     NoMatchSearchReason, PartialSearchReason, ProviderError, ProviderResult, SearchReport,
     SearchReportStatus, SkipSearchReason,
@@ -282,7 +283,7 @@ impl ImapProvider {
             // EXAMINE's UIDVALIDITY. A UIDVALIDITY change between EXAMINE and
             // acquire is a clean per-mailbox skip — the other mailboxes still
             // run — never a wrong-incarnation ingest.
-            let acquire = tokio::time::timeout_at(
+            let acquire = mail_work::timeout_at(
                 deadline,
                 self.acquire_uids(session.as_mut(), entry, &chosen, uidvalidity),
             )
@@ -359,13 +360,18 @@ impl ImapProvider {
         // 6. Apply has:attachment to the acquired threads, from the stored MIME
         // structure. Filtered-out threads stay acquired/pinned (they expire).
         let thread_ids = if want_attachment {
-            let mut kept = Vec::new();
-            for thread_id in ordered_threads {
-                if self.thread_has_attachment(&thread_id)? {
-                    kept.push(thread_id);
+            let store = self.store.clone();
+            let cache = self.cache.clone();
+            mail_work::run(move || {
+                let mut kept = Vec::new();
+                for thread_id in ordered_threads {
+                    if Self::thread_has_attachment(&store, &cache, &thread_id)? {
+                        kept.push(thread_id);
+                    }
                 }
-            }
-            kept
+                Ok(kept)
+            })
+            .await?
         } else {
             ordered_threads
         };
@@ -388,10 +394,14 @@ impl ImapProvider {
     /// read) contributes nothing; a body that fails to parse is treated as "no
     /// attachment" (we only KEEP a thread we can PROVE has one). No network:
     /// this reads the local cache only, after the session is dropped.
-    fn thread_has_attachment(&self, thread_id: &str) -> ProviderResult<bool> {
-        let resolved = self.store.resolve_thread_alias(thread_id).map_err(db_err)?;
-        for message_id in self.store.messages_in_thread(&resolved).map_err(db_err)? {
-            let Some(cached) = self.cache.get(&message_id).map_err(db_err)? else {
+    fn thread_has_attachment(
+        store: &crate::provider::imap::ImapStateStore,
+        cache: &crate::provider::imap::BodyCache,
+        thread_id: &str,
+    ) -> ProviderResult<bool> {
+        let resolved = store.resolve_thread_alias(thread_id).map_err(db_err)?;
+        for message_id in store.messages_in_thread(&resolved).map_err(db_err)? {
+            let Some(cached) = cache.get(&message_id).map_err(db_err)? else {
                 continue;
             };
             // Reuse the ingest parser; a per-message oversize/parse failure is

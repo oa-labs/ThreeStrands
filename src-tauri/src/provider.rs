@@ -588,7 +588,7 @@ pub trait MailSync: Send + Sync {
     /// Merged thread ids and their current canonical ids. Providers with
     /// immutable thread ids need no alias handling. Ingestion retires aliased
     /// cached threads atomically with a successfully fetched survivor.
-    fn thread_aliases(&self) -> ProviderResult<Vec<(String, String)>> {
+    async fn thread_aliases(&self) -> ProviderResult<Vec<(String, String)>> {
         Ok(Vec::new())
     }
 

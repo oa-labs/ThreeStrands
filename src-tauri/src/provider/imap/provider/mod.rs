@@ -329,7 +329,7 @@ pub struct ImapProvider {
     /// How many times a round rebuilt the threader's prior state from the
     /// store. That rebuild reads every cached body, so a round with no new
     /// mail must not do it; tests assert on this.
-    thread_state_loads: std::sync::atomic::AtomicUsize,
+    thread_state_loads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Everything needed to build an [`ImapProvider`] for one account, assembled by
@@ -538,7 +538,7 @@ impl ImapProvider {
             force_user_folders: None,
             folder_rounds_per_poll_override: None,
             search_deadline_override: None,
-            thread_state_loads: std::sync::atomic::AtomicUsize::new(0),
+            thread_state_loads: Default::default(),
         }
     }
 

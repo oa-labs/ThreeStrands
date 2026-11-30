@@ -3,10 +3,10 @@
 
 use async_trait::async_trait;
 
-use crate::mime::RawMessage;
 use crate::provider::{
     MailSync, ProviderError, ProviderResult, SearchReport, SyncBatch, SyncCursor, ThreadPage,
 };
+use crate::{mail_work, mime::RawMessage};
 
 use crate::provider::imap::fetch::{fetch_identity, SessionBodyFetcher};
 use crate::provider::imap::labels::merge_label_sets;
@@ -15,7 +15,9 @@ use crate::provider::imap::policy::{self, SyncLimits};
 use crate::provider::imap::rfc822::to_raw_message;
 use crate::provider::imap::session::ImapSession;
 use crate::provider::imap::threading::{self, ThreadState, ThreadingInput};
-use crate::provider::imap::{ImapLocation, SyncRoundWrite};
+use crate::provider::imap::{
+    BodyCache, ImapAccountSettings, ImapLocation, ImapStateStore, SyncRoundWrite,
+};
 
 use super::server_search::imap_search_report;
 use super::{
@@ -25,12 +27,12 @@ use super::{
 
 impl ImapProvider {
     fn message_label_ids(
-        &self,
+        store: &ImapStateStore,
         plan: &SyncPlan,
         message_id: &str,
         locations: &[ImapLocation],
     ) -> ProviderResult<Vec<String>> {
-        if let Some(membership) = self.store.message_labels(message_id).map_err(db_err)? {
+        if let Some(membership) = store.message_labels(message_id).map_err(db_err)? {
             let preferred = locations
                 .iter()
                 .find(|l| {
@@ -83,33 +85,35 @@ impl ImapProvider {
         })
     }
 
-    fn inbox_baseline_from(&self, generation: u64) -> ProviderResult<SyncCursor> {
-        // The engine seeds full recovery from list_inbox alone. Re-journal
-        // every other hot thread, including acquired Sent mail from an earlier
-        // interrupted baseline and threads whose last location disappeared.
-        // Rebuild from durable hotness rather than old journal rows, which may
-        // already have been pruned. Repeating this after a crash is harmless.
-        let inbox: std::collections::BTreeSet<String> = self
-            .store
-            .inbox_thread_ids()
-            .map_err(db_err)?
-            .into_iter()
-            .collect();
-        let changed_threads = self
-            .store
-            .hot_thread_ids()
-            .map_err(db_err)?
-            .into_iter()
-            .filter(|thread| !inbox.contains(thread))
-            .collect();
-        self.store
-            .commit_sync_round(&SyncRoundWrite {
-                changed_threads,
-                ..Default::default()
-            })
-            .map_err(db_err)?;
-        // The engine's follow-up incremental pass consumes the replay above.
-        Ok(SyncCursor::from_generation(generation))
+    async fn inbox_baseline_from(&self, generation: u64) -> ProviderResult<SyncCursor> {
+        let store = self.store.clone();
+        mail_work::run(move || {
+            // The engine seeds full recovery from list_inbox alone. Re-journal
+            // every other hot thread, including acquired Sent mail from an earlier
+            // interrupted baseline and threads whose last location disappeared.
+            // Rebuild from durable hotness rather than old journal rows, which may
+            // already have been pruned. Repeating this after a crash is harmless.
+            let inbox: std::collections::BTreeSet<String> = store
+                .inbox_thread_ids()
+                .map_err(db_err)?
+                .into_iter()
+                .collect();
+            let changed_threads = store
+                .hot_thread_ids()
+                .map_err(db_err)?
+                .into_iter()
+                .filter(|thread| !inbox.contains(thread))
+                .collect();
+            store
+                .commit_sync_round(&SyncRoundWrite {
+                    changed_threads,
+                    ..Default::default()
+                })
+                .map_err(db_err)?;
+            // The engine's follow-up incremental pass consumes the replay above.
+            Ok(SyncCursor::from_generation(generation))
+        })
+        .await
     }
 
     /// Refresh every synced mailbox against the server and return the new
@@ -166,7 +170,7 @@ impl ImapProvider {
         background: bool,
     ) -> ProviderResult<Refreshed> {
         let mut generation = self.store.generation().map_err(db_err)?;
-        let plan = self.build_sync_plan()?;
+        let plan = self.sync_plan().await?;
         // Background batches rotate all roles by durable attempt order.
         // A complete walk still visits system roles before rotating user
         // folders. Both enforce the same cap on tracked mailboxes.
@@ -320,8 +324,8 @@ impl ImapProvider {
             );
         }
         if session.supports_label_extensions() {
-            match tokio::time::timeout(
-                policy::GMAIL_THREAD_REPAIR_DEADLINE,
+            match mail_work::timeout_at(
+                tokio::time::Instant::now() + policy::GMAIL_THREAD_REPAIR_DEADLINE,
                 self.advance_gmail_thread_repair(session),
             )
             .await
@@ -403,13 +407,18 @@ impl ImapProvider {
                     .into_iter()
                     .filter(|message| !crate::sync::is_draft_message(message))
                     .collect();
-                let (normalized, _) = crate::sync::normalize_thread(&raw);
+                let (normalized, _) =
+                    mail_work::run(move || Ok(crate::sync::normalize_thread(&raw))).await?;
                 fetched.insert(id.clone(), normalized);
             }
         }
-        self.store
-            .commit_gmail_thread_repair(&repair, &fetched, limit)
-            .map_err(db_err)?;
+        let store = self.store.clone();
+        mail_work::run(move || {
+            store
+                .commit_gmail_thread_repair(&repair, &fetched, limit)
+                .map_err(db_err)
+        })
+        .await?;
         Ok(())
     }
 
@@ -419,59 +428,46 @@ impl ImapProvider {
         message_ids: &[String],
         mut repair_session: Option<&mut dyn ImapSession>,
     ) -> ProviderResult<Vec<RawMessage>> {
-        let plan = self.build_sync_plan()?;
-
-        // Thread-wide union of DYNAMIC (`folder:` / `lf:`) label ids across
-        // every message's every location (fact 1). The engine builds a thread's
-        // non-system labels from the ROOT message only, so a `folder:`/`lf:`
-        // label that lives on a reply (or on a message whose only location is a
-        // user folder) would be dropped unless EVERY returned message carries
-        // it. We gather the union here and append it to each message below.
-        // System location ids (INBOX/SENT/SPAM/TRASH) are per-copy, NOT in this
-        // union — they are unioned over all messages by the engine already.
-        let mut thread_dynamic: Vec<String> = Vec::new();
-        for message_id in message_ids {
-            let locations = self
-                .store
-                .locations_for_message(message_id)
-                .map_err(db_err)?;
-            for id in self.message_label_ids(&plan, message_id, &locations)? {
-                if (id.starts_with("folder:")
-                    || id.starts_with("lf:")
-                    || id.starts_with("imap-label:"))
-                    && !thread_dynamic.contains(&id)
-                {
-                    thread_dynamic.push(id);
+        let plan = self.sync_plan().await?;
+        let store = self.store.clone();
+        let ids = message_ids.to_vec();
+        let (copies, thread_dynamic) = mail_work::run(move || {
+            // Union the dynamic labels across every live copy. The engine
+            // takes these labels from the root, so every returned message
+            // carries the union, while system labels stay per message.
+            let mut thread_dynamic = std::collections::BTreeSet::new();
+            let mut copies = Vec::new();
+            for message_id in ids {
+                let locations = store.locations_for_message(&message_id).map_err(db_err)?;
+                if locations.is_empty() {
+                    continue;
                 }
+                let labels = Self::message_label_ids(&store, &plan, &message_id, &locations)?;
+                thread_dynamic.extend(
+                    labels
+                        .iter()
+                        .filter(|id| {
+                            id.starts_with("folder:")
+                                || id.starts_with("lf:")
+                                || id.starts_with("imap-label:")
+                        })
+                        .cloned(),
+                );
+                copies.push((message_id, labels));
             }
-        }
-        thread_dynamic.sort();
+            Ok((copies, thread_dynamic.into_iter().collect::<Vec<_>>()))
+        })
+        .await?;
 
         let mut messages = Vec::new();
         // Messages that exist on the server but were refused under our limits.
         // Unlike an expunged message they do not prove the thread is gone.
         let mut skipped: Vec<(String, String)> = Vec::new();
-        for message_id in message_ids {
-            let locations = self
-                .store
-                .locations_for_message(message_id)
-                .map_err(db_err)?;
-            if locations.is_empty() {
-                // The message's last location was expunged; skip it.
-                continue;
-            }
-            // Labels: the union across every copy, each classified by the
-            // mailbox's RESOLVED location (never an ad-hoc name parse), then
-            // the thread-wide dynamic union appended so every message carries
-            // the thread's `folder:`/`lf:` labels (fact 1).
-            let label_ids = merge_label_sets(&[
-                self.message_label_ids(&plan, message_id, &locations)?,
-                thread_dynamic.clone(),
-            ]);
-
+        for (message_id, labels) in &copies {
+            let label_ids = merge_label_sets(&[labels.clone(), thread_dynamic.clone()]);
             // Body: cache first, else fetch from the best live location.
-            let raw = match self.cache.get(message_id).map_err(db_err)? {
-                Some(cached) => cached.raw,
+            let raw = match self.cached_body(message_id).await? {
+                Some(raw) => raw,
                 None => {
                     let fetched = match repair_session.as_mut() {
                         Some(session) => {
@@ -521,7 +517,8 @@ impl ImapProvider {
                 }
             };
 
-            match to_raw_message(&raw, message_id, label_ids) {
+            let id = message_id.clone();
+            match mail_work::run(move || to_raw_message(&raw, &id, label_ids)).await {
                 Ok(mut message) => {
                     // Point the message at the surviving thread id.
                     message.thread_id = thread_id.to_string();
@@ -554,7 +551,26 @@ impl ImapProvider {
 
     /// Build the account's sync plan from the persisted catalog + settings.
     pub(super) fn build_sync_plan(&self) -> ProviderResult<SyncPlan> {
-        let rows = self.store.mailboxes().map_err(db_err)?;
+        Self::build_sync_plan_on(
+            &self.store,
+            &self.settings,
+            self.force_user_folders.as_ref(),
+        )
+    }
+
+    pub(super) async fn sync_plan(&self) -> ProviderResult<SyncPlan> {
+        let store = self.store.clone();
+        let settings = self.settings.clone();
+        let forced = self.force_user_folders.clone();
+        mail_work::run(move || Self::build_sync_plan_on(&store, &settings, forced.as_ref())).await
+    }
+
+    fn build_sync_plan_on(
+        store: &ImapStateStore,
+        settings: &ImapAccountSettings,
+        forced: Option<&std::collections::BTreeSet<String>>,
+    ) -> ProviderResult<SyncPlan> {
+        let rows = store.mailboxes().map_err(db_err)?;
         let delimiter = rows
             .iter()
             .find_map(|row| row.delimiter.clone())
@@ -566,17 +582,17 @@ impl ImapProvider {
                 special_use: row.special_use.clone(),
             })
             .collect();
-        let mut plan = if self.store.uses_native_labels().map_err(db_err)? {
-            plan::build_native_plan(&catalog, Some(&delimiter), &self.settings)
+        let mut plan = if store.uses_native_labels().map_err(db_err)? {
+            plan::build_native_plan(&catalog, Some(&delimiter), settings)
         } else {
-            plan::build_plan(&catalog, Some(&delimiter), &self.settings)
+            plan::build_plan(&catalog, Some(&delimiter), settings)
         };
-        plan.set_mailbox_bindings(self.store.label_bindings().map_err(db_err)?);
+        plan.set_mailbox_bindings(store.label_bindings().map_err(db_err)?);
         // TEST KNOB: re-class named mailboxes as synced USER FOLDERS (role
         // None, synced_now true) so the coverage-epoch logic can be exercised
         // with real server-backed folders that are subject to the per-poll
         // budget (run B produces such entries naturally).
-        if let Some(forced) = &self.force_user_folders {
+        if let Some(forced) = forced {
             for entry in plan.entries.iter_mut() {
                 if forced.contains(&entry.mailbox) {
                     entry.role = None;
@@ -694,7 +710,7 @@ impl ImapProvider {
         &self,
         session: &mut dyn ImapSession,
     ) -> ProviderResult<u64> {
-        let plan = self.build_sync_plan()?;
+        let plan = self.sync_plan().await?;
         let fallback = plan::PlanEntry {
             mailbox: INBOX.to_string(),
             role: None,
@@ -844,7 +860,7 @@ impl ImapProvider {
                 )),
                 ..Default::default()
             };
-            return self.store.commit_sync_round(&round).map_err(db_err);
+            return self.commit_sync_round(round).await;
         }
         // A full sweep is happening now: advance the sweep clock when due (or
         // when forced for a non-INBOX mailbox); INBOX does not track a sweep
@@ -1129,136 +1145,129 @@ impl ImapProvider {
         changed_message_ids.extend(ingest.changed_message_ids);
         new_message_ids.extend(ingest.new_message_ids);
 
-        // Flag changes: collect an updated location row (not applied yet).
-        if !delta.uidvalidity_reset {
-            for &uid in &delta.flag_changed_uids {
-                if let Some(flags) = server_view.flags_by_uid.get(&uid) {
-                    if let Some(message_id) = self
-                        .store
-                        .location_message_id(mailbox, server_uidvalidity, uid as i64)
+        // Thread the new messages, seeding prior thread state from PERSISTED
+        // tokens (never cached bodies), so index-tier messages thread fine.
+        let (mut outcome, message_tokens) = self.thread_new_messages(threading_inputs).await?;
+        let store = self.store.clone();
+        let mailbox = mailbox.to_owned();
+        mail_work::run(move || {
+            // Flag changes: collect an updated location row (not applied yet).
+            if !delta.uidvalidity_reset {
+                for &uid in &delta.flag_changed_uids {
+                    if let Some(flags) = server_view.flags_by_uid.get(&uid) {
+                        if let Some(message_id) = store
+                            .location_message_id(&mailbox, server_uidvalidity, uid as i64)
+                            .map_err(db_err)?
+                        {
+                            round.locations.push(ImapLocation {
+                                mailbox: mailbox.to_string(),
+                                uidvalidity: server_uidvalidity,
+                                uid: uid as i64,
+                                message_id: message_id.clone(),
+                                flags_json: serde_json::to_string(flags)
+                                    .unwrap_or_else(|_| "[]".to_string()),
+                                modseq: None,
+                            });
+                            changed_message_ids.push(message_id);
+                        }
+                    }
+                }
+
+                // Deletions: collect the location coordinate to delete.
+                for &uid in &delta.deleted_uids {
+                    if let Some(message_id) = store
+                        .location_message_id(&mailbox, server_uidvalidity, uid as i64)
                         .map_err(db_err)?
                     {
-                        round.locations.push(ImapLocation {
-                            mailbox: mailbox.to_string(),
-                            uidvalidity: server_uidvalidity,
-                            uid: uid as i64,
-                            message_id: message_id.clone(),
-                            flags_json: serde_json::to_string(flags)
-                                .unwrap_or_else(|_| "[]".to_string()),
-                            modseq: None,
-                        });
+                        round
+                            .deletions
+                            .push((mailbox.to_string(), server_uidvalidity, uid as i64));
                         changed_message_ids.push(message_id);
+                    }
+                    // A pinned UID that the delta reports deleted was expunged on
+                    // the server (a pin never ages out of the window). Release its
+                    // pin in the same round so a stale pin cannot resurrect it.
+                    if effective_pins.contains(&uid) {
+                        round.pin_releases.push((
+                            mailbox.to_string(),
+                            server_uidvalidity,
+                            uid as i64,
+                        ));
                     }
                 }
             }
 
-            // Deletions: collect the location coordinate to delete.
-            for &uid in &delta.deleted_uids {
-                if let Some(message_id) = self
-                    .store
-                    .location_message_id(mailbox, server_uidvalidity, uid as i64)
-                    .map_err(db_err)?
-                {
-                    round
-                        .deletions
-                        .push((mailbox.to_string(), server_uidvalidity, uid as i64));
-                    changed_message_ids.push(message_id);
+            outcome.assignments.extend(ingest.gmail_threads);
+
+            // Resolve each message's thread id after this round's assignments, so
+            // hotness and journaling see the final grouping.
+            let mut assignment_of: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            for (message_id, thread_id) in &outcome.assignments {
+                assignment_of.insert(message_id.clone(), thread_id.clone());
+            }
+
+            // Changed thread ids: threading effects, plus the threads of any
+            // flag-changed / deleted / dropped message.
+            let mut changed_threads: std::collections::BTreeSet<String> =
+                outcome.changed_threads.iter().cloned().collect();
+            for message_id in changed_message_ids.iter().chain(dropped_message_ids.iter()) {
+                if let Some(thread) = store.thread_of_message(message_id).map_err(db_err)? {
+                    changed_threads.insert(thread);
                 }
-                // A pinned UID that the delta reports deleted was expunged on
-                // the server (a pin never ages out of the window). Release its
-                // pin in the same round so a stale pin cannot resurrect it.
-                if effective_pins.contains(&uid) {
-                    round
-                        .pin_releases
-                        .push((mailbox.to_string(), server_uidvalidity, uid as i64));
-                }
-            }
-        }
-
-        // Thread the new messages, seeding prior thread state from PERSISTED
-        // tokens (never cached bodies), so index-tier messages thread fine.
-        let mut outcome = if threading_inputs.is_empty() {
-            threading::ThreadingOutcome::default()
-        } else {
-            self.ensure_tokens_backfilled()?;
-            let batch_tokens: Vec<String> = threading_inputs
-                .iter()
-                .flat_map(|input| input.token_set())
-                .collect();
-            let mut thread_state = self.load_thread_state_from_tokens(&batch_tokens)?;
-            threading::thread_batch(&mut thread_state, &threading_inputs)
-        };
-        outcome.assignments.extend(ingest.gmail_threads);
-
-        // Resolve each message's thread id after this round's assignments, so
-        // hotness and journaling see the final grouping.
-        let mut assignment_of: std::collections::BTreeMap<String, String> =
-            std::collections::BTreeMap::new();
-        for (message_id, thread_id) in &outcome.assignments {
-            assignment_of.insert(message_id.clone(), thread_id.clone());
-        }
-
-        // Changed thread ids: threading effects, plus the threads of any
-        // flag-changed / deleted / dropped message.
-        let mut changed_threads: std::collections::BTreeSet<String> =
-            outcome.changed_threads.iter().cloned().collect();
-        for message_id in changed_message_ids.iter().chain(dropped_message_ids.iter()) {
-            if let Some(thread) = self.store.thread_of_message(message_id).map_err(db_err)? {
-                changed_threads.insert(thread);
-            }
-            if let Some(thread) = assignment_of.get(message_id) {
-                changed_threads.insert(thread.clone());
-            }
-        }
-        for (_, thread_id) in &outcome.assignments {
-            changed_threads.insert(thread_id.clone());
-        }
-
-        // Hotness (item 5): a thread with a NEW location in INBOX/Sent is hot.
-        // Resolve each new message to its (post-assignment) thread id. A merge
-        // survivor is carried across aliases by commit_sync_round's resolver.
-        let mut hot_threads: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        if makes_hot {
-            for message_id in &new_message_ids {
-                let thread = match assignment_of.get(message_id) {
-                    Some(thread) => Some(thread.clone()),
-                    None => self.store.thread_of_message(message_id).map_err(db_err)?,
-                };
-                if let Some(thread) = thread {
-                    hot_threads.insert(thread);
+                if let Some(thread) = assignment_of.get(message_id) {
+                    changed_threads.insert(thread.clone());
                 }
             }
-        }
-
-        round.thread_assignments = outcome.assignments;
-        round.aliases = outcome.aliases;
-        round.message_tokens = threading_inputs
-            .iter()
-            .map(|input| (input.message_id.clone(), input.token_set()))
-            .collect();
-        round.hot_threads = hot_threads.into_iter().collect();
-
-        // Journaling (item 5): only HOT threads are reported to the engine. A
-        // changed thread that is not hot (and does not become hot this round)
-        // is recorded but NOT journaled, so a Trash/Junk-only thread never
-        // reaches the engine. A thread made hot THIS round is journaled.
-        let newly_hot: std::collections::BTreeSet<&String> = round.hot_threads.iter().collect();
-        let mut journaled: Vec<String> = Vec::new();
-        for thread_id in &changed_threads {
-            let resolved = self.store.resolve_thread_alias(thread_id).map_err(db_err)?;
-            let already_hot = self.store.is_thread_hot(&resolved).map_err(db_err)?;
-            if already_hot || newly_hot.contains(&resolved) || newly_hot.contains(thread_id) {
-                journaled.push(thread_id.clone());
+            for (_, thread_id) in &outcome.assignments {
+                changed_threads.insert(thread_id.clone());
             }
-        }
-        round.changed_threads = journaled;
 
-        // Idle round: nothing content-changed. Still persist cadence counters
-        // (item 4) without bumping the generation. commit_sync_round handles
-        // the mailbox_state write on an empty round.
-        let generation = self.store.commit_sync_round(&round).map_err(db_err)?;
-        self.store.prune_journal().map_err(db_err)?;
-        Ok(generation)
+            // Hotness (item 5): a thread with a NEW location in INBOX/Sent is hot.
+            // Resolve each new message to its (post-assignment) thread id. A merge
+            // survivor is carried across aliases by commit_sync_round's resolver.
+            let mut hot_threads: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
+            if makes_hot {
+                for message_id in &new_message_ids {
+                    let thread = match assignment_of.get(message_id) {
+                        Some(thread) => Some(thread.clone()),
+                        None => store.thread_of_message(message_id).map_err(db_err)?,
+                    };
+                    if let Some(thread) = thread {
+                        hot_threads.insert(thread);
+                    }
+                }
+            }
+
+            round.thread_assignments = outcome.assignments;
+            round.aliases = outcome.aliases;
+            round.message_tokens = message_tokens;
+            round.hot_threads = hot_threads.into_iter().collect();
+
+            // Journaling (item 5): only HOT threads are reported to the engine. A
+            // changed thread that is not hot (and does not become hot this round)
+            // is recorded but NOT journaled, so a Trash/Junk-only thread never
+            // reaches the engine. A thread made hot THIS round is journaled.
+            let newly_hot: std::collections::BTreeSet<&String> = round.hot_threads.iter().collect();
+            let mut journaled: Vec<String> = Vec::new();
+            for thread_id in &changed_threads {
+                let resolved = store.resolve_thread_alias(thread_id).map_err(db_err)?;
+                let already_hot = store.is_thread_hot(&resolved).map_err(db_err)?;
+                if already_hot || newly_hot.contains(&resolved) || newly_hot.contains(thread_id) {
+                    journaled.push(thread_id.clone());
+                }
+            }
+            round.changed_threads = journaled;
+
+            // Idle round: nothing content-changed. Still persist cadence counters
+            // (item 4) without bumping the generation. commit_sync_round handles
+            // the mailbox_state write on an empty round.
+            let generation = store.commit_sync_round(&round).map_err(db_err)?;
+            store.prune_journal().map_err(db_err)?;
+            Ok(generation)
+        })
+        .await
     }
 
     /// Ingest a list of UIDs in one mailbox: for each UID run the SAME identity
@@ -1329,17 +1338,23 @@ impl ImapProvider {
                             ..Default::default()
                         }
                     } else {
-                        match self.cache.get(&message_id).map_err(db_err)? {
-                            Some(cached) => {
-                                crate::provider::imap::rfc822::threading_headers_from_raw(
-                                    &cached.raw,
-                                )
-                            }
-                            None => crate::provider::imap::rfc822::ThreadingHeaders {
-                                message_id: row.inputs.message_id.clone(),
-                                ..Default::default()
-                            },
-                        }
+                        let cache = self.cache.clone();
+                        let id = message_id.clone();
+                        let fallback = row.inputs.message_id.clone();
+                        mail_work::run(move || {
+                            Ok(match cache.get(&id).map_err(db_err)? {
+                                Some(cached) => {
+                                    crate::provider::imap::rfc822::threading_headers_from_raw(
+                                        &cached.raw,
+                                    )
+                                }
+                                None => crate::provider::imap::rfc822::ThreadingHeaders {
+                                    message_id: fallback,
+                                    ..Default::default()
+                                },
+                            })
+                        })
+                        .await?
                     };
                     outcome.threading_inputs.push(ThreadingInput {
                         message_id: message_id.clone(),
@@ -1484,7 +1499,8 @@ impl ImapProvider {
         // maintained or released, so refuse before any network work.
         if !entry.synced_now
             || !self
-                .build_sync_plan()
+                .sync_plan()
+                .await
                 .map_err(AcquireError::Provider)?
                 .sync_eligible_mailboxes()
                 .contains(mailbox)
@@ -1632,131 +1648,102 @@ impl ImapProvider {
 
         // Thread the newly-fetched messages, seeding prior thread state from
         // PERSISTED tokens, exactly as the live loop does.
-        let mut outcome = if ingest.threading_inputs.is_empty() {
-            threading::ThreadingOutcome::default()
-        } else {
-            self.ensure_tokens_backfilled()
-                .map_err(AcquireError::Provider)?;
-            let batch_tokens: Vec<String> = ingest
-                .threading_inputs
-                .iter()
-                .flat_map(|input| input.token_set())
-                .collect();
-            let mut thread_state = self
-                .load_thread_state_from_tokens(&batch_tokens)
-                .map_err(AcquireError::Provider)?;
-            threading::thread_batch(&mut thread_state, &ingest.threading_inputs)
-        };
-        outcome.assignments.extend(ingest.gmail_threads);
+        let (mut outcome, message_tokens) = self
+            .thread_new_messages(ingest.threading_inputs)
+            .await
+            .map_err(AcquireError::Provider)?;
+        let mailbox = mailbox.to_owned();
+        let store = self.store.clone();
+        mail_work::run(move || {
+            outcome.assignments.extend(ingest.gmail_threads);
 
-        let mut assignment_of: std::collections::BTreeMap<String, String> =
-            std::collections::BTreeMap::new();
-        for (message_id, thread_id) in &outcome.assignments {
-            assignment_of.insert(message_id.clone(), thread_id.clone());
-        }
+            let mut assignment_of: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            for (message_id, thread_id) in &outcome.assignments {
+                assignment_of.insert(message_id.clone(), thread_id.clone());
+            }
 
-        // Affected threads: every acquired message's thread, plus every
-        // already-local pinned UID's thread (so re-pinning an existing hit also
-        // keeps/affirms its thread hot), resolved through aliases.
-        let mut affected_threads: std::collections::BTreeSet<String> =
-            std::collections::BTreeSet::new();
-        for message_id in &ingest.new_message_ids {
-            let thread = match assignment_of.get(message_id) {
-                Some(t) => Some(t.clone()),
-                None => self
-                    .store
-                    .thread_of_message(message_id)
-                    .map_err(|e| AcquireError::Provider(db_err(e)))?,
-            };
-            if let Some(t) = thread {
-                affected_threads.insert(t);
-            }
-        }
-        // Already-local pinned UIDs: resolve their message -> thread so a
-        // re-pin affirms hotness and journals the thread.
-        for &uid in &already_local {
-            if !pinned_now.contains(&uid) {
-                continue;
-            }
-            if let Some(message_id) = self
-                .store
-                .location_message_id(mailbox, server_uidvalidity, uid as i64)
-                .map_err(|e| AcquireError::Provider(db_err(e)))?
-            {
-                if let Some(t) = self
-                    .store
-                    .thread_of_message(&message_id)
-                    .map_err(|e| AcquireError::Provider(db_err(e)))?
-                {
+            // Affected threads: every acquired message's thread, plus every
+            // already-local pinned UID's thread (so re-pinning an existing hit also
+            // keeps/affirms its thread hot), resolved through aliases.
+            let mut affected_threads: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
+            for message_id in &ingest.new_message_ids {
+                let thread = match assignment_of.get(message_id) {
+                    Some(t) => Some(t.clone()),
+                    None => store.thread_of_message(message_id).map_err(db_err)?,
+                };
+                if let Some(t) = thread {
                     affected_threads.insert(t);
                 }
             }
-        }
-        for (_, thread_id) in &outcome.assignments {
-            affected_threads.insert(thread_id.clone());
-        }
+            // Already-local pinned UIDs: resolve their message -> thread so a
+            // re-pin affirms hotness and journals the thread.
+            for &uid in &already_local {
+                if !pinned_now.contains(&uid) {
+                    continue;
+                }
+                if let Some(message_id) = store
+                    .location_message_id(&mailbox, server_uidvalidity, uid as i64)
+                    .map_err(db_err)?
+                {
+                    if let Some(t) = store.thread_of_message(&message_id).map_err(db_err)? {
+                        affected_threads.insert(t);
+                    }
+                }
+            }
+            for (_, thread_id) in &outcome.assignments {
+                affected_threads.insert(thread_id.clone());
+            }
 
-        round.thread_assignments = outcome.assignments;
-        round.aliases = outcome.aliases;
-        round.message_tokens = ingest
-            .threading_inputs
-            .iter()
-            .map(|input| (input.message_id.clone(), input.token_set()))
-            .collect();
+            round.thread_assignments = outcome.assignments;
+            round.aliases = outcome.aliases;
+            round.message_tokens = message_tokens;
 
-        // Mark every affected thread hot (the acquire decision) and journal it
-        // so the engine ingests it. Resolve through aliases to the survivor.
-        let mut hot_threads: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        if makes_hot {
+            // Mark every affected thread hot (the acquire decision) and journal it
+            // so the engine ingests it. Resolve through aliases to the survivor.
+            let mut hot_threads: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
+            if makes_hot {
+                for thread_id in &affected_threads {
+                    let resolved = store.resolve_thread_alias(thread_id).map_err(db_err)?;
+                    hot_threads.insert(resolved);
+                }
+            }
+            round.hot_threads = hot_threads.into_iter().collect();
+            // Journal every affected thread (resolved) so the engine re-ingests the
+            // acquired hit. Unlike the sync loop, the acquire path journals ALL
+            // affected threads: they are all made hot here, so all are reportable.
+            let mut journaled: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
             for thread_id in &affected_threads {
-                let resolved = self
-                    .store
-                    .resolve_thread_alias(thread_id)
-                    .map_err(|e| AcquireError::Provider(db_err(e)))?;
-                hot_threads.insert(resolved);
+                journaled.insert(thread_id.clone());
+                let resolved = store.resolve_thread_alias(thread_id).map_err(db_err)?;
+                journaled.insert(resolved);
             }
-        }
-        round.hot_threads = hot_threads.into_iter().collect();
-        // Journal every affected thread (resolved) so the engine re-ingests the
-        // acquired hit. Unlike the sync loop, the acquire path journals ALL
-        // affected threads: they are all made hot here, so all are reportable.
-        let mut journaled: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for thread_id in &affected_threads {
-            journaled.insert(thread_id.clone());
-            let resolved = self
-                .store
-                .resolve_thread_alias(thread_id)
-                .map_err(|e| AcquireError::Provider(db_err(e)))?;
-            journaled.insert(resolved);
-        }
-        round.changed_threads = journaled.into_iter().collect();
+            round.changed_threads = journaled.into_iter().collect();
 
-        let generation = self
-            .store
-            .commit_sync_round(&round)
-            .map_err(|e| AcquireError::Provider(db_err(e)))?;
-        self.store
-            .prune_journal()
-            .map_err(|e| AcquireError::Provider(db_err(e)))?;
+            let generation = store.commit_sync_round(&round).map_err(db_err)?;
+            store.prune_journal().map_err(db_err)?;
 
-        // The affected thread ids (resolved) for the caller to report.
-        let mut affected: Vec<String> = Vec::new();
-        for thread_id in &affected_threads {
-            let resolved = self
-                .store
-                .resolve_thread_alias(thread_id)
-                .map_err(|e| AcquireError::Provider(db_err(e)))?;
-            if !affected.contains(&resolved) {
-                affected.push(resolved);
+            // The affected thread ids (resolved) for the caller to report.
+            let mut affected: Vec<String> = Vec::new();
+            for thread_id in &affected_threads {
+                let resolved = store.resolve_thread_alias(thread_id).map_err(db_err)?;
+                if !affected.contains(&resolved) {
+                    affected.push(resolved);
+                }
             }
-        }
-        affected.sort();
+            affected.sort();
 
-        Ok(AcquireOutcome {
-            generation,
-            affected_threads: affected,
-            skipped_over_cap: refused_count,
+            Ok(AcquireOutcome {
+                generation,
+                affected_threads: affected,
+                skipped_over_cap: refused_count,
+            })
         })
+        .await
+        .map_err(AcquireError::Provider)
     }
 
     fn local_view(
@@ -1815,17 +1802,22 @@ impl ImapProvider {
     ///
     /// `thread_state_loads` still counts a real load here (an idle round
     /// skips it, as before), so the 75f2704 counter test stays meaningful.
+    #[cfg(test)]
     pub(super) fn load_thread_state_from_tokens(
         &self,
         batch_tokens: &[String],
     ) -> ProviderResult<ThreadState> {
-        self.thread_state_loads
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self::seed_thread_state(&self.store, &self.thread_state_loads, batch_tokens)
+    }
+
+    fn seed_thread_state(
+        store: &ImapStateStore,
+        loads: &std::sync::atomic::AtomicUsize,
+        batch_tokens: &[String],
+    ) -> ProviderResult<ThreadState> {
+        loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut state = ThreadState::new();
-        let seeded = self
-            .store
-            .seed_state_for_tokens(batch_tokens)
-            .map_err(db_err)?;
+        let seeded = store.seed_state_for_tokens(batch_tokens).map_err(db_err)?;
         for (thread_id, (created_generation, tokens)) in seeded {
             state.seed(&thread_id, created_generation, &tokens);
         }
@@ -1844,14 +1836,18 @@ impl ImapProvider {
     /// completion flag is set only after the queue drains, so a crash mid-way
     /// leaves every finished message whole and the next run resumes from the
     /// messages still missing tokens.
+    #[cfg(test)]
     pub(super) fn ensure_tokens_backfilled(&self) -> ProviderResult<()> {
-        if self.store.tokens_backfilled().map_err(db_err)? {
+        Self::backfill_tokens(&self.store, &self.cache)
+    }
+
+    fn backfill_tokens(store: &ImapStateStore, cache: &BodyCache) -> ProviderResult<()> {
+        if store.tokens_backfilled().map_err(db_err)? {
             return Ok(());
         }
         use crate::provider::imap::identity::normalize_message_id;
         loop {
-            let batch = self
-                .store
+            let batch = store
                 .messages_missing_tokens(policy::TOKEN_BACKFILL_BATCH_SIZE)
                 .map_err(db_err)?;
             if batch.is_empty() {
@@ -1861,7 +1857,7 @@ impl ImapProvider {
                 // Reconstruct this message's token set from its cached body.
                 // No body (expunged, oversize-skipped, index-tier) => only the
                 // stable-id anchor, exactly as c77fa3f seeded such a message.
-                let tokens = match self.cache.get(message_id).map_err(db_err)? {
+                let tokens = match cache.get(message_id).map_err(db_err)? {
                     Some(cached) => {
                         let headers =
                             crate::provider::imap::rfc822::threading_headers_from_raw(&cached.raw);
@@ -1879,7 +1875,7 @@ impl ImapProvider {
                     }
                     None => vec![message_id.clone()],
                 };
-                self.store
+                store
                     .write_message_tokens(message_id, &tokens)
                     .map_err(db_err)?;
             }
@@ -1889,8 +1885,39 @@ impl ImapProvider {
                 break;
             }
         }
-        self.store.mark_tokens_backfilled().map_err(db_err)?;
+        store.mark_tokens_backfilled().map_err(db_err)?;
         Ok(())
+    }
+
+    async fn thread_new_messages(
+        &self,
+        inputs: Vec<ThreadingInput>,
+    ) -> ProviderResult<(threading::ThreadingOutcome, Vec<(String, Vec<String>)>)> {
+        if inputs.is_empty() {
+            return Ok((threading::ThreadingOutcome::default(), Vec::new()));
+        }
+        let store = self.store.clone();
+        let cache = self.cache.clone();
+        let loads = self.thread_state_loads.clone();
+        mail_work::run(move || {
+            Self::backfill_tokens(&store, &cache)?;
+            let message_tokens: Vec<_> = inputs
+                .iter()
+                .map(|input| (input.message_id.clone(), input.token_set()))
+                .collect();
+            let tokens: Vec<_> = message_tokens
+                .iter()
+                .flat_map(|(_, tokens)| tokens.iter().cloned())
+                .collect();
+            let mut state = Self::seed_thread_state(&store, &loads, &tokens)?;
+            Ok((threading::thread_batch(&mut state, &inputs), message_tokens))
+        })
+        .await
+    }
+
+    pub(super) async fn commit_sync_round(&self, round: SyncRoundWrite) -> ProviderResult<u64> {
+        let store = self.store.clone();
+        mail_work::run(move || store.commit_sync_round(&round).map_err(db_err)).await
     }
 
     /// TEST-ONLY ORACLE: the pre-5b1 body-parsing seeder, kept verbatim so the
@@ -1981,18 +2008,19 @@ impl MailSync for ImapProvider {
         session.watch_inbox(changed).await
     }
 
-    fn thread_aliases(&self) -> ProviderResult<Vec<(String, String)>> {
-        self.store.thread_aliases().map_err(db_err)
+    async fn thread_aliases(&self) -> ProviderResult<Vec<(String, String)>> {
+        let store = self.store.clone();
+        mail_work::run(move || store.thread_aliases().map_err(db_err)).await
     }
 
     async fn baseline_cursor(&self) -> ProviderResult<SyncCursor> {
         let refreshed = self.refresh_all().await?;
-        self.inbox_baseline_from(refreshed.last)
+        self.inbox_baseline_from(refreshed.last).await
     }
 
     async fn inbox_baseline(&self) -> ProviderResult<SyncCursor> {
         let generation = self.refresh_inbox().await?;
-        self.inbox_baseline_from(generation)
+        self.inbox_baseline_from(generation).await
     }
 
     async fn poll(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
@@ -2033,76 +2061,81 @@ impl MailSync for ImapProvider {
     }
 
     async fn fetch_thread(&self, id: &str) -> ProviderResult<Vec<RawMessage>> {
-        // Resolve an aliased (merged-away) id to its survivor.
-        let thread_id = self.store.resolve_thread_alias(id).map_err(db_err)?;
-        let message_ids = self.store.messages_in_thread(&thread_id).map_err(db_err)?;
+        let store = self.store.clone();
+        let id = id.to_owned();
+        let thread = mail_work::run(move || {
+            // Resolve an aliased (merged-away) id to its survivor.
+            let thread_id = store.resolve_thread_alias(&id).map_err(db_err)?;
+            let message_ids = store.messages_in_thread(&thread_id).map_err(db_err)?;
 
-        // Does this thread have ANY live location right now? A message row can
-        // outlive its last location (the location was expunged / the message
-        // was moved to a mailbox not swept this poll), so "has messages" is not
-        // "has a location". Zero locations is the trigger for the emptied-hot-
-        // thread grace (Slice 5b-2 item 4).
-        let mut has_any_location = false;
-        for message_id in &message_ids {
-            if !self
-                .store
-                .locations_for_message(message_id)
-                .map_err(db_err)?
-                .is_empty()
-            {
-                has_any_location = true;
-                break;
-            }
-        }
-
-        if !has_any_location {
-            // The thread has no locations. If it is (or ever was) HOT, do NOT
-            // report NotFound immediately: another client may have moved a hot
-            // message out of INBOX into a mailbox not swept this poll, so the
-            // thread momentarily has zero locations but regains one as soon as
-            // the destination is visited. Return `Ok(empty)` during the grace
-            // (the engine's ingest_threads applies nothing and leaves the local
-            // thread, its tasks and labels untouched), and `NotFound` only once
-            // EMPTIED_THREAD_GRACE_WALKS completed COVERAGE EPOCHS have passed
-            // (an epoch = every synced mailbox visited across one or more polls).
-            if self.store.is_thread_hot(&thread_id).map_err(db_err)? {
-                let walks = self.store.complete_walks().map_err(db_err)?;
-                match self
-                    .store
-                    .hot_thread_emptied_at_walk(&thread_id)
+            // Does this thread have ANY live location right now? A message row can
+            // outlive its last location (the location was expunged / the message
+            // was moved to a mailbox not swept this poll), so "has messages" is not
+            // "has a location". Zero locations is the trigger for the emptied-hot-
+            // thread grace (Slice 5b-2 item 4).
+            let mut has_any_location = false;
+            for message_id in &message_ids {
+                if !store
+                    .locations_for_message(message_id)
                     .map_err(db_err)?
+                    .is_empty()
                 {
-                    None => {
-                        // First observation of emptiness: start the grace
-                        // clock at the current completed-epoch count and keep
-                        // the local copy for now.
-                        self.store
-                            .mark_hot_thread_emptied(&thread_id, walks)
-                            .map_err(db_err)?;
-                        return Ok(Vec::new());
-                    }
-                    Some(emptied_at) => {
-                        if policy::emptied_grace_expired(emptied_at, walks) {
-                            // Grace spent: the thread really is gone.
-                            return Err(ProviderError::NotFound);
-                        }
-                        // Still within the grace window.
-                        return Ok(Vec::new());
-                    }
+                    has_any_location = true;
+                    break;
                 }
             }
-            // Not a hot thread (cold threads are never journaled, so the engine
-            // never asks about one that is gone — but keep the original
-            // contract): the engine deletes the local copy.
-            return Err(ProviderError::NotFound);
-        }
 
-        // The thread regained (or still has) a location: clear any emptied
-        // marker so a future emptiness restarts the grace from scratch.
-        self.store
-            .clear_hot_thread_emptied(&thread_id)
-            .map_err(db_err)?;
+            if !has_any_location {
+                // The thread has no locations. If it is (or ever was) HOT, do NOT
+                // report NotFound immediately: another client may have moved a hot
+                // message out of INBOX into a mailbox not swept this poll, so the
+                // thread momentarily has zero locations but regains one as soon as
+                // the destination is visited. Return `Ok(empty)` during the grace
+                // (the engine's ingest_threads applies nothing and leaves the local
+                // thread, its tasks and labels untouched), and `NotFound` only once
+                // EMPTIED_THREAD_GRACE_WALKS completed COVERAGE EPOCHS have passed
+                // (an epoch = every synced mailbox visited across one or more polls).
+                if store.is_thread_hot(&thread_id).map_err(db_err)? {
+                    let walks = store.complete_walks().map_err(db_err)?;
+                    match store
+                        .hot_thread_emptied_at_walk(&thread_id)
+                        .map_err(db_err)?
+                    {
+                        None => {
+                            // First observation of emptiness: start the grace
+                            // clock at the current completed-epoch count and keep
+                            // the local copy for now.
+                            store
+                                .mark_hot_thread_emptied(&thread_id, walks)
+                                .map_err(db_err)?;
+                            return Ok(None);
+                        }
+                        Some(emptied_at) => {
+                            if policy::emptied_grace_expired(emptied_at, walks) {
+                                // Grace spent: the thread really is gone.
+                                return Err(ProviderError::NotFound);
+                            }
+                            // Still within the grace window.
+                            return Ok(None);
+                        }
+                    }
+                }
+                // Not a hot thread (cold threads are never journaled, so the engine
+                // never asks about one that is gone — but keep the original
+                // contract): the engine deletes the local copy.
+                return Err(ProviderError::NotFound);
+            }
 
+            // The thread regained (or still has) a location: clear any emptied
+            // marker so a future emptiness restarts the grace from scratch.
+            store.clear_hot_thread_emptied(&thread_id).map_err(db_err)?;
+
+            Ok(Some((thread_id, message_ids)))
+        })
+        .await?;
+        let Some((thread_id, message_ids)) = thread else {
+            return Ok(Vec::new());
+        };
         self.fetch_assigned_messages(&thread_id, &message_ids, None)
             .await
     }

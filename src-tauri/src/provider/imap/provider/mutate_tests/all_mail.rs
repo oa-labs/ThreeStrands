@@ -104,7 +104,7 @@ pub(super) fn structures() -> Vec<String> {
 }
 
 pub(super) async fn sync(provider: &ImapProvider, store: &ImapStateStore) {
-    crate::sync::sync_with(store.database().as_ref(), "me@example.com", provider)
+    crate::sync::sync_with(store.database(), "me@example.com", provider)
         .await
         .unwrap();
 }
