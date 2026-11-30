@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Label } from "./domain";
 import { mailClient } from "./data/client";
 import { conversationLabelGroups } from "./labels";
-import { useLabelCatalog } from "./useLabelCatalog";
+import { LABEL_WARMUP_STAGGER_MS, useLabelCatalog } from "./useLabelCatalog";
 import type { MailSyncActivityEvent } from "./useMailSyncActivity";
 import { installTauriInternals } from "./test/tauriInternals";
 
@@ -179,6 +179,61 @@ describe("useLabelCatalog", () => {
     });
     await act(async () => stale.resolve(original));
     expect(result.current.labelsByAccount[account]).toEqual(latest);
+  });
+
+  describe("startup warming", () => {
+    const names = ["first@example.com", "second@example.com", "third@example.com"];
+    const warmAccounts: Account[] = names.map((email, sortOrder) => ({
+      email, displayName: null, color: "#4285F4", status: "connected",
+      provider: "gmail", labelModel: "gmailLabels", sortOrder, connectedAt: "",
+      lastSyncedAt: null, onThisDevice: true,
+    }));
+    const listed = () => vi.mocked(mailClient.listLabels).mock.calls.map(([accountId]) => accountId);
+
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("lists the visible account at once and warms the others one at a time", async () => {
+      renderHook(() => useLabelCatalog(warmAccounts, undefined, undefined, async () => {}, names[1]));
+      await act(async () => {});
+      expect(listed()).toEqual([names[1]]);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(LABEL_WARMUP_STAGGER_MS - 1); });
+      expect(listed()).toEqual([names[1]]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(listed()).toEqual([names[1], names[0]]);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(LABEL_WARMUP_STAGGER_MS); });
+      expect(listed()).toEqual([names[1], names[0], names[2]]);
+    });
+
+    it("waits for a slow listing before starting the next account", async () => {
+      const slow = deferred<Label[]>();
+      vi.mocked(mailClient.listLabels).mockImplementation((accountId) =>
+        accountId === names[0] ? slow.promise : Promise.resolve([inbox]));
+      renderHook(() => useLabelCatalog(warmAccounts.slice(0, 2), undefined, undefined, async () => {}, null));
+      await act(async () => { await vi.advanceTimersByTimeAsync(LABEL_WARMUP_STAGGER_MS * 3); });
+      expect(listed()).toEqual([names[0]]);
+      await act(async () => { slow.resolve([inbox]); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(LABEL_WARMUP_STAGGER_MS); });
+      expect(listed()).toEqual([names[0], names[1]]);
+    });
+
+    it("keeps warming the remaining accounts after one listing fails", async () => {
+      vi.mocked(mailClient.listLabels).mockImplementation((accountId) =>
+        accountId === names[0] ? Promise.reject(new Error("offline")) : Promise.resolve([inbox]));
+      renderHook(() => useLabelCatalog(warmAccounts, undefined, undefined, async () => {}, null));
+      await act(async () => { await vi.advanceTimersByTimeAsync(LABEL_WARMUP_STAGGER_MS * 3); });
+      expect(listed()).toEqual(names);
+    });
+
+    it("stops warming when the hook unmounts", async () => {
+      const { unmount } = renderHook(() => useLabelCatalog(warmAccounts, undefined, undefined, async () => {}, names[0]));
+      await act(async () => {});
+      unmount();
+      await vi.advanceTimersByTimeAsync(LABEL_WARMUP_STAGGER_MS * 3);
+      expect(listed()).toEqual([names[0]]);
+    });
   });
 
   it("stops listening and ignores pending listings after unmount", async () => {

@@ -9,7 +9,7 @@ use std::{
 };
 
 use rand::RngExt;
-use tokio::sync::{watch, Mutex, Notify, Semaphore};
+use tokio::sync::{watch, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     auth::AccountAuth,
@@ -42,8 +42,11 @@ const IMAP_BACKGROUND_FOLDER_INTERVAL: Duration = Duration::from_secs(120);
 const IMAP_FOLDER_BATCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Yield through an Inbox burst before resuming folder maintenance.
 const IMAP_FOLDER_RESUME_DELAY: Duration = Duration::from_secs(2);
-/// Protect the shared mail cache from several accounts importing history at once.
-const IMAP_CONCURRENT_FOLDER_BATCHES: usize = 2;
+/// Accounts that may run background backfill (IMAP folder history, the sent
+/// mail scan, periodic reconciliation) at once. One at a time protects the
+/// shared mail cache and leaves the rest of the machine to the account the
+/// user is looking at.
+const BACKGROUND_BACKFILL_CONCURRENCY: usize = 1;
 /// Leave CPU and blocking-pool capacity for UI requests during account sync.
 const CONCURRENT_SYNC_JOBS: usize = 2;
 
@@ -102,8 +105,12 @@ type MailChangedListener = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct SyncActivity {
     active: Arc<StdMutex<HashMap<String, usize>>>,
     listener: Option<SyncActivityListener>,
-    folder_slots: Arc<Semaphore>,
+    /// Held for the length of one background backfill step.
+    backfill_slots: Arc<Semaphore>,
     blocking_slots: Arc<Semaphore>,
+    /// How many user-initiated actions (opening a thread, searching,
+    /// sending, refreshing) are running. Background backfill waits for zero.
+    user_work: Arc<watch::Sender<usize>>,
 }
 
 impl Default for SyncActivity {
@@ -111,8 +118,9 @@ impl Default for SyncActivity {
         Self {
             active: Arc::default(),
             listener: None,
-            folder_slots: Arc::new(Semaphore::new(IMAP_CONCURRENT_FOLDER_BATCHES)),
+            backfill_slots: Arc::new(Semaphore::new(BACKGROUND_BACKFILL_CONCURRENCY)),
             blocking_slots: Arc::new(Semaphore::new(CONCURRENT_SYNC_JOBS)),
+            user_work: Arc::new(watch::Sender::new(0)),
         }
     }
 }
@@ -175,6 +183,52 @@ impl SyncActivity {
         if let Some(listener) = &self.listener {
             listener(account_id, active);
         }
+    }
+
+    /// Marks a user-initiated action as running until the returned guard
+    /// drops. Background backfill starts no new step meanwhile, so opening a
+    /// thread, searching, sending, or refreshing is not slowed by history
+    /// import.
+    pub fn user_work(&self) -> UserWorkGuard {
+        self.user_work.send_modify(|running| *running += 1);
+        UserWorkGuard(self.user_work.clone())
+    }
+
+    /// Returns once no user-initiated action is running.
+    pub async fn wait_for_user_idle(&self) {
+        let mut running = self.user_work.subscribe();
+        // The sender lives in `self`, so the wait cannot fail.
+        let _ = running.wait_for(|running| *running == 0).await;
+    }
+
+    /// Waits for the global background-backfill slot, yielding to any
+    /// user-initiated action first. At most
+    /// [`BACKGROUND_BACKFILL_CONCURRENCY`] accounts backfill at a time.
+    async fn background_slot(&self) -> OwnedSemaphorePermit {
+        loop {
+            self.wait_for_user_idle().await;
+            let slot = self
+                .backfill_slots
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("backfill semaphore is never closed");
+            // A user action may have started while this waited for the slot.
+            if *self.user_work.borrow() == 0 {
+                return slot;
+            }
+        }
+    }
+}
+
+/// Keeps background backfill paused while a user-initiated action runs; see
+/// [`SyncActivity::user_work`].
+pub struct UserWorkGuard(Arc<watch::Sender<usize>>);
+
+impl Drop for UserWorkGuard {
+    fn drop(&mut self) {
+        self.0
+            .send_modify(|running| *running = running.saturating_sub(1));
     }
 }
 
@@ -361,6 +415,7 @@ impl SyncService {
     }
 
     pub async fn sync(&self) -> Result<SyncStatus, String> {
+        let _user = self.activity.user_work();
         let status = self
             .sync_provider(false)
             .await
@@ -373,6 +428,7 @@ impl SyncService {
     }
 
     pub async fn sync_if_stale(&self) -> Result<SyncStatus, String> {
+        let _user = self.activity.user_work();
         self.sync_provider(true)
             .await
             .map_err(|error| error.to_string())
@@ -505,6 +561,7 @@ impl SyncService {
     }
 
     pub async fn flush_pending(&self) -> Result<SyncStatus, String> {
+        let _user = self.activity.user_work();
         let account_id = self.account_id();
         if self.database.sync_status(&account_id)?.pending_mutations == 0 {
             return Ok(self.database.sync_status(&account_id)?);
@@ -540,6 +597,7 @@ impl SyncService {
         if query.trim().is_empty() || !self.is_connected().await {
             return Ok(SearchReport::not_searched());
         }
+        let _user = self.activity.user_work();
         self.exclusive(async {
             let account_id = self.account_id();
             let provider = self
@@ -826,7 +884,7 @@ impl SyncService {
             biased;
             _ = inbox.wait_for(|flight| flight.as_ref().is_some_and(|run| run.has_changed().is_ok())) => None,
             result = async {
-                let _slot = self.activity.folder_slots.acquire().await.expect("folder semaphore is never closed");
+                let _slot = self.activity.background_slot().await;
                 self.exclusive(tokio::time::timeout(IMAP_FOLDER_BATCH_TIMEOUT, work)).await
             } => result,
         }
@@ -869,6 +927,8 @@ impl SyncService {
             if !ready {
                 return;
             }
+            // One account backfills at a time, and never while the user waits.
+            let _slot = self.activity.background_slot().await;
             let more = self
                 .exclusive(async {
                     let Ok(provider) = self.auth.provider(&self.database) else {
@@ -908,6 +968,7 @@ impl SyncService {
         if !due {
             return;
         }
+        let _slot = self.activity.background_slot().await;
         self.exclusive(async {
             let Ok(provider) = self.auth.provider(&self.database) else {
                 return;
@@ -1944,6 +2005,90 @@ mod tests {
             Arc::new(Database::open_memory()),
             AccountAuth::Gmail(credential),
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_one_account_runs_background_backfill_at_a_time() {
+        let activity = SyncActivity::default();
+        let first = activity.background_slot().await;
+
+        let waiting = activity.clone();
+        let second = tokio::spawn(async move { waiting.background_slot().await });
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!second.is_finished(), "a second account must wait its turn");
+
+        drop(first);
+        let second = tokio::time::timeout(Duration::from_secs(1), second)
+            .await
+            .expect("the next account starts once the slot frees")
+            .unwrap();
+        drop(second);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_backfill_waits_for_user_initiated_work() {
+        let activity = SyncActivity::default();
+        let user = activity.user_work();
+        let other_user = activity.user_work();
+
+        let waiting = activity.clone();
+        let backfill = tokio::spawn(async move { waiting.background_slot().await });
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!backfill.is_finished(), "backfill yields to the user");
+
+        drop(user);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(
+            !backfill.is_finished(),
+            "every user action must finish first"
+        );
+
+        drop(other_user);
+        let _slot = tokio::time::timeout(Duration::from_secs(1), backfill)
+            .await
+            .expect("backfill resumes once the user is idle")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn backfill_that_took_the_slot_gives_way_to_user_work_that_arrived_meanwhile() {
+        let activity = SyncActivity::default();
+        let held = activity.background_slot().await;
+
+        let waiting = activity.clone();
+        let backfill = tokio::spawn(async move { waiting.background_slot().await });
+        tokio::task::yield_now().await;
+        // The user acts while backfill is still queued for the slot.
+        let user = activity.user_work();
+        drop(held);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!backfill.is_finished());
+
+        drop(user);
+        let _slot = tokio::time::timeout(Duration::from_secs(1), backfill)
+            .await
+            .expect("backfill resumes after the user finishes")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_manual_refresh_counts_as_user_work_until_it_finishes() {
+        let service = offline_service();
+        let activity = service.activity.clone();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), activity.wait_for_user_idle())
+                .await
+                .is_ok()
+        );
+
+        // An empty query returns early; the guard must still drop afterwards.
+        let _ = service.backfill_search("  ").await;
+        let _ = service.sync_if_stale().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), activity.wait_for_user_idle())
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

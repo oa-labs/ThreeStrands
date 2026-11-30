@@ -27,7 +27,10 @@ pub(crate) async fn mail_sync_activity(
 pub(crate) async fn correspondence_request(
     request: correspondence::Request,
     state: State<'_, AppState>,
+    activity: State<'_, sync::SyncActivity>,
 ) -> AppResult<serde_json::Value> {
+    // Sending and drafting come first: background backfill waits meanwhile.
+    let _user = activity.user_work();
     state
         .correspondence
         .request(request)
@@ -286,7 +289,9 @@ pub(crate) async fn get_thread(
     id: String,
     headers_only: Option<bool>,
     state: State<'_, AppState>,
+    activity: State<'_, sync::SyncActivity>,
 ) -> AppResult<ThreadDetail> {
+    let _user = activity.user_work();
     let read = if headers_only.unwrap_or(false) {
         Database::get_reader_thread
     } else {
@@ -322,7 +327,9 @@ pub(crate) async fn search_threads(
     request: SearchThreadsRequest,
     account_id: Option<String>,
     state: State<'_, AppState>,
+    activity: State<'_, sync::SyncActivity>,
 ) -> AppResult<Vec<Thread>> {
+    let _user = activity.user_work();
     let database = state.database.clone();
     run_database_task(move || database.search_threads(&request, account_id.as_deref())).await
 }

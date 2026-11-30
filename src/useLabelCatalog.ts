@@ -3,7 +3,19 @@ import type { Account, Label } from "./domain";
 import { mailClient } from "./data/client";
 import { useMailSyncActivity } from "./useMailSyncActivity";
 
-export function useLabelCatalog(accounts: Account[], detailAccountId: string | undefined, labelTargetAccountId: string | undefined, reloadThreads: () => Promise<void>) {
+/**
+ * Pause before each background account's catalog is warmed. Accounts are
+ * warmed one at a time, so this is also the gap between consecutive listings.
+ */
+export const LABEL_WARMUP_STAGGER_MS = 1500;
+
+export function useLabelCatalog(
+  accounts: Account[],
+  detailAccountId: string | undefined,
+  labelTargetAccountId: string | undefined,
+  reloadThreads: () => Promise<void>,
+  activeAccountId?: string | null,
+) {
   // Gmail user-label ids (for example `Label_18`) are only meaningful within
   // an account. Keep the catalogs separate so the same id in two accounts
   // cannot be displayed with the wrong account's label name.
@@ -36,19 +48,49 @@ export function useLabelCatalog(accounts: Account[], detailAccountId: string | u
     if (labelTargetAccountId) void refreshLabels(labelTargetAccountId);
   }, [labelTargetAccountId, refreshLabels]);
 
+  // The account on screen (and any account a thread or the label manager is
+  // using) loads right away, so what the user is looking at never waits
+  // behind the others.
   useEffect(() => {
-    // Warm every connected account's label catalog, not just ones whose
-    // threads happen to have been opened — otherwise a screen that lists
-    // labels across accounts (e.g. the Split Inboxes label picker) can look
-    // incomplete simply because that account hasn't been visited yet.
-    const neededAccountIds = new Set(
-      [detailAccountId, labelTargetAccountId, ...accounts.map((account) => account.email)].filter(
+    const priorityAccountIds = new Set(
+      [activeAccountId, detailAccountId, labelTargetAccountId].filter(
         (accountId): accountId is string => Boolean(accountId)
           && !labelsByAccount[accountId as string] && !requests.current.has(accountId as string),
       ),
     );
-    for (const accountId of neededAccountIds) void refreshLabels(accountId);
-  }, [detailAccountId, labelTargetAccountId, labelsByAccount, accounts, refreshLabels]);
+    for (const accountId of priorityAccountIds) void refreshLabels(accountId);
+  }, [activeAccountId, detailAccountId, labelTargetAccountId, labelsByAccount, refreshLabels]);
+
+  // Warm every other connected account's label catalog, not just ones whose
+  // threads happen to have been opened — otherwise a screen that lists labels
+  // across accounts (e.g. the Split Inboxes label picker) can look incomplete
+  // simply because that account hasn't been visited yet. They load one at a
+  // time, spaced out, so startup does not fire a listing for every account at
+  // once while the accounts themselves are still running their first sync.
+  const labelsRef = useRef(labelsByAccount);
+  useEffect(() => { labelsRef.current = labelsByAccount; }, [labelsByAccount]);
+  const accountKey = accounts.map((account) => account.email).join("\n");
+  useEffect(() => {
+    const pending = requests.current;
+    const accountIds = accountKey ? accountKey.split("\n") : [];
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const needsWarming = (accountId: string) => !labelsRef.current[accountId] && !pending.has(accountId);
+    void (async () => {
+      for (const accountId of accountIds) {
+        if (cancelled) return;
+        if (!needsWarming(accountId)) continue;
+        await new Promise<void>((resolve) => { timer = setTimeout(resolve, LABEL_WARMUP_STAGGER_MS); });
+        // A priority load, or a sync finishing meanwhile, may have done it.
+        if (cancelled || !needsWarming(accountId)) continue;
+        await refreshLabels(accountId);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [accountKey, refreshLabels]);
 
   const createLabel = useCallback(async (name: string, folder?: boolean) => {
     if (!labelTargetAccountId) throw new Error("No account selected for this label");

@@ -502,7 +502,7 @@ export function App() {
   }, [settingsOpen, accounts, calendar.accounts, refreshGoogleOAuthClients]);
   const {
     labelsByAccount, createLabel, deleteLabel, renameLabel,
-  } = useLabelCatalog(accounts, detail?.thread.accountId, labelTargetAccountId, () => loadThreads(query));
+  } = useLabelCatalog(accounts, detail?.thread.accountId, labelTargetAccountId, () => loadThreads(query), activeAccountId);
   const undo = useCommandUndo(setNotice);
   const gettingStarted = useGettingStarted({
     mailConnected: accounts.length > 0,

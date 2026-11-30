@@ -87,6 +87,7 @@ mod unsubscribe_service;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use auth::{AccountAuth, AuthConfig};
 use db::Database;
@@ -920,6 +921,19 @@ fn spawn_synced_account(
     sync_immediately: bool,
     app: tauri::AppHandle,
 ) -> ConnectedAccount {
+    spawn_synced_account_after(database, auth, sync_immediately, Duration::ZERO, app)
+}
+
+/// Like [`spawn_synced_account`], but the account's credential warm-up, first
+/// sync, and polling begin only after `start_delay`. Startup uses this to
+/// stagger accounts behind the primary one.
+fn spawn_synced_account_after(
+    database: Arc<Database>,
+    auth: AccountAuth,
+    sync_immediately: bool,
+    start_delay: Duration,
+    app: tauri::AppHandle,
+) -> ConnectedAccount {
     let activity = app.state::<sync::SyncActivity>().inner().clone();
     let events = app.clone();
     let service = SyncService::new(database, auth.clone())
@@ -934,6 +948,9 @@ fn spawn_synced_account(
     );
     let polling_service = service.clone();
     let poll_task = tauri::async_runtime::spawn(async move {
+        if !start_delay.is_zero() {
+            tokio::time::sleep(start_delay).await;
+        }
         // Warm the IMAP credential cache off the async workers before any
         // sync work reads it.
         polling_service.prime_auth().await;
@@ -1210,7 +1227,10 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     spawn_badge_loop(database.clone(), app.handle().clone());
     system_contacts::spawn(database.clone(), app.handle().clone());
     spawn_snooze_loop(database.clone(), app.handle().clone());
-    spawn_storage_maintenance(database.clone());
+    spawn_storage_maintenance(
+        database.clone(),
+        app.state::<sync::SyncActivity>().inner().clone(),
+    );
     let root = data_dir.join("attachments");
     std::fs::create_dir_all(&root)?;
     restrict_dir_to_owner(&root);
@@ -1441,13 +1461,20 @@ const STORAGE_MAINTENANCE_INTERVAL: std::time::Duration =
 /// Pause between storage backfill batches so they don't starve the database
 /// mutex that normal sync and read operations also need.
 const BACKFILL_BATCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+/// How long after launch the storage conversions wait before their first
+/// batch: longer than the account startup stagger of a typical account list.
+const STORAGE_BACKFILL_START_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// One-time, potentially slow (full file rewrite) conversion to incremental
 /// auto-vacuum, then a recurring prune of mail past the user's retention
 /// window with cheap incremental reclamation after. All off the blocking
 /// pool so a large existing mailbox doesn't stall startup or the UI thread.
-fn spawn_storage_maintenance(database: Arc<Database>) {
+fn spawn_storage_maintenance(database: Arc<Database>, activity: sync::SyncActivity) {
     tauri::async_runtime::spawn(async move {
+        // The inbox loads and every account runs its first sync in the launch
+        // window; one-time conversions are never urgent, so they wait it out
+        // and then pause for anything the user is doing.
+        tokio::time::sleep(STORAGE_BACKFILL_START_DELAY).await;
         let upgrade_db = database.clone();
         let needs_upgrade = tokio::task::spawn_blocking(move || upgrade_db.needs_vacuum_upgrade())
             .await
@@ -1463,6 +1490,7 @@ fn spawn_storage_maintenance(database: Arc<Database>) {
             }
         }
         loop {
+            activity.wait_for_user_idle().await;
             let backfill_db = database.clone();
             let indexed =
                 tokio::task::spawn_blocking(move || backfill_db.backfill_co_recipients(200))
@@ -1481,6 +1509,7 @@ fn spawn_storage_maintenance(database: Arc<Database>) {
         // normal sync/read operations also need. Becomes a no-op once
         // everything has been converted.
         loop {
+            activity.wait_for_user_idle().await;
             let backfill_db = database.clone();
             let converted =
                 tokio::task::spawn_blocking(move || backfill_db.compress_next_body_batch(500))
@@ -1495,6 +1524,7 @@ fn spawn_storage_maintenance(database: Arc<Database>) {
         }
         // Same for raw provider payloads cached before they were compressed.
         loop {
+            activity.wait_for_user_idle().await;
             let backfill_db = database.clone();
             let converted =
                 tokio::task::spawn_blocking(move || backfill_db.compress_next_metadata_batch(100))
@@ -1510,6 +1540,7 @@ fn spawn_storage_maintenance(database: Arc<Database>) {
         // Same for queued search rows and inbox previews, repairing extracted
         // HTML text and removing quoted history the thread already contains.
         loop {
+            activity.wait_for_user_idle().await;
             let backfill_db = database.clone();
             let reindexed =
                 tokio::task::spawn_blocking(move || backfill_db.reindex_next_search_batch(200))
@@ -1577,13 +1608,92 @@ fn startup_account_registry(
     handle: &tauri::AppHandle,
 ) -> HashMap<String, ConnectedAccount> {
     let mut registry = HashMap::new();
-    for (key, auth) in startup_account_credentials(database, auth_config) {
+    let primary = database.primary_account_id();
+    let schedule = stagger_startup(
+        startup_account_credentials(database, auth_config),
+        &primary,
+        STARTUP_ACCOUNT_STAGGER,
+    );
+    for (key, auth, start_delay) in schedule {
         registry.insert(
             key,
-            spawn_synced_account(database.clone(), auth, true, handle.clone()),
+            spawn_synced_account_after(database.clone(), auth, true, start_delay, handle.clone()),
         );
     }
     registry
+}
+
+/// Gap between one account's startup sync and the next, so a launch with
+/// several accounts doesn't open every mail connection at once.
+const STARTUP_ACCOUNT_STAGGER: Duration = Duration::from_millis(1_500);
+
+/// Orders startup accounts with the primary first and no delay, then spaces
+/// every other account `stagger` after the one before it, in catalog order.
+fn stagger_startup<T>(
+    accounts: Vec<(String, T)>,
+    primary: &str,
+    stagger: Duration,
+) -> Vec<(String, T, Duration)> {
+    let (first, rest): (Vec<_>, Vec<_>) = accounts.into_iter().partition(|(key, _)| key == primary);
+    first
+        .into_iter()
+        .chain(rest)
+        .enumerate()
+        .map(|(position, (key, value))| {
+            let position = u32::try_from(position).unwrap_or(u32::MAX);
+            (key, value, stagger.saturating_mul(position))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod startup_stagger_tests {
+    use super::stagger_startup;
+    use std::time::Duration;
+
+    fn accounts(keys: &[&str]) -> Vec<(String, ())> {
+        keys.iter().map(|key| (key.to_string(), ())).collect()
+    }
+
+    fn schedule(keys: &[&str], primary: &str) -> Vec<(String, u64)> {
+        stagger_startup(accounts(keys), primary, Duration::from_millis(1_500))
+            .into_iter()
+            .map(|(key, (), delay)| (key, delay.as_millis() as u64))
+            .collect()
+    }
+
+    #[test]
+    fn the_primary_account_starts_first_and_immediately() {
+        assert_eq!(
+            schedule(&["a", "b", "c", "d", "e"], "a"),
+            [
+                ("a", 0),
+                ("b", 1_500),
+                ("c", 3_000),
+                ("d", 4_500),
+                ("e", 6_000)
+            ]
+            .map(|(key, delay)| (key.to_string(), delay))
+        );
+    }
+
+    #[test]
+    fn a_primary_that_is_not_first_in_the_catalog_still_goes_first() {
+        assert_eq!(
+            schedule(&["a", "b", "c"], "c"),
+            [("c", 0), ("a", 1_500), ("b", 3_000)].map(|(key, delay)| (key.to_string(), delay))
+        );
+    }
+
+    #[test]
+    fn a_single_account_has_no_delay_and_an_absent_primary_keeps_catalog_order() {
+        assert_eq!(schedule(&["only"], "only"), vec![("only".to_string(), 0)]);
+        assert_eq!(
+            schedule(&["a", "b"], "missing"),
+            [("a", 0), ("b", 1_500)].map(|(key, delay)| (key.to_string(), delay))
+        );
+        assert!(schedule(&[], "a").is_empty());
+    }
 }
 
 /// The credential each catalogued account starts with, keyed by account
