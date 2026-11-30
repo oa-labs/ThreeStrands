@@ -242,11 +242,14 @@ export function useThreadMutations({
         ? `${definite} — ${failedIds.length} could not be saved`
         : definite;
     const undoTemplate = invertMutationTemplate(template);
+    let restoreEventsRecorded = false;
 
     return {
       message,
       undoKind: template.kind === "archive" && template.value ? "archive" : undefined,
       undoAction: async () => {
+        // Undo can be retried after a partial failure: every step below
+        // is safe to repeat, and restore events are recorded only once.
         // Undo can come long after the change, from another mailbox or
         // account. The server-side undo always runs, but the optimistic
         // restore and reselection only apply to the view it was made in.
@@ -277,7 +280,8 @@ export function useThreadMutations({
         }
         const restore = snoozesBefore.filter((record) => succeededIds.includes(record.id));
         if (restore.length) await mailClient.restoreSnoozes(restore, [...previous.values()].filter((thread) => thread.archived).map((thread) => thread.id));
-        if (triageEvents) {
+        if (triageEvents && !restoreEventsRecorded) {
+          restoreEventsRecorded = true;
           succeededIds.forEach((id) => {
             const event = triageEvents.get(id);
             if (!event || event.kind !== "disposition") return;

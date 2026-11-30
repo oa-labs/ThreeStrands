@@ -1365,26 +1365,57 @@ it("fillResolvedImages never admits a resolved value that is not a data: URI", (
   expect(container.querySelector("div")?.getAttribute("data-blocked-src")).toBe("https://example.com/b.png");
 });
 
-it("fillResolvedImages passes any data: value from the resolver, which is trusted to return only validated images", () => {
-  // Defense in depth lives elsewhere: the native proxy returns only validated
-  // raster images, and the frame's CSP allows only data: images with scripts
-  // off. This pins that fillResolvedImages itself checks the scheme, not the
-  // media type, so a change there is a deliberate decision.
-  for (const dataUri of ["data:text/html;base64,PHNjcmlwdD4=", "data:image/svg+xml;base64,PHN2Zz4="]) {
-    const container = document.createElement("div");
-    container.innerHTML = sanitizeMessageHtml('<img src="https://example.com/a.png"><div style="background-image:url(https://example.com/b.png)">Hi</div>');
-    fillResolvedImages(container, new Map([
-      ["https://example.com/a.png", dataUri],
-      ["https://example.com/b.png", dataUri],
-    ]));
-    expect(container.querySelector("img")?.getAttribute("src")).toBe(dataUri);
-    expect(container.querySelector("div")?.style.backgroundImage).toBe(`url("${dataUri}")`);
-    expect(container.querySelector("[data-blocked-src]")).toBeNull();
-  }
+it("the message frame allows only data: images and runs no scripts", () => {
   render(<SafeMessage html="<p>Hello</p>" />);
   const { srcdoc } = screen.getByTestId("message-body") as HTMLIFrameElement;
   expect(srcdoc).toMatch(/img-src data:/);
   expect(srcdoc).toContain("script-src 'none'");
+});
+
+describe("fillResolvedImages resolver output validation", () => {
+  const imgUrl = "https://example.com/a.png";
+  const bgUrl = "https://example.com/b.png";
+  // Two structurally different layouts: table-based and div/flow.
+  const layouts = {
+    table: `<table><tr><td><img src="${imgUrl}"></td><td style="background-image:url(${bgUrl})">Hi</td></tr></table>`,
+    flow: `<div><p><img src="${imgUrl}"></p><div style="background-image:url(${bgUrl})">Hi</div></div>`,
+  };
+  const png = "data:image/png;base64,AAA=";
+  const jpeg = "data:image/jpeg;base64,/9j/AAA=";
+  const rejected: Record<string, string> = {
+    "breakout": 'data:image/png;base64,AA") , url("https://tracker.invalid/x',
+    "position fixed": 'data:image/png;base64,AA");position:fixed;top:0;background-image:url("https://tracker.invalid/x',
+    "text/html": "data:text/html;base64,PHNjcmlwdD4=",
+    "svg": "data:image/svg+xml;base64,PHN2Zz4=",
+    "non-base64": "data:image/png,AAAA",
+    "over budget": `data:image/png;base64,${"A".repeat(EMAIL_IMAGE_LIMITS.maxDataUriBytesPerMessage)}`,
+  };
+  const fill = (layout: string, img: string, bg: string) => {
+    const container = document.createElement("div");
+    container.innerHTML = sanitizeMessageHtml(layout);
+    fillResolvedImages(container, new Map([[imgUrl, img], [bgUrl, bg]]));
+    return container;
+  };
+
+  describe.each(Object.keys(layouts) as Array<keyof typeof layouts>)("%s layout", (name) => {
+    it.each(Object.entries(rejected))("keeps the image and background blocked for %s", (_label, value) => {
+      const container = fill(layouts[name], value, value);
+      const img = container.querySelector("img")!;
+      const bg = container.querySelector<HTMLElement>("[data-blocked-src]:not(img)")!;
+      expect(img.hasAttribute("src")).toBe(false);
+      expect(img.getAttribute("data-blocked-src")).toBe(imgUrl);
+      expect(bg.getAttribute("data-blocked-src")).toBe(bgUrl);
+      expect(bg.style.backgroundImage).toBe("");
+      expect(container.innerHTML).not.toContain("tracker.invalid");
+    });
+
+    it("still fills a valid PNG and JPEG", () => {
+      const container = fill(layouts[name], png, jpeg);
+      expect(container.querySelector("img")?.getAttribute("src")).toBe(png);
+      expect(container.querySelector<HTMLElement>("[style]")?.style.backgroundImage).toBe(`url("${jpeg}")`);
+      expect(container.querySelector("[data-blocked-src]")).toBeNull();
+    });
+  });
 });
 
 it("drops a background-image whose URL fails the same scheme validation as <img src>", () => {
@@ -1786,7 +1817,7 @@ it("leaves plain text without links untouched", () => {
 });
 
 it("blocks images by default and resolves them through resolveImage once the reader asks to load them", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/gif;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/gif;base64,${btoa(url)}`);
   render(<SafeMessage html="<img src='https://tracker.invalid/pixel.gif'>" resolveImage={resolveImage} />);
   const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
   expect(frame.srcdoc).toContain('data-blocked-src="https://tracker.invalid/pixel.gif"');
@@ -1798,13 +1829,13 @@ it("blocks images by default and resolves them through resolveImage once the rea
   expect(screen.queryByText("Load images")).not.toBeInTheDocument();
 
   await waitFor(() => {
-    expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/gif;base64,RESOLVED(https://tracker.invalid/pixel.gif)");
+    expect(live.querySelector("img")?.getAttribute("src")).toBe(`data:image/gif;base64,${btoa("https://tracker.invalid/pixel.gif")}`);
   });
   expect(resolveImage).toHaveBeenCalledWith("https://tracker.invalid/pixel.gif");
 });
 
 it("patches resolved images into the loaded frame without reloading it", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   render(
     <SafeMessage
       html="<p>Newsletter</p><img src='https://example.com/a.png'><img src='https://example.com/b.png'>"
@@ -1818,8 +1849,8 @@ it("patches resolved images into the loaded frame without reloading it", async (
 
   await waitFor(() => {
     expect([...live.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual([
-      "data:image/png;base64,RESOLVED(https://example.com/a.png)",
-      "data:image/png;base64,RESOLVED(https://example.com/b.png)",
+      `data:image/png;base64,${btoa("https://example.com/a.png")}`,
+      `data:image/png;base64,${btoa("https://example.com/b.png")}`,
     ]);
   });
   // Rewriting srcdoc would reload the frame once per image, flashing the
@@ -1828,7 +1859,7 @@ it("patches resolved images into the loaded frame without reloading it", async (
 });
 
 it("re-applies already resolved images when the frame reloads", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   const { rerender } = render(<SafeMessage html="<img src='https://example.com/a.png'>" loadImages resolveImage={resolveImage} theme="dark" />);
   const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
   await waitFor(() => expect(resolveImage).toHaveBeenCalled());
@@ -1836,7 +1867,7 @@ it("re-applies already resolved images when the frame reloads", async () => {
   rerender(<SafeMessage html="<img src='https://example.com/a.png'>" loadImages resolveImage={resolveImage} theme="light" />);
   const live = loadFrame(frame);
 
-  expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,RESOLVED(https://example.com/a.png)");
+  expect(live.querySelector("img")?.getAttribute("src")).toBe(`data:image/png;base64,${btoa("https://example.com/a.png")}`);
 });
 
 it("does not restart image loading when the parent passes a new resolver each render", async () => {
@@ -1846,16 +1877,16 @@ it("does not restart image loading when the parent passes a new resolver each re
   await waitFor(() => expect(first).toHaveBeenCalledTimes(1));
   const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
 
-  const second = vi.fn(async (_url: string) => "data:image/png;base64,SECOND");
+  const second = vi.fn(async (_url: string) => "data:image/png;base64,AAAA");
   rerender(<SafeMessage html="<img src='https://example.com/slow.png'>" loadImages resolveImage={second} />);
-  await act(async () => { finish("data:image/png;base64,FIRST"); });
+  await act(async () => { finish("data:image/png;base64,BBBB"); });
 
-  await waitFor(() => expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,FIRST"));
+  await waitFor(() => expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,BBBB"));
   expect(second).not.toHaveBeenCalled();
 });
 
 it("resolves embedded cid images automatically while remote images remain blocked", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   render(
     <SafeMessage
       html="<img src='cid:signature.logo'><img src='https://tracker.invalid/pixel.gif'>"
@@ -1868,19 +1899,19 @@ it("resolves embedded cid images automatically while remote images remain blocke
   expect(resolveImage).not.toHaveBeenCalledWith("https://tracker.invalid/pixel.gif");
   const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
   const [embedded, remote] = live.querySelectorAll("img");
-  await waitFor(() => expect(embedded.getAttribute("src")).toBe("data:image/png;base64,RESOLVED(cid:signature.logo)"));
+  await waitFor(() => expect(embedded.getAttribute("src")).toBe(`data:image/png;base64,${btoa("cid:signature.logo")}`));
   expect(remote.getAttribute("data-blocked-src")).toBe("https://tracker.invalid/pixel.gif");
   expect(remote.hasAttribute("src")).toBe(false);
 });
 
 it("loads images automatically through resolveImage when configured", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   render(<SafeMessage html="<img src='https://example.com/logo.png'>" loadImages resolveImage={resolveImage} />);
 
   expect(screen.queryByText("Load images")).not.toBeInTheDocument();
   const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
   await waitFor(() => {
-    expect(live.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,RESOLVED(https://example.com/logo.png)");
+    expect(live.querySelector("img")?.getAttribute("src")).toBe(`data:image/png;base64,${btoa("https://example.com/logo.png")}`);
   });
 });
 
@@ -1902,7 +1933,7 @@ describe("shared image queue", () => {
   });
 
   const deferredResolver = () => vi.fn((_url: string) => new Promise<string>((resolve) => {
-    finishes.push(() => resolve("data:image/png;base64,x"));
+    finishes.push(() => resolve("data:image/png;base64,eA=="));
   }));
 
   // Resolves every started request, repeatedly, until no queued request is
@@ -1978,14 +2009,14 @@ describe("shared image queue", () => {
     expect(resolveImage).toHaveBeenCalledTimes(limit);
     expect(resolveImage).toHaveBeenCalledWith(atLimitUrl);
     expect(resolveImage).not.toHaveBeenCalledWith(overLimitUrl);
-    expect(loadFrame(atLimit.querySelector("iframe")!).querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,x");
+    expect(loadFrame(atLimit.querySelector("iframe")!).querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,eA==");
     const overLimitImage = loadFrame(overLimit.querySelector("iframe")!).querySelector("img");
     expect(overLimitImage?.getAttribute("data-blocked-src")).toBe(overLimitUrl);
     expect(overLimitImage?.hasAttribute("src")).toBe(false);
   });
 
   it("caps the number of distinct resources activated by one message", async () => {
-    const resolveImage = vi.fn(async (_url: string) => "data:image/png;base64,x");
+    const resolveImage = vi.fn(async (_url: string) => "data:image/png;base64,eA==");
     const urls = Array.from(
       { length: EMAIL_IMAGE_LIMITS.maxImagesPerMessage + 1 },
       (_, index) => `https://example.com/fanout-${index}.png`,
@@ -2055,15 +2086,15 @@ it("renders each resolved image without waiting for slower images", async () => 
   expect(hero.getAttribute("data-blocked-src")).toBe(slowUrl);
   expect(hero.style.backgroundImage).toBe("");
 
-  finishSlow("data:image/png;base64,SLOW=");
+  finishSlow("data:image/png;base64,CCCC=");
   await waitFor(() => {
-    expect(hero.style.backgroundImage).toBe('url("data:image/png;base64,SLOW=")');
+    expect(hero.style.backgroundImage).toBe('url("data:image/png;base64,CCCC=")');
     expect(hero.hasAttribute("data-blocked-src")).toBe(false);
   });
 });
 
 it("reports the resolved src when the reader clicks an image in the message body", async () => {
-  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
   const onImageClick = vi.fn();
   render(
     <SafeMessage
@@ -2075,11 +2106,11 @@ it("reports the resolved src when the reader clicks an image in the message body
   );
   const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
   const image = live.querySelector("img")!;
-  await waitFor(() => expect(image.getAttribute("src")).toContain("data:image/png;base64,RESOLVED"));
+  await waitFor(() => expect(image.getAttribute("src")).toContain("data:image/png;base64,"));
 
   fireEvent.click(image);
 
-  expect(onImageClick).toHaveBeenCalledWith("data:image/png;base64,RESOLVED(https://example.com/photo.png)");
+  expect(onImageClick).toHaveBeenCalledWith(`data:image/png;base64,${btoa("https://example.com/photo.png")}`);
   expect(openUrl).not.toHaveBeenCalled();
 });
 
@@ -2281,7 +2312,7 @@ describe("inline data: images", () => {
   });
 
   it("keeps remote images blocked in mixed messages while rendering inline data: images immediately", async () => {
-    const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,RESOLVED(${url})`);
+    const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
     render(
       <SafeMessage
         html={`<img src="${pngUri}" alt="Inline"><img src="https://tracker.invalid/pixel.gif" alt="Remote">`}

@@ -101,19 +101,80 @@ describe("useCommandUndo", () => {
     expect(result.current.canUndoAction).toBe(false);
   });
 
-  it("says the undo could not be saved when the global undo fails", async () => {
-    const { result, setNotice } = setup();
-    act(() => { result.current.rememberUndo(command("a", vi.fn().mockRejectedValue(new Error("offline"))), {}, false); });
+  const failOnce = () => vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+
+  it("keeps the undo available after a failure, and the notice's Undo retries it", async () => {
+    const { result, setNotice, lastNotice } = setup();
+    const cmd = command("a", failOnce());
+    const outcome: CommandResult = {};
+    act(() => { result.current.rememberUndo(cmd, outcome, false); });
     await act(async () => { await result.current.undoLastAction(); });
-    expect(setNotice).toHaveBeenLastCalledWith({ message: "Undo could not be saved" });
+    expect(lastNotice().message).toBe("Undo could not be saved");
+    expect(lastNotice().undo).toBeTypeOf("function");
+    expect(result.current.canUndoAction).toBe(true);
+    await act(async () => { lastNotice().undo!(); });
+    expect(cmd.undo).toHaveBeenCalledTimes(2);
+    expect(cmd.undo).toHaveBeenLastCalledWith(outcome);
+    expect(result.current.canUndoAction).toBe(false);
+    expect(setNotice).toHaveBeenLastCalledWith(null);
   });
 
-  it("says the undo could not be saved when an older notice's undo fails", async () => {
-    const { result, setNotice, lastNotice } = setup();
-    act(() => { result.current.rememberUndo(command("old", vi.fn().mockRejectedValue(new Error("offline"))), { message: "Old" }); });
+  it("restores the archive undo after a failure", async () => {
+    const { result } = setup();
+    act(() => { result.current.rememberUndo(command("archive", failOnce()), { undoKind: "archive" }, false); });
+    await act(async () => { await result.current.undoLastAction(); });
+    expect(result.current.canUndoArchive).toBe(true);
+    expect(result.current.canUndoAction).toBe(true);
+    await act(async () => { await result.current.undoLastAction(); });
+    expect(result.current.canUndoArchive).toBe(false);
+  });
+
+  it("keeps a newer action as the target when the failing undo was in flight", async () => {
+    const { result, lastNotice } = setup();
+    let reject!: (error: Error) => void;
+    const slow = command("old", vi.fn(() => new Promise<void>((_, r) => { reject = r; })));
+    const newer = command("new");
+    act(() => { result.current.rememberUndo(slow, { undoKind: "archive" }, false); });
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.undoLastAction(); });
+    act(() => { result.current.rememberUndo(newer, {}, false); });
+    await act(async () => { reject(new Error("offline")); await pending; });
+    expect(result.current.canUndoArchive).toBe(false);
+    await act(async () => { await result.current.undoLastAction(); });
+    expect(newer.undo).toHaveBeenCalledOnce();
+    expect(slow.undo).toHaveBeenCalledOnce();
+    // The older action can still be retried from its failure notice.
+    await act(async () => { lastNotice().undo!(); });
+    expect(slow.undo).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not run an undo twice while it is in flight", async () => {
+    const { result, lastNotice } = setup();
+    let resolve!: () => void;
+    const cmd = command("a", vi.fn(() => new Promise<void>((r) => { resolve = r; })));
+    act(() => { result.current.rememberUndo(cmd, { message: "A" }); });
+    const notice = lastNotice();
+    let first!: Promise<void>;
+    act(() => { first = result.current.undoLastAction(); });
+    await act(async () => { await result.current.undoLastAction(); notice.undo!(); });
+    expect(cmd.undo).toHaveBeenCalledOnce();
+    await act(async () => { resolve(); await first; });
+    expect(cmd.undo).toHaveBeenCalledOnce();
+    expect(result.current.canUndoAction).toBe(false);
+  });
+
+  it("offers a retry from an older notice's failure, without taking over the global target", async () => {
+    const { result, lastNotice } = setup();
+    const old = command("old", failOnce());
+    act(() => { result.current.rememberUndo(old, { message: "Old" }); });
     const oldNotice = lastNotice();
-    act(() => { result.current.rememberUndo(command("new"), { message: "New" }); });
+    const newer = command("new");
+    act(() => { result.current.rememberUndo(newer, { message: "New" }); });
     await act(async () => { oldNotice.undo!(); });
-    expect(setNotice).toHaveBeenLastCalledWith({ message: "Undo could not be saved" });
+    expect(lastNotice().message).toBe("Undo could not be saved");
+    await act(async () => { lastNotice().undo!(); });
+    expect(old.undo).toHaveBeenCalledTimes(2);
+    await act(async () => { await result.current.undoLastAction(); });
+    expect(newer.undo).toHaveBeenCalledOnce();
   });
 });

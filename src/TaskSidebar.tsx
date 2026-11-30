@@ -149,6 +149,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   const sessionKey=accountId ?? "all";
   const restored=useRef(sessions?.current.get(sessionKey));
   const root=useRef<HTMLElement>(null);
+  const pendingGoalLink=useRef<{ key: string; goal: Goal } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [tasks, setTasks] = useState<ThreadTask[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
@@ -829,11 +830,20 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
         goals={goals}
         onLink={(goalId) => updateTask(goalLinkTask.id, { goalId })}
         onCreateAndLink={async (title, period) => {
-          const created = await mailClient.createGoal({ accountId: goalLinkTask.accountId, title, horizon: "quarter", period });
-          setGoals((current) => [...current, created]);
+          // A failed link leaves the goal created; a retry with the same
+          // title and period reuses it instead of creating a duplicate.
+          const key = JSON.stringify([goalLinkTask.id, title, period]);
+          let created = pendingGoalLink.current?.key === key ? pendingGoalLink.current.goal : null;
+          if (!created) {
+            created = await mailClient.createGoal({ accountId: goalLinkTask.accountId, title, horizon: "quarter", period });
+            pendingGoalLink.current = { key, goal: created };
+            const goal = created;
+            setGoals((current) => [...current, goal]);
+          }
           await updateTask(goalLinkTask.id, { goalId: created.id });
+          pendingGoalLink.current = null;
         }}
-        onClose={() => setGoalLinkTaskId(null)}
+        onClose={() => { pendingGoalLink.current = null; setGoalLinkTaskId(null); }}
       /> : null}
       {goalDialog ? <GoalDialog
         goal={goalDialog.goalId ? goalsById.get(goalDialog.goalId) ?? null : null}

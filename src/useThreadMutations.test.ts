@@ -15,7 +15,7 @@ function conversation(id: string, unread: boolean): Thread {
   };
 }
 
-type ExtraOptions = Partial<Pick<Parameters<typeof useThreadMutations>[0], "markReadOnTrash" | "afterTriage" | "mailbox" | "includeArchived" | "setSelectedId">>;
+type ExtraOptions = Partial<Pick<Parameters<typeof useThreadMutations>[0], "markReadOnTrash" | "afterTriage" | "mailbox" | "includeArchived" | "setSelectedId" | "recordTriageEvent" | "loadThreadsRef">>;
 
 function setup(markReadOnArchive: boolean, selectedId: string | null = null, markReadOnOpen?: boolean, extra: ExtraOptions = {}, initialThreads?: Thread[]) {
   const initial = initialThreads ?? [conversation("unread", true), conversation("read", false)];
@@ -127,6 +127,29 @@ describe("trash read status", () => {
     const { result } = setup(false, null, undefined, { markReadOnTrash: true });
     await act(async () => { await result.current.mutate(["unread"], { kind: "archive", value: true }); });
     expect(mailClient.mutateThreads).toHaveBeenCalledWith([{ kind: "archive", threadId: "unread", value: true }]);
+  });
+});
+
+describe("retrying a failed Undo", () => {
+  beforeEach(() => {
+    vi.spyOn(mailClient, "mutateThreads").mockResolvedValue(undefined);
+    vi.spyOn(mailClient, "flushPending").mockResolvedValue({} as never);
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it("repeats the same inverse mutations and records restore events only once", async () => {
+    const recordTriageEvent = vi.fn();
+    const reload = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    const { result } = setup(false, null, undefined, { recordTriageEvent, loadThreadsRef: { current: reload } });
+    let command!: CommandResult;
+    await act(async () => { command = await result.current.mutate(["read"], { kind: "archive", value: true }); });
+    recordTriageEvent.mockClear();
+    await act(async () => { await expect(command.undoAction?.()).rejects.toThrow("offline"); });
+    await act(async () => { await command.undoAction?.(); });
+    const inverse = [{ kind: "archive", threadId: "read", value: false }];
+    expect(mailClient.mutateThreads).toHaveBeenNthCalledWith(2, inverse);
+    expect(mailClient.mutateThreads).toHaveBeenNthCalledWith(3, inverse);
+    expect(recordTriageEvent.mock.calls.filter(([event]) => event.kind === "restore")).toHaveLength(1);
   });
 });
 

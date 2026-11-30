@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { addGmailAccount, connectCalendar } from "./googleOAuth";
 
 test("selection formatting shortcuts prioritize clearing styles and return code to normal text", async ({ page }) => {
   await page.goto("/");
@@ -86,8 +87,7 @@ test("C creates mail from the selected mailbox after switching accounts", async 
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Mail Accounts", exact: true }).click();
-  await settings.getByRole("button", { name: "Add Account" }).click();
-  await settings.getByRole("button", { name: "Gmail", exact: true }).click();
+  await addGmailAccount(settings);
   await page.keyboard.press("Escape");
   const rail = page.getByRole("radiogroup", { name: "Filter by account" });
   await rail.getByRole("radio", { name: "demo-2@example.com" }).click();
@@ -970,8 +970,7 @@ test("Find Times includes selected coworkers and marks their inaccessible calend
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Calendar Accounts", exact: true }).click();
-  await settings.getByRole("button", { name: "Connect Calendar", exact: true }).click();
-  await expect(settings.getByRole("button", { name: "Connect Calendar", exact: true })).toBeEnabled();
+  await connectCalendar(settings);
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "New Message (c)" }).click();
   const composer = page.getByRole("dialog", { name: "New Message" });
@@ -1001,7 +1000,7 @@ test("availability calendars are independent of visibility and update an open Fi
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Calendar Accounts", exact: true }).click();
-  await settings.getByRole("button", { name: "Connect Calendar", exact: true }).click();
+  await connectCalendar(settings);
   const shown = settings.getByRole("group", { name: "Calendars shown in the sidebar" });
   const availability = settings.getByRole("group", { name: "Calendars used for availability" });
   await expect(availability.getByRole("checkbox")).toBeChecked();
