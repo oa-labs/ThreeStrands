@@ -157,6 +157,26 @@ pub async fn fetch_flags_only(
     Ok(rows)
 }
 
+/// Fetch flags (and Gmail labels) only for messages in `uid_set` whose
+/// modseq is above `modseq` (RFC 7162 `CHANGEDSINCE`). Requires CONDSTORE.
+pub async fn fetch_flags_changed_since(
+    session: &mut dyn ImapSession,
+    uid_set: &str,
+    modseq: u64,
+) -> Result<Vec<(u32, Vec<String>, Option<Vec<String>>)>, ProviderError> {
+    let items = format!("{FLAGS_ITEMS} (CHANGEDSINCE {modseq})");
+    let fetches = session.uid_fetch(uid_set, &items).await?;
+    let mut rows = Vec::with_capacity(fetches.len());
+    for fetch in &fetches {
+        let Some(uid) = fetch.uid else {
+            continue;
+        };
+        let flags = fetch.flags().map(|flag| flag_to_wire(&flag)).collect();
+        rows.push((uid, flags, server_labels(fetch)));
+    }
+    Ok(rows)
+}
+
 /// Collect identity rows for a UID set via the cheap identity pass. EMAILID is
 /// not read here (async-imap's `Fetch` cannot surface it). The session requests
 /// X-GM-MSGID only when advertised; headers remain the ordinary IMAP fallback.

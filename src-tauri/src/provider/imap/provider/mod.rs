@@ -19,9 +19,11 @@
 //!    stable id), treat the whole mailbox as new.
 //! 3. New mail: `UID FETCH` identity pass (reuse [`fetch_identity`]), derive
 //!    sticky ids, cache bodies only for hot mailboxes.
-//! 4. Flag sweep over the window; deletion check via `UID SEARCH ALL`. Without
-//!    CONDSTORE these run EVERY poll (a flag change moves neither UIDNEXT nor
-//!    MESSAGES, so there is no gate to skip them for INBOX).
+//! 4. Flag sweep over the window; deletion check by searching the newest
+//!    window by sequence number. Without CONDSTORE these run EVERY poll (a
+//!    flag change moves neither UIDNEXT nor MESSAGES, so there is no gate to
+//!    skip them for INBOX). With CONDSTORE an unchanged HIGHESTMODSEQ skips
+//!    them and a changed one fetches only `CHANGEDSINCE` flags.
 //! 5. Thread the batch ([`threading`]), then commit one atomic round:
 //!    message->thread rows, merge aliases, a generation bump, and the changed
 //!    thread ids journalled under the new generation — all in one transaction.
@@ -148,6 +150,9 @@ struct LeasedSession {
 impl ImapSession for LeasedSession {
     fn supports_label_extensions(&self) -> bool {
         self.session.supports_label_extensions()
+    }
+    fn supports_condstore(&self) -> bool {
+        self.session.supports_condstore()
     }
     async fn watch_inbox(
         self: Box<Self>,

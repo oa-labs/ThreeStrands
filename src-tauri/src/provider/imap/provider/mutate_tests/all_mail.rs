@@ -220,7 +220,7 @@ async fn an_ignored_membership_store_does_not_commit_a_false_archive() {
 
 #[tokio::test]
 async fn another_clients_archive_and_snooze_return_use_all_mail_membership() {
-    let (state, provider, store) = fixture(&structures()[0]);
+    let (state, mut provider, store) = fixture(&structures()[0]);
     sync(&provider, &store).await;
     let thread = store.thread_ids_in_mailbox("INBOX").unwrap()[0].clone();
     update_membership(
@@ -230,6 +230,9 @@ async fn another_clients_archive_and_snooze_return_use_all_mail_membership() {
         &["\\Inbox".into()],
         false,
     );
+    // This server lacks CONDSTORE, so a label change that moves no counter
+    // is seen when All Mail's label sweep is next due.
+    provider.now = || 1_700_000_000 + crate::provider::imap::policy::LABEL_SWEEP_INTERVAL_SECS;
     sync(&provider, &store).await;
     assert!(!provider.fetch_thread(&thread).await.unwrap()[0]
         .label_ids

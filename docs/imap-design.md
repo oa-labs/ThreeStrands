@@ -82,9 +82,10 @@ connection, which gets in the way of pinning.
   If that turns out to be awkward, fall back to finding the message by its
   Message-ID on the next sync. That fallback already exists for servers without
   `UIDPLUS`, and it's cheap on a local server.
-- `QRESYNC` and `VANISHED` aren't wrapped. The primary account doesn't offer
-  them, so the "neither" sync path ships first. `QRESYNC` support can follow
-  through raw commands without blocking v1.
+- `QRESYNC` and `VANISHED` aren't wrapped. Enabling `QRESYNC` turns every
+  later `EXPUNGE` response on that connection into `VANISHED`, which
+  `async-imap` doesn't parse for its expunge calls. Sync finds deletions with a
+  window-bounded `UID SEARCH` instead (see "Incremental sync for one mailbox").
 
 **Spike before committing (about a day).** Run it against the primary account's
 profile first (a Dovecot container restricted to
@@ -116,8 +117,8 @@ back to when absent.
 | Extension | When present | When absent |
 | --- | --- | --- |
 | `IDLE` (RFC 2177) | One connection idles on INBOX. IDLE is re-issued every 25 minutes. | Poll INBOX on the existing schedule. |
-| `CONDSTORE` (RFC 7162) *(deferred)* | Planned: fetch flag changes with `CHANGEDSINCE`. | Re-fetch `FLAGS` over the sync window each poll. |
-| `QRESYNC` (RFC 7162) *(deferred)* | Planned: deletions via `VANISHED`. | Find deletions with `UID SEARCH ALL` compared against local UIDs. |
+| `CONDSTORE` (RFC 7162) | `ENABLE CONDSTORE`, then skip a mailbox whose `UIDVALIDITY`, `EXISTS`, `UIDNEXT` and `HIGHESTMODSEQ` are unchanged, and fetch only `CHANGEDSINCE` flags otherwise. A full flag sweep still runs every 15 minutes. | Re-fetch `FLAGS` over the sync window: INBOX every poll, a label view such as All Mail every 5 minutes, other folders when their counters move or every 15 minutes. |
+| `QRESYNC` (RFC 7162) *(not used)* | Treated as `CONDSTORE`. | Find deletions by searching the newest window by sequence number and checking retained UIDs below it. |
 | `MOVE` (RFC 6851) | Moves are atomic. | `COPY` + `\Deleted` + `UID EXPUNGE`, which needs `UIDPLUS`. |
 | `UIDPLUS` (RFC 4315) | New UIDs come back from `COPYUID`/`APPENDUID`. Targeted `UID EXPUNGE`. | No expunge. The source copy is only marked `\Deleted`, because a plain `EXPUNGE` would also remove other clients' deleted mail. The new location is found on the next sync. |
 | `SPECIAL-USE` (RFC 6154) | `\Sent`, `\Archive`, `\Junk`, `\Trash`, `\Drafts`, `\All`, `\Flagged` come from `LIST`. | Special-use attributes are still read from a plain `LIST` when present; some servers return them without advertising the extension. Only when none come back are common mailbox names matched, and the user confirms the result at account setup. |
@@ -173,7 +174,7 @@ What this means for the design. Everything below follows from capabilities and
 
 | Observation | Consequence |
 | --- | --- |
-| No `CONDSTORE` or `QRESYNC` | Every poll uses the "neither" sync path: re-fetch `FLAGS` over the sync window and compare `UID SEARCH ALL` with local UIDs to find deletions. This is the daily path, not a fallback, so the lowest capability tier gets the most test coverage. On a loopback server these round trips are cheap. |
+| No `CONDSTORE` or `QRESYNC` | Every poll uses the "neither" sync path: re-fetch `FLAGS` over the sync window and compare the window's UIDs with local UIDs to find deletions. This is the daily path, not a fallback, so the lowest capability tier gets the most test coverage. On a loopback server these round trips are cheap. |
 | `IDLE` | New INBOX mail arrives without polling. |
 | `MOVE` + `UIDPLUS` | Moves are atomic and return new UIDs through `COPYUID`. Archive, trash and spam don't wait for the next sync to learn where messages went. |
 | `SPECIAL-USE` not advertised, but plain `LIST` returns `\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Archive`, `\All` and `\Flagged` | Always send a plain `LIST` (`RETURN (SPECIAL-USE)` needs `LIST-EXTENDED`, which isn't advertised) and trust the attributes it returns. Every system mailbox is mapped from attributes, so no name matching is needed and setup has nothing to confirm. An Archive mailbox already exists, so creating one isn't needed here. |
@@ -438,14 +439,21 @@ In label-folder mode:
 ```text
 SELECT/EXAMINE mailbox
   ├─ UIDVALIDITY changed? → drop that mailbox's locations, resync only it
-  ├─ QRESYNC:   SELECT (QRESYNC (uidvalidity modseq)) → VANISHED + changed FLAGS
-  ├─ CONDSTORE: UID FETCH 1:* (FLAGS) (CHANGEDSINCE modseq)
-  │             UID FETCH uidnext:* (…)               new mail
-  │             UID SEARCH ALL vs local               deletions (at a slower rate)
-  └─ neither:   UID FETCH uidnext:* (…)               new mail
+  ├─ CONDSTORE: EXISTS, UIDNEXT, HIGHESTMODSEQ unchanged → nothing to do
+  │             only HIGHESTMODSEQ moved → UID FETCH lo:hi (FLAGS) (CHANGEDSINCE modseq)
+  │             counters moved → window search below, plus CHANGEDSINCE flags
+  │             every 15 minutes → full flag sweep, as in "neither"
+  └─ neither:   UID SEARCH <exists-window+1>:*        the newest window's UIDs
+                UID SEARCH UID <retained below it>    retained locations still present
                 UID FETCH <window> (FLAGS)            flag changes
-                UID SEARCH ALL vs local               deletions
+                new UIDs → identity pass               new mail
 ```
+
+`UID SEARCH ALL` is never sent: sequence numbers ascend with UID, so the
+newest window is a sequence range, and a 200,000-message All Mail costs a
+search over its window, not its archive. The `HIGHESTMODSEQ` from `EXAMINE`
+is stored with its `UIDVALIDITY` in the same transaction as the round, so any
+change made during the round has a higher modseq and is seen next time.
 
 A `UIDVALIDITY` reset (a local bridge does this when it rebuilds its cache)
 throws away locations, not bodies. The body cache is keyed by the stable message

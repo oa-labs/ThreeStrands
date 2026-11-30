@@ -260,8 +260,10 @@ impl ImapProvider {
             // other folders and retry it on a later batch. A dropped connection
             // ends this session, and a credential rejection pauses the account.
             // Membership changes need not alter EXISTS/UIDNEXT. All Mail is
-            // the authoritative label view, so sweep its bounded window even
-            // when counters are unchanged (never re-download cached bodies).
+            // the authoritative label view: with CONDSTORE its HIGHESTMODSEQ
+            // shows label changes; without it, its bounded window is swept on
+            // the label cadence even when counters are unchanged (never
+            // re-downloading cached bodies).
             let labels_changed_without_counters = entry.role
                 == Some(crate::provider::imap::MailboxRole::All)
                 && session.supports_label_extensions();
@@ -731,10 +733,13 @@ impl ImapProvider {
     }
 
     /// The sync round for ONE mailbox against an already-open session, driven
-    /// by its plan entry. INBOX passes `force_sweep = true` (swept every poll);
-    /// a non-INBOX mailbox passes `false` and the cheap cadence check decides
-    /// whether to do the full SEARCH/FETCH or skip to just recording its
-    /// counters.
+    /// by its plan entry. `force_sweep` marks a mailbox whose state can change
+    /// without EXISTS/UIDNEXT moving: INBOX (swept every poll) and a label
+    /// view such as All Mail (swept on [`policy::LABEL_SWEEP_INTERVAL_SECS`]).
+    /// When the server reports `HIGHESTMODSEQ`, an unchanged modseq replaces
+    /// the forced sweep and a changed one fetches only `CHANGEDSINCE` flags.
+    /// Otherwise the cheap cadence check decides whether to sweep or skip to
+    /// just recording its counters.
     ///
     /// Every durable write this round decides — new/updated locations,
     /// deletions, thread assignments, aliases, newly-hot threads, the journal,
@@ -793,13 +798,17 @@ impl ImapProvider {
         let server_exists = status.exists as i64;
         let server_uidnext = status.uid_next.unwrap_or(0) as i64;
 
-        // Cadence gating for a non-INBOX mailbox: if the EXAMINE counters are
-        // unchanged AND the periodic sweep is not yet due, skip the UID
-        // SEARCH/FETCH entirely. INBOX always sweeps (force_sweep). A
-        // UIDVALIDITY change is NEVER skipped — it invalidates every local UID.
-        // A Sent mailbox whose backfill is still INCOMPLETE is NEVER skipped
-        // either (item 2): EXISTS/UIDNEXT unchanged does not mean the window is
-        // fully acquired, so there is still a chunk to pull this poll.
+        // Sweep gating. A UIDVALIDITY change is NEVER skipped — it
+        // invalidates every local UID. A chunked mailbox whose backfill is
+        // still INCOMPLETE is NEVER skipped either: EXISTS/UIDNEXT unchanged
+        // does not mean the window is fully acquired.
+        //
+        // With CONDSTORE (RFC 7162) the server's HIGHESTMODSEQ moves on every
+        // flag or label change, so unchanged UIDVALIDITY + EXISTS + UIDNEXT +
+        // HIGHESTMODSEQ means nothing changed, even for INBOX and All Mail.
+        // Without it a flag change moves neither counter, so INBOX is swept
+        // every poll (`force_sweep`) and other mailboxes on the periodic
+        // cadence.
         let now = (self.now)();
         // The COVERAGE EPOCH this successful visit belongs to (Slice 5b-2):
         // stamped into `visited_in_epoch` so coverage can be judged ACROSS
@@ -837,13 +846,45 @@ impl ImapProvider {
             ),
             None => false,
         };
-        if !force_sweep
-            && !uidvalidity_changed
+        // The server's HIGHESTMODSEQ, and the stored one when it belongs to
+        // this UIDVALIDITY and has not run ahead of the server's (a server
+        // that reset its modseqs gets a full comparison).
+        let server_modseq = status
+            .highest_modseq
+            .filter(|_| session.supports_condstore())
+            .and_then(|modseq| i64::try_from(modseq).ok())
+            .filter(|modseq| *modseq > 0);
+        let since_modseq = match (
+            self.store.mailbox_modseq(mailbox).map_err(db_err)?,
+            server_modseq,
+        ) {
+            (Some((uidvalidity, stored)), Some(server))
+                if !uidvalidity_changed
+                    && uidvalidity == server_uidvalidity
+                    && stored <= server =>
+            {
+                Some(stored)
+            }
+            _ => None,
+        };
+        // Without CONDSTORE, All Mail's label view is forced only on its own
+        // cadence; INBOX keeps its every-poll sweep.
+        let force_sweep = force_sweep
+            && server_modseq.is_none()
+            && (entry.is_inbox
+                || stored.is_none_or(|(_, _, last_sweep_at)| {
+                    policy::label_sweep_due(last_sweep_at, now)
+                }));
+        let nothing_owed = !uidvalidity_changed
             && !backfill_incomplete
             && !has_expired_pins
             && counters_unchanged
-            && !sweep_due
-        {
+            && !sweep_due;
+        let unchanged = match server_modseq {
+            Some(server) => since_modseq == Some(server),
+            None => !force_sweep,
+        };
+        if nothing_owed && unchanged {
             // Nothing to do: record the (unchanged) counters WITHOUT bumping
             // the generation, keeping last_sweep_at as stored.
             let last_sweep_at = stored.map(|(_, _, s)| s).unwrap_or(now);
@@ -860,14 +901,18 @@ impl ImapProvider {
                     now,
                     epoch,
                 )),
+                mailbox_modseq: since_modseq.map(|modseq| (server_uidvalidity, modseq)),
                 ..Default::default()
             };
             return self.commit_sync_round(round).await;
         }
-        // A full sweep is happening now: advance the sweep clock when due (or
-        // when forced for a non-INBOX mailbox); INBOX does not track a sweep
-        // clock meaningfully but recording `now` is harmless.
-        let new_last_sweep_at = if sweep_due || force_sweep {
+        // CONDSTORE incremental round: fetch only the flags that changed since
+        // the stored modseq. The periodic sweep still compares every flag, as a
+        // safety net against a server whose modseqs are unreliable.
+        let changed_since = since_modseq.filter(|_| !sweep_due);
+        // A full sweep advances the sweep clock when due or forced. An
+        // incremental round does not, so the periodic full sweep still runs.
+        let new_last_sweep_at = if changed_since.is_none() && (sweep_due || force_sweep) {
             now
         } else {
             stored.map(|(_, _, s)| s).unwrap_or(now)
@@ -899,28 +944,6 @@ impl ImapProvider {
             .filter(|row| row.location.uidvalidity == server_uidvalidity)
             .map(|row| (row.location.uid as u32, row))
             .collect();
-
-        // 3. UID SEARCH ALL — the server's full UID set for this mailbox.
-        let server_uids = session.uid_search("ALL").await?;
-
-        let mut flag_uids: std::collections::BTreeSet<u32> =
-            policy::select_window(server_uids.clone(), limits.mailbox_window)
-                .in_window
-                .into_iter()
-                .collect();
-        // Non-evicting mailboxes keep acquired locations beyond the acquisition
-        // window. Continue refreshing their flags while they remain on the
-        // server, but never carry UIDs across a UIDVALIDITY reset.
-        if !limits.evicts && !uidvalidity_changed {
-            let live_uids: std::collections::BTreeSet<u32> = server_uids.iter().copied().collect();
-            flag_uids.extend(
-                local_view
-                    .flags_by_uid
-                    .keys()
-                    .filter(|uid| live_uids.contains(uid))
-                    .copied(),
-            );
-        }
 
         // SEARCH PINS (schema v70, Phase 5 run 3). A pinned location is a
         // search-acquired message that is usually OLD — outside this evicting
@@ -968,10 +991,7 @@ impl ImapProvider {
                 .map_err(db_err)?
                 .into_iter()
                 .collect();
-            // Effective = pinned AND not expired. Refresh flags for every live
-            // effective pin so a flag-only change on a pinned message is seen.
-            let live_server: std::collections::BTreeSet<u32> =
-                server_uids.iter().copied().collect();
+            // Effective = pinned AND not expired.
             let mut effective: std::collections::BTreeSet<u32> =
                 all_pins.difference(&expired).copied().collect();
             // Active snoozes retain their locations independently of search
@@ -982,14 +1002,56 @@ impl ImapProvider {
                     .snoozed_uids(mailbox, server_uidvalidity)
                     .map_err(db_err)?,
             );
+            effective
+        };
+
+        // 3. The server's UIDs. With CONDSTORE and unchanged EXISTS/UIDNEXT
+        // no message arrived or was expunged since the last round, so the
+        // local UIDs are the server's. Otherwise search only the newest window
+        // by sequence number, plus a liveness check for retained locations
+        // below it — never `UID SEARCH ALL` over the whole mailbox.
+        let (server_uids, beyond_window) = if changed_since.is_some()
+            && counters_unchanged
+            && !backfill_incomplete
+            && !has_expired_pins
+        {
+            let uids: Vec<u32> = by_uid.keys().copied().collect();
+            let beyond = (server_exists as usize).saturating_sub(uids.len());
+            (uids, beyond)
+        } else {
+            let mut retained: Vec<u32> = effective_pins.iter().copied().collect();
+            if !limits.evicts && !uidvalidity_changed {
+                retained.extend(by_uid.keys().copied());
+            }
+            self.live_server_uids(session, status.exists, limits.mailbox_window, &retained)
+                .await?
+        };
+
+        let mut flag_uids: std::collections::BTreeSet<u32> =
+            policy::select_window(server_uids.clone(), limits.mailbox_window)
+                .in_window
+                .into_iter()
+                .collect();
+        // Non-evicting mailboxes keep acquired locations beyond the acquisition
+        // window, and pinned or snoozed locations outlive an evicting window.
+        // Keep refreshing their flags while they remain on the server, but
+        // never carry UIDs across a UIDVALIDITY reset.
+        let live_server: std::collections::BTreeSet<u32> = server_uids.iter().copied().collect();
+        if !limits.evicts && !uidvalidity_changed {
             flag_uids.extend(
-                effective
-                    .iter()
+                local_view
+                    .flags_by_uid
+                    .keys()
                     .filter(|uid| live_server.contains(uid))
                     .copied(),
             );
-            effective
-        };
+        }
+        flag_uids.extend(
+            effective_pins
+                .iter()
+                .filter(|uid| live_server.contains(uid))
+                .copied(),
+        );
 
         // The identity pass fetches flags and native labels for new locations.
         // The separate sweep only reconciles already-acquired locations.
@@ -997,7 +1059,13 @@ impl ImapProvider {
             .into_iter()
             .filter(|uid| !uidvalidity_changed && local_view.flags_by_uid.contains_key(uid))
             .collect();
-        let (server_flags, server_labels) = self.fetch_flags(session, &existing_flag_uids).await?;
+        let (server_flags, server_labels) = match changed_since {
+            Some(modseq) => {
+                self.fetch_changed_flags(session, &existing_flag_uids, modseq as u64)
+                    .await?
+            }
+            None => self.fetch_flags(session, &existing_flag_uids).await?,
+        };
         let server_view = crate::provider::imap::delta::ServerMailboxView {
             uidvalidity: server_uidvalidity,
             all_uids: server_uids.clone(),
@@ -1009,6 +1077,9 @@ impl ImapProvider {
             &limits,
             &effective_pins,
         );
+        // The delta saw only the window and retained UIDs, not the whole
+        // mailbox; report the count the server's EXISTS implies.
+        delta.beyond_window = beyond_window;
 
         if delta.beyond_window > 0 {
             log::info!(
@@ -1103,6 +1174,9 @@ impl ImapProvider {
             // round's acquired chunk so progress is exactly as crash-safe as the
             // locations it accompanies (item 2). `None` for every non-Sent mailbox.
             sent_backfill_low_uid: sent_backfill_write,
+            // EXAMINE reported this modseq before any fetch, so every change
+            // after it has a higher modseq and is seen next round.
+            mailbox_modseq: server_modseq.map(|modseq| (server_uidvalidity, modseq)),
             ..Default::default()
         };
 
@@ -1642,6 +1716,82 @@ impl ImapProvider {
         })
         .await
         .map_err(AcquireError::Provider)
+    }
+
+    /// The server's UIDs for the newest `window` messages of a mailbox with
+    /// `exists` messages, plus whichever of the `retained` UIDs below that
+    /// window are still on the server, and how many messages lie beyond the
+    /// window. Uses a sequence-range `UID SEARCH` for the window and
+    /// `UID SEARCH UID <set>` for retained locations, so the cost scales with
+    /// the window and the local mail, not the size of the server mailbox.
+    async fn live_server_uids(
+        &self,
+        session: &mut dyn ImapSession,
+        exists: u32,
+        window: usize,
+        retained: &[u32],
+    ) -> ProviderResult<(Vec<u32>, usize)> {
+        let Some(query) = policy::newest_window_query(exists, window) else {
+            // An empty mailbox holds nothing to search for.
+            return Ok((Vec::new(), 0));
+        };
+        let mut uids = session.uid_search(&query).await?;
+        let beyond_window = (exists as usize).saturating_sub(uids.len());
+        if beyond_window > 0 {
+            // Every live UID above the window's lowest is in the window, so
+            // only retained UIDs below it need a liveness check.
+            let lowest = uids.iter().copied().min().unwrap_or(u32::MAX);
+            let mut below: Vec<u32> = retained
+                .iter()
+                .copied()
+                .filter(|uid| *uid < lowest)
+                .collect();
+            below.sort_unstable();
+            below.dedup();
+            for batch in chunk(&below, policy::UID_BATCH_SIZE) {
+                let set = policy::uid_ranges(batch);
+                uids.extend(session.uid_search(&format!("UID {set}")).await?);
+            }
+        }
+        uids.sort_unstable();
+        uids.dedup();
+        Ok((uids, beyond_window))
+    }
+
+    /// Fetch FLAGS (and Gmail labels) for those of `uids` whose modseq is
+    /// above `modseq`, in one `CHANGEDSINCE` fetch over their UID span. The
+    /// server returns only changed messages; any outside `uids` are ignored.
+    async fn fetch_changed_flags(
+        &self,
+        session: &mut dyn ImapSession,
+        uids: &[u32],
+        modseq: u64,
+    ) -> ProviderResult<(
+        std::collections::BTreeMap<u32, Vec<String>>,
+        std::collections::BTreeMap<u32, Vec<String>>,
+    )> {
+        let mut flags_by_uid = std::collections::BTreeMap::new();
+        let mut labels_by_uid = std::collections::BTreeMap::new();
+        let (Some(&low), Some(&high)) = (uids.iter().min(), uids.iter().max()) else {
+            return Ok((flags_by_uid, labels_by_uid));
+        };
+        let wanted: std::collections::BTreeSet<u32> = uids.iter().copied().collect();
+        for (uid, flags, labels) in crate::provider::imap::fetch::fetch_flags_changed_since(
+            session,
+            &format!("{low}:{high}"),
+            modseq,
+        )
+        .await?
+        {
+            if !wanted.contains(&uid) {
+                continue;
+            }
+            flags_by_uid.insert(uid, flags);
+            if let Some(labels) = labels {
+                labels_by_uid.insert(uid, labels);
+            }
+        }
+        Ok((flags_by_uid, labels_by_uid))
     }
 
     /// Fetch FLAGS for a UID set, batched, returning uid -> wire flags. Uses

@@ -44,6 +44,10 @@ pub struct MailboxStatus {
     /// supply persisted write capabilities; EXAMINE flags are read-only.
     /// A `\*` wildcard is reflected separately in `permanent_keywords`.
     pub permanent_flags: Vec<String>,
+    /// `HIGHESTMODSEQ` (RFC 7162) when the server reported one. Absent when
+    /// the server lacks CONDSTORE or the mailbox has no persistent modseqs
+    /// (`NOMODSEQ`); sync then falls back to comparing flags.
+    pub highest_modseq: Option<u64>,
 }
 
 impl MailboxStatus {
@@ -59,6 +63,7 @@ impl MailboxStatus {
             uid_validity: mailbox.uid_validity,
             permanent_keywords,
             permanent_flags,
+            highest_modseq: mailbox.highest_modseq,
         }
     }
 }
@@ -124,6 +129,12 @@ pub struct MailboxEntry {
 pub trait ImapSession: Send {
     /// Cached post-login capability; never infer label semantics from a host.
     fn supports_label_extensions(&self) -> bool {
+        false
+    }
+    /// The server advertised CONDSTORE (RFC 7162), so `UID FETCH ... (CHANGEDSINCE n)`
+    /// is valid and EXAMINE reports `HIGHESTMODSEQ` for mailboxes with
+    /// persistent modseqs. Cached from the post-login `CAPABILITY`.
+    fn supports_condstore(&self) -> bool {
         false
     }
     /// SELECT a mailbox for read/write and return its status.
@@ -212,6 +223,10 @@ where
 {
     session: Session<T>,
     gmail_message_ids: bool,
+    condstore: bool,
+    /// `ENABLE CONDSTORE` is pending: sent once, before the first EXAMINE, so
+    /// servers that only report `HIGHESTMODSEQ` to CONDSTORE-aware clients do.
+    enable_condstore: bool,
 }
 
 impl<T> AsyncImapSession<T>
@@ -223,6 +238,8 @@ where
         Self {
             session,
             gmail_message_ids: false,
+            condstore: false,
+            enable_condstore: false,
         }
     }
 }
@@ -234,6 +251,9 @@ where
 {
     fn supports_label_extensions(&self) -> bool {
         self.gmail_message_ids
+    }
+    fn supports_condstore(&self) -> bool {
+        self.condstore
     }
     async fn watch_inbox(
         self: Box<Self>,
@@ -290,6 +310,22 @@ where
     }
 
     async fn examine(&mut self, mailbox: &str) -> Result<MailboxStatus, ProviderError> {
+        if self.enable_condstore {
+            self.enable_condstore = false;
+            // RFC 7162 §3.1: after ENABLE CONDSTORE every EXAMINE reports
+            // HIGHESTMODSEQ. A refusal only costs the fast path: without a
+            // reported modseq, sync compares flags as before.
+            if let Err(error) = self
+                .session
+                .run_command_and_check_ok("ENABLE CONDSTORE")
+                .await
+            {
+                log::warn!("imap: ENABLE CONDSTORE refused: {error}");
+                if matches!(error, async_imap::error::Error::Io(_)) {
+                    return Err(map_imap_error(&error));
+                }
+            }
+        }
         let mb = self
             .session
             .examine(mailbox)
@@ -311,19 +347,28 @@ where
         // Optional identity attributes belong on both identity tiers, never on
         // body/flag fetches. Only enable after post-login capability discovery.
         let extended;
+        // A CONDSTORE flag fetch carries a `(CHANGEDSINCE n)` modifier after
+        // the item list; extend only the list and keep the modifier.
+        let (list, modifier) = match items.strip_prefix(super::fetch::FLAGS_ITEMS) {
+            Some(rest) if rest.starts_with(" (CHANGEDSINCE ") => (super::fetch::FLAGS_ITEMS, rest),
+            _ => (items, ""),
+        };
         let items = if self.gmail_message_ids
             && matches!(
-                items,
+                list,
                 super::fetch::IDENTITY_ITEMS
                     | super::fetch::INDEX_IDENTITY_ITEMS
                     | super::fetch::FLAGS_ITEMS
             ) {
-            let extra = if items == super::fetch::FLAGS_ITEMS {
+            let extra = if list == super::fetch::FLAGS_ITEMS {
                 "X-GM-LABELS"
             } else {
                 "X-GM-MSGID X-GM-LABELS"
             };
-            extended = format!("{} {extra})", items.strip_suffix(')').unwrap_or(items));
+            extended = format!(
+                "{} {extra}){modifier}",
+                list.strip_suffix(')').unwrap_or(list)
+            );
             // Preserve the nested HEADER.FIELDS closing parentheses: remove
             // only the outer FETCH list delimiter.
             extended.as_str()
@@ -439,6 +484,14 @@ where
         self.gmail_message_ids = capabilities
             .iter()
             .any(|cap| super::write::capability_matches(cap, "X-GM-EXT-1"));
+        let advertises = |name: &str| {
+            capabilities
+                .iter()
+                .any(|cap| super::write::capability_matches(cap, name))
+        };
+        // QRESYNC implies CONDSTORE (RFC 7162 §3.2.3).
+        self.condstore = advertises("CONDSTORE") || advertises("QRESYNC");
+        self.enable_condstore = self.condstore && advertises("ENABLE");
         Ok(capabilities)
     }
 

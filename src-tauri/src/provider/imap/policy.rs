@@ -284,6 +284,65 @@ pub(crate) const GMAIL_THREAD_REPAIR_DEADLINE: std::time::Duration =
 /// windowed flag sweep on a large folder.
 pub const FOLDER_SWEEP_INTERVAL_SECS: i64 = 15 * 60;
 
+/// How often a server without CONDSTORE has its Gmail-style label view (All
+/// Mail) swept even though EXISTS and UIDNEXT are unchanged. A label change
+/// moves neither counter, so without modseqs only a sweep can see it; this
+/// keeps that sweep off the 30-second poll path on a large archive. A server
+/// with CONDSTORE sees label changes through `HIGHESTMODSEQ` instead.
+pub const LABEL_SWEEP_INTERVAL_SECS: i64 = 5 * 60;
+
+/// Whether a label-view mailbox without CONDSTORE is due for its forced
+/// sweep. Exactly at the interval boundary is due.
+pub fn label_sweep_due(last_sweep_at: i64, now: i64) -> bool {
+    now.saturating_sub(last_sweep_at) >= LABEL_SWEEP_INTERVAL_SECS
+}
+
+/// The `UID SEARCH` sequence-set query that returns the UIDs of the newest
+/// `window` messages of a mailbox holding `exists` messages, or `None` for an
+/// empty mailbox. Message sequence numbers ascend with UID, so the newest
+/// messages are `exists - window + 1 .. *`; this avoids `UID SEARCH ALL` over
+/// an archive far larger than the window.
+pub fn newest_window_query(exists: u32, window: usize) -> Option<String> {
+    if exists == 0 || window == 0 {
+        return None;
+    }
+    let window = u32::try_from(window).unwrap_or(u32::MAX);
+    let start = exists.saturating_sub(window).saturating_add(1);
+    Some(format!("{start}:*"))
+}
+
+/// Render UIDs as a compact IMAP sequence set (`1:3,7,9:10`). Input order and
+/// duplicates do not matter. Empty input renders as an empty string.
+pub fn uid_ranges(uids: &[u32]) -> String {
+    let mut sorted = uids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts: Vec<String> = Vec::new();
+    let mut iter = sorted.into_iter();
+    let Some(mut start) = iter.next() else {
+        return String::new();
+    };
+    let mut end = start;
+    let push = |parts: &mut Vec<String>, start: u32, end: u32| {
+        parts.push(if start == end {
+            start.to_string()
+        } else {
+            format!("{start}:{end}")
+        });
+    };
+    for uid in iter {
+        if uid == end.saturating_add(1) {
+            end = uid;
+        } else {
+            push(&mut parts, start, end);
+            start = uid;
+            end = uid;
+        }
+    }
+    push(&mut parts, start, end);
+    parts.join(",")
+}
+
 /// The most non-INBOX synced mailboxes whose rounds one poll will run. INBOX
 /// is always run first and does not count against this. Bounds how much work a
 /// single poll does when several folders changed at once; the rest are picked
@@ -1562,6 +1621,40 @@ mod tests {
         let sent = SyncLimits::for_class(SyncWindowClass::Sent);
         assert_eq!(sent.mailbox_window, SENT_SYNC_WINDOW);
         assert!(!sent.evicts, "Sent does not evict");
+    }
+
+    #[test]
+    fn label_sweep_due_below_at_and_above_the_interval() {
+        let now = 1_700_000_000;
+        assert!(!label_sweep_due(now - (LABEL_SWEEP_INTERVAL_SECS - 1), now));
+        assert!(label_sweep_due(now - LABEL_SWEEP_INTERVAL_SECS, now));
+        assert!(label_sweep_due(now - (LABEL_SWEEP_INTERVAL_SECS + 1), now));
+        assert!(LABEL_SWEEP_INTERVAL_SECS < FOLDER_SWEEP_INTERVAL_SECS);
+    }
+
+    #[test]
+    fn newest_window_query_selects_the_newest_sequence_numbers() {
+        assert_eq!(newest_window_query(0, 5), None);
+        assert_eq!(newest_window_query(10, 0), None);
+        // Below, at, and above the window.
+        assert_eq!(newest_window_query(4, 5).as_deref(), Some("1:*"));
+        assert_eq!(newest_window_query(5, 5).as_deref(), Some("1:*"));
+        assert_eq!(newest_window_query(6, 5).as_deref(), Some("2:*"));
+        assert_eq!(
+            newest_window_query(200_000, 2_000).as_deref(),
+            Some("198001:*")
+        );
+    }
+
+    #[test]
+    fn uid_ranges_compresses_runs() {
+        assert_eq!(uid_ranges(&[]), "");
+        assert_eq!(uid_ranges(&[7]), "7");
+        assert_eq!(uid_ranges(&[3, 1, 2, 2, 9, 7, 10]), "1:3,7,9:10");
+        assert_eq!(
+            uid_ranges(&[u32::MAX, u32::MAX - 1]),
+            "4294967294:4294967295"
+        );
     }
 
     #[test]

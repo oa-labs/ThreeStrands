@@ -86,6 +86,7 @@ const MIGRATIONS: &[Migration] = &[
     (137, to_v137),
     (138, to_v138),
     (IMAP_BODY_CACHE_VERSION, to_v139),
+    (140, to_v140),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1621,6 +1622,29 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
          DROP TABLE temp.sender_rule_actions_v119;",
     )
     .map_err(error)?;
+    Ok(())
+}
+
+/// The CONDSTORE watermark each synced IMAP mailbox was last reconciled to:
+/// its `HIGHESTMODSEQ` and the `UIDVALIDITY` that modseq belongs to. NULL
+/// until a CONDSTORE-capable server reports one, which keeps the full flag
+/// comparison for every mailbox synced before this version.
+fn to_v140(tx: &rusqlite::Transaction) -> Result<(), String> {
+    for column in ["highestmodseq", "modseq_uidvalidity"] {
+        let exists = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('imap_mailbox_sync_state') WHERE name = ?1)",
+                [column],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(error)?;
+        if !exists {
+            tx.execute_batch(&format!(
+                "ALTER TABLE imap_mailbox_sync_state ADD COLUMN {column} INTEGER;"
+            ))
+            .map_err(error)?;
+        }
+    }
     Ok(())
 }
 
@@ -4238,6 +4262,39 @@ mod tests {
         assert!(connection
             .execute("INSERT INTO draft_server_links(draft_id, account, state) VALUES ('d', 'a', 'pushing')", [])
             .is_err(), "only known push states are stored");
+    }
+
+    #[test]
+    fn a_v139_database_gains_an_empty_condstore_watermark_per_mailbox() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(crate::schema::INITIAL_SCHEMA)
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE imap_mailbox_sync_state DROP COLUMN highestmodseq;
+                 ALTER TABLE imap_mailbox_sync_state DROP COLUMN modseq_uidvalidity;
+                 INSERT INTO imap_mailbox_sync_state(account_id, mailbox, last_exists, last_uidnext)
+                     VALUES ('a@example.com', 'INBOX', 3, 4);",
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 139).unwrap();
+        super::migrate(&mut connection).unwrap();
+
+        let (exists, modseq, uidvalidity): (i64, Option<i64>, Option<i64>) = connection
+            .query_row(
+                "SELECT last_exists, highestmodseq, modseq_uidvalidity FROM imap_mailbox_sync_state",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(exists, 3, "existing cadence counters survive");
+        assert_eq!(
+            (modseq, uidvalidity),
+            (None, None),
+            "a mailbox synced before the upgrade compares flags in full first"
+        );
     }
 
     #[test]
