@@ -2,7 +2,7 @@
 title: Privacy and Local Storage
 nav: Privacy and Local Storage
 summary: Understand cached mail, remote images, meeting recordings, Mac Contacts, credentials, and what leaves your computer.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Keep Mail on This Device {#keep-mail-on-this-device}
@@ -27,7 +27,7 @@ On macOS, **Settings → Meeting Recording → Record Meetings** is off by defau
 
 ## Credentials and Local Data {#credentials-and-local-data}
 
-Mail cache and search data live on this computer. Sign-in tokens, mail passwords, and AI API keys use the operating system's credential store. Local-first does not mean every local file is encrypted by ThreeStrands; use your operating system's device protection for local data.
+Mail cache and search data live on this computer. ThreeStrands saves sign-in tokens, imported Google OAuth client secrets, mail passwords, and AI API keys in the operating system’s credential store. Protect your computer with your operating system’s device protection. Keep any Google OAuth JSON files and organization join codes private, including QR images of the codes.
 
 Mail and calendar connections contact their providers. Optional [AI](ai.html#what-is-shared) sends selected context to your chosen AI provider (including reviewed sources for **Prepare Agenda…**, respecting each note's **Exclude from AI** setting, and candidate emails for **Inbox Assistants**). On macOS, optional read-only **Mac Contacts** reads selected Apple Contacts address books (names, email addresses, phone numbers, companies, and job titles; managed in **System Settings → Privacy & Security → Contacts**); ThreeStrands never edits Apple Contacts, and the connection and downloaded entries stay on that Mac while saved profiles follow your sync and export choices. [Encrypted sync](sync.html) uses storage you choose, and [settings export](settings-and-sync.html) creates a password-encrypted file. Contact CSV and vCard exports are unencrypted.
 
@@ -35,10 +35,10 @@ Mail and calendar connections contact their providers. Optional [AI](ai.html#wha
 
 Uninstalling ThreeStrands removes the app, but not your mail, settings, or saved sign-ins. To remove all of it:
 
-1. **Remove your accounts.** In **Settings → Mail Accounts** and **Settings → Calendar Accounts**, remove each account. Removing a mail account deletes everything ThreeStrands kept for it on this computer, including its mail, drafts, Outbox, attachments you opened, and older backup copies of your mail. Removing a Gmail or Google Calendar account also ends ThreeStrands' access to it. With [Replicated Sync](sync.html), **Disconnect this device** leaves your other computers connected, and Google access stays on for them. **Remove on all devices** removes the account everywhere.
+1. **Remove your accounts.** In **Settings → Mail Accounts** and **Settings → Calendar Accounts**, remove each account. Removing a mail account deletes everything ThreeStrands kept for it on this computer, including its mail, drafts, Outbox, attachments you opened, and older backup copies of your mail. With [Replicated Sync](sync.html), **Disconnect this device** leaves your other computers connected. **Remove on all devices** removes the account everywhere. A Google grant may stay active if another device or a linked Gmail or Calendar connection still uses it.
 2. **Quit ThreeStrands and uninstall it.**
 3. **Delete its folders** and **its saved sign-ins**, listed below for your system.
-4. **Check Google access.** If you no longer use ThreeStrands on any computer, open your [Google Account permissions](https://myaccount.google.com/permissions) and remove ThreeStrands if it is still listed.
+4. **Check Google access.** If you no longer use ThreeStrands on any computer, open your [Google Account permissions](https://myaccount.google.com/permissions) and remove any remaining grants for it. An organization-managed app may appear under the name your administrator chose. If you connected with a Google app password, you can revoke that password in your Google Account as well.
 5. **Delete synced data.** If you used Replicated Sync and no computer uses it any more, delete the ThreeStrands files in the storage location you chose.
 
 Exported files, such as settings exports and contact CSV or vCard files, stay wherever you saved them.
