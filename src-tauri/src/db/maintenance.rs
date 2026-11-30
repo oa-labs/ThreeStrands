@@ -17,13 +17,16 @@ impl Database {
     /// file, so copying WAL pages back never holds the writer connection
     /// mutex. Under WAL, readers keep working
     /// throughout; writers only wait for the checkpoint's final truncate.
+    ///
+    /// Fails, rather than returning quietly, when the WAL could not be
+    /// truncated (a reader kept an old snapshot past the busy timeout), so
+    /// callers such as [`Self::scrub_deleted_data`] can report that earlier
+    /// copies of deleted pages may still be in the WAL.
     pub fn checkpoint_wal(&self) -> DbResult<()> {
-        let checkpoint = |connection: &Connection| -> DbResult<()> {
-            Ok(connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?)
-        };
+        let _gate = self.checkpointer.as_ref().map(|thread| thread.exclusive());
         match &self.path {
-            Some(path) => checkpoint(&maintenance_connection(path)?),
-            None => self.with_connection(checkpoint),
+            Some(path) => truncate_wal(&maintenance_connection(path)?),
+            None => self.with_connection(truncate_wal),
         }
     }
 
@@ -36,9 +39,10 @@ impl Database {
         let Some(path) = &self.path else {
             return Ok(());
         };
+        let _gate = self.checkpointer.as_ref().map(|thread| thread.exclusive());
         let connection = Connection::open(path)?;
         connection.busy_timeout(std::time::Duration::from_millis(500))?;
-        Ok(connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?)
+        truncate_wal(&connection)
     }
 
     /// Snapshots the database to a rotating sibling file via `VACUUM INTO`,
@@ -200,6 +204,20 @@ pub(super) fn path_string(path: &Path) -> String {
 /// shared connection mutex (backups, WAL checkpoints). WAL mode is a
 /// persistent property of the file, so this connection shares it without
 /// re-running the schema; the busy timeout matches the primary connection.
+/// Runs `PRAGMA wal_checkpoint(TRUNCATE)` and checks its result. SQLite
+/// reports a checkpoint it could not finish (busy) in the result row, not as
+/// an error, so the row has to be read.
+pub(super) fn truncate_wal(connection: &Connection) -> DbResult<()> {
+    let busy: i64 =
+        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    if busy != 0 {
+        return Err(super::DatabaseError::invalid(
+            "The database was busy, so its write-ahead log could not be truncated.",
+        ));
+    }
+    Ok(())
+}
+
 fn maintenance_connection(path: &Path) -> DbResult<Connection> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;

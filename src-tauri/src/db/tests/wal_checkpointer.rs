@@ -23,7 +23,7 @@ fn open(path: &TempDbPath, settings: CheckpointSettings) -> Database {
     let database =
         Database::open_with_settings(&path.path, Thresholds::default(), settings).unwrap();
     // Let the thread's first round finish, so it cannot race a test's own rounds.
-    let rounds = database._checkpointer.as_ref().unwrap().rounds();
+    let rounds = database.checkpointer.as_ref().unwrap().rounds();
     let started = Instant::now();
     while rounds.load(Ordering::SeqCst) < 1 {
         assert!(
@@ -61,7 +61,7 @@ fn create_scratch(database: &Database) {
 }
 
 #[test]
-fn the_writer_connection_does_not_checkpoint_automatically() {
+fn the_writer_connection_only_checkpoints_automatically_as_a_backstop() {
     let path = TempDbPath::new();
     let database = open(&path, manual_settings());
     let value: i64 = database
@@ -69,15 +69,62 @@ fn the_writer_connection_does_not_checkpoint_automatically() {
         .unwrap()
         .query_row("PRAGMA wal_autocheckpoint", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(value, 0);
-    // With no automatic checkpoint the WAL keeps growing past SQLite's old
-    // 1000-frame default until the checkpointer copies it back.
+    assert_eq!(value, super::wal_checkpointer::BACKSTOP_CHECKPOINT_PAGES);
+    let page_size: i64 = database
+        .connection()
+        .unwrap()
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        (value * page_size) as u64,
+        super::wal_checkpointer::WAL_HIGH_WATER_BYTES,
+        "the backstop sits at the high-water mark"
+    );
+    // Below the backstop the WAL keeps growing past SQLite's old 1000-frame
+    // default until the checkpointer copies it back.
     create_scratch(&database);
     write_rows(&database, 1500);
     let wal_len = std::fs::metadata(path.path.with_extension("sqlite-wal"))
         .unwrap()
         .len();
     assert!(wal_len > 1000 * 4096, "WAL is {wal_len} bytes");
+}
+
+#[test]
+fn the_backstop_bounds_the_wal_during_a_burst_the_thread_cannot_keep_up_with() {
+    let path = TempDbPath::new();
+    // The thread runs only its first round, so the backstop alone acts.
+    let database = open(&path, manual_settings());
+    create_scratch(&database);
+    let backstop = super::wal_checkpointer::BACKSTOP_CHECKPOINT_PAGES as u64;
+    let frame_bytes = 4096 + 24;
+    let mut largest = 0;
+    // Overflow-page rows write several frames per commit; write well past
+    // one backstop's worth of frames.
+    for _ in 0..(backstop as usize * 2 / 4) {
+        database
+            .with_transaction(|transaction| {
+                transaction.execute(
+                    "INSERT INTO scratch (payload) VALUES (randomblob(16000))",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        largest = largest.max(
+            std::fs::metadata(path.path.with_extension("sqlite-wal"))
+                .unwrap()
+                .len(),
+        );
+    }
+    assert!(
+        largest > 1000 * frame_bytes,
+        "the burst never grew the WAL past the old default: {largest} bytes"
+    );
+    assert!(
+        largest <= (backstop + 64) * frame_bytes,
+        "the backstop let the WAL grow to {largest} bytes"
+    );
 }
 
 #[test]
@@ -110,7 +157,7 @@ fn the_background_thread_checkpoints_under_sustained_writes() {
             ..manual_settings()
         },
     );
-    let rounds = database._checkpointer.as_ref().unwrap().rounds();
+    let rounds = database.checkpointer.as_ref().unwrap().rounds();
     let wait_for_rounds = |count: u64| {
         let target = rounds.load(Ordering::SeqCst) + count;
         let started = Instant::now();
@@ -143,7 +190,7 @@ fn a_checkpoint_round_does_not_wait_for_the_writer_lock() {
     ));
     create_scratch(&database);
     write_rows(&database, 20);
-    let rounds = database._checkpointer.as_ref().unwrap().rounds();
+    let rounds = database.checkpointer.as_ref().unwrap().rounds();
 
     let (acquired, acquired_rx) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
@@ -219,7 +266,7 @@ fn the_checkpointer_thread_stops_when_the_database_drops() {
             ..manual_settings()
         },
     );
-    let rounds = database._checkpointer.as_ref().unwrap().rounds();
+    let rounds = database.checkpointer.as_ref().unwrap().rounds();
     let started = Instant::now();
     while rounds.load(Ordering::SeqCst) < 3 {
         assert!(started.elapsed() < Duration::from_secs(10), "no rounds ran");
@@ -240,7 +287,7 @@ fn the_first_round_checkpoints_what_startup_left_in_the_wal() {
         write_rows(&database, 50);
     }
     let database = open(&path, manual_settings());
-    let rounds = database._checkpointer.as_ref().unwrap().rounds();
+    let rounds = database.checkpointer.as_ref().unwrap().rounds();
     let started = Instant::now();
     while rounds.load(Ordering::SeqCst) < 1 {
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -249,4 +296,48 @@ fn the_first_round_checkpoints_what_startup_left_in_the_wal() {
     let mut checkpointer = Checkpointer::new(&path.path, manual_settings());
     let outcome = checkpointer.run_round().unwrap();
     assert_eq!(outcome.checkpointed_frames, outcome.log_frames);
+}
+
+#[test]
+fn an_explicit_truncate_never_meets_a_background_round() {
+    let path = TempDbPath::new();
+    // Rounds back to back, so an unguarded TRUNCATE would keep meeting one.
+    let database = open(
+        &path,
+        CheckpointSettings {
+            interval: Duration::from_millis(1),
+            ..manual_settings()
+        },
+    );
+    create_scratch(&database);
+    for attempt in 0..50 {
+        write_rows(&database, 5);
+        database.checkpoint_wal().unwrap();
+        let wal_len = std::fs::metadata(path.path.with_extension("sqlite-wal"))
+            .unwrap()
+            .len();
+        assert_eq!(wal_len, 0, "attempt {attempt} left {wal_len} WAL bytes");
+    }
+}
+
+#[test]
+fn a_truncate_that_cannot_finish_is_an_error_not_a_quiet_success() {
+    let path = TempDbPath::new();
+    let database = open(&path, manual_settings());
+    create_scratch(&database);
+    write_rows(&database, 5);
+    // A reader pins its snapshot, then more frames land after it.
+    let reader = rusqlite::Connection::open(&path.path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM scratch", [], |row| row.get(0))
+        .unwrap();
+    write_rows(&database, 5);
+
+    let maintenance = rusqlite::Connection::open(&path.path).unwrap();
+    maintenance.busy_timeout(Duration::from_millis(20)).unwrap();
+    assert!(super::maintenance::truncate_wal(&maintenance).is_err());
+
+    reader.execute_batch("COMMIT").unwrap();
+    super::maintenance::truncate_wal(&maintenance).unwrap();
 }

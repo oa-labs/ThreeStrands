@@ -155,7 +155,7 @@ impl From<DatabaseError> for String {
 pub struct Database {
     // Declared first so the checkpointer's connection is closed before the
     // writer's: SQLite checkpoints and removes the WAL when the last closes.
-    _checkpointer: Option<wal_checkpointer::CheckpointThread>,
+    checkpointer: Option<wal_checkpointer::CheckpointThread>,
     // Drop readers first so the writer can checkpoint when it closes.
     readers: Option<readers::ReaderPool>,
     connection: Mutex<Connection>,

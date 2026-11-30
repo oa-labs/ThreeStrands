@@ -117,10 +117,12 @@ PRAGMA secure_delete = ON;
 -- Unset defaults to 0 (immediate SQLITE_BUSY). Matters once more than one
 -- connection can touch this file at a time (e.g. a backup connection).
 PRAGMA busy_timeout = 5000;
--- No automatic checkpoint at commit: it would run inside the writer lock and
--- add tens of milliseconds to some commits. The database's checkpointer
--- thread copies the WAL back from its own connection instead.
-PRAGMA wal_autocheckpoint = 0;
+-- The database's checkpointer thread copies the WAL back from its own
+-- connection, so commits normally never checkpoint inside the writer lock.
+-- The automatic checkpoint stays only as a backstop for a long write burst
+-- the thread cannot keep up with, bounding the WAL near 32 MiB (8192 pages;
+-- `wal_checkpointer::BACKSTOP_CHECKPOINT_PAGES`).
+PRAGMA wal_autocheckpoint = 8192;
 -- Bounds how large the WAL file can grow between checkpoints.
 PRAGMA journal_size_limit = 67108864;
 

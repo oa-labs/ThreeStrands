@@ -1,11 +1,18 @@
 //! Background WAL checkpointing for file-backed databases.
 //!
-//! The writer connection runs with `wal_autocheckpoint = 0`, so a commit never
-//! copies WAL pages back into the database file while it holds the writer
-//! mutex. This thread does that work instead, on its own connection, with
+//! The writer connection's automatic checkpoint is raised to a backstop
+//! ([`BACKSTOP_CHECKPOINT_PAGES`]), so in normal use a commit never copies WAL
+//! pages back into the database file while it holds the writer mutex. This
+//! thread does that work instead, on its own connection, with
 //! `PRAGMA wal_checkpoint(PASSIVE)`. PASSIVE never waits for or blocks a
 //! writer or a reader: it copies the frames no reader still needs and stops
 //! at the oldest reader's snapshot. It never takes the writer mutex.
+//!
+//! A PASSIVE round cannot reset the log while writes keep arriving, so during
+//! a long write burst the WAL would otherwise keep growing. The backstop
+//! makes the committing connection checkpoint once the WAL reaches that size,
+//! which bounds it near [`WAL_HIGH_WATER_BYTES`] at the cost of one slow
+//! commit per burst-sized stretch of writes.
 //!
 //! A reader that pins an old snapshot for a long time stops the WAL from
 //! being reset, so it can grow. The thread logs one warning (at most once a
@@ -19,7 +26,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, MutexGuard,
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -32,6 +39,16 @@ pub(super) const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
 pub(super) const CHECKPOINT_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 /// A WAL larger than this after a round counts toward being stuck.
 pub(super) const WAL_HIGH_WATER_BYTES: u64 = 32 * 1024 * 1024;
+/// The writer's `wal_autocheckpoint`, in pages, as set in `INITIAL_SCHEMA`:
+/// [`WAL_HIGH_WATER_BYTES`] at SQLite's default 4 KiB page size.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the schema sets it as SQL; tests check they agree"
+    )
+)]
+pub(super) const BACKSTOP_CHECKPOINT_PAGES: i64 = 8192;
 /// How many consecutive rounds above the high-water mark, with frames the
 /// checkpoint could not copy, make the WAL "stuck".
 pub(super) const STUCK_ROUNDS: u32 = 5;
@@ -162,6 +179,11 @@ impl Checkpointer {
 pub(super) struct CheckpointThread {
     stop: Arc<(Mutex<bool>, Condvar)>,
     rounds: Arc<AtomicU64>,
+    /// Held for each round, and by [`Self::exclusive`]. SQLite runs one
+    /// checkpoint at a time and does not wait for another to finish: a
+    /// TRUNCATE that meets a round in progress reports busy and leaves the WAL
+    /// in place. Explicit checkpoints take this first, so they never meet one.
+    gate: Arc<Mutex<()>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -173,6 +195,8 @@ impl CheckpointThread {
         let rounds = Arc::new(AtomicU64::new(0));
         let signal = Arc::clone(&stop);
         let counter = Arc::clone(&rounds);
+        let gate = Arc::new(Mutex::new(()));
+        let round_gate = Arc::clone(&gate);
         let mut checkpointer = Checkpointer::new(path, settings);
         let handle = std::thread::Builder::new()
             .name("database-checkpointer".into())
@@ -186,7 +210,10 @@ impl CheckpointThread {
                     // Not holding the stop flag while checkpointing, so drop
                     // never waits on the stop mutex for a round to finish.
                     drop(stopped);
-                    checkpointer.run_round();
+                    {
+                        let _round = round_gate.lock().unwrap_or_else(|error| error.into_inner());
+                        checkpointer.run_round();
+                    }
                     counter.fetch_add(1, Ordering::SeqCst);
                     stopped = flag.lock().unwrap_or_else(|error| error.into_inner());
                     let (guard, _) = wake
@@ -199,8 +226,15 @@ impl CheckpointThread {
         Self {
             stop,
             rounds,
+            gate,
             handle,
         }
+    }
+
+    /// Keeps the thread from starting a round until the guard drops, waiting
+    /// for a round already running to finish.
+    pub(super) fn exclusive(&self) -> MutexGuard<'_, ()> {
+        self.gate.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     /// How many rounds have finished.

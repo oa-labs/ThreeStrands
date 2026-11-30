@@ -142,7 +142,7 @@ impl Database {
         let database = Self {
             // Started last: the writer has finished its migrations, so the
             // first round checkpoints whatever they left in the WAL.
-            _checkpointer: Some(super::wal_checkpointer::CheckpointThread::start(
+            checkpointer: Some(super::wal_checkpointer::CheckpointThread::start(
                 path, checkpoint,
             )),
             readers: Some(super::readers::ReaderPool::open(path, locks.clone())?),
@@ -201,7 +201,7 @@ impl Database {
     #[cfg(test)]
     fn from_memory_connection(connection: Connection) -> Self {
         Self {
-            _checkpointer: None,
+            checkpointer: None,
             readers: None,
             connection: Mutex::new(connection),
             locks: super::lock_diagnostics::LockRegistry::new(Default::default()),
@@ -251,7 +251,7 @@ fn copy_memory_database(source: &Connection) -> Connection {
         .execute_batch(
             "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; \
              PRAGMA secure_delete = ON; PRAGMA busy_timeout = 5000; \
-             PRAGMA wal_autocheckpoint = 0; PRAGMA journal_size_limit = 67108864;",
+             PRAGMA wal_autocheckpoint = 8192; PRAGMA journal_size_limit = 67108864;",
         )
         .unwrap();
     destination
