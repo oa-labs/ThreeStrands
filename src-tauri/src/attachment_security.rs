@@ -419,8 +419,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn applies_macos_gatekeeper_quarantine() {
-        let path =
-            std::env::temp_dir().join(format!("threestrands-quarantine-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_util::TempDir::named("threestrands-quarantine");
+        let path = dir.join("attachment");
         std::fs::write(&path, b"attachment").unwrap();
 
         quarantine(&path).unwrap();
@@ -429,14 +429,13 @@ mod tests {
             .unwrap()
             .expect("quarantine attribute");
         assert!(String::from_utf8(value).unwrap().starts_with("0083;"));
-        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn applies_freedesktop_download_origin() {
-        let path =
-            std::env::temp_dir().join(format!("threestrands-quarantine-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_util::TempDir::named("threestrands-quarantine");
+        let path = dir.join("attachment");
         std::fs::write(&path, b"attachment").unwrap();
 
         quarantine(&path).unwrap();
@@ -444,7 +443,6 @@ mod tests {
         if let Ok(Some(value)) = xattr::get(&path, "user.xdg.origin.url") {
             assert_eq!(value, b"email-attachment:");
         }
-        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(target_os = "windows")]
@@ -452,8 +450,8 @@ mod tests {
     fn applies_windows_mark_of_the_web() {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-        let path =
-            std::env::temp_dir().join(format!("threestrands-quarantine-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_util::TempDir::named("threestrands-quarantine");
+        let path = dir.join("attachment");
         std::fs::write(&path, b"attachment").unwrap();
 
         quarantine(&path).unwrap();
@@ -462,6 +460,5 @@ mod tests {
         stream.extend(":Zone.Identifier".encode_utf16());
         let value = std::fs::read(std::ffi::OsString::from_wide(&stream)).unwrap();
         assert!(value.windows(8).any(|part| part == b"ZoneId=3"));
-        std::fs::remove_file(path).unwrap();
     }
 }

@@ -2078,14 +2078,9 @@ mod tests {
                 {"status": "confirmed", "start": {"date": "2026-05-01"}},
             ]}))
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url =
-            url::Url::parse(&format!("http://{}/events", listener.local_addr().unwrap())).unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, Router::new().route("/events", get(page)))
-                .await
-                .unwrap()
-        });
+        let (origin, server) =
+            crate::test_util::serve(Router::new().route("/events", get(page))).await;
+        let url = url::Url::parse(&format!("{origin}/events")).unwrap();
         let uses = fetch_location_uses(
             &crate::http_client::builder().build().unwrap(),
             "test-token",
@@ -2108,17 +2103,11 @@ mod tests {
     #[tokio::test]
     async fn location_search_reports_a_failed_calendar() {
         use axum::{http::StatusCode, routing::get, Router};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url =
-            url::Url::parse(&format!("http://{}/events", listener.local_addr().unwrap())).unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route("/events", get(|| async { StatusCode::FORBIDDEN })),
-            )
-            .await
-            .unwrap()
-        });
+        let (origin, server) = crate::test_util::serve(
+            Router::new().route("/events", get(|| async { StatusCode::FORBIDDEN })),
+        )
+        .await;
+        let url = url::Url::parse(&format!("{origin}/events")).unwrap();
         let result = fetch_location_uses(
             &crate::http_client::builder().build().unwrap(),
             "test-token",
@@ -2686,14 +2675,9 @@ mod tests {
                 Json(body)
             }
         };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url =
-            url::Url::parse(&format!("http://{}/events", listener.local_addr().unwrap())).unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, Router::new().route("/events", get(page)))
-                .await
-                .unwrap()
-        });
+        let (origin, server) =
+            crate::test_util::serve(Router::new().route("/events", get(page))).await;
+        let url = url::Url::parse(&format!("{origin}/events")).unwrap();
         let (events, writable) = fetch_updated_pages(
             &calendar_client().unwrap(),
             "test-token",
@@ -2738,14 +2722,9 @@ mod tests {
                 {"id": "real", "start": {"date": "2026-12-05"}, "end": {"date": "2026-12-06"}}
             ]}))
         };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url =
-            url::Url::parse(&format!("http://{}/events", listener.local_addr().unwrap())).unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, Router::new().route("/events", get(page)))
-                .await
-                .unwrap()
-        });
+        let (origin, server) =
+            crate::test_util::serve(Router::new().route("/events", get(page))).await;
+        let url = url::Url::parse(&format!("{origin}/events")).unwrap();
         let (events, writable) =
             fetch_updated_pages(&calendar_client().unwrap(), "t", url, WINDOW_MIN, "UTC")
                 .await
@@ -2877,14 +2856,9 @@ mod tests {
                 Json(serde_json::json!({"items": [], "nextPageToken": next}))
             }
         };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url =
-            url::Url::parse(&format!("http://{}/events", listener.local_addr().unwrap())).unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, Router::new().route("/events", get(endless)))
-                .await
-                .unwrap()
-        });
+        let (origin, server) =
+            crate::test_util::serve(Router::new().route("/events", get(endless))).await;
+        let url = url::Url::parse(&format!("{origin}/events")).unwrap();
         let result =
             fetch_updated_pages(&calendar_client().unwrap(), "t", url, WINDOW_MIN, "UTC").await;
         server.abort();
@@ -3517,11 +3491,8 @@ mod tests {
                 Json(serde_json::json!({"nextPageToken":"page2","items":[{"id":"me@example.com","summary":"Primary","primary":true}]}))
             }
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/calendars", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        });
+        let (origin, server) = crate::test_util::serve(router).await;
+        let url = format!("{origin}/calendars");
         let entries = fetch_calendar_list_pages(&reqwest::Client::new(), "token", &url)
             .await
             .unwrap();
@@ -3577,13 +3548,8 @@ mod tests {
                 Json(serde_json::json!({"nextPageToken":"page2","items":[{"transparency":"transparent","start":{"date":"2099-09-21"},"end":{"date":"2099-09-22"}}]}))
             }
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/events", listener.local_addr().unwrap())
-            .parse()
-            .unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        });
+        let (origin, server) = crate::test_util::serve(router).await;
+        let url = format!("{origin}/events").parse().unwrap();
         let busy = fetch_busy_pages(
             &reqwest::Client::new(),
             "token",
@@ -3732,14 +3698,9 @@ mod tests {
                 Json(serde_json::json!({"items":[],"nextPageToken":"second"}))
             }
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url =
-            url::Url::parse(&format!("http://{}/events", listener.local_addr().unwrap())).unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, Router::new().route("/events", get(page)))
-                .await
-                .unwrap()
-        });
+        let (origin, server) =
+            crate::test_util::serve(Router::new().route("/events", get(page))).await;
+        let url = url::Url::parse(&format!("{origin}/events")).unwrap();
         let busy = fetch_drive_time_pages(
             &reqwest::Client::new(),
             "test-token",
@@ -3799,9 +3760,8 @@ mod tests {
         let router = Router::new()
             .route("/freeBusy", post(query))
             .with_state(sizes.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/freeBusy", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (origin, server) = crate::test_util::serve(router).await;
+        let url = format!("{origin}/freeBusy");
         let emails = (0..51)
             .map(|number| format!("guest{number}@example.com"))
             .collect::<Vec<_>>();

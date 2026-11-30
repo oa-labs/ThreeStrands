@@ -1071,12 +1071,8 @@ mod tests {
                     }),
                 )
                 .with_state(seen.clone());
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .unwrap();
-            let address = listener.local_addr().unwrap();
-            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-            (format!("http://{address}"), seen)
+            let (origin, _) = crate::test_util::serve(router).await;
+            (origin, seen)
         }
 
         fn client(base: &str, cached_access_token: &str) -> GmailClient {
@@ -1179,12 +1175,8 @@ mod tests {
                     }),
                 )
                 .with_state(seen.clone());
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .unwrap();
-            let address = listener.local_addr().unwrap();
-            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-            (format!("http://{address}"), seen)
+            let (origin, _) = crate::test_util::serve(router).await;
+            (origin, seen)
         }
 
         fn client(base: &str) -> GmailClient {
@@ -1212,11 +1204,7 @@ mod tests {
                     {"sendAsEmail": "unset@example.com"}
                 ]}))
             }));
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let (base, _) = crate::test_util::serve(router).await;
             let signatures = client(&base).list_signatures().await.unwrap();
             assert_eq!(signatures.len(), 2);
             assert_eq!(signatures[0].address, "me@example.com");
@@ -1238,11 +1226,7 @@ mod tests {
                     )
                 }),
             );
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let (base, _) = crate::test_util::serve(router).await;
             assert!(matches!(
                 client(&base).list_signatures().await.unwrap_err(),
                 ProviderError::PermanentClientRejection(_)
@@ -1336,12 +1320,8 @@ mod tests {
                     }),
                 )
                 .with_state(stub);
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .unwrap();
-            let address = listener.local_addr().unwrap();
-            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-            format!("http://{address}")
+            let (origin, _) = crate::test_util::serve(router).await;
+            origin
         }
 
         fn client(base: &str) -> GmailClient {
@@ -1777,12 +1757,8 @@ mod tests {
                     ),
                 )
                 .with_state(reply);
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .unwrap();
-            let address = listener.local_addr().unwrap();
-            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-            format!("http://{address}")
+            let (origin, _) = crate::test_util::serve(router).await;
+            origin
         }
 
         async fn fetch(status: u16, body: &'static str) -> ProviderResult<Vec<RawMessage>> {
@@ -2152,12 +2128,8 @@ mod tests {
                     }),
                 )
                 .with_state(stub);
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .unwrap();
-            let address = listener.local_addr().unwrap();
-            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-            format!("http://{address}")
+            let (origin, _) = crate::test_util::serve(router).await;
+            origin
         }
 
         fn client(base: &str) -> GmailClient {
@@ -2816,9 +2788,7 @@ mod alias_tests {
             let query=query.unwrap(); assert!(query.contains("verificationStatus")); assert!(!query.contains("smtpMsa"));
             Json(json!({"sendAs":[{"sendAsEmail":"you@example.com","isPrimary":true,"isDefault":true},{"sendAsEmail":"work@example.org","verificationStatus":"pending"}]}))
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (base, server) = crate::test_util::serve(app).await;
         let client = GmailClient::new(OAuthCredential::in_memory_for_test(
             &format!("{base}/token"),
             Tokens {

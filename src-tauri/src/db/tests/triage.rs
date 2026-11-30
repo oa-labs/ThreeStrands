@@ -131,22 +131,10 @@ fn triage_events_attribute_senders_and_rank_quick_dismissals() {
 #[test]
 fn a_sent_only_thread_from_a_secondary_identity_teaches_nothing() {
     use crate::db::imap::write_settings_row;
-    use crate::provider::imap::{Identity, ImapAccountSettings, LabelStorage, SecurityMode};
+    use crate::provider::imap::{Identity, ImapAccountSettings};
     let database = database();
     // Give the account an identity list: login first, then a secondary one.
     let settings = ImapAccountSettings {
-        imap_host: "127.0.0.1".into(),
-        imap_port: 1143,
-        imap_security: SecurityMode::StartTls,
-        imap_username: "me@proton.me".into(),
-        smtp_host: "127.0.0.1".into(),
-        smtp_port: 1025,
-        smtp_security: SecurityMode::StartTls,
-        smtp_username: "me@proton.me".into(),
-        mailbox_overrides: Default::default(),
-        archive_mailbox: None,
-        label_storage: LabelStorage::None,
-        label_container: None,
         identities: vec![
             Identity {
                 address: "me@proton.me".into(),
@@ -159,8 +147,7 @@ fn a_sent_only_thread_from_a_secondary_identity_teaches_nothing() {
                 ..Default::default()
             },
         ],
-        pinned_fingerprints: Default::default(),
-        server_saves_sent: false,
+        ..crate::test_util::fixtures::imap_settings()
     };
     {
         let connection = database.connection().unwrap();

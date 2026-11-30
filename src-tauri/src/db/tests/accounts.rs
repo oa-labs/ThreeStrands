@@ -1,7 +1,6 @@
 use super::*;
 use crate::db::test_support::database;
 use crate::models::ThreadMutation;
-use uuid::Uuid;
 
 #[test]
 fn adopting_an_account_creates_it_and_rewrites_legacy_default_state() {
@@ -230,7 +229,8 @@ fn adopting_an_existing_account_discards_a_recreated_default_sync_row() {
 
 #[test]
 fn reopening_an_account_database_does_not_recreate_default_sync_state() {
-    let path = std::env::temp_dir().join(format!("dispatch-{}.sqlite", Uuid::new_v4()));
+    let temp = crate::db::test_support::TempDbPath::new();
+    let path = temp.path.clone();
     {
         let database = Database::open(&path).unwrap();
         database.adopt_account("you@gmail.com").unwrap();
@@ -249,10 +249,6 @@ fn reopening_an_account_database_does_not_recreate_default_sync_state() {
     assert_eq!(default_rows, 0);
     reopened.adopt_account("you@gmail.com").unwrap();
     drop(reopened);
-
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
-    let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
 }
 
 #[test]

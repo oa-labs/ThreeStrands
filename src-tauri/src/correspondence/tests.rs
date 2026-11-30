@@ -20,10 +20,7 @@ use std::{
 };
 use uuid::Uuid;
 fn database() -> Database {
-    let db = Database::open_memory();
-    db.set_compose_identity("you@example.com").unwrap();
-    db.adopt_account("you@example.com").unwrap();
-    db
+    crate::test_util::fixtures::database_with_account("you@example.com")
 }
 fn saved(db: &Database) -> Draft {
     let account = db.compose_identity().unwrap();
@@ -37,24 +34,12 @@ fn saved(db: &Database) -> Draft {
 /// A database with a multi-identity IMAP account `me@proton.me` set up
 /// (login first, one secondary `work@proton.me`), for the From-picker ops.
 fn imap_database() -> Database {
-    use crate::provider::imap::{Identity, ImapAccountSettings, LabelStorage, SecurityMode};
+    use crate::provider::imap::{Identity, ImapAccountSettings};
     let db = Database::open_memory();
     db.adopt_mail_account("me@proton.me", crate::models::MailProviderKind::Imap)
         .unwrap();
     db.set_compose_identity("me@proton.me").unwrap();
     let settings = ImapAccountSettings {
-        imap_host: "127.0.0.1".into(),
-        imap_port: 1143,
-        imap_security: SecurityMode::StartTls,
-        imap_username: "me@proton.me".into(),
-        smtp_host: "127.0.0.1".into(),
-        smtp_port: 1025,
-        smtp_security: SecurityMode::StartTls,
-        smtp_username: "me@proton.me".into(),
-        mailbox_overrides: Default::default(),
-        archive_mailbox: None,
-        label_storage: LabelStorage::None,
-        label_container: None,
         identities: vec![
             Identity {
                 address: "me@proton.me".into(),
@@ -67,8 +52,7 @@ fn imap_database() -> Database {
                 ..Default::default()
             },
         ],
-        pinned_fingerprints: Default::default(),
-        server_saves_sent: false,
+        ..crate::test_util::fixtures::imap_settings()
     };
     db.save_imap_account_settings("me@proton.me", &settings)
         .unwrap();
@@ -2385,7 +2369,8 @@ fn mime_preserves_unicode_attachments_and_reply_headers() {
     let mut d = saved(&db);
     d.reply_id = Some("original@example.com".into());
     d.references = vec!["ancestor@example.com".into(), "original@example.com".into()];
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let root_dir = crate::test_util::TempDir::new();
+    let root = root_dir.path().to_path_buf();
     std::fs::create_dir_all(&root).unwrap();
     let id = Uuid::new_v4().to_string();
     let bytes = vec![0, 255, 1, 2, 3];
@@ -2422,7 +2407,6 @@ fn mime_preserves_unicode_attachments_and_reply_headers() {
     let attachment = parsed.attachment(0).unwrap();
     assert_eq!(attachment.contents(), bytes);
     assert_eq!(attachment.attachment_name(), Some("résumé.bin"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
 fn mime_round_trips_recipients_unicode_subject_and_reply_headers() {
@@ -2785,7 +2769,8 @@ fn mime_includes_rich_html_and_plain_text_fallback() {
 fn mime_embeds_inline_images_with_their_content_id() {
     let db = database();
     let mut d = saved(&db);
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let root_dir = crate::test_util::TempDir::new();
+    let root = root_dir.path().to_path_buf();
     std::fs::create_dir_all(&root).unwrap();
     let attachment_id = Uuid::new_v4().to_string();
     let content_id = format!("{attachment_id}@threestrands.local");
@@ -2813,7 +2798,6 @@ fn mime_embeds_inline_images_with_their_content_id() {
         .body_html(0)
         .unwrap()
         .contains(&format!("src=\"cid:{content_id}\"")));
-    std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
 fn reply_all_excludes_self_preserves_cc_and_forward_joins_the_thread() {
@@ -2843,7 +2827,8 @@ fn reply_all_excludes_self_preserves_cc_and_forward_joins_the_thread() {
     assert_eq!(forward.references, vec!["source@example.com".to_string()]);
     assert_eq!(forward.thread_id, Some("thread".into()));
     assert_eq!(forward.subject, "Fwd: Topic");
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let root_dir = crate::test_util::TempDir::new();
+    let root = root_dir.path().to_path_buf();
     std::fs::create_dir_all(&root).unwrap();
     let mut addressed = forward.clone();
     addressed.to = "colleague@example.com".into();
@@ -2851,7 +2836,6 @@ fn reply_all_excludes_self_preserves_cc_and_forward_joins_the_thread() {
     let parsed = MessageParser::default().parse(&raw).unwrap();
     assert_eq!(parsed.in_reply_to().as_text(), Some("source@example.com"));
     assert_eq!(parsed.references().as_text(), Some("source@example.com"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -3272,7 +3256,8 @@ fn forwarding_keeps_named_and_unnamed_inline_images_and_content_ids() {
         Some("remote-part")
     );
     assert_eq!(draft.attachments[1].provider_id, None);
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let root_dir = crate::test_util::TempDir::new();
+    let root = root_dir.path().to_path_buf();
     std::fs::create_dir_all(&root).unwrap();
     for attachment in &mut draft.attachments {
         std::fs::write(root.join(&attachment.id), b"png").unwrap();
@@ -3290,7 +3275,6 @@ fn forwarding_keeps_named_and_unnamed_inline_images_and_content_ids() {
     let raw = String::from_utf8(raw).unwrap();
     assert!(raw.contains("Content-ID: <first@example.com>"));
     assert!(raw.contains("Content-ID: <second@example.com>"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -3525,7 +3509,8 @@ async fn confirmed_local_sent_messages_support_responses_without_a_provider_copy
 #[tokio::test]
 async fn forwarding_a_local_sent_copy_reads_attachments_from_its_mime_offline() {
     let mut service = service();
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let root_dir = crate::test_util::TempDir::new();
+    let root = root_dir.path().to_path_buf();
     std::fs::create_dir_all(&root).unwrap();
     service.root = root.clone();
     let d = saved(&service.database);
@@ -3566,7 +3551,6 @@ async fn forwarding_a_local_sent_copy_reads_attachments_from_its_mime_offline() 
         std::fs::read(root.join(&fetched.attachments[0].id)).unwrap(),
         b"abc"
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -3770,7 +3754,8 @@ fn mime_rejects_header_injection_and_unsafe_attachment_ids() {
 
     // A path-shaped attachment id must never be joined onto the
     // attachment root, even when a file exists at the traversal target.
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let root_dir = crate::test_util::TempDir::new();
+    let root = root_dir.path().to_path_buf();
     let inner = root.join("attachments");
     std::fs::create_dir_all(&inner).unwrap();
     std::fs::write(root.join("x"), b"outside the attachment root").unwrap();
@@ -3793,7 +3778,6 @@ fn mime_rejects_header_injection_and_unsafe_attachment_ids() {
             "id {id:?}"
         );
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 fn scheduled(service: &Correspondence) -> OutboxItem {
     let d = saved(&service.database);
@@ -4224,7 +4208,8 @@ fn gmail_alias_reply_and_mime_keep_the_address_reply_to_and_signature() {
         .unwrap();
     assert_eq!(reply.from.as_deref(), Some("alias@example.org"));
     reply.to = "recipient@example.net".into();
-    let root = std::env::temp_dir();
+    let root_dir = crate::test_util::TempDir::new();
+    let root = root_dir.path().to_path_buf();
     let bytes = build_mime(&reply, &identities, None, None, "alias-op", &root).unwrap();
     let message = MessageParser::default().parse(&bytes).unwrap();
     assert_eq!(

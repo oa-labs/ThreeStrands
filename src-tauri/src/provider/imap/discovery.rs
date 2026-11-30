@@ -351,7 +351,6 @@ mod tests {
 
     #[tokio::test]
     async fn redirect_policy_blocks_private_literals_and_https_downgrades_before_connecting() {
-        use rustls::pki_types::PrivatePkcs8KeyDer;
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
             net::TcpListener,
@@ -364,16 +363,8 @@ mod tests {
             "http://discovery.example.com",
         ] {
             let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let cert =
-                rcgen::generate_simple_self_signed(vec!["discovery.example.com".into()]).unwrap();
-            let config = rustls::ServerConfig::builder()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![cert.cert.der().clone()],
-                    PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
-                )
-                .unwrap();
-            let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+            let cert = crate::test_util::self_signed("discovery.example.com");
+            let acceptor = cert.acceptor;
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let location = format!(
@@ -397,7 +388,7 @@ mod tests {
             let client = crate::http_client::builder()
                 .no_proxy()
                 .resolve("discovery.example.com", address)
-                .add_root_certificate(reqwest::Certificate::from_der(cert.cert.der()).unwrap())
+                .add_root_certificate(reqwest::Certificate::from_der(&cert.der).unwrap())
                 .redirect(discovery_redirect_policy())
                 .timeout(Duration::from_secs(3))
                 .build()

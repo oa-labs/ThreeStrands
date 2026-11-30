@@ -605,12 +605,12 @@ mod tests {
 
     #[tokio::test]
     async fn read_bounded_oauth_json_caps_huge_files_cleanly() {
-        let path = std::env::temp_dir().join(format!("oauth-huge-{}.json", uuid::Uuid::new_v4()));
+        let dir = crate::test_util::TempDir::named("oauth-huge");
+        let path = dir.join("client.json");
         tokio::fs::write(&path, vec![b'a'; MAX_OAUTH_JSON_BYTES + 1024])
             .await
             .unwrap();
         let bytes = read_bounded_oauth_json(&path).await.unwrap();
-        let _ = tokio::fs::remove_file(&path).await;
         assert_eq!(bytes.len(), MAX_OAUTH_JSON_BYTES + 1);
         let err = parse_desktop_client_json(&bytes).unwrap_err();
         assert!(err.contains("too large"), "{err}");
@@ -658,8 +658,8 @@ mod tests {
 
     #[tokio::test]
     async fn stages_and_subscribes_live_channel_only_and_hybrid_org_codes() {
-        let dir = std::env::temp_dir().join(format!("org-ch-cmd-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = crate::test_util::TempDir::named("org-ch-cmd");
+        let dir = temp.path().to_path_buf();
         let org_id_bytes = [0x56; ORG_ID_LEN];
         let signer = SigningKey::from_bytes(&[0x34; 32]);
         let manifest = OrgManifest {
@@ -720,7 +720,6 @@ mod tests {
         )
         .await
         .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(saved.client_id, "ch-1.apps.googleusercontent.com");
         assert!(saved.secret_available);
         assert_eq!(database.list_org_subscriptions().unwrap().len(), 1);

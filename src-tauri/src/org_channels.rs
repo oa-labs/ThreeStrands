@@ -692,11 +692,7 @@ mod tests {
                 ),
             )
             .with_state(app_state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        });
+        let (origin, _) = crate::test_util::serve(router).await;
 
         let database = Database::open_memory();
         let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
@@ -723,7 +719,7 @@ mod tests {
                 true,
                 &[OrgSourceMeta {
                     kind: "https".to_string(),
-                    config_json: format!(r#"{{"url":"http://127.0.0.1:{port}/org.cbor"}}"#),
+                    config_json: format!(r#"{{"url":"{origin}/org.cbor"}}"#),
                     has_secrets: true,
                 }],
                 3600,
@@ -848,8 +844,8 @@ mod tests {
 
     #[tokio::test]
     async fn folder_source_poll_fetches_and_verifies_encrypted_manifest() {
-        let temp_dir = std::env::temp_dir().join(format!("org-folder-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&temp_dir).unwrap();
+        let temp = crate::test_util::TempDir::named("org-folder");
+        let temp_dir = temp.path().to_path_buf();
         let database = Database::open_memory();
         let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
         let secrets = MemorySecretStore::default();
@@ -895,7 +891,6 @@ mod tests {
             poll_and_apply_subscription(&database, &auth_config, &secrets, &org_id, false, true)
                 .await
                 .unwrap();
-        let _ = std::fs::remove_dir_all(&temp_dir);
         assert_eq!(
             outcome,
             OrgPollOutcome::Applied {

@@ -317,9 +317,7 @@ mod tests {
             }
         }));
         let app = Router::new().route("/chat/completions", post(respond));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (endpoint, server) = crate::test_util::serve(app).await;
 
         let purpose = RequestPurpose::about("brief", "Lunch", Some(3));
         let content = with_purpose(

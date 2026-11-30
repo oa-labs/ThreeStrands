@@ -562,9 +562,7 @@ mod tests {
         let app = Router::new()
             .route("/chat/completions", post(respond))
             .with_state(captured.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (endpoint, server) = crate::test_util::serve(app).await;
         let mut request = review_request();
         request
             .body
@@ -690,9 +688,7 @@ mod tests {
         let app = Router::new()
             .route("/chat/completions", post(respond))
             .with_state(captured.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (endpoint, server) = crate::test_util::serve(app).await;
         let context = ReplyAssistContext {
             reply_to_message_index: None,
             subject: "Project".into(),

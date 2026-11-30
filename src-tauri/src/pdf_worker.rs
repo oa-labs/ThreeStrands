@@ -515,10 +515,8 @@ mod tests {
 
         #[test]
         fn a_hanging_worker_is_killed_and_reaped_at_the_timeout() {
-            let pid_file = std::env::temp_dir().join(format!(
-                "threestrands-pdf-worker-test-{}",
-                std::process::id()
-            ));
+            let dir = crate::test_util::TempDir::named("threestrands-pdf-worker-test");
+            let pid_file = dir.join("worker.pid");
             let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
             let started = Instant::now();
             let result = run_worker(
@@ -533,7 +531,6 @@ mod tests {
                 .trim()
                 .parse()
                 .unwrap();
-            let _ = std::fs::remove_file(&pid_file);
             assert!(!process_exists(pid), "worker {pid} was left behind");
         }
 

@@ -1392,21 +1392,9 @@ fn contact_request(name: &str, email: &str) -> SaveContactRequest {
 #[test]
 fn a_message_from_a_secondary_identity_is_indexed_as_sent() {
     use crate::db::imap::write_settings_row;
-    use crate::provider::imap::{Identity, ImapAccountSettings, LabelStorage, SecurityMode};
+    use crate::provider::imap::{Identity, ImapAccountSettings};
     let database = database();
     let settings = ImapAccountSettings {
-        imap_host: "127.0.0.1".into(),
-        imap_port: 1143,
-        imap_security: SecurityMode::StartTls,
-        imap_username: "me@proton.me".into(),
-        smtp_host: "127.0.0.1".into(),
-        smtp_port: 1025,
-        smtp_security: SecurityMode::StartTls,
-        smtp_username: "me@proton.me".into(),
-        mailbox_overrides: Default::default(),
-        archive_mailbox: None,
-        label_storage: LabelStorage::None,
-        label_container: None,
         identities: vec![
             Identity {
                 address: "me@proton.me".into(),
@@ -1419,8 +1407,7 @@ fn a_message_from_a_secondary_identity_is_indexed_as_sent() {
                 ..Default::default()
             },
         ],
-        pinned_fingerprints: Default::default(),
-        server_saves_sent: false,
+        ..crate::test_util::fixtures::imap_settings()
     };
     {
         let connection = database.connection().unwrap();
