@@ -476,4 +476,14 @@ describe("useShortcutHandler", () => {
     panel.remove();
     hook.unmount();
   });
+
+  it("keeps # inert in an open composer outside the Drafts folder", () => {
+    const current = context({ interactionScope: "compose", composerActive: true, mailbox: "inbox", selectedId: "thread-1" });
+    const execute = vi.fn();
+    const hook = renderHook(() => useShortcutHandler(current, execute));
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "#", code: "Digit3", shiftKey: true, cancelable: true }));
+    expect(execute).not.toHaveBeenCalled();
+    hook.unmount();
+  });
 });

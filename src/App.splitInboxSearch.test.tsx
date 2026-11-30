@@ -6,6 +6,7 @@ import type { SearchReport } from "./domain";
 import { RECENT_SEARCHES_KEY } from "./recentSearches";
 import { saveSearch, SAVED_SEARCHES_KEY } from "./savedSearches";
 import { REMOTE_SEARCH_DELAY_MS } from "./useMailboxThreads";
+import { announceAppUpdate } from "./UpdateNotice";
 
 // Server search starts only after the query holds still. Tests that wait for it
 // run on advanceable fake timers and move the clock past that pause.
@@ -531,4 +532,27 @@ describe("split inbox search shortcuts", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument());
   });
 
+});
+
+describe("bottom-left toast stack", () => {
+  afterEach(() => {
+    cleanup();
+    localStorage.removeItem("threestrands.settings.seenAvailableAccounts");
+    vi.restoreAllMocks();
+  });
+
+  it("stacks the other-devices account notice and the app update notice in one container", async () => {
+    const original = await mailClient.listAccounts();
+    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([
+      ...original,
+      { ...original[0]!, email: "side@example.com", displayName: "Side", nickname: null, onThisDevice: false },
+    ]);
+    render(<App />);
+    const accounts = await screen.findByText(/side@example.com|Side is set up on another device/);
+    act(() => { announceAppUpdate({ version: "9.9.9", currentVersion: "0.0.1", releaseUrl: "https://example.invalid/r", installMode: "inPlace" }); });
+    const update = await screen.findByText("ThreeStrands 9.9.9 is available.");
+    // Placement exists only in App's JSX: both toasts must share one stack so they cannot overlap.
+    expect(accounts.closest(".toast-stack-bottom-left")).not.toBeNull();
+    expect(accounts.closest(".toast-stack-bottom-left")).toBe(update.closest(".toast-stack-bottom-left"));
+  });
 });
