@@ -7,7 +7,7 @@ use super::threads::local_thread_id;
 use super::{contacts, serialization_error, Database, DatabaseError, DbResult};
 use crate::mime::NormalizedMessage;
 use chrono::Utc;
-use rusqlite::{params, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction};
 
 /// A provider thread id, its normalized messages, and the `(message_id, error)`
 /// pairs quarantined from it.
@@ -354,18 +354,40 @@ impl Database {
     }
 }
 
+/// `thread_search.thread_id` is UNINDEXED, so filtering on it alone scans and
+/// decodes the whole full-text index. Both statements find the row by rowid
+/// through `thread_search_rows` and keep `thread_id` only as a guard.
+pub(in crate::db) const DELETE_THREAD_SEARCH_SQL: &str = "DELETE FROM thread_search
+  WHERE rowid = (SELECT search_rowid FROM thread_search_rows WHERE thread_id = ?1)
+    AND thread_id = ?1";
+pub(in crate::db) const THREAD_SEARCH_ROWID_SQL: &str = "SELECT s.rowid FROM thread_search s
+  WHERE s.rowid = (SELECT search_rowid FROM thread_search_rows WHERE thread_id = ?1)
+    AND s.thread_id = ?1";
+
 /// Removes a thread's search row through `thread_search_rows`. The `thread_id`
 /// guard makes a stale mapping (its row removed by a bulk delete, its rowid
 /// since reused) a no-op, and a thread with no mapping has no search row.
-fn delete_thread_search(transaction: &Transaction<'_>, thread_id: &str) -> DbResult<()> {
-    transaction
-        .prepare_cached(
-            "DELETE FROM thread_search
-              WHERE rowid = (SELECT search_rowid FROM thread_search_rows WHERE thread_id = ?1)
-                AND thread_id = ?1",
-        )?
+pub(in crate::db) fn delete_thread_search(
+    connection: &rusqlite::Connection,
+    thread_id: &str,
+) -> DbResult<()> {
+    connection
+        .prepare_cached(DELETE_THREAD_SEARCH_SQL)?
         .execute([thread_id])?;
     Ok(())
+}
+
+/// The rowid of a thread's search row, found through `thread_search_rows`
+/// rather than by scanning the UNINDEXED `thread_id` column. The same
+/// `thread_id` guard as [`delete_thread_search`] ignores a stale mapping.
+pub(in crate::db) fn thread_search_rowid(
+    connection: &rusqlite::Connection,
+    thread_id: &str,
+) -> DbResult<Option<i64>> {
+    Ok(connection
+        .prepare_cached(THREAD_SEARCH_ROWID_SQL)?
+        .query_row([thread_id], |row| row.get(0))
+        .optional()?)
 }
 
 /// Records the row the preceding `thread_search` insert created.

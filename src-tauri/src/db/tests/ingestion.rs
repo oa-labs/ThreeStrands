@@ -651,25 +651,29 @@ fn another_threads_search_row_survives_a_reused_rowid() {
 }
 
 #[test]
-fn deleting_a_threads_search_row_uses_the_row_mapping_instead_of_scanning_the_index() {
+fn deleting_or_finding_a_threads_search_row_uses_the_row_mapping_instead_of_scanning_the_index() {
     let database = database();
     let connection = database.connection().unwrap();
-    let plan: Vec<String> = connection
-        .prepare(
-            "EXPLAIN QUERY PLAN DELETE FROM thread_search
-              WHERE rowid = (SELECT search_rowid FROM thread_search_rows WHERE thread_id = ?1)
-                AND thread_id = ?1",
-        )
-        .unwrap()
-        .query_map(["x"], |row| row.get::<_, String>(3))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let text = plan.join("\n");
-    assert!(text.contains("thread_search_rows"), "{text}");
-    // FTS5 reports a rowid lookup as `INDEX 0:=`; a full scan has no `=`.
-    assert!(
-        text.contains("VIRTUAL TABLE INDEX 0:="),
-        "the delete must be a rowid lookup, not a scan: {text}"
-    );
+    // Every path that targets one thread's search row (sync ingestion, the
+    // background reindex, single-thread deletes, Gmail thread repair) goes
+    // through these two statements.
+    for sql in [
+        crate::db::ingestion::DELETE_THREAD_SEARCH_SQL,
+        crate::db::ingestion::THREAD_SEARCH_ROWID_SQL,
+    ] {
+        let plan: Vec<String> = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(["x"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text = plan.join("\n");
+        assert!(text.contains("thread_search_rows"), "{text}");
+        // FTS5 reports a rowid lookup as `INDEX 0:=`; a full scan has no `=`.
+        assert!(
+            text.contains("VIRTUAL TABLE INDEX 0:="),
+            "{sql} must be a rowid lookup, not a scan: {text}"
+        );
+    }
 }

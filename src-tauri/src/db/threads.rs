@@ -592,10 +592,7 @@ impl Database {
                 )
                 .optional()?;
             if let Some(thread_id) = thread_id {
-                transaction.execute(
-                    "DELETE FROM thread_search WHERE thread_id = ?1",
-                    [&thread_id],
-                )?;
+                super::ingestion::delete_thread_search(transaction, &thread_id)?;
                 transaction.execute("DELETE FROM threads WHERE id = ?1", [&thread_id])?;
             }
             Self::cancel_deleted_snooze(

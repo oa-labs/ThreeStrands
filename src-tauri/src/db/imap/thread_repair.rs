@@ -441,7 +441,7 @@ impl ImapStateStore {
                     )?;
                 }
                 tx.execute("DELETE FROM imap_hot_threads WHERE account_id=?1 AND thread_id=?2", params![account, repair.source])?;
-                tx.execute("DELETE FROM thread_search WHERE thread_id=?1", [&source])?;
+                crate::db::ingestion::delete_thread_search(tx, &source)?;
                 tx.execute("DELETE FROM threads WHERE id=?1 AND account_id=?2", params![source, account])?;
             }
             journal_repair(tx, account, repair)?;

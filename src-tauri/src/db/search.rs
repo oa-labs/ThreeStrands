@@ -248,13 +248,7 @@ impl Database {
                 .query_map(params![batch_size as i64], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
             for thread_id in &queued {
-                let rowid: Option<i64> = transaction
-                    .query_row(
-                        "SELECT rowid FROM thread_search WHERE thread_id = ?1",
-                        [thread_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
+                let rowid = super::ingestion::thread_search_rowid(transaction, thread_id)?;
                 if let Some(rowid) = rowid {
                     let messages: Vec<IndexedMessageRow> = transaction
                         .prepare(
