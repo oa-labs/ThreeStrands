@@ -799,3 +799,198 @@ fn retirement_deletes_locations_and_sync_state_and_journals_hot_threads() {
         .unwrap()
         .contains(&"imap:t:1".to_string()));
 }
+
+#[test]
+fn mailbox_locations_with_labels_reads_one_mailbox_with_its_label_snapshots() {
+    let store = store();
+    let location = |mailbox: &str, uid: i64, message_id: &str| ImapLocation {
+        mailbox: mailbox.into(),
+        uidvalidity: 1,
+        uid,
+        message_id: message_id.into(),
+        flags_json: "[]".into(),
+        modseq: None,
+    };
+    store
+        .commit_sync_round(&SyncRoundWrite {
+            locations: vec![
+                location("INBOX", 2, "m2"),
+                location("Archive", 9, "m9"),
+                location("INBOX", 1, "m1"),
+            ],
+            label_snapshots: vec![("m1".into(), vec!["Work".into()])],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let rows = store.mailbox_locations_with_labels("INBOX").unwrap();
+    assert_eq!(rows.len(), 2, "other mailboxes are excluded");
+    assert_eq!(rows[0].location.uid, 1, "rows are ordered by UID");
+    assert_eq!(rows[0].labels, Some(vec!["Work".to_string()]));
+    assert_eq!(rows[1].location.message_id, "m2");
+    assert_eq!(rows[1].labels, None, "a missing snapshot is not invented");
+    assert!(store
+        .mailbox_locations_with_labels("Sent")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn uid_acquisition_state_reads_only_requested_uids_and_account_scoped_pins() {
+    let store = store();
+    let location = |mailbox: &str, uidvalidity: i64, uid: i64, message_id: &str| ImapLocation {
+        mailbox: mailbox.into(),
+        uidvalidity,
+        uid,
+        message_id: message_id.into(),
+        flags_json: "[]".into(),
+        modseq: None,
+    };
+    store
+        .commit_sync_round(&SyncRoundWrite {
+            locations: vec![
+                location("INBOX", 7, 11, "m11"),
+                location("INBOX", 7, 12, "m12"),
+                location("INBOX", 8, 11, "stale-validity"),
+                location("Archive", 7, 11, "other-mailbox"),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    store.upsert_pin("INBOX", 7, 11, 1).unwrap();
+    store.upsert_pin("INBOX", 7, 99, 1).unwrap();
+
+    let state = store
+        .uid_acquisition_state("INBOX", 7, &[11, 12, 13, 99])
+        .unwrap();
+    assert_eq!(state.messages.get(&11).map(String::as_str), Some("m11"));
+    assert_eq!(state.messages.get(&12).map(String::as_str), Some("m12"));
+    assert!(!state.messages.contains_key(&13), "absent UIDs stay absent");
+    assert!(!state.messages.contains_key(&99), "a pin is not a location");
+    assert_eq!(
+        state.pinned.iter().copied().collect::<Vec<_>>(),
+        vec![11, 99]
+    );
+    assert_eq!(state.pin_count, 2);
+
+    let other = ImapStateStore::new(store.database().clone(), "other@example.com");
+    assert_eq!(
+        other
+            .uid_acquisition_state("INBOX", 7, &[11])
+            .unwrap()
+            .pin_count,
+        0,
+        "pins belong to one account"
+    );
+}
+
+#[test]
+fn threads_for_messages_and_aliases_for_threads_are_restricted_to_the_requested_set() {
+    let store = store();
+    store
+        .commit_sync_round(&SyncRoundWrite {
+            thread_assignments: vec![("m1".into(), "t1".into()), ("m2".into(), "t2".into())],
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .database()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO imap_thread_aliases VALUES ('me@example.com','t2','root')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let messages = BTreeSet::from(["m1", "m2", "m3"]);
+    let threads = store.threads_for_messages(&messages).unwrap();
+    assert_eq!(threads.get("m1").map(String::as_str), Some("t1"));
+    assert_eq!(threads.get("m2").map(String::as_str), Some("t2"));
+    assert!(!threads.contains_key("m3"));
+
+    let aliases = store
+        .aliases_for_threads(&BTreeSet::from([
+            "t1".to_string(),
+            "t2".to_string(),
+            "t9".to_string(),
+        ]))
+        .unwrap();
+    assert_eq!(aliases.get("t1").map(String::as_str), Some("t1"));
+    assert_eq!(aliases.get("t2").map(String::as_str), Some("root"));
+    assert_eq!(aliases.get("t9").map(String::as_str), Some("t9"));
+}
+
+#[test]
+fn journalable_threads_keeps_newly_hot_ids_and_every_member_of_a_hot_alias_family() {
+    let store = store();
+    store
+        .database()
+        .with_connection(|connection| {
+            connection.execute_batch(
+                "INSERT INTO imap_threads VALUES
+                 ('me@example.com','old-message','old',1),
+                 ('me@example.com','middle-message','middle',1),
+                 ('me@example.com','root-message','root',1),
+                 ('me@example.com','cold-message','cold',1);
+                 INSERT INTO imap_thread_aliases VALUES
+                 ('me@example.com','old','middle'),
+                 ('me@example.com','middle','root');
+                 INSERT INTO imap_hot_threads(account_id,thread_id) VALUES ('me@example.com','old');",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let changed = BTreeSet::from([
+        "old".to_string(),
+        "middle".to_string(),
+        "root".to_string(),
+        "cold".to_string(),
+        "new".to_string(),
+    ]);
+    let journaled = store
+        .journalable_threads(changed, &BTreeSet::from(["new".to_string()]))
+        .unwrap();
+    assert_eq!(journaled, vec!["middle", "new", "old", "root"]);
+    assert!(store
+        .journalable_threads(BTreeSet::new(), &BTreeSet::new())
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn resolve_gmail_threads_commits_the_prefix_before_reporting_a_batch_conflict() {
+    let store = store();
+    store.database().adopt_account("me@example.com").unwrap();
+    store
+        .database()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO imap_gmail_message_threads(account_id,message_id,gmail_thread_id)
+                 VALUES ('me@example.com','m2','1')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let resolved = store.resolve_gmail_threads(&[("m1", Some(1)), ("m2", Some(2))], true);
+    assert!(resolved.is_err(), "conflicting evidence refuses the batch");
+
+    let evidence = store
+        .database()
+        .with_connection(|connection| {
+            let mut query = connection.prepare(
+                "SELECT message_id FROM imap_gmail_message_threads
+                 WHERE account_id='me@example.com' ORDER BY message_id",
+            )?;
+            let rows = query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(evidence, vec!["m1", "m2"]);
+}

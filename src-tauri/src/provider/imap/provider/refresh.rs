@@ -10,11 +10,14 @@ use crate::provider::{
 };
 use crate::{mail_work, mime::RawMessage};
 
-use crate::provider::imap::fetch::{cache_body, fetch_identity_index, SessionBodyFetcher};
+use crate::provider::imap::fetch::{
+    cache_body, fetch_identity_index, threading_headers_from_header_section, CachedBody,
+    SessionBodyFetcher,
+};
 use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
 use crate::provider::imap::policy::{self, SyncLimits};
-use crate::provider::imap::rfc822::to_raw_message;
+use crate::provider::imap::rfc822::{self, to_raw_message};
 use crate::provider::imap::session::ImapSession;
 use crate::provider::imap::threading::{self, ThreadState, ThreadingInput};
 use crate::provider::imap::{
@@ -26,6 +29,34 @@ use super::{
     chunk, db_err, is_transient, uid_set, AcquireError, AcquireOutcome, ImapProvider,
     IngestOutcome, Refreshed, INBOX,
 };
+
+/// Whether the header-only pass left out any of the threading triple. A root
+/// message has no `In-Reply-To`/`References`, so this is a reason to look at a
+/// body that is cheap to read, not proof the server dropped anything.
+fn is_sparse_threading_block(headers: &rfc822::ThreadingHeaders) -> bool {
+    headers.message_id.is_none() || headers.in_reply_to.is_none() || headers.references.is_none()
+}
+
+/// Wire headers are authoritative for the threading triple. A server can answer
+/// the header-only pass with a sparse block, so fill ONLY the fields it omitted
+/// from the message's own body headers, then fall back to the identity pass's
+/// Message-ID. This never replaces wire evidence with body evidence. All three
+/// sources go through the wire header parser, so values keep one `<id>` form.
+pub(super) fn complete_threading_headers(
+    wire: rfc822::ThreadingHeaders,
+    from_body: Option<rfc822::ThreadingHeaders>,
+    identity_message_id: Option<String>,
+) -> rfc822::ThreadingHeaders {
+    let cached = from_body.unwrap_or_default();
+    rfc822::ThreadingHeaders {
+        message_id: wire
+            .message_id
+            .or(cached.message_id)
+            .or(identity_message_id),
+        in_reply_to: wire.in_reply_to.or(cached.in_reply_to),
+        references: wire.references.or(cached.references),
+    }
+}
 
 impl ImapProvider {
     fn message_label_ids(
@@ -1374,7 +1405,8 @@ impl ImapProvider {
         for batch in chunk(uids, policy::UID_BATCH_SIZE) {
             let native_threads = session.uid_gmail_threads(batch).await?;
             // One header fetch serves both tiers. References and In-Reply-To
-            // come from the wire header block even when the body is cached.
+            // come from the wire header block even when the body is cached;
+            // only a sparse wire block needs cached-body evidence.
             let rows = fetch_identity_index(session, &uid_set(batch)).await?;
             if rows.is_empty() {
                 continue;
@@ -1404,17 +1436,40 @@ impl ImapProvider {
                 let cached = if makes_hot { cache.cached_message_ids(&ids).map_err(db_err)? } else { Default::default() };
                 Ok((rows, ids, gmail_threads, cached))
             }).await?;
-
+            // Wire headers are authoritative. A sparse block (any threading
+            // field absent) is completed from the body only where that is
+            // cheap and can change the outcome: a body fetched this round is
+            // parsed from the bytes already in memory, and an already-cached
+            // body is read only when its message has no thread yet. A threaded
+            // message keeps its thread through its stable-id token, so a root
+            // that was threaded before is never reread.
+            let mut pending_threading: Vec<(String, rfc822::ThreadingHeaders, Option<String>)> =
+                Vec::new();
+            let mut from_body: HashMap<String, rfc822::ThreadingHeaders> = HashMap::new();
+            let mut cached_candidates: BTreeSet<String> = BTreeSet::new();
             for (((row, headers), message_id), gmail_thread) in
                 rows.into_iter().zip(ids).zip(gmail_threads)
             {
+                let needs_threading = gmail_thread.is_none() && is_sparse_threading_block(&headers);
                 if makes_hot && !cached.contains(&message_id) {
                     let mut fetcher = SessionBodyFetcher { session };
-                    if cache_body(&mut fetcher, &self.cache, &row, &message_id, (self.now)())
-                        .await?
+                    if let CachedBody::Stored(threading) = cache_body(
+                        &mut fetcher,
+                        &self.cache,
+                        &row,
+                        &message_id,
+                        (self.now)(),
+                        needs_threading,
+                    )
+                    .await?
                     {
                         cached.insert(message_id.clone());
+                        if let Some(threading) = threading {
+                            from_body.insert(message_id.clone(), threading);
+                        }
                     }
+                } else if needs_threading && cached.contains(&message_id) {
+                    cached_candidates.insert(message_id.clone());
                 }
                 if let Some(labels) = row.labels {
                     outcome.label_snapshots.push((message_id.clone(), labels));
@@ -1432,13 +1487,45 @@ impl ImapProvider {
                 if let Some(thread) = gmail_thread {
                     outcome.gmail_threads.push((message_id, thread));
                 } else {
-                    outcome.threading_inputs.push(ThreadingInput {
-                        message_id,
-                        message_id_header: headers.message_id.or(row.inputs.message_id),
-                        in_reply_to: headers.in_reply_to,
-                        references: headers.references,
-                    });
+                    pending_threading.push((message_id, headers, row.inputs.message_id));
                 }
+            }
+
+            if !cached_candidates.is_empty() {
+                let store = self.store.clone();
+                let cache = self.cache.clone();
+                let read = mail_work::run(move || {
+                    let threaded = store
+                        .threads_for_messages(
+                            &cached_candidates.iter().map(String::as_str).collect(),
+                        )
+                        .map_err(db_err)?;
+                    let mut headers = HashMap::new();
+                    for id in cached_candidates {
+                        if threaded.contains_key(&id) {
+                            continue;
+                        }
+                        if let Some(body) = cache.get(&id).map_err(db_err)? {
+                            headers.insert(id, threading_headers_from_header_section(&body.raw));
+                        }
+                    }
+                    Ok(headers)
+                })
+                .await?;
+                from_body.extend(read);
+            }
+            for (message_id, wire, identity_message_id) in pending_threading {
+                let headers = complete_threading_headers(
+                    wire,
+                    from_body.remove(&message_id),
+                    identity_message_id,
+                );
+                outcome.threading_inputs.push(ThreadingInput {
+                    message_id,
+                    message_id_header: headers.message_id,
+                    in_reply_to: headers.in_reply_to,
+                    references: headers.references,
+                });
             }
         }
         Ok(outcome)

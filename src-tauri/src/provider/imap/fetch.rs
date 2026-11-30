@@ -48,11 +48,12 @@ use crate::provider::ProviderError;
 pub const IDENTITY_ITEMS: &str =
     "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM SUBJECT)])";
 
-/// The index-tier identity pass (Phase 2 Slice 5b-1): the same cheap,
-/// `\Seen`-safe `BODY.PEEK[HEADER.FIELDS (...)]` as [`IDENTITY_ITEMS`] but
-/// also carrying the two threading headers (`IN-REPLY-TO`, `REFERENCES`), so a
-/// mailbox synced index-only (no body fetched) still threads from headers
-/// alone. The hash inputs ([`derive_message_id`](super::derive_message_id):
+/// The identity-and-threading pass: the same cheap, `\Seen`-safe
+/// `BODY.PEEK[HEADER.FIELDS (...)]` as [`IDENTITY_ITEMS`] but also carrying the
+/// two threading headers (`IN-REPLY-TO`, `REFERENCES`). Every ingest tier uses
+/// this pass, so threading comes from wire headers and only a missing header
+/// needs a cached body as evidence. The hash inputs
+/// ([`derive_message_id`](super::derive_message_id):
 /// message-id/date/from/subject/size) are unchanged, so the same message keeps
 /// ONE stable id whether it is fetched via this pass or [`IDENTITY_ITEMS`].
 pub const INDEX_IDENTITY_ITEMS: &str =
@@ -275,6 +276,23 @@ pub fn parse_threading_headers(header_block: &[u8]) -> super::rfc822::ThreadingH
     out
 }
 
+/// [`parse_threading_headers`] over the header section of a whole RFC 5322
+/// message: everything before the first empty line, or all of `raw` when there
+/// is none. Uses the same parser as the wire header pass, so values keep the
+/// wire form (`<id@host>`) and never need a full MIME parse.
+pub fn threading_headers_from_header_section(raw: &[u8]) -> super::rfc822::ThreadingHeaders {
+    let end = raw
+        .iter()
+        .enumerate()
+        .find_map(|(index, &byte)| {
+            let rest = &raw[index + 1..];
+            (byte == b'\n' && (rest.starts_with(b"\n") || rest.starts_with(b"\r\n")))
+                .then_some(index + 1)
+        })
+        .unwrap_or(raw.len());
+    parse_threading_headers(&raw[..end])
+}
+
 /// A bounded wire read distinguishes policy limits from server rejections.
 /// The oversized literal is never cloned into an owned body.
 pub enum BodyRead {
@@ -283,8 +301,9 @@ pub enum BodyRead {
     TooLarge(usize),
 }
 
-/// The single operation [`resolve_and_cache_body`] needs from the wire: fetch one UID's
-/// whole body with `BODY.PEEK[]`.
+/// The whole-body wire seam: fetch one UID's body with `BODY.PEEK[]`.
+/// Production caching goes through [`cache_body`] and the test-only
+/// [`resolve_and_cache_body`] uses the same trait.
 ///
 /// This is a NARROW seam over [`ImapSession`], not a widening of it: the real
 /// implementation ([`SessionBodyFetcher`]) wraps an `ImapSession` and calls its
@@ -359,9 +378,10 @@ fn db_to_provider(error: crate::db::DatabaseError) -> ProviderError {
 
 /// A FLAGS-only fetch item: no body, no header fields, no RFC822.SIZE. Used by
 /// the per-poll flag sweep, which only needs each UID's current flags and must
-/// not re-fetch headers for up to a full window of messages every poll
-/// ([`IDENTITY_ITEMS`] stays the new-mail identity pass). `UID` is implicit in
-/// a `UID FETCH` response but asked for so the response always carries it.
+/// not re-fetch headers for up to a full window of messages every poll.
+/// [`IDENTITY_ITEMS`] remains the lighter pass for move and label reconciliation;
+/// new-mail ingest uses [`INDEX_IDENTITY_ITEMS`]. `UID` is implicit in a
+/// `UID FETCH` response but asked for so the response always carries it.
 pub const FLAGS_ITEMS: &str = "(UID FLAGS)";
 
 #[cfg(test)]
@@ -421,36 +441,52 @@ pub async fn resolve_and_cache_body(
     })
     .await?;
 
-    let body_cached =
-        cached || cache_body(body_fetcher, cache, row, &message_id, fetched_at).await?;
+    let body_cached = cached
+        || matches!(
+            cache_body(body_fetcher, cache, row, &message_id, fetched_at, false).await?,
+            CachedBody::Stored(_)
+        );
     Ok(ResolvedBody {
         message_id,
         body_skipped: !body_cached,
     })
 }
 
-/// Fetch and store one uncached body. True means the body is now available.
-/// Oversize messages still participate in the UID round using their headers.
+/// What [`cache_body`] did with one uncached body.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CachedBody {
+    /// Over the cache limit: the message syncs from its headers alone.
+    Skipped,
+    /// Stored. Carries the body's own threading headers when the caller asked
+    /// for them, parsed from the bytes already in memory.
+    Stored(Option<super::rfc822::ThreadingHeaders>),
+}
+
+/// Fetch and store one uncached body. Oversize messages still participate in
+/// the UID round using their headers. With `read_threading`, a stored body's
+/// threading headers come back too, so a sparse wire header block can be
+/// completed without reading the body back out of the cache.
 pub(super) async fn cache_body(
     body_fetcher: &mut dyn BodyFetcher,
     cache: &BodyCache,
     row: &IdentityRow,
     message_id: &str,
     fetched_at: i64,
-) -> Result<bool, ProviderError> {
+    read_threading: bool,
+) -> Result<CachedBody, ProviderError> {
     // Advertised oversize: skip the body, record the message anyway.
     if policy::check_raw_message_bytes(row.inputs.rfc822_size as usize).is_err() {
         log::warn!(
             "imap sync: skipping body for {message_id} (advertised {} bytes over cache limit)",
             row.inputs.rfc822_size
         );
-        return Ok(false);
+        return Ok(CachedBody::Skipped);
     }
 
     match body_fetcher.read_for_sync(row.uid).await {
         Ok(BodyRead::TooLarge(size)) => {
             log::warn!("imap sync: skipping body for {message_id} ({size} bytes over cache limit)");
-            Ok(false)
+            Ok(CachedBody::Skipped)
         }
         Ok(BodyRead::Bytes(raw)) => {
             // A body larger than the limit despite an honest advertised size
@@ -460,15 +496,16 @@ pub(super) async fn cache_body(
                     "imap sync: skipping body for {message_id} ({} bytes over cache limit)",
                     raw.len()
                 );
-                return Ok(false);
+                return Ok(CachedBody::Skipped);
             }
             let cache = cache.clone();
             let message_id = message_id.to_owned();
             crate::mail_work::run(move || {
+                let threading = read_threading.then(|| threading_headers_from_header_section(&raw));
                 cache
                     .put(&message_id, &raw, fetched_at)
                     .map_err(db_to_provider)?;
-                Ok(true)
+                Ok(CachedBody::Stored(threading))
             })
             .await
         }
