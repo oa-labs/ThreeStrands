@@ -37,7 +37,7 @@ In **Settings → Mail Accounts**, set an **Account Nickname**, **Sender Name**,
 
 ## Organizations {#organizations}
 
-Open **Settings → Organizations** to add an organization or use a join code from your administrator. In **Mail Account Links**, choose an organization for each work mailbox you want to link. Gmail and IMAP accounts both work. A linked mailbox shows the organization’s logo in the sidebar and **Mail Accounts** when a logo is available.
+Open **Settings → Organizations** and choose **Enter Join Code…** if your administrator gave you a code. Choose **Add Local Organization…** to group mailboxes and give them a shared logo on this device. The **For Organization Administrators** section covers team updates and Google sign-in setup. In **Mail Account Links**, choose an organization for each work mailbox you want to link. Gmail and IMAP accounts both work. A linked mailbox shows the organization’s logo in the sidebar and **Mail Accounts** when a logo is available.
 
 Use **Choose Logo…** to upload a PNG up to 128 KB and 512 × 512 pixels. The organization and its mailbox links are stored on this computer. To share a logo with teammates, [set up team updates](google-workspace.html#live-organization-channels) and save an update after changing or removing the logo.
 

@@ -1,5 +1,5 @@
 import { CircleAlert } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { GoogleOAuthClientSummary } from "./domain";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
@@ -12,6 +12,7 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
   onImport(): void;
   importForm: ReactNode;
 }) {
+  const importHintId = useId();
   const { clients, rename, remove, exportOrgCode } = settings;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -67,10 +68,14 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
     <section className="oauth-clients-section" aria-label="Google Workspace Setup">
       <div className="oauth-clients-header">
         <h3>Google Workspace Setup</h3>
-        <button type="button" className="btn btn-sm" disabled={unavailable} onClick={onImport}>
-          Import Setup File…
+        <button type="button" className="btn btn-sm" disabled={unavailable} aria-describedby={importHintId} onClick={onImport}>
+          Import Google Setup File…
         </button>
       </div>
+      <p id={importHintId} className="settings-hint">
+        Import the desktop app JSON file from Google Cloud or the file your administrator gave you. It makes your
+        organization’s sign-in setup available when you connect Gmail or Google Calendar on this device.
+      </p>
       {importForm}
       {clients.length === 0 ? (
         <p className="settings-hint">No Google Workspace setups saved on this device.</p>

@@ -19,7 +19,7 @@ ThreeStrands requests `openid` and `email` to identify the account, and `https:/
 
 ## Share the Client With Your Team {#share-the-client}
 
-Share the downloaded JSON through your organization’s private distribution channel. To share a code instead, choose **Import Setup File…** under **Settings → Organizations**. Next to the setup, choose **Share Google Setup…** and share the code or its QR code privately. Teammates enter the code under **Enter Join Code…**. Send teammates the [Workspace Gmail connection steps](getting-started.html#google-workspace-gmail).
+Share the downloaded JSON through your organization’s private distribution channel. To share a code instead, choose **Import Google Setup File…** under **Settings → Organizations → For Organization Administrators**. Next to the setup, choose **Share Google Setup…** and share the code or its QR code privately. Teammates enter the code under **Enter Join Code…**. Send teammates the [Workspace Gmail connection steps](getting-started.html#google-workspace-gmail).
 
 Treat the JSON, the code, and its QR image as credentials. An organization join code provides OAuth setup for that organization. [Replicated Sync join codes](sync.html#add-another-computer) are used to add devices to a sync group. Employees import the client and authorize mail on each computer.
 
@@ -29,7 +29,7 @@ Use this option if your organization requires its own Calendar OAuth app. Enable
 
 ## Share Team Updates {#live-organization-channels}
 
-Open **Settings → Organizations**. On an existing organization’s card, choose **Set Up Team Updates…**. To start from scratch, choose **Create Managed Organization…**. Choose an optional PNG logo and select a shared folder, HTTPS URL, or S3-compatible bucket your teammates can read. You can choose which Google sign-in setups to include. ThreeStrands signs the update file and enables encryption by default. Restrict access to your team and use read-only credentials for teammates where applicable.
+Open **Settings → Organizations**. On an existing organization’s card, choose **Set Up Team Updates…**. To start from scratch, choose **Set Up a New Team…** under **For Organization Administrators**. Choose an optional PNG logo and select a shared folder, HTTPS URL, or S3-compatible bucket your teammates can read. You can choose which Google sign-in setups to include. ThreeStrands signs the update file and enables encryption by default. Restrict access to your team and use read-only credentials for teammates where applicable.
 
 On the organization’s card, choose **Prepare Update…**. Changes to your organization’s logo are included when you save the update. Use **Save to Shared Folder** for a shared folder. For HTTPS or S3, use **Save Update File…** and upload the file to the configured location.
 

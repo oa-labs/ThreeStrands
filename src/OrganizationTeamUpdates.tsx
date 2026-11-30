@@ -29,6 +29,7 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
   const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
   const newOrgNameId = useId();
   const newSourceKindId = useId();
+  const sourceHintId = useId();
   const newHttpsUrlId = useId();
   const newBearerId = useId();
   const newFolderId = useId();
@@ -42,7 +43,7 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
   const logoPreview = logo ? `data:image/png;base64,${logo}` : organization?.logoDataUrl;
 
   return (
-    <form className="org-channel-create-form" aria-label={organization ? `Team updates for ${organization.orgName}` : "Create Managed Organization"} onSubmit={(event) => {
+    <form className="org-channel-create-form" aria-label={organization ? `Team updates for ${organization.orgName}` : "Set Up a New Team"} onSubmit={(event) => {
       event.preventDefault();
       if (!organization && !newOrgName.trim()) return;
       run(async () => {
@@ -99,6 +100,7 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
         <label htmlFor={newSourceKindId}>Where Teammates Get Updates</label>
         <select
           id={newSourceKindId}
+          aria-describedby={sourceHintId}
           autoFocus={Boolean(organization)}
           value={newSourceKind}
           disabled={busy}
@@ -108,6 +110,10 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
           <option value="folder">Shared Folder / Path</option>
           <option value="s3">S3 / R2 Bucket</option>
         </select>
+        <p className="settings-hint" id={sourceHintId}>
+          Choose a location your teammates can read. ThreeStrands can save updates to a shared folder.
+          For HTTPS and S3, upload each prepared update file to that location.
+        </p>
       </div>
       {newSourceKind === "https" ? (
         <>

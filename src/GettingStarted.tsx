@@ -1,3 +1,4 @@
+import { logBackgroundFailure } from "./errors";
 import { openDocs } from "./helpDocs";
 import { Circle, CircleCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -64,7 +65,7 @@ export function GettingStartedDialog({
                 <p>{step.description}</p>
                 <div className="getting-started-step-actions">
                   {done ? null : <button type="button" className="btn btn-sm" onClick={() => onAction(step.id)}>{step.actionLabel}</button>}
-                  <button type="button" className="btn-link" onClick={() => openDocs(step.docSlug, step.docSection)}>
+                  <button type="button" className="btn-link" onClick={() => openDocs(step.docSlug, step.docSection).catch(logBackgroundFailure("Opening help"))}>
                     Learn More<span className="sr-only">: {step.title}</span>
                   </button>
                 </div>
@@ -74,7 +75,7 @@ export function GettingStartedDialog({
         })}
       </ol>
       <div className="modal-form-actions getting-started-actions">
-        <button type="button" className="btn-link" onClick={() => openDocs("index")}>Read the Docs</button>
+        <button type="button" className="btn-link" onClick={() => openDocs("index").catch(logBackgroundFailure("Opening help"))}>Read the Docs</button>
         <button type="button" className="btn btn-ghost" onClick={onDismiss}>Hide Getting Started</button>
       </div>
     </Modal>

@@ -1,5 +1,5 @@
 import { Plus } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { AccountMark } from "./AccountMark";
 import type { Account } from "./domain";
 import { GoogleOAuthClientsSection } from "./GoogleOAuthClientsSection";
@@ -23,6 +23,7 @@ export function OrganizationsSettings({
   const [newName, setNewName] = useState<string | null>(null);
   const [teamSetupTarget, setTeamSetupTarget] = useState<string | null>(null);
   const restoreAddFocus = useRef(false);
+  const localHintId = useId();
   const firstAccountLink = useRef<HTMLSelectElement>(null);
   const addButton = useCallback((button: HTMLButtonElement | null) => {
     if (button && restoreAddFocus.current) {
@@ -43,10 +44,7 @@ export function OrganizationsSettings({
         <div>
           <h3>Your Organizations</h3>
           {organizations.length === 0 ? <p className="settings-hint">No organizations added yet.</p> : null}
-          <p className="settings-hint">
-            {googleSetup ? "Have a code from your administrator? Enter it here. " : ""}
-            Add an organization to group work mail accounts on this device.
-          </p>
+          {googleSetup ? <p className="settings-hint">Enter the join code your administrator gave you to set up your organization.</p> : null}
         </div>
         <div className="organization-entry-actions">
           {googleSetup ? (
@@ -57,11 +55,14 @@ export function OrganizationsSettings({
             >Enter Join Code…</button>
           ) : null}
           {newName === null ? (
-            <button ref={addButton} type="button" className="btn" disabled={busy} onClick={() => setNewName("")}>
-              <Plus size={ICON_SIZE.md} />Add Organization…
+            <button ref={addButton} type="button" className="btn" disabled={busy} aria-describedby={localHintId} onClick={() => setNewName("")}>
+              <Plus size={ICON_SIZE.md} />Add Local Organization…
             </button>
           ) : null}
         </div>
+        <p id={localHintId} className="settings-hint">
+          A local organization lets you group connected mail accounts and give them a common logo on this device.
+        </p>
       </div>
       {newName !== null ? (
         <form className="oauth-client-picker oauth-client-stage" onSubmit={(event) => {
@@ -77,7 +78,7 @@ export function OrganizationsSettings({
             <input value={newName} autoFocus disabled={busy} maxLength={80} onChange={(event) => setNewName(event.target.value)} />
           </label>
           <div className="oauth-client-picker-actions">
-            <button type="submit" className="btn btn-primary" disabled={busy || !newName.trim()}>Add Organization</button>
+            <button type="submit" className="btn btn-primary" disabled={busy || !newName.trim()}>Add Local Organization</button>
             <button type="button" className="btn" disabled={busy} onClick={() => {
               setError(null);
               restoreAddFocus.current = true;
@@ -190,18 +191,6 @@ export function OrganizationsSettings({
           })}
         </ul>
       ) : null}
-      {googleSetup && createManagedChannel ? (
-        <div className="organization-admin-setup">
-          {teamSetupTarget === "" ? (
-            <TeamSetupForm clients={googleSetup.clients} onPickLogo={googleSetup.pickOrganizationLogo}
-              onSave={createManagedChannel} onClose={() => setTeamSetupTarget(null)} />
-          ) : (
-            <button type="button" className="btn btn-sm" disabled={teamSetupTarget !== null} onClick={() => setTeamSetupTarget("")}>
-              Create Managed Organization…
-            </button>
-          )}
-        </div>
-      ) : null}
       {organizations.length > 0 && accounts.length > 0 ? (
         <div className="org-channels-subsection">
           <h4>Mail Account Links</h4>
@@ -228,12 +217,31 @@ export function OrganizationsSettings({
       ) : null}
       {error && errorKey !== "add" ? <p className="form-error" role="alert">{error}</p> : null}
       {googleSetup ? (
-        <GoogleOAuthClientsSection
-          settings={googleSetup}
-          importBusy={setupImport.busy || setupImport.flow?.step === "review"}
-          onImport={setupImport.pickFile}
-          importForm={<GoogleSetupImportForm source="file" setupImport={setupImport} />}
-        />
+        <section className="organization-admin-setup" aria-label="For Organization Administrators">
+          <h3>For Organization Administrators</h3>
+          {createManagedChannel ? (
+            <>
+              <p className="settings-hint">
+                Set up a team to share a logo and optional Google sign-in settings with teammates. Choose where they’ll
+                receive updates, prepare the first update, then share the team’s join code privately.
+              </p>
+              {teamSetupTarget === "" ? (
+                <TeamSetupForm clients={googleSetup.clients} onPickLogo={googleSetup.pickOrganizationLogo}
+                  onSave={createManagedChannel} onClose={() => setTeamSetupTarget(null)} />
+              ) : (
+                <button type="button" className="btn btn-sm" disabled={teamSetupTarget !== null} onClick={() => setTeamSetupTarget("")}>
+                  Set Up a New Team…
+                </button>
+              )}
+            </>
+          ) : null}
+          <GoogleOAuthClientsSection
+            settings={googleSetup}
+            importBusy={setupImport.busy || setupImport.flow?.step === "review"}
+            onImport={setupImport.pickFile}
+            importForm={<GoogleSetupImportForm source="file" setupImport={setupImport} />}
+          />
+        </section>
       ) : null}
     </section>
   );

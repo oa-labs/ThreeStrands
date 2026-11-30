@@ -952,7 +952,7 @@ describe("switching Gmail to IMAP", () => {
     expect(deleteManagedChannel).toHaveBeenCalledWith(managed.orgId);
 
     // Create a managed organization directly.
-    fireEvent.click(screen.getByRole("button", { name: "Create Managed Organization…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Set Up a New Team…" }));
     fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "New Org" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Acme Workspace" }));
     fireEvent.change(screen.getByLabelText("Update File URL"), {

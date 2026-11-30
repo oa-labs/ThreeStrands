@@ -489,10 +489,12 @@ pub(crate) fn list_google_oauth_clients(
 
 #[tauri::command]
 pub(crate) async fn pick_google_oauth_client_file(
+    window: tauri::Window,
     state: State<'_, AppState>,
 ) -> AppResult<Option<ParsedGoogleOAuthFile>> {
     let Some(file) = rfd::AsyncFileDialog::new()
-        .set_title("Import Google OAuth Client JSON")
+        .set_parent(&window)
+        .set_title("Import Google Sign-in Setup")
         .add_filter("Google OAuth JSON", &["json"])
         .pick_file()
         .await

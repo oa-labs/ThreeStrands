@@ -9,7 +9,7 @@ type ImportStep =
   | { source: SetupSource; step: "review"; setup: ParsedGoogleOAuthFile };
 
 export function useGoogleSetupImport(settings?: GoogleOAuthClientsState) {
-  const { busy, error, errorKey, runFor, setError } = useSettingsOperation();
+  const { busy, error, errorKey, pending, runFor, setError } = useSettingsOperation();
   const [flow, setFlow] = useState<ImportStep | null>(null);
   const [joined, setJoined] = useState(false);
 
@@ -19,6 +19,7 @@ export function useGoogleSetupImport(settings?: GoogleOAuthClientsState) {
 
   return {
     busy,
+    pickingFile: pending === "pick-file",
     flow,
     error,
     errorKey,
@@ -31,7 +32,7 @@ export function useGoogleSetupImport(settings?: GoogleOAuthClientsState) {
     pickFile() {
       if (!settings) return;
       setJoined(false);
-      runFor("file", async () => {
+      runFor("pick-file", async () => {
         const setup = await settings.pickFile();
         if (setup) review("file", setup);
       });
@@ -66,9 +67,12 @@ type SetupImport = ReturnType<typeof useGoogleSetupImport>;
 
 export function GoogleSetupImportForm({ source, setupImport }: { source: SetupSource; setupImport: SetupImport }) {
   const { flow, busy, error, errorKey, enterCode, save, cancel } = setupImport;
-  const message = errorKey === source ? error : null;
+  const message = errorKey === source || (source === "file" && errorKey === "pick-file") ? error : null;
   return (
     <>
+      {source === "file" && setupImport.pickingFile ? (
+        <p className="settings-hint" role="status">Waiting for the file chooser. Select a Google setup file or cancel in the chooser.</p>
+      ) : null}
       {flow?.source === source ? (
         flow.step === "enter" ? (
           <EnterCode busy={busy} error={message} onSubmit={enterCode} onCancel={cancel} />

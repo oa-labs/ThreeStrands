@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordingContext } from "./recordingContext";
 import { recordingController } from "./test/recordingController";
@@ -57,11 +57,27 @@ describe("settings section navigation", () => {
 
   it("opens contextual help for appearance, accounts, privacy, transfer, and delivery diagnostics", async () => {
     const dialog = await openSettings();
-    for (const [section, slug] of [["Reading & Triage", "triage#mark-as-read"], ["Appearance", "appearance"], ["Mail Accounts", "mail-accounts"], ["Privacy", "privacy"], ["Data Transfer", "settings-and-sync"], ["Diagnostics", "troubleshooting"]]) {
+    for (const [section, slug] of [["Reading & Triage", "triage#mark-as-read"], ["Appearance", "appearance"], ["Mail Accounts", "mail-accounts"], ["Organizations", "mail-accounts#organizations"], ["Privacy", "privacy"], ["Data Transfer", "settings-and-sync"], ["Diagnostics", "troubleshooting"]]) {
       fireEvent.click(within(dialog).getByRole("button", { name: section }));
-      fireEvent.click(within(dialog).getByRole("button", { name: `Help with ${section}` }));
+      await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: `Help with ${section}` })));
       expect(openUrl).toHaveBeenLastCalledWith(`https://www.threestrands.app/docs/${slug.replace("#", ".html#")}${slug.includes("#") ? "" : ".html"}`);
     }
+  });
+
+  it("shows when Organizations help is opening and makes failure visible", async () => {
+    let rejectHelp!: (error: Error) => void;
+    vi.mocked(openUrl).mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      rejectHelp = reject;
+    }));
+    const dialog = await openSettings();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Organizations" }));
+    const help = within(dialog).getByRole("button", { name: "Help with Organizations" });
+    fireEvent.click(help);
+    expect(help).toBeDisabled();
+    expect(within(dialog).getByRole("status")).toHaveTextContent("Opening help in your browser");
+    await act(async () => rejectHelp(new Error("Browser unavailable.")));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not open help.");
+    expect(help).toBeEnabled();
   });
 
   it("opens every page with a section heading that does not repeat the page title", async () => {

@@ -39,14 +39,14 @@ describe("Organizations settings", () => {
     const accounts = [{ ...settingsAccount, provider: "imap" as const }];
     render(<OrganizationsSettings accounts={accounts} settings={settings} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Add Organization…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Local Organization…" }));
     expect(screen.getByLabelText("Organization Name")).toHaveFocus();
-    expect(screen.queryByRole("button", { name: "Add Organization…" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add Local Organization…" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("button", { name: "Add Organization…" })).toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: "Add Organization…" }));
+    expect(screen.getByRole("button", { name: "Add Local Organization…" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Add Local Organization…" }));
     fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: "Field Office" } });
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Organization" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Local Organization" })));
     expect(settings.add).toHaveBeenCalledWith("Field Office");
 
     const link = screen.getByRole("combobox", { name: `Organization for ${settingsAccount.email}` });
@@ -100,8 +100,9 @@ describe("Organizations settings", () => {
     const settings = organizationSettings();
     const props = { accounts: [settingsAccount], googleSetup };
     const { rerender } = render(<OrganizationsSettings {...props} settings={{ ...settings, organizations: [] }} />);
-    const setupSection = screen.getByRole("region", { name: "Google Workspace Setup" });
-    expect(within(setupSection).getByRole("button", { name: "Import Setup File…" })).toBeVisible();
+    const admin = within(screen.getByRole("region", { name: "For Organization Administrators" }));
+    const setupSection = admin.getByRole("region", { name: "Google Workspace Setup" });
+    expect(within(setupSection).getByRole("button", { name: "Import Google Setup File…" })).toBeVisible();
     expect(within(setupSection).queryByRole("button", { name: "Enter Join Code…" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Enter Join Code…" }));
@@ -119,6 +120,27 @@ describe("Organizations settings", () => {
     expect(screen.getByRole("combobox", { name: `Organization for ${settingsAccount.email}` })).toHaveFocus();
   });
 
+  it("shows that the native chooser is pending and allows retry after cancelling it", async () => {
+    let cancelPicker!: (value: null) => void;
+    const pickFile = vi.fn().mockImplementationOnce(() => new Promise<null>((resolve) => { cancelPicker = resolve; }))
+      .mockRejectedValueOnce(new Error("Could not read the setup file."));
+    render(<OrganizationsSettings accounts={[]} googleSetup={googleSettings({ pickFile })} settings={organizationSettings()} />);
+    const setup = within(screen.getByRole("region", { name: "Google Workspace Setup" }));
+    const importButton = setup.getByRole("button", { name: "Import Google Setup File…" });
+    expect(importButton).toHaveAccessibleDescription(/desktop app JSON file/);
+
+    fireEvent.click(importButton);
+    expect(importButton).toBeDisabled();
+    expect(setup.getByRole("status")).toHaveTextContent(/waiting for the file chooser/i);
+    await act(async () => cancelPicker(null));
+    expect(setup.queryByRole("status")).not.toBeInTheDocument();
+    expect(importButton).toBeEnabled();
+
+    await act(async () => fireEvent.click(importButton));
+    expect(setup.getByRole("alert")).toHaveTextContent("Could not read the setup file.");
+    expect(importButton).toBeEnabled();
+  });
+
   it("reviews an imported file in the Google Workspace Setup section", async () => {
     const googleSetup = googleSettings({
       pickFile: vi.fn().mockResolvedValue({
@@ -128,7 +150,7 @@ describe("Organizations settings", () => {
     });
     render(<OrganizationsSettings accounts={[]} googleSetup={googleSetup} settings={organizationSettings()} />);
     const setupSection = within(screen.getByRole("region", { name: "Google Workspace Setup" }));
-    await act(async () => fireEvent.click(setupSection.getByRole("button", { name: "Import Setup File…" })));
+    await act(async () => fireEvent.click(setupSection.getByRole("button", { name: "Import Google Setup File…" })));
     expect(setupSection.getByLabelText("Setup Name")).toHaveValue("Work");
     await act(async () => fireEvent.click(setupSection.getByRole("button", { name: "Save Google Setup" })));
     expect(googleSetup.saveStaged).toHaveBeenCalledWith("Work");
@@ -141,7 +163,7 @@ describe("Organizations settings", () => {
       pickOrganizationLogo: vi.fn().mockResolvedValue(logo),
     });
     render(<OrganizationsSettings accounts={[]} googleSetup={googleSetup} settings={{ ...organizationSettings(), organizations: [] }} />);
-    const open = () => fireEvent.click(screen.getByRole("button", { name: "Create Managed Organization…" }));
+    const open = () => fireEvent.click(screen.getByRole("button", { name: "Set Up a New Team…" }));
     open();
     const logoPicker = screen.getByRole("button", { name: "Choose Logo…" });
     expect(logoPicker).toHaveAccessibleDescription(/PNG.*512 × 512/);

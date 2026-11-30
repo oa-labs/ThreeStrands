@@ -31,5 +31,5 @@ export const SETTINGS_HELP: Record<SettingsSection, { slug: string; section?: st
 
 /** Opens help in the system browser, keeping the application webview in place. */
 export function openDocs(slug = "index", section?: string): Promise<void> {
-  return openUrl(docsUrl(slug, section)).catch(() => {});
+  return openUrl(docsUrl(slug, section));
 }

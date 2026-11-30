@@ -1,4 +1,5 @@
 import { openDocs, SETTINGS_HELP } from "./helpDocs";
+import { useSettingsOperation } from "./settingsOperations";
 import { SignaturesSettings, SignatureDefaultsDialog } from "./SignaturesSettings";
 import type { SignatureState } from "./signatures";
 import {
@@ -161,6 +162,7 @@ export function Settings({
   // Kept here so Meeting Types' Edit Profile can open Profiles on that profile.
   const [availabilityProfileId, setAvailabilityProfileId] = useState<string | undefined>(undefined);
   const [settingsQuery, setSettingsQuery] = useState("");
+  const helpOperation = useSettingsOperation();
   const settingsPanelRef = useRef<HTMLDivElement>(null);
   const selectedSectionButtonRef = useRef<HTMLButtonElement>(null);
   // Replicated Sync's own section handles its "not enabled yet" state
@@ -269,10 +271,19 @@ export function Settings({
                 {selectedSection.autosaves ? (
                   <span className="settings-save-note"><Check size={ICON_SIZE.xs} aria-hidden="true" /> Changes save automatically</span>
                 ) : null}
-                <button type="button" className="btn-link" onClick={() => { const help = SETTINGS_HELP[section]; void openDocs(help.slug, help.section); }} aria-label={`Help with ${selectedSection.label}`}>Help</button>
+                <button type="button" className="btn-link" disabled={helpOperation.busy} onClick={() => {
+                  const help = SETTINGS_HELP[section];
+                  helpOperation.runFor(section, () => openDocs(help.slug, help.section));
+                }} aria-label={`Help with ${selectedSection.label}`}>{helpOperation.busy ? "Opening Help…" : "Help"}</button>
               </div>
             ) : null}
           </header>
+          {helpOperation.pending === section ? (
+            <p className="settings-hint" role="status">Opening help in your browser…</p>
+          ) : null}
+          {helpOperation.errorKey === section ? (
+            <p className="form-error" role="alert">Could not open help. {helpOperation.error}</p>
+          ) : null}
           {visibleSections.length === 0 ? (
             <div className="settings-search-empty">
               <strong>No settings match “{settingsQuery.trim()}”</strong>

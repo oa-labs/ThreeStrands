@@ -1,2 +1,2 @@
 ### New
-- Group work accounts or review and join a team with a code in **Settings → Organizations**. Choose a logo while setting up team updates so it can appear for linked accounts in the sidebar and **Mail Accounts**.
+- In **Settings → Organizations**, enter a team join code or group work mail accounts locally. Administrators can follow the team setup guidance, choose a logo for linked accounts, and see when the app is waiting for a Google setup file.
