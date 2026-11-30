@@ -4,7 +4,7 @@ import { Modal } from "./AppChrome";
 import type { Snippet } from "./domain";
 import { readSnippetUsage } from "./settings";
 import { linkifyPlainText, sanitizeComposeHtml } from "./richText";
-import { snippetBodyPreview } from "./snippets";
+import { SNIPPET_DELETE_CONFIRM, snippetBodyPreview } from "./snippets";
 import { FindOrCreatePicker } from "./FindOrCreatePicker";
 import { htmlToPlainText } from "./htmlPlainText";
 import { ICON_SIZE } from "./iconSizes";
@@ -113,18 +113,18 @@ export function SnippetPicker({
           <div key={snippet.id} id={option.id} role="option" aria-selected={option.active} ref={(node) => { searchInputRef.current = node?.closest<HTMLElement>(".snippet-picker")?.querySelector("input") ?? null; }} onClick={(event) => event.stopPropagation()}>
             <InlineConfirm
               ariaLabel={`Confirm Delete ${snippet.name}`}
-              title="Delete this snippet?"
-              cancelLabel="Cancel"
+              title={SNIPPET_DELETE_CONFIRM.title}
+              cancelLabel={SNIPPET_DELETE_CONFIRM.cancelLabel}
               onCancel={cancelDelete}
               disabled={deleting}
               focusCancel
               actions={[{
-                label: "Delete Snippet",
+                label: SNIPPET_DELETE_CONFIRM.confirmLabel,
                 className: "btn-danger",
                 onClick: () => void confirmDelete(snippet.id, searchInputRef.current),
               }]}
             >
-              {`"${snippet.name}" is removed from your snippets. This can't be undone.`}
+              {SNIPPET_DELETE_CONFIRM.detail(snippet.name)}
             </InlineConfirm>
           </div>
         ) : (

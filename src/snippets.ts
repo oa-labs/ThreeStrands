@@ -36,3 +36,11 @@ export function snippetBodyPreview(html: string): string {
   container.innerHTML = html;
   return (container.textContent ?? "").replace(/\s+/g, " ").trim();
 }
+
+/** Wording shared by every confirmation that deletes a snippet. */
+export const SNIPPET_DELETE_CONFIRM = {
+  title: "Delete this snippet?",
+  cancelLabel: "Cancel",
+  confirmLabel: "Delete Snippet",
+  detail: (name: string) => `"${name}" is removed from your snippets. This can't be undone.`,
+} as const;

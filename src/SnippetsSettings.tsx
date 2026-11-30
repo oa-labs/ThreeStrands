@@ -1,7 +1,9 @@
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import type { Snippet } from "./domain";
-import { snippetBodyPreview } from "./snippets";
+import { SNIPPET_DELETE_CONFIRM, snippetBodyPreview } from "./snippets";
+import { InlineConfirm } from "./InlineConfirm";
+import { useEscapeDismiss } from "./useEscapeDismiss";
 import { SnippetEditor } from "./SnippetPicker";
 import { useSettingsOperation } from "./settingsOperations";
 import { ICON_SIZE } from "./iconSizes";
@@ -19,7 +21,11 @@ export function SnippetsSettings({
   onDelete(id: string): Promise<void>;
 }) {
   const [editorTarget, setEditorTarget] = useState<Snippet | "new" | null>(null);
-  const { pending: busyId, error, runFor } = useSettingsOperation();
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const { pending: busyId, error, setError, runFor } = useSettingsOperation();
+  const cancelDelete = () => { if (busyId === null) setConfirmingId(null); };
+  // Registered above the settings dialog's own entry, so Escape cancels the confirmation first.
+  useEscapeDismiss(cancelDelete, confirmingId !== null);
 
   const orderedSnippets = [...snippets].sort((a, b) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
@@ -54,6 +60,25 @@ export function SnippetsSettings({
                   <span className="account-card-email">{snippetBodyPreview(snippet.body)}</span>
                 </div>
               </div>
+              {confirmingId === snippet.id ? (
+                <InlineConfirm
+                  ariaLabel={`Confirm Delete ${snippet.name}`}
+                  title={SNIPPET_DELETE_CONFIRM.title}
+                  cancelLabel={SNIPPET_DELETE_CONFIRM.cancelLabel}
+                  onCancel={cancelDelete}
+                  disabled={busyId !== null}
+                  focusCancel
+                  actions={[{
+                    label: SNIPPET_DELETE_CONFIRM.confirmLabel,
+                    className: "btn-danger",
+                    onClick: () => runFor(snippet.id, async () => {
+                      try { await onDelete(snippet.id); } finally { setConfirmingId(null); }
+                    }),
+                  }]}
+                >
+                  {SNIPPET_DELETE_CONFIRM.detail(snippet.name)}
+                </InlineConfirm>
+              ) : (
               <div className="account-card-controls">
                 <span className="accounts-list-actions">
                   <button type="button" className="btn btn-sm" onClick={() => setEditorTarget(snippet)}>
@@ -63,12 +88,13 @@ export function SnippetsSettings({
                     type="button"
                     className="btn btn-sm btn-danger"
                     disabled={busyId !== null}
-                    onClick={() => runFor(snippet.id, () => onDelete(snippet.id))}
+                    onClick={() => { setError(null); setConfirmingId(snippet.id); }}
                   >
                     Delete
                   </button>
                 </span>
               </div>
+              )}
             </li>
           ))}
         </ul>
