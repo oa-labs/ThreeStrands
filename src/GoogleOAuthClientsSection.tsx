@@ -19,6 +19,8 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
   const [exportedFor, setExportedFor] = useState<{ id: string; code: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
+  const [failedShare, setFailedShare] = useState<{ id: string; message: string } | null>(null);
   const unavailable = busy || importBusy;
 
   const handleSaveRename = async (event: React.FormEvent, clientId: string) => {
@@ -53,14 +55,17 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
 
   const handleExportClient = async (client: GoogleOAuthClientSummary) => {
     setError(null);
+    setFailedShare(null);
+    setSharingId(client.clientId);
     setBusy(true);
     try {
       const code = await exportOrgCode(client.clientId);
       setExportedFor({ id: client.clientId, code });
     } catch (reason) {
-      setError(errorMessage(reason));
+      setFailedShare({ id: client.clientId, message: errorMessage(reason) });
     } finally {
       setBusy(false);
+      setSharingId(null);
     }
   };
 
@@ -75,6 +80,7 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
       <p id={importHintId} className="settings-hint">
         Import the desktop app JSON file from Google Cloud or the file your administrator gave you. It makes your
         organization’s sign-in setup available when you connect Gmail or Google Calendar on this device.
+        To share a saved setup with teammates, select it while setting up a team or under Prepare Update on its card.
       </p>
       {importForm}
       {clients.length === 0 ? (
@@ -87,6 +93,7 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
               ...client.mailAccounts.map((email) => `${email} (Mail)`),
               ...client.calendarAccounts.map((email) => `${email} (Calendar)`),
             ];
+            const teams = settings.managedChannels?.filter((team) => team.clientIds.includes(client.clientId)) ?? [];
             const showingExport = exportedFor?.id === client.clientId;
             return (
               <li className="oauth-client-row" key={client.clientId}>
@@ -133,6 +140,9 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
                       <div className="oauth-client-row-usage">
                         {usageParts.length > 0 ? `Used by ${usageParts.join(", ")}` : "Not used by any account"}
                       </div>
+                      {teams.length > 0 ? (
+                        <div className="oauth-client-row-usage">Selected for {teams.map((team) => team.orgName).join(", ")}</div>
+                      ) : null}
                       <details className="oauth-client-row-meta">
                         <summary tabIndex={0}>Client ID</summary>
                         <code>{client.clientId}</code>
@@ -158,7 +168,7 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
                       }
                       onClick={() => handleExportClient(client)}
                     >
-                      Share Google Setup…
+                      {sharingId === client.clientId ? "Preparing Join Code…" : "Share Google Setup…"}
                     </button>
                     <button
                       type="button"
@@ -186,6 +196,12 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
                   <p id={`google-setup-in-use-${client.clientId}`} className="oauth-client-removal-hint settings-hint">
                     To remove this setup, disconnect the accounts using it or change their Google sign-in setup.
                   </p>
+                ) : null}
+                {sharingId === client.clientId ? (
+                  <p className="organization-update-message settings-hint" role="status">Preparing a join code for {client.displayName}…</p>
+                ) : null}
+                {failedShare?.id === client.clientId ? (
+                  <p className="organization-update-message form-error" role="alert">Could not prepare the join code. {failedShare.message}</p>
                 ) : null}
                 {showingExport
                   ? <OrganizationCodeShare

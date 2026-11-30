@@ -42,7 +42,7 @@ pub(crate) async fn preview_gmail_imap_switch(
     } else {
         None
     };
-    let _guard = state.correspondence.gate.lock().await;
+    let _guard = state.correspondence.gate.write().await;
     state.database.require_gmail_imap_switch(&email)?;
     if let Some(current) = current {
         crate::db::cache_label_listing(&state.database, &email, &current);
@@ -61,7 +61,7 @@ pub(crate) async fn switch_gmail_to_imap(
     state.database.require_gmail_imap_switch(&email)?;
     let old_client_id = state.database.account_oauth_client_id(&email)?;
     let (settings, labels) = test_connection(&email, &password).await?;
-    let _guard = state.correspondence.gate.lock().await;
+    let _guard = state.correspondence.gate.write().await;
     state.database.require_gmail_imap_switch(&email)?;
     let auth = state
         .auth_config

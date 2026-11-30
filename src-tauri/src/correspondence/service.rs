@@ -24,6 +24,14 @@ use uuid::Uuid;
 use super::mime::header;
 use super::{error, json, Attachment, Draft, OutboxItem, Request};
 
+const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const OUTBOX_ERROR_INTERVAL: Duration = Duration::from_secs(30);
+
+pub(super) struct DueDeliveries {
+    owner: Option<String>,
+    pub(super) by_account: HashMap<String, Vec<OutboxItem>>,
+}
+
 /// A short, plain-language note stored in `sent_copy_error` for a Sent-copy
 /// job that failed. The message WAS sent; only the sender's own copy to the
 /// Sent folder could not be saved. The transient transport/auth classes get a
@@ -85,7 +93,9 @@ pub struct Correspondence {
     /// active in the UI.
     pub accounts: crate::AccountRegistry,
     pub root: PathBuf,
-    pub gate: Arc<tokio::sync::Mutex<()>>,
+    /// Provider work can run concurrently. Account changes and shutdown take
+    /// the exclusive side before replacing credentials or purging mail.
+    pub gate: Arc<tokio::sync::RwLock<()>>,
     pub edits: Arc<tokio::sync::Mutex<()>>,
     /// Serializes identity creation and schedule edits without blocking compose.
     pub scheduling: Arc<tokio::sync::Mutex<()>>,
@@ -195,7 +205,10 @@ impl Correspondence {
         let auth = self.auth_for(account).await.ok_or_else(|| {
             format!("{account} is not connected. Reconnect it before continuing.")
         })?;
-        auth.provider(&self.database).map_err(error)
+        let database = self.database.clone();
+        crate::run_database_task(move || auth.provider(&database).map_err(error))
+            .await
+            .map_err(String::from)
     }
     /// Caches a draft's source message so drafting from it works offline later.
     async fn ensure_source_metadata(&self, id: &str, account: &str) -> Result<(), String> {
@@ -1043,61 +1056,33 @@ impl Correspondence {
         }
         Ok(())
     }
-    pub async fn tick(&self) -> Result<(), String> {
-        let _guard = self.gate.lock().await;
+    /// Take a fresh snapshot each round, including while another account
+    /// is still delivering. Only accounts with due work get a worker.
+    pub(super) async fn due_deliveries(&self) -> Result<DueDeliveries, String> {
+        let _guard = self.gate.read().await;
         let service = self.clone();
-        let owner = crate::run_database_task(move || service.schedule_owner(false))
+        crate::run_database_task(move || service.collect_due_deliveries())
             .await
-            .ok();
-        self.database.overdue_schedules_owned(
-            unix_millis(),
-            false,
-            owner.as_deref().unwrap_or(""),
-        )?;
+            .map_err(String::from)
+    }
+
+    fn collect_due_deliveries(&self) -> Result<DueDeliveries, String> {
+        let owner = self.schedule_owner(false).ok();
+        let at = unix_millis();
+        self.database
+            .overdue_schedules_owned(at, false, owner.as_deref().unwrap_or(""))?;
         if let Some(owner) = &owner {
-            self.database
-                .refresh_schedule_reports(owner, unix_millis())?;
+            self.database.refresh_schedule_reports(owner, at)?;
         }
         self.database
             .fail_sends_for_removed_accounts(owner.as_deref().unwrap_or(""))?;
-        let items = self.database.outbox()?;
-        // Process due Sent-copy jobs FIRST, every tick — before the
-        // no-sendable-items early return below. A job is created when a send is
-        // accepted (`dispatch_due`) and lives on the outbox row independently of
-        // the send states; a tick with nothing new to send must still drive
-        // jobs to completion (fact 4). Holding `self.gate` for the whole tick
-        // gives per-message serialisation for free; the processor caps its own
-        // per-tick work.
-        self.process_sent_copy_jobs(unix_millis()).await?;
-        if !items.iter().any(|o| {
-            ["undo_pending", "ready", "scheduled", "uncertain"].contains(&o.state.as_str())
-        }) {
-            return Ok(());
-        }
-        // Grouped by account and processed independently: one account's
-        // disconnected/rate-limited provider must never block another
-        // account's queued sends.
         let mut by_account: HashMap<String, Vec<OutboxItem>> = HashMap::new();
-        for item in items {
-            if !["scheduled", "undo_pending", "ready", "uncertain"].contains(&item.state.as_str())
-                || item.deadline > unix_millis()
-            {
-                continue;
-            }
-            // Rate-limit prepare re-attempts for a NON-scheduled queued item
-            // whose last transient prepare failure stamped `last_attempt_at`
-            // within SMTP_PREPARE_RETRY_INTERVAL: skip it this tick so a down
-            // SMTP server is not probed on every ~2s tick. A never-attempted
-            // item (`last_attempt_at` None) is always eligible, so this never
-            // delays the first attempt. Scheduled items keep their own
-            // deadline/block cadence and are not gated here.
-            let send_candidate =
-                ["undo_pending", "ready"].contains(&item.state.as_str()) && item.schedule.is_none();
-            if send_candidate
-                && !crate::provider::imap::smtp_prepare_retry_due(
-                    item.last_attempt_at,
-                    unix_millis(),
-                )
+        for item in self.database.due_outbox(at)? {
+            // Only retry a failed preparation after its retry interval. The
+            // first attempt and the existing scheduled-send policy are unaffected.
+            if item.schedule.is_none()
+                && matches!(item.state.as_str(), "undo_pending" | "ready")
+                && !crate::provider::imap::smtp_prepare_retry_due(item.last_attempt_at, at)
             {
                 continue;
             }
@@ -1106,146 +1091,112 @@ impl Correspondence {
                 .or_default()
                 .push(item);
         }
-        let service = self.clone();
-        self.process_due_accounts(by_account, owner.as_deref(), move |account| {
-            let service = service.clone();
-            async move { service.provider_for(&account).await }
-        })
-        .await;
-        Ok(())
+        Ok(DueDeliveries { owner, by_account })
     }
 
-    pub(super) async fn process_due_accounts<F, Fut>(
+    pub(super) async fn process_due_account(
         &self,
-        by_account: HashMap<String, Vec<OutboxItem>>,
+        items: Vec<OutboxItem>,
         owner: Option<&str>,
-        mut provider_for: F,
-    ) where
-        F: FnMut(String) -> Fut,
-        Fut: std::future::Future<Output = Result<Arc<dyn MailProvider>, String>>,
-    {
-        for (account, items) in by_account {
-            let Ok(provider) = provider_for(account).await else {
-                for item in &items {
-                    if item.schedule.is_some() {
-                        if let Err(error) = self.database.block_schedule(
-                            &item.id,
-                            owner.unwrap_or(""),
-                            Some("account_disconnected"),
-                            unix_millis(),
-                        ) {
-                            log::warn!(
-                                "Outbox item {} failed to record disconnected schedule block: {error}",
-                                item.id
-                            );
-                        }
-                    }
-                }
-                continue;
-            };
-            let Ok(identity) = provider.sender_identity().await else {
-                for item in &items {
-                    if item.schedule.is_some() {
-                        if let Err(error) = self.database.block_schedule(
-                            &item.id,
-                            owner.unwrap_or(""),
-                            Some("authorization"),
-                            unix_millis(),
-                        ) {
-                            log::warn!(
-                                "Outbox item {} failed to record authorization schedule block: {error}",
-                                item.id
-                            );
-                        }
-                    }
-                }
-                continue;
-            };
-            for item in items {
-                if item
-                    .schedule
-                    .as_ref()
-                    .is_some_and(|s| Some(s.report.owner_installation_id.as_str()) != owner)
-                {
-                    continue;
-                }
-                if item.draft.account != identity {
-                    if let Err(error) = self.database.pause_send_for_other_sender(&item.id) {
+        provider: Result<Arc<dyn MailProvider>, String>,
+    ) {
+        let Ok(provider) = provider else {
+            for item in &items {
+                if item.schedule.is_some() {
+                    if let Err(error) = self.database.block_schedule(
+                        &item.id,
+                        owner.unwrap_or(""),
+                        Some("account_disconnected"),
+                        unix_millis(),
+                    ) {
                         log::warn!(
-                            "Outbox item {} failed to pause for mismatched sender: {error}",
+                            "Outbox item {} failed to record disconnected schedule block: {error}",
                             item.id
                         );
                     }
-                    continue;
                 }
-                if item.state == "uncertain" {
-                    if item.deadline <= unix_millis() {
-                        if let Err(error) = self
-                            .database
-                            .defer_uncertain_send(&item.id, unix_millis() + 60_000)
-                        {
-                            log::warn!(
-                                "Outbox item {} failed to defer uncertain send: {error}",
-                                item.id
-                            );
-                            continue;
-                        }
-                        let _ = self.reconcile(&item.id).await;
-                    }
-                    continue;
-                }
-                if !["undo_pending", "ready", "scheduled"].contains(&item.state.as_str())
-                    || item.deadline > unix_millis()
-                {
-                    continue;
-                }
-                if let Err(error) = self
-                    .send_due_item(
-                        &item,
-                        provider.as_ref(),
-                        &identity,
+            }
+            return;
+        };
+        let Ok(identity) = provider.sender_identity().await else {
+            for item in &items {
+                if item.schedule.is_some() {
+                    if let Err(error) = self.database.block_schedule(
+                        &item.id,
                         owner.unwrap_or(""),
+                        Some("authorization"),
                         unix_millis(),
-                    )
-                    .await
-                {
-                    log::warn!("Outbox item {} failed during tick: {error}", item.id);
+                    ) {
+                        log::warn!(
+                            "Outbox item {} failed to record authorization schedule block: {error}",
+                            item.id
+                        );
+                    }
                 }
+            }
+            return;
+        };
+        for item in items {
+            if item
+                .schedule
+                .as_ref()
+                .is_some_and(|s| Some(s.report.owner_installation_id.as_str()) != owner)
+            {
+                continue;
+            }
+            if item.draft.account != identity {
+                if let Err(error) = self.database.pause_send_for_other_sender(&item.id) {
+                    log::warn!(
+                        "Outbox item {} failed to pause for mismatched sender: {error}",
+                        item.id
+                    );
+                }
+                continue;
+            }
+            if item.state == "uncertain" {
+                if item.deadline <= unix_millis() {
+                    if let Err(error) = self
+                        .database
+                        .defer_uncertain_send(&item.id, unix_millis() + 60_000)
+                    {
+                        log::warn!(
+                            "Outbox item {} failed to defer uncertain send: {error}",
+                            item.id
+                        );
+                        continue;
+                    }
+                    let _ = self.reconcile(&item.id).await;
+                }
+                continue;
+            }
+            if !["undo_pending", "ready", "scheduled"].contains(&item.state.as_str())
+                || item.deadline > unix_millis()
+            {
+                continue;
+            }
+            if let Err(error) = self
+                .send_due_item(
+                    &item,
+                    provider.as_ref(),
+                    &identity,
+                    owner.unwrap_or(""),
+                    unix_millis(),
+                )
+                .await
+            {
+                log::warn!("Outbox item {} failed during tick: {error}", item.id);
             }
         }
     }
 
     /// Attempt one due, non-uncertain outbox item against `provider`: obtain a
     /// delivery permit, dispatch, and (on success) re-assert the archive and
-    /// refetch the thread. Extracted from [`tick`](Self::tick) and taking a
-    /// `&dyn MailProvider` (like [`reconcile_with_provider`]) so a unit test
-    /// can inject a fake provider — the account registry can only hold real
-    /// providers.
+    /// refetch the thread. Tests can inject a fake provider.
     ///
-    /// The one behaviour this adds over the old inline body is that a
-    /// `prepare_delivery` failure NO LONGER aborts the whole tick for a
-    /// NON-scheduled item (the old `Err(e) => return Err(error(e))`, which let
-    /// one account whose SMTP server was down stop every later account's
-    /// sends). Instead:
-    ///
-    /// * a TRANSIENT prepare failure (`TransientTransport`) leaves the item
-    ///   QUEUED (never claimed, `attempts` untouched), records a short
-    ///   plain-language `error` on the row, and returns `Ok(())` so the tick
-    ///   moves on. The retry is rate-limited by `last_attempt_at` +
-    ///   [`policy::smtp_prepare_retry_due`] in the caller's due-filtering (see
-    ///   `prepare_retry_gated`), so a down server is probed at most once per
-    ///   interval per item regardless of the ~2s tick cadence;
-    /// * a DEFINITE PERMANENT prepare failure
-    ///   (`ReauthenticationRequired` / `PermanentClientRejection` /
-    ///   `InvalidOperation`) moves the row to `failed` with a plain-language
-    ///   error via the same guarded UPDATE `dispatch_due` uses, so the draft
-    ///   stays restorable;
-    /// * a SCHEDULED item keeps its existing `block_schedule(..,
-    ///   "provider_unavailable")` behaviour unchanged.
-    ///
-    /// Gmail's `prepare_delivery` never does network I/O, so for a Gmail
-    /// provider the error branches are simply never taken and its behaviour is
-    /// unchanged.
+    /// Preparation happens before the durable delivery claim. A transient
+    /// preparation failure leaves the item queued for a later attempt. A
+    /// permanent failure leaves a restorable draft, and a scheduled send
+    /// keeps its own blocking policy.
     pub(super) async fn send_due_item(
         &self,
         item: &OutboxItem,
@@ -1401,20 +1352,9 @@ impl Correspondence {
             .fail_queued_send(&item.id, message, owner, at)?;
         Ok(())
     }
-    /// Drive every DUE Sent-copy job this tick (fact 4: NOT skipped by the
-    /// no-sendable-items early return). A job is `pending`/`verify` with
-    /// `sent_copy_next_at <= now`; it is processed oldest-first, at most
-    /// [`SENT_COPY_MAX_JOBS_PER_TICK`], resolving each account once so its
-    /// unavailable provider does not abort the tick or the others' jobs. An
-    /// account whose provider is unavailable is skipped WITHOUT counting an
-    /// attempt. Never touches the outbox `state`, `provider_id`, never resends.
-    pub(super) async fn process_sent_copy_jobs(&self, at: i64) -> Result<(), String> {
-        self.process_sent_copy_jobs_with(at, |account| async move {
-            self.provider_for(&account).await.ok()
-        })
-        .await
-    }
-
+    /// Process due Sent-copy jobs oldest-first, even when there are no
+    /// pending deliveries. The dedicated worker is their only automatic caller.
+    /// Unavailable accounts are skipped without counting an attempt.
     pub(super) async fn process_sent_copy_jobs_with<F, Fut>(
         &self,
         at: i64,
@@ -1424,6 +1364,7 @@ impl Correspondence {
         F: FnMut(String) -> Fut,
         Fut: std::future::Future<Output = Option<Arc<dyn MailProvider>>>,
     {
+        let _guard = self.gate.read().await;
         // Resolve availability before applying the work cap. Otherwise a full
         // batch belonging to unavailable accounts can starve every later job.
         let accounts = self.database.sent_copy_job_accounts(at)?;
@@ -1613,9 +1554,91 @@ impl Correspondence {
         }
     }
     pub async fn run(self) {
+        let service = self.clone();
+        self.run_with(move |account| {
+            let service = service.clone();
+            async move { service.provider_for(&account).await }
+        })
+        .await;
+    }
+
+    pub(super) async fn run_with<F, Fut>(&self, provider_for: F)
+    where
+        F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Arc<dyn MailProvider>, String>> + Send + 'static,
+    {
+        tokio::join!(
+            self.run_deliveries(provider_for.clone()),
+            self.run_sent_copies(provider_for),
+        );
+    }
+
+    async fn run_deliveries<F, Fut>(&self, provider_for: F)
+    where
+        F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Arc<dyn MailProvider>, String>> + Send + 'static,
+    {
+        let mut workers = tokio::task::JoinSet::new();
+        let mut active = HashMap::new();
         loop {
-            let delay = if self.tick().await.is_ok() { 2 } else { 30 };
-            tokio::time::sleep(Duration::from_secs(delay)).await;
+            while let Some(result) = workers.try_join_next_with_id() {
+                let id = match result {
+                    Ok((id, ())) => id,
+                    Err(error) => {
+                        log::warn!("Outbox delivery worker stopped: {error}");
+                        error.id()
+                    }
+                };
+                active.retain(|_, worker| *worker != id);
+            }
+            let mut delay = OUTBOX_POLL_INTERVAL;
+            match self.due_deliveries().await {
+                Ok(DueDeliveries { owner, by_account }) => {
+                    for (account, items) in by_account {
+                        active.entry(account.clone()).or_insert_with(|| {
+                            let service = self.clone();
+                            let provider_for = provider_for.clone();
+                            let owner = owner.clone();
+                            workers
+                                .spawn(async move {
+                                    let _guard = service.gate.read().await;
+                                    let provider = provider_for(account).await;
+                                    service
+                                        .process_due_account(items, owner.as_deref(), provider)
+                                        .await;
+                                })
+                                .id()
+                        });
+                    }
+                }
+                Err(error) => {
+                    log::warn!("Could not check for due Outbox messages: {error}");
+                    delay = OUTBOX_ERROR_INTERVAL;
+                }
+            }
+            tokio::time::sleep(delay).await;
+        }
+    }
+
+    async fn run_sent_copies<F, Fut>(&self, provider_for: F)
+    where
+        F: Fn(String) -> Fut,
+        Fut: std::future::Future<Output = Result<Arc<dyn MailProvider>, String>>,
+    {
+        loop {
+            let result = self
+                .process_sent_copy_jobs_with(unix_millis(), |account| async {
+                    provider_for(account).await.ok()
+                })
+                .await;
+            let delay = match result {
+                Ok(()) => OUTBOX_POLL_INTERVAL,
+                Err(error) => {
+                    log::warn!("Could not process Sent-folder copies: {error}");
+                    OUTBOX_ERROR_INTERVAL
+                }
+            };
+            tokio::time::sleep(delay).await;
         }
     }
 }

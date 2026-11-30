@@ -173,7 +173,7 @@ test("reviews a new email in the composer, applies and undoes without sending, a
   await panel.getByRole("button", { name: "Show Review" }).click();
   await expect(panel.getByRole("button", { name: "Review Again" })).toBeVisible();
   await panel.getByRole("button", { name: "Hide Review" }).click();
-  await expect(composer.locator(".save-status")).toHaveText("Draft saved");
+  await expect(composer.getByRole("status").filter({ hasText: "Draft saved" })).toHaveText("Draft saved");
   await panel.getByRole("button", { name: "Undo Revision" }).click();
   await expect(body).toHaveText("I help teams improve their workflow.");
   await composer.getByRole("button", { name: "Save and Close Draft" }).click();

@@ -4,13 +4,14 @@
 //!   `publish_managed_org_channel`, `export_managed_org_join_code`, `delete_managed_org_channel`)
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::Utc;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
-use tauri::State;
+use tauri::{Manager, State};
 use threestrands_sync_envelope::limits::{MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_NAME_CHARS};
 use threestrands_sync_envelope::{
     encode_org_code, generate_org_id, os_rng, seal_org_manifest, OrgChannel, OrgGoogleOAuth,
@@ -349,18 +350,30 @@ fn create_managed_org_channel_with(
         None
     };
 
-    save_admin_keys(secrets, &org_id_hex, &signing_key, read_key.as_ref())
-        .map_err(AppError::message)?;
-    if let Some(sec) = source_secret {
-        if let Err(err) = secrets.set(&admin_source_secret_slot(&org_id_hex, 0), &sec) {
-            let _ = secrets.delete(&admin_signing_key_slot(&org_id_hex));
-            let _ = secrets.delete(&admin_read_key_slot(&org_id_hex));
-            return Err(AppError::message(err));
-        }
+    let credential_started = Instant::now();
+    let saved_credentials = save_admin_keys(secrets, &org_id_hex, &signing_key, read_key.as_ref())
+        .and_then(|()| {
+            if let Some(sec) = source_secret {
+                secrets.set(&admin_source_secret_slot(&org_id_hex, 0), &sec)?;
+            }
+            Ok(())
+        });
+    log::info!(
+        target: "organization_setup",
+        "Team credential write finished in {} ms (success={})",
+        credential_started.elapsed().as_millis(),
+        saved_credentials.is_ok()
+    );
+    if let Err(err) = saved_credentials {
+        let _ = secrets.delete(&admin_signing_key_slot(&org_id_hex));
+        let _ = secrets.delete(&admin_read_key_slot(&org_id_hex));
+        let _ = secrets.delete(&admin_source_secret_slot(&org_id_hex, 0));
+        return Err(AppError::message(err));
     }
 
     let poll_interval_secs = clamp_poll_interval(request.poll_interval_secs);
-    let record = match database.insert_managed_org_channel(
+    let database_started = Instant::now();
+    let inserted = database.insert_managed_org_channel(
         &org_id_hex,
         &org_name,
         &verify_key_hex,
@@ -369,7 +382,14 @@ fn create_managed_org_channel_with(
         poll_interval_secs,
         &request.client_ids,
         logo.as_deref(),
-    ) {
+    );
+    log::info!(
+        target: "organization_setup",
+        "Team database write finished in {} ms (success={})",
+        database_started.elapsed().as_millis(),
+        inserted.is_ok()
+    );
+    let record = match inserted {
         Ok(record) => record,
         Err(err) => {
             let _ = secrets.delete(&admin_signing_key_slot(&org_id_hex));
@@ -567,17 +587,31 @@ pub(crate) fn list_managed_org_channels(
     Ok(records.into_iter().map(managed_summary).collect())
 }
 
-#[tauri::command(async)]
-pub(crate) fn create_managed_org_channel(
+#[tauri::command]
+pub(crate) async fn create_managed_org_channel(
     request: CreateManagedOrgChannelRequest,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> AppResult<ManagedOrgChannelSummary> {
-    create_managed_org_channel_with(
-        &state.database,
-        &state.auth_config,
-        &KeychainOrgSecretStore,
-        request,
-    )
+    let started = Instant::now();
+    log::info!(target: "organization_setup", "Team setup save requested");
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        create_managed_org_channel_with(
+            &state.database,
+            &state.auth_config,
+            &KeychainOrgSecretStore,
+            request,
+        )
+    })
+    .await
+    .map_err(|_| AppError::message("Could not save team setup."))?;
+    log::info!(
+        target: "organization_setup",
+        "Team setup save finished in {} ms (success={})",
+        started.elapsed().as_millis(),
+        result.is_ok()
+    );
+    result
 }
 
 #[tauri::command]

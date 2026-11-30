@@ -2879,6 +2879,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .calendar-connect-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .oauth-client-picker { display: flex; flex-direction: column; gap: var(--space-2-5); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--hover); }
 .oauth-client-choices { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; border: 0; }
+.oauth-client-choices > .btn { align-self: flex-start; }
 .oauth-client-choices legend { padding: 0; margin-bottom: var(--space-1); color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
 .oauth-client-choice { display: flex; align-items: flex-start; gap: var(--space-2); cursor: pointer; }
 .oauth-client-choice span { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
@@ -2928,6 +2929,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .oauth-qr-svg { display: block; width: 168px; height: 168px; }
 .org-channels-subsection { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); }
 .org-channels-subsection h4, .org-channels-subsection h5 { margin: 0; font-size: var(--text-secondary); font-weight: var(--weight-semibold); }
+.org-team-setup { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; }
 .org-channel-create-form { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .org-channel-checkbox { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-secondary); cursor: pointer; }
 .oauth-client-rename-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
