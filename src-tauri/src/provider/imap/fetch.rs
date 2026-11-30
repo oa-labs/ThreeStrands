@@ -385,12 +385,21 @@ pub async fn resolve_and_cache_body(
 ) -> Result<ResolvedBody, ProviderError> {
     let uid = row.uid as i64;
 
-    let message_id = store
-        .resolve_message_identity(mailbox, uidvalidity, uid, &row.inputs)
-        .map_err(db_to_provider)?;
+    let store = store.clone();
+    let body_cache = cache.clone();
+    let mailbox = mailbox.to_owned();
+    let inputs = row.inputs.clone();
+    let (message_id, cached) = crate::mail_work::run(move || {
+        let message_id = store
+            .resolve_message_identity(&mailbox, uidvalidity, uid, &inputs)
+            .map_err(db_to_provider)?;
+        let cached = body_cache.contains(&message_id).map_err(db_to_provider)?;
+        Ok((message_id, cached))
+    })
+    .await?;
 
     // Body once: a cached id (reached from any mailbox) is never refetched.
-    if cache.contains(&message_id).map_err(db_to_provider)? {
+    if cached {
         return Ok(ResolvedBody {
             message_id,
             body_skipped: false,
@@ -430,13 +439,17 @@ pub async fn resolve_and_cache_body(
                     body_skipped: true,
                 });
             }
-            cache
-                .put(&message_id, &raw, fetched_at)
-                .map_err(db_to_provider)?;
-            Ok(ResolvedBody {
-                message_id,
-                body_skipped: false,
+            let cache = cache.clone();
+            crate::mail_work::run(move || {
+                cache
+                    .put(&message_id, &raw, fetched_at)
+                    .map_err(db_to_provider)?;
+                Ok(ResolvedBody {
+                    message_id,
+                    body_skipped: false,
+                })
             })
+            .await
         }
         Ok(BodyRead::Missing) => {
             // The server listed this UID in UID SEARCH ALL but returned no

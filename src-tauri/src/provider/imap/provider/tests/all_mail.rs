@@ -37,7 +37,7 @@ async fn all_mail_only_archives_are_ingested_without_a_synthetic_label_or_duplic
         let mb = Arc::new(Mutex::new(mb));
         let (provider, store) = provider_with(mb.clone());
         let db = store.database();
-        sync_n(&provider, db.as_ref(), 1).await;
+        sync_n(&provider, db, 1).await;
         assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 2);
         assert_eq!(db.list_threads(Some("me@example.com")).unwrap().len(), 1);
         assert_eq!(
@@ -67,7 +67,7 @@ async fn all_mail_only_archives_are_ingested_without_a_synthetic_label_or_duplic
             "cached archived content is searchable without any server operation"
         );
         let before = store.generation().unwrap();
-        sync_n(&provider, db.as_ref(), 1).await;
+        sync_n(&provider, db, 1).await;
         assert_eq!(
             store.generation().unwrap(),
             before,
@@ -108,7 +108,7 @@ async fn old_all_mail_hits_are_searchable_pinned_and_deduplicated_with_bounded_b
             &["\\Inbox"],
             "Fresh invoice",
         );
-        sync_n(&provider, db.as_ref(), 1).await;
+        sync_n(&provider, db, 1).await;
         assert_eq!(
             db.list_threads(Some("me@example.com")).unwrap().len(),
             1,
@@ -129,7 +129,7 @@ async fn old_all_mail_hits_are_searchable_pinned_and_deduplicated_with_bounded_b
             store.pinned_uids("All Mail", 2).unwrap().contains(&1),
             "old out-of-window mail remains available after search"
         );
-        sync_n(&provider, db.as_ref(), 1).await;
+        sync_n(&provider, db, 1).await;
         assert!(store
             .location_message_id("All Mail", 2, 1)
             .unwrap()
@@ -212,7 +212,7 @@ async fn native_all_mail_membership_includes_unsynced_user_labels_and_filters_sy
         .flags
         .clear();
     let (provider, store) = provider_with(Arc::new(Mutex::new(mb)));
-    sync_n(&provider, store.database().as_ref(), 1).await;
+    sync_n(&provider, store.database(), 1).await;
     let thread = store.thread_ids_in_mailbox("All Mail").unwrap()[0].clone();
     let labels = provider.fetch_thread(&thread).await.unwrap()[0]
         .label_ids
@@ -239,7 +239,7 @@ async fn inbox_membership_learned_through_all_mail_survives_inbox_reconciliation
         "Known through All Mail",
     );
     let (provider, store) = provider_with(Arc::new(Mutex::new(mb)));
-    sync_n(&provider, store.database().as_ref(), 1).await;
+    sync_n(&provider, store.database(), 1).await;
     assert!(store.locations_in_mailbox("INBOX").unwrap().is_empty());
     assert_eq!(provider.list_inbox(None).await.unwrap().thread_ids.len(), 1);
     assert_eq!(

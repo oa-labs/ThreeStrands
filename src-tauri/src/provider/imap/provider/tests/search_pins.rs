@@ -108,7 +108,7 @@ async fn an_acquired_old_uid_survives_sweeps_window_shifts_and_flag_changes() {
     // 1) A full sweep (normal sync) — uid 1 is out of window but pinned,
     // so it is NOT evicted. (The window-1 sweep also acquires the newest
     // in-window UID, so the count grows; assert uid 1 specifically.)
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -127,7 +127,7 @@ async fn an_acquired_old_uid_survives_sweeps_window_shifts_and_flag_changes() {
         .lock()
         .unwrap()
         .add_to("Archive", 50, &["\\Seen"], &message("<a4@x>", "Newest", ""));
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -140,7 +140,7 @@ async fn an_acquired_old_uid_survives_sweeps_window_shifts_and_flag_changes() {
     );
 
     // 3) A cadence-gated no-op poll (nothing changed): uid 1 still there.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -167,7 +167,7 @@ async fn an_acquired_old_uid_survives_sweeps_window_shifts_and_flag_changes() {
         1_700_000_000 + crate::provider::imap::policy::FOLDER_SWEEP_INTERVAL_SECS + 1,
         Ordering::Relaxed,
     );
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let flags: Vec<String> = {
@@ -215,7 +215,7 @@ async fn a_pinned_uid_is_removed_when_the_server_expunges_it() {
         .folder("Archive", 50)
         .messages
         .retain(|m| m.uid != 1);
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -261,7 +261,7 @@ async fn pins_drop_on_a_uidvalidity_reset() {
         folder.messages.clear();
         mb.add_to("Archive", 77, &["\\Seen"], &message("<b1@x>", "Fresh", ""));
     }
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -287,7 +287,7 @@ async fn acquiring_an_already_local_uid_is_idempotent_and_pins_it() {
     let db = store.database();
 
     // Normal sync ingests uid 1 (in window).
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(store.locations_in_mailbox("Archive").unwrap().len(), 1);
@@ -661,7 +661,7 @@ async fn pin_ttl_releases_at_the_boundary_and_reacquire_refreshes_it() {
         1_700_000_000 + crate::provider::imap::policy::SEARCH_PIN_TTL - 1,
         Ordering::Relaxed,
     );
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -681,7 +681,7 @@ async fn pin_ttl_releases_at_the_boundary_and_reacquire_refreshes_it() {
         1_700_000_000 + crate::provider::imap::policy::SEARCH_PIN_TTL,
         Ordering::Relaxed,
     );
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -718,7 +718,7 @@ async fn pin_ttl_releases_at_the_boundary_and_reacquire_refreshes_it() {
         t2 + crate::provider::imap::policy::SEARCH_PIN_TTL - 1,
         Ordering::Relaxed,
     );
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -841,9 +841,7 @@ mod live {
         // Two syncs: the pinned out-of-window hit must survive both,
         // as a LOCATION (not just a pin row).
         for _ in 0..2 {
-            crate::sync::sync_with(db.as_ref(), USER, &provider)
-                .await
-                .unwrap();
+            crate::sync::sync_with(db, USER, &provider).await.unwrap();
             assert!(
                 store
                     .locations_in_mailbox(&target.mailbox)
@@ -913,9 +911,7 @@ mod live {
         // `search` already logged out + dropped its session, so the two
         // syncs below cannot deadlock on the account's two-lease cap.
         for _ in 0..2 {
-            crate::sync::sync_with(db.as_ref(), USER, &provider)
-                .await
-                .unwrap();
+            crate::sync::sync_with(db, USER, &provider).await.unwrap();
         }
         assert!(
             provider.fetch_thread(&hit).await.is_ok(),

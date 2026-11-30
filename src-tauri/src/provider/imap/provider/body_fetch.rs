@@ -3,8 +3,8 @@
 
 use async_trait::async_trait;
 
-use crate::mime::RawMessage;
 use crate::provider::{MailFetch, ProviderError, ProviderResult};
+use crate::{mail_work, mime::RawMessage};
 
 use crate::provider::imap::fetch::SessionBodyFetcher;
 use crate::provider::imap::labels::merge_label_sets;
@@ -30,7 +30,7 @@ impl ImapProvider {
             return Ok(None);
         }
         // Best live location: prefer INBOX, then Sent, then any other mailbox.
-        let plan = self.build_sync_plan()?;
+        let plan = self.sync_plan().await?;
         let rank = |mailbox: &str| -> u8 {
             if mailbox.eq_ignore_ascii_case(INBOX) {
                 0
@@ -60,12 +60,27 @@ impl ImapProvider {
         let mut fetcher = SessionBodyFetcher { session };
         use crate::provider::imap::fetch::BodyFetcher;
         let raw = fetcher.fetch_raw_body(location.uid as u32).await?;
-        if let Some(ref bytes) = raw {
-            self.cache
-                .put(message_id, bytes, (self.now)())
-                .map_err(db_err)?;
-        }
-        Ok(raw)
+        let Some(raw) = raw else { return Ok(None) };
+        let cache = self.cache.clone();
+        let id = message_id.to_owned();
+        let now = (self.now)();
+        mail_work::run(move || {
+            cache.put(&id, &raw, now).map_err(db_err)?;
+            Ok(Some(raw))
+        })
+        .await
+    }
+
+    pub(super) async fn cached_body(&self, message_id: &str) -> ProviderResult<Option<Vec<u8>>> {
+        let cache = self.cache.clone();
+        let id = message_id.to_owned();
+        mail_work::run(move || {
+            cache
+                .get(&id)
+                .map(|body| body.map(|cached| cached.raw))
+                .map_err(db_err)
+        })
+        .await
     }
 }
 
@@ -76,7 +91,7 @@ impl MailFetch for ImapProvider {
         if locations.is_empty() {
             return Err(ProviderError::NotFound);
         }
-        let plan = self.build_sync_plan()?;
+        let plan = self.sync_plan().await?;
         let mut per_copy: Vec<Vec<String>> = locations
             .iter()
             .map(|location| {
@@ -117,8 +132,8 @@ impl MailFetch for ImapProvider {
             per_copy.push(thread_dynamic);
         }
         let label_ids = merge_label_sets(&per_copy);
-        let raw = match self.cache.get(id).map_err(db_err)? {
-            Some(cached) => cached.raw,
+        let raw = match self.cached_body(id).await? {
+            Some(raw) => raw,
             None => {
                 let mut session = self.open_session().await?;
                 let fetched = self.fetch_body_from_server(session.as_mut(), id).await;
@@ -126,7 +141,9 @@ impl MailFetch for ImapProvider {
                 fetched?.ok_or(ProviderError::NotFound)?
             }
         };
-        let mut message = to_raw_message(&raw, id, label_ids)?;
+        let message_id = id.to_owned();
+        let mut message =
+            mail_work::run(move || to_raw_message(&raw, &message_id, label_ids)).await?;
         if let Some(thread) = self.store.thread_of_message(id).map_err(db_err)? {
             message.thread_id = self.store.resolve_thread_alias(&thread).map_err(db_err)?;
         }
@@ -135,8 +152,8 @@ impl MailFetch for ImapProvider {
 
     async fn attachment_bytes(&self, message: &str, handle: &str) -> ProviderResult<Vec<u8>> {
         // Re-slice the attachment out of the cached raw bytes by MIME section.
-        let raw = match self.cache.get(message).map_err(db_err)? {
-            Some(cached) => cached.raw,
+        let raw = match self.cached_body(message).await? {
+            Some(raw) => raw,
             None => {
                 let mut session = self.open_session().await?;
                 let fetched = self.fetch_body_from_server(session.as_mut(), message).await;
@@ -144,6 +161,10 @@ impl MailFetch for ImapProvider {
                 fetched?.ok_or(ProviderError::NotFound)?
             }
         };
-        attachment_bytes_from_raw(&raw, handle)?.ok_or(ProviderError::NotFound)
+        let handle = handle.to_owned();
+        mail_work::run(move || {
+            attachment_bytes_from_raw(&raw, &handle)?.ok_or(ProviderError::NotFound)
+        })
+        .await
     }
 }

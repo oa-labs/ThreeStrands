@@ -37,6 +37,7 @@ mod ipfs_transport;
 mod launch_args;
 mod limits;
 mod mail_links;
+mod mail_work;
 mod meeting_excerpt;
 mod meeting_follow_through;
 mod meeting_policy;

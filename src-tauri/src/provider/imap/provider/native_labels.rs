@@ -836,7 +836,7 @@ impl ImapProvider {
                 }
                 // Per-message verified commits make partial batches and lost
                 // STORE replies safe to retry without repeating destructive work.
-                self.store.commit_sync_round(&round).map_err(db_err)?;
+                self.commit_sync_round(round).await?;
             }
             Ok(())
         }.await;

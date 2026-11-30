@@ -523,7 +523,7 @@ fn provider_with_database(
         force_user_folders: None,
         folder_rounds_per_poll_override: None,
         search_deadline_override: None,
-        thread_state_loads: std::sync::atomic::AtomicUsize::new(0),
+        thread_state_loads: Default::default(),
     };
     (provider, store)
 }
@@ -569,13 +569,9 @@ async fn initial_full_sync_ingests_inbox_threads_through_the_engine() {
 
     // Drive the real engine loop. `sync_with` needs a Database handle; the
     // provider carries its own store over the same in-memory db.
-    let changed = crate::sync::sync_with(
-        provider.store.database().as_ref(),
-        "me@example.com",
-        &provider,
-    )
-    .await
-    .unwrap();
+    let changed = crate::sync::sync_with(provider.store.database(), "me@example.com", &provider)
+        .await
+        .unwrap();
     assert!(changed, "a full sync reports a change");
 
     // Two INBOX threads are now listed from the local store.
@@ -602,7 +598,7 @@ async fn a_second_poll_sees_new_mail_a_flag_change_and_a_deletion() {
     let db = provider.store.database().clone();
 
     // First sync establishes the cursor and ingests both.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(&db, "me@example.com", &provider)
         .await
         .unwrap();
     let cursor_after_first = db.cursor("me@example.com").unwrap().unwrap();
@@ -618,7 +614,7 @@ async fn a_second_poll_sees_new_mail_a_flag_change_and_a_deletion() {
     }
 
     // Second sync ingests the delta.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(&db, "me@example.com", &provider)
         .await
         .unwrap();
     let cursor_after_second = db.cursor("me@example.com").unwrap().unwrap();
@@ -950,7 +946,7 @@ async fn an_uncoded_no_during_a_body_fetch_keeps_the_thread_instead_of_deleting_
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let message_id = store.locations_in_mailbox("Trash").unwrap()[0]
@@ -1505,7 +1501,7 @@ async fn merged_threads_ingest_atomically_and_replay_through_the_engine() {
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let previous_cursor = db.cursor("me@example.com").unwrap().unwrap();
@@ -1514,7 +1510,7 @@ async fn merged_threads_ingest_atomically_and_replay_through_the_engine() {
         &[],
         &message("<c@x>", "Link", "References: <a@x> <b@x>\r\n"),
     );
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let threads = db.list_all_mail(Some("me@example.com")).unwrap();
@@ -1529,7 +1525,7 @@ async fn merged_threads_ingest_atomically_and_replay_through_the_engine() {
         Ok(())
     })
     .unwrap();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
@@ -1539,7 +1535,7 @@ async fn merged_threads_ingest_atomically_and_replay_through_the_engine() {
         .lock()
         .unwrap()
         .add(&[], &message("<d@x>", "Reply", "In-Reply-To: <b@x>\r\n"));
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
@@ -2162,7 +2158,7 @@ async fn a_hot_inbox_message_moved_to_trash_becomes_trash_and_is_rejournaled() {
     let db = store.database();
 
     // First sync: m1 is in INBOX, hot, ingested.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let threads = provider.list_inbox(None).await.unwrap();
@@ -2181,7 +2177,7 @@ async fn a_hot_inbox_message_moved_to_trash_becomes_trash_and_is_rejournaled() {
         mb.inbox().messages.retain(|m| m.uid != 1);
         mb.add_to("Trash", 50, &["\\Seen"], &message("<m1@x>", "Hello", ""));
     }
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -2209,7 +2205,7 @@ async fn an_index_mailbox_merge_inherits_hotness_and_keeps_reporting_changes() {
         let mailbox = Arc::new(Mutex::new(mb));
         let (provider, store) = provider_with(mailbox.clone());
         let db = store.database();
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         let cold_id = store.locations_in_mailbox(folder).unwrap()[0]
@@ -2222,7 +2218,7 @@ async fn an_index_mailbox_merge_inherits_hotness_and_keeps_reporting_changes() {
             .lock()
             .unwrap()
             .add(&["\\Seen"], &message("<hot@x>", "Hot", ""));
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         let hot_id = store.locations_in_mailbox("INBOX").unwrap()[0]
@@ -2238,7 +2234,7 @@ async fn an_index_mailbox_merge_inherits_hotness_and_keeps_reporting_changes() {
             &["\\Seen"],
             &message("<link@x>", "Link", "References: <cold@x> <hot@x>\r\n"),
         );
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         assert_eq!(store.resolve_thread_alias(&old_hot).unwrap(), survivor);
@@ -2265,7 +2261,7 @@ async fn an_index_mailbox_merge_inherits_hotness_and_keeps_reporting_changes() {
         let after_merge = store.generation().unwrap();
         mailbox.lock().unwrap().inbox().messages[0].flags =
             vec!["\\Seen".into(), "\\Flagged".into()];
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         assert!(
@@ -2300,7 +2296,7 @@ async fn a_never_hot_trash_only_thread_is_recorded_but_not_journaled() {
     let (provider, store) = provider_with(mailbox);
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -2338,7 +2334,7 @@ async fn a_never_hot_junk_only_thread_is_recorded_with_the_spam_label() {
     let (provider, store) = provider_with(mailbox);
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let junk = store.locations_in_mailbox("Junk").unwrap();
@@ -2380,7 +2376,7 @@ async fn cadence_gating_skips_an_unchanged_folder_until_the_sweep_is_due() {
     let db = store.database();
 
     // First sync sweeps Trash once (counts: 1 search).
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let after_first = mailbox.lock().unwrap().counts("Trash").0;
@@ -2388,7 +2384,7 @@ async fn cadence_gating_skips_an_unchanged_folder_until_the_sweep_is_due() {
 
     // Second poll, counters unchanged and not sweep-due: NO new Trash
     // SEARCH is issued.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -2406,7 +2402,7 @@ async fn cadence_gating_skips_an_unchanged_folder_until_the_sweep_is_due() {
         1_700_000_000 + super::super::policy::FOLDER_SWEEP_INTERVAL_SECS + 1,
         Ordering::SeqCst,
     );
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -2433,7 +2429,7 @@ async fn a_uidvalidity_reset_in_trash_only_drops_trash_locations() {
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(store.locations_in_mailbox("INBOX").unwrap().len(), 1);
@@ -2448,7 +2444,7 @@ async fn a_uidvalidity_reset_in_trash_only_drops_trash_locations() {
         trash.messages.clear();
         trash.add_sized(&["\\Seen"], &message("<t2@x>", "FreshTrash", ""), None);
     }
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -2486,7 +2482,7 @@ async fn all_mail_is_synced_with_system_folders_while_drafts_stay_separate() {
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -2524,7 +2520,7 @@ async fn a_failing_folder_does_not_wedge_inbox_sync() {
     let db = store.database();
 
     // Initial sync succeeds and INBOX mail is ingested despite Trash failing.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .expect("a broken folder must not fail the sync");
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
@@ -2534,7 +2530,7 @@ async fn a_failing_folder_does_not_wedge_inbox_sync() {
         .lock()
         .unwrap()
         .add(&["\\Seen"], &message("<i2@x>", "Second", ""));
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .expect("still not wedged");
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 2);
@@ -2549,7 +2545,7 @@ async fn a_failing_folder_does_not_wedge_inbox_sync() {
         .lock()
         .unwrap()
         .add_to("Trash", 50, &["\\Seen"], &message("<t1@x>", "Trashed", ""));
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(store.locations_in_mailbox("Trash").unwrap().len(), 1);
@@ -2566,7 +2562,7 @@ async fn idle_polls_with_folders_present_do_not_bump_the_generation() {
     let (provider, store) = provider_with(mailbox);
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let generation_after_first = store.generation().unwrap();
@@ -2575,7 +2571,7 @@ async fn idle_polls_with_folders_present_do_not_bump_the_generation() {
         .load(std::sync::atomic::Ordering::Relaxed);
 
     // An idle re-sync: nothing changed anywhere.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -2609,7 +2605,7 @@ fn seed_sent(mb: &mut FakeMailbox, uidvalidity: u32, n: usize) {
 }
 
 /// Run one baseline + `polls` extra polls through the engine.
-async fn sync_n(provider: &ImapProvider, db: &crate::db::Database, polls: usize) {
+async fn sync_n(provider: &ImapProvider, db: &Arc<crate::db::Database>, polls: usize) {
     for _ in 0..=polls {
         crate::sync::sync_with(db, "me@example.com", provider)
             .await
@@ -2634,7 +2630,7 @@ async fn the_same_message_in_inbox_and_sent_is_one_message_with_both_labels() {
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
 
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
 
     // One stable id with two locations (INBOX + Sent).
     let inbox = store.locations_in_mailbox("INBOX").unwrap();
@@ -2688,7 +2684,7 @@ async fn sent_is_acquired_in_newest_first_chunks_over_several_polls() {
     // `sync_with` until the backfill marker clears.
     let mut last_len = 0usize;
     for _ in 0..10 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         let uids = sent_uids(&store);
@@ -2771,7 +2767,7 @@ async fn a_failure_mid_sent_chunk_loses_nothing_and_acquires_nothing_twice() {
     let db = store.database();
     // The folder failure is swallowed by refresh_all_with (not INBOX), so
     // the poll still succeeds overall.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -2790,7 +2786,7 @@ async fn a_failure_mid_sent_chunk_loses_nothing_and_acquires_nothing_twice() {
         let mut guard = mailbox.lock().unwrap();
         guard.folder("Sent", 90).fail_after_body_fetches = None;
     }
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -2821,7 +2817,7 @@ async fn cadence_does_not_skip_sent_while_backfill_pending_then_resumes() {
 
     // Baseline leaves the backfill pending (not all 4 acquired yet with a
     // budget of 1 across baseline's two internal rounds).
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -2837,7 +2833,7 @@ async fn cadence_does_not_skip_sent_while_backfill_pending_then_resumes() {
         if sent_marker(&store).is_none() {
             break;
         }
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         let searches = mailbox.lock().unwrap().counts("Sent").0;
@@ -2852,7 +2848,7 @@ async fn cadence_does_not_skip_sent_while_backfill_pending_then_resumes() {
 
     // Now complete, counters unchanged, not sweep-due => Sent is SKIPPED.
     let before_skip = mailbox.lock().unwrap().counts("Sent").0;
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -2880,7 +2876,7 @@ async fn sent_does_not_evict_aged_out_messages_but_trash_does() {
     provider.folder_window_override = Some(2);
     let db = store.database();
 
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, db, 2).await;
     assert_eq!(sent_uids(&store), vec![1, 2], "both Sent acquired");
     assert_eq!(store.locations_in_mailbox("Trash").unwrap().len(), 2);
 
@@ -2891,7 +2887,7 @@ async fn sent_does_not_evict_aged_out_messages_but_trash_does() {
         g.add_to("Sent", 90, &["\\Seen"], &message("<s3@x>", "S3", "")); // Sent UID 3
         g.add_to("Trash", 50, &["\\Seen"], &message("<t3@x>", "T3", "")); // Trash UID 3
     }
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, db, 2).await;
 
     // Sent keeps UID 1 (non-evicting acquisition bound): all three held.
     assert_eq!(
@@ -2917,7 +2913,7 @@ async fn sent_does_not_evict_aged_out_messages_but_trash_does() {
         let mut g = mailbox.lock().unwrap();
         g.folder("Sent", 90).messages.retain(|m| m.uid != 2);
     }
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, db, 2).await;
     assert!(
         !sent_uids(&store).contains(&2),
         "an expunged Sent message is deleted"
@@ -2934,7 +2930,7 @@ async fn a_sent_copy_is_never_unread_even_without_seen() {
     let (provider, store) = provider_with(mailbox);
     let db = store.database();
 
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     let sent = store.locations_in_mailbox("Sent").unwrap();
     assert_eq!(sent.len(), 1);
     let thread = store
@@ -2961,7 +2957,7 @@ async fn a_uidvalidity_reset_in_sent_only_drops_sent_locations() {
     provider.sent_round_budget = Some(10);
     let db = store.database();
 
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     assert_eq!(store.locations_in_mailbox("INBOX").unwrap().len(), 1);
     assert_eq!(sent_uids(&store), vec![1, 2]);
     let inbox_thread = {
@@ -2981,7 +2977,7 @@ async fn a_uidvalidity_reset_in_sent_only_drops_sent_locations() {
         sent.messages.clear();
         sent.add_sized(&["\\Seen"], &message("<s9@x>", "Fresh", ""), None);
     }
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, db, 2).await;
 
     // INBOX untouched; its thread mapping preserved.
     assert_eq!(
@@ -3024,7 +3020,7 @@ async fn catalog_refresh_notices_a_new_mailbox_without_clobbering_counters() {
     provider.now = || CLOCK_H.load(Ordering::SeqCst);
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     // Only INBOX in the catalog so far.
@@ -3061,7 +3057,7 @@ async fn catalog_refresh_notices_a_new_mailbox_without_clobbering_counters() {
     );
 
     // Re-run with a due catalog refresh.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -3107,7 +3103,7 @@ async fn catalog_refresh_failure_does_not_abort_and_noselect_is_skipped() {
     let db = store.database();
 
     // The poll succeeds and INBOX mail is ingested despite the LIST error.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .expect("a failing catalog LIST must not abort the poll");
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
@@ -3122,7 +3118,7 @@ async fn catalog_refresh_failure_does_not_abort_and_noselect_is_skipped() {
         1_700_000_000 + super::super::policy::FOLDER_SWEEP_INTERVAL_SECS + 1,
         Ordering::SeqCst,
     );
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let names: Vec<String> = store
@@ -3160,7 +3156,7 @@ async fn a_sent_first_reply_merges_with_a_later_inbox_parent_into_one_thread() {
     provider.sent_round_budget = Some(10);
     let db = store.database();
 
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     // The reply made its thread hot (Sent location) and is one thread.
     let sent = store.locations_in_mailbox("Sent").unwrap();
     let reply_thread = store
@@ -3177,7 +3173,7 @@ async fn a_sent_first_reply_merges_with_a_later_inbox_parent_into_one_thread() {
         let mut g = mailbox.lock().unwrap();
         g.add(&["\\Seen"], &message("<parent@x>", "Hi", ""));
     }
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
 
     // Exactly ONE local thread remains; both messages are in it.
     let rows = store.all_message_threads().unwrap();
@@ -3303,7 +3299,7 @@ async fn sent_only_threads_acquired_at_baseline_reach_the_engine() {
     provider.sent_round_budget = Some(10);
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -3312,7 +3308,7 @@ async fn sent_only_threads_acquired_at_baseline_reach_the_engine() {
         "the INBOX thread AND the Sent-only thread are ingested by the first sync"
     );
     // And nothing is lost or duplicated by the next pass.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 2);
@@ -3336,17 +3332,17 @@ async fn sent_baseline_crash_before_engine_recovery_is_saved_replays_acquired_ma
     // state and the fake server across the simulated process restart.
     let provider = ImapProvider {
         cache: BodyCache::new(store.clone()),
-        thread_state_loads: std::sync::atomic::AtomicUsize::new(0),
+        thread_state_loads: Default::default(),
         ..provider
     };
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     assert_eq!(
         db.list_all_mail(Some("me@example.com")).unwrap().len(),
         3,
         "every previously acquired chunk reaches the engine on recovery"
     );
     let generation = store.generation().unwrap();
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, db, 2).await;
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 3);
     assert_eq!(
         store.generation().unwrap(),
@@ -3383,7 +3379,7 @@ async fn baseline_replay_survives_journal_pruning_and_excludes_cold_threads() {
         store.generation().unwrap()
     ));
 
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
     assert!(
         db.list_trash(Some("me@example.com")).unwrap().is_empty(),
@@ -3398,7 +3394,7 @@ async fn baseline_replays_deletions_of_previously_hot_sent_threads() {
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
     mailbox.lock().unwrap().folder("Sent", 90).messages.clear();
     // The provider commits the expunge; the engine does not consume it.
@@ -3413,7 +3409,7 @@ async fn baseline_replays_deletions_of_previously_hot_sent_threads() {
     db.clear_cursor("me@example.com").unwrap();
     let mut deleted = false;
     for _ in 0..8 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         if db.list_all_mail(Some("me@example.com")).unwrap().is_empty() {
@@ -3435,12 +3431,12 @@ async fn retained_sent_flags_are_synced_outside_the_acquisition_window() {
     let (mut provider, store) = provider_with(mailbox.clone());
     provider.folder_window_override = Some(2);
     let db = store.database();
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     mailbox
         .lock()
         .unwrap()
         .add_to("Sent", 90, &["\\Seen"], &message("<s3@x>", "New", ""));
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     assert_eq!(
         sent_uids(&store),
         vec![1, 2, 3],
@@ -3459,7 +3455,7 @@ async fn retained_sent_flags_are_synced_outside_the_acquisition_window() {
         vec!["\\Seen".into(), "\\Flagged".into()];
     // Unchanged EXISTS/UIDNEXT: the periodic sweep must discover the flag.
     provider.now = || 1_700_000_000 + policy::FOLDER_SWEEP_INTERVAL_SECS;
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     let old = store
         .locations_in_mailbox("Sent")
         .unwrap()
@@ -3501,14 +3497,14 @@ async fn idle_polls_with_sent_complete_do_not_bump_the_generation() {
     provider.sent_round_budget = Some(10);
     let db = store.database();
 
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     assert!(sent_marker(&store).is_none(), "backfill complete");
     let generation = store.generation().unwrap();
     let loads = provider
         .thread_state_loads
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -3576,7 +3572,7 @@ async fn a_hot_inbox_message_moved_to_archive_survives_without_an_inbox_label() 
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let threads = provider.list_inbox(None).await.unwrap();
@@ -3591,7 +3587,7 @@ async fn a_hot_inbox_message_moved_to_archive_survives_without_an_inbox_label() 
         mb.inbox().messages.retain(|m| m.uid != 1);
         mb.add_to("Archive", 95, &["\\Seen"], &message("<m1@x>", "Hello", ""));
     }
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -3629,7 +3625,7 @@ async fn a_move_into_an_unswept_mailbox_survives_the_grace_then_recovers() {
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let thread_id = provider.list_inbox(None).await.unwrap().thread_ids[0].clone();
@@ -3646,7 +3642,7 @@ async fn a_move_into_an_unswept_mailbox_survives_the_grace_then_recovers() {
     }
     // Poll: INBOX location gone, Archive EXAMINE fails so the destination
     // is not seen -> the hot thread has zero locations. The grace keeps it.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(store.locations_in_mailbox("INBOX").unwrap().is_empty());
@@ -3663,7 +3659,7 @@ async fn a_move_into_an_unswept_mailbox_survives_the_grace_then_recovers() {
 
     // The destination recovers: Archive is examinable again.
     mailbox.lock().unwrap().folder("Archive", 95).examine_fails = false;
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -3698,7 +3694,7 @@ async fn a_true_expunge_keeps_the_thread_for_the_grace_then_deletes_it() {
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
@@ -3708,7 +3704,7 @@ async fn a_true_expunge_keeps_the_thread_for_the_grace_then_deletes_it() {
 
     // First poll after the expunge: the thread has zero locations and is
     // hot, so the grace keeps it (NOT deleted yet).
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(
@@ -3720,13 +3716,13 @@ async fn a_true_expunge_keeps_the_thread_for_the_grace_then_deletes_it() {
 
     // An idle poll during the grace (nothing changed) does not bump the
     // generation.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     // Keep polling until the thread is finally deleted once the grace is spent.
     let mut deleted = false;
     for _ in 0..8 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         if db.list_all_mail(Some("me@example.com")).unwrap().is_empty() {
@@ -3758,7 +3754,7 @@ async fn a_failing_folder_blocks_the_coverage_epoch_and_the_grace() {
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
@@ -3770,7 +3766,7 @@ async fn a_failing_folder_blocks_the_coverage_epoch_and_the_grace() {
     // Many polls, but Trash keeps failing so the coverage epoch cannot
     // advance and the grace never progresses: the thread is NOT deleted.
     for _ in 0..6 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -3789,7 +3785,7 @@ async fn a_failing_folder_blocks_the_coverage_epoch_and_the_grace() {
     mailbox.lock().unwrap().folder("Trash", 50).examine_fails = false;
     let mut deleted = false;
     for _ in 0..8 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         if db.list_all_mail(Some("me@example.com")).unwrap().is_empty() {
@@ -3830,7 +3826,7 @@ async fn archive_evicts_at_a_tiny_window_while_sent_does_not() {
     provider.folder_window_override = Some(2); // tiny window for both
     let db = store.database();
 
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, db, 2).await;
     let archive_uids = |s: &ImapStateStore| {
         let mut u: Vec<i64> = s
             .locations_in_mailbox("Archive")
@@ -3850,7 +3846,7 @@ async fn archive_evicts_at_a_tiny_window_while_sent_does_not() {
         g.add_to("Archive", 95, &["\\Seen"], &message("<a3@x>", "A3", ""));
         g.add_to("Sent", 90, &["\\Seen"], &message("<s3@x>", "S3", ""));
     }
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, db, 2).await;
 
     // Archive EVICTS the aged-out UID 1 (sliding window); Sent keeps it.
     assert_eq!(
@@ -3929,7 +3925,7 @@ async fn fairness_every_injected_folder_is_scheduled_within_ceil_n_over_budget_p
             .collect(),
     );
     let db = store.database();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .expect("injected synthetic candidates must not wedge the walk");
     assert_eq!(
@@ -3973,7 +3969,7 @@ async fn coverage_epoch_advances_across_polls_and_grace_eventually_deletes() {
 
     // Baseline + one poll. With a budget of 1 and two user folders, no
     // single poll covers both — the epoch must still advance across polls.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
@@ -3988,7 +3984,7 @@ async fn coverage_epoch_advances_across_polls_and_grace_eventually_deletes() {
     // linger forever — this loop would never see the deletion.
     let mut deleted = false;
     for _ in 0..12 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         if db.list_all_mail(Some("me@example.com")).unwrap().is_empty() {
@@ -4027,7 +4023,7 @@ async fn a_failing_folder_blocks_epoch_advance_until_it_recovers() {
     provider.folder_rounds_per_poll_override = Some(1);
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let epoch_before = store.complete_walks().unwrap();
@@ -4039,7 +4035,7 @@ async fn a_failing_folder_blocks_epoch_advance_until_it_recovers() {
     // (Archive is never visited in the current epoch) and nothing is
     // deleted early.
     for _ in 0..10 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4058,7 +4054,7 @@ async fn a_failing_folder_blocks_epoch_advance_until_it_recovers() {
     mailbox.lock().unwrap().folder("Archive", 95).examine_fails = false;
     let mut deleted = false;
     for _ in 0..12 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         if db.list_all_mail(Some("me@example.com")).unwrap().is_empty() {
@@ -4092,12 +4088,12 @@ async fn partial_coverage_polls_do_not_bump_the_generation() {
     let db = store.database();
 
     // Baseline brings everything in and settles.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     // Let it reach a steady state where nothing content-changes.
     for _ in 0..4 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4111,7 +4107,7 @@ async fn partial_coverage_polls_do_not_bump_the_generation() {
     // so the generation must not move and the threader is not rebuilt —
     // whether or not a given poll happens to complete a coverage epoch.
     for _ in 0..4 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         assert_eq!(
@@ -4175,7 +4171,7 @@ async fn an_inbox_message_moved_into_a_user_folder_keeps_the_thread_with_a_folde
     let db = store.database();
 
     // Baseline: the message is in INBOX, hot.
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let mid = message_id_in(&store, "INBOX");
@@ -4205,7 +4201,7 @@ async fn an_inbox_message_moved_into_a_user_folder_keeps_the_thread_with_a_folde
     // Poll enough times to visit INBOX (sees the deletion) and the user
     // folder (sees the new copy) within the emptied-thread grace.
     for _ in 0..4 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4249,7 +4245,7 @@ async fn a_label_folder_copy_adds_lf_to_every_message_of_the_thread() {
     let db = store.database();
 
     for _ in 0..4 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4298,7 +4294,7 @@ async fn a_message_in_two_label_folders_gets_both_lf_labels() {
     let db = store.database();
 
     for _ in 0..5 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4328,7 +4324,7 @@ async fn a_user_folder_only_thread_is_recorded_but_never_hot() {
     let db = store.database();
 
     for _ in 0..4 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4367,7 +4363,7 @@ async fn list_labels_publishes_system_then_lf_then_folder_in_order() {
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -4422,7 +4418,7 @@ async fn many_real_user_folders_are_all_covered_and_the_epoch_advances() {
     provider.folder_rounds_per_poll_override = Some(1);
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert_eq!(db.list_all_mail(Some("me@example.com")).unwrap().len(), 1);
@@ -4435,7 +4431,7 @@ async fn many_real_user_folders_are_all_covered_and_the_epoch_advances() {
     // deleted only once the epoch machinery advances across polls.
     let mut deleted = false;
     for _ in 0..20 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         if db.list_all_mail(Some("me@example.com")).unwrap().is_empty() {
@@ -4479,7 +4475,7 @@ async fn a_vanished_mailbox_is_retired_and_stops_holding_the_epoch_open() {
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
 
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(!store
@@ -4499,7 +4495,7 @@ async fn a_vanished_mailbox_is_retired_and_stops_holding_the_epoch_open() {
         m.list_fails = true;
     }
     store.force_catalog_refresh_due_for_test();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -4519,7 +4515,7 @@ async fn a_vanished_mailbox_is_retired_and_stops_holding_the_epoch_open() {
         m.folders.remove("Clients/Acme");
     }
     store.force_catalog_refresh_due_for_test();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
 
@@ -4554,7 +4550,7 @@ async fn a_vanished_mailbox_is_retired_and_stops_holding_the_epoch_open() {
     // polls complete coverage over the REMAINING synced set.
     let epoch_before = store.complete_walks().unwrap();
     for _ in 0..3 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4576,7 +4572,7 @@ async fn a_vanished_mailbox_is_retired_and_stops_holding_the_epoch_open() {
     }
     store.force_catalog_refresh_due_for_test();
     for _ in 0..4 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4610,12 +4606,12 @@ async fn retiring_a_cold_only_mailbox_does_not_bump_the_generation() {
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     // Settle.
     for _ in 0..3 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4627,7 +4623,7 @@ async fn retiring_a_cold_only_mailbox_does_not_bump_the_generation() {
         m.folders.remove("Clients/Cold");
     }
     store.force_catalog_refresh_due_for_test();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     assert!(
@@ -4658,11 +4654,11 @@ async fn idle_polls_with_user_and_label_folders_are_stable() {
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     for _ in 0..4 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
     }
@@ -4671,7 +4667,7 @@ async fn idle_polls_with_user_and_label_folders_are_stable() {
         .thread_state_loads
         .load(std::sync::atomic::Ordering::Relaxed);
     for _ in 0..4 {
-        crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+        crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
         assert_eq!(
@@ -4696,12 +4692,12 @@ async fn expired_threads_do_not_rejournal_on_idle_polls() {
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     mailbox.lock().unwrap().inbox().messages.clear();
-    sync_n(&provider, db.as_ref(), 5).await;
+    sync_n(&provider, db, 5).await;
     assert!(db.list_all_mail(Some("me@example.com")).unwrap().is_empty());
     let before = store.generation().unwrap();
-    sync_n(&provider, db.as_ref(), 3).await;
+    sync_n(&provider, db, 3).await;
     assert_eq!(
         store.generation().unwrap(),
         before,
@@ -4720,9 +4716,9 @@ async fn mailbox_cap_does_not_block_coverage_forever() {
     let (mut provider, store) = provider_with(mailbox.clone());
     provider.folder_rounds_per_poll_override = Some(policy::MAX_SYNCED_MAILBOXES);
     let db = store.database();
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     mailbox.lock().unwrap().inbox().messages.clear();
-    sync_n(&provider, db.as_ref(), 5).await;
+    sync_n(&provider, db, 5).await;
     assert!(
         db.list_all_mail(Some("me@example.com")).unwrap().is_empty(),
         "capped-out folders must not make an actual expunge immortal; epoch={}",
@@ -4744,7 +4740,7 @@ async fn failed_folders_do_not_starve_healthy_folders() {
     );
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
-    sync_n(&provider, store.database().as_ref(), 5).await;
+    sync_n(&provider, store.database(), 5).await;
     assert_eq!(store.locations_in_mailbox("Z-healthy").unwrap().len(), 1);
     assert_eq!(
         store.complete_walks().unwrap(),
@@ -4759,10 +4755,10 @@ async fn failed_folders_do_not_starve_healthy_folders() {
     );
     let provider = ImapProvider {
         cache: BodyCache::new(store.clone()),
-        thread_state_loads: std::sync::atomic::AtomicUsize::new(0),
+        thread_state_loads: Default::default(),
         ..provider
     };
-    sync_n(&provider, store.database().as_ref(), 3).await;
+    sync_n(&provider, store.database(), 3).await;
     assert_eq!(
         store.locations_in_mailbox("Z-healthy").unwrap().len(),
         2,
@@ -4778,10 +4774,10 @@ async fn expiry_journal_survives_restart_before_engine_consumption() {
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     let thread = store.thread_ids_in_mailbox("INBOX").unwrap().pop().unwrap();
     mailbox.lock().unwrap().inbox().messages.clear();
-    sync_n(&provider, db.as_ref(), 1).await; // engine first observes emptiness
+    sync_n(&provider, db, 1).await; // engine first observes emptiness
     let cursor = SyncCursor::new(db.cursor("me@example.com").unwrap().unwrap());
     // Commit expiry and its acknowledgment without letting the engine
     // consume the journal or advance its cursor.
@@ -4801,12 +4797,12 @@ async fn expiry_journal_survives_restart_before_engine_consumption() {
     let generation = store.generation().unwrap();
     let provider = ImapProvider {
         cache: BodyCache::new(store.clone()),
-        thread_state_loads: std::sync::atomic::AtomicUsize::new(0),
+        thread_state_loads: Default::default(),
         ..provider
     };
-    sync_n(&provider, db.as_ref(), 1).await;
+    sync_n(&provider, db, 1).await;
     assert!(db.list_all_mail(Some("me@example.com")).unwrap().is_empty());
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, db, 2).await;
     assert_eq!(store.generation().unwrap(), generation);
 }
 
@@ -4856,7 +4852,7 @@ async fn snoozed_archive_locations_survive_the_window_and_release_on_cancellatio
     let (mut provider, store) = provider_with(mailbox.clone());
     provider.folder_window_override = Some(2);
     let db = store.database();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let provider_id = provider.list_inbox(None).await.unwrap().thread_ids[0].clone();
@@ -4878,7 +4874,7 @@ async fn snoozed_archive_locations_survive_the_window_and_release_on_cancellatio
             &message("<snoozed@x>", "Keep this conversation", ""),
         );
     }
-    sync_n(&provider, db.as_ref(), 2).await;
+    sync_n(&provider, db, 2).await;
     {
         let mut mb = mailbox.lock().unwrap();
         for index in 0..4 {
@@ -4890,7 +4886,7 @@ async fn snoozed_archive_locations_survive_the_window_and_release_on_cancellatio
             );
         }
     }
-    sync_n(&provider, db.as_ref(), 3).await;
+    sync_n(&provider, db, 3).await;
     assert_eq!(store.snoozed_uids("Archive", 95).unwrap(), vec![1]);
     assert!(store
         .locations_in_mailbox("Archive")
@@ -4918,7 +4914,7 @@ async fn snoozed_mail_recovers_by_message_reference_after_locations_are_lost() {
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox);
     let db = store.database();
-    crate::sync::sync_with(db.as_ref(), "me@example.com", &provider)
+    crate::sync::sync_with(db, "me@example.com", &provider)
         .await
         .unwrap();
     let provider_id = provider.list_inbox(None).await.unwrap().thread_ids[0].clone();

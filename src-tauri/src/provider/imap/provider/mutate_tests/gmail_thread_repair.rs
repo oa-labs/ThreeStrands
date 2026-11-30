@@ -4,7 +4,7 @@ use crate::models::CreateTaskRequest;
 const ACCOUNT: &str = "me@example.com";
 
 async fn sync(prov: &ImapProvider, store: &ImapStateStore) {
-    crate::sync::sync_with(store.database().as_ref(), ACCOUNT, prov)
+    crate::sync::sync_with(store.database(), ACCOUNT, prov)
         .await
         .unwrap();
 }
