@@ -1,8 +1,12 @@
 //! Bounded pool of read-only connections to the writer's WAL database.
 
-use super::{DatabaseError, DbResult};
+use super::{
+    lock_diagnostics::{Kind, LockRegistry},
+    DatabaseError, DbResult,
+};
 use rusqlite::{Connection, OpenFlags};
 use std::{
+    panic::Location,
     path::Path,
     sync::{Condvar, Mutex},
     time::Duration,
@@ -13,10 +17,11 @@ const READER_COUNT: usize = 4;
 pub(super) struct ReaderPool {
     idle: Mutex<Vec<Connection>>,
     available: Condvar,
+    locks: LockRegistry,
 }
 
 impl ReaderPool {
-    pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
+    pub(super) fn open(path: &Path, locks: LockRegistry) -> rusqlite::Result<Self> {
         let mut idle = Vec::with_capacity(READER_COUNT);
         for _ in 0..READER_COUNT {
             let connection = Connection::open_with_flags(
@@ -32,13 +37,16 @@ impl ReaderPool {
         Ok(Self {
             idle: Mutex::new(idle),
             available: Condvar::new(),
+            locks,
         })
     }
 
+    #[track_caller]
     pub(super) fn with_connection<R>(
         &self,
         work: impl FnOnce(&Connection) -> DbResult<R>,
     ) -> DbResult<R> {
+        let wait = self.locks.begin_wait(Kind::Reader, Location::caller());
         // The pool lock protects checkout and return only.
         let idle = self
             .idle
@@ -51,6 +59,7 @@ impl ReaderPool {
         let reader = ReaderLease {
             connection: idle.pop(),
             pool: self,
+            _hold: wait.acquired(),
         };
         drop(idle);
         work(
@@ -65,6 +74,7 @@ impl ReaderPool {
 struct ReaderLease<'a> {
     connection: Option<Connection>,
     pool: &'a ReaderPool,
+    _hold: super::lock_diagnostics::Hold,
 }
 
 impl Drop for ReaderLease<'_> {

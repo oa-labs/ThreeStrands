@@ -258,6 +258,61 @@ pub const JOURNAL_RETENTION_GENERATIONS: u64 = 1_000;
 /// SIZE lives here; how the sync routine walks the batches is its own concern.
 pub const UID_BATCH_SIZE: usize = 500;
 
+/// Cumulative advertised `RFC822.SIZE` budget (4 MiB) for one batched
+/// `UID FETCH <set> BODY.PEEK[]` request during sync. Bounds peak response
+/// memory while collapsing thousands of small-message RTTs.
+pub const BODY_BATCH_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum number of UIDs packed into one batched `UID FETCH <set> BODY.PEEK[]`
+/// request during sync. Caps per-response literal count and SQLite write batch
+/// size even when messages are tiny.
+pub const BODY_BATCH_MAX_MESSAGES: usize = 25;
+
+/// Partition a list of advertised message sizes (`RFC822.SIZE`) into index
+/// batches for `UID FETCH <set> BODY.PEEK[]`.
+///
+/// Messages with known small/medium size (`1..=max_bytes`) are packed in order
+/// up to `max_messages` UIDs and `max_bytes` cumulative advertised bytes per
+/// batch. Unknown (`0`, e.g. omitted `RFC822.SIZE`) and large (`> max_bytes`)
+/// messages are placed in solo 1-UID batches at the end so an unknown-size or
+/// multi-megabyte message cannot bloat a multi-message response or block small
+/// messages behind it.
+pub fn plan_body_batches(
+    sizes: &[usize],
+    max_bytes: usize,
+    max_messages: usize,
+) -> Vec<Vec<usize>> {
+    let max_messages = max_messages.max(1);
+    let mut batches: Vec<Vec<usize>> = Vec::new();
+    let mut solo: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut current_bytes: usize = 0;
+
+    for (index, &size) in sizes.iter().enumerate() {
+        if size == 0 || size > max_bytes {
+            solo.push(vec![index]);
+            continue;
+        }
+        if !current.is_empty()
+            && (current.len() >= max_messages
+                || current_bytes
+                    .checked_add(size)
+                    .is_none_or(|total| total > max_bytes))
+        {
+            batches.push(std::mem::take(&mut current));
+            current_bytes = 0;
+        }
+        current.push(index);
+        current_bytes = current_bytes.saturating_add(size);
+    }
+
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches.extend(solo);
+    batches
+}
+
 /// The upgrade rechecks old UIDs separately from normal Inbox/Sent acquisition.
 /// Bound each poll's extra round trips and release the sync gate on slow mailboxes.
 pub(crate) const GMAIL_THREAD_REPAIR_PROBES: usize = 128;
@@ -2474,6 +2529,61 @@ mod tests {
         assert!(!expired(pinned_at - 5));
         // An extreme clock value saturates instead of overflowing.
         assert_eq!(search_pin_cutoff(i64::MIN), i64::MIN);
+    }
+
+    #[test]
+    fn plan_body_batches_respects_count_size_unknown_and_large_boundaries() {
+        // Empty input produces no batches.
+        assert!(plan_body_batches(&[], BODY_BATCH_MAX_BYTES, BODY_BATCH_MAX_MESSAGES).is_empty());
+
+        // Count boundary: exact max_messages fits in 1 batch; +1 splits.
+        let exact_count = vec![1024; BODY_BATCH_MAX_MESSAGES];
+        let batches =
+            plan_body_batches(&exact_count, BODY_BATCH_MAX_BYTES, BODY_BATCH_MAX_MESSAGES);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].len(), BODY_BATCH_MAX_MESSAGES);
+
+        let over_count = vec![1024; BODY_BATCH_MAX_MESSAGES + 1];
+        let batches = plan_body_batches(&over_count, BODY_BATCH_MAX_BYTES, BODY_BATCH_MAX_MESSAGES);
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].len(), BODY_BATCH_MAX_MESSAGES);
+        assert_eq!(batches[1].len(), 1);
+
+        // Byte boundary: exact max_bytes fits in 1 batch; +1 splits.
+        let half = BODY_BATCH_MAX_BYTES / 2;
+        assert_eq!(
+            plan_body_batches(&[half, half], BODY_BATCH_MAX_BYTES, BODY_BATCH_MAX_MESSAGES),
+            vec![vec![0, 1]]
+        );
+        assert_eq!(
+            plan_body_batches(
+                &[half, half + 1],
+                BODY_BATCH_MAX_BYTES,
+                BODY_BATCH_MAX_MESSAGES
+            ),
+            vec![vec![0], vec![1]]
+        );
+
+        // Exact max_bytes single item stays in normal batching, +1 becomes solo at the end.
+        // Unknown size (0) is always solo and never batched with another 0 or small item.
+        let mixed = [
+            100,
+            0,
+            BODY_BATCH_MAX_BYTES + 1,
+            200,
+            0,
+            BODY_BATCH_MAX_BYTES,
+        ];
+        assert_eq!(
+            plan_body_batches(&mixed, BODY_BATCH_MAX_BYTES, BODY_BATCH_MAX_MESSAGES),
+            vec![vec![0, 3], vec![5], vec![1], vec![2], vec![4]]
+        );
+
+        // Saturating addition guards against huge sizes near usize::MAX.
+        assert_eq!(
+            plan_body_batches(&[usize::MAX, 10], usize::MAX, BODY_BATCH_MAX_MESSAGES),
+            vec![vec![0], vec![1]]
+        );
     }
 }
 

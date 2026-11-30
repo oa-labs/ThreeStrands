@@ -1,9 +1,9 @@
 //! Split-inbox rule persistence.
 
-use super::threads::{list_threads_on, page_filtered_threads, INBOX_FILTER};
+use super::threads::page_inbox_threads_where;
 use super::DatabaseError;
 use super::{normalize_sender, Database, DbResult};
-use crate::models::{SplitInbox, Thread, ThreadPage};
+use crate::models::{SplitInbox, ThreadPage};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -239,13 +239,12 @@ impl Database {
         })
     }
 
-    /// Filters the same unarchived/untrashed base set `list_threads` uses
-    /// down to one split inbox's rule, then paginates in memory. That base
-    /// set is realistically bounded (an actively-triaged inbox), so
-    /// re-filtering it on every page load is simpler than building true
-    /// SQL-level cursor pagination over a JSON column with no useful index.
-    /// Always scoped to the rule's own account — a split inbox belongs to
-    /// one account, so there's no separate `account_id` to pass in.
+    /// One split inbox's page: the Inbox base set for the rule's own account,
+    /// filtered by the rule. Rows stream in Inbox order and only the rows
+    /// that land on the page are decoded in full, so a page costs a scan up
+    /// to its last match rather than the whole Inbox. Always scoped to the
+    /// rule's own account — a split inbox belongs to one account, so there's
+    /// no separate `account_id` to pass in.
     pub fn list_split_inbox_page(
         &self,
         split_inbox_id: &str,
@@ -254,11 +253,19 @@ impl Database {
     ) -> DbResult<ThreadPage> {
         self.with_read_snapshot(|connection| {
             let rule = local_split_inbox_on(connection, split_inbox_id)?;
-            let threads = list_threads_on(connection, Some(&rule.account_id), INBOX_FILTER)?;
-            let matched = threads
-                .into_iter()
-                .filter(|thread| split_inbox_matches(&rule, thread));
-            Ok(page_filtered_threads(matched, offset, limit))
+            page_inbox_threads_where(
+                connection,
+                Some(&rule.account_id),
+                offset,
+                limit,
+                |fields| {
+                    Ok(split_inbox_matches_fields(
+                        &rule,
+                        &fields.participants()?,
+                        &fields.labels()?,
+                    ))
+                },
+            )
         })
     }
 }
@@ -278,18 +285,26 @@ fn split_inbox_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SplitInbox>
 /// `match_value` is normalized to lowercase at creation time for `domain`
 /// and `pattern` rules (see `Database::create_split_inbox`), so only the
 /// participant side needs lowercasing here.
-pub(super) fn split_inbox_matches(rule: &SplitInbox, thread: &Thread) -> bool {
+#[cfg(test)]
+pub(super) fn split_inbox_matches(rule: &SplitInbox, thread: &crate::models::Thread) -> bool {
+    split_inbox_matches_fields(rule, &thread.participants, &thread.labels)
+}
+
+/// Whether `rule` claims a conversation with these participants and labels,
+/// the only thread fields a rule reads.
+pub(super) fn split_inbox_matches_fields(
+    rule: &SplitInbox,
+    participants: &[String],
+    labels: &[String],
+) -> bool {
     match rule.match_kind.as_str() {
-        "domain" => thread
-            .participants
+        "domain" => participants
             .iter()
             .any(|participant| normalize_sender(participant).1 == rule.match_value),
         "label" => {
-            !rule.match_value.is_empty()
-                && thread.labels.iter().any(|label| label == &rule.match_value)
+            !rule.match_value.is_empty() && labels.iter().any(|label| label == &rule.match_value)
         }
-        "pattern" => thread
-            .participants
+        "pattern" => participants
             .iter()
             .any(|participant| normalize_sender(participant).0.contains(&rule.match_value)),
         _ => false,

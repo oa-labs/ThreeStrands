@@ -5,7 +5,7 @@ use threestrands_sync_envelope::{generate_org_id, limits::MAX_ORG_LOGO_PNG_BYTES
 use tokio::io::AsyncReadExt;
 
 use crate::org_channels::{clean_organization_name, hex_encode, validate_org_logo};
-use crate::{AppError, AppResult, AppState};
+use crate::{run_database_task, AppError, AppResult, AppState};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,9 +62,8 @@ pub(crate) async fn choose_organization_logo(
     let Some(bytes) = pick_logo_png().await? else {
         return Ok(false);
     };
-    state
-        .database
-        .set_organization_logo(&org_id, Some(&bytes))?;
+    let database = state.database.clone();
+    run_database_task(move || database.set_organization_logo(&org_id, Some(&bytes))).await?;
     Ok(true)
 }
 

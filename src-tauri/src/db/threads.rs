@@ -1,17 +1,17 @@
 //! Thread persistence.
 
 use super::messages::resolve_body;
-use super::split_inboxes::{list_local_split_inboxes_on, split_inbox_matches};
+use super::split_inboxes::{list_local_split_inboxes_on, split_inbox_matches_fields};
 use super::DatabaseError;
 use super::{decode_json, Database, DbResult};
 use crate::mime::{readable_body_text, UnsubscribeMetadata};
 use crate::models::{
-    BriefEvidence, MailboxUnreadCounts, Message, ReaderMessageBody, Thread, ThreadDetail,
-    ThreadPage,
+    BriefEvidence, MailboxUnreadCounts, Message, ReaderMessageBody, SplitInbox, Thread,
+    ThreadDetail, ThreadPage,
 };
 use chrono::Utc;
 use rusqlite::types::ToSql;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::HashMap;
 
 /// Conversations holding a message one of the account's addresses sent.
@@ -148,10 +148,9 @@ impl Database {
 
     /// The Inbox is unarchived/untrashed threads *minus* anything claimed by
     /// a split inbox rule — a split inbox is meant to pull its matches out
-    /// of the Inbox, not just mirror them into a second view. Split inbox
-    /// rule sets are realistically small, so filtering the base set in
-    /// memory (rather than the SQL-level pagination `list_threads_page_where`
-    /// uses) is simpler than pushing the rule matching into SQL.
+    /// of the Inbox, not just mirror them into a second view. With rules in
+    /// place, rows stream in Inbox order and the scan stops once the page is
+    /// full, decoding a row in full only when it lands on the page.
     pub fn list_threads_page(
         &self,
         account_id: Option<&str>,
@@ -170,13 +169,16 @@ impl Database {
                     limit,
                 );
             }
-            let threads = list_threads_on(connection, account_id, INBOX_FILTER)?;
-            let matched = threads.into_iter().filter(|thread| {
-                !rules.iter().any(|rule| {
-                    rule.account_id == thread.account_id && split_inbox_matches(rule, thread)
-                })
-            });
-            Ok(page_filtered_threads(matched, offset, limit))
+            let rules = rules_by_account(&rules);
+            page_inbox_threads_where(connection, account_id, offset, limit, |fields| {
+                let Some(rules) = rules.get(fields.account_id()?.as_str()) else {
+                    return Ok(true);
+                };
+                let (participants, labels) = (fields.participants()?, fields.labels()?);
+                Ok(!rules
+                    .iter()
+                    .any(|rule| split_inbox_matches_fields(rule, &participants, &labels)))
+            })
         })
     }
 
@@ -644,24 +646,41 @@ impl Database {
     pub fn mailbox_unread_counts(&self, account_id: Option<&str>) -> DbResult<MailboxUnreadCounts> {
         self.with_read_snapshot(|connection| {
             let rules = list_local_split_inboxes_on(connection)?;
-            let threads = list_threads_on(connection, account_id, INBOX_FILTER)?;
+            let unread_inbox = format!(
+                "FROM threads AS t WHERE {INBOX_FILTER} AND t.unread = 1 AND (?1 IS NULL OR t.account_id = ?1)"
+            );
             let mut splits: HashMap<String, i64> = HashMap::new();
-            let mut inbox = 0i64;
-            for thread in &threads {
-                if !thread.unread {
-                    continue;
-                }
-                let mut matched_any = false;
-                for rule in &rules {
-                    if rule.account_id == thread.account_id && split_inbox_matches(rule, thread) {
-                        *splits.entry(rule.id.clone()).or_insert(0) += 1;
-                        matched_any = true;
+            let inbox = if rules.is_empty() {
+                connection.query_row(&format!("SELECT COUNT(*) {unread_inbox}"), [account_id], |row| {
+                    row.get(0)
+                })?
+            } else {
+                let rules = rules_by_account(&rules);
+                let mut statement = connection.prepare(&format!(
+                    "SELECT t.account_id, t.participants_json, t.labels_json {unread_inbox}"
+                ))?;
+                let mut rows = statement.query([account_id])?;
+                let mut inbox = 0i64;
+                while let Some(row) = rows.next()? {
+                    let fields = ThreadRuleFields::new(row, 0, 1, 2);
+                    let Some(rules) = rules.get(fields.account_id()?.as_str()) else {
+                        inbox += 1;
+                        continue;
+                    };
+                    let (participants, labels) = (fields.participants()?, fields.labels()?);
+                    let mut matched_any = false;
+                    for rule in rules {
+                        if split_inbox_matches_fields(rule, &participants, &labels) {
+                            *splits.entry(rule.id.clone()).or_insert(0) += 1;
+                            matched_any = true;
+                        }
+                    }
+                    if !matched_any {
+                        inbox += 1;
                     }
                 }
-                if !matched_any {
-                    inbox += 1;
-                }
-            }
+                inbox
+            };
             let starred = connection.query_row(
                 &format!("SELECT COUNT(*) FROM threads t WHERE {STARRED_FILTER} AND (?1 IS NULL OR t.account_id = ?1)"),
                 [account_id], |row| row.get(0),
@@ -675,7 +694,7 @@ impl Database {
     }
 }
 
-pub(super) fn list_threads_on(
+fn list_threads_on(
     connection: &Connection,
     account_id: Option<&str>,
     filter: &str,
@@ -736,16 +755,92 @@ fn list_threads_page_on(
     Ok(ThreadPage { threads, has_more })
 }
 
-pub(super) fn page_filtered_threads(
-    threads: impl Iterator<Item = Thread>,
+/// Split inbox rules grouped by the account they belong to; a rule never
+/// claims another account's mail.
+fn rules_by_account(rules: &[SplitInbox]) -> HashMap<&str, Vec<&SplitInbox>> {
+    let mut grouped: HashMap<&str, Vec<&SplitInbox>> = HashMap::new();
+    for rule in rules {
+        grouped
+            .entry(rule.account_id.as_str())
+            .or_default()
+            .push(rule);
+    }
+    grouped
+}
+
+/// The columns of a thread row that split inbox rules read, decoded only
+/// when asked for.
+pub(super) struct ThreadRuleFields<'row, 'stmt> {
+    row: &'row Row<'stmt>,
+    account_id: usize,
+    participants: usize,
+    labels: usize,
+}
+
+impl<'row, 'stmt> ThreadRuleFields<'row, 'stmt> {
+    fn new(row: &'row Row<'stmt>, account_id: usize, participants: usize, labels: usize) -> Self {
+        Self {
+            row,
+            account_id,
+            participants,
+            labels,
+        }
+    }
+
+    pub(super) fn account_id(&self) -> rusqlite::Result<String> {
+        self.row.get(self.account_id)
+    }
+
+    pub(super) fn participants(&self) -> rusqlite::Result<Vec<String>> {
+        decode_json(self.row.get(self.participants)?)
+    }
+
+    pub(super) fn labels(&self) -> rusqlite::Result<Vec<String>> {
+        decode_json(self.row.get(self.labels)?)
+    }
+}
+
+/// Pages the Inbox base set, keeping the rows `keep` accepts. Rows stream in
+/// Inbox order; skipped and rejected rows are never decoded into a `Thread`,
+/// and the scan stops at the first kept row past the page.
+pub(super) fn page_inbox_threads_where(
+    connection: &Connection,
+    account_id: Option<&str>,
     offset: usize,
     limit: usize,
-) -> ThreadPage {
+    mut keep: impl FnMut(&ThreadRuleFields<'_, '_>) -> rusqlite::Result<bool>,
+) -> DbResult<ThreadPage> {
     let page_limit = limit.min(200);
-    let mut threads: Vec<_> = threads.skip(offset).take(page_limit + 1).collect();
-    let has_more = threads.len() > page_limit;
-    threads.truncate(page_limit);
-    ThreadPage { threads, has_more }
+    let mut statement = connection.prepare(&format!(
+        "SELECT {THREAD_COLUMNS}
+         FROM threads AS t
+         WHERE {INBOX_FILTER} AND (?1 IS NULL OR t.account_id = ?1)
+         ORDER BY {RECEIVED_ORDER}"
+    ))?;
+    let mut rows = statement.query([account_id])?;
+    let mut skipped = 0usize;
+    let mut threads = Vec::new();
+    while let Some(row) = rows.next()? {
+        // Column positions in `THREAD_COLUMNS`.
+        if !keep(&ThreadRuleFields::new(row, 11, 4, 9))? {
+            continue;
+        }
+        if skipped < offset {
+            skipped += 1;
+            continue;
+        }
+        if threads.len() == page_limit {
+            return Ok(ThreadPage {
+                threads,
+                has_more: true,
+            });
+        }
+        threads.push(thread_from_row(row)?);
+    }
+    Ok(ThreadPage {
+        threads,
+        has_more: false,
+    })
 }
 
 /// `threads.id`, derived from the pair that's actually unique: Gmail thread

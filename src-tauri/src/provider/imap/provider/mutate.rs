@@ -7,7 +7,8 @@ use crate::models::Label;
 use crate::provider::{MailMutate, ProviderError, ProviderResult};
 
 use crate::provider::imap::session::ImapSession;
-use crate::provider::imap::ImapLocation;
+use crate::provider::imap::settings::ImapAccountSettings;
+use crate::provider::imap::{ImapLocation, ImapStateStore};
 
 use super::moves::classify_thread_mutation;
 use super::moves::ThreadMutationKind;
@@ -140,6 +141,48 @@ fn plan_flag_mutation(add: &[String], remove: &[String]) -> ProviderResult<FlagP
     };
 
     Ok(FlagPlan { seen, flagged })
+}
+
+pub(super) fn list_labels_from_store(
+    store: &ImapStateStore,
+    settings: &ImapAccountSettings,
+    forced: Option<&std::collections::BTreeSet<String>>,
+) -> ProviderResult<Vec<Label>> {
+    let plan = ImapProvider::build_sync_plan_on(store, settings, forced)?;
+    let native = store.uses_native_labels().map_err(db_err)?;
+    let catalog = store.mailboxes().map_err(db_err)?;
+    let mut labels = plan.label_catalog(
+        native,
+        catalog
+            .iter()
+            .filter(|row| row.special_use.is_none())
+            .map(|row| row.name.as_str()),
+    );
+    if !native && settings.label_storage == crate::provider::imap::settings::LabelStorage::Keywords
+    {
+        labels.extend(
+            store
+                .known_keywords()
+                .map_err(db_err)?
+                .iter()
+                .filter_map(|flag| crate::provider::imap::labels::keyword_label(flag)),
+        );
+    }
+    Ok(labels)
+}
+
+/// Reads an IMAP account's label catalog directly from the local database
+/// without loading keychain credentials or opening a network session.
+pub(crate) fn list_labels_from_db(
+    database: &std::sync::Arc<crate::db::Database>,
+    account_id: &str,
+) -> ProviderResult<Vec<Label>> {
+    let settings = database
+        .imap_account_settings(account_id)
+        .map_err(db_err)?
+        .ok_or_else(|| ProviderError::Other(format!("{account_id} has no saved IMAP settings")))?;
+    let store = ImapStateStore::new(database.clone(), account_id);
+    list_labels_from_store(&store, &settings, None)
 }
 
 impl ImapProvider {
@@ -468,29 +511,11 @@ impl MailMutate for ImapProvider {
     }
 
     async fn list_labels(&self) -> ProviderResult<Vec<Label>> {
-        let plan = self.build_sync_plan()?;
-        let native = self.store.uses_native_labels().map_err(db_err)?;
-        let catalog = self.store.mailboxes().map_err(db_err)?;
-        let mut labels = plan.label_catalog(
-            native,
-            catalog
-                .iter()
-                .filter(|row| row.special_use.is_none())
-                .map(|row| row.name.as_str()),
-        );
-        if !native
-            && self.settings.label_storage
-                == crate::provider::imap::settings::LabelStorage::Keywords
-        {
-            labels.extend(
-                self.store
-                    .known_keywords()
-                    .map_err(db_err)?
-                    .iter()
-                    .filter_map(|flag| crate::provider::imap::labels::keyword_label(flag)),
-            );
-        }
-        Ok(labels)
+        list_labels_from_store(
+            &self.store,
+            &self.settings,
+            self.force_user_folders.as_ref(),
+        )
     }
 
     async fn create_label(&self, name: &str) -> ProviderResult<Label> {

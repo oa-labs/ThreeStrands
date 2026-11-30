@@ -49,7 +49,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::provider::ProviderError;
 
-use super::error::map_imap_error;
+use super::error::{map_imap_error, map_login_error};
 use super::policy::{COMMAND_SESSION_IDLE_TIMEOUT, IDLE_COMMAND_TIMEOUT};
 use super::session::{AsyncImapSession, PooledSession};
 use super::tls::{PinnedCertVerifier, Sha256Fingerprint};
@@ -243,7 +243,7 @@ pub async fn connect(
     let session = client
         .login(username, password)
         .await
-        .map_err(|(e, _client)| map_imap_error(&e))?;
+        .map_err(|(e, _client)| map_login_error(&e))?;
     Ok(AsyncImapSession::new(session))
 }
 
@@ -281,6 +281,8 @@ pub struct ImapConnectionManager {
     /// When the command connection last wrote or examined INBOX; shared so
     /// short-lived providers can tell an IDLE echo of their own write apart.
     activity: Arc<CommandActivity>,
+    /// Cached Drafts mailbox listing keyed by mailbox status counters.
+    drafts_list_cache: Arc<DraftsListCache>,
     dialer: Arc<dyn Dialer>,
 }
 
@@ -391,6 +393,54 @@ impl CommandActivity {
 
     pub fn last_inbox_examine_at(&self) -> Option<Instant> {
         lock(&self.times).last_inbox_examine_at
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DraftsListSnapshot {
+    pub mailbox: String,
+    pub uidvalidity: u32,
+    pub exists: u32,
+    pub uid_next: u32,
+    pub highest_modseq: Option<u64>,
+    pub drafts: Vec<crate::provider::ServerDraft>,
+}
+
+/// Cached result of the most recent read-only `EXAMINE` listing of the
+/// account's Drafts mailbox, shared across short-lived `ImapProvider`
+/// instances so periodic draft polls skip `UID SEARCH` and header fetches
+/// when `UIDVALIDITY`, `EXISTS`, `UIDNEXT`, and `HIGHESTMODSEQ` match.
+#[derive(Default)]
+pub struct DraftsListCache {
+    snapshot: StdMutex<Option<DraftsListSnapshot>>,
+}
+
+impl DraftsListCache {
+    pub(super) fn get_if_unchanged(
+        &self,
+        mailbox: &str,
+        uidvalidity: u32,
+        exists: u32,
+        uid_next: Option<u32>,
+        highest_modseq: Option<u64>,
+    ) -> Option<Vec<crate::provider::ServerDraft>> {
+        let uid_next = uid_next?;
+        let guard = lock(&self.snapshot);
+        let cached = guard.as_ref()?;
+        (cached.mailbox == mailbox
+            && cached.uidvalidity == uidvalidity
+            && cached.exists == exists
+            && cached.uid_next == uid_next
+            && cached.highest_modseq == highest_modseq)
+            .then(|| cached.drafts.clone())
+    }
+
+    pub(super) fn store(&self, snapshot: DraftsListSnapshot) {
+        *lock(&self.snapshot) = Some(snapshot);
+    }
+
+    pub fn clear(&self) {
+        *lock(&self.snapshot) = None;
     }
 }
 
@@ -506,6 +556,7 @@ impl ImapConnectionManager {
             on_auth_rejected: None,
             parked: Arc::default(),
             activity: Arc::default(),
+            drafts_list_cache: Arc::default(),
             dialer: Arc::new(TlsDialer),
         }
     }
@@ -520,6 +571,11 @@ impl ImapConnectionManager {
     /// The command connection's activity timestamps, shared by every clone.
     pub fn activity(&self) -> Arc<CommandActivity> {
         self.activity.clone()
+    }
+
+    /// The cached Drafts mailbox listing, shared across short-lived providers.
+    pub(super) fn drafts_list_cache(&self) -> Arc<DraftsListCache> {
+        self.drafts_list_cache.clone()
     }
 
     /// Drop the parked command session, if any, returning its permit. Called
@@ -545,6 +601,7 @@ impl ImapConnectionManager {
     pub fn note_error(&self, error: &ProviderError) {
         if matches!(error, ProviderError::ReauthenticationRequired(_)) {
             self.close_parked();
+            self.drafts_list_cache.clear();
             if let Some(hook) = &self.on_auth_rejected {
                 hook();
             }
@@ -553,6 +610,12 @@ impl ImapConnectionManager {
 
     /// Use current server settings while retaining this account's shared connection limits.
     pub fn with_config(&self, config: ConnectionConfig) -> Self {
+        if config.host != self.config.host
+            || config.port != self.config.port
+            || config.tls_mode != self.config.tls_mode
+        {
+            self.drafts_list_cache.clear();
+        }
         Self {
             config,
             ..self.clone()

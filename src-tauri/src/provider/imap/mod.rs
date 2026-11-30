@@ -73,6 +73,7 @@ pub use fetch::BodyCache;
 
 // Slice 5a live-sync surface: the provider the engine drives, plus the pure
 // logic modules it is built from.
+pub(crate) use provider::list_labels_from_db;
 pub use provider::{label_model_for, ImapProvider, ImapProviderConfig};
 
 // Phase 4 run 2 sending-identity surface: the one source of truth for an

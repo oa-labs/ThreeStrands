@@ -244,8 +244,8 @@ async fn identity_fixtures_preserve_workflow_links_across_move_reset_and_databas
             let server = mailbox.lock().unwrap();
             body_fetches = server.counts("INBOX").1 + server.counts("Sent").1;
             assert_eq!(
-                body_fetches, 2,
-                "overlapping locations reuse the cached body"
+                body_fetches, 1,
+                "overlapping locations reuse the cached body and INBOX batches uncached bodies"
             );
         } // Close SQLite as well as the provider; only disk and server survive.
         {

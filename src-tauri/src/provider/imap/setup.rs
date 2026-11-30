@@ -65,7 +65,7 @@ pub fn plain_language(error: &ProviderError) -> String {
             )
         }
         ProviderError::PermanentClientRejection(message) => message.clone(),
-        ProviderError::InvalidOperation(message) => {
+        ProviderError::InvalidOperation(message) | ProviderError::OperationRefused(message) => {
             format!("The server rejected the request: {message}")
         }
         other => format!("The connection test failed: {other}"),

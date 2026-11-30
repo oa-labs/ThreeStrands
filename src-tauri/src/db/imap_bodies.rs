@@ -143,6 +143,33 @@ impl ImapBodyStore {
         )?;
         Ok(())
     }
+
+    pub(super) fn put_batch(&self, account: &str, entries: &[(&str, &[u8], i64)]) -> DbResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        {
+            let mut insert = transaction.prepare_cached(
+                "INSERT INTO bodies (account_id, message_id, raw, size, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(account_id, message_id) DO UPDATE SET
+                     raw = excluded.raw, size = excluded.size, fetched_at = excluded.fetched_at",
+            )?;
+            for &(message_id, raw, fetched_at) in entries {
+                insert.execute(params![
+                    account,
+                    message_id,
+                    raw,
+                    raw.len() as i64,
+                    fetched_at
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
 }
 
 impl Database {
@@ -194,6 +221,11 @@ impl BodyCache {
     pub fn put(&self, message_id: &str, raw: &[u8], fetched_at: i64) -> DbResult<()> {
         self.cache()
             .put(self.store.account_id(), message_id, raw, fetched_at)
+    }
+
+    /// Store or replace a batch of message bodies in a single transaction.
+    pub(crate) fn put_batch(&self, entries: &[(&str, &[u8], i64)]) -> DbResult<()> {
+        self.cache().put_batch(self.store.account_id(), entries)
     }
 
     pub fn get(&self, message_id: &str) -> DbResult<Option<CachedBody>> {

@@ -402,6 +402,7 @@ fn error_message(error: &crate::provider::ProviderError) -> &str {
         | TransientTransport(m)
         | PermanentClientRejection(m)
         | InvalidOperation(m)
+        | OperationRefused(m)
         | RetryableServer(m)
         | Other(m)
         | Authentication(m) => m.as_str(),

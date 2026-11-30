@@ -854,6 +854,7 @@ fn provider_with_database(
         folder_rounds_per_poll_override: None,
         search_deadline_override: None,
         thread_state_loads: Default::default(),
+        drafts_list_cache: Default::default(),
     };
     (provider, store)
 }
@@ -2216,7 +2217,8 @@ async fn a_half_applied_move_then_retry_yields_exactly_one_destination_copy() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, ProviderError::InvalidOperation(ref m) if m.contains("BOTH")),
+        // The server's uncoded NO keeps its retry class through the partial-state wrapper.
+        matches!(err, ProviderError::OperationRefused(ref m) if m.contains("BOTH")),
         "{err:?}"
     );
     // The server now has the copy in BOTH mailboxes...

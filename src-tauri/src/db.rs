@@ -10,6 +10,8 @@
 use rusqlite::Connection;
 use std::{
     collections::HashMap,
+    ops::{Deref, DerefMut},
+    panic::Location,
     path::PathBuf,
     sync::{Mutex, MutexGuard},
     thread::ThreadId,
@@ -39,6 +41,7 @@ mod imap_bodies;
 mod ingestion;
 mod join_codes;
 mod labels;
+mod lock_diagnostics;
 mod mail_sync;
 mod maintenance;
 pub(crate) mod meeting_agenda;
@@ -152,6 +155,9 @@ pub struct Database {
     // Drop readers first so the writer can checkpoint when it closes.
     readers: Option<readers::ReaderPool>,
     connection: Mutex<Connection>,
+    /// Who holds the writer and reader connections, for slow-lock warnings and
+    /// the watchdog.
+    locks: lock_diagnostics::LockRegistry,
     imap_bodies: imap_bodies::ImapBodyStore,
     /// `None` only for the in-memory test database, which has no file to
     /// snapshot or checkpoint alongside.
@@ -171,19 +177,55 @@ pub struct Database {
     /// Control objects the enrollment sweep couldn't verify yet, as CIDs and
     /// retry state only. In memory: a restart simply starts over.
     pub(crate) deferred_control_objects: Mutex<crate::enrollment::DeferredControlObjects>,
+    /// Stops the lock watchdog thread when the database drops. `None` for the
+    /// in-memory test database.
+    _watchdog: Option<lock_diagnostics::Watchdog>,
+}
+
+/// The writer connection guard. It dereferences to the connection and, while
+/// alive, keeps the writer's holder recorded for the diagnostics.
+pub(crate) struct WriterGuard<'a> {
+    connection: MutexGuard<'a, Connection>,
+    _hold: lock_diagnostics::Hold,
+}
+
+impl Deref for WriterGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+impl DerefMut for WriterGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.connection
+    }
 }
 
 impl Database {
     // Connection helpers stay private to `db`: persistence goes through named
     // `Database` methods. Tests elsewhere use the `test_*` accessors in
     // `test_support`.
-    fn connection(&self) -> DbResult<MutexGuard<'_, Connection>> {
-        self.connection
+    //
+    // `#[track_caller]` runs through every helper below, so a slow or stuck
+    // lock is attributed to the `Database` method that asked for it.
+    #[track_caller]
+    fn connection(&self) -> DbResult<WriterGuard<'_>> {
+        let wait = self
+            .locks
+            .begin_wait(lock_diagnostics::Kind::Writer, Location::caller());
+        let connection = self
+            .connection
             .lock()
-            .map_err(|_| DatabaseError::ConnectionPoisoned)
+            .map_err(|_| DatabaseError::ConnectionPoisoned)?;
+        Ok(WriterGuard {
+            connection,
+            _hold: wait.acquired(),
+        })
     }
 
     /// Runs an operation while holding the writer connection guard.
+    #[track_caller]
     fn with_connection<R>(&self, work: impl FnOnce(&Connection) -> DbResult<R>) -> DbResult<R> {
         let connection = self.connection()?;
         work(&connection)
@@ -191,6 +233,7 @@ impl Database {
 
     /// Runs a query on a pooled file reader. In-memory test databases have
     /// their own private SQLite database and read through their sole connection.
+    #[track_caller]
     fn with_read_connection<R>(
         &self,
         work: impl FnOnce(&Connection) -> DbResult<R>,
@@ -202,6 +245,7 @@ impl Database {
     }
 
     /// Pins one committed snapshot across related queries while sync writes.
+    #[track_caller]
     fn with_read_snapshot<R>(&self, work: impl FnOnce(&Connection) -> DbResult<R>) -> DbResult<R> {
         self.with_read_connection(|connection| {
             let snapshot = rusqlite::Transaction::new_unchecked(
@@ -216,6 +260,7 @@ impl Database {
 
     /// Runs an operation in a transaction and commits only when the operation
     /// succeeds. Dropping the transaction on an error rolls it back.
+    #[track_caller]
     fn with_transaction<R>(
         &self,
         work: impl FnOnce(&rusqlite::Transaction<'_>) -> DbResult<R>,
@@ -313,6 +358,10 @@ mod connection_tests;
 #[cfg(test)]
 #[path = "db/tests/boundary.rs"]
 mod boundary_tests;
+
+#[cfg(test)]
+#[path = "db/tests/lock_diagnostics.rs"]
+mod lock_diagnostics_tests;
 
 #[cfg(test)]
 #[path = "db/tests/write_paths.rs"]

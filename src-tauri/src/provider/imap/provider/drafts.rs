@@ -18,6 +18,7 @@ use crate::provider::{
     FetchedServerDraft, ProviderError, ProviderResult, ServerDraft,
 };
 
+use super::super::connection::DraftsListSnapshot;
 use super::{db_err, mutate::as_write_session, ImapProvider};
 
 /// A copy's place in the Drafts mailbox.
@@ -115,6 +116,7 @@ impl ImapProvider {
                 "A draft needs a Message-ID to be saved to the server".into(),
             )
         })?;
+        self.drafts_list_cache.clear();
         let mut session = self.open_session().await?;
         let result = async {
             let capabilities = session.capabilities().await?;
@@ -159,12 +161,14 @@ impl ImapProvider {
         }
         .await;
         let _ = session.logout().await;
+        self.drafts_list_cache.clear();
         result
     }
 
     pub(super) async fn delete_draft_copy(&self, id: &str) -> ProviderResult<()> {
         let mailbox = self.require_drafts_mailbox()?;
         let copy = CopyId::parse(id).ok_or(ProviderError::NotFound)?;
+        self.drafts_list_cache.clear();
         let mut session = self.open_session().await?;
         let result = async {
             let capabilities = session.capabilities().await?;
@@ -184,6 +188,7 @@ impl ImapProvider {
         }
         .await;
         let _ = session.logout().await;
+        self.drafts_list_cache.clear();
         result
     }
 
@@ -194,12 +199,35 @@ impl ImapProvider {
         let mailbox = self.require_drafts_mailbox()?;
         let mut session = self.open_session().await?;
         let result = async {
-            let capabilities = session.capabilities().await?;
-            let session = as_write_session(session.as_mut())?;
-            let status = session.select(&mailbox).await?;
+            let status = session.examine(&mailbox).await?;
             let uidvalidity = status.uid_validity.ok_or_else(|| {
                 ProviderError::InvalidOperation("The Drafts mailbox reported no UIDVALIDITY".into())
             })?;
+            if status.exists == 0 {
+                if let Some(uid_next) = status.uid_next {
+                    self.drafts_list_cache.store(DraftsListSnapshot {
+                        mailbox: mailbox.clone(),
+                        uidvalidity,
+                        exists: 0,
+                        uid_next,
+                        highest_modseq: status.highest_modseq,
+                        drafts: Vec::new(),
+                    });
+                } else {
+                    self.drafts_list_cache.clear();
+                }
+                return Ok(Vec::new());
+            }
+            if let Some(cached) = self.drafts_list_cache.get_if_unchanged(
+                &mailbox,
+                uidvalidity,
+                status.exists,
+                status.uid_next,
+                status.highest_modseq,
+            ) {
+                return Ok(cached);
+            }
+
             let uids = session.uid_search("NOT DELETED").await?;
             let mut newest: std::collections::HashMap<String, u32> =
                 std::collections::HashMap::new();
@@ -229,20 +257,42 @@ impl ImapProvider {
                     }
                 }
             }
-            if !stale.is_empty() {
-                remove_copies(
-                    session,
-                    &stale,
-                    WriteCaps::derive(&capabilities, &status).has_uidplus,
-                )
-                .await?;
-            }
             let mut listed: Vec<u32> = newest.into_values().chain(unnamed).collect();
             listed.sort_unstable();
-            Ok(listed
+            let drafts: Vec<ServerDraft> = listed
                 .into_iter()
                 .map(|uid| CopyId { uidvalidity, uid }.server_draft())
-                .collect())
+                .collect();
+
+            if stale.is_empty() {
+                if let Some(uid_next) = status.uid_next {
+                    self.drafts_list_cache.store(DraftsListSnapshot {
+                        mailbox: mailbox.clone(),
+                        uidvalidity,
+                        exists: status.exists,
+                        uid_next,
+                        highest_modseq: status.highest_modseq,
+                        drafts: drafts.clone(),
+                    });
+                } else {
+                    self.drafts_list_cache.clear();
+                }
+            } else {
+                let capabilities = session.capabilities().await?;
+                let session = as_write_session(session.as_mut())?;
+                let select_status = session.select(&mailbox).await?;
+                if select_status.uid_validity == Some(uidvalidity) {
+                    remove_copies(
+                        session,
+                        &stale,
+                        WriteCaps::derive(&capabilities, &select_status).has_uidplus,
+                    )
+                    .await?;
+                }
+                self.drafts_list_cache.clear();
+            }
+
+            Ok(drafts)
         }
         .await;
         let _ = session.logout().await;

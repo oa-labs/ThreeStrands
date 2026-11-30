@@ -147,9 +147,14 @@ pub(crate) async fn sync_account(
 
 #[tauri::command]
 pub(crate) async fn flush_pending_mutations(state: State<'_, AppState>) -> AppResult<SyncStatus> {
-    let primary = state.database.primary_account_id();
+    let database = state.database.clone();
+    let primary =
+        run_database_task(move || Ok::<_, AppError>(database.primary_account_id())).await?;
     match resolve_account(&state, Some(&primary), |account| account.sync.clone()).await {
         Ok(service) => service.flush_pending().await.map_err(AppError::from),
-        Err(_) => database_result(state.database.sync_status(&primary)),
+        Err(_) => {
+            let database = state.database.clone();
+            run_database_task(move || database.sync_status(&primary)).await
+        }
     }
 }

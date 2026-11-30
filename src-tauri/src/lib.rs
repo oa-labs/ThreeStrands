@@ -979,7 +979,10 @@ struct MailSyncActivityEvent<'a> {
 /// connected to refresh.
 async fn primary_service(handle: &tauri::AppHandle) -> Option<SyncService> {
     let state = handle.try_state::<AppState>()?;
-    let primary = state.database.primary_account_id();
+    let database = state.database.clone();
+    let primary = run_database_task(move || Ok::<_, String>(database.primary_account_id()))
+        .await
+        .ok()?;
     let service = resolve_account(&state, Some(&primary), |account| account.sync.clone())
         .await
         .ok()?;
@@ -1443,7 +1446,13 @@ fn spawn_snooze_loop(database: Arc<Database>, handle: tauri::AppHandle) {
             if let Some(state) = handle.try_state::<AppState>() {
                 for service in sync_services(&state, None).await {
                     let account = service.account_id();
-                    match database.snooze_refresh_ids(&account, chrono::Utc::now()) {
+                    let refresh_database = database.clone();
+                    let refresh_account = account.clone();
+                    let refresh = run_database_task(move || {
+                        refresh_database.snooze_refresh_ids(&refresh_account, chrono::Utc::now())
+                    })
+                    .await;
+                    match refresh {
                         Ok(ids) if !ids.is_empty() => {
                             log_failure("conversation snooze", service.sync().await);
                             let _ = handle.emit(

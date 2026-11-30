@@ -194,3 +194,48 @@ fn cached_message_ids_reads_only_requested_keys_for_one_account() {
     assert_eq!(found, std::collections::HashSet::from(["same".to_string()]));
     assert!(primary.cached_message_ids(&[]).unwrap().is_empty());
 }
+
+#[test]
+fn put_batch_commits_and_updates_entries_within_one_account() {
+    let database = Arc::new(Database::open_memory());
+    let primary = cache(&database, ACCOUNT);
+    let other = cache(&database, OTHER_ACCOUNT);
+
+    primary.put_batch(&[]).unwrap();
+    other.put("m1", b"other-account", 1).unwrap();
+
+    primary
+        .put_batch(&[("m1", b"first", 10), ("m2", b"second-body", 11)])
+        .unwrap();
+    assert_eq!(
+        primary.get("m1").unwrap(),
+        Some(CachedBody {
+            raw: b"first".to_vec(),
+            size: 5,
+            fetched_at: 10,
+        })
+    );
+    assert_eq!(
+        primary.get("m2").unwrap(),
+        Some(CachedBody {
+            raw: b"second-body".to_vec(),
+            size: 11,
+            fetched_at: 11,
+        })
+    );
+    assert_eq!(
+        other.get("m1").unwrap().unwrap().raw,
+        b"other-account",
+        "put_batch must remain account-scoped"
+    );
+
+    primary.put_batch(&[("m1", b"updated", 20)]).unwrap();
+    assert_eq!(
+        primary.get("m1").unwrap(),
+        Some(CachedBody {
+            raw: b"updated".to_vec(),
+            size: 7,
+            fetched_at: 20,
+        })
+    );
+}

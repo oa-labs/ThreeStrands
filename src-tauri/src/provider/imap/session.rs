@@ -24,9 +24,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::provider::ProviderError;
 
-use super::error::{
-    classify_response_code, classify_tagged_response, map_imap_error, map_read_error,
-};
+#[cfg(test)]
+use super::error::classify_response_code;
+use super::error::{classify_tagged_response, map_imap_error, map_read_error};
 
 /// A mailbox's post-SELECT status, the subset of `async-imap`'s `Mailbox` the
 /// later slices read: the UID counters a resync compares and whether arbitrary
@@ -750,11 +750,10 @@ where
         command: &str,
     ) -> Result<RawWriteOutcome, super::write::WriteError> {
         use async_imap::imap_proto::{Response, ResponseCode, Status};
-        let id = self
-            .session
-            .run_command(command)
-            .await
-            .map_err(|e| super::write::WriteError::Provider(map_imap_error(&e)))?;
+        let id =
+            self.session.run_command(command).await.map_err(|e| {
+                super::write::WriteError::Provider(super::error::map_write_error(&e))
+            })?;
         let mut copyuid: Option<super::write::CopyUid> = None;
         loop {
             let resp = self
@@ -762,12 +761,12 @@ where
                 .read_response()
                 .await
                 .map_err(|io| {
-                    super::write::WriteError::Provider(map_imap_error(
+                    super::write::WriteError::Provider(super::error::map_write_error(
                         &async_imap::error::Error::Io(io),
                     ))
                 })?
                 .ok_or_else(|| {
-                    super::write::WriteError::Provider(map_imap_error(
+                    super::write::WriteError::Provider(super::error::map_write_error(
                         &async_imap::error::Error::ConnectionLost,
                     ))
                 })?;
@@ -776,9 +775,9 @@ where
                     status: Status::Bye,
                     ..
                 } => {
-                    return Err(super::write::WriteError::Provider(map_imap_error(
-                        &async_imap::error::Error::ConnectionLost,
-                    )));
+                    return Err(super::write::WriteError::Provider(
+                        super::error::map_write_error(&async_imap::error::Error::ConnectionLost),
+                    ));
                 }
                 // Untagged data: MOVE's COPYUID arrives here. Keep the first.
                 Response::Data { outcome, .. } => {
@@ -817,11 +816,11 @@ where
                                 ));
                             }
                             return Err(super::write::WriteError::Provider(
-                                classify_response_code(
+                                super::error::classify_write_completion(
+                                    status,
                                     outcome.code.as_ref(),
                                     outcome.information.as_deref().unwrap_or_default(),
-                                )
-                                .into_provider_error(),
+                                ),
                             ));
                         }
                         _ => {
@@ -1150,7 +1149,18 @@ mod tests {
         for (response, expected) in rejected_commands() {
             let (client, server) = scripted_client(vec![response]);
             let (err, _) = client.login("user", "password").await.unwrap_err();
-            assert_error_category(&map_imap_error(&err), &expected, response);
+            // A LOGIN `NO` without a code says the password was rejected
+            // (RFC 3501 section 6.2.3); the other rows are unchanged.
+            let expected = if response.contains("NO Permission denied") {
+                ProviderError::ReauthenticationRequired(String::new())
+            } else {
+                expected
+            };
+            assert_error_category(
+                &super::super::error::map_login_error(&err),
+                &expected,
+                response,
+            );
             server.await.unwrap();
         }
     }

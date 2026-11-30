@@ -11,7 +11,7 @@ use crate::provider::{
 use crate::{mail_work, mime::RawMessage};
 
 use crate::provider::imap::fetch::{
-    cache_body, fetch_identity_index, threading_headers_from_header_section, CachedBody,
+    cache_bodies, fetch_identity_index, threading_headers_from_header_section, PendingBodyFetch,
     SessionBodyFetcher,
 };
 use crate::provider::imap::labels::merge_label_sets;
@@ -600,7 +600,7 @@ impl ImapProvider {
         mail_work::run(move || Self::build_sync_plan_on(&store, &settings, forced.as_ref())).await
     }
 
-    fn build_sync_plan_on(
+    pub(super) fn build_sync_plan_on(
         store: &ImapStateStore,
         settings: &ImapAccountSettings,
         forced: Option<&std::collections::BTreeSet<String>>,
@@ -1447,26 +1447,23 @@ impl ImapProvider {
                 Vec::new();
             let mut from_body: HashMap<String, rfc822::ThreadingHeaders> = HashMap::new();
             let mut cached_candidates: BTreeSet<String> = BTreeSet::new();
+            let mut to_fetch: Vec<(u32, String, usize, bool)> = Vec::new();
+            let mut to_fetch_index: HashMap<String, usize> = HashMap::new();
             for (((row, headers), message_id), gmail_thread) in
                 rows.into_iter().zip(ids).zip(gmail_threads)
             {
                 let needs_threading = gmail_thread.is_none() && is_sparse_threading_block(&headers);
                 if makes_hot && !cached.contains(&message_id) {
-                    let mut fetcher = SessionBodyFetcher { session };
-                    if let CachedBody::Stored(threading) = cache_body(
-                        &mut fetcher,
-                        &self.cache,
-                        &row,
-                        &message_id,
-                        (self.now)(),
-                        needs_threading,
-                    )
-                    .await?
-                    {
-                        cached.insert(message_id.clone());
-                        if let Some(threading) = threading {
-                            from_body.insert(message_id.clone(), threading);
-                        }
+                    if let Some(&idx) = to_fetch_index.get(&message_id) {
+                        to_fetch[idx].3 |= needs_threading;
+                    } else {
+                        to_fetch_index.insert(message_id.clone(), to_fetch.len());
+                        to_fetch.push((
+                            row.uid,
+                            message_id.clone(),
+                            row.inputs.rfc822_size as usize,
+                            needs_threading,
+                        ));
                     }
                 } else if needs_threading && cached.contains(&message_id) {
                     cached_candidates.insert(message_id.clone());
@@ -1489,6 +1486,25 @@ impl ImapProvider {
                 } else {
                     pending_threading.push((message_id, headers, row.inputs.message_id));
                 }
+            }
+
+            if !to_fetch.is_empty() {
+                let pending: Vec<PendingBodyFetch<'_>> = to_fetch
+                    .iter()
+                    .map(
+                        |(uid, message_id, advertised_size, read_threading)| PendingBodyFetch {
+                            uid: *uid,
+                            message_id,
+                            advertised_size: *advertised_size,
+                            read_threading: *read_threading,
+                        },
+                    )
+                    .collect();
+                let mut fetcher = SessionBodyFetcher { session };
+                let (stored_ids, fetched_threading) =
+                    cache_bodies(&mut fetcher, &self.cache, &pending, (self.now)()).await?;
+                cached.extend(stored_ids);
+                from_body.extend(fetched_threading);
             }
 
             if !cached_candidates.is_empty() {
@@ -1517,7 +1533,7 @@ impl ImapProvider {
             for (message_id, wire, identity_message_id) in pending_threading {
                 let headers = complete_threading_headers(
                     wire,
-                    from_body.remove(&message_id),
+                    from_body.get(&message_id).cloned(),
                     identity_message_id,
                 );
                 outcome.threading_inputs.push(ThreadingInput {

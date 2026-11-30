@@ -361,12 +361,19 @@ export function useCorrespondence(
     return pendingId ? sendUndoOrders.current.get(pendingId) ?? 0 : 0;
   }, [outbox, pendingId]);
   const hasActiveDelivery = outbox.some((o) => ["undo_pending", "ready", "uncertain", "sending"].includes(o.state));
+  const outboxPollInFlight = useRef(false);
   useEffect(() => {
     const timer = window.setInterval(() => {
       // Only an immediate send has a live countdown. Idle and future-scheduled
       // messages do not need a clock update that re-renders the entire app.
       if (pendingId) setClock(Date.now());
-      void refresh(false).catch(logBackgroundFailure("Outbox refresh"));
+      // Skip the tick while the previous poll is still waiting, so a stalled
+      // backend does not pile up blocked requests.
+      if (outboxPollInFlight.current) return;
+      outboxPollInFlight.current = true;
+      void refresh(false)
+        .catch(logBackgroundFailure("Outbox refresh"))
+        .finally(() => { outboxPollInFlight.current = false; });
     }, hasActiveDelivery ? 1000 : 5000);
     return () => window.clearInterval(timer);
   }, [hasActiveDelivery, pendingId, refresh]);
