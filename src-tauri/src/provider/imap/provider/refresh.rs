@@ -229,7 +229,8 @@ impl ImapProvider {
                 Err(error) if error.requires_reauthentication() => return Err(error),
                 Err(error) => {
                     log::warn!(
-                        "imap sync: skipping mailbox {:?} this poll: {error}",
+                        "imap sync for {}: skipping mailbox {:?} this poll: {error}",
+                        self.account_id,
                         entry.mailbox
                     );
                     if is_transient(&error) {
@@ -925,7 +926,8 @@ impl ImapProvider {
 
         if delta.beyond_window > 0 {
             log::info!(
-                "imap sync: {} {mailbox} messages beyond the sync window",
+                "imap sync for {}: {} {mailbox} messages beyond the sync window",
+                self.account_id,
                 delta.beyond_window
             );
         }
@@ -988,13 +990,15 @@ impl ImapProvider {
             }
             if delta.beyond_window > 0 {
                 log::info!(
-                    "imap sync: {mailbox:?} backfill — {} UID(s) beyond the {}-message window will not be acquired",
+                    "imap sync for {}: {mailbox:?} backfill — {} UID(s) beyond the {}-message window will not be acquired",
+                    self.account_id,
                     delta.beyond_window,
                     limits.mailbox_window
                 );
             }
             log::info!(
-                "imap sync: {mailbox:?} backfill — acquiring {} this round, {} still pending",
+                "imap sync for {}: {mailbox:?} backfill — acquiring {} this round, {} still pending",
+                self.account_id,
                 delta.new_uids.len(),
                 remaining_after_chunk
             );

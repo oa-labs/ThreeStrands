@@ -573,8 +573,16 @@ impl SyncService {
             MIN_POLL_INTERVAL
         };
         let mut allow_notifications = true;
-        if sync_immediately && self.is_connected() {
-            (delay, allow_notifications) = self.poll_once(MIN_POLL_INTERVAL, on_synced).await;
+        if sync_immediately {
+            if self.is_connected() {
+                (delay, allow_notifications) = self.poll_once(MIN_POLL_INTERVAL, on_synced).await;
+            } else if matches!(&self.auth, AccountAuth::Imap(credential) if !credential.available())
+            {
+                log::warn!(
+                    "IMAP sync for {} skipped at startup: saved password unavailable",
+                    self.account_id()
+                );
+            }
         }
         loop {
             // Jitter avoids multiple accounts/instances recovering from the
