@@ -328,14 +328,27 @@ describe("mail account settings", () => {
     expect(onSetColor).toHaveBeenCalledWith(account.email, "#334455");
   });
 
-  it("cancels a pending color save when the section unmounts", async () => {
+  it("saves a pending color right away when the section unmounts", async () => {
+    const onSetColor = vi.fn().mockResolvedValue(undefined);
+    const { unmount } = renderAccounts(onSetColor);
+    const picker = screen.getByLabelText(`Color for ${account.email}`);
+    fireEvent.change(picker, { target: { value: "#223344" } });
+    fireEvent.change(picker, { target: { value: "#334455" } });
+    unmount();
+    expect(onSetColor).toHaveBeenCalledTimes(1);
+    expect(onSetColor).toHaveBeenCalledWith(account.email, "#334455");
+
+    await act(async () => { vi.advanceTimersByTime(200); });
+    expect(onSetColor).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not save again on unmount once the color is saved", async () => {
     const onSetColor = vi.fn().mockResolvedValue(undefined);
     const { unmount } = renderAccounts(onSetColor);
     fireEvent.change(screen.getByLabelText(`Color for ${account.email}`), { target: { value: "#223344" } });
-    unmount();
-
     await act(async () => { vi.advanceTimersByTime(200); });
-    expect(onSetColor).not.toHaveBeenCalled();
+    unmount();
+    expect(onSetColor).toHaveBeenCalledTimes(1);
   });
 });
 
