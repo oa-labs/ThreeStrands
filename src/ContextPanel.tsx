@@ -54,7 +54,7 @@ export type ContextPerson = {
  * sender's history and one-click decisions first in the person group. Other
  * conversations show Trust only when something needs a look.
  */
-export function ContextPanel({ detail, accounts, selectedEmail = null, readingMessageId = null, reply = null, onOpenThread, onShowMessage, onShowLink, availability, hasProposedTimes = false, actions, assist, related, chat, sender, idle = null, onKeyDown }: {
+export function ContextPanel({ detail, accounts, selectedEmail = null, readingMessageId = null, reply = null, onOpenThread, onOpenContact, onShowMessage, onShowLink, availability, hasProposedTimes = false, actions, assist, related, chat, sender, idle = null, onKeyDown }: {
   detail: ThreadDetail | null;
   accounts: Account[];
   /** A participant the reader picked from a message header; ignored if not on the conversation. */
@@ -67,6 +67,7 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
    */
   reply?: ReplyContext | null;
   onOpenThread(id: string): void;
+  onOpenContact?(id: string): void;
   /** Reveals a message: in the reader when it belongs to the open conversation, otherwise by opening its conversation. */
   onShowMessage?(threadId: string, messageId: string): void;
   /** Shows a link the Trust section warns about in the open message. */
@@ -238,7 +239,7 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
       {detail && reply ? reply.checks : null}
       {detail ? null : idle}
       {detail ? <div className="context-ai-row">
-        {email ? <PersonSummary key={email} email={email} name={selected?.name ?? recipient?.name ?? null} profile={loadedEmail === email ? profile : null} /> : null}
+        {email ? <PersonSummary key={email} email={email} name={selected?.name ?? recipient?.name ?? null} profile={loadedEmail === email ? profile : null} onOpenContact={onOpenContact} /> : null}
         {bulk && !reply && !hasProposedTimes ? null : availability}{actions}{assist}
       </div> : null}
       {detail && related ? related(person, [...meetingPeople.values()]) : null}

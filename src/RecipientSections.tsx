@@ -4,7 +4,7 @@ import { AiCancelButton } from "./AiRequestControls";
 import { useEffect, useRef, useState } from "react";
 import { draftRecipients } from "./composeChecks";
 import { isPersonalMailDomain } from "./contactContext";
-import { CalendarDays, Sparkles } from "lucide-react";
+import { CalendarDays, ContactRound, Sparkles } from "lucide-react";
 import type { Draft } from "./correspondence";
 import type { AvailabilityCandidate, AvailabilityPreferences, ContactProfile, OfferedTimes } from "./domain";
 import { ContextSectionHeader } from "./ContextSections";
@@ -238,10 +238,11 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
  * company (or their address when nothing is saved), and any saved notes. It
  * heads the panel, so the actions beside it read as being about them.
  */
-export function PersonSummary({ email, name, profile }: {
+export function PersonSummary({ email, name, profile, onOpenContact }: {
   email: string;
   name: string | null;
   profile: ContactProfile | null;
+  onOpenContact?(id: string): void;
 }) {
   const displayName = profile?.displayName || name || email;
   const role = [profile?.role, profile?.company].filter(Boolean).join(" · ");
@@ -249,8 +250,17 @@ export function PersonSummary({ email, name, profile }: {
   const detail = role || (displayName !== email ? email : "");
   return (
     <section className="context-person" aria-label={`About ${displayName}`}>
-      <h2 className="context-person-name" title={displayName !== email ? email : undefined}>{displayName}</h2>
-      {detail ? <p className={role ? "context-person-role" : "context-person-email"}>{detail}</p> : null}
+      <div className="context-person-header">
+        <div className="context-person-identity">
+          <h2 className="context-person-name" title={displayName !== email ? email : undefined}>{displayName}</h2>
+          {detail ? <p className={role ? "context-person-role" : "context-person-email"}>{detail}</p> : null}
+        </div>
+        {profile && onOpenContact ? (
+          <button type="button" className="btn-icon btn-icon-sm" aria-label="Open in Contacts" title="Open in Contacts" onClick={() => onOpenContact(profile.id)}>
+            <ContactRound size={ICON_SIZE.sm} aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
       {notes ? <p className="context-person-notes">{notes}</p> : null}
     </section>
   );
