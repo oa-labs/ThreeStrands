@@ -1,6 +1,8 @@
 //! The sync seam: refreshing every synced mailbox against the server, ingesting
 //! new mail, loading thread state, and the [`MailSync`] impl the engine polls.
 
+use std::collections::{BTreeSet, HashMap};
+
 use async_trait::async_trait;
 
 use crate::provider::{
@@ -8,7 +10,7 @@ use crate::provider::{
 };
 use crate::{mail_work, mime::RawMessage};
 
-use crate::provider::imap::fetch::{fetch_identity, SessionBodyFetcher};
+use crate::provider::imap::fetch::{cache_body, fetch_identity_index, SessionBodyFetcher};
 use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
 use crate::provider::imap::policy::{self, SyncLimits};
@@ -872,13 +874,35 @@ impl ImapProvider {
         };
 
         // 2. Local view: stored UIDVALIDITY + per-UID flags for this mailbox.
-        let local_locations = self.store.locations_in_mailbox(mailbox).map_err(db_err)?;
-        let local_uidvalidity = local_locations.first().map(|l| l.uidvalidity);
+        let store = self.store.clone();
+        let name = mailbox.to_owned();
+        let (local_locations, local_view) = mail_work::run(move || {
+            let rows = store.mailbox_locations_with_labels(&name).map_err(db_err)?;
+            let view = crate::provider::imap::delta::LocalMailboxView {
+                uidvalidity: rows.first().map(|row| row.location.uidvalidity),
+                flags_by_uid: rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.location.uid as u32,
+                            serde_json::from_str(&row.location.flags_json).unwrap_or_default(),
+                        )
+                    })
+                    .collect(),
+            };
+            Ok((rows, view))
+        })
+        .await?;
+        let local_uidvalidity = local_view.uidvalidity;
+        let by_uid: HashMap<_, _> = local_locations
+            .iter()
+            .filter(|row| row.location.uidvalidity == server_uidvalidity)
+            .map(|row| (row.location.uid as u32, row))
+            .collect();
 
         // 3. UID SEARCH ALL — the server's full UID set for this mailbox.
         let server_uids = session.uid_search("ALL").await?;
 
-        let local_view = self.local_view(local_uidvalidity, &local_locations);
         let mut flag_uids: std::collections::BTreeSet<u32> =
             policy::select_window(server_uids.clone(), limits.mailbox_window)
                 .in_window
@@ -1094,35 +1118,31 @@ impl ImapProvider {
         let dropped_message_ids: Vec<String> = if delta.uidvalidity_reset {
             round.deletions = local_locations
                 .iter()
-                .map(|l| (l.mailbox.clone(), l.uidvalidity, l.uid))
+                .map(|row| {
+                    let location = &row.location;
+                    (location.mailbox.clone(), location.uidvalidity, location.uid)
+                })
                 .collect();
             local_locations
                 .iter()
-                .map(|l| l.message_id.clone())
+                .map(|row| row.location.message_id.clone())
                 .collect()
         } else {
             Vec::new()
         };
 
-        let mut threading_inputs: Vec<ThreadingInput> = Vec::new();
-        let mut changed_message_ids: Vec<String> = Vec::new();
+        let mut changed_message_ids = Vec::new();
         if !delta.uidvalidity_reset {
             for (uid, labels) in server_labels {
-                if let Some(id) = self
-                    .store
-                    .location_message_id(mailbox, server_uidvalidity, uid as i64)
-                    .map_err(db_err)?
-                {
-                    if self.store.message_labels(&id).map_err(db_err)?.as_ref() != Some(&labels) {
+                if let Some(row) = by_uid.get(&uid) {
+                    if row.labels.as_ref() != Some(&labels) {
+                        let id = row.location.message_id.clone();
                         changed_message_ids.push(id.clone());
                         round.label_snapshots.push((id, labels));
                     }
                 }
             }
         }
-        // Message ids newly located in this mailbox this round (new mail), used
-        // to compute hotness and label transitions.
-        let mut new_message_ids: Vec<String> = Vec::new();
 
         // New mail: identity pass + (for hot mailboxes) body fetch, threading
         // inputs, and location rows. Factored into `ingest_new_uids` so the
@@ -1141,62 +1161,53 @@ impl ImapProvider {
             .await?;
         round.locations.extend(ingest.locations);
         round.label_snapshots.extend(ingest.label_snapshots);
-        threading_inputs.extend(ingest.threading_inputs);
-        changed_message_ids.extend(ingest.changed_message_ids);
-        new_message_ids.extend(ingest.new_message_ids);
-
-        // Thread the new messages, seeding prior thread state from PERSISTED
-        // tokens (never cached bodies), so index-tier messages thread fine.
-        let (mut outcome, message_tokens) = self.thread_new_messages(threading_inputs).await?;
-        let store = self.store.clone();
-        let mailbox = mailbox.to_owned();
-        mail_work::run(move || {
-            // Flag changes: collect an updated location row (not applied yet).
-            if !delta.uidvalidity_reset {
-                for &uid in &delta.flag_changed_uids {
-                    if let Some(flags) = server_view.flags_by_uid.get(&uid) {
-                        if let Some(message_id) = store
-                            .location_message_id(&mailbox, server_uidvalidity, uid as i64)
-                            .map_err(db_err)?
-                        {
-                            round.locations.push(ImapLocation {
-                                mailbox: mailbox.to_string(),
-                                uidvalidity: server_uidvalidity,
-                                uid: uid as i64,
-                                message_id: message_id.clone(),
-                                flags_json: serde_json::to_string(flags)
-                                    .unwrap_or_else(|_| "[]".to_string()),
-                                modseq: None,
-                            });
-                            changed_message_ids.push(message_id);
-                        }
-                    }
-                }
-
-                // Deletions: collect the location coordinate to delete.
-                for &uid in &delta.deleted_uids {
-                    if let Some(message_id) = store
-                        .location_message_id(&mailbox, server_uidvalidity, uid as i64)
-                        .map_err(db_err)?
-                    {
-                        round
-                            .deletions
-                            .push((mailbox.to_string(), server_uidvalidity, uid as i64));
+        changed_message_ids.extend(ingest.new_message_ids.iter().cloned());
+        // Flag changes: collect an updated location row (not applied yet).
+        if !delta.uidvalidity_reset {
+            for &uid in &delta.flag_changed_uids {
+                if let Some(flags) = server_view.flags_by_uid.get(&uid) {
+                    if let Some(row) = by_uid.get(&uid) {
+                        let message_id = row.location.message_id.clone();
+                        round.locations.push(ImapLocation {
+                            mailbox: mailbox.to_string(),
+                            uidvalidity: server_uidvalidity,
+                            uid: uid as i64,
+                            message_id: message_id.clone(),
+                            flags_json: serde_json::to_string(flags)
+                                .unwrap_or_else(|_| "[]".to_string()),
+                            modseq: None,
+                        });
                         changed_message_ids.push(message_id);
-                    }
-                    // A pinned UID that the delta reports deleted was expunged on
-                    // the server (a pin never ages out of the window). Release its
-                    // pin in the same round so a stale pin cannot resurrect it.
-                    if effective_pins.contains(&uid) {
-                        round.pin_releases.push((
-                            mailbox.to_string(),
-                            server_uidvalidity,
-                            uid as i64,
-                        ));
                     }
                 }
             }
 
+            // Deletions: collect the location coordinate to delete.
+            for &uid in &delta.deleted_uids {
+                if let Some(row) = by_uid.get(&uid) {
+                    let message_id = row.location.message_id.clone();
+                    round
+                        .deletions
+                        .push((mailbox.to_string(), server_uidvalidity, uid as i64));
+                    changed_message_ids.push(message_id);
+                }
+                // A pinned UID that the delta reports deleted was expunged on
+                // the server (a pin never ages out of the window). Release its
+                // pin in the same round so a stale pin cannot resurrect it.
+                if effective_pins.contains(&uid) {
+                    round
+                        .pin_releases
+                        .push((mailbox.to_string(), server_uidvalidity, uid as i64));
+                }
+            }
+        }
+
+        // Existing assignments seed the threader. The body cache is used
+        // later by the engine to normalize the committed messages.
+        let (mut outcome, message_tokens) =
+            self.thread_new_messages(ingest.threading_inputs).await?;
+        let store = self.store.clone();
+        mail_work::run(move || {
             outcome.assignments.extend(ingest.gmail_threads);
 
             // Resolve each message's thread id after this round's assignments, so
@@ -1211,11 +1222,14 @@ impl ImapProvider {
             // flag-changed / deleted / dropped message.
             let mut changed_threads: std::collections::BTreeSet<String> =
                 outcome.changed_threads.iter().cloned().collect();
-            for message_id in changed_message_ids.iter().chain(dropped_message_ids.iter()) {
-                if let Some(thread) = store.thread_of_message(message_id).map_err(db_err)? {
-                    changed_threads.insert(thread);
-                }
-                if let Some(thread) = assignment_of.get(message_id) {
+            let touched: BTreeSet<_> = changed_message_ids
+                .iter()
+                .chain(&dropped_message_ids)
+                .map(String::as_str)
+                .collect();
+            let prior_threads = store.threads_for_messages(&touched).map_err(db_err)?;
+            for message_id in touched {
+                if let Some(thread) = prior_threads.get(message_id) {
                     changed_threads.insert(thread.clone());
                 }
             }
@@ -1229,13 +1243,12 @@ impl ImapProvider {
             let mut hot_threads: std::collections::BTreeSet<String> =
                 std::collections::BTreeSet::new();
             if makes_hot {
-                for message_id in &new_message_ids {
-                    let thread = match assignment_of.get(message_id) {
-                        Some(thread) => Some(thread.clone()),
-                        None => store.thread_of_message(message_id).map_err(db_err)?,
-                    };
-                    if let Some(thread) = thread {
-                        hot_threads.insert(thread);
+                for message_id in &ingest.new_message_ids {
+                    if let Some(thread) = assignment_of
+                        .get(message_id)
+                        .or_else(|| prior_threads.get(message_id))
+                    {
+                        hot_threads.insert(thread.clone());
                     }
                 }
             }
@@ -1243,22 +1256,11 @@ impl ImapProvider {
             round.thread_assignments = outcome.assignments;
             round.aliases = outcome.aliases;
             round.message_tokens = message_tokens;
+            // Only hot threads (including newly hot ones) reach the engine.
+            round.changed_threads = store
+                .journalable_threads(changed_threads, &hot_threads)
+                .map_err(db_err)?;
             round.hot_threads = hot_threads.into_iter().collect();
-
-            // Journaling (item 5): only HOT threads are reported to the engine. A
-            // changed thread that is not hot (and does not become hot this round)
-            // is recorded but NOT journaled, so a Trash/Junk-only thread never
-            // reaches the engine. A thread made hot THIS round is journaled.
-            let newly_hot: std::collections::BTreeSet<&String> = round.hot_threads.iter().collect();
-            let mut journaled: Vec<String> = Vec::new();
-            for thread_id in &changed_threads {
-                let resolved = store.resolve_thread_alias(thread_id).map_err(db_err)?;
-                let already_hot = store.is_thread_hot(&resolved).map_err(db_err)?;
-                if already_hot || newly_hot.contains(&resolved) || newly_hot.contains(thread_id) {
-                    journaled.push(thread_id.clone());
-                }
-            }
-            round.changed_threads = journaled;
 
             // Idle round: nothing content-changed. Still persist cadence counters
             // (item 4) without bumping the generation. commit_sync_round handles
@@ -1289,162 +1291,83 @@ impl ImapProvider {
         makes_hot: bool,
     ) -> ProviderResult<IngestOutcome> {
         let mut outcome = IngestOutcome::default();
-        let known_gmail = self.store.uses_native_labels().map_err(db_err)?;
+        if uids.is_empty() {
+            return Ok(outcome);
+        }
+        let store = self.store.clone();
+        let known_gmail =
+            mail_work::run(move || store.uses_native_labels().map_err(db_err)).await?;
         for batch in chunk(uids, policy::UID_BATCH_SIZE) {
-            let set = uid_set(batch);
             let native_threads = session.uid_gmail_threads(batch).await?;
-            if makes_hot {
-                // Hot mailbox: identity pass + body once (deferred location).
-                let rows = fetch_identity(session, &set).await?;
-                for row in rows {
-                    let mut fetcher = SessionBodyFetcher { session };
-                    let resolved = crate::provider::imap::fetch::resolve_and_cache_body(
-                        &mut fetcher,
-                        &self.store,
-                        &self.cache,
-                        mailbox,
-                        server_uidvalidity,
-                        &row,
-                        (self.now)(),
-                    )
-                    .await?;
-                    let message_id = resolved.message_id;
-                    if let Some(labels) = row.labels {
-                        outcome.label_snapshots.push((message_id.clone(), labels));
-                    }
-                    outcome.locations.push(ImapLocation {
-                        mailbox: mailbox.to_string(),
-                        uidvalidity: server_uidvalidity,
-                        uid: row.uid as i64,
-                        message_id: message_id.clone(),
-                        flags_json: serde_json::to_string(&row.flags)
-                            .unwrap_or_else(|_| "[]".to_string()),
-                        modseq: None,
-                    });
-                    outcome.changed_message_ids.push(message_id.clone());
-                    outcome.new_message_ids.push(message_id.clone());
-                    if let Some(thread) = self.gmail_thread_for_row(
-                        native_threads.get(&row.uid).copied(),
-                        row.inputs.gmail_message_id,
-                        &message_id,
-                        known_gmail,
-                    )? {
-                        outcome.gmail_threads.push((message_id, thread));
-                        continue;
-                    }
-                    let headers = if resolved.body_skipped {
-                        crate::provider::imap::rfc822::ThreadingHeaders {
-                            message_id: row.inputs.message_id.clone(),
-                            ..Default::default()
+            // One header fetch serves both tiers. References and In-Reply-To
+            // come from the wire header block even when the body is cached.
+            let rows = fetch_identity_index(session, &uid_set(batch)).await?;
+            if rows.is_empty() {
+                continue;
+            }
+            let store = self.store.clone();
+            let cache = self.cache.clone();
+            let name = mailbox.to_owned();
+            let (rows, ids, gmail_threads, mut cached) = mail_work::run(move || {
+                let ids = store.resolve_message_identities(&name, server_uidvalidity,
+                    rows.iter().map(|(row, _)| (i64::from(row.uid), &row.inputs))
+                ).map_err(db_err)?;
+                let observations = rows.iter().zip(&ids).map(|((row, _), id)| {
+                    let thread = match native_threads.get(&row.uid) {
+                        Some(&(message, thread)) => {
+                            if message == 0 || thread == 0 || Some(message) != row.inputs.gmail_message_id {
+                                return Err(ProviderError::TransientTransport(
+                                    "Gmail message identity changed while reading its conversation".into(),
+                                ));
+                            }
+                            Some(thread)
                         }
-                    } else {
-                        let cache = self.cache.clone();
-                        let id = message_id.clone();
-                        let fallback = row.inputs.message_id.clone();
-                        mail_work::run(move || {
-                            Ok(match cache.get(&id).map_err(db_err)? {
-                                Some(cached) => {
-                                    crate::provider::imap::rfc822::threading_headers_from_raw(
-                                        &cached.raw,
-                                    )
-                                }
-                                None => crate::provider::imap::rfc822::ThreadingHeaders {
-                                    message_id: fallback,
-                                    ..Default::default()
-                                },
-                            })
-                        })
-                        .await?
+                        None => None,
                     };
+                    Ok((id.as_str(), thread))
+                }).collect::<ProviderResult<Vec<_>>>()?;
+                let gmail_threads = store.resolve_gmail_threads(&observations, known_gmail).map_err(db_err)?;
+                let cached = if makes_hot { cache.cached_message_ids(&ids).map_err(db_err)? } else { Default::default() };
+                Ok((rows, ids, gmail_threads, cached))
+            }).await?;
+
+            for (((row, headers), message_id), gmail_thread) in
+                rows.into_iter().zip(ids).zip(gmail_threads)
+            {
+                if makes_hot && !cached.contains(&message_id) {
+                    let mut fetcher = SessionBodyFetcher { session };
+                    if cache_body(&mut fetcher, &self.cache, &row, &message_id, (self.now)())
+                        .await?
+                    {
+                        cached.insert(message_id.clone());
+                    }
+                }
+                if let Some(labels) = row.labels {
+                    outcome.label_snapshots.push((message_id.clone(), labels));
+                }
+                outcome.locations.push(ImapLocation {
+                    mailbox: mailbox.to_owned(),
+                    uidvalidity: server_uidvalidity,
+                    uid: i64::from(row.uid),
+                    message_id: message_id.clone(),
+                    flags_json: serde_json::to_string(&row.flags)
+                        .unwrap_or_else(|_| "[]".to_string()),
+                    modseq: None,
+                });
+                outcome.new_message_ids.push(message_id.clone());
+                if let Some(thread) = gmail_thread {
+                    outcome.gmail_threads.push((message_id, thread));
+                } else {
                     outcome.threading_inputs.push(ThreadingInput {
-                        message_id: message_id.clone(),
-                        message_id_header: headers
-                            .message_id
-                            .or_else(|| row.inputs.message_id.clone()),
+                        message_id,
+                        message_id_header: headers.message_id.or(row.inputs.message_id),
                         in_reply_to: headers.in_reply_to,
                         references: headers.references,
-                    });
-                }
-            } else {
-                // Index-tier mailbox: INDEX identity pass (headers carry the
-                // threading triple); NO body fetched. The stable id is derived
-                // the same way, so a message in INBOX and in Trash is ONE id.
-                let rows =
-                    crate::provider::imap::fetch::fetch_identity_index(session, &set).await?;
-                for (row, threading) in rows {
-                    let message_id = self
-                        .store
-                        .resolve_message_identity(
-                            mailbox,
-                            server_uidvalidity,
-                            row.uid as i64,
-                            &row.inputs,
-                        )
-                        .map_err(db_err)?;
-                    if let Some(labels) = row.labels {
-                        outcome.label_snapshots.push((message_id.clone(), labels));
-                    }
-                    outcome.locations.push(ImapLocation {
-                        mailbox: mailbox.to_string(),
-                        uidvalidity: server_uidvalidity,
-                        uid: row.uid as i64,
-                        message_id: message_id.clone(),
-                        flags_json: serde_json::to_string(&row.flags)
-                            .unwrap_or_else(|_| "[]".to_string()),
-                        modseq: None,
-                    });
-                    outcome.changed_message_ids.push(message_id.clone());
-                    outcome.new_message_ids.push(message_id.clone());
-                    if let Some(thread) = self.gmail_thread_for_row(
-                        native_threads.get(&row.uid).copied(),
-                        row.inputs.gmail_message_id,
-                        &message_id,
-                        known_gmail,
-                    )? {
-                        outcome.gmail_threads.push((message_id, thread));
-                        continue;
-                    }
-                    outcome.threading_inputs.push(ThreadingInput {
-                        message_id: message_id.clone(),
-                        message_id_header: threading
-                            .message_id
-                            .or_else(|| row.inputs.message_id.clone()),
-                        in_reply_to: threading.in_reply_to,
-                        references: threading.references,
                     });
                 }
             }
         }
         Ok(outcome)
-    }
-
-    fn gmail_thread_for_row(
-        &self,
-        observed: Option<(u64, u64)>,
-        gmail_message: Option<u64>,
-        message_id: &str,
-        known_gmail: bool,
-    ) -> ProviderResult<Option<String>> {
-        if let Some((observed_message, thread)) = observed {
-            if observed_message == 0 || thread == 0 || Some(observed_message) != gmail_message {
-                return Err(ProviderError::TransientTransport(
-                    "Gmail message identity changed while reading its conversation".into(),
-                ));
-            }
-            return self
-                .store
-                .resolve_gmail_thread(message_id, thread)
-                .map(Some)
-                .map_err(db_err);
-        }
-        if known_gmail {
-            if let Some(thread) = self.store.thread_of_message(message_id).map_err(db_err)? {
-                if self.store.is_gmail_thread(&thread).map_err(db_err)? {
-                    return Ok(Some(thread));
-                }
-            }
-        }
-        Ok(None)
     }
 
     /// Acquire an EXPLICIT list of UIDs in one mailbox and PIN them, for the
@@ -1535,7 +1458,6 @@ impl ImapProvider {
         // path always marks hot so the engine ingests the thread and the
         // emptied-thread grace protects it. This is independent of the
         // mailbox's role — an Archive hit is still hot (but unlabelled INBOX).
-        let makes_hot = true;
         // Whether to fetch bodies at ingest: a message we will show needs its
         // body, so the acquire path always fetches like a hot mailbox.
         let fetch_bodies = true;
@@ -1547,46 +1469,30 @@ impl ImapProvider {
         unique.sort_unstable();
         unique.dedup();
 
-        let mut already_local: Vec<u32> = Vec::new();
-        let mut to_fetch: Vec<u32> = Vec::new();
-        for &uid in &unique {
-            let located = self
-                .store
-                .location_message_id(mailbox, server_uidvalidity, uid as i64)
-                .map_err(|e| AcquireError::Provider(db_err(e)))?
-                .is_some();
-            if located {
-                already_local.push(uid);
-            } else {
-                to_fetch.push(uid);
-            }
-        }
+        let store = self.store.clone();
+        let name = mailbox.to_owned();
+        let (unique, local) = mail_work::run(move || {
+            let local = store
+                .uid_acquisition_state(&name, server_uidvalidity, &unique)
+                .map_err(db_err)?;
+            Ok((unique, local))
+        })
+        .await
+        .map_err(AcquireError::Provider)?;
+        let (already_local, to_fetch): (Vec<_>, Vec<_>) = unique
+            .iter()
+            .copied()
+            .partition(|uid| local.messages.contains_key(uid));
 
-        // 5 (cap, applied before the fetch so a refused UID is never fetched).
-        // A UID already pinned refreshes in place and does NOT count against
-        // new-pin room; count only the requested UIDs that are not already
-        // pinned as "new". Accept NEWEST first.
-        let mut new_pin_candidates: Vec<u32> = Vec::new();
-        let mut refreshing: Vec<u32> = Vec::new();
-        for &uid in &unique {
-            if self
-                .store
-                .is_pinned(mailbox, server_uidvalidity, uid as i64)
-                .map_err(|e| AcquireError::Provider(db_err(e)))?
-            {
-                refreshing.push(uid);
-            } else {
-                new_pin_candidates.push(uid);
-            }
-        }
-        let existing_total = self
-            .store
-            .search_pin_count()
-            .map_err(|e| AcquireError::Provider(db_err(e)))?;
+        // A UID already pinned refreshes in place and consumes no new room.
+        let new_pin_candidates: Vec<_> = unique
+            .into_iter()
+            .filter(|uid| !local.pinned.contains(uid))
+            .collect();
+        let existing_total = local.pin_count;
         let cap = policy::cap_search_pins(existing_total, new_pin_candidates.len());
         // Newest-first acceptance: keep the highest `accepted` UIDs among the
         // new candidates; the rest are refused.
-        new_pin_candidates.sort_unstable();
         let refused_count = cap.refused;
         let accepted_new: std::collections::BTreeSet<u32> = new_pin_candidates
             .iter()
@@ -1597,7 +1503,8 @@ impl ImapProvider {
         // The UIDs this acquisition will PIN: every refresh (already pinned)
         // plus the accepted new ones. A refused new UID is pinned by neither,
         // and is not fetched/located either.
-        let pinned_now: std::collections::BTreeSet<u32> = refreshing
+        let pinned_now: std::collections::BTreeSet<u32> = local
+            .pinned
             .iter()
             .copied()
             .chain(accepted_new.iter().copied())
@@ -1652,7 +1559,6 @@ impl ImapProvider {
             .thread_new_messages(ingest.threading_inputs)
             .await
             .map_err(AcquireError::Provider)?;
-        let mailbox = mailbox.to_owned();
         let store = self.store.clone();
         mail_work::run(move || {
             outcome.assignments.extend(ingest.gmail_threads);
@@ -1668,28 +1574,27 @@ impl ImapProvider {
             // keeps/affirms its thread hot), resolved through aliases.
             let mut affected_threads: std::collections::BTreeSet<String> =
                 std::collections::BTreeSet::new();
+            let existing_pinned = already_local
+                .iter()
+                .filter(|uid| pinned_now.contains(uid))
+                .filter_map(|uid| local.messages.get(uid));
+            let touched: BTreeSet<_> = existing_pinned
+                .clone()
+                .chain(&ingest.new_message_ids)
+                .map(String::as_str)
+                .collect();
+            let prior_threads = store.threads_for_messages(&touched).map_err(db_err)?;
             for message_id in &ingest.new_message_ids {
-                let thread = match assignment_of.get(message_id) {
-                    Some(t) => Some(t.clone()),
-                    None => store.thread_of_message(message_id).map_err(db_err)?,
-                };
-                if let Some(t) = thread {
-                    affected_threads.insert(t);
+                if let Some(thread) = assignment_of
+                    .get(message_id)
+                    .or_else(|| prior_threads.get(message_id))
+                {
+                    affected_threads.insert(thread.clone());
                 }
             }
-            // Already-local pinned UIDs: resolve their message -> thread so a
-            // re-pin affirms hotness and journals the thread.
-            for &uid in &already_local {
-                if !pinned_now.contains(&uid) {
-                    continue;
-                }
-                if let Some(message_id) = store
-                    .location_message_id(&mailbox, server_uidvalidity, uid as i64)
-                    .map_err(db_err)?
-                {
-                    if let Some(t) = store.thread_of_message(&message_id).map_err(db_err)? {
-                        affected_threads.insert(t);
-                    }
+            for message_id in existing_pinned {
+                if let Some(thread) = prior_threads.get(message_id) {
+                    affected_threads.insert(thread.clone());
                 }
             }
             for (_, thread_id) in &outcome.assignments {
@@ -1700,41 +1605,34 @@ impl ImapProvider {
             round.aliases = outcome.aliases;
             round.message_tokens = message_tokens;
 
-            // Mark every affected thread hot (the acquire decision) and journal it
-            // so the engine ingests it. Resolve through aliases to the survivor.
-            let mut hot_threads: std::collections::BTreeSet<String> =
-                std::collections::BTreeSet::new();
-            if makes_hot {
-                for thread_id in &affected_threads {
-                    let resolved = store.resolve_thread_alias(thread_id).map_err(db_err)?;
-                    hot_threads.insert(resolved);
-                }
-            }
-            round.hot_threads = hot_threads.into_iter().collect();
-            // Journal every affected thread (resolved) so the engine re-ingests the
-            // acquired hit. Unlike the sync loop, the acquire path journals ALL
-            // affected threads: they are all made hot here, so all are reportable.
-            let mut journaled: std::collections::BTreeSet<String> =
-                std::collections::BTreeSet::new();
-            for thread_id in &affected_threads {
-                journaled.insert(thread_id.clone());
-                let resolved = store.resolve_thread_alias(thread_id).map_err(db_err)?;
-                journaled.insert(resolved);
-            }
-            round.changed_threads = journaled.into_iter().collect();
+            // Journal both the affected ids and their prior survivors, then
+            // report the survivors after this commit's aliases are in place.
+            let aliases = store
+                .aliases_for_threads(&affected_threads)
+                .map_err(db_err)?;
+            round.hot_threads = aliases
+                .values()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            round.changed_threads = affected_threads
+                .iter()
+                .cloned()
+                .chain(round.hot_threads.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
 
             let generation = store.commit_sync_round(&round).map_err(db_err)?;
             store.prune_journal().map_err(db_err)?;
-
-            // The affected thread ids (resolved) for the caller to report.
-            let mut affected: Vec<String> = Vec::new();
-            for thread_id in &affected_threads {
-                let resolved = store.resolve_thread_alias(thread_id).map_err(db_err)?;
-                if !affected.contains(&resolved) {
-                    affected.push(resolved);
-                }
-            }
-            affected.sort();
+            let affected = store
+                .aliases_for_threads(&affected_threads)
+                .map_err(db_err)?
+                .into_values()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
 
             Ok(AcquireOutcome {
                 generation,
@@ -1744,22 +1642,6 @@ impl ImapProvider {
         })
         .await
         .map_err(AcquireError::Provider)
-    }
-
-    fn local_view(
-        &self,
-        uidvalidity: Option<i64>,
-        locations: &[ImapLocation],
-    ) -> crate::provider::imap::delta::LocalMailboxView {
-        let mut flags_by_uid = std::collections::BTreeMap::new();
-        for location in locations {
-            let flags: Vec<String> = serde_json::from_str(&location.flags_json).unwrap_or_default();
-            flags_by_uid.insert(location.uid as u32, flags);
-        }
-        crate::provider::imap::delta::LocalMailboxView {
-            uidvalidity,
-            flags_by_uid,
-        }
     }
 
     /// Fetch FLAGS for a UID set, batched, returning uid -> wire flags. Uses

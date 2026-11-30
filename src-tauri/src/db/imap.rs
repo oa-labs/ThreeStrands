@@ -3,7 +3,10 @@
 //! cadence, search pins, copy intents, the body cache, and the account's
 //! non-secret settings row. Only the IMAP provider reads these tables.
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 mod identity;
 
@@ -47,6 +50,17 @@ pub struct ImapLocation {
     pub message_id: String,
     pub flags_json: String,
     pub modseq: Option<i64>,
+}
+
+pub(crate) struct MailboxLocation {
+    pub location: ImapLocation,
+    pub labels: Option<Vec<String>>,
+}
+
+pub(crate) struct UidAcquisitionState {
+    pub messages: HashMap<u32, String>,
+    pub pinned: BTreeSet<u32>,
+    pub pin_count: usize,
 }
 
 /// A narrow, account-scoped handle onto the IMAP provider's persistent state.
@@ -493,6 +507,69 @@ impl ImapStateStore {
         })
     }
 
+    /// Load the local delta inputs for one mailbox in one query.
+    pub(crate) fn mailbox_locations_with_labels(
+        &self,
+        mailbox: &str,
+    ) -> DbResult<Vec<MailboxLocation>> {
+        self.database.with_read_connection(|connection| {
+            let mut query = connection.prepare_cached(
+                "SELECT l.mailbox, l.uidvalidity, l.uid, l.message_id, l.flags_json, l.modseq, s.labels_json
+                 FROM imap_locations l
+                 LEFT JOIN imap_label_snapshots s ON s.account_id=l.account_id AND s.message_id=l.message_id
+                 WHERE l.account_id=?1 AND l.mailbox=?2
+                 ORDER BY l.uid",
+            )?;
+            let mut rows = query.query(rusqlite::params![self.account_id, mailbox])?;
+            let mut locations = Vec::new();
+            while let Some(row) = rows.next()? {
+                let labels: Option<String> = row.get(6)?;
+                locations.push(MailboxLocation {
+                    location: ImapLocation {
+                        mailbox: row.get(0)?, uidvalidity: row.get(1)?, uid: row.get(2)?,
+                        message_id: row.get(3)?, flags_json: row.get(4)?, modseq: row.get(5)?,
+                    },
+                    labels: labels.map(|json| serde_json::from_str(&json).map_err(super::serialization_error)).transpose()?,
+                });
+            }
+            Ok(locations)
+        })
+    }
+
+    /// Only the requested UIDs are needed for a search acquisition.
+    pub(crate) fn uid_acquisition_state(
+        &self,
+        mailbox: &str,
+        uidvalidity: i64,
+        uids: &[u32],
+    ) -> DbResult<UidAcquisitionState> {
+        let uids = serde_json::to_string(uids).map_err(super::serialization_error)?;
+        self.database.with_read_snapshot(|connection| {
+            let mut query = connection.prepare_cached(
+                "SELECT ids.value, l.message_id, p.uid IS NOT NULL
+                 FROM json_each(?4) ids
+                 LEFT JOIN imap_locations l ON l.account_id=?1 AND l.mailbox=?2 AND l.uidvalidity=?3 AND l.uid=ids.value
+                 LEFT JOIN imap_search_pins p ON p.account_id=?1 AND p.mailbox=?2 AND p.uidvalidity=?3 AND p.uid=ids.value",
+            )?;
+            let mut rows = query.query(rusqlite::params![self.account_id, mailbox, uidvalidity, uids])?;
+            let mut messages = HashMap::new();
+            let mut pinned = BTreeSet::new();
+            while let Some(row) = rows.next()? {
+                let uid = row.get(0)?;
+                if let Some(message) = row.get::<_, Option<String>>(1)? {
+                    messages.insert(uid, message);
+                }
+                if row.get(2)? {
+                    pinned.insert(uid);
+                }
+            }
+            let pin_count: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM imap_search_pins WHERE account_id=?1", [&self.account_id], |row| row.get(0),
+            )?;
+            Ok(UidAcquisitionState { messages, pinned, pin_count: pin_count as usize })
+        })
+    }
+
     pub(crate) fn location_uidvalidity(&self, mailbox: &str) -> DbResult<Option<i64>> {
         self.database.with_connection(|connection| {
             Ok(connection
@@ -554,52 +631,181 @@ impl ImapStateStore {
         })
     }
 
+    /// Existing thread assignments, restricted to the messages touched by a round.
+    pub(crate) fn threads_for_messages(
+        &self,
+        messages: &BTreeSet<&str>,
+    ) -> DbResult<HashMap<String, String>> {
+        if messages.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = serde_json::to_string(messages).map_err(super::serialization_error)?;
+        self.database.with_read_connection(|connection| {
+            let mut query = connection.prepare_cached(
+                "SELECT t.message_id, t.thread_id FROM json_each(?2) ids
+                 CROSS JOIN imap_threads t ON t.account_id=?1 AND t.message_id=ids.value",
+            )?;
+            let rows = query.query_map(rusqlite::params![self.account_id, ids], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    pub(crate) fn aliases_for_threads(
+        &self,
+        threads: &BTreeSet<String>,
+    ) -> DbResult<HashMap<String, String>> {
+        if threads.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.database.with_read_snapshot(|connection| {
+            threads
+                .iter()
+                .map(|id| Ok((id.clone(), self.resolve_thread_alias_conn(connection, id)?)))
+                .collect()
+        })
+    }
+
+    /// Return the threads that already inherit hotness, or are being marked
+    /// hot by this round. Check each surviving alias family at most once.
+    pub(crate) fn journalable_threads(
+        &self,
+        changed: BTreeSet<String>,
+        newly_hot: &BTreeSet<String>,
+    ) -> DbResult<Vec<String>> {
+        if changed.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.database.with_read_snapshot(|connection| {
+            let mut family_hot = HashMap::new();
+            let mut journaled = Vec::new();
+            for id in changed {
+                if newly_hot.contains(&id) {
+                    journaled.push(id);
+                    continue;
+                }
+                let resolved = self.resolve_thread_alias_conn(connection, &id)?;
+                if newly_hot.contains(&resolved) {
+                    journaled.push(id);
+                    continue;
+                }
+                let already_hot = match family_hot.entry(resolved.clone()) {
+                    std::collections::hash_map::Entry::Occupied(hot) => *hot.get(),
+                    std::collections::hash_map::Entry::Vacant(hot) => {
+                        *hot.insert(self.is_resolved_thread_family_hot(connection, &resolved)?)
+                    }
+                };
+                if already_hot {
+                    journaled.push(id);
+                }
+            }
+            Ok(journaled)
+        })
+    }
+
     /// Reserve a local conversation for an authoritative Gmail thread. Like
     /// message identity reservations, this can survive a retried fetch. It
     /// publishes no locations or thread members by itself.
+    #[cfg(test)]
     pub(crate) fn resolve_gmail_thread(&self, message_id: &str, external: u64) -> DbResult<String> {
+        let threads = self.resolve_gmail_threads(&[(message_id, Some(external))], false)?;
+        Ok(threads
+            .into_iter()
+            .next()
+            .flatten()
+            .expect("observed thread was resolved"))
+    }
+
+    /// Reserve authoritative Gmail assignments for a whole UID chunk. For
+    /// messages without current evidence, keep an existing Gmail assignment.
+    pub(crate) fn resolve_gmail_threads(
+        &self,
+        messages: &[(&str, Option<u64>)],
+        known_gmail: bool,
+    ) -> DbResult<Vec<Option<String>>> {
+        if !known_gmail && messages.iter().all(|(_, observed)| observed.is_none()) {
+            return Ok(vec![None; messages.len()]);
+        }
+        let resolve = |connection: &rusqlite::Connection| -> DbResult<Option<Vec<Option<String>>>> {
+            let mut threads = Vec::with_capacity(messages.len());
+            let mut assigned = connection.prepare_cached(
+                "SELECT t.thread_id FROM imap_threads t
+                 WHERE t.account_id=?1 AND t.message_id=?2 AND EXISTS(
+                     SELECT 1 FROM imap_gmail_threads g WHERE g.account_id=t.account_id AND g.thread_id=t.thread_id)",
+            )?;
+            for &(message, external) in messages {
+                let thread = match external {
+                    Some(external) => {
+                        match self.resolve_gmail_thread_on(connection, message, external)? {
+                            Some(id) => Some(id),
+                            // Preserve conflicting evidence and earlier reservations.
+                            None => return Ok(None),
+                        }
+                    }
+                    None if known_gmail => assigned
+                        .query_row(rusqlite::params![self.account_id, message], |row| {
+                            row.get(0)
+                        })
+                        .optional()?,
+                    None => None,
+                };
+                threads.push(thread);
+            }
+            Ok(Some(threads))
+        };
+        let threads = if messages.iter().any(|(_, observed)| observed.is_some()) {
+            self.database.with_transaction(|tx| resolve(tx))?
+        } else {
+            self.database.with_read_snapshot(resolve)?
+        };
+        threads.ok_or_else(|| {
+            DatabaseError::invalid("Conflicting Gmail conversation evidence for this message.")
+        })
+    }
+
+    fn resolve_gmail_thread_on(
+        &self,
+        transaction: &rusqlite::Connection,
+        message_id: &str,
+        external: u64,
+    ) -> DbResult<Option<String>> {
         let external = format!("{external:x}");
-        self.database.with_transaction(|transaction| {
-            let existing = transaction.query_row(
+        let existing = transaction
+            .query_row(
                 "SELECT thread_id FROM imap_threads WHERE account_id=?1 AND message_id=?2",
                 rusqlite::params![self.account_id, message_id],
                 |row| row.get::<_, String>(0),
-            ).optional()?.map(|thread| self.resolve_thread_alias_conn(transaction, &thread)).transpose()?;
-            let bound = transaction.query_row(
+            )
+            .optional()?
+            .map(|thread| self.resolve_thread_alias_conn(transaction, &thread))
+            .transpose()?;
+        let bound = transaction.query_row(
                 "SELECT thread_id FROM imap_gmail_threads WHERE account_id=?1 AND gmail_thread_id=?2",
                 rusqlite::params![self.account_id, external],
                 |row| row.get::<_, String>(0),
             ).optional()?;
-            let conflicted = thread_repair::record_evidence(transaction, &self.account_id, message_id, &external)?;
-            // Existing grouping remains visible until a complete, verified
-            // repair can update the provider and the application together.
-            if let Some(existing) = existing {
-                return Ok(Some(existing));
-            }
-            if conflicted {
-                return Ok(None);
-            }
-            if let Some(bound) = bound {
-                return Ok(Some(bound));
-            }
-            let thread_id = if super::accounts::gmail_imap_converted_on(transaction, &self.account_id)? {
-                external.clone()
-            } else {
-                crate::provider::imap::gmail_thread_id(&self.account_id, &external)
-            };
-            thread_repair::bind_thread(transaction, &self.account_id, &external, &thread_id)?;
-            Ok(Some(thread_id))
-        })?.ok_or_else(|| DatabaseError::invalid("Conflicting Gmail conversation evidence for this message."))
-    }
-
-    pub(crate) fn is_gmail_thread(&self, id: &str) -> DbResult<bool> {
-        self.database.with_connection(|c| {
-            Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM imap_gmail_threads WHERE account_id=?1 AND thread_id=?2)",
-                rusqlite::params![self.account_id, id],
-                |row| row.get(0),
-            )?)
-        })
+        let conflicted =
+            thread_repair::record_evidence(transaction, &self.account_id, message_id, &external)?;
+        // Existing grouping remains visible until a complete, verified
+        // repair can update the provider and the application together.
+        if let Some(existing) = existing {
+            return Ok(Some(existing));
+        }
+        if conflicted {
+            return Ok(None);
+        }
+        if let Some(bound) = bound {
+            return Ok(Some(bound));
+        }
+        let thread_id = if super::accounts::gmail_imap_converted_on(transaction, &self.account_id)?
+        {
+            external.clone()
+        } else {
+            crate::provider::imap::gmail_thread_id(&self.account_id, &external)
+        };
+        thread_repair::bind_thread(transaction, &self.account_id, &external, &thread_id)?;
+        Ok(Some(thread_id))
     }
 
     pub(crate) fn bound_gmail_thread(&self, external: u64) -> DbResult<Option<String>> {
@@ -653,24 +859,8 @@ impl ImapStateStore {
     /// thread never merged resolves to itself. Bounded against a cyclic or
     /// self-referential alias so a corrupt row cannot loop forever.
     pub fn resolve_thread_alias(&self, thread_id: &str) -> DbResult<String> {
-        self.database.with_connection(|connection| {
-            let mut current = thread_id.to_string();
-            for _ in 0..64 {
-                let next: Option<String> = connection
-                    .query_row(
-                        "SELECT new_id FROM imap_thread_aliases
-                         WHERE account_id = ?1 AND old_id = ?2",
-                        rusqlite::params![self.account_id, current],
-                        |row| row.get(0),
-                    )
-                    .ok();
-                match next {
-                    Some(new_id) if new_id != current => current = new_id,
-                    _ => break,
-                }
-            }
-            Ok(current)
-        })
+        self.database
+            .with_connection(|connection| self.resolve_thread_alias_conn(connection, thread_id))
     }
 
     /// All durable hot-thread markers for baseline recovery, including retired
@@ -871,15 +1061,15 @@ impl ImapStateStore {
         thread_id: &str,
     ) -> DbResult<String> {
         let mut current = thread_id.to_string();
+        let mut query = connection.prepare_cached(
+            "SELECT new_id FROM imap_thread_aliases WHERE account_id=?1 AND old_id=?2",
+        )?;
         for _ in 0..64 {
-            let next: Option<String> = connection
-                .query_row(
-                    "SELECT new_id FROM imap_thread_aliases
-                     WHERE account_id = ?1 AND old_id = ?2",
-                    rusqlite::params![self.account_id, current],
-                    |row| row.get(0),
-                )
-                .ok();
+            let next: Option<String> = query
+                .query_row(rusqlite::params![self.account_id, current], |row| {
+                    row.get(0)
+                })
+                .optional()?;
             match next {
                 Some(new_id) if new_id != current => current = new_id,
                 _ => break,
@@ -1259,6 +1449,7 @@ impl ImapStateStore {
     /// How many pins this account holds in total (across every mailbox and
     /// incarnation). The acquisition cap ([`policy::MAX_SEARCH_PINS`]) is
     /// per-account, so this is what the cap is measured against.
+    #[cfg(test)]
     pub fn search_pin_count(&self) -> DbResult<usize> {
         self.database.with_connection(|connection| {
             let count: i64 = connection.query_row(
@@ -1273,6 +1464,7 @@ impl ImapStateStore {
     /// Whether a specific `(mailbox, uidvalidity, uid)` is already pinned. The
     /// acquire path uses this to tell a re-acquire (refresh in place, does not
     /// count against the cap) from a genuinely new pin.
+    #[cfg(test)]
     pub fn is_pinned(&self, mailbox: &str, uidvalidity: i64, uid: i64) -> DbResult<bool> {
         self.database.with_connection(|connection| {
             let exists: bool = connection.query_row(
@@ -1618,8 +1810,17 @@ impl ImapStateStore {
         thread_id: &str,
     ) -> DbResult<bool> {
         let resolved = self.resolve_thread_alias_conn(connection, thread_id)?;
-        Ok(connection.query_row(
-            "WITH RECURSIVE family(thread_id) AS (
+        self.is_resolved_thread_family_hot(connection, &resolved)
+    }
+
+    fn is_resolved_thread_family_hot(
+        &self,
+        connection: &rusqlite::Connection,
+        thread_id: &str,
+    ) -> DbResult<bool> {
+        Ok(connection
+            .prepare_cached(
+                "WITH RECURSIVE family(thread_id) AS (
                  VALUES (?2)
                  UNION
                  SELECT a.old_id FROM family f
@@ -1631,9 +1832,10 @@ impl ImapStateStore {
                  CROSS JOIN imap_hot_threads h
                    ON h.account_id = ?1 AND h.thread_id = f.thread_id
              )",
-            rusqlite::params![self.account_id, resolved],
-            |row| row.get(0),
-        )?)
+            )?
+            .query_row(rusqlite::params![self.account_id, thread_id], |row| {
+                row.get(0)
+            })?)
     }
 
     /// Apply one sync round's writes in a SINGLE transaction. This is the

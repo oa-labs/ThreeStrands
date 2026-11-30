@@ -208,6 +208,44 @@ fn contradictory_server_mapping_is_retained_and_never_overwrites_a_location() {
 }
 
 #[test]
+fn a_chunk_conflict_commits_the_evidence_and_stops_at_the_conflicting_uid() {
+    let db = Arc::new(Database::open_memory());
+    let store = ImapStateStore::new(db.clone(), "me@example.com");
+    let a = store
+        .resolve_message_identity("INBOX", 1, 2, &inputs(Some(10)))
+        .unwrap();
+    let b = store
+        .resolve_message_identity("INBOX", 1, 4, &inputs(Some(11)))
+        .unwrap();
+    locate(&store, "INBOX", 1, 2, &a);
+    locate(&store, "INBOX", 1, 4, &b);
+
+    let preceding = inputs(Some(12));
+    let conflicting = inputs(Some(11));
+    let following = inputs(Some(13));
+    assert!(store
+        .resolve_message_identities(
+            "INBOX",
+            1,
+            [(1, &preceding), (2, &conflicting), (3, &following)]
+        )
+        .is_err());
+
+    let counts: (i64, i64, i64) = db.test_with_connection(|c| Ok(c.query_row(
+        "SELECT COUNT(*) FILTER (WHERE external_id='c'),
+                COUNT(*) FILTER (WHERE external_id='b'),
+                COUNT(*) FILTER (WHERE external_id='d')
+         FROM imap_message_identities WHERE account_id='me@example.com' AND namespace='gmail-message-id'",
+        [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?)).unwrap();
+    assert_eq!(counts, (1, 2, 0));
+    assert_eq!(
+        store.location_message_id("INBOX", 1, 2).unwrap().as_deref(),
+        Some(a.as_str())
+    );
+}
+
+#[test]
 fn changing_a_server_id_in_the_same_namespace_is_a_conflict() {
     let store = ImapStateStore::new(Arc::new(Database::open_memory()), "me@example.com");
     let original = store
@@ -287,14 +325,16 @@ fn a_database_failure_rolls_back_all_identity_reservations() {
     db.test_with_connection(|c| {
         c.execute_batch(
             "CREATE TEMP TRIGGER reject_header_identity
-            BEFORE INSERT ON imap_message_identities WHEN NEW.namespace='header-hash'
+            BEFORE INSERT ON imap_message_identities WHEN NEW.namespace='gmail-message-id' AND NEW.external_id='b'
             BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
         )?;
         Ok(())
     })
     .unwrap();
+    let first = inputs(Some(10));
+    let second = inputs(Some(11));
     assert!(store
-        .resolve_message_identity("INBOX", 1, 1, &inputs(Some(10)))
+        .resolve_message_identities("INBOX", 1, [(1, &first), (2, &second)])
         .is_err());
     db.test_with_connection(|c| {
         let count: i64 = c.query_row("SELECT COUNT(*) FROM imap_message_identities", [], |r| {
@@ -302,15 +342,17 @@ fn a_database_failure_rolls_back_all_identity_reservations() {
         })?;
         assert_eq!(
             count, 0,
-            "failure after the strong-key insert must roll it back too"
+            "failure on the second UID also rolls back the first UID"
         );
         c.execute_batch("DROP TRIGGER reject_header_identity")?;
         Ok(())
     })
     .unwrap();
-    store
-        .resolve_message_identity("INBOX", 1, 1, &inputs(Some(10)))
+    let ids = store
+        .resolve_message_identities("INBOX", 1, [(1, &first), (2, &second)])
         .unwrap();
+    assert_ne!(ids[0], ids[1]);
+    assert!(store.locations_in_mailbox("INBOX").unwrap().is_empty());
 }
 
 #[test]

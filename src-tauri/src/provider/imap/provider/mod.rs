@@ -18,7 +18,7 @@
 //! 2. UIDVALIDITY reset? Drop INBOX locations (bodies survive — keyed by the
 //!    stable id), treat the whole mailbox as new.
 //! 3. New mail: `UID FETCH` identity pass (reuse [`fetch_identity`]), derive
-//!    sticky ids, cache bodies with [`resolve_and_cache_body`].
+//!    sticky ids, cache bodies only for hot mailboxes.
 //! 4. Flag sweep over the window; deletion check via `UID SEARCH ALL`. Without
 //!    CONDSTORE these run EVERY poll (a flag change moves neither UIDNEXT nor
 //!    MESSAGES, so there is no gate to skip them for INBOX).
@@ -368,8 +368,6 @@ pub(super) struct IngestOutcome {
     pub locations: Vec<ImapLocation>,
     /// Threading inputs for the batch's messages.
     pub threading_inputs: Vec<ThreadingInput>,
-    /// Every message id touched this ingest (new mail), for change tracking.
-    pub changed_message_ids: Vec<String>,
     /// Message ids newly located this ingest, for hotness/label transitions.
     pub new_message_ids: Vec<String>,
 }
