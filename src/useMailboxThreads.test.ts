@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import type { SearchReport, Thread } from "./domain";
 import { REMOTE_SEARCH_DELAY_MS, useMailboxThreads } from "./useMailboxThreads";
+import { installTauriInternals } from "./test/tauriInternals";
 
 const listenMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
@@ -349,7 +350,7 @@ describe("useMailboxThreads", () => {
 
     beforeEach(() => {
       emitUnreadCountsChanged = () => {};
-      Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+      installTauriInternals();
       listenMock.mockImplementation(async (event: string, handler: (event: { payload: string }) => void) => {
         if (event === "unread-counts-changed") emitUnreadCountsChanged = (payload) => handler({ payload });
         return vi.fn();

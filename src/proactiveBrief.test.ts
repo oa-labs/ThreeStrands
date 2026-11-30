@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { endsWithOwnMessage, hasEmailedBefore, MIN_PROACTIVE_DWELL_SECONDS, proactiveBriefSender, proactiveDwellMs } from "./proactiveBrief";
 import { mailClient } from "./data/client";
 import type { ContactProfile, Message, ThreadDetail } from "./domain";
+import { contactProfile } from "./test/contactProfile";
 
 const own = new Set(["you@example.com", "work@example.com"]);
 
@@ -17,10 +18,7 @@ function thread(...messages: Message[]): ThreadDetail {
 }
 
 function contact(sentCount: number, addresses: string[]): ContactProfile {
-  return {
-    id: "contact:1", displayName: "Jane", role: null, company: null, location: null, bio: null, notes: null,
-    links: [], photoData: null, favorite: false, addresses, sentCount, receivedCount: 1, lastInteractedAt: null, birthday: null, keepInTouch: { intervalDays: null, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null }, keepInTouchDueAt: null,
-  };
+  return contactProfile({ id: "contact:1", displayName: "Jane", addresses, sentCount, receivedCount: 1 });
 }
 
 describe("proactive brief rules", () => {

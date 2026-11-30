@@ -3,15 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import type { ContactProfile } from "./domain";
 import { KeepInTouchSection } from "./KeepInTouchSection";
+import { contactProfile } from "./test/contactProfile";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const day = (offset: number) => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 12).toISOString(); };
-const jane: ContactProfile = {
-  id: "contact:jane@example.com", displayName: "Jane Doe", role: null, company: null, location: null, bio: null, notes: null, links: [], photoData: null,
-  favorite: false, addresses: ["jane@example.com"], sentCount: 0, receivedCount: 0, lastInteractedAt: null, birthday: null,
-  keepInTouch: { intervalDays: null, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null }, keepInTouchDueAt: null,
-};
+const jane: ContactProfile = contactProfile({ id: "contact:jane@example.com", displayName: "Jane Doe", addresses: ["jane@example.com"] });
 const withReminder = (days: number, dueAt: string): ContactProfile => ({ ...jane, keepInTouch: { ...jane.keepInTouch, intervalDays: days, startedAt: day(-30) }, keepInTouchDueAt: dueAt });
 
 describe("KeepInTouchSection errors", () => {

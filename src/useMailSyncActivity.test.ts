@@ -6,13 +6,14 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { mailClient } from "./data/client";
 import { useMailSyncActivity, type MailSyncActivityEvent } from "./useMailSyncActivity";
+import { installTauriInternals } from "./test/tauriInternals";
 
 describe("useMailSyncActivity", () => {
   let emit: (payload: MailSyncActivityEvent) => void;
   const unlisten = vi.fn();
 
   beforeEach(() => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installTauriInternals();
     listenMock.mockImplementation(async (_event: string, handler: (event: { payload: MailSyncActivityEvent }) => void) => {
       emit = (payload) => handler({ payload });
       return unlisten;

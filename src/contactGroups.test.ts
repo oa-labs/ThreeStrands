@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ContactGroup, ContactGroupRecipients, ContactProfile } from "./domain";
+import { contactProfile } from "./test/contactProfile";
 import { GROUP_VISIBLE_RECIPIENT_LIMIT, MAX_GROUP_SUGGESTIONS, filterGroups, groupCandidates, groupMembers, groupToLine, groupsForContact, matchingGroups, memberCountLabel, typedAddress } from "./contactGroups";
 
-const profile = (id: string, displayName: string | null, addresses: string[]): ContactProfile => ({
-  id, displayName, role: null, company: null, location: null, bio: null, notes: null, links: [], photoData: null, favorite: false,
-  addresses, sentCount: 0, receivedCount: 0, lastInteractedAt: null, birthday: null,
-  keepInTouch: { intervalDays: null, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null }, keepInTouchDueAt: null,
-});
+const profile = (id: string, displayName: string | null, addresses: string[]): ContactProfile => contactProfile({ id, displayName, addresses });
 const group = (id: string, name: string, memberIds: string[]): ContactGroup => ({ id, name, memberIds, createdAt: "2026-10-07T00:00:00Z", updatedAt: "2026-10-07T00:00:00Z" });
 
 const ada = profile("contact:ada", "Ada", ["ada@example.com"]);

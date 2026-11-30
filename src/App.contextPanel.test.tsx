@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { clearInvitationEventCache } from "./useInvitationEvent";
 import { clearAiApiKey, DEFAULT_AI_FEATURES, saveAiFeatures, saveAiProvider, setAiApiKey, type AiFeatureFlags } from "./aiSettings";
@@ -9,10 +9,15 @@ import { mailClient } from "./data/client";
 import { DEMO_ACCOUNT_ID } from "./data/demoDataset";
 import { DEFAULT_AVAILABILITY_PREFERENCES, readAvailabilityPreferences, saveAvailabilityPreferences, saveAvailabilityProfiles } from "./settings";
 import type { ContactProfile, ContactTimelineItem, MeetingProposal } from "./domain";
+import { contactProfile } from "./test/contactProfile";
+import { mockConnectedCalendar } from "./test/appHarness";
 
+// Sent and saved replies persist in the demo correspondence store; start and end each test without it.
+beforeEach(() => { localStorage.removeItem("threestrands.demoCorrespondence"); });
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  localStorage.removeItem("threestrands.demoCorrespondence");
 });
 
 it("keeps one read-only context panel beside the conversation, with a single Set Up AI hint until AI is chosen, and workspace shortcuts still switch views", async () => {
@@ -65,79 +70,67 @@ it("follows a new message's recipients in the context panel instead of the conve
 });
 
 it("follows a reply's recipients in the conversation panel", async () => {
-  localStorage.removeItem("threestrands.demoCorrespondence");
-  try {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    const panel = screen.getByRole("complementary", { name: "Conversation context" });
-    expect(within(panel).getAllByRole("region", { name: /^About / })).toHaveLength(1);
+  render(<App />);
+  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  const panel = screen.getByRole("complementary", { name: "Conversation context" });
+  expect(within(panel).getAllByRole("region", { name: /^About / })).toHaveLength(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
-    const composer = await screen.findByRole("dialog", { name: "Reply Message" });
-    // A reply keeps the conversation panel, so its brief and chat stay at hand.
-    expect(screen.getByRole("complementary", { name: "Conversation context" })).toBe(panel);
-    expect(screen.queryByRole("complementary", { name: "Compose context" })).not.toBeInTheDocument();
-    await waitFor(() => expect(panel).not.toHaveTextContent("Add a recipient to see your history with them."));
-    expect(within(panel).getAllByRole("region", { name: /^About / })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  const composer = await screen.findByRole("dialog", { name: "Reply Message" });
+  // A reply keeps the conversation panel, so its brief and chat stay at hand.
+  expect(screen.getByRole("complementary", { name: "Conversation context" })).toBe(panel);
+  expect(screen.queryByRole("complementary", { name: "Compose context" })).not.toBeInTheDocument();
+  await waitFor(() => expect(panel).not.toHaveTextContent("Add a recipient to see your history with them."));
+  expect(within(panel).getAllByRole("region", { name: /^About / })).toHaveLength(1);
 
-    const to = within(composer).getByRole("textbox", { name: "To" });
-    fireEvent.change(to, { target: { value: `${(to as HTMLInputElement).value}, carol@example.com,` } });
-    expect((to as HTMLInputElement).value).toContain("carol@example.com");
-    expect(within(panel).queryByRole("group", { name: "Showing history with" })).not.toBeInTheDocument();
-    expect(within(panel).queryByRole("button", { name: /^Show history with / })).not.toBeInTheDocument();
+  const to = within(composer).getByRole("textbox", { name: "To" });
+  fireEvent.change(to, { target: { value: `${(to as HTMLInputElement).value}, carol@example.com,` } });
+  expect((to as HTMLInputElement).value).toContain("carol@example.com");
+  expect(within(panel).queryByRole("group", { name: "Showing history with" })).not.toBeInTheDocument();
+  expect(within(panel).queryByRole("button", { name: /^Show history with / })).not.toBeInTheDocument();
 
-    fireEvent.click(within(composer).getByRole("button", { name: "Save and Close Draft" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Reply Message" })).not.toBeInTheDocument());
-    expect(within(screen.getByRole("complementary", { name: "Conversation context" })).getAllByRole("region", { name: /^About / })).toHaveLength(1);
-  } finally {
-    localStorage.removeItem("threestrands.demoCorrespondence");
-  }
+  fireEvent.click(within(composer).getByRole("button", { name: "Save and Close Draft" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Reply Message" })).not.toBeInTheDocument());
+  expect(within(screen.getByRole("complementary", { name: "Conversation context" })).getAllByRole("region", { name: /^About / })).toHaveLength(1);
 });
 
 it("inserts open times from the reply's context panel into that reply instead of starting another", async () => {
-  localStorage.removeItem("threestrands.demoCorrespondence");
   clearScheduleCache();
   const soonStart = new Date(Math.floor(Date.now() / 1000) * 1000 + 86_400_000).toISOString();
-  vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-    { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-  ]);
+  mockConnectedCalendar()
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
   vi.spyOn(mailClient, "findAvailability").mockResolvedValue({
     // Inside the coming week that is searched.
     candidates: [{ start: soonStart, end: new Date(Date.parse(soonStart) + 30 * 60_000).toISOString(), status: "verified" }],
     checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
   });
-  try {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    const panel = screen.getByRole("complementary", { name: "Conversation context" });
-    // Reading a conversation offers no availability to insert.
-    expect(within(panel).queryByRole("region", { name: "Availability" })).not.toBeInTheDocument();
+  render(<App />);
+  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  const panel = screen.getByRole("complementary", { name: "Conversation context" });
+  // Reading a conversation offers no availability to insert.
+  expect(within(panel).queryByRole("region", { name: "Availability" })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
-    const composer = await screen.findByRole("dialog", { name: "Reply Message" });
-    const editor = within(composer).getByRole("textbox", { name: "Message Body" });
-    editor.innerHTML = "<p>Here is what I have</p>";
-    fireEvent.input(editor);
-    // Leave the caret after the user's line, as the panel's insert goes where they were typing.
-    const caret = document.createRange();
-    caret.selectNodeContents(editor.querySelector("p")!);
-    caret.collapse(false);
-    window.getSelection()!.removeAllRanges();
-    window.getSelection()!.addRange(caret);
-    fireEvent.blur(editor);
-    const availability = await within(panel).findByRole("region", { name: "Availability" });
-    fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
-    fireEvent.click(await within(availability).findByRole("button", { name: /^Insert / }));
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  const composer = await screen.findByRole("dialog", { name: "Reply Message" });
+  const editor = within(composer).getByRole("textbox", { name: "Message Body" });
+  editor.innerHTML = "<p>Here is what I have</p>";
+  fireEvent.input(editor);
+  // Leave the caret after the user's line, as the panel's insert goes where they were typing.
+  const caret = document.createRange();
+  caret.selectNodeContents(editor.querySelector("p")!);
+  caret.collapse(false);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(caret);
+  fireEvent.blur(editor);
+  const availability = await within(panel).findByRole("region", { name: "Availability" });
+  fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
+  fireEvent.click(await within(availability).findByRole("button", { name: /^Insert / }));
 
-    await waitFor(() => expect(editor.textContent).toContain(String(new Date(soonStart).getFullYear())));
-    const text = editor.textContent ?? "";
-    expect(text.indexOf("Here is what I have")).toBe(0);
-    expect(text.indexOf("Here is what I have")).toBeLessThan(text.indexOf(String(new Date(soonStart).getFullYear())));
-    expect(screen.getByRole("dialog", { name: "Reply Message" })).toBe(composer);
-  } finally {
-    localStorage.removeItem("threestrands.demoCorrespondence");
-  }
+  await waitFor(() => expect(editor.textContent).toContain(String(new Date(soonStart).getFullYear())));
+  const text = editor.textContent ?? "";
+  expect(text.indexOf("Here is what I have")).toBe(0);
+  expect(text.indexOf("Here is what I have")).toBeLessThan(text.indexOf(String(new Date(soonStart).getFullYear())));
+  expect(screen.getByRole("dialog", { name: "Reply Message" })).toBe(composer);
 });
 
 it("finds times in a conversation's context panel with its account's availability profile", async () => {
@@ -149,9 +142,7 @@ it("finds times in a conversation's context panel with its account's availabilit
     otherProfiles: [{ id: "church", name: "Church", workingWindows: churchHours, defaultDurationMinutes: 60 }],
     accountDefaults: { [DEMO_ACCOUNT_ID]: "church" },
   });
-  vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-    { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-  ]);
+  mockConnectedCalendar()
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
   const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
   try {
@@ -175,7 +166,6 @@ it("finds times in a conversation's context panel with its account's availabilit
     })));
     expect(await within(availability).findByRole("combobox", { name: "Hours" })).toHaveValue("default");
   } finally {
-    localStorage.removeItem("threestrands.demoCorrespondence");
     localStorage.removeItem("threestrands.settings.availabilityProfiles");
   }
 });
@@ -191,9 +181,7 @@ it("selects the associated lunch hours after Find Times reads the conversation",
   saveAiProvider("openai");
   saveAiFeatures({ ...DEFAULT_AI_FEATURES, proactiveBriefs: false, draftAssist: true });
   await setAiApiKey("test-key");
-  vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-    { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-  ]);
+  mockConnectedCalendar()
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
   vi.spyOn(mailClient, "findTimes").mockResolvedValue({
     meetingType: "lunch", rangeStart: new Date(Date.now() + 3600000).toISOString(), rangeEnd: new Date(Date.now() + 86400000 * 7).toISOString(),
@@ -213,7 +201,6 @@ it("selects the associated lunch hours after Find Times reads the conversation",
     })));
     expect(within(availability).getByRole("combobox", { name: "Hours" })).toHaveValue("lunch");
   } finally {
-    localStorage.removeItem("threestrands.demoCorrespondence");
     localStorage.removeItem("threestrands.settings.availabilityProfiles");
     saveAiProvider("none");
     saveAiFeatures(DEFAULT_AI_FEATURES);
@@ -244,9 +231,7 @@ it("moves between a new draft and its context panel with F6 or Mod+Shift+P, and 
 
 it("shows a conversation participant on the next meeting and opens its details in the calendar", async () => {
   clearScheduleCache();
-  vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-    { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-  ]);
+  mockConnectedCalendar()
   const start = new Date(Date.now() + 26 * 60 * 60 * 1000);
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({
     events: [
@@ -281,7 +266,7 @@ it("shows what else is on an invitation's day in the context, and opens the sche
       attachments: [{ id: "invite", filename: "invite.ics", mimeType: "text/calendar; method=REQUEST", size: 100 }],
     })) } : detail;
   });
-  vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([{ email: "calendar@example.com", connectedAt: "2026-10-01T00:00:00Z", status: "connected" }]);
+  mockConnectedCalendar("calendar@example.com", "2026-10-01T00:00:00Z")
   const day = new Date(2030, 0, 8);
   const at = (hour: number) => new Date(2030, 0, 8, hour).toISOString();
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [
@@ -338,7 +323,7 @@ describe("conversation brief", () => {
         attachments: [{ id: "invite", filename: "invite.ics", mimeType: "text/calendar; method=REQUEST", size: 100 }],
       })) } : detail;
     });
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([{ email: "calendar@example.com", connectedAt: "2026-10-01T00:00:00Z", status: "connected" }]);
+    mockConnectedCalendar("calendar@example.com", "2026-10-01T00:00:00Z")
     vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
     vi.spyOn(mailClient, "previewCalendarAttachment").mockResolvedValue({ events: [{ uid: "invitation@example.com", title: "Existing invitation",
       start: "2030-01-08T18:00:00Z", end: "2030-01-08T20:00:00Z", allDay: false, timeZone: null,
@@ -455,7 +440,7 @@ describe("conversation brief", () => {
     it("accepts one offered time: the event dialog opens from the suggestion, and the confirmation is drafted once the event exists", async () => {
       clearScheduleCache();
       await enableAi({ summarize: true, actionExtraction: true });
-      vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([{ email: "calendar@example.com", connectedAt: "2026-09-01T00:00:00Z", status: "connected" }]);
+      mockConnectedCalendar("calendar@example.com", "2026-09-01T00:00:00Z")
       vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }]);
       vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
       const meeting = { ...meetingAt(3), rawTimeLanguage: "Monday at 2:00 or 3:00 pm", normalizedStart: null, normalizedEnd: null, location: "Alloy26" };
@@ -625,7 +610,7 @@ describe("conversation brief", () => {
     it("narrows a chat answer's open times to the days and hours asked for, like Find Times", async () => {
       clearScheduleCache();
       await enableAi({ threadChat: true, draftAssist: true });
-      vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([{ email: "calendar@example.com", connectedAt: "2026-09-01T00:00:00Z", status: "connected" }]);
+      mockConnectedCalendar("calendar@example.com", "2026-09-01T00:00:00Z")
       vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
       const rangeStart = new Date(Date.now() + hour).toISOString();
       const rangeEnd = new Date(Date.now() + 7 * 24 * hour).toISOString();
@@ -656,7 +641,7 @@ describe("conversation brief", () => {
     it("shows open times from the calendar when a chat answer asks for them", async () => {
       clearScheduleCache();
       await enableAi({ threadChat: true });
-      vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([{ email: "calendar@example.com", connectedAt: "2026-09-01T00:00:00Z", status: "connected" }]);
+      mockConnectedCalendar("calendar@example.com", "2026-09-01T00:00:00Z")
       vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
       const rangeStart = new Date(Date.now() + hour).toISOString();
       const rangeEnd = new Date(Date.now() + 5 * 24 * hour).toISOString();
@@ -781,45 +766,39 @@ describe("conversation brief", () => {
   });
 
   it.each([false,true])("wires a brief's offered alternatives to calendar checks and a reply without a meeting proposal (retry: %s)", async (retry) => {
-    localStorage.removeItem("threestrands.demoCorrespondence");
     await enableAi({ summarize: true, actionExtraction: true });
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([{ email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" }]);
+    mockConnectedCalendar()
     const times = [{sourceText:"Tuesday at 7 PM for one hour",localStart:"2099-11-03T19:00",durationMinutes:60,timeZone:null}];
     const brief = vi.spyOn(mailClient, "briefThread").mockResolvedValue({ ...briefResult, offeredTimes: {sourceMessageId:"welcome-message",times} });
     if (retry) brief.mockResolvedValueOnce({...briefResult,offeredTimes:null,offeredTimesError:"Could not verify proposed meeting times."});
     const check = vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([{start:"2099-11-04T00:00:00Z",end:"2099-11-04T01:00:00Z",issue:null,outsideWorkingHours:true,check:{status:"free",conflicts:[],checkedCalendarCount:1,totalCalendarCount:1,uncheckedCalendars:[],errors:[]}}]);
     const findTimes = vi.spyOn(mailClient,"findTimes");
-    try {
-      render(<App />);
-      await screen.findByRole("heading", {name:"Welcome to ThreeStrands"});
-      const panel = screen.getByRole("complementary", {name:"Conversation context"});
-      fireEvent.click(await within(panel).findByRole("button", {name:"Get Brief"}));
-      if (retry) {
-        expect(await within(panel).findByRole("alert")).toHaveTextContent("Could not verify proposed meeting times.");
-        expect(within(panel).getByText("Welcome to the app.")).toBeInTheDocument();
-        expect(check).not.toHaveBeenCalled();
-        fireEvent.click(within(panel).getByRole("button",{name:"Find Times"}));
-      }
-      const offered = await within(panel).findByRole("region", {name:"Proposed times"});
-      // Slots stay disabled until the calendar check returns.
-      await waitFor(() => expect(within(offered).getByRole("checkbox",{name:/^Include 1\./})).toBeEnabled());
-      fireEvent.click(within(offered).getByRole("checkbox",{name:/^Include 1\./}));
-      await waitFor(() => expect(within(offered).getByRole("button", {name:"Draft Reply With Selected Times"})).toBeEnabled());
-      fireEvent.click(within(offered).getByRole("button", {name:"Draft Reply With Selected Times"}));
-      const composer = await screen.findByRole("dialog", {name:"Reply Message"});
-      await waitFor(() => expect(within(composer).getByRole("textbox", {name:"Message Body"})).toHaveTextContent("Here are some times that work for me:"));
-      expect(check).toHaveBeenCalledTimes(2);
-      expect(findTimes).not.toHaveBeenCalled();
-    } finally { localStorage.removeItem("threestrands.demoCorrespondence"); }
+    render(<App />);
+    await screen.findByRole("heading", {name:"Welcome to ThreeStrands"});
+    const panel = screen.getByRole("complementary", {name:"Conversation context"});
+    fireEvent.click(await within(panel).findByRole("button", {name:"Get Brief"}));
+    if (retry) {
+      expect(await within(panel).findByRole("alert")).toHaveTextContent("Could not verify proposed meeting times.");
+      expect(within(panel).getByText("Welcome to the app.")).toBeInTheDocument();
+      expect(check).not.toHaveBeenCalled();
+      fireEvent.click(within(panel).getByRole("button",{name:"Find Times"}));
+    }
+    const offered = await within(panel).findByRole("region", {name:"Proposed times"});
+    // Slots stay disabled until the calendar check returns.
+    await waitFor(() => expect(within(offered).getByRole("checkbox",{name:/^Include 1\./})).toBeEnabled());
+    fireEvent.click(within(offered).getByRole("checkbox",{name:/^Include 1\./}));
+    await waitFor(() => expect(within(offered).getByRole("button", {name:"Draft Reply With Selected Times"})).toBeEnabled());
+    fireEvent.click(within(offered).getByRole("button", {name:"Draft Reply With Selected Times"}));
+    const composer = await screen.findByRole("dialog", {name:"Reply Message"});
+    await waitFor(() => expect(within(composer).getByRole("textbox", {name:"Message Body"})).toHaveTextContent("Here are some times that work for me:"));
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(findTimes).not.toHaveBeenCalled();
   });
 
   it("offers a brief's meeting range in a reply's Find Times without asking the provider again", async () => {
-    localStorage.removeItem("threestrands.demoCorrespondence");
     clearScheduleCache();
     await enableAi({ summarize: true, actionExtraction: true, draftAssist: true });
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-      { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-    ]);
+    mockConnectedCalendar()
     vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
     const searchRangeStart = new Date(Date.now() + 4 * 86_400_000).toISOString();
     const searchRangeEnd = new Date(Date.now() + 9 * 86_400_000).toISOString();
@@ -831,36 +810,29 @@ describe("conversation brief", () => {
     vi.spyOn(mailClient, "briefThread").mockResolvedValue({ ...briefResult, analysis: { proposals: [meeting], hiddenCount: 0 } });
     const findTimes = vi.spyOn(mailClient, "findTimes");
     const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
-    try {
-      render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-      const panel = screen.getByRole("complementary", { name: "Conversation context" });
-      fireEvent.click(await within(panel).findByRole("button", { name: "Get Brief" }));
-      expect(await within(panel).findByText("Walkthrough")).toBeInTheDocument();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    fireEvent.click(await within(panel).findByRole("button", { name: "Get Brief" }));
+    expect(await within(panel).findByText("Walkthrough")).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole("button", { name: "Reply" }));
-      await screen.findByRole("dialog", { name: "Reply Message" });
-      const availability = await within(panel).findByRole("region", { name: "Availability" });
-      find.mockClear();
-      fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    await screen.findByRole("dialog", { name: "Reply Message" });
+    const availability = await within(panel).findByRole("region", { name: "Availability" });
+    find.mockClear();
+    fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
 
-      expect(await within(availability).findByText("From the suggested meeting: “early next week”.")).toBeInTheDocument();
-      await waitFor(() => expect(find).toHaveBeenCalledWith(expect.objectContaining({
-        rangeStart: searchRangeStart, rangeEnd: searchedRange({ kind: "range", start: searchRangeStart, end: searchRangeEnd }).end, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
-      })));
-      expect(findTimes).not.toHaveBeenCalled();
-    } finally {
-      localStorage.removeItem("threestrands.demoCorrespondence");
-    }
+    expect(await within(availability).findByText("From the suggested meeting: “early next week”.")).toBeInTheDocument();
+    await waitFor(() => expect(find).toHaveBeenCalledWith(expect.objectContaining({
+      rangeStart: searchRangeStart, rangeEnd: searchedRange({ kind: "range", start: searchRangeStart, end: searchRangeEnd }).end, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
+    })));
+    expect(findTimes).not.toHaveBeenCalled();
   });
 
   it("reads the conversation for Find Times in a reply's panel when Draft Assist is on", async () => {
-    localStorage.removeItem("threestrands.demoCorrespondence");
     clearScheduleCache();
     await enableAi({ draftAssist: true });
-    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-      { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-    ]);
+    mockConnectedCalendar()
     vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
     const rangeStart = new Date(Date.now() + 3 * 86_400_000).toISOString();
     const rangeEnd = new Date(Date.now() + 10 * 86_400_000).toISOString();
@@ -868,39 +840,33 @@ describe("conversation brief", () => {
       rangeStart, rangeEnd, durationMinutes: 45, weekdays: [], dayStart: null, dayEnd: null, reason: "The welcome note suggests a call next week.",
     });
     const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
-    try {
-      render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-      const panel = screen.getByRole("complementary", { name: "Conversation context" });
-      fireEvent.click(screen.getByRole("button", { name: "Reply" }));
-      await screen.findByRole("dialog", { name: "Reply Message" });
-      const availability = await within(panel).findByRole("region", { name: "Availability" });
-      fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
+    render(<App />);
+    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    await screen.findByRole("dialog", { name: "Reply Message" });
+    const availability = await within(panel).findByRole("region", { name: "Availability" });
+    fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
 
-      expect(await within(availability).findByText("The welcome note suggests a call next week.")).toBeInTheDocument();
-      expect(findTimes).toHaveBeenCalledWith(
-        expect.objectContaining({ sourceMessageId: expect.any(String), instruction: null, current: null }),
-        // The reply's draft owns the request, so closing it cancels the read.
-        "openai", expect.any(String), null, expect.any(String),
-      );
-      await waitFor(() => expect(find).toHaveBeenCalledWith(expect.objectContaining({
-        rangeStart, rangeEnd: searchedRange({ kind: "range", start: rangeStart, end: rangeEnd }).end, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
-      })));
-      expect(within(availability).getByRole("textbox", { name: "Adjust times" })).toBeInTheDocument();
-    } finally {
-      localStorage.removeItem("threestrands.demoCorrespondence");
-    }
+    expect(await within(availability).findByText("The welcome note suggests a call next week.")).toBeInTheDocument();
+    expect(findTimes).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceMessageId: expect.any(String), instruction: null, current: null }),
+      // The reply's draft owns the request, so closing it cancels the read.
+      "openai", expect.any(String), null, expect.any(String),
+    );
+    await waitFor(() => expect(find).toHaveBeenCalledWith(expect.objectContaining({
+      rangeStart, rangeEnd: searchedRange({ kind: "range", start: rangeStart, end: rangeEnd }).end, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
+    })));
+    expect(within(availability).getByRole("textbox", { name: "Adjust times" })).toBeInTheDocument();
   });
 });
 
 it("opens archived contact timeline email in All Mail and keeps it selected after refresh", async () => {
   localStorage.removeItem("threestrands.settings.selectedMailboxByAccount");
   await mailClient.mutateThread({ kind: "archive", threadId: "roadmap", value: true });
-  const contact: ContactProfile = {
-    id: "contact:team@example.com", displayName: "Product Team", role: null, company: null,
-    location: null, bio: null, notes: null, links: [], photoData: null, favorite: false,
-    addresses: ["team@example.com"], sentCount: 1, receivedCount: 1, lastInteractedAt: null, birthday: null, keepInTouch: { intervalDays: null, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null }, keepInTouchDueAt: null,
-  };
+  const contact: ContactProfile = contactProfile({
+    id: "contact:team@example.com", displayName: "Product Team", addresses: ["team@example.com"], sentCount: 1, receivedCount: 1,
+  });
   const timelineItem: ContactTimelineItem = {
     threadId: "roadmap", accountId: "demo@example.com", contactEmail: "team@example.com", subject: "Phase 1: read and triage",
     snippet: "The first vertical slice includes local search and optimistic actions.",
@@ -1000,7 +966,6 @@ it("refreshes the open conversation when its inbox row receives a sent reply", a
 });
 
 it("keeps an unsaved reply mounted when a refresh changes its conversation placement", async () => {
-  localStorage.removeItem("threestrands.demoCorrespondence");
   const originalList = mailClient.listThreadsPage.bind(mailClient);
   const originalGetThread = mailClient.getThread.bind(mailClient);
   const syncStatus = await mailClient.syncStatus();
@@ -1042,24 +1007,20 @@ it("keeps an unsaved reply mounted when a refresh changes its conversation place
     };
   });
 
-  try {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  render(<App />);
+  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
 
-    const editor = await screen.findByRole("textbox", { name: "Message Body" });
-    editor.insertAdjacentHTML("afterbegin", "<p>Do not lose this long reply.</p>");
-    fireEvent.input(editor);
+  const editor = await screen.findByRole("textbox", { name: "Message Body" });
+  editor.insertAdjacentHTML("afterbegin", "<p>Do not lose this long reply.</p>");
+  fireEvent.input(editor);
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh Mail" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Mail" }));
 
-    await waitFor(() => expect(screen.queryByRole("heading", { name: "Welcome to ThreeStrands" })).not.toBeInTheDocument());
-    const refreshedEditor = screen.getByRole("textbox", { name: "Message Body" });
-    expect(refreshedEditor).toBe(editor);
-    expect(refreshedEditor).toHaveTextContent("Do not lose this long reply.");
-  } finally {
-    localStorage.removeItem("threestrands.demoCorrespondence");
-  }
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Welcome to ThreeStrands" })).not.toBeInTheDocument());
+  const refreshedEditor = screen.getByRole("textbox", { name: "Message Body" });
+  expect(refreshedEditor).toBe(editor);
+  expect(refreshedEditor).toHaveTextContent("Do not lose this long reply.");
 });
 
 it("opens the selected plain IMAP account’s folders from Mail Accounts", async () => {
@@ -1153,46 +1114,36 @@ it("reloads the inbox and reports the error when reconnecting an account fails",
 });
 
 it("renders a reply in the open conversation as soon as Send queues it", async () => {
-  localStorage.removeItem("threestrands.demoCorrespondence");
-  try {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  render(<App />);
+  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
 
-    const editor = await screen.findByRole("textbox", { name: "Message Body" });
-    editor.innerHTML = "<p>Visible without waiting for delivery</p>";
-    fireEvent.input(editor);
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  const editor = await screen.findByRole("textbox", { name: "Message Body" });
+  editor.innerHTML = "<p>Visible without waiting for delivery</p>";
+  fireEvent.input(editor);
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Reply Message" })).not.toBeInTheDocument());
-    await waitFor(() => {
-      const bodies = screen.getAllByTestId("message-body") as HTMLIFrameElement[];
-      expect(bodies.some((body) => body.srcdoc.includes("Visible without waiting for delivery"))).toBe(true);
-    });
-    expect(screen.getByRole("status")).toHaveTextContent("Sending in");
-  } finally {
-    localStorage.removeItem("threestrands.demoCorrespondence");
-  }
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Reply Message" })).not.toBeInTheDocument());
+  await waitFor(() => {
+    const bodies = screen.getAllByTestId("message-body") as HTMLIFrameElement[];
+    expect(bodies.some((body) => body.srcdoc.includes("Visible without waiting for delivery"))).toBe(true);
+  });
+  expect(screen.getByRole("status")).toHaveTextContent("Sending in");
 });
 
 it("sends and marks the open conversation done with Mod+Shift+Enter", async () => {
-  localStorage.removeItem("threestrands.demoCorrespondence");
   const mutateThreads = vi.spyOn(mailClient, "mutateThreads").mockResolvedValue();
-  try {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  render(<App />);
+  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
 
-    const editor = await screen.findByRole("textbox", { name: "Message Body" });
-    editor.innerHTML = "<p>Send this and mark the conversation done</p>";
-    fireEvent.input(editor);
-    fireEvent.keyDown(editor, { key: "Enter", metaKey: true, shiftKey: true });
+  const editor = await screen.findByRole("textbox", { name: "Message Body" });
+  editor.innerHTML = "<p>Send this and mark the conversation done</p>";
+  fireEvent.input(editor);
+  fireEvent.keyDown(editor, { key: "Enter", metaKey: true, shiftKey: true });
 
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Reply Message" })).not.toBeInTheDocument());
-    await waitFor(() => expect(mutateThreads).toHaveBeenCalledWith([
-      { kind: "archive", threadId: "welcome", value: true },
-    ]));
-  } finally {
-    localStorage.removeItem("threestrands.demoCorrespondence");
-  }
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Reply Message" })).not.toBeInTheDocument());
+  await waitFor(() => expect(mutateThreads).toHaveBeenCalledWith([
+    { kind: "archive", threadId: "welcome", value: true },
+  ]));
 });

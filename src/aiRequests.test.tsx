@@ -5,9 +5,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { AiCancelButton, AiRequestControls } from "./AiRequestControls";
 import { invokeAi } from "./aiRequests";
 import { saveAiCatalogPrices, saveAiPrice } from "./aiSettings";
+import { installTauriInternals } from "./test/tauriInternals";
 
 describe("native AI request controls", () => {
-  beforeEach(() => { localStorage.clear(); vi.mocked(invoke).mockReset(); Object.defineProperty(window,"__TAURI_INTERNALS__",{value:{},configurable:true}); });
+  beforeEach(() => { localStorage.clear(); vi.mocked(invoke).mockReset(); installTauriInternals(); });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
   it("keeps the native promise attached while cancellation is acknowledged and sends only the matching request ID", async () => {
     let rejectRequest!: (error: Error) => void;

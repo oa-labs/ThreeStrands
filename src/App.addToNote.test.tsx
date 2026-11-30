@@ -4,6 +4,7 @@ import { App } from "./App";
 import { mailClient } from "./data/client";
 import { snapshotMessageSelection } from "./messageSelection";
 import { todayTarget } from "./noteDrafts";
+import { withMessages } from "./test/appHarness";
 
 vi.mock("./messageSelection", () => ({ snapshotMessageSelection: vi.fn(() => null) }));
 
@@ -11,15 +12,10 @@ vi.mock("./messageSelection", () => ({ snapshotMessageSelection: vi.fn(() => nul
 describe("Add to Note wiring", () => {
   beforeEach(async () => {
     localStorage.clear();
-    const detail = await mailClient.getThread("welcome");
-    const latest = detail.messages[0]!;
-    vi.spyOn(mailClient, "getThread").mockResolvedValue({
-      ...detail,
-      messages: [
-        { ...latest, id: "first", sender: "Ada Lovelace <ada@example.com>", sentAt: "2026-03-03T16:30:00Z", bodyHtml: "<p>First body</p>", bodyText: "First body", unread: true },
-        { ...latest, id: "second", sender: "Grace Hopper <grace@example.com>", sentAt: "2026-03-04T16:30:00Z", bodyHtml: "<p>Second body</p>", bodyText: "Second body", unread: true },
-      ],
-    });
+    await withMessages((latest) => [
+      { ...latest, id: "first", sender: "Ada Lovelace <ada@example.com>", sentAt: "2026-03-03T16:30:00Z", bodyHtml: "<p>First body</p>", bodyText: "First body", unread: true },
+      { ...latest, id: "second", sender: "Grace Hopper <grace@example.com>", sentAt: "2026-03-04T16:30:00Z", bodyHtml: "<p>Second body</p>", bodyText: "Second body", unread: true },
+    ]);
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.mocked(snapshotMessageSelection).mockReturnValue(null); localStorage.clear(); });
 

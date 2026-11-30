@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Draft, ServerDraftEvent } from "./correspondence";
 import { mailClient } from "./data/client";
 import { savedStatus, useDraftAutosave } from "./useDraftAutosave";
+import { installTauriInternals } from "./test/tauriInternals";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(vi.fn()) }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__; });
@@ -32,7 +33,7 @@ describe("savedStatus", () => {
 
 describe("useDraftAutosave server status", () => {
   async function savedPending() {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installTauriInternals();
     const stop = vi.fn(); vi.mocked(listen).mockResolvedValue(stop);
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1, serverDraft: { state: "pending" } }));
     const hook = renderHook(() => useDraftAutosave(draft, () => null, () => {}));

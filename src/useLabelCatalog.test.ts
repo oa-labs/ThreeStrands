@@ -5,6 +5,7 @@ import { mailClient } from "./data/client";
 import { conversationLabelGroups } from "./labels";
 import { useLabelCatalog } from "./useLabelCatalog";
 import type { MailSyncActivityEvent } from "./useMailSyncActivity";
+import { installTauriInternals } from "./test/tauriInternals";
 
 const listenMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
@@ -28,7 +29,7 @@ describe("useLabelCatalog", () => {
 
   beforeEach(() => {
     emit = () => {};
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installTauriInternals();
     listenMock.mockImplementation(async (_event: string, handler: (event: { payload: MailSyncActivityEvent }) => void) => {
       emit = (payload) => handler({ payload });
       return unlisten;

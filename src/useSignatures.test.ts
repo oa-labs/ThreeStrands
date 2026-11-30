@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { mailClient } from "./data/client";
 import { useSignatures } from "./useSignatures";
 import { type SignatureLibrary } from "./signatures";
+import { installTauriInternals } from "./test/tauriInternals";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(vi.fn()) }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__; });
@@ -11,7 +12,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); delete (w
 describe("signature library", () => {
   const template = { id: "work", name: "Work", html: "<b>Alex</b>", text: "Alex" };
   it("refreshes changes from another device and disposes its listener", async () => {
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    installTauriInternals();
     const stop = vi.fn(); vi.mocked(listen).mockResolvedValue(stop);
     const read = vi.spyOn(mailClient, "signatureLibrary").mockResolvedValue({ signatures: [], defaults: [] });
     const { result, unmount } = renderHook(useSignatures);

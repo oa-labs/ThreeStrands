@@ -5,6 +5,7 @@ import { mailClient } from "./data/client";
 import type { Snippet } from "./domain";
 import { OutboxDetail, OutboxList, outboxStateLabel, useCorrespondence } from "./useCorrespondence";
 import { outboxEntries, type OutboxEntry } from "./outboxView";
+import { installTauriInternals } from "./test/tauriInternals";
 
 const listenMock = vi.hoisted(() => vi.fn(async (_event: string, _handler: () => void) => () => {}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
@@ -523,7 +524,7 @@ describe("useCorrespondence", () => {
   it("reloads drafts after each pull and reopens the open draft on a version saved elsewhere", async () => {
     let onSync: () => void = () => {};
     listenMock.mockImplementation(async (event: string, handler: () => void) => { if (event === "drafts-changed") onSync = handler; return () => {}; });
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    installTauriInternals();
     try {
       const opened = { ...draft, subject: "Plans", body: "Started here" };
       const listDrafts = vi.spyOn(mailClient, "listDrafts").mockResolvedValue([opened]);

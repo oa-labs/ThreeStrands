@@ -7,15 +7,15 @@ import type { Draft } from "./correspondence";
 import type { Account, DraftReviewResult } from "./domain";
 import type { DraftReviewActions } from "./draftReview";
 import { mailClient } from "./data/client";
+import { baseDraft } from "./test/draftFixture";
+import { composerProps } from "./test/composerHarness";
 import { saveAiProvider } from "./aiSettings";
 import { resetWritingProfilesForTests, setWritingProfile } from "./writingProfiles";
 
-const draft: Draft = {
-  id: "review-draft", revision: 0, account: "me@example.com", mode: "new",
-  sourceId: null, threadId: null, replyId: null, references: [], to: "client@example.com", cc: "", bcc: "",
+const draft: Draft = baseDraft({
+  id: "review-draft", account: "me@example.com", to: "client@example.com",
   subject: "Hello", body: "Let me know your thoughts.", bodyHtml: "<p><strong>Let me know your thoughts.</strong></p>",
-  attachments: [], updatedAt: 0,
-};
+});
 const result: DraftReviewResult = {
   assessment: "Your purpose is clear; make the next step easier to answer.",
   suggestions: [{ title: "Ask a clear question", field: "body", excerpt: "Let me know your thoughts.",
@@ -34,8 +34,7 @@ function setup(initial = draft, available = true, { open = true } = {}) {
   const onOpenSettings = vi.fn();
   const onOpenWritingProfile = vi.fn();
   const tree = (withReview: boolean) => <>
-    <Composer ref={ref} draft={initial} accounts={[{ email: initial.account }] as Account[]} snippets={[]}
-      onCreateSnippet={vi.fn()} onUpdateSnippet={vi.fn()} onDeleteSnippet={vi.fn()} onClose={vi.fn()} onQueued={vi.fn()} />
+    <Composer {...composerProps({ ref, draft: initial })} />
     {withReview ? <DraftReviewSection actions={actions} account={initial.account} enabled available={available} onOpenSettings={onOpenSettings} onOpenWritingProfile={onOpenWritingProfile} /> : null}
   </>;
   const view = render(tree(open));
