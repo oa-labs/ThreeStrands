@@ -139,6 +139,23 @@ describe("useReaderState", () => {
     ]));
   });
 
+  it("keeps every unread message expanded after auto-read marks the conversation read", () => {
+    const unread = [message("first-unread", true), message("second-unread", true), message("latest", true)];
+    const open = { ...detail, messages: unread };
+    const { result, rerender } = renderHook((props) => useReaderState(props), {
+      initialProps: { selectedThreadId: "thread-1", detail: open as ThreadDetail | null, displayedMessages: unread, composerOpen: false },
+    });
+    const expanded = new Map([["first-unread", true], ["second-unread", true], ["latest", true]]);
+    expect(result.current.messageExpansionOverrides).toEqual(expanded);
+
+    // The auto-read timer's mutation clears the unread flag on the same messages.
+    const read = unread.map((item) => ({ ...item, unread: false }));
+    rerender({ selectedThreadId: "thread-1", detail: { ...open, messages: read }, displayedMessages: read, composerOpen: false });
+
+    expect(result.current.messageExpansionOverrides).toEqual(expanded);
+    expect(result.current.activeMessageId).toBe("latest");
+  });
+
   it("resets reader state when selection changes and does not scroll without thread detail", () => {
     const scrollIntoView = vi.fn();
     const { result, rerender } = renderHook((props) => useReaderState(props), {

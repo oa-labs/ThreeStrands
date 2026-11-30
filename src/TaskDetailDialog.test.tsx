@@ -110,6 +110,23 @@ describe("TaskDetailDialog repeat choice", () => {
     expect(screen.getByRole("combobox", { name: "Repeat" })).toHaveValue("7");
   });
 
+  it("saves a changed title when the field loses focus", async () => {
+    const onUpdate = open(task);
+    const title = screen.getByRole("textbox", { name: "Title" });
+    fireEvent.change(title, { target: { value: "Plan the launch" } });
+    expect(onUpdate).not.toHaveBeenCalled();
+    fireEvent.blur(title);
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledWith({ title: "Plan the launch" }));
+  });
+
+  it("saves a due date typed into the form when Escape leaves it", async () => {
+    const onUpdate = open(task);
+    fireEvent.change(screen.getByRole("combobox", { name: "Due" }), { target: { value: "date" } });
+    fireEvent.change(screen.getByLabelText("Due Date"), { target: { value: "2026-09-30" } });
+    fireEvent.keyDown(screen.getByLabelText("Due Date"), { key: "Escape" });
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ dueKind: "date", dueValue: "2026-09-30" })));
+  });
+
   it("has no keyboard hint row or source section of its own, and describes autosave on the title", () => {
     open({ ...task, threadId: "t1", subjectSnapshot: "Launch" });
     expect(document.querySelector(".task-detail-hints")).toBeNull();

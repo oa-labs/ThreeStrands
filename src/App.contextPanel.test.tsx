@@ -7,7 +7,7 @@ import { searchedRange, SLOTS_PER_DAY } from "./scheduling";
 import { App } from "./App";
 import { mailClient } from "./data/client";
 import { DEMO_ACCOUNT_ID } from "./data/demoDataset";
-import { readAvailabilityPreferences, saveAvailabilityPreferences, saveAvailabilityProfiles } from "./settings";
+import { DEFAULT_AVAILABILITY_PREFERENCES, readAvailabilityPreferences, saveAvailabilityPreferences, saveAvailabilityProfiles } from "./settings";
 import type { ContactProfile, ContactTimelineItem, MeetingProposal } from "./domain";
 
 afterEach(() => {
@@ -166,6 +166,14 @@ it("finds times in a conversation's context panel with its account's availabilit
     await waitFor(() => expect(find).toHaveBeenCalledWith(expect.objectContaining({
       preferences: expect.objectContaining({ workingWindows: churchHours, defaultDurationMinutes: 60, driveTimeBufferMinutes: 15 }),
     })));
+    // The panel's Hours choice reaches the search too; the profile rules are MeetingScheduler.test.tsx's.
+    const hours = await within(availability).findByRole("combobox", { name: "Hours" });
+    expect(hours).toHaveValue("church");
+    fireEvent.change(hours, { target: { value: "default" } });
+    await waitFor(() => expect(find).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ workingWindows: DEFAULT_AVAILABILITY_PREFERENCES.workingWindows }),
+    })));
+    expect(await within(availability).findByRole("combobox", { name: "Hours" })).toHaveValue("default");
   } finally {
     localStorage.removeItem("threestrands.demoCorrespondence");
     localStorage.removeItem("threestrands.settings.availabilityProfiles");
@@ -210,46 +218,6 @@ it("selects the associated lunch hours after Find Times reads the conversation",
     saveAiProvider("none");
     saveAiFeatures(DEFAULT_AI_FEATURES);
     await clearAiApiKey();
-  }
-});
-
-it("searches a conversation with the profile chosen in its context panel", async () => {
-  clearScheduleCache();
-  const churchHours = [{ weekday: 2, start: "18:30", end: "21:00" }];
-  saveAvailabilityPreferences({ ...readAvailabilityPreferences(), driveTimeBufferMinutes: 15 });
-  saveAvailabilityProfiles({
-    defaultProfile: { id: "default", name: "Work" },
-    otherProfiles: [{ id: "church", name: "Church", workingWindows: churchHours, defaultDurationMinutes: 60 }],
-    accountDefaults: {},
-  });
-  vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
-    { email: "calendar@example.com", connectedAt: "2026-09-18T00:00:00Z", status: "connected" },
-  ]);
-  vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
-  const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({
-    candidates: [{ start: "2030-01-08T23:30:00Z", end: "2030-01-09T00:30:00Z", status: "verified" }],
-    checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
-  });
-  try {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    const panel = screen.getByRole("complementary", { name: "Conversation context" });
-    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
-    await screen.findByRole("dialog", { name: "Reply Message" });
-    const availability = await within(panel).findByRole("region", { name: "Availability" });
-    fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
-
-    const profile = await within(availability).findByRole("combobox", { name: "Hours" });
-    expect(profile).toHaveValue("default");
-    fireEvent.change(profile, { target: { value: "church" } });
-
-    await waitFor(() => expect(find).toHaveBeenLastCalledWith(expect.objectContaining({
-      preferences: expect.objectContaining({ workingWindows: churchHours, defaultDurationMinutes: 60 }),
-    })));
-    expect(await within(availability).findByRole("combobox", { name: "Hours" })).toHaveValue("church");
-  } finally {
-    localStorage.removeItem("threestrands.demoCorrespondence");
-    localStorage.removeItem("threestrands.settings.availabilityProfiles");
   }
 });
 
@@ -358,9 +326,11 @@ describe("conversation brief", () => {
     await clearAiApiKey();
   });
 
-  it.each(["none", "brief", "suggestions", "chat"] as const)("shows native invitation actions and suppresses AI event suggestions (%s)", async (mode) => {
+  // Dropping an AI meeting from an invitation, for the brief, suggestions and chat alike, is
+  // useThreadIntelligence.test.ts's (and ThreadAssist.test.tsx's); one path shows it reaching the screen.
+  it("shows native invitation actions and suppresses AI event suggestions", async () => {
     clearScheduleCache();
-    if (mode !== "none") await enableAi({ summarize: mode === "brief", actionExtraction: true, threadChat: mode === "chat" });
+    await enableAi({ actionExtraction: true });
     const originalGetThread = mailClient.getThread.bind(mailClient);
     vi.spyOn(mailClient, "getThread").mockImplementation(async (id) => {
       const detail = await originalGetThread(id);
@@ -378,11 +348,7 @@ describe("conversation brief", () => {
     const meeting: MeetingProposal = { type: "meeting", intent: "attend", title: "Duplicate AI event", participants: [], location: null,
       rawTimeLanguage: "Tuesday", normalizedStart: null, normalizedEnd: null, searchRangeStart: null, searchRangeEnd: null,
       durationMinutes: 120, timeZone: null, confidence: 1, evidence: { sourceMessageId: "welcome-message", excerpt: "command palette" } };
-    const analysis = { proposals: [meeting], hiddenCount: 0 };
-    const brief = vi.spyOn(mailClient, "briefThread").mockResolvedValue({ ...briefResult, analysis });
-    const analyze = vi.spyOn(mailClient, "analyzeThread").mockResolvedValue(analysis);
-    const chat = vi.spyOn(mailClient, "threadChat").mockResolvedValue({ answer: "Here is the invitation.", analysis,
-      replyDraft: null, sources: [], searched: [], attachments: [], availability: null });
+    const analyze = vi.spyOn(mailClient, "analyzeThread").mockResolvedValue({ proposals: [meeting], hiddenCount: 0 });
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
@@ -392,23 +358,9 @@ describe("conversation brief", () => {
     expect(within(invitation).getByRole("button", { name: "Maybe" })).toBeEnabled();
     expect(within(invitation).getByRole("button", { name: "Not going" })).toBeEnabled();
     expect(within(panel).queryByRole("button", { name: "Find Times" })).not.toBeInTheDocument();
-    if (mode === "brief") {
-      fireEvent.click(await within(panel).findByRole("button", { name: "Get Brief" }));
-      await within(panel).findByText("Welcome to the app.");
-      expect(brief).toHaveBeenCalledTimes(1);
-    } else if (mode === "suggestions") {
-      fireEvent.click(await within(panel).findByRole("button", { name: "Get Suggestions" }));
-      await waitFor(() => expect(analyze).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(within(panel).queryByText("Looking for suggestions…")).not.toBeInTheDocument());
-    } else if (mode === "chat") {
-      fireEvent.click(within(panel).getByRole("button", { name: /Ask about this conversation/ }));
-      const input = within(panel).getByRole("textbox", { name: "Ask About This Conversation" });
-      fireEvent.change(input, { target: { value: "What should I do with this invitation?" } });
-      fireEvent.keyDown(input, { key: "Enter" });
-      await within(panel).findByText("Here is the invitation.");
-      expect(chat).toHaveBeenCalledTimes(1);
-      expect(within(panel).queryByRole("button", { name: /Added 1 suggestion/ })).not.toBeInTheDocument();
-    }
+    fireEvent.click(await within(panel).findByRole("button", { name: "Get Suggestions" }));
+    await waitFor(() => expect(analyze).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(within(panel).queryByText("Looking for suggestions…")).not.toBeInTheDocument());
     expect(within(panel).queryByText("Duplicate AI event")).not.toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: "Add to Calendar" })).not.toBeInTheDocument();
     expect(within(panel).queryByRole("heading", { name: "Suggested" })).not.toBeInTheDocument();
@@ -592,12 +544,10 @@ describe("conversation brief", () => {
         ...meetingAt(5), intent: "attend", title: "Girls group bonfire", participants: [], location: "Glenn's house",
         rawTimeLanguage: "time TBA", normalizedStart: null, normalizedEnd: null, eventDate: date,
       };
-      const check = vi.spyOn(mailClient, "checkProposedTime");
       const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({ id: "created", accountId: "calendar@example.com", title: "Girls group bonfire", start: date, end: nextDate, allDay: true });
-      const { panel, schedule } = await openWithMeeting(event);
+      // The card's own wording ("Time not set") and skipping the availability check are MeetingScheduler.test.tsx's.
+      const { schedule } = await openWithMeeting(event);
 
-      expect(within(panel).getByText("Event")).toBeInTheDocument();
-      expect(within(schedule).getByText(/· Time not set$/)).toBeInTheDocument();
       fireEvent.click(within(schedule).getByRole("button", { name: "Add to Calendar" }));
       const dialog = await screen.findByRole("dialog", { name: "New Event" });
       expect(within(dialog).getByLabelText("All day")).not.toBeChecked();
@@ -614,10 +564,10 @@ describe("conversation brief", () => {
       await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
         title: "Girls group bonfire", start: date, end: nextDate, allDay: true, location: "Glenn's house", attendees: [],
       })));
-      expect(check).not.toHaveBeenCalled();
     });
 
-    it("replies that a free time works, and finds other times in place without opening the calendar", async () => {
+    // Finding other times in place is MeetingScheduler.test.tsx's ("confirms a free exact time...").
+    it("replies that a free time works without opening the calendar", async () => {
       const meeting = meetingAt(2);
       vi.spyOn(mailClient, "checkProposedTime").mockResolvedValue({ status: "free", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
       const { schedule } = await openWithMeeting(meeting);
@@ -625,12 +575,6 @@ describe("conversation brief", () => {
       fireEvent.click(await within(schedule).findByRole("button", { name: "Reply “That Works”" }));
       const editor = await screen.findByRole("textbox", { name: "Message Body" });
       await waitFor(() => expect(editor).toHaveTextContent("That time works for me:"));
-
-      const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
-      fireEvent.click(within(schedule).getByRole("button", { name: "Find Other Times" }));
-      expect(await within(schedule).findByText("No open times within the selected hours for this range.")).toBeInTheDocument();
-      expect(find).toHaveBeenCalledTimes(1);
-      expect(within(schedule).queryByRole("button", { name: "More Times" })).not.toBeInTheDocument();
       expect(screen.queryByRole("complementary", { name: "Schedule" })).not.toBeInTheDocument();
     });
 
@@ -1116,27 +1060,6 @@ it("keeps an unsaved reply mounted when a refresh changes its conversation place
   } finally {
     localStorage.removeItem("threestrands.demoCorrespondence");
   }
-});
-
-it("reloads the local inbox after a refresh even when one account sync fails", async () => {
-  const originalList = mailClient.listThreadsPage.bind(mailClient);
-  const originalStatus = mailClient.syncStatus.bind(mailClient);
-  let listCalls = 0;
-
-  vi.spyOn(mailClient, "listThreadsPage").mockImplementation(async (...args) => {
-    listCalls += 1;
-    return originalList(...args);
-  });
-  vi.spyOn(mailClient, "sync").mockRejectedValue(new Error("second@example.com failed"));
-  vi.spyOn(mailClient, "syncStatus").mockImplementation(originalStatus);
-
-  render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-  const callsBeforeRefresh = listCalls;
-
-    fireEvent.click(screen.getByRole("button", { name: "Refresh Mail" }));
-
-  await waitFor(() => expect(listCalls).toBeGreaterThan(callsBeforeRefresh));
 });
 
 it("opens the selected plain IMAP account’s folders from Mail Accounts", async () => {

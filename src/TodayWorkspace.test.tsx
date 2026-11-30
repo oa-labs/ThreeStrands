@@ -1098,18 +1098,6 @@ describe("TodayWorkspace", () => {
       await waitFor(() => expect(onOpenMessage).toHaveBeenCalledWith("thread-9", "m-sent"));
       expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ accountId: "you@example.com", messageId: "m-sent" }));
     });
-
-    it("says when the message is not on this device yet, and shows nothing for a task without a record", async () => {
-      vi.mocked(mailClient.listTasks).mockResolvedValue([finished(), finished({ id: "plain", title: "Plain one", completedByEmail: null })]);
-      vi.spyOn(mailClient, "findCompletedMessage").mockResolvedValue(null);
-      const onOpenMessage = vi.fn();
-      renderToday({ onOpenMessage });
-      const completed = within(await screen.findByRole("region", { name: "Done Today" }));
-      fireEvent.click(await completed.findByRole("button", { name: "The contract" }));
-      expect(await completed.findByRole("status")).toHaveTextContent("isn't on this device yet");
-      expect(onOpenMessage).not.toHaveBeenCalled();
-      expect(completed.getAllByText("Done by email")).toHaveLength(1);
-    });
   });
 
   describe("planSources tabs", () => {
@@ -1852,10 +1840,9 @@ describe("TodayWorkspace", () => {
       const card = screen.getByRole("region", { name: "Done Today" });
       expect(screen.getByRole("region", { name: "Planning Inbox" }).compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(await within(card).findByRole("button", { name: /^Sent m1/ })).toHaveTextContent("Jill");
+      // Order, times, the summary line and the filters' rules belong to DoneCard.test.tsx; this is which rows reach it.
       const titles = within(card).getAllByRole("button").filter((button) => button.classList.contains("context-row-main")).map((button) => button.querySelector("strong")?.textContent);
-      expect(titles).toEqual(["Sent m1", "Task mail-task", "Task early", "Note n1"]);
-      expect(within(card).getByRole("button", { name: /^Sent m1/ })).toHaveTextContent(formatClockTime(new Date(local(17, 9, 55))).replace(/\s/g, " "));
-      expect(within(card).getByText("2 tasks · 1 email · 1 note")).toBeInTheDocument();
+      expect([...titles].sort()).toEqual(["Note n1", "Sent m1", "Task early", "Task mail-task"]);
       expect(mailClient.listSentBetween).toHaveBeenCalledWith("you@example.com", local(17, 0), local(18, 0));
       expect(mailClient.listNotesDoneBetween).toHaveBeenCalledWith(local(17, 0), local(18, 0), expect.any(Number));
       fireEvent.click(within(card).getByRole("button", { name: /^Sent m1/ }));
@@ -1974,14 +1961,7 @@ describe("TodayWorkspace", () => {
       expect(titles).toEqual(["Task both", "Solo plan item"]);
     });
 
-    it("says nothing was finished yet today and nothing was recorded on a past day", async () => {
-      renderToday({ calendarConnected: true });
-      expect(await within(screen.getByRole("region", { name: "Done Today" })).findByText("Nothing finished yet")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "Previous Day" }));
-      expect(await within(await screen.findByRole("region", { name: "Done" })).findByText("Nothing recorded")).toBeInTheDocument();
-    });
-
-    it("keeps the other sources when one fails, showing the error on its own filters", async () => {
+    it("keeps the other sources when one fails, and names the failed one", async () => {
       vi.mocked(mailClient.listTasks).mockResolvedValue([task("fine", { status: "completed", completedAt: local(17, 9) })]);
       vi.mocked(mailClient.listSentBetween).mockRejectedValue(new Error("Mail is offline"));
       vi.mocked(mailClient.listNotesDoneBetween).mockResolvedValue([created("n1", local(17, 7))]);
@@ -1990,10 +1970,6 @@ describe("TodayWorkspace", () => {
       expect(alert).toHaveTextContent("Sent mail: Mail is offline");
       expect(done().getByRole("button", { name: /^Task fine/ })).toBeInTheDocument();
       expect(done().getByRole("button", { name: /^Note n1/ })).toBeInTheDocument();
-      fireEvent.click(done().getByRole("tab", { name: "Notes" }));
-      expect(done().queryByRole("alert")).not.toBeInTheDocument();
-      fireEvent.click(done().getByRole("tab", { name: "Emails" }));
-      expect(done().getByRole("alert")).toHaveTextContent("Sent mail: Mail is offline");
     });
 
     it("ignores a slow answer for a day the schedule has left", async () => {

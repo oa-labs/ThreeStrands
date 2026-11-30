@@ -70,32 +70,10 @@ function useConversationFixture() {
 describe("undo", () => {
   useConversationFixture();
 
-  it.each([false, true])("unarchives the last email with Shift+E (notice expired: %s)", async (expireNotice) => {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-
-    await archiveSelected();
-    await screen.findByRole("status");
-    expect(screen.queryByRole("option", { name: /Welcome to ThreeStrands/ })).not.toBeInTheDocument();
-    if (expireNotice) {
-      await advance(NOTICE_TIMEOUT_MS);
-      expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    }
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "E", shiftKey: true }));
-    });
-
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
-    expect((await mailClient.listThreads()).find((thread) => thread.id === "welcome")?.archived).toBe(false);
-    // Consuming the archive undo also consumes the generic Z undo.
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z" }));
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "E", shiftKey: true }));
-    });
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  });
-
-  it("unarchives the last email with Shift+E when the inbox is empty", async () => {
+  // The undo stack's rules (archive vs generic undo, replacement, retry, in-flight)
+  // live in useCommandExecution.test.ts and useThreadMutations.test.ts, and the
+  // Shift+E gating in commands.test.ts. Each entry point below is one wiring check.
+  it("unarchives the last email with Shift+E after the notice expired, even from an empty inbox", async () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
     for (let index = 0; index < demoThreadIds.length; index++) {
@@ -103,6 +81,8 @@ describe("undo", () => {
       await screen.findByRole("status");
     }
     expect(screen.queryAllByRole("option")).toHaveLength(0);
+    await advance(NOTICE_TIMEOUT_MS);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "E", shiftKey: true }));
@@ -110,35 +90,10 @@ describe("undo", () => {
 
     expect(await screen.findByRole("heading", { name: "Your inbox stays local" })).toBeInTheDocument();
     expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect((await mailClient.listThreads()).find((thread) => thread.id === "privacy")?.archived).toBe(false);
   });
 
-  it("does not use Shift+E to undo a different action that replaces the archive undo", async () => {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    await archiveSelected();
-    await screen.findByRole("status");
-    const mutateThreads = vi.spyOn(mailClient, "mutateThreads");
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "s" }));
-    });
-    await screen.findByRole("status");
-    mutateThreads.mockClear();
-
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "E", shiftKey: true }));
-    });
-
-    expect(mutateThreads).not.toHaveBeenCalled();
-    expect((await mailClient.listAllMail()).find((thread) => thread.id === "welcome")?.archived).toBe(true);
-
-    // The notice's close button reaches the notice state, whether or not it has timed out.
-    await act(async () => {
-      screen.getByRole("button", { name: "Dismiss" }).click();
-    });
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  });
-
-  it("undoes an archive and optimistically restores the conversation", async () => {
+  it("undoes an archive from the notice's Undo button and optimistically restores the conversation", async () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
 
@@ -152,39 +107,22 @@ describe("undo", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
-  it("undoes the last action with the Superhuman Z shortcut", async () => {
+  it("undoes the last action with the Superhuman Z shortcut, after the notice's Dismiss button was used", async () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
 
     await archiveSelected();
     await screen.findByRole("status");
+    // The notice's close button reaches the notice state, and Z does not depend on the notice.
+    await act(async () => {
+      screen.getByRole("button", { name: "Dismiss" }).click();
+    });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "z" }));
     });
 
     expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
-  });
-
-  it("undoes an archive made in another folder without repainting the folder now on screen", async () => {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    await archiveSelected();
-    await screen.findByRole("status");
-
-    selectFolder("Trash");
-    await waitFor(() => expect(screen.queryAllByRole("option")).toHaveLength(0));
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z" }));
-    });
-    await advance(50);
-
-    // The Inbox rows the archive captured stay out of Trash.
-    expect(screen.queryAllByRole("option")).toHaveLength(0);
-    expect(screen.queryByRole("option", { name: /Welcome to ThreeStrands/ })).not.toBeInTheDocument();
-    // The archive itself was still undone.
-    expect((await mailClient.listThreads()).find((thread) => thread.id === "welcome")?.archived).toBe(false);
-    selectFolder("Inbox");
-    expect(await screen.findByRole("option", { name: /Welcome to ThreeStrands/ })).toBeInTheDocument();
   });
 
   it("undoes adding and removing a label", async () => {
@@ -488,78 +426,13 @@ describe("message cards", () => {
       getThread.mockRestore();
     }
   });
-
-  it("keeps multiple unread messages expanded when auto-read marks the conversation read", async () => {
-    await mailClient.mutateThread({ kind: "read", threadId: "welcome", value: false });
-    const originalDetail = await mailClient.getThread("welcome");
-    const latest = originalDetail.messages[0]!;
-    const getThread = vi.spyOn(mailClient, "getThread").mockResolvedValue({
-      ...originalDetail,
-      messages: [
-        {
-          ...latest,
-          id: "welcome-first-unread",
-          sentAt: "2026-03-03T16:30:00Z",
-          bodyHtml: "<p>First unread message body</p>",
-          bodyText: "First unread message snippet",
-          unread: true,
-        },
-        {
-          ...latest,
-          id: "welcome-second-unread",
-          sentAt: "2026-03-04T16:30:00Z",
-          bodyHtml: "<p>Second unread message body</p>",
-          bodyText: "Second unread message snippet",
-          unread: true,
-        },
-        { ...latest, unread: true },
-      ],
-    });
-
-    try {
-      const { container } = render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-
-      expect(container.querySelectorAll("button.message-card-toggle[aria-expanded='false']")).toHaveLength(0);
-      expect(container.querySelectorAll("[aria-expanded='true']:not(.context-section-toggle)")).toHaveLength(3);
-      expect(screen.getAllByTestId("message-body")).toHaveLength(3);
-
-      const frameDocuments = screen.getAllByTestId("message-body").map((frame) => (frame as HTMLIFrameElement).srcdoc);
-
-      await advance(3000);
-      await screen.findByRole("button", { name: "Mark Unread (u)" });
-
-      expect(container.querySelectorAll("button.message-card-toggle[aria-expanded='false']")).toHaveLength(0);
-      expect(container.querySelectorAll("[aria-expanded='true']:not(.context-section-toggle)")).toHaveLength(3);
-      expect(screen.getAllByTestId("message-body")).toHaveLength(3);
-      expect(screen.getAllByTestId("message-body").map((frame) => (frame as HTMLIFrameElement).srcdoc)).toEqual(frameDocuments);
-    } finally {
-      getThread.mockRestore();
-    }
-  });
 });
 
 describe("read state and auto-read", () => {
   useConversationFixture();
 
-  it("keeps a conversation unread after pressing u, instead of the auto-read timer reverting it", async () => {
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-
-    // Let the conversation's own auto-read timer (armed on open, since it
-    // started unread) run out first so it doesn't interfere with the assertion below.
-    await advance(3000);
-    await screen.findByRole("button", { name: "Mark Unread (u)" });
-
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "u" }));
-    });
-    await screen.findByRole("button", { name: "Mark Read (u)" });
-
-    await advance(3000);
-    expect(screen.getByRole("button", { name: "Mark Read (u)" })).toBeInTheDocument();
-  });
-
+  // The timer and its explicit-unread rule live in useThreadMutations.test.ts; this keeps
+  // the Settings field's wiring to the hook.
   it("reschedules auto-read when its delay changes without reverting an explicit unread action", async () => {
     await mailClient.mutateThread({ kind: "read", threadId: "welcome", value: false });
     localStorage.setItem("threestrands.settings.autoReadDelaySeconds", "60");
@@ -1143,26 +1016,18 @@ describe("keyboard-first task and action workspaces", () => {
   });
 
 
-  it("sends the navbar Calendar button to the week calendar view", async () => {
+  it("sends the navbar Calendar button to the week calendar view and the Inbox button back to mail", async () => {
     const { container } = render(<App />);
     await screen.findByRole("region", { name: "Inbox" });
-
     expect(screen.queryByRole("button", { name: "Today’s Schedule (t)" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Calendar (2)" }));
-    await screen.findByRole("region", { name: "Calendar week" });
-    expect(container.querySelector("main")).toHaveClass("week-open");
-    expect(screen.getByRole("button", { name: "Calendar (2)" })).toHaveClass("active");
-  });
-
-  it("sends the navbar Inbox button back to the mail view", async () => {
-    render(<App />);
-    await screen.findByRole("region", { name: "Inbox" });
 
     const inboxButton = screen.getByRole("button", { name: "Inbox (1)" });
     expect(inboxButton).toHaveClass("active");
 
     fireEvent.click(screen.getByRole("button", { name: "Calendar (2)" }));
     await screen.findByRole("region", { name: "Calendar week" });
+    expect(container.querySelector("main")).toHaveClass("week-open");
+    expect(screen.getByRole("button", { name: "Calendar (2)" })).toHaveClass("active");
     expect(screen.queryByRole("region", { name: "Inbox" })).not.toBeInTheDocument();
     expect(inboxButton).not.toHaveClass("active");
 
@@ -1234,14 +1099,10 @@ describe("keyboard-first task and action workspaces", () => {
       fireEvent.keyDown(titleField, { key: "v" });
       expect(setStatus).toHaveBeenCalledTimes(1);
       expect(screen.getByRole("button", { name: "Board", hidden: true })).toHaveAttribute("aria-pressed", "true");
-      fireEvent.change(titleField, { target: { value: "Review the project roadmap" } });
-      fireEvent.blur(titleField);
-      await waitFor(() => expect(updateTask).toHaveBeenCalledWith(expect.objectContaining({ id: "task-roadmap", title: "Review the project roadmap" })));
-      fireEvent.change(details.getByRole("combobox", { name: "Due" }), { target: { value: "date" } });
-      fireEvent.change(details.getByLabelText("Due Date"), { target: { value: "2026-09-30" } });
-      fireEvent.keyDown(details.getByLabelText("Due Date"), { key: "Escape" });
-      await waitFor(() => expect(updateTask).toHaveBeenCalledWith(expect.objectContaining({ id: "task-roadmap", dueKind: "date", dueValue: "2026-09-30" })));
+      // TaskDetailDialog.test.tsx owns what the form saves; Escape closes it back to the board.
+      fireEvent.keyDown(titleField, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "Task Details" })).not.toBeInTheDocument());
+      expect(updateTask).not.toHaveBeenCalled();
 
       fireEvent.keyDown(document.body, { key: "o" });
       await screen.findByRole("heading", { name: "Phase 1: read and triage" });
@@ -1309,7 +1170,9 @@ describe("trash and batch actions", () => {
     } finally { mutate.mockRestore(); }
   });
 
-  it("toggles mixed batches to a consistent read and starred state", async () => {
+  // batchReadValue and batchStarValue (commandContextRules.test.ts) pick the value; the App
+  // only has to route u and s from a checked batch to the mutation.
+  it("sends a mixed batch's u and s keys to one consistent read and starred value", async () => {
     localStorage.setItem("threestrands.settings.autoReadDelaySeconds", "60");
     await mailClient.mutateThread({ kind: "read", threadId: "welcome", value: false });
     await mailClient.mutateThread({ kind: "read", threadId: "roadmap", value: true });
@@ -1321,7 +1184,7 @@ describe("trash and batch actions", () => {
     fireEvent.keyDown(document.body, { key: "x" });
     const mutate = vi.spyOn(mailClient, "mutateThreads");
     try {
-      for (const [key, kind, value] of [["u", "read", true], ["u", "read", false], ["s", "star", true], ["s", "star", false]] as const) {
+      for (const [key, kind, value] of [["u", "read", true], ["s", "star", true]] as const) {
         mutate.mockClear();
         fireEvent.keyDown(document.body, { key });
         await waitFor(() => expect(mutate).toHaveBeenCalledWith([
@@ -1502,23 +1365,6 @@ describe("contextual undo shortcuts", () => {
     expect(subject).toHaveValue("Queued message");
     fireEvent.keyDown(subject, { key: "z", metaKey: true });
     expect(cancel).toHaveBeenCalledTimes(1);
-  });
-
-  it("gives a newly pending send priority over an earlier mail action", async () => {
-    const draft: Draft = { id: "newer-draft", revision: 1, account: "you@example.com", mode: "new", sourceId: null, threadId: null, replyId: null, references: [], to: "jane@example.com", cc: "", bcc: "", subject: "New send", body: "Hello", attachments: [], updatedAt: Date.now() };
-    let pending: OutboxItem[] = [];
-    vi.spyOn(mailClient, "listOutbox").mockImplementation(async () => pending);
-    const cancel = vi.spyOn(mailClient, "cancelSend").mockImplementation(async () => { pending = []; return draft; });
-    render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    await archiveSelected();
-    pending = [{ id: "newer-send", draft, state: "undo_pending", deadline: Date.now() + 60000, error: null }];
-    await advance(5000);
-    await screen.findByRole("button", { name: "Undo Send" });
-    fireEvent.keyDown(document.body, { key: "z", metaKey: true });
-    await screen.findByRole("dialog", { name: "New Message" });
-    expect(cancel).toHaveBeenCalledExactlyOnceWith("newer-send");
-    expect(screen.queryByRole("option", { name: /Welcome to ThreeStrands/ })).not.toBeInTheDocument();
   });
 
   it.each(["keyboard", "toast"])("undoes task completion through %s and consumes the shared undo once", async (method) => {
@@ -1971,8 +1817,8 @@ describe("account selection persistence", () => {
     expect(workspace.querySelector(".tasks-sidebar-header")).toHaveTextContent("All accounts");
     fireEvent.click(within(workspace).getByRole("button", { name: "Add Task…" }));
     const form = screen.getByRole("dialog", { name: "Add Task" });
+    // TaskEditorDialog.test.tsx owns the picker's rules; this checks the App passes its accounts and the choice on.
     fireEvent.change(within(form).getByRole("textbox", { name: "Task Title" }), { target: { value: "Review plan" } });
-    expect(within(form).getByRole("button", { name: "Add Task" })).toBeDisabled();
     fireEvent.change(within(form).getByRole("combobox", { name: "Account" }), { target: { value: "work@example.com" } });
     fireEvent.click(within(form).getByRole("button", { name: "Add Task" }));
     await waitFor(() => expect(createTask).toHaveBeenCalledWith({ accountId: "work@example.com", threadId: null, subjectSnapshot: null, title: "Review plan", kind: "action" }));
@@ -2060,11 +1906,8 @@ describe("returning from a jump", () => {
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       accountId: "calendar@example.com", title: "Draft the memo", sourceTaskId: "note:daily:2026-10-26:m1",
     })));
-    // The next free half hour after now, before the 10:00 meeting (the test clock may have moved past 9:00).
-    const start = Date.parse(create.mock.calls[0][0].start);
-    expect(start).toBeGreaterThanOrEqual(new Date(2026, 9, 26, 9).getTime());
-    expect(start).toBeLessThanOrEqual(new Date(2026, 9, 26, 9, 30).getTime());
-    expect(await screen.findByText(/^Booked 9:\d\d\s?am for “Draft the memo”$/)).toBeInTheDocument();
+    // Which slot is free is todayBooking.test.ts's; this checks the booking reaches the app's notice.
+    expect(await screen.findByText(/^Booked .+ for “Draft the memo”$/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
 

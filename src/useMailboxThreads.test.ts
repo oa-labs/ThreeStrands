@@ -97,6 +97,34 @@ describe("useMailboxThreads", () => {
     expect(result.current.hasMoreResults).toBe(false);
   });
 
+  it.each([
+    ["inbox", null, "listThreadsPage"],
+    ["allMail", null, "listAllMailPage"],
+    ["sent", null, "listSentPage"],
+    ["trash", null, "listTrashPage"],
+    ["split", "work-split", "listSplitInboxPage"],
+  ] as const)("uses the same page source for initial and subsequent %s results", async (mailbox, splitId, method) => {
+    const fetchPage = vi.spyOn(mailClient, method)
+      .mockResolvedValueOnce({ threads: threads.slice(0, 2), hasMore: true })
+      .mockResolvedValueOnce({ threads: threads.slice(2, 3), hasMore: false });
+    const noop = vi.fn();
+    const { result } = renderHook(() => useMailboxThreads({
+      activeAccountId: "demo@example.com", mailbox, activeSplitInboxId: splitId,
+      setSelectedId: noop, refreshUnreadCounts: noop, refreshMailboxUnreadCounts: noop,
+    }));
+    await flushReload();
+    const sourceId = splitId ?? "demo@example.com";
+    expect(fetchPage).toHaveBeenCalledWith(sourceId, 0, 50);
+    expect(result.current.threads).toEqual(threads.slice(0, 2));
+    expect(result.current.hasMoreResults).toBe(true);
+
+    await act(async () => result.current.loadMoreResults());
+
+    expect(fetchPage).toHaveBeenLastCalledWith(sourceId, 2, 50);
+    expect(result.current.threads).toEqual(threads.slice(0, 3));
+    expect(result.current.hasMoreResults).toBe(false);
+  });
+
   it("keeps search controls open while a nonempty query filters the mailbox", async () => {
     const { result } = setup();
     await flushReload();

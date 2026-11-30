@@ -86,6 +86,20 @@ describe("MessageCard", () => {
     expect(screen.getByTestId("message-body")).toBe(frame);
   });
 
+  it("keeps an expanded card's body frame as it is when the message is marked read", () => {
+    const unread = { ...message, unread: true, bodyHtml: "<p>First unread message body</p>" };
+    const { rerender } = render(<MessageCard message={unread} isExpanded {...stableProps} isLatest={false} />);
+    const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
+    const srcdoc = frame.srcdoc;
+    expect(srcdoc).toContain("First unread message body");
+
+    rerender(<MessageCard message={{ ...unread, unread: false }} isExpanded {...stableProps} isLatest={false} />);
+
+    expect(screen.getByTestId("message-body")).toBe(frame);
+    expect((screen.getByTestId("message-body") as HTMLIFrameElement).srcdoc).toBe(srcdoc);
+    expect(screen.queryByRole("button", { name: /Expand message from/ })).not.toBeInTheDocument();
+  });
+
   it("lists the first 20 recipients of a long list and reveals the rest on request", () => {
     const addresses = (count: number) => Array.from({ length: count }, (_, i) => `Person ${i + 1} <p${i + 1}@example.com>`);
     const { container, rerender } = render(<MessageCard message={{ ...message, recipients: addresses(20) }} isExpanded {...stableProps} />);

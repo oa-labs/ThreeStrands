@@ -294,6 +294,51 @@ describe("useThreadIntelligence", () => {
     });
   });
 
+  describe("calendar invitations", () => {
+    const meetingFrom = (sourceMessageId: string, title = "Duplicate AI event") => ({
+      type: "meeting" as const, intent: "attend" as const, title, participants: [], location: null,
+      rawTimeLanguage: "Tuesday", normalizedStart: null, normalizedEnd: null, searchRangeStart: null, searchRangeEnd: null,
+      durationMinutes: 120, timeZone: null, confidence: 1, evidence: { sourceMessageId, excerpt: "Tuesday" },
+    });
+    const invitation = () => ({
+      ...welcome,
+      messages: welcome.messages.map((message) => ({
+        ...message, attachments: [{ id: "invite", filename: "invite.ics", mimeType: "text/calendar; method=REQUEST", size: 100 }],
+      })),
+    });
+
+    // The invitation supplies its own event, so an AI meeting from it is dropped on every way
+    // suggestions arrive; the app shows only the native invitation actions.
+    it.each(["brief", "suggestions", "chat"] as const)("drops a meeting suggested from an invitation and keeps the rest (%s)", async (path) => {
+      const detail = invitation();
+      const duplicate = meetingFrom(detail.messages[0]!.id);
+      const proposals = { proposals: [duplicate, taskProposal], hiddenCount: 0 };
+      vi.spyOn(mailClient, "briefThread").mockResolvedValue({ ...briefResult, analysis: proposals });
+      vi.spyOn(mailClient, "analyzeThread").mockResolvedValue(proposals);
+      vi.spyOn(mailClient, "threadChat").mockResolvedValue(chatReply("Here is the invitation.", [duplicate, taskProposal] as never));
+      const { result } = renderIntelligence({ detail, summary: path === "brief", suggestions: true });
+
+      if (path === "chat") await act(() => result.current.askThread("What should I do?", false, null, []));
+      else await act(() => result.current.runBrief());
+
+      expect(result.current.actionProposals).toEqual([taskProposal]);
+      if (path === "chat") {
+        const answer = result.current.chatByThread.welcome!.find((entry) => entry.role === "assistant");
+        expect(answer).toMatchObject({ addedSuggestions: 1 });
+      }
+    });
+
+    it("keeps a meeting suggested from a message that is not an invitation", async () => {
+      const detail = invitation();
+      const later = { ...detail.messages[0]!, id: "later-message", attachments: [] };
+      const independent = meetingFrom("later-message", "Lunch next week");
+      vi.spyOn(mailClient, "analyzeThread").mockResolvedValue({ proposals: [independent], hiddenCount: 0 });
+      const { result } = renderIntelligence({ detail: { ...detail, messages: [...detail.messages, later] }, summary: false });
+      await act(() => result.current.runBrief());
+      expect(result.current.actionProposals).toEqual([independent]);
+    });
+  });
+
   describe("thread chat", () => {
     const shortcuts: ChatAttachmentOption = {
       messageId: "welcome-message", attachmentId: "demo-guide", filename: "threestrands-shortcuts.txt",

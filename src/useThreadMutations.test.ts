@@ -15,7 +15,7 @@ function conversation(id: string, unread: boolean): Thread {
   };
 }
 
-type ExtraOptions = Partial<Pick<Parameters<typeof useThreadMutations>[0], "markReadOnTrash" | "afterTriage" | "mailbox" | "includeArchived" | "setSelectedId" | "recordTriageEvent" | "loadThreadsRef">>;
+type ExtraOptions = Partial<Pick<Parameters<typeof useThreadMutations>[0], "markReadOnTrash" | "autoReadDelaySeconds" | "afterTriage" | "mailbox" | "includeArchived" | "setSelectedId" | "recordTriageEvent" | "loadThreadsRef">>;
 
 function setup(markReadOnArchive: boolean, selectedId: string | null = null, markReadOnOpen?: boolean, extra: ExtraOptions = {}, initialThreads?: Thread[]) {
   const initial = initialThreads ?? [conversation("unread", true), conversation("read", false)];
@@ -53,6 +53,34 @@ describe("mark read after opening", () => {
     const { result } = setup(false, "unread");
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(result.current.threads[0].unread).toBe(false);
+  });
+
+  it("keeps the conversation unread after an explicit unread action, instead of the timer reverting it", async () => {
+    const { result } = setup(false, "unread");
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(result.current.threads[0].unread).toBe(false);
+
+    await act(async () => { await result.current.mutate(["unread"], { kind: "read", value: false }); });
+    expect(result.current.threads[0].unread).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+
+    expect(result.current.threads[0].unread).toBe(true);
+  });
+
+  it("reschedules when the delay changes, without reverting an explicit unread action", async () => {
+    const options: ExtraOptions = { autoReadDelaySeconds: 60 };
+    const { result, rerender } = setup(false, "unread", undefined, options);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(result.current.threads[0].unread).toBe(true);
+
+    options.autoReadDelaySeconds = 1;
+    rerender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(result.current.threads[0].unread).toBe(false);
+
+    await act(async () => { await result.current.mutate(["unread"], { kind: "read", value: false }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(result.current.threads[0].unread).toBe(true);
   });
 
   it("leaves the open conversation unread when set to Never", async () => {
@@ -150,6 +178,38 @@ describe("retrying a failed Undo", () => {
     expect(mailClient.mutateThreads).toHaveBeenNthCalledWith(2, inverse);
     expect(mailClient.mutateThreads).toHaveBeenNthCalledWith(3, inverse);
     expect(recordTriageEvent.mock.calls.filter(([event]) => event.kind === "restore")).toHaveLength(1);
+  });
+});
+
+describe("undoing from another view", () => {
+  beforeEach(() => {
+    vi.spyOn(mailClient, "mutateThreads").mockResolvedValue(undefined);
+    vi.spyOn(mailClient, "flushPending").mockResolvedValue({} as never);
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it("still undoes the change but does not repaint the list now on screen", async () => {
+    const options: ExtraOptions = { mailbox: "inbox", includeArchived: false };
+    const { result, rerender } = setup(false, null, undefined, options);
+    let command!: CommandResult;
+    await act(async () => { command = await result.current.mutate(["unread"], { kind: "archive", value: true }); });
+    expect(result.current.threads.map((thread) => thread.id)).toEqual(["read"]);
+
+    // The user opens Trash, whose list is empty of the rows the archive captured.
+    options.mailbox = "trash";
+    rerender();
+    await act(async () => { await command.undoAction?.(); });
+
+    expect(mailClient.mutateThreads).toHaveBeenLastCalledWith([{ kind: "archive", threadId: "unread", value: false }]);
+    expect(result.current.threads.map((thread) => thread.id)).toEqual(["read"]);
+  });
+
+  it("repaints the list when Undo runs in the view the change was made in", async () => {
+    const { result } = setup(false, null, undefined, { mailbox: "inbox", includeArchived: false });
+    let command!: CommandResult;
+    await act(async () => { command = await result.current.mutate(["unread"], { kind: "archive", value: true }); });
+    await act(async () => { await command.undoAction?.(); });
+    expect(result.current.threads.map((thread) => thread.id)).toContain("unread");
   });
 });
 

@@ -72,6 +72,35 @@ describe("foreground mail refresh", () => {
     expect(loadThreads).toHaveBeenCalledWith("current");
   });
 
+  it("reloads the local list after a refresh even when an account's sync fails, and reads the sync status instead", async () => {
+    vi.spyOn(mailClient, "sync").mockRejectedValue(new Error("second@example.com failed"));
+    const status = await mailClient.syncStatus();
+    vi.spyOn(mailClient, "syncStatus").mockResolvedValue(status);
+    const loadThreads = vi.fn(async () => {});
+    const setSyncStatus = vi.fn();
+    const { result } = renderHook(() => useMailRefresh({
+      activeAccountId: null, query: "Welcome", loadThreadsRef: { current: loadThreads }, setSyncStatus, refreshTaskIndicators: vi.fn(async () => {}),
+    }));
+
+    await act(async () => { await result.current.refreshMailbox(); });
+
+    expect(loadThreads).toHaveBeenCalledExactlyOnceWith("Welcome");
+    expect(setSyncStatus).toHaveBeenLastCalledWith(status);
+  });
+
+  it("still reloads the list when the sync status cannot be read either", async () => {
+    vi.spyOn(mailClient, "sync").mockRejectedValue(new Error("offline"));
+    vi.spyOn(mailClient, "syncStatus").mockRejectedValue(new Error("offline"));
+    const loadThreads = vi.fn(async () => {});
+    const { result } = renderHook(() => useMailRefresh({
+      activeAccountId: null, query: "", loadThreadsRef: { current: loadThreads }, setSyncStatus: vi.fn(), refreshTaskIndicators: vi.fn(async () => {}),
+    }));
+
+    await act(async () => { await result.current.refreshMailbox(); });
+
+    expect(loadThreads).toHaveBeenCalledExactlyOnceWith("");
+  });
+
   it("does not sync on a brief focus flicker", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const sync = vi.spyOn(mailClient, "sync");

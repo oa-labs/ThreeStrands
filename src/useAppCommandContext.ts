@@ -1,3 +1,4 @@
+import { batchReadValue, batchStarValue, undoTargetsPendingSend } from "./commandContextRules";
 import { runWorkspaceCommand } from "./workspaceCommands";
 import { useMemo, type Dispatch, type SetStateAction } from "react";
 import type { CommandContext, CommandResult, MailboxKind, RecordingCommands } from "./commands";
@@ -225,9 +226,9 @@ export function useAppCommandContext({
     setLabelSelected: (labelId, labelName, value) =>
       mutateIds(labelTargetIds ?? [], { kind: "label", labelId, labelName, value }),
     toggleReadSelected: () =>
-      mutateIds(targetIds, { kind: "read", value: targetThreads.some((thread) => thread.unread) }),
+      mutateIds(targetIds, { kind: "read", value: batchReadValue(targetThreads) }),
     toggleStarSelected: () =>
-      mutateIds(targetIds, { kind: "star", value: !targetThreads.every((thread) => thread.starred) }),
+      mutateIds(targetIds, { kind: "star", value: batchStarValue(targetThreads) }),
     reply: () => {
       if (selected) {
         recordTriageEvent({
@@ -340,7 +341,12 @@ export function useAppCommandContext({
     canUndoAction,
     canUndoArchive,
     undoLastAction: () => {
-      if (correspondence.context.canUndoSend && (!canUndoAction || correspondence.pendingUndoOrder >= undo.lastUndoOrder)) correspondence.context.undoSend();
+      if (undoTargetsPendingSend({
+        canUndoSend: correspondence.context.canUndoSend,
+        canUndoAction,
+        pendingUndoOrder: correspondence.pendingUndoOrder,
+        lastUndoOrder: undo.lastUndoOrder,
+      })) correspondence.context.undoSend();
       else void undoLastAction();
     },
     switchAccount,
