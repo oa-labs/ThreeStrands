@@ -1350,6 +1350,80 @@ async fn the_genuinely_older_thread_survives_a_merge_regardless_of_id_hash_order
     assert!(outcome.changed_threads.contains(&newer_tid));
 }
 
+#[tokio::test(start_paused = true)]
+async fn inbox_is_published_before_folders_and_cancelled_history_resumes_from_its_checkpoint() {
+    const ACCOUNT: &str = "me@example.com";
+    let mut server = FakeMailbox::new(101);
+    server.add(&[], &message("<inbox@sample>", "First inbox message", ""));
+    server.add_to(
+        "Sent",
+        201,
+        &[],
+        &message("<older@sample>", "Older sent message", ""),
+    );
+    server.add_to(
+        "Sent",
+        201,
+        &[],
+        &message("<newer@sample>", "Newer sent message", ""),
+    );
+    server.folder("Trash", 301).search_stalls = true;
+    let server = Arc::new(Mutex::new(server));
+    let (mut provider, store) = provider_with(server.clone());
+    provider.sent_round_budget = Some(1);
+    let db = store.database();
+
+    crate::sync::sync_inbox_with(db, ACCOUNT, &provider)
+        .await
+        .unwrap();
+    let inbox_count = || db.list_threads(Some(ACCOUNT)).unwrap().len();
+    assert_eq!(inbox_count(), 1);
+    assert_eq!(server.lock().unwrap().counts("Sent"), (0, 0, 0));
+    let initial_cursor = db.cursor(ACCOUNT).unwrap();
+
+    // Sent finishes one chunk. The next folder never replies.
+    let batch = crate::sync::sync_folders_with(db, ACCOUNT, &provider);
+    let deadline = std::time::Duration::from_secs(5);
+    assert!(tokio::time::timeout(deadline, batch).await.is_err());
+    assert_eq!(server.lock().unwrap().counts("Trash").0, 1);
+    assert_eq!(store.sent_backfill_low_uid("Sent").unwrap(), Some(2));
+    assert_eq!(db.cursor(ACCOUNT).unwrap(), initial_cursor);
+
+    server
+        .lock()
+        .unwrap()
+        .add(&[], &message("<later@sample>", "New inbox message", ""));
+    assert!(crate::sync::sync_inbox_with(db, ACCOUNT, &provider)
+        .await
+        .unwrap());
+    assert_eq!(inbox_count(), 2);
+    assert_eq!(server.lock().unwrap().counts("Trash").0, 1);
+    assert_eq!(db.list_all_mail(Some(ACCOUNT)).unwrap().len(), 3);
+    let inbox_status = db.sync_status(ACCOUNT).unwrap();
+
+    // The cancelled walk never stamped the stalled folder as covered. Its
+    // checkpointed Sent message is already visible and is fetched only once.
+    assert_eq!(store.mailbox_last_visited_at("Trash").unwrap(), 0);
+    server
+        .lock()
+        .unwrap()
+        .folders
+        .get_mut("Trash")
+        .unwrap()
+        .search_stalls = false;
+    assert!(crate::sync::sync_folders_with(db, ACCOUNT, &provider)
+        .await
+        .unwrap());
+    assert_eq!(db.list_all_mail(Some(ACCOUNT)).unwrap().len(), 4);
+    assert!(store.sent_backfill_low_uid("Sent").unwrap().is_none());
+    assert_eq!(server.lock().unwrap().counts("Sent").1, 2);
+    assert_eq!(
+        db.sync_status(ACCOUNT).unwrap().last_successful_sync,
+        inbox_status.last_successful_sync,
+    );
+    assert_ne!(db.cursor(ACCOUNT).unwrap(), inbox_status.cursor);
+}
+
 // ---- SLICE5A_FIXES item 5: idle polls do not move the generation -------
 
 #[tokio::test]

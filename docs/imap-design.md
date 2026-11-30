@@ -471,25 +471,33 @@ An emptied hot thread's expiry is journaled and acknowledged atomically once
 per empty period. The original grace marker remains available after restart,
 and regaining a location resets both the marker and its acknowledgment.
 
-**What triggers a sync:** the `IDLE` connection for INBOX. For other
-mailboxes, `STATUS` (or `LIST-STATUS`) on the existing polling schedule. A
-mailbox is only re-selected when its `UIDNEXT`, `MESSAGES` or `HIGHESTMODSEQ`
-changed.
+**What triggers a sync:** IDLE, periodic polling, focus catch-up, and
+manual refresh request an Inbox check. Requests for the same account join a
+check in progress. Each account publishes its Inbox changes as soon as its
+check finishes. IMAP reconciles Inbox flags and deletions during this check.
 
-The current implementation watches INBOX on a dedicated, read-only EXAMINE
-connection when the post-login capabilities advertise IDLE. Notifications wake
-the ordinary serialized sync path after a one-second debounce; they never write
-mail directly. The listener sends DONE and renews IDLE at an absolute 25-minute
-deadline, even when keepalives arrive. Setup and DONE handshakes have 30-second
-timeouts. Disconnects retry with exponential backoff from 15 seconds up to five
-minutes; polling continues throughout. Removing an account cancels the listener
-and releases its connection slot. Without IDLE, the watch connection is closed
-and the account uses polling alone.
+Folder maintenance starts after the first Inbox result. It runs every 30
+seconds while the window is focused and every two minutes when it is in the
+background. Explicit refresh also requests a folder visit. At most
+two accounts run folder batches at once. Each batch visits a bounded set of
+folders and releases its command connection if an Inbox check arrives or the
+batch reaches its deadline. A completed mailbox round keeps its locations and
+history watermark. Its journal remains available until the app imports the
+changes and advances the shared cursor. Folder checks use EXAMINE counters
+and periodic sweeps to catch flag changes that leave the counters unchanged.
 
-Mail polls every 30 seconds while the main app window is focused. In the
-background, successful polls back off up to five minutes. Pending outgoing
-changes keep the existing 15-second floor, and failures retain their retry
-backoff. Focus and resume continue to trigger catch-up syncs.
+The app watches INBOX on a dedicated, read-only EXAMINE connection when the
+server advertises IDLE after login. Notifications request an Inbox check after
+a one-second debounce. The listener sends DONE and renews IDLE at an absolute
+25-minute deadline, even when keepalives arrive. Setup and DONE handshakes
+have 30-second timeouts. Disconnects retry with exponential backoff from 15
+seconds up to five minutes. Polling remains available throughout. Removing an
+account cancels the listener and releases its connection slot.
+
+Inbox polling runs every 30 seconds while the main window is focused. When the
+window is in the background, successful polls back off up to five minutes.
+Pending outgoing changes keep the existing 15-second floor, and failures
+retain their retry backoff.
 
 **Connections:** at most two per account, one idling and one for commands,
 with commands run one at a time. ISP servers often cap connections per user

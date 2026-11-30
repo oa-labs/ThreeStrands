@@ -146,6 +146,18 @@ impl Database {
         })
     }
 
+    /// Checkpoint imported folder work without changing the result or timestamp
+    /// of the last Inbox check. Both passes are serialized by SyncService.
+    pub(crate) fn finish_folder_sync(&self, account_id: &str, cursor: &str) -> DbResult<()> {
+        self.with_connection(|connection| {
+            connection.execute(
+                "UPDATE sync_state SET cursor = ?1 WHERE account_id = ?2",
+                params![cursor, account_id],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn fail_sync(&self, account_id: &str, error: &str) -> DbResult<()> {
         self.with_connection(|connection| {
             connection.execute(

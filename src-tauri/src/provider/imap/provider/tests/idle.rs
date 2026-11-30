@@ -139,9 +139,15 @@ fn start_watch(
 }
 
 #[tokio::test]
-async fn idle_notifications_reach_normal_sync_for_new_mail_flags_and_expunges() {
+async fn idle_notifications_reach_inbox_sync_for_new_mail_flags_and_expunges() {
     let mut mailbox = FakeMailbox::new(100);
     mailbox.add(&[], &message("<one@idle>", "One", ""));
+    mailbox.add_to(
+        "Sent",
+        200,
+        &[],
+        &message("<sent@idle>", "Older sent mail", ""),
+    );
     let mailbox = Arc::new(Mutex::new(mailbox));
     let Wire {
         stream,
@@ -152,7 +158,7 @@ async fn idle_notifications_reach_normal_sync_for_new_mail_flags_and_expunges() 
     } = wire("IDLE", Behavior::Normal);
     let provider = watched_provider(mailbox.clone(), vec![stream]);
     let db = provider.store.database().clone();
-    crate::sync::sync_with(&db, "me@example.com", provider.as_ref())
+    crate::sync::sync_inbox_with(&db, "me@example.com", provider.as_ref())
         .await
         .unwrap();
     let (changed, task) = start_watch(provider.clone());
@@ -170,7 +176,7 @@ async fn idle_notifications_reach_normal_sync_for_new_mail_flags_and_expunges() 
     actions.send(Action::Data("* 2 EXISTS\r\n")).unwrap();
     changed.notified().await;
     assert!(
-        crate::sync::sync_with(&db, "me@example.com", provider.as_ref())
+        crate::sync::sync_inbox_with(&db, "me@example.com", provider.as_ref())
             .await
             .unwrap()
     );
@@ -197,7 +203,7 @@ async fn idle_notifications_reach_normal_sync_for_new_mail_flags_and_expunges() 
         .unwrap();
     changed.notified().await;
     assert!(
-        crate::sync::sync_with(&db, "me@example.com", provider.as_ref())
+        crate::sync::sync_inbox_with(&db, "me@example.com", provider.as_ref())
             .await
             .unwrap()
     );
@@ -206,6 +212,7 @@ async fn idle_notifications_reach_normal_sync_for_new_mail_flags_and_expunges() 
     assert!(!provider.fetch_thread(&threads[0]).await.unwrap()[0]
         .label_ids
         .contains(&"UNREAD".into()));
+    assert_eq!(mailbox.lock().unwrap().counts("Sent"), (0, 0, 0));
     task.abort();
     let _ = task.await;
     tokio::time::timeout(std::time::Duration::from_secs(1), server)

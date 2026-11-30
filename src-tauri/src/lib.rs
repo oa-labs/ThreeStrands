@@ -920,19 +920,20 @@ fn spawn_synced_account(
     app: tauri::AppHandle,
 ) -> ConnectedAccount {
     let activity = app.state::<sync::SyncActivity>().inner().clone();
-    let service = SyncService::new(database, auth.clone()).with_activity(activity);
+    let events = app.clone();
+    let service = SyncService::new(database, auth.clone())
+        .with_activity(activity)
+        .with_sync_listener(move |account_id| {
+            use tauri::Emitter;
+            let _ = events.emit("unread-counts-changed", account_id);
+        });
     service.set_foreground(
         app.get_webview_window("main")
             .is_some_and(|window| window.is_focused().unwrap_or(false)),
     );
     let polling_service = service.clone();
     let poll_task = tauri::async_runtime::spawn(async move {
-        polling_service
-            .polling_loop(sync_immediately, move |account_id: &str| {
-                use tauri::Emitter;
-                let _ = app.emit("unread-counts-changed", account_id);
-            })
-            .await;
+        polling_service.polling_loop(sync_immediately).await;
     });
     ConnectedAccount {
         auth,

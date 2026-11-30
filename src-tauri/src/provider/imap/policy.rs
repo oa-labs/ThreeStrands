@@ -377,9 +377,33 @@ pub fn schedule_visits(
 
     let mut folders: Vec<&ScheduleCandidate> =
         candidates.iter().filter(|c| !c.is_system_role).collect();
+    sort_by_attempt(&mut folders, current_epoch);
+
+    let mut out: Vec<String> = system.into_iter().map(|c| c.mailbox.clone()).collect();
+    out.extend(folders.into_iter().take(budget).map(|c| c.mailbox.clone()));
+    out
+}
+
+/// Background batches include system roles in the same limit and rotate
+/// them too. A stalled system mailbox must not be first on every attempt.
+pub fn schedule_background_visits(
+    candidates: &[ScheduleCandidate],
+    current_epoch: i64,
+    budget: usize,
+) -> Vec<String> {
+    let mut visits: Vec<_> = candidates.iter().collect();
+    sort_by_attempt(&mut visits, current_epoch);
+    visits
+        .into_iter()
+        .take(budget)
+        .map(|candidate| candidate.mailbox.clone())
+        .collect()
+}
+
+fn sort_by_attempt(visits: &mut [&ScheduleCandidate], current_epoch: i64) {
     // Rotate attempts independently of coverage so failed folders cannot
     // monopolize the budget while keeping the epoch open.
-    folders.sort_by(|a, b| {
+    visits.sort_by(|a, b| {
         let a_covered = a.visited_in_epoch >= current_epoch;
         let b_covered = b.visited_in_epoch >= current_epoch;
         a.last_attempt
@@ -388,10 +412,6 @@ pub fn schedule_visits(
             .then_with(|| a.last_visited_at.cmp(&b.last_visited_at))
             .then_with(|| a.mailbox.cmp(&b.mailbox))
     });
-
-    let mut out: Vec<String> = system.into_iter().map(|c| c.mailbox.clone()).collect();
-    out.extend(folders.into_iter().take(budget).map(|c| c.mailbox.clone()));
-    out
 }
 
 /// Apply [`MAX_SYNCED_MAILBOXES`] to a planned synced-mailbox set, keeping
