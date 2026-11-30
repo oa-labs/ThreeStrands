@@ -4,29 +4,14 @@ import type { GoogleOAuthClientSummary, ManagedOrgChannelSummary, OrganizationSu
 import { OrganizationCodeShare } from "./OrganizationCodeShare";
 import { useSettingsOperation } from "./settingsOperations";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
+import type { TeamSetupDraft } from "./useTeamSetupDraft";
 
-export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClose }: {
+export function TeamSetupForm({ organization, clients, setup }: {
   organization?: OrganizationSummary;
   clients: GoogleOAuthClientSummary[];
-  onPickLogo?: GoogleOAuthClientsState["pickOrganizationLogo"];
-  onSave: NonNullable<GoogleOAuthClientsState["createManagedChannel"]>;
-  onClose(): void;
+  setup: TeamSetupDraft;
 }) {
-  const { busy, error, run } = useSettingsOperation();
-  const [logo, setLogo] = useState<string | null>(null);
-  const [newOrgName, setNewOrgName] = useState("");
-  const [newSourceKind, setNewSourceKind] = useState<"https" | "folder" | "s3">("https");
-  const [newHttpsUrl, setNewHttpsUrl] = useState("");
-  const [newBearerToken, setNewBearerToken] = useState("");
-  const [newFolderPath, setNewFolderPath] = useState("");
-  const [newS3Endpoint, setNewS3Endpoint] = useState("");
-  const [newS3Region, setNewS3Region] = useState("auto");
-  const [newS3Bucket, setNewS3Bucket] = useState("");
-  const [newS3Prefix, setNewS3Prefix] = useState("");
-  const [newS3AccessKeyId, setNewS3AccessKeyId] = useState("");
-  const [newS3SecretAccessKey, setNewS3SecretAccessKey] = useState("");
-  const [newEncrypted, setNewEncrypted] = useState(true);
-  const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
+  const { draft, busy, pending, error, errorKey, update, chooseLogo, close, save } = setup;
   const newOrgNameId = useId();
   const newSourceKindId = useId();
   const sourceHintId = useId();
@@ -40,59 +25,39 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
   const newS3AccessId = useId();
   const newS3SecretId = useId();
   const logoHintId = useId();
-  const logoPreview = logo ? `data:image/png;base64,${logo}` : organization?.logoDataUrl;
+  if (!draft) return null;
+  const logoPreview = draft.logoPngBase64 ? `data:image/png;base64,${draft.logoPngBase64}` : organization?.logoDataUrl;
 
   return (
-    <form className="org-channel-create-form" aria-label={organization ? `Team updates for ${organization.orgName}` : "Set Up a New Team"} onSubmit={(event) => {
+    <form noValidate className="org-channel-create-form" aria-label={organization ? `Team updates for ${organization.orgName}` : "Set Up a New Team"} onSubmit={(event) => {
       event.preventDefault();
-      if (!organization && !newOrgName.trim()) return;
-      run(async () => {
-        await onSave({
-          orgId: organization?.orgId,
-          orgName: organization ? "" : newOrgName,
-          logoPngBase64: logo ?? undefined,
-          clientIds: selectedClientIds,
-          encrypted: newEncrypted,
-          sourceKind: newSourceKind,
-          httpsUrl: newSourceKind === "https" ? newHttpsUrl : undefined,
-          httpsBearerToken: newSourceKind === "https" && newBearerToken.trim() ? newBearerToken : undefined,
-          folderPath: newSourceKind === "folder" ? newFolderPath : undefined,
-          s3Endpoint: newSourceKind === "s3" ? newS3Endpoint : undefined,
-          s3Region: newSourceKind === "s3" ? newS3Region : undefined,
-          s3Bucket: newSourceKind === "s3" ? newS3Bucket : undefined,
-          s3Prefix: newSourceKind === "s3" ? newS3Prefix : undefined,
-          s3AccessKeyId: newSourceKind === "s3" ? newS3AccessKeyId : undefined,
-          s3SecretAccessKey: newSourceKind === "s3" ? newS3SecretAccessKey : undefined,
-        });
-        onClose();
-      });
+      save();
     }}>
       <p className="settings-hint">Teammates who use your join code receive the logo and any Google sign-in setups you publish.</p>
       {organization ? null : (
         <div className="oauth-client-name-field">
           <label htmlFor={newOrgNameId}>Organization Name</label>
-          <input id={newOrgNameId} value={newOrgName} autoFocus maxLength={80} disabled={busy}
-            onChange={(event) => setNewOrgName(event.target.value)} />
+          <input id={newOrgNameId} value={draft.orgName} autoFocus maxLength={80} disabled={busy}
+            onChange={(event) => update({ orgName: event.target.value })} />
         </div>
       )}
-      {onPickLogo ? (
+      {chooseLogo ? (
         <div className="team-setup-logo" role="group" aria-label="Organization Logo">
           <div className="oauth-client-picker-actions">
             {logoPreview ? (
               <span className="account-card-avatar organization-avatar" role="img" aria-label="Organization logo preview">
-                <AccountMark name={organization?.orgName ?? newOrgName} logo={logoPreview} />
+                <AccountMark name={organization?.orgName ?? draft.orgName} logo={logoPreview} />
               </span>
             ) : null}
-            <button type="button" className="btn btn-sm" disabled={busy} aria-describedby={logoHintId} onClick={() => run(async () => {
-              const picked = await onPickLogo();
-              if (picked) setLogo(picked);
-            })}>{logoPreview ? "Change Logo…" : "Choose Logo…"}</button>
-            {logo ? (
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setLogo(null)}>
+            <button type="button" className="btn btn-sm" disabled={busy} aria-describedby={logoHintId} onClick={chooseLogo}>{logoPreview ? "Change Logo…" : "Choose Logo…"}</button>
+            {draft.logoPngBase64 ? (
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => update({ logoPngBase64: undefined })}>
                 {organization?.logoDataUrl ? "Use Saved Logo" : "Clear Logo Selection"}
               </button>
             ) : null}
           </div>
+          {pending === "logo" ? <p className="settings-hint" role="status">Waiting for the logo chooser…</p> : null}
+          {errorKey === "logo" ? <p className="form-error" role="alert">{error}</p> : null}
           <p id={logoHintId} className="settings-hint">Optional PNG, up to 128 KB and 512 × 512 pixels. Share it by publishing a team update after saving this setup.</p>
         </div>
       ) : null}
@@ -102,9 +67,9 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
           id={newSourceKindId}
           aria-describedby={sourceHintId}
           autoFocus={Boolean(organization)}
-          value={newSourceKind}
+          value={draft.sourceKind}
           disabled={busy}
-          onChange={(event) => setNewSourceKind(event.target.value as "https" | "folder" | "s3")}
+          onChange={(event) => update({ sourceKind: event.target.value as "https" | "folder" | "s3" })}
         >
           <option value="https">HTTPS URL</option>
           <option value="folder">Shared Folder / Path</option>
@@ -115,17 +80,17 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
           For HTTPS and S3, upload each prepared update file to that location.
         </p>
       </div>
-      {newSourceKind === "https" ? (
+      {draft.sourceKind === "https" ? (
         <>
           <div className="oauth-client-name-field">
             <label htmlFor={newHttpsUrlId}>Update File URL</label>
             <input
               id={newHttpsUrlId}
               type="url"
-              value={newHttpsUrl}
+              value={draft.httpsUrl ?? ""}
               disabled={busy}
               placeholder="https://config.example.com/org-manifest.cbor"
-              onChange={(event) => setNewHttpsUrl(event.target.value)}
+              onChange={(event) => update({ httpsUrl: event.target.value })}
             />
           </div>
           <div className="oauth-client-name-field">
@@ -133,37 +98,37 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
             <input
               id={newBearerId}
               type="password"
-              value={newBearerToken}
+              value={draft.httpsBearerToken ?? ""}
               disabled={busy}
-              onChange={(event) => setNewBearerToken(event.target.value)}
+              onChange={(event) => update({ httpsBearerToken: event.target.value })}
             />
           </div>
         </>
       ) : null}
-      {newSourceKind === "folder" ? (
+      {draft.sourceKind === "folder" ? (
         <div className="oauth-client-name-field">
           <label htmlFor={newFolderId}>Shared Folder or Update File Path</label>
           <input
             id={newFolderId}
             type="text"
-            value={newFolderPath}
+            value={draft.folderPath ?? ""}
             disabled={busy}
             placeholder="/Volumes/Shared/ThreeStrandsOrg"
-            onChange={(event) => setNewFolderPath(event.target.value)}
+            onChange={(event) => update({ folderPath: event.target.value })}
           />
         </div>
       ) : null}
-      {newSourceKind === "s3" ? (
+      {draft.sourceKind === "s3" ? (
         <>
           <div className="oauth-client-name-field">
             <label htmlFor={newS3EndpointId}>S3 Endpoint</label>
             <input
               id={newS3EndpointId}
               type="url"
-              value={newS3Endpoint}
+              value={draft.s3Endpoint ?? ""}
               disabled={busy}
               placeholder="https://s3.us-east-1.amazonaws.com"
-              onChange={(event) => setNewS3Endpoint(event.target.value)}
+              onChange={(event) => update({ s3Endpoint: event.target.value })}
             />
           </div>
           <div className="oauth-client-name-field">
@@ -171,9 +136,9 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
             <input
               id={newS3RegionId}
               type="text"
-              value={newS3Region}
+              value={draft.s3Region ?? ""}
               disabled={busy}
-              onChange={(event) => setNewS3Region(event.target.value)}
+              onChange={(event) => update({ s3Region: event.target.value })}
             />
           </div>
           <div className="oauth-client-name-field">
@@ -181,9 +146,9 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
             <input
               id={newS3BucketId}
               type="text"
-              value={newS3Bucket}
+              value={draft.s3Bucket ?? ""}
               disabled={busy}
-              onChange={(event) => setNewS3Bucket(event.target.value)}
+              onChange={(event) => update({ s3Bucket: event.target.value })}
             />
           </div>
           <div className="oauth-client-name-field">
@@ -191,9 +156,9 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
             <input
               id={newS3PrefixId}
               type="text"
-              value={newS3Prefix}
+              value={draft.s3Prefix ?? ""}
               disabled={busy}
-              onChange={(event) => setNewS3Prefix(event.target.value)}
+              onChange={(event) => update({ s3Prefix: event.target.value })}
             />
           </div>
           <div className="oauth-client-name-field">
@@ -201,9 +166,9 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
             <input
               id={newS3AccessId}
               type="text"
-              value={newS3AccessKeyId}
+              value={draft.s3AccessKeyId ?? ""}
               disabled={busy}
-              onChange={(event) => setNewS3AccessKeyId(event.target.value)}
+              onChange={(event) => update({ s3AccessKeyId: event.target.value })}
             />
           </div>
           <div className="oauth-client-name-field">
@@ -211,35 +176,36 @@ export function TeamSetupForm({ organization, clients, onPickLogo, onSave, onClo
             <input
               id={newS3SecretId}
               type="password"
-              value={newS3SecretAccessKey}
+              value={draft.s3SecretAccessKey ?? ""}
               disabled={busy}
-              onChange={(event) => setNewS3SecretAccessKey(event.target.value)}
+              onChange={(event) => update({ s3SecretAccessKey: event.target.value })}
             />
           </div>
         </>
       ) : null}
       <GoogleSetupsToShare
         clients={clients}
-        selectedIds={selectedClientIds}
-        onChange={setSelectedClientIds}
+        selectedIds={draft.clientIds}
+        onChange={(clientIds) => update({ clientIds })}
         busy={busy}
       />
       <label className="org-channel-checkbox">
         <input
           type="checkbox"
-          checked={newEncrypted}
+          checked={draft.encrypted}
           disabled={busy}
-          onChange={(event) => setNewEncrypted(event.target.checked)}
+          onChange={(event) => update({ encrypted: event.target.checked })}
         />
         <span>Encrypt the update file</span>
       </label>
       <div className="oauth-client-picker-actions">
-        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || (!organization && !newOrgName.trim())}>
-          Save Team Setup
+        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || (!organization && !draft.orgName.trim())}>
+          {pending === "save" ? "Saving Team Setup…" : "Save Team Setup"}
         </button>
-        <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={close}>Cancel</button>
       </div>
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {pending === "save" ? <p className="settings-hint" role="status">Saving team setup on this device…</p> : null}
+      {errorKey === "save" ? <p className="form-error" role="alert">{error}</p> : null}
     </form>
   );
 }
@@ -281,7 +247,7 @@ export function ManagedTeamUpdates({ channel, settings }: {
   channel: ManagedOrgChannelSummary;
   settings: GoogleOAuthClientsState;
 }) {
-  const { busy, error, run, setError } = useSettingsOperation();
+  const { busy, pending, error, run, runFor, setError } = useSettingsOperation();
   const [status, setStatus] = useState<string | null>(null);
   const [publishingClientIds, setPublishingClientIds] = useState<string[] | null>(null);
   const [rotateSigningKey, setRotateSigningKey] = useState(false);
@@ -293,7 +259,8 @@ export function ManagedTeamUpdates({ channel, settings }: {
 
   function share(include: boolean) {
     if (!exportManagedJoinCode) return;
-    run(async () => {
+    setStatus(null);
+    runFor("share", async () => {
       const code = await exportManagedJoinCode(orgId, include);
       setShared({ code, includeGoogle: include });
       if (clientIds.length > 0) setIncludeGoogle(include);
@@ -331,6 +298,9 @@ export function ManagedTeamUpdates({ channel, settings }: {
           })}>Delete Team Setup</button>
         ) : null}
       </div>
+      {pending === "share" ? (
+        <p className="organization-update-message settings-hint" role="status">Preparing the team join code…</p>
+      ) : null}
       {status ? <p className="organization-update-message settings-hint" role="status">{status}</p> : null}
       {error ? <p className="organization-update-message form-error" role="alert">{error}</p> : null}
       {publishingClientIds && publishManagedChannel ? (
@@ -343,7 +313,7 @@ export function ManagedTeamUpdates({ channel, settings }: {
           <div className="oauth-client-picker-actions">
             <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => {
               setStatus(null);
-              run(async () => {
+              runFor("publish", async () => {
                 const result = await publishManagedChannel(orgId, publishingClientIds, rotateSigningKey);
                 setPublishingClientIds(null);
                 setStatus(sourceKind === "folder"
@@ -353,6 +323,7 @@ export function ManagedTeamUpdates({ channel, settings }: {
             }}>{sourceKind === "folder" ? "Save to Shared Folder" : "Save Update File…"}</button>
             <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setPublishingClientIds(null)}>Cancel</button>
           </div>
+          {pending === "publish" ? <p className="settings-hint" role="status">Preparing the update file…</p> : null}
         </div>
       ) : null}
       {shared ? (

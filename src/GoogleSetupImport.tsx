@@ -71,7 +71,7 @@ export function GoogleSetupImportForm({ source, setupImport }: { source: SetupSo
   return (
     <>
       {source === "file" && setupImport.pickingFile ? (
-        <p className="settings-hint" role="status">Waiting for the file chooser. Select a Google setup file or cancel in the chooser.</p>
+        <GoogleSetupFileStatus />
       ) : null}
       {flow?.source === source ? (
         flow.step === "enter" ? (
@@ -83,6 +83,10 @@ export function GoogleSetupImportForm({ source, setupImport }: { source: SetupSo
       {message ? <p className="form-error" role="alert">{message}</p> : null}
     </>
   );
+}
+
+export function GoogleSetupFileStatus() {
+  return <p className="settings-hint" role="status">Waiting for the file chooser. Select a Google setup file or cancel in the chooser.</p>;
 }
 
 function EnterCode({ busy, error, onSubmit, onCancel }: {

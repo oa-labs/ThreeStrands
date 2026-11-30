@@ -730,7 +730,8 @@ describe("switching Gmail to IMAP", () => {
       mailAccounts: [],
       calendarAccounts: [],
     };
-    const exportOrgCode = vi.fn().mockResolvedValue("TSORG1-acme-encoded");
+    let resolveExport!: (code: string) => void;
+    const exportOrgCode = vi.fn(() => new Promise<string>((resolve) => { resolveExport = resolve; }));
     const stageOrgCode = vi
       .fn()
       .mockRejectedValueOnce(new Error("This isn't a ThreeStrands organization join code."))
@@ -781,9 +782,10 @@ describe("switching Gmail to IMAP", () => {
     expect(exportButtons[1]).toBeDisabled();
 
     // Export, toggle Show/Hide, QR display, copy, and close.
-    await act(async () => {
-      fireEvent.click(exportButtons[0]!);
-    });
+    fireEvent.click(exportButtons[0]!);
+    expect(screen.getByRole("button", { name: "Preparing Join Code…" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Preparing a join code");
+    await act(async () => resolveExport("TSORG1-acme-encoded"));
     expect(exportOrgCode).toHaveBeenCalledWith("acme.apps.googleusercontent.com");
     expect(screen.getByRole("img", { name: "QR code for Acme Workspace" })).toBeInTheDocument();
     const exportedInput = screen.getByLabelText("Organization Join Code");
@@ -985,6 +987,6 @@ describe("switching Gmail to IMAP", () => {
       fireEvent.click(screen.getByRole("button", { name: "Enable Team Updates" }));
     });
     expect(saveStaged).toHaveBeenCalledWith("Channel Only Org");
-    expect(screen.getByRole("status")).toHaveTextContent("Team updates are on.");
+    expect(screen.getByText(/^Team updates are on\./, { selector: '[role="status"]' })).toBeVisible();
   });
 });

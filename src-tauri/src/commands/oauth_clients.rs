@@ -6,8 +6,10 @@
 //! (`ParsedGoogleOAuthFile`), and persists secrets directly into the OS
 //! keychain on save.
 
+use std::time::Instant;
+
 use serde_bytes::ByteBuf;
-use tauri::State;
+use tauri::{Manager, State};
 use threestrands_sync_envelope::limits::MAX_ORG_NAME_CHARS;
 use threestrands_sync_envelope::{
     decode_org_code, encode_org_code, generate_org_id, OrgGoogleOAuth, OrgJoinCode,
@@ -492,13 +494,36 @@ pub(crate) async fn pick_google_oauth_client_file(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> AppResult<Option<ParsedGoogleOAuthFile>> {
-    let Some(file) = rfd::AsyncFileDialog::new()
+    let started = Instant::now();
+    log::info!(target: "organization_setup", "Google setup file chooser requested");
+    let dialog = rfd::AsyncFileDialog::new()
         .set_parent(&window)
         .set_title("Import Google Sign-in Setup")
-        .add_filter("Google OAuth JSON", &["json"])
-        .pick_file()
-        .await
-    else {
+        .add_filter("Google OAuth JSON", &["json"]);
+    #[cfg(target_os = "macos")]
+    let dialog = {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static OPENED: AtomicBool = AtomicBool::new(false);
+        // A cold open can restore an unavailable location (for example a
+        // mounted drive from a previous launch). Start in Downloads first.
+        if !OPENED.swap(true, Ordering::Relaxed) {
+            if let Ok(downloads) = window.path().download_dir() {
+                dialog.set_directory(downloads)
+            } else {
+                dialog
+            }
+        } else {
+            dialog
+        }
+    };
+    let selection = dialog.pick_file();
+    log::info!(
+        target: "organization_setup",
+        "Google setup file chooser initialized in {} ms",
+        started.elapsed().as_millis()
+    );
+    let Some(file) = selection.await else {
         return Ok(None);
     };
     let bytes = read_bounded_oauth_json(file.path()).await?;
@@ -514,13 +539,26 @@ pub(crate) fn stage_google_oauth_org_code(
     stage_google_oauth_org_code_with(&state.database, &state.staged_oauth_client, &code)
 }
 
-#[tauri::command(async)]
-pub(crate) fn export_google_oauth_org_code(
+#[tauri::command]
+pub(crate) async fn export_google_oauth_org_code(
     client_id: String,
     org_name: Option<String>,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> AppResult<String> {
-    export_google_oauth_org_code_with(&state.database, &state.auth_config, &client_id, org_name)
+    let started = Instant::now();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        export_google_oauth_org_code_with(&state.database, &state.auth_config, &client_id, org_name)
+    })
+    .await
+    .map_err(|_| AppError::message("Could not prepare the Google setup join code."))?;
+    log::info!(
+        target: "organization_setup",
+        "Google setup join code finished in {} ms (success={})",
+        started.elapsed().as_millis(),
+        result.is_ok()
+    );
+    result
 }
 
 #[tauri::command]

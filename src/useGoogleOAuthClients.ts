@@ -9,6 +9,7 @@ import type {
   OrgSubscriptionSummary,
 } from "./domain";
 import { logBackgroundFailure } from "./errors";
+import { useTeamSetupDraft } from "./useTeamSetupDraft";
 
 export function useGoogleOAuthClients(settingsOpen = true) {
   const [clients, setClients] = useState<GoogleOAuthClientSummary[]>([]);
@@ -17,6 +18,8 @@ export function useGoogleOAuthClients(settingsOpen = true) {
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
 
   const organizationRequest = useRef(0);
+  const refreshRequest = useRef(0);
+  const pendingPicker = useRef<ReturnType<typeof mailClient.pickGoogleOAuthClientFile> | null>(null);
   const refreshOrganizations = useCallback(async () => {
     const request = ++organizationRequest.current;
     const next = await mailClient.listOrganizations();
@@ -37,15 +40,18 @@ export function useGoogleOAuthClients(settingsOpen = true) {
   }, [organizations]);
 
   const refresh = useCallback(async () => {
+    const request = ++refreshRequest.current;
     const [nextClients, nextSubs, nextManaged] = await Promise.all([
       mailClient.listGoogleOAuthClients(),
       mailClient.listOrgSubscriptions(),
       mailClient.listManagedOrgChannels(),
       refreshOrganizations(),
     ]);
-    setClients(nextClients);
-    setSubscriptions(nextSubs);
-    setManagedChannels(nextManaged);
+    if (request === refreshRequest.current) {
+      setClients(nextClients);
+      setSubscriptions(nextSubs);
+      setManagedChannels(nextManaged);
+    }
     return nextClients;
   }, [refreshOrganizations]);
 
@@ -71,7 +77,14 @@ export function useGoogleOAuthClients(settingsOpen = true) {
     };
   }, [refresh]);
 
-  const pickFile = useCallback(() => mailClient.pickGoogleOAuthClientFile(), []);
+  const pickFile = useCallback(() => {
+    if (!pendingPicker.current) {
+      pendingPicker.current = mailClient.pickGoogleOAuthClientFile().finally(() => {
+        pendingPicker.current = null;
+      });
+    }
+    return pendingPicker.current;
+  }, []);
 
   const stageOrgCode = useCallback(
     (code: string) => mailClient.stageGoogleOAuthOrgCode(code),
@@ -115,9 +128,29 @@ export function useGoogleOAuthClients(settingsOpen = true) {
 
   const createManagedChannel = useCallback(async (request: CreateManagedOrgChannelRequest) => {
     const created = await mailClient.createManagedOrgChannel(request);
-    await refresh();
+    setManagedChannels((current) => [...current.filter((channel) => channel.orgId !== created.orgId), created]);
+    setOrganizations((current) => {
+      const existing = current.find((org) => org.orgId === created.orgId);
+      const organization: OrganizationSummary = {
+        orgId: created.orgId,
+        orgName: created.orgName,
+        managesUpdates: true,
+        receivesUpdates: existing?.receivesUpdates ?? false,
+        mailAccounts: existing?.mailAccounts ?? [],
+        logoDataUrl: request.logoPngBase64
+          ? `data:image/png;base64,${request.logoPngBase64}`
+          : existing?.logoDataUrl ?? null,
+      };
+      return existing
+        ? current.map((org) => org.orgId === created.orgId ? organization : org)
+        : [...current, organization];
+    });
+    // The native write is complete. A slow or failed list refresh must not
+    // turn a successful save into a retry.
+    void refresh().catch(logBackgroundFailure("Team setup refresh"));
     return created;
   }, [refresh]);
+  const teamSetup = useTeamSetupDraft(createManagedChannel, mailClient.pickOrganizationLogo);
 
   const publishManagedChannel = useCallback(
     async (orgId: string, clientIds?: string[], rotateSigningKey = false) => {
@@ -178,6 +211,7 @@ export function useGoogleOAuthClients(settingsOpen = true) {
     unsubscribe,
     pickOrganizationLogo: mailClient.pickOrganizationLogo,
     createManagedChannel,
+    teamSetup,
     publishManagedChannel,
     exportManagedJoinCode,
     deleteManagedChannel,

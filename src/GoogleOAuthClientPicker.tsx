@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { AuthStatus, GoogleOAuthClientSummary, ParsedGoogleOAuthFile } from "./domain";
 import { errorMessage } from "./errors";
+import { GoogleSetupFileStatus } from "./GoogleSetupImport";
 
 export const DEFAULT_OAUTH_CHOICE = "__default__";
 
@@ -53,7 +54,7 @@ export function GoogleOAuthClientPicker({
   const [pastingOrgCode, setPastingOrgCode] = useState(false);
   const [orgCodeInput, setOrgCodeInput] = useState("");
   const [orgCodeRevealed, setOrgCodeRevealed] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"file" | "code" | "save" | "connect" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const orgCodeInputRef = useRef<HTMLInputElement>(null);
@@ -85,7 +86,7 @@ export function GoogleOAuthClientPicker({
 
   const handlePickFile = async () => {
     setError(null);
-    setPending(true);
+    setPending("file");
     try {
       const picked = await onPickFile();
       if (picked) {
@@ -96,7 +97,7 @@ export function GoogleOAuthClientPicker({
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
-      setPending(false);
+      setPending(null);
     }
   };
 
@@ -104,7 +105,7 @@ export function GoogleOAuthClientPicker({
     event.preventDefault();
     if (!onStageOrgCode || !orgCodeInput.trim()) return;
     setError(null);
-    setPending(true);
+    setPending("code");
     try {
       const parsed = await onStageOrgCode(orgCodeInput);
       setPastingOrgCode(false);
@@ -115,14 +116,14 @@ export function GoogleOAuthClientPicker({
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
-      setPending(false);
+      setPending(null);
     }
   };
 
   const handleSaveStaged = async (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
-    setPending(true);
+    setPending("save");
     try {
       const saved = await onSaveStaged(displayName);
       setStaged(null);
@@ -136,7 +137,7 @@ export function GoogleOAuthClientPicker({
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
-      setPending(false);
+      setPending(null);
     }
   };
 
@@ -154,7 +155,7 @@ export function GoogleOAuthClientPicker({
   const handleSubmit = async () => {
     if (!selected) return;
     setError(null);
-    setPending(true);
+    setPending("connect");
     try {
       if (selected === DEFAULT_OAUTH_CHOICE) {
         await onSubmit({ useDefaultClient: true });
@@ -164,11 +165,11 @@ export function GoogleOAuthClientPicker({
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
-      setPending(false);
+      setPending(null);
     }
   };
 
-  const isDisabled = busy || pending;
+  const isDisabled = busy || pending !== null;
   const hasSelection =
     (selected === DEFAULT_OAUTH_CHOICE && allowDefaultOption) ||
     usableClients.some((client) => client.clientId === selected);
@@ -283,6 +284,7 @@ export function GoogleOAuthClientPicker({
 
   return (
     <div className="oauth-client-picker">
+      {pending === "file" ? <GoogleSetupFileStatus /> : null}
       {statusMessage ? <p className="settings-hint" role="status">{statusMessage}</p> : null}
       {clients.length === 0 && !allowDefaultOption ? (
         <p className="settings-hint">

@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrganizationsSettings } from "./OrganizationsSettings";
-import type { OrganizationSummary } from "./domain";
+import { mailClient } from "./data/client";
+import type { ManagedOrgChannelSummary, OrganizationSummary } from "./domain";
 import { settingsAccount } from "./test/settingsHarness";
 import type { GoogleOAuthClientsState, OrganizationSettingsState } from "./settingsPanelTypes";
+import { useGoogleOAuthClients } from "./useGoogleOAuthClients";
 
 const localOrg: OrganizationSummary = {
   orgId: "local", orgName: "River Design", logoDataUrl: null,
@@ -12,6 +14,12 @@ const localOrg: OrganizationSummary = {
 const joinedOrg: OrganizationSummary = {
   orgId: "joined", orgName: "Summit Lab", logoDataUrl: "data:image/png;base64,dGVzdA==",
   managesUpdates: false, receivesUpdates: true, mailAccounts: [settingsAccount.email],
+};
+
+const savedTeam: ManagedOrgChannelSummary = {
+  orgId: "team", orgName: "Field Office", verifyKeyHex: "aa".repeat(32), hasReadKey: true,
+  sourceKind: "https", sourceSummary: "https://example.test/org.cbor", pollIntervalSecs: 3600,
+  publishedRevision: 0, lastPublishedAt: null, clientIds: [], createdAt: "",
 };
 
 function organizationSettings(): OrganizationSettingsState {
@@ -32,7 +40,7 @@ function googleSettings(overrides: Partial<GoogleOAuthClientsState> = {}): Googl
 }
 
 describe("Organizations settings", () => {
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
   it("adds an organization and assigns the selected organization by ID to a connected IMAP account", async () => {
     const settings = organizationSettings();
@@ -69,7 +77,7 @@ describe("Organizations settings", () => {
 
   it("enables team updates for an existing organization without sharing Google credentials", async () => {
     const settings = organizationSettings();
-    const createManagedChannel = vi.fn().mockResolvedValue(undefined);
+    const createManagedChannel = vi.fn().mockResolvedValue({ ...savedTeam, orgName: localOrg.orgName });
     const googleSetup = googleSettings({
       clients: [{
         clientId: "example.apps.googleusercontent.com", displayName: "Another team's Google setup",
@@ -156,10 +164,55 @@ describe("Organizations settings", () => {
     expect(googleSetup.saveStaged).toHaveBeenCalledWith("Work");
   });
 
+  it("keeps an in-progress team setup across Settings visits and shows the saved team before refresh completes", async () => {
+    let failSave!: (reason: Error) => void;
+    let finishSave!: (value: ManagedOrgChannelSummary) => void;
+    vi.spyOn(mailClient, "listOrganizations").mockResolvedValueOnce([])
+      .mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(mailClient, "listGoogleOAuthClients").mockImplementation(() => new Promise(() => {}));
+    const create = vi.spyOn(mailClient, "createManagedOrgChannel")
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { failSave = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve; }));
+
+    function SettingsVisit({ open }: { open: boolean }) {
+      const setup = useGoogleOAuthClients(open);
+      return open ? <OrganizationsSettings accounts={[]} settings={setup.organizationSettings} googleSetup={setup} /> : null;
+    }
+
+    const { rerender } = render(<SettingsVisit open />);
+    fireEvent.click(screen.getByRole("button", { name: "Set Up a New Team…" }));
+    fireEvent.change(screen.getByLabelText("Organization Name"), { target: { value: savedTeam.orgName } });
+    fireEvent.change(screen.getByLabelText("Update File URL"), { target: { value: savedTeam.sourceSummary } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Team Setup" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Saving team setup");
+
+    rerender(<SettingsVisit open={false} />);
+    rerender(<SettingsVisit open />);
+    expect(screen.getByLabelText("Update File URL")).toHaveValue(savedTeam.sourceSummary);
+    expect(screen.getByRole("button", { name: "Saving Team Setup…" })).toBeDisabled();
+    expect(create).toHaveBeenCalledTimes(1);
+
+    rerender(<SettingsVisit open={false} />);
+    await act(async () => failSave(new Error("The system credential store is busy.")));
+    rerender(<SettingsVisit open />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The system credential store is busy.");
+    expect(screen.getByLabelText("Organization Name")).toHaveValue(savedTeam.orgName);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Team Setup" }));
+    rerender(<SettingsVisit open={false} />);
+    await act(async () => finishSave(savedTeam));
+    rerender(<SettingsVisit open />);
+    expect(screen.queryByRole("form", { name: "Set Up a New Team" })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(`Team setup saved for ${savedTeam.orgName}`);
+    const team = within(screen.getByText(savedTeam.orgName, { selector: "strong" }).closest("li")!);
+    expect(team.getByRole("button", { name: "Prepare Update…" })).toBeEnabled();
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it("previews a logo for a new managed organization and saves it with the team setup", async () => {
     const logo = "c3ludGhldGlj";
     const googleSetup = googleSettings({
-      createManagedChannel: vi.fn().mockResolvedValue(undefined),
+      createManagedChannel: vi.fn().mockResolvedValue(savedTeam),
       pickOrganizationLogo: vi.fn().mockResolvedValue(logo),
     });
     render(<OrganizationsSettings accounts={[]} googleSetup={googleSetup} settings={{ ...organizationSettings(), organizations: [] }} />);

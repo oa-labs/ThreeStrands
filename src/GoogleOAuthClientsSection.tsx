@@ -19,6 +19,8 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
   const [exportedFor, setExportedFor] = useState<{ id: string; code: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
+  const [failedShare, setFailedShare] = useState<{ id: string; message: string } | null>(null);
   const unavailable = busy || importBusy;
 
   const handleSaveRename = async (event: React.FormEvent, clientId: string) => {
@@ -53,14 +55,17 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
 
   const handleExportClient = async (client: GoogleOAuthClientSummary) => {
     setError(null);
+    setFailedShare(null);
+    setSharingId(client.clientId);
     setBusy(true);
     try {
       const code = await exportOrgCode(client.clientId);
       setExportedFor({ id: client.clientId, code });
     } catch (reason) {
-      setError(errorMessage(reason));
+      setFailedShare({ id: client.clientId, message: errorMessage(reason) });
     } finally {
       setBusy(false);
+      setSharingId(null);
     }
   };
 
@@ -158,7 +163,7 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
                       }
                       onClick={() => handleExportClient(client)}
                     >
-                      Share Google Setup…
+                      {sharingId === client.clientId ? "Preparing Join Code…" : "Share Google Setup…"}
                     </button>
                     <button
                       type="button"
@@ -186,6 +191,12 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
                   <p id={`google-setup-in-use-${client.clientId}`} className="oauth-client-removal-hint settings-hint">
                     To remove this setup, disconnect the accounts using it or change their Google sign-in setup.
                   </p>
+                ) : null}
+                {sharingId === client.clientId ? (
+                  <p className="organization-update-message settings-hint" role="status">Preparing a join code for {client.displayName}…</p>
+                ) : null}
+                {failedShare?.id === client.clientId ? (
+                  <p className="organization-update-message form-error" role="alert">Could not prepare the join code. {failedShare.message}</p>
                 ) : null}
                 {showingExport
                   ? <OrganizationCodeShare

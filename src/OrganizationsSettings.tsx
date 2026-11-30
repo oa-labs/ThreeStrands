@@ -7,6 +7,7 @@ import { GoogleSetupImportForm, useGoogleSetupImport } from "./GoogleSetupImport
 import { ICON_SIZE } from "./iconSizes";
 import { ManagedTeamUpdates, OrganizationSubscription, TeamSetupForm } from "./OrganizationTeamUpdates";
 import { useSettingsOperation } from "./settingsOperations";
+import { useTeamSetupDraft } from "./useTeamSetupDraft";
 import type { GoogleOAuthClientsState, OrganizationSettingsState } from "./settingsPanelTypes";
 
 export function OrganizationsSettings({
@@ -21,7 +22,6 @@ export function OrganizationsSettings({
   const { organizations } = settings;
   const { busy, error, errorKey, setError, run, runFor } = useSettingsOperation();
   const [newName, setNewName] = useState<string | null>(null);
-  const [teamSetupTarget, setTeamSetupTarget] = useState<string | null>(null);
   const restoreAddFocus = useRef(false);
   const localHintId = useId();
   const firstAccountLink = useRef<HTMLSelectElement>(null);
@@ -33,6 +33,8 @@ export function OrganizationsSettings({
   }, []);
   const setupImport = useGoogleSetupImport(googleSetup);
   const createManagedChannel = googleSetup?.createManagedChannel;
+  const localTeamSetup = useTeamSetupDraft(createManagedChannel, googleSetup?.pickOrganizationLogo);
+  const teamSetup = googleSetup?.teamSetup ?? localTeamSetup;
   const [removingOrgId, setRemovingOrgId] = useState<string | null>(null);
   const organizationByAccount = new Map(
     organizations.flatMap((org) => org.mailAccounts.map((email) => [email, org.orgId] as const)),
@@ -101,12 +103,15 @@ export function OrganizationsSettings({
           ) : null}
         </div>
       ) : null}
+      {teamSetup.savedName ? (
+        <p className="settings-hint" role="status">Team setup saved for {teamSetup.savedName}. Choose Prepare Update on its organization card to create the first update file.</p>
+      ) : null}
       {organizations.length > 0 ? (
         <ul className="oauth-clients-list">
           {organizations.map((org) => {
             const canEdit = org.managesUpdates || !org.receivesUpdates;
             const local = !org.managesUpdates && !org.receivesUpdates;
-            const isSettingUp = teamSetupTarget === org.orgId;
+            const isSettingUp = teamSetup.draft?.orgId === org.orgId;
             const managed = googleSetup?.managedChannels?.find((channel) => channel.orgId === org.orgId);
             const subscription = googleSetup?.subscriptions?.find((sub) => sub.orgId === org.orgId);
             const calendarAccounts = new Set(googleSetup?.clients
@@ -141,10 +146,10 @@ export function OrganizationsSettings({
                       <button type="button" className="btn btn-sm"
                         aria-label={`Set Up Team Updates for ${org.orgName}…`}
                         aria-expanded={isSettingUp}
-                        disabled={busy || teamSetupTarget !== null}
+                        disabled={busy || teamSetup.draft !== null}
                         onClick={() => {
                           setRemovingOrgId(null);
-                          setTeamSetupTarget(org.orgId);
+                          teamSetup.open(org.orgId);
                         }}
                       >Set Up Team Updates…</button>
                     ) : null}
@@ -168,9 +173,7 @@ export function OrganizationsSettings({
                   </div>
                 ) : null}
                 {googleSetup && createManagedChannel && isSettingUp ? (
-                  <TeamSetupForm organization={org} clients={googleSetup.clients}
-                    onPickLogo={googleSetup.pickOrganizationLogo} onSave={createManagedChannel}
-                    onClose={() => setTeamSetupTarget(null)} />
+                  <TeamSetupForm organization={org} clients={googleSetup.clients} setup={teamSetup} />
                 ) : null}
                 {googleSetup && managed ? <ManagedTeamUpdates channel={managed} settings={googleSetup} /> : null}
                 {googleSetup && subscription ? <OrganizationSubscription subscription={subscription} settings={googleSetup} /> : null}
@@ -225,11 +228,10 @@ export function OrganizationsSettings({
                 Set up a team to share a logo and optional Google sign-in settings with teammates. Choose where they’ll
                 receive updates, prepare the first update, then share the team’s join code privately.
               </p>
-              {teamSetupTarget === "" ? (
-                <TeamSetupForm clients={googleSetup.clients} onPickLogo={googleSetup.pickOrganizationLogo}
-                  onSave={createManagedChannel} onClose={() => setTeamSetupTarget(null)} />
+              {teamSetup.draft && !teamSetup.draft.orgId ? (
+                <TeamSetupForm clients={googleSetup.clients} setup={teamSetup} />
               ) : (
-                <button type="button" className="btn btn-sm" disabled={teamSetupTarget !== null} onClick={() => setTeamSetupTarget("")}>
+                <button type="button" className="btn btn-sm" disabled={teamSetup.draft !== null} onClick={() => teamSetup.open()}>
                   Set Up a New Team…
                 </button>
               )}

@@ -1,3 +1,4 @@
+import type { TeamSetupDraft } from "./useTeamSetupDraft";
 import type { MailView } from "./mailViews";
 import type { SavedSearch } from "./savedSearches";
 import type { EmailTextColors } from "./emailRenderingPolicy";
@@ -91,6 +92,7 @@ export type GoogleOAuthClientsState = {
   exportOrgCode(clientId: string, orgName?: string): Promise<string>;
   pollSubscription?(orgId: string): Promise<OrgSubscriptionSummary>;
   unsubscribe?(orgId: string): Promise<void>;
+  teamSetup?: TeamSetupDraft;
   pickOrganizationLogo?(): Promise<string | null>;
   createManagedChannel?(request: CreateManagedOrgChannelRequest): Promise<ManagedOrgChannelSummary>;
   publishManagedChannel?(
