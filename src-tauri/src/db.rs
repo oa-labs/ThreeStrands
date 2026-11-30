@@ -60,6 +60,7 @@ pub(crate) mod organizations;
 pub(crate) mod plan_review;
 pub(crate) mod plan_save;
 pub(crate) mod plan_sources;
+mod wal_checkpointer;
 pub(crate) use note_additions::{AddToNoteRequest, NoteAddition};
 pub(crate) use note_entities::{MeetingCapture, NoteDocument, NoteTask};
 pub(crate) mod offered_holds;
@@ -152,6 +153,9 @@ impl From<DatabaseError> for String {
 }
 
 pub struct Database {
+    // Declared first so the checkpointer's connection is closed before the
+    // writer's: SQLite checkpoints and removes the WAL when the last closes.
+    _checkpointer: Option<wal_checkpointer::CheckpointThread>,
     // Drop readers first so the writer can checkpoint when it closes.
     readers: Option<readers::ReaderPool>,
     connection: Mutex<Connection>,
@@ -362,6 +366,10 @@ mod boundary_tests;
 #[cfg(test)]
 #[path = "db/tests/lock_diagnostics.rs"]
 mod lock_diagnostics_tests;
+
+#[cfg(test)]
+#[path = "db/tests/wal_checkpointer.rs"]
+mod wal_checkpointer_tests;
 
 #[cfg(test)]
 #[path = "db/tests/write_paths.rs"]

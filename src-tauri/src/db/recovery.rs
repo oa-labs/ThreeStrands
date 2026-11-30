@@ -87,14 +87,25 @@ impl OpenError {
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self, super::OpenError> {
-        Self::open_with_lock_thresholds(path, Default::default())
+        Self::open_with_settings(path, Default::default(), Default::default())
     }
 
     /// [`Self::open`] with the lock diagnostics' thresholds set, so tests can
     /// watch a held lock without waiting seconds.
+    #[cfg(test)]
     pub(super) fn open_with_lock_thresholds(
         path: &Path,
         thresholds: super::lock_diagnostics::Thresholds,
+    ) -> Result<Self, super::OpenError> {
+        Self::open_with_settings(path, thresholds, Default::default())
+    }
+
+    /// [`Self::open_with_lock_thresholds`] with the background checkpointer's
+    /// settings set too.
+    pub(super) fn open_with_settings(
+        path: &Path,
+        thresholds: super::lock_diagnostics::Thresholds,
+        checkpoint: super::wal_checkpointer::CheckpointSettings,
     ) -> Result<Self, super::OpenError> {
         // Checked before opening: a clean shutdown checkpoints WAL back to
         // (near) zero length, so a non-empty WAL here means the last run
@@ -129,6 +140,11 @@ impl Database {
         seed_if_empty(&connection)?;
         let locks = super::lock_diagnostics::LockRegistry::new(thresholds);
         let database = Self {
+            // Started last: the writer has finished its migrations, so the
+            // first round checkpoints whatever they left in the WAL.
+            _checkpointer: Some(super::wal_checkpointer::CheckpointThread::start(
+                path, checkpoint,
+            )),
             readers: Some(super::readers::ReaderPool::open(path, locks.clone())?),
             connection: Mutex::new(connection),
             _watchdog: Some(super::lock_diagnostics::Watchdog::start(locks.clone())),
@@ -185,6 +201,7 @@ impl Database {
     #[cfg(test)]
     fn from_memory_connection(connection: Connection) -> Self {
         Self {
+            _checkpointer: None,
             readers: None,
             connection: Mutex::new(connection),
             locks: super::lock_diagnostics::LockRegistry::new(Default::default()),
@@ -234,7 +251,7 @@ fn copy_memory_database(source: &Connection) -> Connection {
         .execute_batch(
             "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; \
              PRAGMA secure_delete = ON; PRAGMA busy_timeout = 5000; \
-             PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 67108864;",
+             PRAGMA wal_autocheckpoint = 0; PRAGMA journal_size_limit = 67108864;",
         )
         .unwrap();
     destination
