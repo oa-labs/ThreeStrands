@@ -1093,8 +1093,14 @@ mod tests {
         #[cfg(target_os = "macos")]
         #[test]
         fn macos_kills_a_worker_over_the_memory_cap() {
-            let s = StandIn::new();
-            let script = format!("echo $$ > '{}'; exec sleep 30", s.pid_file().display());
+            // The one-byte cap trips on the very first poll, which can be
+            // before the shell has written a pid file, so the worker is found
+            // afterwards by a command line only this test uses.
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let marker = format!("sleep 30.{unique}");
             let over = WorkerLimits {
                 // Any live process exceeds one byte of footprint.
                 memory_bytes: 1,
@@ -1102,11 +1108,29 @@ mod tests {
             };
             let started = Instant::now();
             assert_eq!(
-                spawn(&shell(&script), over).err(),
+                spawn(&shell(&format!("exec {marker}")), over).err(),
                 Some(failed(MEMORY_MESSAGE))
             );
             assert!(started.elapsed() < Duration::from_secs(5));
-            assert!(!process_exists(s.pid()));
+            let running = |marker: &str| {
+                std::process::Command::new("pgrep")
+                    .args(["-f", "--", marker])
+                    .stdout(std::process::Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            assert!(!running(&marker));
+            // The lookup does see a live process, so the check above counts.
+            let control_marker = format!("sleep 31.{unique}");
+            let mut control = std::process::Command::new("sleep")
+                .arg(format!("31.{unique}"))
+                .spawn()
+                .unwrap();
+            let control_seen = running(&control_marker);
+            control.kill().unwrap();
+            control.wait().unwrap();
+            assert!(control_seen);
             assert!(footprint_bytes(std::process::id()).unwrap() > 0);
         }
     }
