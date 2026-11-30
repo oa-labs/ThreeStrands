@@ -2481,3 +2481,18 @@ mod tests {
 pub const IDLE_RENEW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25 * 60);
 /// Bound the IDLE continuation and DONE handshakes; stalled streams are discarded.
 pub const IDLE_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long an idle, authenticated command session stays parked for the next
+/// operation before it is logged out. Servers commonly drop silent connections
+/// after a few minutes to half an hour, so this stays well under that; a parked
+/// session is also health-checked with `NOOP` before reuse.
+pub const COMMAND_SESSION_IDLE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(3 * 60);
+/// A server notification arriving within this long of the client's own write
+/// (STORE, COPY, MOVE, EXPUNGE, APPEND, mailbox changes) is probably an echo
+/// of that write rather than someone else's change.
+pub const SELF_ECHO_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long after the client's last write an echo-looking notification is held
+/// back. Dropped altogether when a sweep of INBOX began after the echo arrived,
+/// because that sweep already saw the new state; otherwise forwarded then.
+pub const SELF_ECHO_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(20);

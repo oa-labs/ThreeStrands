@@ -4391,3 +4391,103 @@ async fn server_owned_sent_copy_needs_neither_message_id_nor_an_imap_session() {
 }
 
 mod plain_labels;
+
+// --- warm command connection -------------------------------------------
+
+/// Dials a fresh scripted connection to the shared server, counting dials.
+struct MutDialer {
+    server: Arc<Mutex<MutServer>>,
+    dials: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl super::super::connection::Dialer for MutDialer {
+    async fn dial(
+        &self,
+        _config: &super::super::connection::ConnectionConfig,
+        username: &str,
+        password: &str,
+    ) -> ProviderResult<Box<dyn super::super::session::PooledSession>> {
+        self.dials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let session = async_imap::Client::new(spawn(self.server.clone()))
+            .login(username, password)
+            .await
+            .map_err(|(error, _)| super::super::error::map_imap_error(&error))?;
+        Ok(Box::new(super::super::session::AsyncImapSession::new(
+            session,
+        )))
+    }
+}
+
+#[tokio::test]
+async fn delivering_several_queued_mutations_logs_in_once() {
+    let server = server_with_inbox();
+    {
+        let mut g = server.lock().unwrap();
+        for id in ["a", "b", "c"] {
+            g.folder("INBOX", 100)
+                .add(&[], &message(&format!("<{id}@x>")));
+        }
+    }
+    let database = Arc::new(Database::open_memory());
+    database
+        .adopt_mail_account("me@example.com", crate::models::MailProviderKind::Imap)
+        .unwrap();
+    let (mut provider, _store) = provider_with_database(server.clone(), database.clone());
+    let dialer = Arc::new(MutDialer {
+        server: server.clone(),
+        dials: Default::default(),
+    });
+    provider.source = Arc::new(ManagerSessionSource {
+        manager: super::super::connection::ImapConnectionManager::new(
+            super::super::connection::ConnectionConfig {
+                host: "mail.example.com".into(),
+                port: 993,
+                tls_mode: super::super::connection::TlsMode::Implicit,
+                pinned_fingerprint: None,
+            },
+        )
+        .with_dialer(dialer.clone()),
+        username: "user".into(),
+        password: "password".into(),
+    });
+
+    crate::sync::sync_inbox_with(&database, "me@example.com", &provider)
+        .await
+        .unwrap();
+    let threads = database.list_threads(Some("me@example.com")).unwrap();
+    assert_eq!(threads.len(), 3);
+    for thread in &threads {
+        database
+            .mutate_thread(&crate::models::ThreadMutation::Read {
+                thread_id: thread.id.clone(),
+                value: true,
+            })
+            .unwrap();
+    }
+    // The next sync first delivers the queue, one mutation per thread.
+    crate::sync::sync_inbox_with(&database, "me@example.com", &provider)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        database
+            .sync_status("me@example.com")
+            .unwrap()
+            .pending_mutations,
+        0
+    );
+    for uid in 1..=3 {
+        assert!(server
+            .lock()
+            .unwrap()
+            .flags_of("INBOX", uid)
+            .iter()
+            .any(|flag| flag == "\\Seen"));
+    }
+    assert_eq!(
+        dialer.dials.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the sync and the whole mutation queue shared one connection"
+    );
+}

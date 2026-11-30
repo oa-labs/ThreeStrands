@@ -21,7 +21,9 @@ use crate::{
         MAX_THREAD_MESSAGES,
     },
     models::{Label, SyncStatus, ThreadMutation},
-    provider::{MailMutate, MailSync, ProviderError, ProviderResult, SearchReport, SyncCursor},
+    provider::{
+        InboxWatch, MailMutate, MailSync, ProviderError, ProviderResult, SearchReport, SyncCursor,
+    },
 };
 
 /// Floor used by adaptive polling and by resume/foreground catch-up.
@@ -38,6 +40,14 @@ const POLL_FAILURE_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// Folder maintenance has its own cadence. IDLE does not advance it.
 const IMAP_FOLDER_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const IMAP_BACKGROUND_FOLDER_INTERVAL: Duration = Duration::from_secs(120);
+/// Once the first folder history is downloaded and a round finds nothing new,
+/// check folders this often while the app is in the foreground.
+const IMAP_STEADY_FOLDER_POLL_INTERVAL: Duration = Duration::from_secs(3 * 60);
+/// The same steady-state cadence while the app is in the background.
+const IMAP_STEADY_BACKGROUND_FOLDER_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Fallback Inbox check while the server's notification watch (IDLE) is
+/// connected: it only guards against a missed notification, so it is rare.
+const IDLE_FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// A stalled folder session releases the shared IMAP command connection.
 const IMAP_FOLDER_BATCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Yield through an Inbox burst before resuming folder maintenance.
@@ -263,6 +273,8 @@ pub struct SyncService {
     foreground: Arc<watch::Sender<bool>>,
     inbox_changed: Arc<Notify>,
     inbox_hints: Arc<AtomicU64>,
+    /// True while the server notification watch (IDLE) is established.
+    idle_active: Arc<watch::Sender<bool>>,
     inbox_flight: Arc<watch::Sender<Option<InboxFlight>>>,
     folders_ready: Arc<Notify>,
     folders_requested: Arc<Notify>,
@@ -296,6 +308,7 @@ impl SyncService {
             foreground: Arc::new(watch::Sender::new(false)),
             inbox_changed: Arc::new(Notify::new()),
             inbox_hints: Arc::default(),
+            idle_active: Arc::new(watch::Sender::new(false)),
             inbox_flight: Arc::new(watch::Sender::new(None)),
             folders_ready: Arc::new(Notify::new()),
             folders_requested: Arc::new(Notify::new()),
@@ -757,21 +770,21 @@ impl SyncService {
     }
 
     async fn watch_inbox_loop(&self) {
-        let changed: Arc<dyn Fn() + Send + Sync> = {
-            let signal = self.inbox_changed.clone();
-            let hints = self.inbox_hints.clone();
-            Arc::new(move || {
-                hints.fetch_add(1, Ordering::Relaxed);
-                signal.notify_one();
-            })
-        };
         retry_mail_watch(
             || async {
                 if !self.is_connected().await {
                     return Ok(());
                 }
                 match self.auth.provider(&self.database) {
-                    Ok(provider) => provider.watch_inbox(changed.clone()).await,
+                    Ok(provider) => {
+                        watch_with_idle_flag(
+                            &self.idle_active,
+                            &self.inbox_changed,
+                            &self.inbox_hints,
+                            |watch| async move { provider.watch_inbox(watch).await },
+                        )
+                        .await
+                    }
                     Err(error) => Err(error),
                 }
             },
@@ -814,6 +827,7 @@ impl SyncService {
             let jitter = Duration::from_millis(rand::rng().random_range(0..250));
             delay = wait_for_next_poll(
                 &self.foreground,
+                &self.idle_active,
                 &self.inbox_changed,
                 allow_notifications,
                 delay,
@@ -844,7 +858,13 @@ impl SyncService {
         let result = self.sync_provider(false).await;
         let allow_notifications = result.is_ok();
         (
-            next_poll_delay(delay, before, result, *self.foreground.borrow()),
+            next_poll_delay(
+                delay,
+                before,
+                result,
+                *self.foreground.borrow(),
+                *self.idle_active.borrow(),
+            ),
             allow_notifications,
         )
     }
@@ -856,11 +876,14 @@ impl SyncService {
         // Publish the first Inbox result before even opening a folder session.
         self.folders_ready.notified().await;
         tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
+        // Slow down only once history is downloaded and a round found nothing.
+        let mut steady = false;
         loop {
             if self.is_connected().await && !self.backing_off(Instant::now()) {
                 let result = self
                     .run_interruptible_folders(self.sync_imap_folders())
                     .await;
+                steady = false;
                 match result {
                     Some(Ok(Ok(true))) => self.notify_synced(),
                     Some(Ok(Err(ProviderError::InvalidCursor))) => {
@@ -877,23 +900,29 @@ impl SyncService {
                         tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
                         continue;
                     }
-                    Some(Ok(Ok(false))) => {}
+                    Some(Ok(Ok(false))) => steady = self.folder_backfill_finished().await,
                 }
             }
             let mut foreground = self.foreground.subscribe();
-            let delay = if *foreground.borrow_and_update() {
-                IMAP_FOLDER_POLL_INTERVAL
-            } else {
-                IMAP_BACKGROUND_FOLDER_INTERVAL
-            };
+            let in_foreground = *foreground.borrow_and_update();
+            let delay = imap_folder_delay(in_foreground, steady);
             let explicitly_requested = tokio::select! {
                 _ = tokio::time::sleep(delay) => false,
                 _ = self.folders_requested.notified() => true,
-                _ = foreground.wait_for(|focused| *focused), if delay > IMAP_FOLDER_POLL_INTERVAL => false,
+                // Coming to the foreground runs a round now, even when steady.
+                _ = foreground.wait_for(|focused| *focused), if !in_foreground => false,
             };
             if explicitly_requested {
                 tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
             }
+        }
+    }
+
+    /// Whether first-time folder history is fully downloaded.
+    async fn folder_backfill_finished(&self) -> bool {
+        match self.auth.provider(&self.database) {
+            Ok(provider) => matches!(provider.folder_backfill_pending().await, Ok(false)),
+            Err(_) => false,
         }
     }
 
@@ -1005,6 +1034,57 @@ fn mail_changed(changed: bool, pending_after: i64, pending_before: i64) -> bool 
     changed || pending_after != pending_before
 }
 
+/// How long the folder loop sleeps between rounds.
+fn imap_folder_delay(foreground: bool, steady: bool) -> Duration {
+    match (foreground, steady) {
+        (true, false) => IMAP_FOLDER_POLL_INTERVAL,
+        (false, false) => IMAP_BACKGROUND_FOLDER_INTERVAL,
+        (true, true) => IMAP_STEADY_FOLDER_POLL_INTERVAL,
+        (false, true) => IMAP_STEADY_BACKGROUND_FOLDER_INTERVAL,
+    }
+}
+
+/// Marks IDLE as not established when dropped, including when the watch
+/// future is cancelled.
+struct IdleActiveGuard(Arc<watch::Sender<bool>>);
+
+impl Drop for IdleActiveGuard {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
+    }
+}
+
+/// Runs one notification watch. `idle_started` marks IDLE established and asks
+/// for a catch-up Inbox check; `changed` asks for a check. The flag is cleared
+/// whenever the watch ends or is cancelled, which brings fallback polling back.
+async fn watch_with_idle_flag<F, Fut>(
+    idle_active: &Arc<watch::Sender<bool>>,
+    inbox_changed: &Arc<Notify>,
+    inbox_hints: &Arc<AtomicU64>,
+    run: F,
+) -> ProviderResult<()>
+where
+    F: FnOnce(InboxWatch) -> Fut,
+    Fut: Future<Output = ProviderResult<()>>,
+{
+    let _guard = IdleActiveGuard(idle_active.clone());
+    let request_check: Arc<dyn Fn() + Send + Sync> = {
+        let (signal, hints) = (inbox_changed.clone(), inbox_hints.clone());
+        Arc::new(move || {
+            hints.fetch_add(1, Ordering::Relaxed);
+            signal.notify_one();
+        })
+    };
+    let idle_started: Arc<dyn Fn() + Send + Sync> = {
+        let (idle_active, request_check) = (idle_active.clone(), request_check.clone());
+        Arc::new(move || {
+            idle_active.send_replace(true);
+            request_check();
+        })
+    };
+    run(InboxWatch::new(idle_started, request_check)).await
+}
+
 /// A dropped notification connection must never spin or stop fallback polling.
 /// A watch that stayed healthy for a full backoff period gets a fresh retry budget.
 async fn retry_mail_watch<W, F>(mut watch: W, mut finished: impl FnMut(ProviderResult<()>))
@@ -1031,12 +1111,14 @@ where
 /// backoff. Returns the delay the next backoff step grows from.
 async fn wait_for_next_poll(
     foreground: &watch::Sender<bool>,
+    idle_active: &watch::Sender<bool>,
     inbox_changed: &Notify,
     last_poll_succeeded: bool,
     mut delay: Duration,
     jitter: Duration,
 ) -> Duration {
     let mut foreground = foreground.subscribe();
+    let mut idle = idle_active.subscribe();
     let mut deadline = tokio::time::Instant::now() + delay + jitter;
     loop {
         tokio::select! {
@@ -1045,7 +1127,17 @@ async fn wait_for_next_poll(
                 deadline = deadline.min(tokio::time::Instant::now() + MAIL_CHANGE_DEBOUNCE + jitter);
             }
             changed = foreground.changed() => {
-                if changed.is_ok() && *foreground.borrow_and_update() && last_poll_succeeded {
+                // While IDLE is established the long fallback wait stands; the
+                // notification watch, not focus, drives timely checks.
+                if changed.is_ok() && *foreground.borrow_and_update() && last_poll_succeeded && !*idle.borrow() {
+                    delay = ACTIVE_POLL_INTERVAL;
+                    deadline = deadline.min(tokio::time::Instant::now() + ACTIVE_POLL_INTERVAL + jitter);
+                }
+            }
+            changed = idle.changed() => {
+                // IDLE dropped: the long fallback wait no longer has a watcher
+                // behind it, so resume the normal cadence.
+                if changed.is_ok() && !*idle.borrow_and_update() && last_poll_succeeded {
                     delay = ACTIVE_POLL_INTERVAL;
                     deadline = deadline.min(tokio::time::Instant::now() + ACTIVE_POLL_INTERVAL + jitter);
                 }
@@ -1059,6 +1151,7 @@ fn next_poll_delay(
     pending_before: i64,
     result: ProviderResult<SyncStatus>,
     foreground: bool,
+    idle_active: bool,
 ) -> Duration {
     match result {
         // Keep the fast 15s cadence only while pending mutations actually made
@@ -1066,6 +1159,8 @@ fn next_poll_delay(
         // backoff, an unbound IMAP label, or reauthentication — must not pin
         // full sync polls to every 15s.
         Ok(status) if status.pending_mutations != pending_before => MIN_POLL_INTERVAL,
+        // A connected IDLE watch delivers changes; this poll is only a safety net.
+        Ok(_) if idle_active => IDLE_FALLBACK_POLL_INTERVAL,
         Ok(_) if foreground => ACTIVE_POLL_INTERVAL,
         Ok(_) => (current * 2).min(MAX_POLL_INTERVAL),
         Err(ProviderError::RetryableServer(_)) => MAX_POLL_INTERVAL,
@@ -2654,6 +2749,7 @@ mod tests {
 
         let delay = wait_for_next_poll(
             &watch::Sender::new(false),
+            &watch::Sender::new(false),
             &Notify::new(),
             true,
             MAX_POLL_INTERVAL,
@@ -2674,6 +2770,7 @@ mod tests {
             async move {
                 wait_for_next_poll(
                     &foreground,
+                    &watch::Sender::new(false),
                     &Notify::new(),
                     false,
                     MAX_POLL_INTERVAL,
@@ -2744,6 +2841,7 @@ mod tests {
                 0,
                 Err(ProviderError::RetryableServer("rate limited".into())),
                 false,
+                false
             ),
             MAX_POLL_INTERVAL
         );
@@ -2755,6 +2853,7 @@ mod tests {
                     "display text happens to mention rate limit".into(),
                 )),
                 false,
+                false
             ),
             POLL_FAILURE_RETRY_INTERVAL
         );
@@ -2774,13 +2873,13 @@ mod tests {
         };
         for interval in [MIN_POLL_INTERVAL, ACTIVE_POLL_INTERVAL, MAX_POLL_INTERVAL] {
             assert_eq!(
-                next_poll_delay(interval, 0, Ok(status()), true),
+                next_poll_delay(interval, 0, Ok(status()), true, false),
                 ACTIVE_POLL_INTERVAL
             );
         }
         let mut interval = ACTIVE_POLL_INTERVAL;
         for expected in [60, 120, 240, 300, 300] {
-            interval = next_poll_delay(interval, 0, Ok(status()), false);
+            interval = next_poll_delay(interval, 0, Ok(status()), false, false);
             assert_eq!(interval, Duration::from_secs(expected));
         }
         // Focus must not bypass failure backoff or delay queued outgoing changes.
@@ -2789,7 +2888,8 @@ mod tests {
                 MIN_POLL_INTERVAL,
                 0,
                 Err(ProviderError::RetryableServer("limited".into())),
-                true
+                true,
+                false
             ),
             MAX_POLL_INTERVAL
         );
@@ -2798,12 +2898,13 @@ mod tests {
                 MIN_POLL_INTERVAL,
                 0,
                 Err(ProviderError::TransientTransport("offline".into())),
-                true
+                true,
+                false
             ),
             POLL_FAILURE_RETRY_INTERVAL
         );
         assert_eq!(
-            next_poll_delay(MAX_POLL_INTERVAL, 1, Ok(status()), true),
+            next_poll_delay(MAX_POLL_INTERVAL, 1, Ok(status()), true, false),
             MIN_POLL_INTERVAL
         );
         // Progress (draining mutations) or newly queued mutations keep the fast
@@ -2814,19 +2915,43 @@ mod tests {
             ..status()
         };
         assert_eq!(
-            next_poll_delay(MAX_POLL_INTERVAL, 0, Ok(status_with_pending(2)), true),
+            next_poll_delay(
+                MAX_POLL_INTERVAL,
+                0,
+                Ok(status_with_pending(2)),
+                true,
+                false
+            ),
             MIN_POLL_INTERVAL
         );
         assert_eq!(
-            next_poll_delay(MIN_POLL_INTERVAL, 3, Ok(status_with_pending(2)), false),
+            next_poll_delay(
+                MIN_POLL_INTERVAL,
+                3,
+                Ok(status_with_pending(2)),
+                false,
+                false
+            ),
             MIN_POLL_INTERVAL
         );
         assert_eq!(
-            next_poll_delay(MIN_POLL_INTERVAL, 2, Ok(status_with_pending(2)), true),
+            next_poll_delay(
+                MIN_POLL_INTERVAL,
+                2,
+                Ok(status_with_pending(2)),
+                true,
+                false
+            ),
             ACTIVE_POLL_INTERVAL
         );
         assert_eq!(
-            next_poll_delay(ACTIVE_POLL_INTERVAL, 2, Ok(status_with_pending(2)), false),
+            next_poll_delay(
+                ACTIVE_POLL_INTERVAL,
+                2,
+                Ok(status_with_pending(2)),
+                false,
+                false
+            ),
             Duration::from_secs(60)
         );
     }
@@ -2840,6 +2965,7 @@ mod tests {
             async move {
                 wait_for_next_poll(
                     &foreground,
+                    &watch::Sender::new(false),
                     &Notify::new(),
                     true,
                     MAX_POLL_INTERVAL,
@@ -2860,6 +2986,7 @@ mod tests {
             async move {
                 wait_for_next_poll(
                     &foreground,
+                    &watch::Sender::new(false),
                     &Notify::new(),
                     true,
                     ACTIVE_POLL_INTERVAL,
@@ -2874,6 +3001,220 @@ mod tests {
         assert_eq!(started.elapsed(), ACTIVE_POLL_INTERVAL);
     }
 
+    fn idle_status(pending_mutations: i64) -> SyncStatus {
+        SyncStatus {
+            state: "idle",
+            last_successful_sync: None,
+            cursor: None,
+            pending_mutations,
+            failed_mutations: vec![],
+            quarantined_messages: vec![],
+            error: None,
+            fetch_errors: vec![],
+        }
+    }
+
+    #[test]
+    fn a_connected_idle_watch_stretches_the_fallback_poll_in_either_focus_state() {
+        for foreground in [true, false] {
+            for current in [MIN_POLL_INTERVAL, ACTIVE_POLL_INTERVAL, MAX_POLL_INTERVAL] {
+                assert_eq!(
+                    next_poll_delay(current, 0, Ok(idle_status(0)), foreground, true),
+                    IDLE_FALLBACK_POLL_INTERVAL
+                );
+            }
+            // Stuck mutations (count unchanged) still get the idle fallback.
+            assert_eq!(
+                next_poll_delay(
+                    ACTIVE_POLL_INTERVAL,
+                    2,
+                    Ok(idle_status(2)),
+                    foreground,
+                    true
+                ),
+                IDLE_FALLBACK_POLL_INTERVAL
+            );
+            // Pending mutations that progressed keep the fast cadence.
+            assert_eq!(
+                next_poll_delay(
+                    IDLE_FALLBACK_POLL_INTERVAL,
+                    3,
+                    Ok(idle_status(2)),
+                    foreground,
+                    true
+                ),
+                MIN_POLL_INTERVAL
+            );
+            // Errors are unaffected by IDLE.
+            assert_eq!(
+                next_poll_delay(
+                    MIN_POLL_INTERVAL,
+                    0,
+                    Err(ProviderError::RetryableServer("busy".into())),
+                    foreground,
+                    true
+                ),
+                MAX_POLL_INTERVAL
+            );
+            assert_eq!(
+                next_poll_delay(
+                    MIN_POLL_INTERVAL,
+                    0,
+                    Err(ProviderError::TransientTransport("offline".into())),
+                    foreground,
+                    true
+                ),
+                POLL_FAILURE_RETRY_INTERVAL
+            );
+        }
+        // Without IDLE the cadence is unchanged.
+        assert_eq!(
+            next_poll_delay(MIN_POLL_INTERVAL, 0, Ok(idle_status(0)), true, false),
+            ACTIVE_POLL_INTERVAL
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_idle_pulls_a_long_fallback_wait_in_to_the_normal_cadence() {
+        let idle = Arc::new(watch::Sender::new(true));
+        let started = tokio::time::Instant::now();
+        let waiter = tokio::spawn({
+            let idle = idle.clone();
+            async move {
+                wait_for_next_poll(
+                    &watch::Sender::new(false),
+                    &idle,
+                    &Notify::new(),
+                    true,
+                    IDLE_FALLBACK_POLL_INTERVAL,
+                    Duration::ZERO,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        idle.send_replace(false);
+        assert_eq!(waiter.await.unwrap(), ACTIVE_POLL_INTERVAL);
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_secs(60) + ACTIVE_POLL_INTERVAL
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_idle_does_not_bypass_a_failed_polls_backoff() {
+        let idle = Arc::new(watch::Sender::new(true));
+        let started = tokio::time::Instant::now();
+        let waiter = tokio::spawn({
+            let idle = idle.clone();
+            async move {
+                wait_for_next_poll(
+                    &watch::Sender::new(false),
+                    &idle,
+                    &Notify::new(),
+                    false,
+                    MAX_POLL_INTERVAL,
+                    Duration::ZERO,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        idle.send_replace(false);
+        assert_eq!(waiter.await.unwrap(), MAX_POLL_INTERVAL);
+        assert_eq!(started.elapsed(), MAX_POLL_INTERVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn foregrounding_while_idle_is_connected_keeps_the_long_fallback_wait() {
+        let foreground = Arc::new(watch::Sender::new(false));
+        let started = tokio::time::Instant::now();
+        let waiter = tokio::spawn({
+            let foreground = foreground.clone();
+            async move {
+                wait_for_next_poll(
+                    &foreground,
+                    &watch::Sender::new(true),
+                    &Notify::new(),
+                    true,
+                    IDLE_FALLBACK_POLL_INTERVAL,
+                    Duration::ZERO,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        foreground.send_replace(true);
+        assert_eq!(waiter.await.unwrap(), IDLE_FALLBACK_POLL_INTERVAL);
+        assert_eq!(started.elapsed(), IDLE_FALLBACK_POLL_INTERVAL);
+    }
+
+    #[test]
+    fn folder_polling_slows_only_in_the_steady_state() {
+        assert_eq!(imap_folder_delay(true, false), IMAP_FOLDER_POLL_INTERVAL);
+        assert_eq!(
+            imap_folder_delay(false, false),
+            IMAP_BACKGROUND_FOLDER_INTERVAL
+        );
+        assert_eq!(
+            imap_folder_delay(true, true),
+            IMAP_STEADY_FOLDER_POLL_INTERVAL
+        );
+        assert_eq!(
+            imap_folder_delay(false, true),
+            IMAP_STEADY_BACKGROUND_FOLDER_INTERVAL
+        );
+        assert!(IMAP_STEADY_FOLDER_POLL_INTERVAL > IMAP_FOLDER_POLL_INTERVAL);
+        assert!(IMAP_STEADY_BACKGROUND_FOLDER_INTERVAL > IMAP_BACKGROUND_FOLDER_INTERVAL);
+    }
+
+    #[tokio::test]
+    async fn the_notification_watch_marks_idle_active_only_while_established() {
+        let idle = Arc::new(watch::Sender::new(false));
+        let changed = Arc::new(Notify::new());
+        let hints = Arc::new(AtomicU64::new(0));
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let (idle, changed, hints) = (idle.clone(), changed.clone(), hints.clone());
+            async move {
+                watch_with_idle_flag(&idle, &changed, &hints, |watch| async move {
+                    watch.idle_started();
+                    let _ = ready_tx.send(());
+                    let _ = release_rx.await;
+                    Err(ProviderError::TransientTransport("disconnected".into()))
+                })
+                .await
+            }
+        });
+        ready_rx.await.unwrap();
+        assert!(*idle.borrow(), "idle_started marks the watch established");
+        assert_eq!(hints.load(Ordering::Relaxed), 1, "and asks for a catch-up");
+        changed.notified().await;
+        release_tx.send(()).unwrap();
+        assert!(task.await.unwrap().is_err());
+        assert!(!*idle.borrow(), "an ended watch clears the flag");
+
+        // Cancellation clears it too.
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let (idle, changed, hints) = (idle.clone(), changed.clone(), hints.clone());
+            async move {
+                watch_with_idle_flag(&idle, &changed, &hints, |watch| async move {
+                    watch.idle_started();
+                    let _ = ready_tx.send(());
+                    std::future::pending().await
+                })
+                .await
+            }
+        });
+        ready_rx.await.unwrap();
+        assert!(*idle.borrow());
+        task.abort();
+        let _ = task.await;
+        assert!(!*idle.borrow());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn inbox_notifications_coalesce_and_wake_a_backed_off_background_poll() {
         let changes = Arc::new(Notify::new());
@@ -2882,6 +3223,7 @@ mod tests {
             let changes = changes.clone();
             async move {
                 wait_for_next_poll(
+                    &watch::Sender::new(false),
                     &watch::Sender::new(false),
                     &changes,
                     true,
@@ -2909,6 +3251,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         wait_for_next_poll(
             &watch::Sender::new(true),
+            &watch::Sender::new(false),
             &changes,
             false,
             MAX_POLL_INTERVAL,

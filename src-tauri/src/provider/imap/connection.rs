@@ -17,25 +17,41 @@
 //!   enforces that cap with two semaphore permits and one mutex per role. ISP
 //!   servers often cap connections per user across all the user's devices, so
 //!   the client stays well under.
+//! * **One warm command connection.** Dialing (TCP, TLS, LOGIN) costs far more
+//!   than most commands, so a command session that finished cleanly is *parked*
+//!   in the manager, still holding its semaphore permit, and the next command
+//!   checkout reuses it after a `NOOP`. A parked session is dropped (and a
+//!   fresh one dialed) when the `NOOP` fails, when it is older than
+//!   [`COMMAND_SESSION_IDLE_TIMEOUT`](super::policy::COMMAND_SESSION_IDLE_TIMEOUT)
+//!   (a reaper task also logs it out then), when the account's server, login or
+//!   password changed, or when the server rejected the credentials. A session is
+//!   only parked if no call on it failed and none was cut off mid-command, so a
+//!   half-read response never reaches the next user. Because the parked session
+//!   keeps its permit, the two-connection cap still holds structurally: IDLE
+//!   plus the parked command session fill both permits.
 //!
 //! The LOGIN step itself and session use ride on [`ImapSession`](super::session).
 //! This module stops at "an authenticated session exists"; it does not sync,
 //! fetch, or discover mailboxes.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use async_imap::Client;
+use async_trait::async_trait;
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
+use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
 use crate::provider::ProviderError;
 
 use super::error::map_imap_error;
-use super::session::AsyncImapSession;
+use super::policy::{COMMAND_SESSION_IDLE_TIMEOUT, IDLE_COMMAND_TIMEOUT};
+use super::session::{AsyncImapSession, PooledSession};
 use super::tls::{PinnedCertVerifier, Sha256Fingerprint};
 
 /// How the TLS layer is reached.
@@ -260,6 +276,186 @@ pub struct ImapConnectionManager {
     /// of any cached copy of the password can drop it. Never called for
     /// transient or network errors.
     on_auth_rejected: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The one warm command session, shared by every `with_config` clone.
+    parked: Arc<StdMutex<ParkedSlot>>,
+    /// When the command connection last wrote or examined INBOX; shared so
+    /// short-lived providers can tell an IDLE echo of their own write apart.
+    activity: Arc<CommandActivity>,
+    dialer: Arc<dyn Dialer>,
+}
+
+/// Opens an authenticated command session. Production dials the real server;
+/// tests script the wire.
+#[async_trait]
+pub(super) trait Dialer: Send + Sync {
+    async fn dial(
+        &self,
+        config: &ConnectionConfig,
+        username: &str,
+        password: &str,
+    ) -> Result<Box<dyn PooledSession>, ProviderError>;
+}
+
+struct TlsDialer;
+
+#[async_trait]
+impl Dialer for TlsDialer {
+    async fn dial(
+        &self,
+        config: &ConnectionConfig,
+        username: &str,
+        password: &str,
+    ) -> Result<Box<dyn PooledSession>, ProviderError> {
+        Ok(Box::new(connect(config, username, password).await?))
+    }
+}
+
+/// What a session was opened with. A parked session is reused only for an
+/// identical key, so changed settings or a changed password never inherit the
+/// old login. The password is kept only as a SHA-256 digest.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SessionKey {
+    host: String,
+    port: u16,
+    tls_mode: TlsMode,
+    pinned_fingerprint: Option<Sha256Fingerprint>,
+    username: String,
+    password_digest: [u8; 32],
+}
+
+impl SessionKey {
+    fn new(config: &ConnectionConfig, username: &str, password: &str) -> Self {
+        let digest = Sha256::digest(password.as_bytes());
+        let mut password_digest = [0u8; 32];
+        password_digest.copy_from_slice(digest.as_slice());
+        Self {
+            host: config.host.clone(),
+            port: config.port,
+            tls_mode: config.tls_mode,
+            pinned_fingerprint: config.pinned_fingerprint,
+            username: username.to_string(),
+            password_digest,
+        }
+    }
+}
+
+/// An idle authenticated command session and the permit it still occupies.
+struct Parked {
+    session: Box<dyn PooledSession>,
+    permit: OwnedSemaphorePermit,
+    parked_at: Instant,
+    key: SessionKey,
+    generation: u64,
+    reaper: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct ParkedSlot {
+    entry: Option<Parked>,
+    next_generation: u64,
+}
+
+fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Timestamps of the command connection's recent activity. Used to recognise
+/// an IDLE notification that merely echoes the client's own write.
+#[derive(Default)]
+pub struct CommandActivity {
+    times: StdMutex<ActivityTimes>,
+}
+
+#[derive(Default)]
+struct ActivityTimes {
+    last_write_at: Option<Instant>,
+    last_inbox_examine_at: Option<Instant>,
+}
+
+impl CommandActivity {
+    /// Stamp "a write command started or finished now".
+    pub fn write_touched(&self) {
+        lock(&self.times).last_write_at = Some(Instant::now());
+    }
+
+    /// Stamp the start of a successful EXAMINE/SELECT of INBOX.
+    pub fn inbox_examined(&self, started: Instant) {
+        lock(&self.times).last_inbox_examine_at = Some(started);
+    }
+
+    pub fn last_write_at(&self) -> Option<Instant> {
+        lock(&self.times).last_write_at
+    }
+
+    pub fn last_inbox_examine_at(&self) -> Option<Instant> {
+        lock(&self.times).last_inbox_examine_at
+    }
+}
+
+/// How a finished command session returns to the manager's warm slot.
+pub struct PoolReturn {
+    slot: Arc<StdMutex<ParkedSlot>>,
+    key: SessionKey,
+}
+
+impl PoolReturn {
+    /// Park `session` (and its permit) for the next command checkout, then
+    /// release the command role. The slot is filled BEFORE the role lock is
+    /// released, so a queued checkout always finds the session instead of
+    /// waiting for a second permit that cannot exist.
+    pub fn park(self, session: Box<dyn PooledSession>, lease: ConnectionLease) {
+        let (permit, role_guard) = lease.into_parts();
+        {
+            let mut slot = lock(&self.slot);
+            slot.next_generation += 1;
+            let generation = slot.next_generation;
+            let reaper = tokio::runtime::Handle::try_current().ok().map(|runtime| {
+                let weak = Arc::downgrade(&self.slot);
+                runtime.spawn(reap(weak, generation))
+            });
+            slot.entry = Some(Parked {
+                session,
+                permit,
+                parked_at: Instant::now(),
+                key: self.key,
+                generation,
+                reaper,
+            });
+        }
+        drop(role_guard);
+    }
+}
+
+/// Log out the parked session if it is still the one parked as `generation`
+/// once [`COMMAND_SESSION_IDLE_TIMEOUT`] has passed.
+async fn reap(slot: Weak<StdMutex<ParkedSlot>>, generation: u64) {
+    tokio::time::sleep(COMMAND_SESSION_IDLE_TIMEOUT).await;
+    let Some(slot) = slot.upgrade() else {
+        return;
+    };
+    let parked = {
+        let mut slot = lock(&slot);
+        match slot.entry.as_ref() {
+            Some(entry) if entry.generation == generation => slot.entry.take(),
+            _ => None,
+        }
+    };
+    if let Some(mut parked) = parked {
+        let _ = tokio::time::timeout(IDLE_COMMAND_TIMEOUT, parked.session.logout()).await;
+        // Dropping `parked` returns its permit.
+    }
+}
+
+/// A command session checked out of the manager: freshly dialed or reused.
+pub struct CommandCheckout {
+    pub session: Box<dyn PooledSession>,
+    pub lease: ConnectionLease,
+    /// Hand the session back through this when it is still reusable.
+    pub pool: PoolReturn,
+    /// The session came from the warm slot, so its capabilities are cached.
+    pub reused: bool,
 }
 
 /// The two connection roles, so a caller names which slot it is taking.
@@ -289,6 +485,12 @@ impl ConnectionLease {
     pub fn role(&self) -> ConnectionRole {
         self.role
     }
+
+    /// Split into the permit and the role guard, so a parked session can keep
+    /// the permit while the role is released.
+    fn into_parts(self) -> (OwnedSemaphorePermit, tokio::sync::OwnedMutexGuard<()>) {
+        (self._permit, self._role_guard)
+    }
 }
 
 impl ImapConnectionManager {
@@ -302,6 +504,33 @@ impl ImapConnectionManager {
             command_lock: Arc::new(Mutex::new(())),
             idle_lock: Arc::new(Mutex::new(())),
             on_auth_rejected: None,
+            parked: Arc::default(),
+            activity: Arc::default(),
+            dialer: Arc::new(TlsDialer),
+        }
+    }
+
+    /// Replace how command sessions are dialed (tests script the wire).
+    #[cfg(test)]
+    pub(super) fn with_dialer(mut self, dialer: Arc<dyn Dialer>) -> Self {
+        self.dialer = dialer;
+        self
+    }
+
+    /// The command connection's activity timestamps, shared by every clone.
+    pub fn activity(&self) -> Arc<CommandActivity> {
+        self.activity.clone()
+    }
+
+    /// Drop the parked command session, if any, returning its permit. Called
+    /// when the server rejects the credentials, so a rejected login never
+    /// keeps a connection.
+    pub fn close_parked(&self) {
+        let parked = lock(&self.parked).entry.take();
+        if let Some(mut parked) = parked {
+            if let Some(reaper) = parked.reaper.take() {
+                reaper.abort();
+            }
         }
     }
 
@@ -315,6 +544,7 @@ impl ImapConnectionManager {
     /// rejection (not a transient failure, and not a certificate change).
     pub fn note_error(&self, error: &ProviderError) {
         if matches!(error, ProviderError::ReauthenticationRequired(_)) {
+            self.close_parked();
             if let Some(hook) = &self.on_auth_rejected {
                 hook();
             }
@@ -373,6 +603,72 @@ impl ImapConnectionManager {
             .await
             .inspect_err(|error| self.note_error(error))?;
         Ok((session, lease))
+    }
+
+    /// Check out the account's command session: the warm one when it is still
+    /// fresh, matches this login, and answers `NOOP`; otherwise a newly dialed
+    /// one. Takes the command role first (as every command does), and a reused
+    /// session brings its own permit, so no second permit is ever requested
+    /// (the IDLE connection may be holding the other one).
+    pub(super) async fn checkout_command(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<CommandCheckout, ProviderError> {
+        let role_guard = self.command_lock.clone().lock_owned().await;
+        let key = SessionKey::new(&self.config, username, password);
+        let pool = || PoolReturn {
+            slot: self.parked.clone(),
+            key: key.clone(),
+        };
+        let parked = lock(&self.parked).entry.take();
+        if let Some(mut parked) = parked {
+            if let Some(reaper) = parked.reaper.take() {
+                reaper.abort();
+            }
+            let usable =
+                parked.key == key && parked.parked_at.elapsed() < COMMAND_SESSION_IDLE_TIMEOUT;
+            if usable {
+                let alive = tokio::time::timeout(IDLE_COMMAND_TIMEOUT, parked.session.noop())
+                    .await
+                    .is_ok_and(|result| result.is_ok());
+                if alive {
+                    return Ok(CommandCheckout {
+                        session: parked.session,
+                        lease: ConnectionLease {
+                            role: ConnectionRole::Command,
+                            _permit: parked.permit,
+                            _role_guard: role_guard,
+                        },
+                        pool: pool(),
+                        reused: true,
+                    });
+                }
+            }
+            // Stale, mismatched or dead: free its permit before dialing anew.
+            drop(parked);
+        }
+        let permit = self
+            .connections
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("connection semaphore is never closed");
+        let session = self
+            .dialer
+            .dial(&self.config, username, password)
+            .await
+            .inspect_err(|error| self.note_error(error))?;
+        Ok(CommandCheckout {
+            session,
+            lease: ConnectionLease {
+                role: ConnectionRole::Command,
+                _permit: permit,
+                _role_guard: role_guard,
+            },
+            pool: pool(),
+            reused: false,
+        })
     }
 }
 

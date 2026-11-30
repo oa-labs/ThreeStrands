@@ -518,6 +518,59 @@ pub struct SendingIdentity {
 }
 
 /// Everything the local cache is populated from.
+/// The two signals a server notification watch reports to the sync engine.
+///
+/// * `idle_started` runs after every successful IDLE (re)start. The engine
+///   treats the watch as healthy from then on, and the call also asks for a
+///   catch-up check, since changes between the last sync and IDLE may exist.
+/// * `changed` runs when the server pushes new data. Both are hints: the engine
+///   still fetches and commits through its ordinary serialized sync path.
+#[derive(Clone)]
+pub struct InboxWatch {
+    idle_started: std::sync::Arc<dyn Fn() + Send + Sync>,
+    changed: std::sync::Arc<dyn Fn() + Send + Sync>,
+}
+
+impl InboxWatch {
+    pub fn new(
+        idle_started: std::sync::Arc<dyn Fn() + Send + Sync>,
+        changed: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            idle_started,
+            changed,
+        }
+    }
+
+    /// A watch whose two signals run the same callback (tests, simple callers).
+    #[cfg(test)]
+    pub fn from_single(callback: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::new(callback.clone(), callback)
+    }
+
+    pub fn idle_started(&self) {
+        (self.idle_started)();
+    }
+
+    pub fn changed(&self) {
+        (self.changed)();
+    }
+
+    /// The same watch with its `changed` signal replaced by `wrap(old)`.
+    /// `idle_started` is never filtered.
+    pub fn map_changed(
+        self,
+        wrap: impl FnOnce(
+            std::sync::Arc<dyn Fn() + Send + Sync>,
+        ) -> std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            changed: wrap(self.changed),
+            idle_started: self.idle_started,
+        }
+    }
+}
+
 #[async_trait]
 pub trait MailSync: Send + Sync {
     /// A cursor positioned at the present moment, captured *before* a full
@@ -551,11 +604,15 @@ pub trait MailSync: Send + Sync {
     /// Watch INBOX for server notifications. Notifications are hints: the sync engine
     /// still fetches and commits changes through its ordinary serialized sync path.
     /// Dropping this future must close the watch connection and release its lease.
-    async fn watch_inbox(
-        &self,
-        _changed: std::sync::Arc<dyn Fn() + Send + Sync>,
-    ) -> ProviderResult<()> {
+    async fn watch_inbox(&self, _watch: InboxWatch) -> ProviderResult<()> {
         std::future::pending().await
+    }
+
+    /// Whether this account still has first-time folder history to download
+    /// (an unfinished first coverage walk or Sent backfill). The folder loop
+    /// keeps its fast cadence while this is true and slows down afterwards.
+    async fn folder_backfill_pending(&self) -> ProviderResult<bool> {
+        Ok(false)
     }
 
     /// The inbox's current thread ids, one page at a time.
