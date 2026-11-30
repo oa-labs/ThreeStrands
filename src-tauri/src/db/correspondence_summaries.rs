@@ -45,7 +45,7 @@ const SUMMARY: &str = "json_object(
 
 impl Database {
     pub fn draft_summaries(&self) -> DbResult<Vec<DraftSummary>> {
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             let mut q = c.prepare(&format!("SELECT {SUMMARY} FROM drafts ORDER BY rowid DESC"))?;
             let rows = q.query_map([], |r| r.get::<_, String>(0))?;
             rows.map(|r| serde_json::from_str(&r?).map_err(serialization_error))
@@ -53,7 +53,7 @@ impl Database {
         })
     }
     pub fn outbox_summaries(&self) -> DbResult<Vec<OutboxSummary>> {
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             let mut q = c.prepare(&format!("SELECT id,{SUMMARY},state,deadline,error,provider_id,schedule_json,sent_copy_state,sent_copy_error FROM outbox_messages ORDER BY rowid DESC"))?;
             let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?)))?;
             rows.map(|row| {

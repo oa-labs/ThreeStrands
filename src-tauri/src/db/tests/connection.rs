@@ -234,6 +234,127 @@ mod wal_readers {
         });
         assert_eq!(database.with_read_connection(count).unwrap(), 0);
     }
+
+    #[test]
+    fn account_outbox_summary_and_idle_agent_reads_do_not_wait_on_the_writer() {
+        let path = TempDbPath::new();
+        let database = Database::open(&path.path).unwrap();
+        database.adopt_account("you@example.com").unwrap();
+        let mut draft = database
+            .create_draft("new", None, "you@example.com", &[])
+            .unwrap();
+        draft.to = "jane@example.com".into();
+        draft.body = "Pending note".into();
+        let draft = database.save_draft(draft).unwrap();
+        let outbox_item = database
+            .queue(
+                &draft.id,
+                draft.revision,
+                false,
+                &[],
+                None,
+                std::path::Path::new("/unused"),
+            )
+            .unwrap();
+        let open_draft = database
+            .create_draft("new", None, "you@example.com", &[])
+            .unwrap();
+
+        thread::scope(|scope| {
+            let writer = database.connection().unwrap();
+            let (finished, completion) = mpsc::channel();
+            let database = &database;
+            let outbox_id = &outbox_item.id;
+            let draft_id = &open_draft.id;
+            let worker = scope.spawn(move || {
+                assert!(!database.account_needs_reauth("you@example.com").unwrap());
+                assert_eq!(
+                    database
+                        .account_sending_identities("you@example.com")
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                assert_eq!(database.outbox().unwrap().len(), 1);
+                assert_eq!(database.due_outbox(i64::MAX).unwrap().len(), 1);
+                assert!(!database.has_scheduled_sends().unwrap());
+                assert!(!database.outbox_raw(outbox_id).unwrap().is_empty());
+                assert_eq!(database.outbox_summaries().unwrap().len(), 1);
+                assert_eq!(database.draft_summaries().unwrap()[0].id, *draft_id);
+                database.enqueue_due_scheduled_inbox_agents(0).unwrap();
+                assert!(database
+                    .claim_inbox_agent_run("owner-1", 0)
+                    .unwrap()
+                    .is_none());
+                let _ = finished.send(());
+            });
+            let completed = completion.recv_timeout(READ_TIMEOUT);
+            drop(writer);
+            worker.join().unwrap();
+            completed
+                .expect("read-only queries and idle agent polls should not wait on the writer");
+        });
+    }
+
+    #[test]
+    fn an_overdue_schedule_with_a_run_in_progress_does_not_wait_on_the_writer() {
+        use crate::agents::{AgentId, UpdateInboxAgentConfig};
+
+        let path = TempDbPath::new();
+        let database = Database::open(&path.path).unwrap();
+        database
+            .update_inbox_agent_config(
+                &UpdateInboxAgentConfig {
+                    agent_id: AgentId::StaleReads,
+                    enabled: true,
+                    age_days: 7,
+                    max_threads_per_run: 10,
+                    include_starred: false,
+                    account_id: None,
+                    schedule_hours: Some(24),
+                },
+                0,
+            )
+            .unwrap();
+        let now = 1_000_000;
+        // The last finished run is long past the interval, but a run with a
+        // live lease is still going, so enqueueing would add nothing.
+        database
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO inbox_agent_runs(id, agent_id, state, scanned_count, proposed_count, created_at, finished_at, lease_until)
+                 VALUES ('old', 'stale_reads', 'completed', 0, 0, ?1, ?1, NULL),
+                        ('live', 'stale_reads', 'running', 0, 0, ?2, NULL, ?3)",
+                rusqlite::params![now - 48 * 3600, now - 60, now + 600],
+            )
+            .unwrap();
+
+        thread::scope(|scope| {
+            let writer = database.connection().unwrap();
+            let (finished, completion) = mpsc::channel();
+            let database = &database;
+            let worker = scope.spawn(move || {
+                database.enqueue_due_scheduled_inbox_agents(now).unwrap();
+                let _ = finished.send(());
+            });
+            let completed = completion.recv_timeout(READ_TIMEOUT);
+            drop(writer);
+            worker.join().unwrap();
+            completed
+                .expect("a schedule whose run is already in progress should not take the writer");
+        });
+        let queued: i64 = database
+            .with_read_connection(|connection| {
+                Ok(connection.query_row(
+                    "SELECT COUNT(*) FROM inbox_agent_runs WHERE state = 'queued'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(queued, 0);
+    }
 }
 
 mod template_copy {

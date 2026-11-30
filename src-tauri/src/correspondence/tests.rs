@@ -469,7 +469,7 @@ fn queue_is_durable_unique_and_cancel_restores_the_snapshot() {
         .test_connection()
         .unwrap()
         .query_row(
-            "SELECT raw FROM outbox_messages WHERE id=?1",
+            "SELECT raw FROM outbox_raw WHERE id=?1",
             [&item.id],
             |row| row.get(0),
         )
@@ -2018,13 +2018,15 @@ mod sent_copy_jobs {
         let c = service.database.test_connection().unwrap();
         c.execute(
             "INSERT INTO outbox_messages
-                (id, draft_id, revision, account, state, deadline, payload, raw, provider_id,
+                (id, draft_id, revision, account, state, deadline, payload, provider_id,
                  sent_copy_state, sent_copy_attempts, sent_copy_next_at, sent_copy_append_attempted)
-             VALUES (?1, ?1, 1, ?2, 'sent', 0, '{}', x'4869', 'pm1',
+             VALUES (?1, ?1, 1, ?2, 'sent', 0, '{}', 'pm1',
                      ?3, ?4, ?5, ?6)",
             params![id, account, state, attempts, next_at, append_attempted],
         )
         .unwrap();
+        c.execute("INSERT INTO outbox_raw(id, raw) VALUES (?1, x'4869')", [id])
+            .unwrap();
     }
 
     fn job_row(
@@ -3674,15 +3676,20 @@ async fn forwarding_a_local_sent_copy_reads_attachments_from_its_mime_offline() 
         .queue(&d.id, d.revision, false, &[], None, &service.root)
         .unwrap();
     let raw = b"From: you@example.com\r\nTo: jane@example.com\r\nMessage-ID: <local@example.com>\r\nSubject: Files\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=test\r\n\r\n--test\r\nContent-Type: text/plain\r\n\r\nHello\r\n--test\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=report.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJj\r\n--test--\r\n";
-    service
-        .database
-        .test_connection()
-        .unwrap()
-        .execute(
-            "UPDATE outbox_messages SET state='sent',raw=?1 WHERE id=?2",
+    {
+        // Release the writer before the request: in-memory reads share it.
+        let tx = service.database.test_connection().unwrap();
+        tx.execute(
+            "UPDATE outbox_messages SET state='sent' WHERE id=?1",
+            [&item.id],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE outbox_raw SET raw=?1 WHERE id=?2",
             params![raw.as_slice(), item.id],
         )
         .unwrap();
+    }
     let value = service
         .request(Request::Create {
             mode: "forward".into(),

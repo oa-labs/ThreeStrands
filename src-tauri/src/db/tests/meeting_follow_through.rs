@@ -477,7 +477,7 @@ fn a_handoff_has_one_draft_and_reports_where_it_stands() {
     db.test_connection()
         .unwrap()
         .execute(
-            "INSERT INTO outbox_messages(id, draft_id, revision, account, state, deadline, payload, raw) VALUES ('o1', ?1, 1, ?2, 'sent', 0, '{}', x'')",
+            "INSERT INTO outbox_messages(id, draft_id, revision, account, state, deadline, payload) VALUES ('o1', ?1, 1, ?2, 'sent', 0, '{}')",
             rusqlite::params![first.id, ME],
         )
         .unwrap();

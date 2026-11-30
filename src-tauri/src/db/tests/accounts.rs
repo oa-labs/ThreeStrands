@@ -485,13 +485,21 @@ fn seed_account_mail(
         .unwrap();
     connection
         .execute(
-            "INSERT INTO outbox_messages(id, draft_id, revision, account, state, deadline, payload, raw)
-             VALUES (?1, ?2, 1, ?3, 'scheduled', 0, ?4, ?5)",
+            "INSERT INTO outbox_messages(id, draft_id, revision, account, state, deadline, payload)
+             VALUES (?1, ?2, 1, ?3, 'scheduled', 0, ?4)",
             rusqlite::params![
                 format!("{key}-outbox"),
                 draft,
                 payload_account,
-                draft_payload,
+                draft_payload
+            ],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO outbox_raw(id, raw) VALUES (?1, ?2)",
+            rusqlite::params![
+                format!("{key}-outbox"),
                 format!("Subject: {key}").into_bytes()
             ],
         )
@@ -550,6 +558,10 @@ fn rows_mentioning(connection: &rusqlite::Connection, key: &str) -> Vec<(&'stati
         (
             "outbox_messages",
             "SELECT COUNT(*) FROM outbox_messages WHERE id LIKE ?1",
+        ),
+        (
+            "outbox_raw",
+            "SELECT COUNT(*) FROM outbox_raw WHERE id LIKE ?1",
         ),
         (
             "signature_defaults",
@@ -633,7 +645,12 @@ fn disconnecting_an_account_locally_drops_mail_derived_rows_but_keeps_its_drafts
     }
     // Drafts and scheduled sends are the user's own work, kept for when the
     // account is set up on this device again.
-    for table in ["drafts", "outbox_messages", "signature_defaults"] {
+    for table in [
+        "drafts",
+        "outbox_messages",
+        "outbox_raw",
+        "signature_defaults",
+    ] {
         assert_eq!(left[table], 1, "{table} lost the user's work");
     }
 }

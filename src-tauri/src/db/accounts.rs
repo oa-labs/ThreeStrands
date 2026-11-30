@@ -193,7 +193,7 @@ impl Database {
         account_id: &str,
     ) -> DbResult<Vec<crate::provider::SendingIdentity>> {
         use rusqlite::OptionalExtension;
-        self.with_connection(|connection| {
+        self.with_read_snapshot(|connection| {
             if let Some(identities) =
                 super::gmail_identities::cached_gmail_identities(connection, account_id)?
             {
@@ -333,7 +333,7 @@ impl Database {
     }
 
     pub fn account_needs_reauth(&self, email: &str) -> DbResult<bool> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             let status: Option<bool> = connection
                 .query_row(
                     "SELECT status = 'needs_reauth' FROM accounts WHERE email = ?1",

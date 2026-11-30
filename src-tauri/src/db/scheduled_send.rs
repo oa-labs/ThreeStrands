@@ -186,7 +186,8 @@ impl Database {
                 return Err(DatabaseError::invalid("Draft changed while preparing send"));
             }
             Database::draft_left_drafts(tx, &draft.id, at)?;
-            tx.execute("INSERT INTO outbox_messages(id,draft_id,revision,account,state,deadline,payload,raw,schedule_json) VALUES(?1,?2,?3,?4,'scheduled',?5,?6,?7,?8)", params![operation_id,draft.id,revision,draft.account,scheduled_at,serde_json::to_string(draft).map_err(serialization_error)?,raw,serde_json::to_string(&schedule).map_err(serialization_error)?])?;
+            tx.execute("INSERT INTO outbox_messages(id,draft_id,revision,account,state,deadline,payload,schedule_json) VALUES(?1,?2,?3,?4,'scheduled',?5,?6,?7)", params![operation_id,draft.id,revision,draft.account,scheduled_at,serde_json::to_string(draft).map_err(serialization_error)?,serde_json::to_string(&schedule).map_err(serialization_error)?])?;
+            tx.execute("INSERT INTO outbox_raw(id, raw) VALUES (?1, ?2)", params![operation_id, raw])?;
             record_schedule_report(tx, operation_id, owner, at)
         })
     }
