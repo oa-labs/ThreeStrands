@@ -37,7 +37,14 @@ export function ImapLabelEditorSettings({ accountId, onClose }: {
     return () => { current = false; };
   }, [accountId]);
 
+  const editor = roster.find((device) => device.deviceId === status?.designated);
+  const peers = roster.filter((device) =>
+    !device.isSelf && device.status === "active" && status?.eligibleDevices.includes(device.deviceId),
+  );
+  const canHandoff = status?.isEditor && status.ready && peers.length > 0;
+
   const changeDevice = async () => {
+    if (!canHandoff || !recipient || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -50,35 +57,35 @@ export function ImapLabelEditorSettings({ accountId, onClose }: {
     }
   };
 
-  const editor = roster.find((device) => device.deviceId === status?.designated);
-  const peers = roster.filter((device) =>
-    !device.isSelf && device.status === "active" && status?.eligibleDevices.includes(device.deviceId),
-  );
   return (
-    <Modal title="IMAP Editing Device" onClose={onClose}>
-      {status ? (
-        <p className="settings-hint">
-          {editor
-            ? `${deviceName(editor)} is designated to rename and delete IMAP labels and folders for ${accountId}.`
-            : "The editing device is unavailable. Sync your enrolled devices to check the assignment."}
-        </p>
-      ) : error === null ? <p role="status">Loading…</p> : null}
-      {status?.hasPeers && !status.ready ? (
-        <p className="settings-hint">Update and sync every enrolled device before editing.</p>
-      ) : null}
-      {status?.isEditor && status.ready && peers.length ? (
-        <form onSubmit={(event) => { event.preventDefault(); void changeDevice(); }}>
+    <Modal title="IMAP Editing Device" className="imap-editing-device-modal" onClose={onClose}>
+      <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void changeDevice(); }}>
+        {status ? (
+          <p className="modal-form-hint">
+            {editor
+              ? `${deviceName(editor)} is designated to rename and delete IMAP labels and folders for ${accountId}.`
+              : "The editing device is unavailable. Sync your enrolled devices to check the assignment."}
+          </p>
+        ) : error === null ? <p className="modal-form-hint" role="status">Loading…</p> : null}
+        {status?.hasPeers && !status.ready ? (
+          <p className="modal-form-hint">Update and sync every enrolled device before editing.</p>
+        ) : null}
+        {canHandoff ? (
           <label>
-            New editing device{" "}
+            New editing device
             <select required value={recipient} disabled={busy} onChange={(event) => setRecipient(event.target.value)}>
               <option value="">Choose a device</option>
               {peers.map((device) => <option key={device.deviceId} value={device.deviceId}>{deviceName(device)}</option>)}
             </select>
-          </label>{" "}
-          <button type="submit" className="btn btn-sm" disabled={!recipient || busy}>Change Editing Device</button>
-        </form>
-      ) : null}
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+          </label>
+        ) : null}
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
+        {canHandoff ? (
+          <div className="modal-form-actions">
+            <button type="submit" className="btn btn-primary" disabled={!recipient || busy}>Change Editing Device</button>
+          </div>
+        ) : null}
+      </form>
     </Modal>
   );
 }

@@ -36,9 +36,12 @@ describe("ImapLabelEditorSettings", () => {
     expect(screen.queryByRole("button", { name: "Change Editing Device" })).not.toBeInTheDocument();
   });
 
-  it("offers no handoff when no other device is eligible", async () => {
+  it("insets the assignment text even when no handoff controls are shown", async () => {
     await open({ ...editorStatus, eligibleDevices: ["current"] });
-    expect(screen.queryByRole("combobox", { name: "New editing device" })).not.toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "IMAP Editing Device" });
+    const assignment = within(dialog).getByText(/Desktop.*me@example\.com/);
+    expect(assignment.closest(".modal-form")?.parentElement).toBe(dialog);
+    expect(within(dialog).queryByRole("combobox", { name: "New editing device" })).not.toBeInTheDocument();
   });
 
   it("shows the failure and keeps the dialog open when the handoff fails, then allows a retry", async () => {
@@ -46,13 +49,19 @@ describe("ImapLabelEditorSettings", () => {
     const handoff = vi.spyOn(replicatedSync, "handoffImapLabelEditor")
       .mockRejectedValueOnce(new Error("The other device is offline."))
       .mockResolvedValueOnce(undefined);
-    fireEvent.change(screen.getByRole("combobox", { name: "New editing device" }), { target: { value: "other" } });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Change Editing Device" })); });
-    expect(screen.getByRole("alert")).toHaveTextContent("The other device is offline.");
+    const picker = screen.getByRole("combobox", { name: "New editing device" });
+    const change = screen.getByRole("button", { name: "Change Editing Device" });
+    const form = picker.closest(".modal-form");
+    expect(change.closest(".modal-form-actions")?.parentElement).toBe(form);
+    fireEvent.change(picker, { target: { value: "other" } });
+    await act(async () => { fireEvent.click(change); });
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("The other device is offline.");
+    expect(form).toContainElement(alert);
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("combobox", { name: "New editing device" })).toBeEnabled();
+    expect(picker).toBeEnabled();
 
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Change Editing Device" })); });
+    await act(async () => { fireEvent.click(change); });
     expect(handoff).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(onClose).toHaveBeenCalledOnce();
