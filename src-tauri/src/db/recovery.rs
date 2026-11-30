@@ -130,8 +130,27 @@ impl Database {
         Ok(database)
     }
 
+    /// A fully migrated, seeded in-memory database. The migration chain runs
+    /// once per test binary into a template; each call copies that template
+    /// with SQLite's online backup, then redoes the per-connection setup.
     #[cfg(test)]
     pub(crate) fn open_memory() -> Self {
+        static TEMPLATE: std::sync::OnceLock<Mutex<Connection>> = std::sync::OnceLock::new();
+        let template = TEMPLATE.get_or_init(|| {
+            let database = Self::open_memory_migrating();
+            let connection = database.connection.into_inner().unwrap();
+            Mutex::new(connection)
+        });
+        let connection = {
+            let source = template.lock().unwrap_or_else(|e| e.into_inner());
+            copy_memory_database(&source)
+        };
+        Self::from_memory_connection(connection)
+    }
+
+    /// Builds an in-memory database by running the real migration chain.
+    #[cfg(test)]
+    pub(crate) fn open_memory_migrating() -> Self {
         let mut connection = Connection::open_in_memory().unwrap();
         super::files::register_functions(&connection).unwrap();
         super::correspondence_summaries::register_functions(&connection).unwrap();
@@ -141,16 +160,59 @@ impl Database {
         crate::schema::migrate(&mut connection).unwrap();
         ensure_query_indexes(&connection).unwrap();
         seed_if_empty(&connection).unwrap();
-        let database = Self {
+        let database = Self::from_memory_connection(connection);
+        database.rebuild_contact_interactions().unwrap();
+        database
+    }
+
+    #[cfg(test)]
+    fn from_memory_connection(connection: Connection) -> Self {
+        Self {
             connection: Mutex::new(connection),
             path: None,
             replicated_sync_projecting: Mutex::new(HashMap::new()),
             gmail_identity_refresh_failures: Mutex::new(HashMap::new()),
             deferred_control_objects: Mutex::new(Default::default()),
-        };
-        database.rebuild_contact_interactions().unwrap();
-        database
+        }
     }
+}
+
+/// Copies a database into a new in-memory connection and repeats the
+/// per-connection setup a fresh migration performs: the SQL functions and
+/// the connection pragmas from the initial schema.
+#[cfg(test)]
+fn copy_memory_database(source: &Connection) -> Connection {
+    use rusqlite::ffi;
+    let destination = Connection::open_in_memory().unwrap();
+    // SAFETY: both handles belong to live connections that outlive the
+    // backup, which is finished before the block ends.
+    unsafe {
+        let backup = ffi::sqlite3_backup_init(
+            destination.handle(),
+            c"main".as_ptr(),
+            source.handle(),
+            c"main".as_ptr(),
+        );
+        assert!(!backup.is_null(), "SQLite refused to start the backup");
+        let step = ffi::sqlite3_backup_step(backup, -1);
+        let finish = ffi::sqlite3_backup_finish(backup);
+        assert!(
+            step == ffi::SQLITE_DONE && finish == ffi::SQLITE_OK,
+            "SQLite backup failed: step {step}, finish {finish}"
+        );
+    }
+    super::files::register_functions(&destination).unwrap();
+    super::correspondence_summaries::register_functions(&destination).unwrap();
+    // The pragma lines of `INITIAL_SCHEMA`; the journal mode is stored in the
+    // database and does not apply to memory databases.
+    destination
+        .execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; \
+             PRAGMA secure_delete = ON; PRAGMA busy_timeout = 5000; \
+             PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 67108864;",
+        )
+        .unwrap();
+    destination
 }
 
 /// Best-effort: narrow the database file to owner-only access. Not fatal if
