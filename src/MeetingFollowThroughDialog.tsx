@@ -404,7 +404,7 @@ export function MeetingFollowThroughDialog({
   const hasSuggested = record.items.some((item) => item.suggested);
   const hasRecapNotice = Boolean(reviewCtx?.notesExcludedFromAi || reviewCtx?.overBudget || recap?.withheldCount || aiError);
 
-  return <Modal title="Review Follow-through" className="follow-through-modal" initialFocusRef={firstRef} onClose={close}>
+  return <Modal title="Review Follow-through" className="follow-through-modal" backdropClassName="follow-through-backdrop" initialFocusRef={firstRef} onClose={close}>
     <form className="modal-form" onSubmit={(submitted) => void submit(submitted)} onKeyDown={submitOnModEnter}>
       <p className="modal-form-context">{meetingTitle} · {dayLabel(today)}</p>
       <p className="modal-form-hint">
@@ -736,7 +736,7 @@ export function MeetingFollowUpDialog({ event, context, items, mailAccounts, own
   }
 
   const canDraft = mailAccounts.length > 0;
-  return <Modal title="Draft Follow-up" className="follow-through-modal" initialFocusRef={canDraft ? first : subjectRef} onClose={onClose}>
+  return <Modal title="Draft Follow-up" className="follow-through-modal" backdropClassName="follow-through-backdrop" initialFocusRef={canDraft ? first : subjectRef} onClose={onClose}>
     <form className="modal-form" onKeyDown={submitOnModEnter} onSubmit={(submitted) => { submitted.preventDefault(); if (canDraft && !busy) void open(handoffId ?? newId()); }}>
       <p className="modal-form-hint">Opens a draft in the composer for you to finish and send. Nothing is sent until you send it.</p>
       {canDraft ? <>

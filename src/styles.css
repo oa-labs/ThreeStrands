@@ -2656,6 +2656,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .modal-form-hint { margin: 0; color: var(--muted); font-size: var(--text-secondary); line-height: var(--leading-normal); }
 .imap-editing-device-modal { overflow-y: auto; overflow-wrap: anywhere; }
 .imap-editing-device-modal .modal-form { grid-template-columns: minmax(0, 1fr); }
+.modal-backdrop.follow-through-backdrop { place-items: center; padding: var(--space-5); }
 .follow-through-modal { width: min(var(--dialog-w-lg), calc(100vw - var(--dialog-edge))); max-height: calc(100dvh - var(--dialog-edge)); overflow-y: auto; }
 .follow-through-modal > header { position: sticky; top: 0; z-index: var(--z-local-front); background: var(--raised); }
 .follow-through-modal .modal-form-actions { position: sticky; bottom: 0; z-index: var(--z-local-front); margin: 0 calc(var(--dialog-inset) * -1) calc(var(--space-4) * -1); padding: var(--space-3) var(--dialog-inset); border-top: 1px solid var(--border); background: var(--raised); }

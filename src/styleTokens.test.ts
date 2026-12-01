@@ -623,4 +623,12 @@ describe("component sizes", () => {
       .map(describeDeclaration);
     expect(raw).toEqual([]);
   });
+
+  it("centers the follow-through backdrop so the dialog fits within the viewport", () => {
+    expect(value(".modal-backdrop.follow-through-backdrop", "place-items")).toBe("center");
+    const paddingToken = /^var\((--[\w-]+)\)$/.exec(value(".modal-backdrop.follow-through-backdrop", "padding") ?? "")?.[1];
+    expect(paddingToken).toBeDefined();
+    expect(spacePx(paddingToken!) * 2).toBe(spacePx("--dialog-edge"));
+    expect(value(".follow-through-modal", "max-height")).toBe("calc(100dvh - var(--dialog-edge))");
+  });
 });

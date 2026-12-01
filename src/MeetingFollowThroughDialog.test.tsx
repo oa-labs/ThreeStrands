@@ -51,6 +51,7 @@ describe("MeetingFollowThroughDialog", () => {
   it("records typed and picked items, previews the exact section, and saves once to the chosen note", async () => {
     const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
     const { dialog, onSaved } = renderReview();
+    expect(screen.getByRole("dialog", { name: "Review Follow-through" }).parentElement).toHaveClass("modal-backdrop", "follow-through-backdrop");
     expect(dialog.getByRole("button", { name: "Add Decision" })).toHaveFocus();
     expect(dialog.getByLabelText("Source excerpt")).toHaveTextContent("Ship on Friday");
     expect(dialog.getByRole("button", { name: "Save Follow-through" })).toBeDisabled();
@@ -363,7 +364,9 @@ describe("MeetingFollowUpDialog", () => {
   it("keeps the review when opening the draft fails", async () => {
     const onOpen = vi.fn(async () => { throw new Error("Couldn't save the open draft"); });
     renderFollowUp(onOpen);
-    const dialog = within(screen.getByRole("dialog", { name: "Draft Follow-up" }));
+    const dialogElement = screen.getByRole("dialog", { name: "Draft Follow-up" });
+    expect(dialogElement.parentElement).toHaveClass("modal-backdrop", "follow-through-backdrop");
+    const dialog = within(dialogElement);
     fireEvent.change(dialog.getByRole("textbox", { name: "Message" }), { target: { value: "Edited" } });
     fireEvent.click(dialog.getByRole("button", { name: "Open Draft" }));
     expect(await dialog.findByRole("alert")).toHaveTextContent("Couldn't save the open draft");
