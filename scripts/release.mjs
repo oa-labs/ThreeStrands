@@ -388,6 +388,22 @@ function localDate(now = new Date()) {
 }
 
 /**
+ * Runs the local supply-chain checks (`cargo vet`, `cargo deny`, and crate
+ * release age) before any release files change. Sends all output to stderr so
+ * `bump` keeps stdout strictly for the release tag.
+ */
+function runSupplyChain(directory) {
+  const result = spawnSync(process.execPath, [resolve(directory, "scripts/supply-chain.mjs")], {
+    cwd: directory,
+    stdio: ["ignore", 2, 2],
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`Supply-chain check failed (${result.signal ?? `exit ${result.status}`})`);
+  }
+}
+
+/**
  * The release from tagRelease without Git: scripts/release.sh runs this in
  * the development VM, then commits, signs the tag, and pushes on the host.
  * Writes the version files and stamped CHANGELOG.md, deletes the change
@@ -395,6 +411,7 @@ function localDate(now = new Date()) {
  */
 export async function bumpRelease(directory, options) {
   const plan = await planRelease(directory, options);
+  runSupplyChain(directory);
   warnUndocumented(await docsCoverage(directory));
   await writeRelease(directory, plan);
   return plan.tag;
@@ -426,6 +443,7 @@ export async function tagRelease(directory = root, options = {}) {
   if (git(["tag", "--list", tag], true)) {
     throw new Error(`Tag ${tag} already exists; to re-cut it, delete it first (see DEVELOPERS.md)`);
   }
+  runSupplyChain(directory);
   warnUndocumented(await docsCoverage(directory));
 
   const intel = options.intel !== false;

@@ -256,7 +256,8 @@ again if the first cut had it.
 
 The release checks that the version in `package.json` matches the Tauri
 configuration, Cargo manifest, and application entry in `src-tauri/Cargo.lock`,
-and that `CHANGELOG.md` and every file in `changes/` are well formed. It then
+that `CHANGELOG.md` and every file in `changes/` are well formed, and that
+`pnpm supply-chain` (`cargo vet`, `cargo deny`, and crate release age) passes. It then
 folds the `changes/` files into `## Unreleased`, in file-name order after any
 entries already there, and picks the next version: minor when any entry is
 under **New**, otherwise patch, even with no entries at all. It sets that

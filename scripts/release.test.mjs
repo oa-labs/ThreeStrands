@@ -307,7 +307,7 @@ describe("stamping help pages reviewed for the release", () => {
 const EMPTY_CHANGELOG = "# Changelog\n\n## Unreleased\n\n## 0.55.0 — 2026-10-01\n\n### New\n- Earlier feature.\n";
 
 async function releaseCommand(t, {
-  version = "0.55.0", branch = "master", dirty = "", failAt = "", tags = "", changelog = EMPTY_CHANGELOG, changes = {},
+  version = "0.55.0", branch = "master", dirty = "", failAt = "", tags = "", changelog = EMPTY_CHANGELOG, changes = {}, supplyChain = "pass",
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "threestrands release test "));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -325,6 +325,14 @@ async function releaseCommand(t, {
   for (const script of ["release.mjs", "changelog.mjs"]) {
     await writeFile(join(directory, "scripts", script), await readFile(new URL(`./${script}`, import.meta.url)));
   }
+
+  const supplyChainLog = join(directory, "supply-chain-runs.txt");
+  await writeFile(join(directory, "scripts/supply-chain.mjs"), `import { appendFileSync } from "node:fs";
+appendFileSync(process.env.RELEASE_TEST_SUPPLY_CHAIN_LOG, "run\\n");
+process.stdout.write("Vetting Succeeded (fake stdout)\\n");
+process.stderr.write("Supply chain summary (fake stderr)\\n");
+if (process.env.RELEASE_TEST_SUPPLY_CHAIN === "fail") process.exit(1);
+`);
 
   const log = join(directory, "git-commands.jsonl");
   const fakeGit = join(directory, "bin/git");
@@ -355,10 +363,20 @@ if (action === process.env.RELEASE_TEST_FAIL_AT) process.exit(7);
         RELEASE_TEST_DIRTY: dirty,
         RELEASE_TEST_FAIL_AT: failAt,
         RELEASE_TEST_TAGS: tags,
+        RELEASE_TEST_SUPPLY_CHAIN: supplyChain,
+        RELEASE_TEST_SUPPLY_CHAIN_LOG: supplyChainLog,
       },
     }),
     read: (path) => readFile(join(directory, path), "utf8"),
     exists: (path) => stat(join(directory, path)).then(() => true, () => false),
+    supplyChainRuns: async () => {
+      try {
+        return (await readFile(supplyChainLog, "utf8")).trim().split("\n").filter(Boolean).length;
+      } catch (error) {
+        if (error.code === "ENOENT") return 0;
+        throw error;
+      }
+    },
     commands: async () => {
       try {
         return (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
@@ -977,6 +995,23 @@ describe("pnpm release command", () => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Cargo\.lock.*requires 0\.55\.0/);
     assert.deepEqual(await fixture.commands(), []);
+    assert.equal(await fixture.supplyChainRuns(), 0);
+  });
+
+  it("runs supply-chain checks and stops before changing files or committing when they fail", async (t) => {
+    const passing = await releaseCommand(t, { changes: fix });
+    const passResult = passing.run();
+    assert.equal(passResult.status, 0, passResult.stderr);
+    assert.equal(await passing.supplyChainRuns(), 1);
+
+    const failing = await releaseCommand(t, { changes: fix, supplyChain: "fail" });
+    const failResult = failing.run();
+    assert.equal(failResult.status, 1);
+    assert.match(failResult.stderr, /Supply-chain check failed \(exit 1\)/);
+    assert.equal(await failing.supplyChainRuns(), 1);
+    assert.deepEqual(await failing.commands(), commands("0.55.1").slice(0, 3));
+    await assertVersion(failing, "0.55.0");
+    assert.equal(await failing.exists("changes/clearer-fix.md"), true);
   });
 });
 
@@ -1192,6 +1227,7 @@ describe("host release bump", () => {
     assert.match(dateResult.stderr, /Invalid release date/);
     assert.equal(dateResult.stdout, "");
     assert.equal(await badDate.exists("changes/clearer-fix.md"), true);
+    assert.equal(await badDate.supplyChainRuns(), 0);
 
     const fixture = await releaseCommand(t, { changes: fix });
     await writeFile(join(fixture.directory, "src-tauri/Cargo.lock"), sources("0.55.3").cargoLock);
@@ -1200,6 +1236,26 @@ describe("host release bump", () => {
     assert.match(mismatch.stderr, /Cargo\.lock \(threestrands\) has version 0\.55\.3/);
     assert.equal(mismatch.stdout, "");
     assert.equal(await fixture.read("package.json"), sources("0.55.0").packageJson);
+    assert.equal(await fixture.supplyChainRuns(), 0);
+  });
+
+  it("runs supply-chain checks on stderr so stdout stays the tag, and stops without changes on failure", async (t) => {
+    const passing = await releaseCommand(t, { changes: fix });
+    const passResult = bump(passing, "2026-11-03");
+    assert.equal(passResult.status, 0, passResult.stderr);
+    assert.equal(passResult.stdout, "v0.55.1\n");
+    assert.match(passResult.stderr, /Vetting Succeeded \(fake stdout\)/);
+    assert.match(passResult.stderr, /Supply chain summary \(fake stderr\)/);
+    assert.equal(await passing.supplyChainRuns(), 1);
+
+    const failing = await releaseCommand(t, { changes: fix, supplyChain: "fail" });
+    const failResult = bump(failing, "2026-11-03");
+    assert.equal(failResult.status, 1);
+    assert.equal(failResult.stdout, "");
+    assert.match(failResult.stderr, /Supply-chain check failed \(exit 1\)/);
+    assert.equal(await failing.supplyChainRuns(), 1);
+    assert.equal(await failing.read("package.json"), sources("0.55.0").packageJson);
+    assert.equal(await failing.exists("changes/clearer-fix.md"), true);
   });
 });
 
