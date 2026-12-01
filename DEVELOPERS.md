@@ -23,6 +23,9 @@ Prerequisites:
 - Rust stable installed through `rustup`
 - the [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/)
 
+Optional:
+- Beads via `bd init --skip-agents --skip-hooks --stealth`
+
 ```sh
 pnpm install
 pnpm dev       # browser preview with fixture mail
