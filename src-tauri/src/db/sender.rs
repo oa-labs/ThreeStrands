@@ -6,7 +6,7 @@
 //! messages directly instead.
 
 use super::messages::resolve_body;
-use super::{normalize_sender, Database, DbResult};
+use super::{Database, DbResult};
 use crate::mime::RawMessage;
 use crate::models::{SenderFamiliarity, SenderHistory, SenderThread};
 use crate::sender_trust::{message_trust, MessageTrust};
@@ -61,32 +61,26 @@ impl Database {
         }
         let limit = limit.clamp(1, MAX_SENDER_THREADS);
         self.with_read_snapshot(|connection| {
-            // `instr` narrows the scan; the exact address is compared below,
-            // since `sender` holds the raw header ("Name <address>").
             let mut statement = connection.prepare(
-                "SELECT m.thread_id, m.sender, m.sent_at, m.unread, t.subject, t.snippet, t.archived, t.trashed
+                "SELECT m.thread_id, m.sent_at, m.unread, t.subject, t.snippet, t.archived, t.trashed
                  FROM messages m JOIN threads t ON t.id = m.thread_id
-                 WHERE t.account_id = ?1 AND instr(lower(m.sender), ?2) > 0
+                 WHERE t.account_id = ?1 AND m.sender_email = ?2
                  ORDER BY m.sent_at DESC, m.id",
             )?;
             let rows = statement.query_map(params![account_id, email], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, bool>(3)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
+                    row.get::<_, bool>(5)?,
                     row.get::<_, bool>(6)?,
-                    row.get::<_, bool>(7)?,
                 ))
             })?;
             let mut history = empty;
             for row in rows {
-                let (thread_id, sender, sent_at, unread, subject, snippet, archived, trashed) = row?;
-                if normalize_sender(&sender).0 != email {
-                    continue;
-                }
+                let (thread_id, sent_at, unread, subject, snippet, archived, trashed) = row?;
                 history.received_count += 1;
                 if !unread {
                     history.read_count += 1;
@@ -140,21 +134,20 @@ impl Database {
                     [&email],
                     |row| row.get::<_, Option<String>>(0),
                 ).optional()?.flatten();
-                // Any stored message counts, automated mail included, so the
-                // raw From header is compared exactly after `instr` narrows it.
+                // Any stored message counts, automated mail included.
                 let sent_at: Option<String> = connection.query_row("SELECT sent_at FROM messages WHERE id = ?1", [message_id], |row| row.get(0)).optional()?;
                 if let Some(sent_at) = sent_at {
-                    let mut statement = connection.prepare(
-                        "SELECT sender, sent_at FROM messages WHERE id <> ?1 AND sent_at < ?2 AND instr(lower(sender), ?3) > 0
-                         ORDER BY sent_at ASC",
-                    )?;
-                    let mut rows = statement.query(params![message_id, sent_at, email])?;
-                    while let Some(row) = rows.next()? {
-                        if normalize_sender(&row.get::<_, String>(0)?).0 == email {
-                            familiarity.received_before = true;
-                            familiarity.first_received_at = Some(row.get(1)?);
-                            break;
-                        }
+                    if let Some(first_sent_at) = connection
+                        .query_row(
+                            "SELECT sent_at FROM messages WHERE sender_email = ?1 AND sent_at < ?2 AND id <> ?3
+                             ORDER BY sent_at ASC, id ASC LIMIT 1",
+                            params![email, sent_at, message_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                    {
+                        familiarity.received_before = true;
+                        familiarity.first_received_at = Some(first_sent_at);
                     }
                 }
             }

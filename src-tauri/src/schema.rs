@@ -89,6 +89,7 @@ const MIGRATIONS: &[Migration] = &[
     (140, to_v140),
     (141, to_v141),
     (142, to_v142),
+    (143, to_v143),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1630,6 +1631,54 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     Ok(())
 }
 
+/// Adds an indexed normalized `sender_email` column on `messages` so sender
+/// familiarity and sender history queries seek directly instead of scanning
+/// every message with `instr(lower(sender), ...)`.
+fn to_v143(tx: &rusqlite::Transaction) -> Result<(), String> {
+    let has_column = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'sender_email')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(error)?;
+    if !has_column {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN sender_email TEXT NOT NULL DEFAULT '';")
+            .map_err(error)?;
+    }
+    let rows = {
+        let mut select = tx
+            .prepare("SELECT id, sender FROM messages WHERE sender_email = '' AND sender <> ''")
+            .map_err(error)?;
+        let collected = select
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)?;
+        collected
+    };
+    {
+        let mut update = tx
+            .prepare("UPDATE messages SET sender_email = ?1 WHERE id = ?2")
+            .map_err(error)?;
+        for (id, sender) in rows {
+            let (email, _) = crate::db::normalize_sender(&sender);
+            if !email.is_empty() {
+                update
+                    .execute(rusqlite::params![email, id])
+                    .map_err(error)?;
+            }
+        }
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_sender_email
+             ON messages(sender_email, sent_at, id);",
+    )
+    .map_err(error)
+}
+
 /// Moves `outbox_messages.raw` out of the main outbox table so summary, due,
 /// and schedule-existence queries do not walk past MIME blob overflow pages on
 /// historical rows, and indexes `(state, deadline)` and scheduled rows.
@@ -2865,6 +2914,7 @@ mod tests {
         "table:outbox_raw",
         "index:outbox_due",
         "index:outbox_scheduled",
+        "index:messages_sender_email",
     ];
 
     #[test]
@@ -4893,6 +4943,64 @@ mod tests {
         assert!(
             error.contains("newer"),
             "a future-version database should be refused, got: {error}"
+        );
+    }
+
+    #[test]
+    fn v143_backfills_sender_email_and_indexes_it() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(crate::schema::INITIAL_SCHEMA)
+            .unwrap();
+        // Run migrations up to v142 by temporarily stamping version 74 and
+        // running everything except v143, or run migrate() then drop back to v142
+        // is harder—instead walk MIGRATIONS < 143 directly.
+        {
+            let tx = connection.transaction().unwrap();
+            for &(version, step) in super::MIGRATIONS {
+                if version < 143 {
+                    step(&tx).unwrap();
+                }
+            }
+            tx.execute(
+                "INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, account_id)
+                 VALUES ('t1', 'p1', 'Hello', '', '[]', '2026-10-01T00:00:00Z', 'you@example.com')",
+                [],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO messages(id, thread_id, sender, recipients_json, sent_at, body_html, body_text)
+                 VALUES ('m1', 't1', 'Launch News <News@Launch.example>', '[]', '2026-10-01T00:00:00Z', '', '')",
+                [],
+            )
+            .unwrap();
+            tx.pragma_update(None, "user_version", 142).unwrap();
+            tx.commit().unwrap();
+        }
+
+        super::migrate(&mut connection).unwrap();
+
+        let email: String = connection
+            .query_row(
+                "SELECT sender_email FROM messages WHERE id = 'm1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(email, "news@launch.example");
+
+        let plan: String = connection
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT sent_at FROM messages
+                 WHERE sender_email = 'news@launch.example' AND sent_at < '2026-10-02T00:00:00Z' AND id <> 'm2'
+                 ORDER BY sent_at ASC, id ASC LIMIT 1",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("messages_sender_email"),
+            "expected messages_sender_email index in query plan, got: {plan}"
         );
     }
 }

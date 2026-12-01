@@ -433,8 +433,8 @@ pub(super) fn insert_demo(
     )?;
     transaction.execute(
         "INSERT INTO messages(
-            id, thread_id, sender, recipients_json, sent_at, body_html, body_text, unread
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            id, thread_id, sender, sender_email, recipients_json, sent_at, body_html, body_text, unread
+         ) VALUES (?1, ?2, ?3, 'hello@threestrands.local', ?4, ?5, ?6, ?7, ?8)",
         params![
             format!("{id}-message"),
             id,
