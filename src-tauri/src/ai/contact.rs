@@ -74,13 +74,15 @@ fn contact_field_definition(field: &str) -> &'static str {
     }
 }
 
-/// `field: definition` for each allowed field, in order.
-fn contact_field_definitions(allowed: &[&'static str]) -> String {
-    allowed
-        .iter()
-        .map(|field| format!("{field}: {}", contact_field_definition(field)))
-        .collect::<Vec<_>>()
-        .join("; ")
+/// Maps each allowed enum value to the fact it can hold. Both structured
+/// output and text-only providers get the same mapping.
+fn contact_field_definitions(allowed: &[&'static str]) -> serde_json::Value {
+    serde_json::Value::Object(
+        allowed
+            .iter()
+            .map(|&field| (field.to_owned(), json!(contact_field_definition(field))))
+            .collect(),
+    )
 }
 
 /// Names only the fields this run may fill. Enhancement fills blank fields
@@ -88,8 +90,7 @@ fn contact_field_definitions(allowed: &[&'static str]) -> String {
 /// field the user already filled in.
 pub(super) fn contact_system_prompt(allowed: &[&'static str]) -> String {
     format!(
-        "{CONTACT_SYSTEM_PROMPT} Allowed fields: {}. Never suggest a value for any other field. Field definitions: {}. Each value holds only the fact its field defines: never put a name, job title, employer, mobile or office number, place, or URL into a field defined for something else, even when no allowed field fits it; leave that fact out instead.",
-        allowed.join(", "),
+        "{CONTACT_SYSTEM_PROMPT}\n- Allowed field definitions (JSON map from exact field value to meaning): {}\n- Set field to the key whose definition matches the fact, and put only that fact in value. Omit a fact if it fits no key. Never move a fact into another field just because its matching field is unavailable.",
         contact_field_definitions(allowed)
     )
 }
@@ -291,7 +292,7 @@ pub(super) fn contact_output_schema(allowed: &[&'static str]) -> OutputSchema {
                             "field": {
                                 "type": "string",
                                 "enum": allowed,
-                                "description": contact_field_definitions(allowed),
+                                "description": contact_field_definitions(allowed).to_string(),
                             },
                             "value": {"type": "string"},
                             "sourceMessageId": {"type": "string"},
@@ -728,7 +729,10 @@ mod tests {
         // About is told not to repeat the facts the other fields hold, so a
         // title has nowhere to go when Role is already filled.
         let prompt = contact_system_prompt(&["bio"]);
-        assert!(prompt.contains("Field definitions: bio: one or two sentences on what they do or are known for, without restating their name, job title, employer, mobile or office numbers, home base, or web addresses."));
+        assert_eq!(
+            contact_field_definitions(&["bio"]),
+            json!({"bio": "one or two sentences on what they do or are known for, without restating their name, job title, employer, mobile or office numbers, home base, or web addresses"})
+        );
         for other in CONTACT_FIELDS.iter().filter(|field| **field != "bio") {
             assert!(!prompt.contains(other), "{other}");
         }
@@ -1164,7 +1168,6 @@ mod tests {
             let recorded = prompts.lock().unwrap();
             assert_eq!(recorded.len(), 1);
             let (system, field_schema) = &recorded[0];
-            assert!(system.contains("Allowed fields: role, location, link."));
             assert!(!system.contains("displayName"));
             assert!(!system.contains("company"));
             assert!(!system.contains("phone"));
@@ -1172,12 +1175,18 @@ mod tests {
             assert_eq!(field_schema["enum"], json!(["role", "location", "link"]));
             // Each allowed field is defined, in the instructions and in the output
             // schema alike, and a fact that fits no allowed field is left out.
-            let definitions = "role: their job title or position; location: the city, region, or country where they are based; link: an https URL of their own website or public profile";
-            assert!(system.contains(&format!("Field definitions: {definitions}.")));
-            assert_eq!(field_schema["description"], definitions);
-            assert!(
-                system.contains("even when no allowed field fits it; leave that fact out instead.")
+            let definitions = json!({
+                "role": "their job title or position",
+                "location": "the city, region, or country where they are based",
+                "link": "an https URL of their own website or public profile",
+            });
+            let description = field_schema["description"].as_str().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(description).unwrap(),
+                definitions
             );
+            assert!(system.contains(description));
+            assert!(system.contains("Omit a fact if it fits no key."));
         }
 
         // Nothing left empty: no provider call is made at all.

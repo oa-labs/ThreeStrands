@@ -54,9 +54,16 @@ const PROPOSAL_NO_GOALS_RULE: &str = "\
 
 /// Shared rules for extracting explicit alternative meeting slots (`offeredTimes`
 /// in Brief and `proposedTimes` in Find Times).
-pub(super) const EXPLICIT_TIME_SLOTS_RULES: &str = r#"- Preserve all explicit alternative slots offered for a single meeting in sender order (at most 32; never silently truncate), each as {"sourceText":"exact text from the email","localStart":"YYYY-MM-DDTHH:MM","durationMinutes":60,"timeZone":null}.
+pub(super) fn explicit_time_slots_rules() -> String {
+    let limit = crate::proposed_times::MAX_PROPOSED_TIMES;
+    format!(
+        r#"- Choose the latest incoming message with explicit alternatives for one meeting. Check later messages for a reply from the user or for a replacement, agreement, or cancellation that closes the offer. A sender matching userAddresses is the user.
+- Use the empty result for open-ended requests, independent events, superseded or answered offers, and availability from the user's own messages or draft.
+- Preserve all options from the selected message in sender order, each as {{"sourceText":"exact text from the email","localStart":"YYYY-MM-DDTHH:MM","durationMinutes":60,"timeZone":null}}. If there are more than {limit} options, use the empty result instead of returning a partial list.
 - Copy the shortest exact excerpt containing each option (including any numbering) into sourceText. Inherit shared day, AM/PM, date, timezone, or meeting length stated once across options (e.g. "Monday at 2:00 or 3:00 pm" yields Monday 14:00 and Monday 15:00); leave durationMinutes null if unstated.
-- localStart is wall clock without offset (infer an omitted year only when message dates and weekdays clearly establish it; null for unclear or contradictory dates/times). Set timeZone to an IANA identifier only when explicitly stated, otherwise null; native code resolves DST and calendar availability."#;
+- localStart is wall clock without offset (infer an omitted year only when message dates and weekdays clearly establish it; null for unclear or contradictory dates/times). Set timeZone to an IANA identifier only when explicitly stated, otherwise null; native code resolves DST and calendar availability."#
+    )
+}
 
 /// Composes the shared proposal rules block, including `userGoals` instructions
 /// only when goals were actually supplied in the request payload.
@@ -102,6 +109,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn brief_and_find_times_each_use_the_same_slot_rubric() {
+        let rules = explicit_time_slots_rules();
+        let brief = crate::ai::brief::brief_system_prompt(false);
+        let find_times = crate::ai::find_times::find_times_system_prompt();
+        for prompt in [&brief, &find_times] {
+            assert_eq!(prompt.matches(&rules).count(), 1);
+        }
+        assert!(brief.contains(r#"{"sourceMessageId":"message-id","times":[...]}"#));
+        assert!(brief.contains("empty result is null"));
+        assert!(find_times.contains("empty result is []"));
+    }
 
     #[test]
     fn proposal_rules_include_goal_matching_only_when_goals_exist() {

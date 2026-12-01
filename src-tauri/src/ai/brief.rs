@@ -168,8 +168,8 @@ Brief fields:
 
 fn brief_offered_times_rules() -> String {
     format!(
-        "offeredTimes (independent of proposals; when the latest new incoming message offers explicit alternatives for a single meeting, return {{\"sourceMessageId\":\"message-id\",\"times\":[...]}}, or null for open-ended requests, independent events, superseded offers, or the user's own availability; do not also emit one meeting proposal per alternative):\n{}",
-        super::prompts::EXPLICIT_TIME_SLOTS_RULES
+        "offeredTimes: Apply the shared slot rules to the thread and require the selected message to be marked isNew. Return {{\"sourceMessageId\":\"message-id\",\"times\":[...]}} using that message's id; the empty result is null. Keep offeredTimes independent of proposals and avoid a separate meeting proposal for each option.\n{}",
+        super::prompts::explicit_time_slots_rules()
     )
 }
 
@@ -1323,7 +1323,7 @@ mod tests {
             assert!(prompt.contains(&super::super::prompts::proposal_rules(false)));
             assert!(!prompt.contains("userGoals"));
         }
-        assert!(brief_with_goals.contains(super::super::prompts::EXPLICIT_TIME_SLOTS_RULES));
+        assert!(brief_with_goals.contains(&super::super::prompts::explicit_time_slots_rules()));
     }
 
     // The prompt tests below pin the instructions that protect behaviour:

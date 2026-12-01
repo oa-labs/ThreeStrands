@@ -21,12 +21,12 @@ pub(super) const MEETING_PREP_SYSTEM_PROMPT: &str = concat!(
         "Emails, notes, and calendar descriptions in the supplied sources JSON"
     ),
     r#"
-Use only facts explicitly supported by the supplied sources.
-Return only a JSON object with keys agendaItems, followUps, and recentContext, with no markdown fences or commentary.
-- agendaItems: 2 to 6 concrete discussion topics worth raising in this meeting (topic: crisp short title; detail: 1 sentence explaining why or what to decide; sourceIds: non-empty array of exact sourceId strings from the supplied sources).
-- followUps: open promises, waiting-on items, or unresolved tasks from prior meetings or email (text: concise description; owner: "you", "attendee", or "unclear"; sourceIds: non-empty array of exact sourceId strings).
-- recentContext: 1 to 4 concise bullets summarizing what changed recently in email, notes, or shared files (summary: 1 sentence; sourceIds: non-empty array of exact sourceId strings).
-Never invent facts, tasks, or sourceIds. If nothing supports a section, return an empty array for it."#
+Use only facts explicitly supported by the supplied sources and relevant to this meeting. Return only a JSON object with keys agendaItems, followUps, and recentContext, with no markdown fences or commentary.
+- agendaItems: Up to 6 concrete decisions or discussion topics (topic: short title; detail: one sentence on what to decide or discuss; sourceIds: exact IDs of supporting sources). Put decisions and blockers first, then other topics by importance to this meeting.
+- followUps: Up to 8 open promises, waiting-on items, or unresolved tasks (text: concise description; owner: "you", "attendee", or "unclear"; sourceIds: exact IDs of supporting sources). Put items explicitly marked overdue first, then dated items by earliest deadline, then undated items by relevance. Use a deadline only when the sources state it. Omit work that later evidence shows was completed, canceled, or superseded.
+- recentContext: Up to 4 material changes in email, notes, or shared files (summary: one sentence; sourceIds: exact IDs of supporting sources). Order newest first when a source dates the change. Put undated changes last and never infer file contents from a filename.
+- Merge mentions of the same decision, action, or change and combine their supporting sourceIds without duplicates. Use followUps for existing obligations, agendaItems for decisions or discussion still needed in this meeting, and recentContext for changes that add information beyond those two sections. Break ties by the order of supporting sources in the supplied JSON.
+- Cite at least one supplied sourceId for every item. Omit items whose relevance, facts, or open status cannot be established from the sources. Use owner "unclear" when the work is clearly open but its owner is unknown. Return fewer items when only a few qualify and [] for each section with none, even when all three are empty."#
 );
 
 #[derive(Debug, Clone)]
@@ -364,6 +364,16 @@ mod tests {
         assert_eq!(brief.follow_ups[0].owner, "you");
         assert_eq!(brief.recent_context.len(), 1);
         assert_eq!(brief.withheld_count, 2);
+    }
+
+    #[test]
+    fn accepts_a_brief_that_abstains_in_all_sections() {
+        let output = r#"{"agendaItems":[],"followUps":[],"recentContext":[]}"#;
+        let brief = parse_and_validate_brief(output, "rev-1", &sample_sources()).unwrap();
+        assert!(brief.agenda_items.is_empty());
+        assert!(brief.follow_ups.is_empty());
+        assert!(brief.recent_context.is_empty());
+        assert_eq!(brief.withheld_count, 0);
     }
 
     #[test]
