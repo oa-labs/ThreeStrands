@@ -626,11 +626,17 @@ describe("Notes workspace", () => {
     fireEvent.keyDown(document.body, { key: "/" });
     const search = screen.getByRole("searchbox", { name: "Search Notes" });
     expect(search.closest("label")).toHaveClass("search-box");
-    await waitFor(() => expect(search).toHaveFocus());
+    expect(search).toHaveFocus();
     fireEvent.change(search, { target: { value: "forecast" } });
     const results = within(await screen.findByRole("list", { name: "Matching notes" }));
     expect(await results.findByRole("button", { name: new RegExp(note.title) })).toBeInTheDocument();
     expect(results.queryByRole("button", { name: /^Today/ })).not.toBeInTheDocument();
+    fireEvent.keyDown(search, { key: "Enter" });
+    const result = results.getByRole("button", { name: new RegExp(note.title) });
+    expect(result).toHaveFocus();
+    fireEvent.keyDown(result, { key: "/" });
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("forecast");
     fireEvent.keyDown(search, { key: "Escape" });
     expect(screen.queryByRole("searchbox", { name: "Search Notes" })).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: /^Today/ })).toHaveFocus());

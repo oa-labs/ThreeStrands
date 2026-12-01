@@ -76,6 +76,11 @@ describe("spacing", () => {
     expect(spacePx("--list-gutter")).toBeLessThan(spacePx("--pane-inset"));
   });
 
+  it("aligns the Notes tabs with the note titles", () => {
+    const rowInset = value(".notes-list-select", "padding")!.split(" ")[1];
+    expect(value(".notes-tabs", "padding-inline-start")).toBe(rowInset);
+  });
+
   it("reserves the note heading's action height even when the note has no Trash button", () => {
     expect(value(".notes-editor-heading", "min-height")).toBe(value(".btn-icon", "height"));
     // A long daily title can still make the heading grow when it wraps.

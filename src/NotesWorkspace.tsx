@@ -173,6 +173,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const editorPane = useRef<HTMLDivElement>(null);
   const listPane = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const focusSearchOnOpen = useRef(false);
   const titleInput = useRef<HTMLInputElement>(null);
   const body = useRef<NoteEditorHandle>(null);
   const syntaxMode = useNoteSyntaxMode();
@@ -404,6 +405,19 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const cycleList = () => {
     if (listView !== "trash" && showStarred) switchList(listView === "starred" ? "notes" : "starred");
   };
+  const openSearch = () => {
+    if (search.current) {
+      search.current.focus();
+      return;
+    }
+    focusSearchOnOpen.current = true;
+    setSearchOpen(true);
+  };
+  useLayoutEffect(() => {
+    if (!searchOpen || !focusSearchOnOpen.current) return;
+    focusSearchOnOpen.current = false;
+    search.current?.focus();
+  }, [searchOpen]);
   const closeSearch = () => { setQuery(""); setSearchOpen(false); requestAnimationFrame(focusSelectedRow); };
   const importNote = () => act(async () => {
     await editor.flush();
@@ -527,7 +541,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     "notes.next": () => moveSelection(1),
     "notes.previous": () => moveSelection(-1),
     "notes.new": () => setCreating(true),
-    "notes.search": () => { setSearchOpen(true); requestAnimationFrame(() => search.current?.focus()); },
+    "notes.search": openSearch,
     "notes.star": () => { if (editor.note && !inTrash && !readOnly) void toggleStar(editor.note.id); },
     ...(showStarred && listView !== "trash" ? { "notes.nextView": cycleList, "notes.previousView": cycleList } : {}),
     "notes.trash": () => void moveToTrash(),

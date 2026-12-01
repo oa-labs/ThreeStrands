@@ -97,7 +97,9 @@ it("opens a linked contact, lists its note, and returns with Escape preserving t
   expect(await screen.findByText("No contact for nobody.saved@example.com on this device")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title);
   fireEvent.keyDown(document.body, { key: "/" });
-  fireEvent.change(screen.getByRole("searchbox", { name: "Search Notes" }), { target: { value: "Meeting with Pete" } });
+  const noteSearch = screen.getByRole("searchbox", { name: "Search Notes" });
+  expect(noteSearch).toHaveFocus();
+  fireEvent.change(noteSearch, { target: { value: "Meeting with Pete" } });
   const editedBody = `${note.body}\nFollow up on the agenda.`;
   fireEvent.change(screen.getByRole("textbox", { name: "Note text" }), { target: { value: editedBody } });
   lastEditorProps.current!.onOpenEntity!(href);
