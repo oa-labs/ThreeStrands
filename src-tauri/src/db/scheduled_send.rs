@@ -253,12 +253,22 @@ impl Database {
     }
 
     pub fn overdue_schedules_owned(&self, at: i64, resumed: bool, owner: &str) -> DbResult<()> {
+        let threshold = if resumed {
+            at
+        } else {
+            at.saturating_sub(DISPATCH_GRACE_MS)
+        };
+        let has_overdue = self.with_read_connection(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox_messages WHERE state='scheduled' AND deadline<?1)",
+                [threshold],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        if !has_overdue {
+            return Ok(());
+        }
         self.with_transaction(|tx| {
-            let threshold = if resumed {
-                at
-            } else {
-                at.saturating_sub(DISPATCH_GRACE_MS)
-            };
             let ids = tx
                 .prepare("SELECT id FROM outbox_messages WHERE state='scheduled' AND deadline<?1")?
                 .query_map([threshold], |r| r.get::<_, String>(0))?
@@ -364,7 +374,7 @@ impl Database {
     }
 
     pub fn scheduled_summaries(&self) -> DbResult<Vec<serde_json::Value>> {
-        self.with_connection(|c| {
+        self.with_read_snapshot(|c| {
             let mut q =
                 c.prepare("SELECT report FROM scheduled_send_summaries ORDER BY rowid DESC")?;
             let values = q

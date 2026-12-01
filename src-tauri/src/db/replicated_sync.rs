@@ -49,7 +49,7 @@ impl Database {
     /// `false` (not an error) when no `sync_spaces` row exists yet — nothing
     /// has ever been turned on.
     pub fn beta_features_enabled(&self) -> DbResult<bool> {
-        let enabled: Option<bool> = self.with_connection(|connection| {
+        let enabled: Option<bool> = self.with_read_connection(|connection| {
             Ok(connection
                 .query_row(
                     "SELECT enabled FROM sync_spaces WHERE id=?1",

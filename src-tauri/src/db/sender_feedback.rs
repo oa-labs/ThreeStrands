@@ -109,7 +109,7 @@ impl DeliveryIdentity {
 
 impl Database {
     fn delivery_identity(&self, message_id: &str) -> DbResult<Option<DeliveryIdentity>> {
-        let stored = self.with_connection(|connection| {
+        let stored = self.with_read_connection(|connection| {
             Ok(connection.query_row(
                 "SELECT t.account_id, m.sender FROM messages m JOIN threads t ON t.id = m.thread_id WHERE m.id = ?1",
                 [message_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
@@ -147,7 +147,7 @@ impl Database {
         let Some(identity) = self.delivery_identity(message_id)? else {
             return Ok(Vec::new());
         };
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT id, sender_email, reply_to, link_origins, authenticated, source_message_id, confirmed_at
                  FROM sender_delivery_patterns WHERE account_id = ?1 AND requester = ?2 ORDER BY confirmed_at DESC, id",

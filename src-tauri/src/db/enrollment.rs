@@ -161,24 +161,23 @@ impl Database {
     }
 
     pub fn pending_incoming_enrollment_requests(&self) -> DbResult<Vec<IncomingEnrollmentRequest>> {
-        let connection = self.connection()?;
-        let mut statement = connection
-            .prepare(
+        self.with_read_connection(|connection| {
+            let mut statement = connection.prepare(
                 "SELECT request_id, device_id, fingerprint, created_at FROM replicated_sync_enrollment_requests
                  WHERE direction='incoming' AND status='pending' ORDER BY created_at ASC",
-            )
-            ?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok(IncomingEnrollmentRequest {
-                    request_id: row.get(0)?,
-                    device_id: row.get(1)?,
-                    fingerprint: row.get(2)?,
-                    created_at: row.get(3)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+            )?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok(IncomingEnrollmentRequest {
+                        request_id: row.get(0)?,
+                        device_id: row.get(1)?,
+                        fingerprint: row.get(2)?,
+                        created_at: row.get(3)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     /// This device first, then active peers, then revoked ones.

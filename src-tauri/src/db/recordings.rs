@@ -388,7 +388,7 @@ impl Database {
 
     /// Every recording's audio location and age, oldest first.
     pub fn recording_audio(&self) -> DbResult<Vec<RecordingAudio>> {
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             let mut statement = c.prepare(
                 "SELECT id,state,audio_dir,started_at,ended_at,audio_deleted_at
                  FROM meeting_recordings ORDER BY started_at, id",

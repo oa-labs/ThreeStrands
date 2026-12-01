@@ -66,7 +66,7 @@ impl Database {
     }
 
     pub fn list_accounts(&self) -> DbResult<Vec<Account>> {
-        self.with_connection(|connection| {
+        self.with_read_snapshot(|connection| {
             let mut statement = connection.prepare(
                 "SELECT a.email, a.display_name, a.color, a.status, a.provider, a.sort_order, a.connected_at, a.last_synced_at, a.nickname, a.on_this_device, a.oauth_client_id, c.display_name
                  FROM accounts a
@@ -111,7 +111,7 @@ impl Database {
     }
 
     pub fn account_oauth_client_id(&self, email: &str) -> DbResult<Option<String>> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             Ok(connection
                 .query_row(
                     "SELECT oauth_client_id FROM accounts WHERE email = ?1",
@@ -173,7 +173,7 @@ impl Database {
         &self,
         email: &str,
     ) -> DbResult<Option<crate::provider::imap::ImapAccountSettings>> {
-        self.with_connection(|connection| super::imap::read_settings_row(connection, email))
+        self.with_read_connection(|connection| super::imap::read_settings_row(connection, email))
     }
 
     /// The account's ordered, validated, login-anchored sending identities,
@@ -270,7 +270,7 @@ impl Database {
     }
 
     pub fn get_account(&self, email: &str) -> DbResult<Option<Account>> {
-        self.with_connection(|connection| {
+        self.with_read_snapshot(|connection| {
             let account = connection
                 .query_row(
                     "SELECT a.email, a.display_name, a.color, a.status, a.provider, a.sort_order, a.connected_at, a.last_synced_at, a.nickname, a.on_this_device, a.oauth_client_id, c.display_name
@@ -296,7 +296,7 @@ impl Database {
     /// address keeps the case it was typed with, so a synced deletion must
     /// resolve the stored spelling before it can remove the account's rows.
     pub fn catalogued_account_email(&self, email: &str) -> DbResult<Option<String>> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             Ok(connection
                 .query_row(
                     "SELECT email FROM accounts WHERE lower(email) = lower(?1)

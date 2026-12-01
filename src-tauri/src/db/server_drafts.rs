@@ -178,7 +178,7 @@ impl Database {
     }
 
     pub(crate) fn due_draft_accounts(&self, at: i64) -> DbResult<Vec<String>> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             let mut query = connection.prepare(
                 "SELECT account FROM draft_server_links WHERE due_at IS NOT NULL AND due_at<=?1
                  UNION SELECT account FROM draft_server_deletions WHERE due_at<=?1",
@@ -189,7 +189,7 @@ impl Database {
     }
 
     pub(crate) fn due_draft_links(&self, at: i64) -> DbResult<Vec<Link>> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             // A conflict waits for the user, not the clock.
             let mut query = connection.prepare(
                 "SELECT draft_id, account, server_id, server_version, pushed_revision, attempts, sender FROM draft_server_links WHERE due_at IS NOT NULL AND due_at<=?1 AND conflict IS NULL ORDER BY due_at",
@@ -200,7 +200,7 @@ impl Database {
     }
 
     pub(crate) fn account_draft_links(&self, account: &str) -> DbResult<Vec<Link>> {
-        self.with_connection(|connection| {
+        self.with_read_connection(|connection| {
             let mut query = connection.prepare(
                 "SELECT draft_id, account, server_id, server_version, pushed_revision, attempts, sender FROM draft_server_links WHERE account=?1",
             )?;

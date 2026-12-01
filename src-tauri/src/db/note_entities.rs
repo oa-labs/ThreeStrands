@@ -300,7 +300,7 @@ impl Database {
     }
     pub fn note_backlinks(&self, reference: &NoteReference) -> DbResult<Vec<NoteBacklink>> {
         reference.href().map_err(DatabaseError::invalid)?;
-        self.with_connection(|c| {
+        self.with_read_snapshot(|c| {
             let mut references=vec![reference.clone()];
             if reference.kind=="conversation" {
                 let account=reference.account.as_deref().unwrap();

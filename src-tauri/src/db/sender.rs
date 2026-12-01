@@ -60,7 +60,7 @@ impl Database {
             return Ok(empty);
         }
         let limit = limit.clamp(1, MAX_SENDER_THREADS);
-        self.with_connection(|connection| {
+        self.with_read_snapshot(|connection| {
             // `instr` narrows the scan; the exact address is compared below,
             // since `sender` holds the raw header ("Name <address>").
             let mut statement = connection.prepare(
@@ -127,7 +127,7 @@ impl Database {
         let email = email.trim().to_ascii_lowercase();
         let name = comparable_name(name);
         let delivery_patterns = self.sender_delivery_patterns(message_id)?;
-        self.with_connection(|connection| {
+        self.with_read_snapshot(|connection| {
             let mut familiarity = SenderFamiliarity { delivery_patterns, ..SenderFamiliarity::default() };
             if email.contains('@') {
                 (familiarity.sent_count, familiarity.first_sent_at) = connection.query_row(
@@ -186,7 +186,7 @@ impl Database {
     /// Trust signals read from the message's stored headers, or None when
     /// its provider payload is not cached (or cannot be read).
     pub fn message_trust(&self, message_id: &str) -> DbResult<Option<MessageTrust>> {
-        let stored = self.with_connection(|connection| {
+        let stored = self.with_read_connection(|connection| {
             Ok(connection
                 .query_row(
                     "SELECT payload, payload_z FROM message_metadata WHERE id = ?1",
