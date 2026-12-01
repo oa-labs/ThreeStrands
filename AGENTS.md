@@ -1,14 +1,26 @@
 # Agent guidance
 
-## Multi-Agent Orchestration Rules
+## Multi-Agent Orchestration
+
+These rules apply when an orchestrator hands work to a worker. When the
+developer runs any agent directly, that agent plays both roles: it plans with
+Beads if the task has several steps, implements it, and follows **Working
+tree** below.
+
+The **Working tree** and **In the tart VM** rules always take precedence over
+this section.
 
 ### Roles
-- **Orchestrator (`claude`, `agy`):** Architecture, task decomposition, dependency setup, code review, integration, and final merge.
-- **Implementation Worker (`muse`):** Scoped feature implementation, boilerplate, migrations, and unit tests inside isolated git worktrees.
+- **Orchestrator (`claude`, `agy`):** Architecture, task decomposition,
+  dependency setup, code review, integrating workers' branches, and the
+  feature's changelog entry.
+- **Worker (`muse`):** Implements one bead (feature code, boilerplate,
+  migrations, unit tests) in the worktree it was started in. A worker does not
+  create worktrees, merge branches, or write changelog entries.
 
 ### Task Tracking (`bd` / Beads)
 - Track all multi-step features in Beads (`bd`). Never use interactive commands like `bd edit`.
-- **Decompose (Orchestrator only):**
+- **Decompose (Orchestrator):**
   1. Create an epic for the feature: `bd create "<Feature title>" -t epic -p 1 --json`
   2. Create atomic subtasks (1–3 files each) with acceptance criteria: `bd create "<Subtask>" --parent <epic-id> --json`
   3. Wire dependencies so blocked tasks stay out of the queue: `bd dep add <blocked-id> <blocker-id>`
@@ -16,23 +28,37 @@
   1. Check unblocked tasks: `bd ready --json`
   2. Claim a task before touching files: `bd update <id> --claim`
   3. If a blocker or side-bug is discovered, log it instead of expanding scope: `bd create "<Issue>" -t bug --deps discovered-from:<id> --json`
-  4. Close with a concise summary of changes and test results: `bd close <id> --reason "<summary>"`
+  4. Commit the work on the task's branch, then record a concise summary of
+     changes and test results: `bd update <id> --append-notes "<summary>"`.
+     A worker leaves the bead open; the orchestrator closes it after review
+     with `bd close <id> --reason "<summary>"`.
 
-### Delegation & Review Loop (Orchestrator Only)
+### Delegation & Review Loop (Orchestrator)
 - **Skip delegation** for changes under ~50 lines or tightly coupled core refactors—implement directly.
-- **Delegate to Muse Code** for self-contained subtasks:
-  1. Create an isolated worktree per subtask: `git worktree add ../wt-<id> -b feat/<id>`
-  2. Invoke Muse headless inside that worktree:
-     `muse exec --trust-workspace --disable-approval "Read AGENTS.md, claim bead <id>, implement its requirements, run relevant tests, and close the bead with a summary."`
-  3. Inspect `git -C ../wt-<id> diff` and run the test suite yourself.
-  4. Fix any architectural or edge-case issues, merge `feat/<id>` back, and clean up with `git worktree remove ../wt-<id>`.
+- **Delegate to Muse** for self-contained subtasks:
+  1. Create the feature's worktree and branch once, as **Working tree**
+     describes (in the VM, run `git fetch origin` and branch from
+     `origin/master`).
+  2. For each subtask, create a worktree on a branch from the feature branch:
+     `git worktree add ../dispatch-worktrees/<id> -b <id> <feature-branch>`.
+     Branch names contain no `/`, since changelog files are named after them.
+  3. Invoke Muse headless inside that worktree:
+     `muse exec --trust-workspace --disable-approval "Claim bead <id>, implement it in this worktree, run the relevant tests, commit, and add a summary note to the bead."`
+  4. Review `git -C ../dispatch-worktrees/<id> diff <feature-branch>` and run
+     the relevant tests yourself.
+  5. Fix any architectural or edge-case issues, merge `<id>` into the feature
+     branch from the feature's worktree, close the bead, and remove the
+     subtask worktree and branch.
+  6. Add the feature's single changelog entry, then hand over the feature
+     branch as **Working tree** and **In the tart VM** describe.
 
 ## Working tree
 
 Do every task that changes files in its own git worktree on a new branch from
 `master` (for example under `../dispatch-worktrees/<branch>`), never in the
 developer's primary checkout. Other agents and the developer may be editing the
-primary checkout at the same time.
+primary checkout at the same time. If you were started inside a task worktree
+(not the primary checkout), work there; don't create another.
 
 Exception: documentation-only changes and small bug fixes may be made directly
 in the primary checkout. Touch only the files the change needs, check the
@@ -71,6 +97,15 @@ the VM. So, in the VM, these rules replace the merge and cleanup rules above:
   them. Remove them yourself only when the developer drops the work.
 - Don't rebase or merge just because the branch is behind `origin/master`;
   `land` merges branches that don't conflict.
+- Run cargo from a worktree with
+  `CARGO_TARGET_DIR=~/Source/.cargo-target CARGO_INCREMENTAL=0`, and add
+  `CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=env` for `cargo test` in
+  `src-tauri`. A per-worktree target dir or incremental cache fills the VM's
+  disk, and the repository's signing runner can't sign in the VM. Set these on
+  the command line only; don't change `.cargo/config.toml`.
+- `land` refuses a branch with untracked files. If you symlinked `node_modules`
+  into a worktree to run tests, remove the symlink before handing the branch
+  over (`git status --short` should be clean).
 - If `land` reports conflicts, run `git fetch origin` in the branch's worktree
   and merge or rebase `origin/master` into it. Resolve the conflicts yourself,
   rerun the tests affected by the conflicting files and by the combined
