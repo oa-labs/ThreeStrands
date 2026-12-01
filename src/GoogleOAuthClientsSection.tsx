@@ -1,9 +1,11 @@
 import { CircleAlert } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import type { GoogleOAuthClientSummary } from "./domain";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
+import { InlineConfirm } from "./InlineConfirm";
 import { OrganizationCodeShare } from "./OrganizationCodeShare";
+import { SettingsCopyDetails } from "./SettingsCopyDetails";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 
 export function GoogleOAuthClientsSection({ settings, importBusy, onImport, importForm }: {
@@ -16,6 +18,9 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
   const { clients, rename, remove, exportOrgCode } = settings;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [removalError, setRemovalError] = useState<string | null>(null);
+  const removeButton = useRef<HTMLButtonElement>(null);
   const [exportedFor, setExportedFor] = useState<{ id: string; code: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,15 +44,16 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
   };
 
   const handleDelete = async (clientId: string) => {
-    setError(null);
+    setRemovalError(null);
     setBusy(true);
     try {
       await remove(clientId);
+      setRemovingId(null);
       if (exportedFor?.id === clientId) {
         setExportedFor(null);
       }
     } catch (reason) {
-      setError(errorMessage(reason));
+      setRemovalError(errorMessage(reason));
     } finally {
       setBusy(false);
     }
@@ -95,10 +101,13 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
             ];
             const teams = settings.managedChannels?.filter((team) => team.clientIds.includes(client.clientId)) ?? [];
             const showingExport = exportedFor?.id === client.clientId;
+            const renaming = renamingId === client.clientId;
+            const confirmingRemoval = !inUse && removingId === client.clientId;
+            const removalHintId = `${importHintId}-in-use-${client.clientId}`;
             return (
-              <li className="oauth-client-row" key={client.clientId}>
+              <li className="oauth-client-row google-setup-card" key={client.clientId}>
                 <div className="oauth-client-row-main">
-                  {renamingId === client.clientId ? (
+                  {renaming ? (
                     <form
                       className="oauth-client-rename-form"
                       onSubmit={(event) => handleSaveRename(event, client.clientId)}
@@ -143,60 +152,79 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
                       {teams.length > 0 ? (
                         <div className="oauth-client-row-usage">Selected for {teams.map((team) => team.orgName).join(", ")}</div>
                       ) : null}
-                      <details className="oauth-client-row-meta">
-                        <summary tabIndex={0}>Client ID</summary>
-                        <code>{client.clientId}</code>
-                      </details>
                     </div>
                   )}
                 </div>
-                {renamingId !== client.clientId ? (
-                  <div className="oauth-client-row-actions">
-                    {!client.secretAvailable ? (
-                      <button type="button" className="btn btn-sm btn-primary" disabled={unavailable} onClick={onImport}>
-                        Re-import Setup File…
+                {!renaming ? (
+                  <div className="google-setup-controls">
+                    <div className="oauth-client-row-actions">
+                      {!client.secretAvailable ? (
+                        <button type="button" className="btn btn-sm btn-primary" disabled={unavailable} onClick={onImport}>
+                          Re-import Setup File…
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className={client.secretAvailable ? "btn btn-sm btn-primary" : "btn btn-sm"}
+                        disabled={busy || !client.secretAvailable}
+                        title={
+                          client.secretAvailable
+                            ? "Share this setup as a join code or QR code"
+                            : "Re-import the setup file before sharing a join code"
+                        }
+                        onClick={() => handleExportClient(client)}
+                      >
+                        {sharingId === client.clientId ? "Preparing Join Code…" : "Share Google Setup…"}
                       </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          setRemovingId(null);
+                          setRenamingId(client.clientId);
+                          setRenameValue(client.displayName);
+                        }}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-link google-setup-remove"
+                        disabled={busy}
+                        aria-disabled={inUse || undefined}
+                        aria-describedby={inUse ? removalHintId : undefined}
+                        aria-expanded={inUse ? undefined : confirmingRemoval}
+                        onClick={(event) => {
+                          if (inUse) return;
+                          removeButton.current = event.currentTarget;
+                          setRemovalError(null);
+                          setRemovingId(client.clientId);
+                        }}
+                      >
+                        {inUse ? "Remove" : "Remove…"}
+                      </button>
+                    </div>
+                    {inUse ? (
+                      <p id={removalHintId} className="oauth-client-removal-hint settings-hint">
+                        To remove, change the accounts’ Google sign-in setup or disconnect them.
+                      </p>
                     ) : null}
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busy || !client.secretAvailable}
-                      title={
-                        client.secretAvailable
-                          ? "Share this setup as a join code or QR code"
-                          : "Re-import the setup file before sharing a join code"
-                      }
-                      onClick={() => handleExportClient(client)}
-                    >
-                      {sharingId === client.clientId ? "Preparing Join Code…" : "Share Google Setup…"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busy}
-                      onClick={() => {
-                        setRenamingId(client.clientId);
-                        setRenameValue(client.displayName);
-                      }}
-                    >
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      disabled={busy || inUse}
-                      aria-describedby={inUse ? `google-setup-in-use-${client.clientId}` : undefined}
-                      onClick={() => handleDelete(client.clientId)}
-                    >
-                      Remove
-                    </button>
                   </div>
                 ) : null}
-                {inUse && renamingId !== client.clientId ? (
-                  <p id={`google-setup-in-use-${client.clientId}`} className="oauth-client-removal-hint settings-hint">
-                    To remove this setup, disconnect the accounts using it or change their Google sign-in setup.
-                  </p>
+                {confirmingRemoval && !renaming ? (
+                  <InlineConfirm ariaLabel="Confirm removing Google setup" title={`Remove ${client.displayName} from this device?`}
+                    stacked focusCancel cancelLabel="Cancel" disabled={busy} onCancel={() => {
+                      setRemovingId(null);
+                      setRemovalError(null);
+                      removeButton.current?.focus();
+                    }}
+                    actions={[{ label: "Remove Setup", className: "btn btn-danger", onClick: () => void handleDelete(client.clientId) }]}>
+                    To add it again, use the setup file or a join code.
+                    {removalError ? <p className="form-error" role="alert">{removalError}</p> : null}
+                  </InlineConfirm>
                 ) : null}
+                {!renaming ? <SettingsCopyDetails label="Client ID" value={client.clientId} /> : null}
                 {sharingId === client.clientId ? (
                   <p className="organization-update-message settings-hint" role="status">Preparing a join code for {client.displayName}…</p>
                 ) : null}

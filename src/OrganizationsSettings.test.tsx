@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GoogleOAuthClientsSection } from "./GoogleOAuthClientsSection";
 import { OrganizationsSettings } from "./OrganizationsSettings";
 import { mailClient } from "./data/client";
 import type { GoogleOAuthClientSummary, ManagedOrgChannelSummary, OrganizationSummary } from "./domain";
@@ -231,6 +232,70 @@ describe("Organizations settings", () => {
     expect(setupSection.getByLabelText("Setup Name")).toHaveValue("Work");
     await act(async () => fireEvent.click(setupSection.getByRole("button", { name: "Save Google Setup" })));
     expect(googleSetup.saveStaged).toHaveBeenCalledWith("Work");
+  });
+
+  it("reveals and copies the exact client ID separately from the setup actions", async () => {
+    const settings = googleSettings({ clients: [importedGoogleSetup] });
+    render(<GoogleOAuthClientsSection settings={settings} importBusy={false} onImport={vi.fn()} importForm={null} />);
+    const id = screen.getByText(importedGoogleSetup.clientId);
+    const share = screen.getByRole("button", { name: "Share Google Setup…" });
+    expect(id).not.toBeVisible();
+    expect(share).toBeEnabled();
+
+    fireEvent.click(screen.getByText("Client ID"));
+    expect(id).toBeVisible();
+    expect(share).toBeEnabled();
+    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Clipboard unavailable"));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const copy = screen.getByRole("button", { name: "Copy Client ID" });
+      await act(async () => fireEvent.click(copy));
+      expect(writeText).toHaveBeenCalledWith(importedGoogleSetup.clientId);
+      expect(screen.getByText("Client ID copied.")).toBeVisible();
+      await act(async () => fireEvent.click(copy));
+      expect(screen.getByText("Couldn’t copy to the clipboard.")).toBeVisible();
+    } finally {
+      if (previousClipboard) Object.defineProperty(navigator, "clipboard", previousClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("explains why an in-use setup cannot be removed and confirms removal once unused", async () => {
+    const inUse = { ...importedGoogleSetup, mailAccounts: ["mail@example.test"], calendarAccounts: ["calendar@example.test"] };
+    const remove = vi.fn().mockRejectedValueOnce(new Error("Could not remove the setup.")).mockResolvedValue(undefined);
+    const settings = googleSettings({ clients: [inUse], remove });
+    const props = { importBusy: false, onImport: vi.fn(), importForm: null };
+    const { rerender } = render(<GoogleOAuthClientsSection {...props} settings={settings} />);
+    expect(screen.getByText(/mail@example\.test \(Mail\).*calendar@example\.test \(Calendar\)/)).toBeVisible();
+    const blocked = screen.getByRole("button", { name: "Remove" });
+    expect(blocked).toHaveAttribute("aria-disabled", "true");
+    expect(blocked).toHaveAccessibleDescription(/change the accounts’ Google sign-in setup or disconnect them/);
+    blocked.focus();
+    expect(blocked).toHaveFocus();
+    fireEvent.click(blocked);
+    expect(remove).not.toHaveBeenCalled();
+    expect(screen.queryByRole("group", { name: "Confirm removing Google setup" })).not.toBeInTheDocument();
+
+    rerender(<GoogleOAuthClientsSection {...props} settings={{ ...settings, clients: [importedGoogleSetup] }} />);
+    const removeButton = screen.getByRole("button", { name: "Remove…" });
+    fireEvent.click(removeButton);
+    const confirmation = within(screen.getByRole("group", { name: "Confirm removing Google setup" }));
+    expect(confirmation.getByText(/use the setup file or a join code/)).toBeVisible();
+    const cancel = confirmation.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    fireEvent.click(cancel);
+    expect(removeButton).toHaveFocus();
+    expect(remove).not.toHaveBeenCalled();
+
+    fireEvent.click(removeButton);
+    const confirmRemove = screen.getByRole("button", { name: "Remove Setup" });
+    await act(async () => fireEvent.click(confirmRemove));
+    expect(within(screen.getByRole("group", { name: "Confirm removing Google setup" })).getByRole("alert"))
+      .toHaveTextContent("Could not remove the setup.");
+    await act(async () => fireEvent.click(confirmRemove));
+    expect(remove.mock.calls).toEqual([[importedGoogleSetup.clientId], [importedGoogleSetup.clientId]]);
+    expect(screen.queryByRole("group", { name: "Confirm removing Google setup" })).not.toBeInTheDocument();
   });
 
   it("keeps an in-progress team setup across Settings visits and shows the saved team before refresh completes", async () => {

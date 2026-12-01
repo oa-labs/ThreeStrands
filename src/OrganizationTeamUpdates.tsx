@@ -5,6 +5,7 @@ import { GoogleSetupImportForm, type GoogleSetupImport } from "./GoogleSetupImpo
 import type { GoogleOAuthClientSummary, ManagedOrgChannelSummary, OrganizationSummary, OrgSubscriptionSummary } from "./domain";
 import { InlineConfirm } from "./InlineConfirm";
 import { OrganizationCodeShare } from "./OrganizationCodeShare";
+import { SettingsCopyDetails } from "./SettingsCopyDetails";
 import { useSettingsOperation } from "./settingsOperations";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 import type { TeamSetupDraft } from "./useTeamSetupDraft";
@@ -295,30 +296,9 @@ export function OrganizationSubscription({ subscription, settings }: {
           {errorKey === "stop" && <p className="form-error" role="alert">{error}</p>}
         </InlineConfirm>
       ) : null}
-      <SubscriptionUpdateSource key={sourceSummary} summary={sourceSummary} />
+      <SettingsCopyDetails key={sourceSummary} label="Update Source" copyName="Source"
+        value={sourceSummary.replace(/^HTTPS · (?=https:\/\/)/i, "")} />
     </div>
-  );
-}
-
-function SubscriptionUpdateSource({ summary }: { summary: string }) {
-  const [copyFeedback, setCopyFeedback] = useState("");
-  const source = summary.replace(/^HTTPS · (?=https:\/\/)/i, "");
-  return (
-    <details className="oauth-client-row-meta organization-update-source">
-      <summary>Update Source</summary>
-      <div className="organization-update-source-row">
-        <code>{source}</code>
-        <button type="button" className="btn btn-sm" onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(source);
-            setCopyFeedback("Source copied.");
-          } catch {
-            setCopyFeedback("Couldn’t copy the source.");
-          }
-        }}>Copy Source</button>
-      </div>
-      <div role="status">{copyFeedback}</div>
-    </details>
   );
 }
 

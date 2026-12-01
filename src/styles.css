@@ -2914,10 +2914,10 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .organization-update-status { flex: 1 1 13rem; min-width: 0; font-size: var(--text-body); }
 .organization-update-status > [role="status"] { font-weight: var(--weight-semibold); }
 .organization-update-stop { color: var(--error); min-height: var(--control-h-sm); }
-.organization-update-source { width: 100%; }
-.organization-update-source > summary { cursor: pointer; }
-.organization-update-source-row { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-2); margin-top: var(--space-1); }
-.organization-update-source-row > code { flex: 1 1 13rem; min-width: 0; user-select: text; }
+.settings-copy-details { width: 100%; }
+.settings-copy-details > summary { cursor: pointer; }
+.settings-copy-details-row { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-2); margin-top: var(--space-1); }
+.settings-copy-details-row > code { flex: 1 1 13rem; min-width: 0; user-select: text; }
 .organization-update-message, .oauth-client-removal-hint { width: 100%; margin: 0; overflow-wrap: anywhere; }
 .oauth-clients-section .oauth-client-row-usage { color: var(--text); font-size: var(--text-secondary); }
 .oauth-clients-list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
@@ -2931,6 +2931,13 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .organization-account-link { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); overflow-wrap: anywhere; }
 .organization-account-link select { max-width: 100%; }
 .oauth-client-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.google-setup-card { align-items: flex-start; }
+.google-setup-card > .oauth-client-row-main { overflow-wrap: anywhere; }
+.google-setup-card .oauth-client-row-title { flex-wrap: wrap; }
+.google-setup-controls { display: flex; flex-direction: column; gap: var(--space-1); max-width: 100%; }
+.google-setup-controls > .oauth-client-removal-hint { width: auto; max-width: 35ch; }
+.google-setup-remove { color: var(--error); min-height: var(--control-h-sm); }
+.google-setup-remove[aria-disabled="true"] { color: var(--muted); cursor: default; text-decoration: none; }
 .oauth-org-code-panel { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .oauth-qr-container { display: inline-flex; padding: var(--space-2); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); align-self: flex-start; }
 .oauth-qr-svg { display: block; width: 168px; height: 168px; }

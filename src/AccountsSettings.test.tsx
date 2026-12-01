@@ -672,12 +672,13 @@ describe("switching Gmail to IMAP", () => {
     };
     const { unmount } = renderOrganizationSetup(oauthClients);
 
-    // Remove is disabled while bound to an account, enabled on unused clientB.
-    const removeButtons = screen.getAllByRole("button", { name: "Remove" });
-    expect(removeButtons[0]).toBeDisabled();
-    expect(removeButtons[0]).toHaveAccessibleDescription(/disconnect the accounts/i);
-    expect(removeButtons[1]).toBeEnabled();
-    await act(async () => { fireEvent.click(removeButtons[1]!); });
+    const blockedRemove = screen.getByRole("button", { name: "Remove" });
+    expect(blockedRemove).toHaveAttribute("aria-disabled", "true");
+    expect(blockedRemove).toHaveAccessibleDescription(/Google sign-in setup or disconnect them/i);
+    fireEvent.click(blockedRemove);
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Remove Setup" })); });
     expect(remove).toHaveBeenCalledWith(clientB.clientId);
 
     // Inline rename works.
