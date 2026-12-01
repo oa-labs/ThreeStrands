@@ -331,6 +331,8 @@ impl RecordingRuntime {
     /// Sends what changed since the last publish. Returns true when it refreshed the tray.
     fn publish(&self) -> bool {
         let status = self.status();
+        self.scheduler
+            .set_recording_active(status.state != RecordingPhase::Idle);
         let mut comparable = status.clone();
         comparable.elapsed_ms = 0;
         let previous = lock(&self.published).replace(comparable.clone());
@@ -341,6 +343,7 @@ impl RecordingRuntime {
             if let Some(ended) = before.filter(|id| Some(id) != status.recording_id.as_ref()) {
                 self.scheduler.recording_stopped(&ended);
                 self.notifier.recordings_changed(&ended);
+                self.scheduler.wake();
             }
         }
         let refreshed = changed || status.state != RecordingPhase::Idle;

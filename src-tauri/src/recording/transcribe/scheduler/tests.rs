@@ -1186,6 +1186,154 @@ fn nothing_is_transcribed_during_a_meeting_with_the_setting_off() {
     );
 }
 
+#[test]
+fn starting_a_new_meeting_pauses_active_local_transcription_when_setting_is_off() {
+    let h = Harness::new();
+    h.install_models();
+    h.runtime
+        .set_settings(RecordingSettings {
+            transcribe_during_meetings: false,
+            ..Default::default()
+        })
+        .unwrap();
+    h.recorded(
+        "r1",
+        "2026-11-27T10:00:00Z",
+        150,
+        0,
+        RecordingState::Recorded,
+    );
+    assert!(h.runtime.transcription_step());
+    assert_eq!(h.state("r1"), RecordingState::Transcribing);
+    assert_eq!(h.listed("r1").transcription_percent, Some(40));
+
+    // Pause mid-file when a new meeting starts.
+    h.script().block = true;
+    let runtime = h.runtime.clone();
+    let stepping = std::thread::spawn(move || runtime.transcription_step());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.script().requests.len() < 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let next_id = h
+        .runtime
+        .start(None, "Next Meeting")
+        .unwrap()
+        .recording_id
+        .unwrap();
+    assert!(stepping.join().unwrap(), "the worker was stopped mid-file");
+    assert_eq!(h.script().sessions_alive, 0);
+    assert_eq!(h.state("r1"), RecordingState::Recorded);
+    assert_eq!(h.listed("r1").transcription_percent, None);
+
+    // While the new meeting is active, r1 stays paused.
+    h.script().block = false;
+    assert_eq!(h.run(), 0);
+    assert_eq!(h.script().requests.len(), 2);
+
+    // Once the new meeting stops, r1 resumes from the interrupted file and finishes.
+    h.stop();
+    h.run();
+    assert_eq!(h.state("r1"), RecordingState::Transcribed);
+    assert_eq!(h.state(&next_id), RecordingState::Failed); // no audio written for next_id
+    let starts: Vec<u64> = h.script().requests.iter().map(|r| r.start_ms).collect();
+    assert_eq!(starts, [0, 60_000, 60_000, 120_000]);
+}
+
+#[test]
+fn starting_a_new_meeting_pauses_between_segments_when_setting_is_off() {
+    let h = Harness::new();
+    h.install_models();
+    h.runtime
+        .set_settings(RecordingSettings {
+            transcribe_during_meetings: false,
+            ..Default::default()
+        })
+        .unwrap();
+    h.recorded(
+        "r1",
+        "2026-11-27T10:00:00Z",
+        150,
+        0,
+        RecordingState::Recorded,
+    );
+    assert!(h.runtime.transcription_step());
+    assert_eq!(h.script().sessions_alive, 1);
+    assert_eq!(h.script().requests.len(), 1);
+
+    h.runtime.start(None, "Next Meeting").unwrap();
+    assert!(!h.runtime.transcription_step());
+    assert_eq!(h.script().sessions_alive, 0);
+    assert_eq!(h.state("r1"), RecordingState::Recorded);
+    assert_eq!(h.script().requests.len(), 1);
+
+    h.stop();
+    h.run();
+    assert_eq!(h.state("r1"), RecordingState::Transcribed);
+    let starts: Vec<u64> = h.script().requests.iter().map(|r| r.start_ms).collect();
+    assert_eq!(starts, [0, 60_000, 120_000]);
+}
+
+#[test]
+fn waiting_local_recording_does_not_start_during_a_meeting_when_setting_is_off() {
+    let h = Harness::new();
+    h.install_models();
+    h.runtime
+        .set_settings(RecordingSettings {
+            transcribe_during_meetings: false,
+            ..Default::default()
+        })
+        .unwrap();
+    h.recorded(
+        "r1",
+        "2026-11-27T10:00:00Z",
+        90,
+        0,
+        RecordingState::Recorded,
+    );
+    h.runtime.start(None, "Active Meeting").unwrap();
+    assert_eq!(h.run(), 0);
+    assert!(h.script().opened.is_empty());
+    assert_eq!(h.state("r1"), RecordingState::Recorded);
+    assert!(h.runtime.scheduler.current().is_none());
+
+    // Turning Transcribe During Meetings back on lets r1 proceed immediately.
+    h.runtime
+        .set_settings(RecordingSettings::default())
+        .unwrap();
+    h.run();
+    assert_eq!(h.state("r1"), RecordingState::Transcribed);
+}
+
+#[test]
+fn cloud_job_control_is_not_paused_by_active_meeting_when_setting_is_off() {
+    let memory = Arc::new(Memory {
+        pressure: Mutex::new(MemoryPressure::Normal),
+        available: Mutex::new(None),
+    });
+    let live_allowed = Arc::new(AtomicBool::new(false));
+    let recording_active = Arc::new(AtomicBool::new(true));
+    let local = JobControl {
+        cancel: AtomicBool::new(false),
+        live: AtomicBool::new(false),
+        cloud: false,
+        live_allowed: live_allowed.clone(),
+        recording_active: recording_active.clone(),
+        memory: memory.clone(),
+    };
+    let cloud = JobControl {
+        cancel: AtomicBool::new(false),
+        live: AtomicBool::new(false),
+        cloud: true,
+        live_allowed,
+        recording_active,
+        memory,
+    };
+    assert_eq!(local.stop_reason(), Some(JobError::Interrupted));
+    assert_eq!(cloud.stop_reason(), None);
+}
+
 fn held(path: &std::path::Path, from_sample: u64, start_ms: u64) -> HeldAudio {
     HeldAudio {
         start_ms,

@@ -85,8 +85,12 @@ struct JobControl {
     cancel: AtomicBool,
     /// The job's recording is still being recorded.
     live: AtomicBool,
+    /// Whether this job runs in the cloud rather than on-device.
+    cloud: bool,
     /// Transcribe During Meetings, shared with the scheduler.
     live_allowed: Arc<AtomicBool>,
+    /// Any meeting recording is currently active, shared with the scheduler.
+    recording_active: Arc<AtomicBool>,
     memory: Arc<dyn MemoryProbe>,
 }
 
@@ -97,10 +101,12 @@ impl StopCheck for JobControl {
         }
         let pressure = self.memory.pressure();
         let live = self.live.load(Ordering::SeqCst);
+        let live_allowed = self.live_allowed.load(Ordering::SeqCst);
+        let paused_for_meeting =
+            !self.cloud && !live_allowed && self.recording_active.load(Ordering::SeqCst);
         let stop = pressure == MemoryPressure::Critical
-            || (live
-                && (pressure != MemoryPressure::Normal
-                    || !self.live_allowed.load(Ordering::SeqCst)));
+            || paused_for_meeting
+            || (live && (pressure != MemoryPressure::Normal || !live_allowed));
         stop.then_some(JobError::Interrupted)
     }
 }
@@ -191,6 +197,8 @@ pub struct Scheduler {
     pub(crate) models: Arc<ModelStore>,
     /// Transcribe During Meetings.
     live_allowed: Arc<AtomicBool>,
+    /// Any meeting recording is currently active (recording or paused).
+    recording_active: Arc<AtomicBool>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -217,6 +225,7 @@ impl Scheduler {
             memory,
             models,
             live_allowed: Arc::new(AtomicBool::new(true)),
+            recording_active: Arc::new(AtomicBool::new(false)),
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
         }
@@ -241,10 +250,23 @@ impl Scheduler {
         state.wake = false;
     }
 
-    /// Follows the **Transcribe During Meetings** setting. Turned off, a
-    /// batch in progress stops at once.
+    /// Follows the **Transcribe During Meetings** setting. Turned off, any
+    /// on-device transcription running during an active meeting stops at once.
     pub fn set_transcribe_during_meetings(&self, on: bool) {
         self.live_allowed.store(on, Ordering::SeqCst);
+    }
+
+    /// Tracks whether any meeting recording is currently active. When
+    /// **Transcribe During Meetings** is off, starting a recording pauses
+    /// on-device transcription until the recording stops.
+    pub fn set_recording_active(&self, active: bool) {
+        self.recording_active.store(active, Ordering::SeqCst);
+    }
+
+    /// Whether on-device transcription should pause because a meeting is being
+    /// recorded and **Transcribe During Meetings** is off.
+    fn paused_for_meeting(&self) -> bool {
+        self.recording_active.load(Ordering::SeqCst) && !self.live_allowed.load(Ordering::SeqCst)
     }
 
     /// The recording `recording_id` has stopped: its job, if running, is no
@@ -535,8 +557,10 @@ impl RecordingRuntime {
                 row
             }
         };
-        if cloud_default_plan.is_none() && !self.scheduler.memory_allows(engine, model) {
-            // Waits, still `recorded`, for pressure to fall or memory to
+        if cloud_default_plan.is_none()
+            && (self.scheduler.paused_for_meeting() || !self.scheduler.memory_allows(engine, model))
+        {
+            // Waits, still `recorded`, for the meeting to stop or memory to
             // free up; the transcription thread looks again shortly.
             return None;
         }
@@ -595,7 +619,9 @@ impl RecordingRuntime {
         let control = Arc::new(JobControl {
             cancel: AtomicBool::new(false),
             live: AtomicBool::new(live),
+            cloud: cloud.is_some(),
             live_allowed: self.scheduler.live_allowed.clone(),
+            recording_active: self.scheduler.recording_active.clone(),
             memory: self.scheduler.memory.clone(),
         });
         lock(&self.scheduler.state).current = Some((
@@ -763,11 +789,20 @@ impl RecordingRuntime {
             self.finish_job(job);
             return true;
         };
+        if !active && job.session.is_some() && self.scheduler.paused_for_meeting() {
+            // A new meeting started (or Transcribe During Meetings was turned
+            // off during one): pause the on-device worker until the meeting stops.
+            self.interrupted(job, false);
+            return false;
+        }
         if job.session.is_none() {
             let due = !active
                 || (self.scheduler.live_allowed(&job.recording_id)
                     && policy::live_batch_due(standing.waiting_ms));
-            if !due || !self.scheduler.memory_allows(job.engine, job.model) {
+            if !due
+                || self.scheduler.paused_for_meeting()
+                || !self.scheduler.memory_allows(job.engine, job.model)
+            {
                 self.scheduler.park(job);
                 return false;
             }
@@ -884,7 +919,11 @@ impl RecordingRuntime {
                 self.scheduler.stop_live(&job.recording_id);
             }
         } else if job.announced {
-            log::info!(target: "recording", "memory pressure: transcription waits");
+            if self.scheduler.paused_for_meeting() {
+                log::info!(target: "recording", "meeting active: transcription waits");
+            } else {
+                log::info!(target: "recording", "memory pressure: transcription waits");
+            }
             self.unannounce(&mut job);
         }
         self.scheduler.park(job);
