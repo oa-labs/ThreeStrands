@@ -204,8 +204,18 @@ describe("MeetingFollowThroughDialog", () => {
 
     expect(await dialog.findByRole("textbox", { name: "Summary" })).toHaveValue("Confirmed Friday launch and assigned deck follow-up.");
     expect(dialog.getByText(/1 suggestion was withheld/)).toBeInTheDocument();
+    expect(dialog.getByText(/Suggested from the transcript/)).toBeInTheDocument();
     expect(dialog.getAllByText("Suggested")).toHaveLength(4);
+    expect(dialog.getByRole("textbox", { name: "Item 1" }).tagName).toBe("TEXTAREA");
+    // Evidence is collapsed by default behind a source disclosure toggle.
+    expect(dialog.queryByText("[0:12] Ann: “Let's ship on Friday.”")).not.toBeInTheDocument();
+    const sourceToggle = dialog.getByRole("button", { name: "Source · 0:12 (1 line)" });
+    expect(sourceToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(sourceToggle);
+    expect(sourceToggle).toHaveAttribute("aria-expanded", "true");
     expect(dialog.getByText("[0:12] Ann: “Let's ship on Friday.”")).toBeInTheDocument();
+    fireEvent.click(sourceToggle);
+    expect(dialog.queryByText("[0:12] Ann: “Let's ship on Friday.”")).not.toBeInTheDocument();
     expect(dialog.getByRole("combobox", { name: "Kind of Item 2" })).toHaveValue("task");
     expect(dialog.getByRole("combobox", { name: "Kind of Item 3" })).toHaveValue("action");
     expect(dialog.getByRole("textbox", { name: "Item 3" })).toHaveValue("Dana: Check pricing");
