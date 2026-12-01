@@ -350,6 +350,60 @@ fn checked_summary(raw: Option<&str>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn append_section_chunk(body: &str, section: &str) -> String {
+    let trimmed = body.trim_end();
+    let separator = if body.is_empty() || body.ends_with("\n\n") {
+        ""
+    } else if body.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    if trimmed.is_empty() {
+        return format!("{separator}{section}\n");
+    }
+    let ends_with_rule = trimmed
+        .lines()
+        .last()
+        .is_some_and(|line| matches!(line.trim(), "---" | "***" | "___"));
+    if ends_with_rule {
+        format!("{separator}{section}\n")
+    } else {
+        format!("{separator}---\n\n{section}\n")
+    }
+}
+
+fn render_grouped_items(items: &[FollowThroughItem]) -> Result<Vec<String>, String> {
+    let lines = item_lines(items)?;
+    let mut decisions = Vec::new();
+    let mut actions = Vec::new();
+    let mut questions = Vec::new();
+    for (item, line) in items.iter().zip(lines) {
+        match item {
+            FollowThroughItem::Decision { .. } => decisions.push(format!("  - {line}")),
+            FollowThroughItem::Question { .. } => questions.push(format!("  - {line}")),
+            FollowThroughItem::Task { .. }
+            | FollowThroughItem::Checklist { .. }
+            | FollowThroughItem::Action { .. }
+            | FollowThroughItem::Link { .. } => actions.push(format!("  - {line}")),
+        }
+    }
+    let mut out = Vec::new();
+    if !decisions.is_empty() {
+        out.push("  - **Decisions**".into());
+        out.extend(decisions);
+    }
+    if !actions.is_empty() {
+        out.push("  - **Actions**".into());
+        out.extend(actions);
+    }
+    if !questions.is_empty() {
+        out.push("  - **Open Questions**".into());
+        out.extend(questions);
+    }
+    Ok(out)
+}
+
 fn render_section_lines(
     summary: Option<&str>,
     items: &[FollowThroughItem],
@@ -361,12 +415,17 @@ fn render_section_lines(
         ));
     }
     let mut rendered = checked_summary(summary)?;
+    let has_summary = !rendered.is_empty();
     if !items.is_empty() {
-        rendered.extend(
-            item_lines(items)?
-                .into_iter()
-                .map(|line| format!("  - {line}")),
-        );
+        if has_summary {
+            rendered.extend(render_grouped_items(items)?);
+        } else {
+            rendered.extend(
+                item_lines(items)?
+                    .into_iter()
+                    .map(|line| format!("  - {line}")),
+            );
+        }
     }
     if let Some((label, href)) = transcript {
         let name = collapse(label);
@@ -439,14 +498,7 @@ pub fn insert_with_extras(
             if note_entities::parse(note, body)?.unclosed_fence {
                 return Err("This note has a code block that never closes. Open it before saving follow-through.".into());
             }
-            let separator = if body.is_empty() || body.ends_with("\n\n") {
-                ""
-            } else if body.ends_with('\n') {
-                "\n"
-            } else {
-                "\n\n"
-            };
-            (body.len(), format!("{separator}{section}\n"))
+            (body.len(), append_section_chunk(body, &section))
         }
     };
     let next = format!("{}{chunk}{}", &body[..at], &body[at..]);
@@ -571,15 +623,8 @@ pub fn insert_adhoc_in_note(
                 .into(),
         );
     }
-    let separator = if body.is_empty() || body.ends_with("\n\n") {
-        ""
-    } else if body.ends_with('\n') {
-        "\n"
-    } else {
-        "\n\n"
-    };
     let at = body.len();
-    let chunk = format!("{separator}{section}\n");
+    let chunk = append_section_chunk(body, &section);
     let next = format!("{body}{chunk}");
     Ok(FollowThroughInsert {
         body: next,
@@ -955,7 +1000,10 @@ mod tests {
         assert!(!inserted.body.contains("## Meetings"));
         assert!(inserted
             .body
-            .starts_with("Existing notes.\n\n- 2:15 PM for Design Review"));
+            .starts_with("Existing notes.\n\n---\n\n- 2:15 PM for Design Review"));
+        assert!(inserted.body.contains(
+            "  - Summary: Aligned on tokens.\n  - **Decisions**\n  - Decision: Keep dark contrast"
+        ));
         let mut undone = inserted.body.clone();
         undone.replace_range(inserted.start..inserted.end, "");
         assert_eq!(undone, "Existing notes.");

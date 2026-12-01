@@ -166,7 +166,7 @@
           "text": "Use *bold* and [x] <!-- y -->"
         }
       ],
-      "expected": "# Sync notes\n\nRunning notes\n\n- Follow-through 2026-11-16: [Sync \\[weekly\\]]({A}) <!-- threestrands-follow-through -->\n  - Decision: Ship\n  - ( ) Use \\*bold\\* and \\[x\\] \\<!-- y -->\n"
+      "expected": "# Sync notes\n\nRunning notes\n\n---\n\n- Follow-through 2026-11-16: [Sync \\[weekly\\]]({A}) <!-- threestrands-follow-through -->\n  - Decision: Ship\n  - ( ) Use \\*bold\\* and \\[x\\] \\<!-- y -->\n"
     },
     {
       "name": "an empty note",

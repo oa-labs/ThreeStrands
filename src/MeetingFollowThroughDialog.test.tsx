@@ -205,7 +205,9 @@ describe("MeetingFollowThroughDialog", () => {
     expect(await dialog.findByRole("textbox", { name: "Summary" })).toHaveValue("Confirmed Friday launch and assigned deck follow-up.");
     expect(dialog.getByText(/1 suggestion was withheld/)).toBeInTheDocument();
     expect(dialog.getByText(/Suggested from the transcript/)).toBeInTheDocument();
-    expect(dialog.getAllByText("Suggested")).toHaveLength(4);
+    // Decisions, user's own tasks, and open questions are pre-selected; others' actions are opt-in.
+    expect(dialog.getAllByText("Suggested")).toHaveLength(2);
+    expect(dialog.getByText("Suggested · Yours")).toBeInTheDocument();
     expect(dialog.getByRole("textbox", { name: "Item 1" }).tagName).toBe("TEXTAREA");
     // Evidence is collapsed by default behind a source disclosure toggle.
     expect(dialog.queryByText("[0:12] Ann: “Let's ship on Friday.”")).not.toBeInTheDocument();
@@ -217,9 +219,19 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.click(sourceToggle);
     expect(dialog.queryByText("[0:12] Ann: “Let's ship on Friday.”")).not.toBeInTheDocument();
     expect(dialog.getByRole("combobox", { name: "Kind of Item 2" })).toHaveValue("task");
-    expect(dialog.getByRole("combobox", { name: "Kind of Item 3" })).toHaveValue("action");
-    expect(dialog.getByRole("textbox", { name: "Item 3" })).toHaveValue("Dana: Check pricing");
-    expect(dialog.getByRole("combobox", { name: "Kind of Item 4" })).toHaveValue("question");
+    expect(dialog.getByRole("combobox", { name: "Kind of Item 3" })).toHaveValue("question");
+    expect(dialog.queryByDisplayValue("Dana: Check pricing")).not.toBeInTheDocument();
+
+    // Others' actions are collapsed by default and can be opted in as Not Tracked or My Task.
+    const othersToggle = dialog.getByRole("button", { name: "Others' Actions (1)" });
+    expect(othersToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(othersToggle);
+    expect(othersToggle).toHaveAttribute("aria-expanded", "true");
+    expect(dialog.getByText("Dana: Check pricing")).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "Include" }));
+    expect(dialog.queryByRole("button", { name: /Others' Actions/ })).not.toBeInTheDocument();
+    expect(dialog.getByRole("combobox", { name: "Kind of Item 4" })).toHaveValue("action");
+    expect(dialog.getByRole("textbox", { name: "Item 4" })).toHaveValue("Dana: Check pricing");
 
     // Re-summarize with Include My Notes checked and custom synced instructions forwards both.
     saveMeetingSummaryInstructions("Lead with decisions.");

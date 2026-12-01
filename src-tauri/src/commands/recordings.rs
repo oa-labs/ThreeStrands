@@ -345,6 +345,7 @@ pub(crate) async fn recording_review_context(
                 speaker_labels,
                 attendees: database.recording_attendees(&id).unwrap_or_default(),
                 own_addresses: Vec::new(),
+                own_names: Vec::new(),
                 segments,
                 user_notes: None,
                 summary_instructions: None,
@@ -418,11 +419,11 @@ pub(crate) async fn summarize_recording(
                 }
             }
         }
-        let own_addresses = database
-            .list_accounts()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| a.email)
+        let accounts = database.list_accounts().unwrap_or_default();
+        let own_addresses: Vec<String> = accounts.iter().map(|a| a.email.clone()).collect();
+        let own_names: Vec<String> = accounts
+            .iter()
+            .filter_map(|a| a.display_name.clone())
             .collect();
         let user_notes = if include_notes {
             match recording.event_ref.as_ref() {
@@ -448,6 +449,7 @@ pub(crate) async fn summarize_recording(
             speaker_labels,
             attendees,
             own_addresses,
+            own_names,
             segments,
             user_notes,
             summary_instructions,

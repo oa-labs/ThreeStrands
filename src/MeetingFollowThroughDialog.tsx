@@ -66,19 +66,23 @@ const AutoGrowingTextarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttribut
   },
 );
 
-function itemsFromRecap(recap: MeetingRecap): ReviewItem[] {
-  const out: ReviewItem[] = [];
+function splitRecapItems(recap: MeetingRecap): { items: ReviewItem[]; otherActions: ReviewItem[] } {
+  const items: ReviewItem[] = [];
+  const otherActions: ReviewItem[] = [];
   for (const decision of recap.decisions) {
-    out.push({ id: newId(), kind: "decision", text: decision.text, suggested: true, evidence: decision.evidence });
+    items.push({ id: newId(), kind: "decision", text: decision.text, suggested: true, evidence: decision.evidence });
   }
   for (const action of recap.actions) {
-    const kind = action.owner === "you" ? "task" : "action";
-    out.push({ id: newId(), kind, text: action.text, suggested: true, evidence: action.evidence });
+    if (action.owner === "you") {
+      items.push({ id: newId(), kind: "task", text: action.text, suggested: true, owner: "you", evidence: action.evidence });
+    } else {
+      otherActions.push({ id: newId(), kind: "action", text: action.text, suggested: true, owner: action.owner, evidence: action.evidence });
+    }
   }
   for (const question of recap.openQuestions) {
-    out.push({ id: newId(), kind: "question", text: question.text, suggested: true, evidence: question.evidence });
+    items.push({ id: newId(), kind: "question", text: question.text, suggested: true, evidence: question.evidence });
   }
-  return out;
+  return { items, otherActions };
 }
 
 /** The notes a follow-through can be saved to: the ones "This meeting" lists, once each. */
@@ -162,6 +166,7 @@ export function MeetingFollowThroughDialog({
   const summaryId = useId();
   const [focusNew, setFocusNew] = useState(false);
   const [expandedEvidence, setExpandedEvidence] = useState<ReadonlySet<string>>(() => new Set());
+  const [showOtherActions, setShowOtherActions] = useState(false);
   const pendingAi = usePendingAiRequests();
   useEffect(() => { if (focusNew) { lastText.current?.focus(); setFocusNew(false); } }, [focusNew]);
   const toggleEvidence = (id: string) => setExpandedEvidence((current) => {
@@ -184,8 +189,8 @@ export function MeetingFollowThroughDialog({
         if (!dirtyRef.current) {
           setRecord((current) => {
             if (current.items.length || current.summary?.trim()) return current;
-            const next = { ...current, summary: found.recap!.summary, items: itemsFromRecap(found.recap!) };
-            return next;
+            const split = splitRecapItems(found.recap!);
+            return { ...current, summary: found.recap!.summary, items: split.items, otherActions: split.otherActions };
           });
         }
       }
@@ -220,6 +225,7 @@ export function MeetingFollowThroughDialog({
       operationId: newId(),
       summary: "",
       items: [],
+      otherActions: [],
     });
   };
   const close = () => {
@@ -240,10 +246,28 @@ export function MeetingFollowThroughDialog({
 
   const applyRecap = (nextRecap: MeetingRecap) => {
     setRecap(nextRecap);
+    const split = splitRecapItems(nextRecap);
     edit((current) => ({
       ...current,
       summary: nextRecap.summary,
-      items: [...current.items.filter((item) => !item.suggested), ...itemsFromRecap(nextRecap)],
+      items: [...current.items.filter((item) => !item.suggested), ...split.items],
+      otherActions: split.otherActions,
+    }));
+  };
+
+  const includeOtherAction = (other: ReviewItem, asTask: boolean) => {
+    const promoted: ReviewItem = {
+      id: other.id,
+      kind: asTask ? "task" : "action",
+      text: other.kind === "link" ? other.title : other.text,
+      suggested: other.suggested,
+      owner: asTask ? "you" : other.owner,
+      evidence: other.evidence,
+    };
+    edit((current) => ({
+      ...current,
+      items: [...current.items, promoted],
+      otherActions: (current.otherActions ?? []).filter((candidate) => candidate.id !== other.id),
     }));
   };
 
@@ -284,7 +308,8 @@ export function MeetingFollowThroughDialog({
     ? record.destinationNoteId
     : defaultDestinationId;
   const destination = destinations.find((candidate) => candidate.noteId === effectiveDestinationId) ?? null;
-  const items: FollowThroughItem[] = record.items.map(({ id: _id, suggested: _suggested, evidence: _evidence, ...item }) => item as FollowThroughItem);
+  const items: FollowThroughItem[] = record.items.map(({ id: _id, suggested: _suggested, evidence: _evidence, owner: _owner, ...item }) => item as FollowThroughItem);
+  const otherActions = record.otherActions ?? [];
   const filled = items.filter((item) => item.kind === "link" || item.text.trim());
   const summaryText = record.summary ?? "";
   const cleanSummary = summaryText.trim();
@@ -511,7 +536,7 @@ export function MeetingFollowThroughDialog({
                 {evidenceOpen ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
                 Source · {formatElapsed(item.evidence![0]!.startMs)} ({evidenceCount} {evidenceCount === 1 ? "line" : "lines"})
               </button> : null}
-              {item.suggested ? <span className="follow-through-suggested-tag">Suggested</span> : null}
+              {item.suggested ? <span className="follow-through-suggested-tag">{item.owner === "you" ? "Suggested · Yours" : "Suggested"}</span> : null}
             </div> : null}
             {evidenceOpen ? <div className="follow-through-evidence">
               {item.evidence!.map((ev, evIndex) => (
@@ -526,6 +551,54 @@ export function MeetingFollowThroughDialog({
           <button type="button" className="btn btn-sm" disabled={record.items.length >= MAX_FOLLOW_THROUGH_ITEMS} onClick={() => add({ kind: "question", text: "" })}><Plus size={ICON_SIZE.sm} aria-hidden="true" />Add Question</button>
         </div>
       </fieldset>
+
+      {otherActions.length > 0 ? <div className="follow-through-others">
+        <button
+          type="button"
+          className="follow-through-evidence-toggle follow-through-others-toggle"
+          aria-expanded={showOtherActions}
+          onClick={() => setShowOtherActions((open) => !open)}
+        >
+          {showOtherActions ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
+          Others&apos; Actions ({otherActions.length})
+        </button>
+        {showOtherActions ? <>
+          <p className="modal-form-hint follow-through-suggested-hint">Not included in the saved note unless you add them.</p>
+          <div className="follow-through-others-list">
+            {otherActions.map((other) => {
+              const evidenceCount = other.evidence?.length ?? 0;
+              const evidenceOpen = evidenceCount > 0 && expandedEvidence.has(other.id);
+              const atLimit = record.items.length >= MAX_FOLLOW_THROUGH_ITEMS;
+              return <div key={other.id} className="follow-through-other-card">
+                <div className="follow-through-other-row">
+                  <span className="follow-through-other-text">{other.kind === "link" ? other.title : other.text}</span>
+                  <div className="follow-through-other-actions">
+                    <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, true)}>My Task</button>
+                    <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, false)}>Include</button>
+                  </div>
+                </div>
+                <div className="follow-through-item-meta">
+                  {evidenceCount > 0 ? <button
+                    type="button"
+                    className="follow-through-evidence-toggle"
+                    aria-expanded={evidenceOpen}
+                    onClick={() => toggleEvidence(other.id)}
+                  >
+                    {evidenceOpen ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
+                    Source · {formatElapsed(other.evidence![0]!.startMs)} ({evidenceCount} {evidenceCount === 1 ? "line" : "lines"})
+                  </button> : null}
+                  <span className="follow-through-suggested-tag">{other.owner === "unclear" ? "Unassigned" : "Other"}</span>
+                </div>
+                {evidenceOpen ? <div className="follow-through-evidence">
+                  {other.evidence!.map((ev, evIndex) => (
+                    <span key={`${ev.segmentId}:${evIndex}`}>[{formatElapsed(ev.startMs)}] {ev.speakerLabel}: “{ev.text}”</span>
+                  ))}
+                </div> : null}
+              </div>;
+            })}
+          </div>
+        </> : null}
+      </div> : null}
 
       {recording ? <label className="modal-form-check">
         <input type="checkbox" checked={attachTranscript} disabled={saving} onChange={(change) => toggleAttachTranscript(change.target.checked)} />
