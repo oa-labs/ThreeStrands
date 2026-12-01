@@ -2016,6 +2016,10 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::settings::cancel_settings_import,
         commands::settings::get_retention_days,
         commands::settings::set_retention_days,
+        commands::settings::get_download_settings,
+        commands::settings::choose_download_directory,
+        commands::settings::reset_download_directory,
+        commands::settings::set_download_prompt_each_time,
         commands::settings::set_snooze_returns_unread,
         // Split inboxes, snippets, and labels
         commands::settings::list_split_inboxes,

@@ -1,6 +1,9 @@
 //! Attachments, remote images, file previews, and the Files list.
 
-use tauri::State;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+use tauri::{AppHandle, Manager, State};
 
 use crate::{attachment_security, calendar, file_preview, image_format, image_proxy, mime, models};
 use crate::{run_database_task, AppError, AppResult, AppState};
@@ -202,24 +205,9 @@ pub(crate) async fn open_attachment(
         .map_err(|error| AppError::message(format!("Unable to open attachment: {error}")))
 }
 
-#[tauri::command]
-pub(crate) async fn save_attachment(
-    message_id: String,
-    attachment_id: String,
-    state: State<'_, AppState>,
-) -> AppResult<()> {
-    let (filename, _, bytes) = load_attachment(&message_id, &attachment_id, &state).await?;
-    let Some(destination) = rfd::AsyncFileDialog::new()
-        .set_file_name(&filename)
-        .save_file()
-        .await
-    else {
-        return Ok(());
-    };
-    std::fs::write(destination.path(), bytes)
-        .map_err(|error| format!("Unable to save attachment: {error}"))?;
-    if let Err(error) = attachment_security::quarantine(destination.path()) {
-        return match std::fs::remove_file(destination.path()) {
+fn quarantine_or_remove(path: &Path) -> AppResult<()> {
+    if let Err(error) = attachment_security::quarantine(path) {
+        return match std::fs::remove_file(path) {
             Ok(()) => Err(AppError::message(format!(
                 "Unable to save attachment safely because quarantine metadata could not be applied: {error}"
             ))),
@@ -229,6 +217,140 @@ pub(crate) async fn save_attachment(
         };
     }
     Ok(())
+}
+
+fn write_and_quarantine_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    std::fs::write(path, bytes).map_err(|error| format!("Unable to save attachment: {error}"))?;
+    quarantine_or_remove(path)
+}
+
+fn unique_candidate_name(filename: &str, attempt: usize) -> String {
+    if attempt == 0 {
+        return filename.to_string();
+    }
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("attachment");
+    match path.extension().and_then(|value| value.to_str()) {
+        Some(ext) if !ext.is_empty() => format!("{stem} ({attempt}).{ext}"),
+        _ => format!("{stem} ({attempt})"),
+    }
+}
+
+fn write_unique_file_in_directory(dir: &Path, filename: &str, bytes: &[u8]) -> AppResult<PathBuf> {
+    for attempt in 0..10_000 {
+        let candidate = dir.join(unique_candidate_name(filename, attempt));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(AppError::message(format!(
+                        "Unable to save attachment: {error}"
+                    )));
+                }
+                drop(file);
+                quarantine_or_remove(&candidate)?;
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(AppError::message(format!(
+                    "Unable to save attachment: {error}"
+                )));
+            }
+        }
+    }
+    Err(AppError::message(
+        "Unable to save attachment: too many files with the same name in the downloads folder",
+    ))
+}
+
+pub(crate) fn resolve_download_target(
+    custom_dir: Option<&str>,
+    os_download_dir: Option<PathBuf>,
+    prompt_each_time: bool,
+) -> AppResult<Option<PathBuf>> {
+    if let Some(raw) = custom_dir.map(str::trim).filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(raw);
+        if path.is_dir() {
+            return Ok(Some(path));
+        }
+        if !prompt_each_time {
+            return Err(AppError::message(
+                "The configured downloads folder does not exist. Choose another folder in Settings → Downloads.",
+            ));
+        }
+    }
+
+    let fallback = os_download_dir.filter(|path| path.is_dir());
+    if !prompt_each_time && fallback.is_none() {
+        return Err(AppError::message(
+            "Could not locate your Downloads folder. Choose a folder in Settings → Downloads.",
+        ));
+    }
+    Ok(fallback)
+}
+
+pub(crate) async fn save_bytes_with_download_settings(
+    app: &AppHandle,
+    state: &AppState,
+    filename: &str,
+    bytes: Vec<u8>,
+) -> AppResult<()> {
+    let database = state.database.clone();
+    let (custom_dir, prompt_each_time) = run_database_task(move || {
+        Ok::<_, crate::db::DatabaseError>((
+            database.download_directory()?,
+            database.download_prompt_each_time()?,
+        ))
+    })
+    .await?;
+    let os_download_dir = app.path().download_dir().ok();
+    let target_dir =
+        resolve_download_target(custom_dir.as_deref(), os_download_dir, prompt_each_time)?;
+    let safe_name = attachment_security::normalize_filename(filename);
+
+    if prompt_each_time {
+        let mut dialog = rfd::AsyncFileDialog::new().set_file_name(&safe_name);
+        if let Some(dir) = target_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(destination) = dialog.save_file().await else {
+            return Ok(());
+        };
+        write_and_quarantine_file(destination.path(), &bytes)
+    } else {
+        let dir = target_dir.ok_or_else(|| {
+            AppError::message(
+                "Could not locate your Downloads folder. Choose a folder in Settings → Downloads.",
+            )
+        })?;
+        tokio::task::spawn_blocking(move || {
+            write_unique_file_in_directory(&dir, &safe_name, &bytes)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn save_attachment(
+    message_id: String,
+    attachment_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let (filename, _, bytes) = load_attachment(&message_id, &attachment_id, &state).await?;
+    save_bytes_with_download_settings(&app, &state, &filename, bytes).await
 }
 
 #[tauri::command]
@@ -267,4 +389,102 @@ pub(crate) async fn set_file_star(
         database.set_file_star(&account_id, &message_id, &attachment_id, starred)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve_download_target, write_unique_file_in_directory};
+    use crate::db::Database;
+    use crate::test_util::TempDir;
+
+    #[test]
+    fn resolve_download_target_prefers_existing_custom_directory() {
+        let custom = TempDir::new();
+        let os_dir = TempDir::new();
+
+        let resolved = resolve_download_target(
+            Some(custom.path().to_str().unwrap()),
+            Some(os_dir.path().to_path_buf()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(resolved.as_deref(), Some(custom.path()));
+    }
+
+    #[test]
+    fn resolve_download_target_handles_missing_custom_directory() {
+        let os_dir = TempDir::new();
+        let missing = os_dir.path().join("does-not-exist");
+
+        // When prompting, fall back to the OS Downloads folder.
+        let prompt_fallback = resolve_download_target(
+            Some(missing.to_str().unwrap()),
+            Some(os_dir.path().to_path_buf()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(prompt_fallback.as_deref(), Some(os_dir.path()));
+
+        // When saving directly without prompting, surface a clear error instead of saving elsewhere.
+        let direct_err = resolve_download_target(
+            Some(missing.to_str().unwrap()),
+            Some(os_dir.path().to_path_buf()),
+            false,
+        )
+        .unwrap_err();
+        assert!(direct_err.to_string().contains("Settings → Downloads"));
+    }
+
+    #[test]
+    fn resolve_download_target_requires_directory_when_direct_saving() {
+        let err = resolve_download_target(None, None, false).unwrap_err();
+        assert!(err.to_string().contains("Downloads folder"));
+
+        assert_eq!(resolve_download_target(None, None, true).unwrap(), None);
+    }
+
+    #[test]
+    fn write_unique_file_in_directory_avoids_overwriting_existing_files() {
+        let dir = TempDir::new();
+        let first = write_unique_file_in_directory(dir.path(), "report.pdf", b"one").unwrap();
+        let second = write_unique_file_in_directory(dir.path(), "report.pdf", b"two").unwrap();
+        let third = write_unique_file_in_directory(dir.path(), "report.pdf", b"three").unwrap();
+
+        assert_eq!(first.file_name().unwrap(), "report.pdf");
+        assert_eq!(second.file_name().unwrap(), "report (1).pdf");
+        assert_eq!(third.file_name().unwrap(), "report (2).pdf");
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        assert_eq!(std::fs::read(&third).unwrap(), b"three");
+
+        let no_ext_first = write_unique_file_in_directory(dir.path(), "notes", b"a").unwrap();
+        let no_ext_second = write_unique_file_in_directory(dir.path(), "notes", b"b").unwrap();
+        assert_eq!(no_ext_first.file_name().unwrap(), "notes");
+        assert_eq!(no_ext_second.file_name().unwrap(), "notes (1)");
+    }
+
+    #[test]
+    fn database_persists_download_directory_and_prompt_setting() {
+        let dir = TempDir::new();
+        let db = Database::open(&dir.path().join("mail.db")).unwrap();
+
+        assert_eq!(db.download_directory().unwrap(), None);
+        assert!(db.download_prompt_each_time().unwrap());
+
+        db.set_download_directory(Some(" /Users/alice/Documents/Attachments "))
+            .unwrap();
+        assert_eq!(
+            db.download_directory().unwrap().as_deref(),
+            Some("/Users/alice/Documents/Attachments")
+        );
+
+        db.set_download_prompt_each_time(false).unwrap();
+        assert!(!db.download_prompt_each_time().unwrap());
+
+        db.set_download_directory(None).unwrap();
+        assert_eq!(db.download_directory().unwrap(), None);
+
+        db.set_download_prompt_each_time(true).unwrap();
+        assert!(db.download_prompt_each_time().unwrap());
+    }
 }

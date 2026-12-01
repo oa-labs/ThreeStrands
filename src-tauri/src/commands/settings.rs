@@ -4,7 +4,7 @@ use crate::models::{
     CreateSnippetRequest, CreateSplitInboxRequest, Snippet, SplitInbox, UpdateSnippetRequest,
     UpdateSplitInboxRequest,
 };
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
     kick_replicated_sync, record_synced_value, run_database_task, AppError, AppResult, AppState,
@@ -302,4 +302,75 @@ pub(crate) fn set_retention_days(days: Option<i64>, state: State<'_, AppState>) 
         &serde_json::json!({"days":days}),
         None,
     )
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadSettings {
+    pub custom_directory: Option<String>,
+    pub effective_directory: Option<String>,
+    pub prompt_each_time: bool,
+}
+
+fn read_download_settings(app: &AppHandle, state: &AppState) -> AppResult<DownloadSettings> {
+    let custom_directory = state.database.download_directory()?;
+    let prompt_each_time = state.database.download_prompt_each_time()?;
+    let os_download_dir = app.path().download_dir().ok();
+    let effective_directory = custom_directory
+        .clone()
+        .or_else(|| os_download_dir.map(|path| path.to_string_lossy().into_owned()));
+    Ok(DownloadSettings {
+        custom_directory,
+        effective_directory,
+        prompt_each_time,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn get_download_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<DownloadSettings> {
+    read_download_settings(&app, &state)
+}
+
+#[tauri::command]
+pub(crate) async fn choose_download_directory(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<DownloadSettings> {
+    let current = read_download_settings(&app, &state)?;
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Choose Downloads Folder");
+    if let Some(dir) = current
+        .effective_directory
+        .as_deref()
+        .map(std::path::Path::new)
+        .filter(|path| path.is_dir())
+    {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(folder) = dialog.pick_folder().await {
+        let chosen = folder.path().to_string_lossy().into_owned();
+        state.database.set_download_directory(Some(&chosen))?;
+    }
+    read_download_settings(&app, &state)
+}
+
+#[tauri::command]
+pub(crate) async fn reset_download_directory(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<DownloadSettings> {
+    state.database.set_download_directory(None)?;
+    read_download_settings(&app, &state)
+}
+
+#[tauri::command]
+pub(crate) async fn set_download_prompt_each_time(
+    prompt: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<DownloadSettings> {
+    state.database.set_download_prompt_each_time(prompt)?;
+    read_download_settings(&app, &state)
 }

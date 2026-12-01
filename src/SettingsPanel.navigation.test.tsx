@@ -45,6 +45,7 @@ describe("settings section navigation", () => {
             case "replicated_sync_protocol_reset_notice":
             case "ai_migrate_legacy_api_key": return false;
             case "replicated_sync_enrollment_status": return { state: "notStarted" };
+            case "get_download_settings": return { customDirectory: null, effectiveDirectory: "/Users/test/Downloads", promptEachTime: true };
             default: return 1;
           }
         }),
@@ -151,12 +152,19 @@ describe("settings section navigation", () => {
     expect(within(dialog).getByRole("region", { name: "Default Apps" })).toBeInTheDocument();
 
     fireEvent.keyDown(defaultAppsButton, { key: "ArrowDown" });
+    const downloadsButton = within(dialog).getByRole("button", { name: "Downloads" });
+    expect(downloadsButton).toHaveAttribute("aria-current", "true");
+    expect(downloadsButton).toHaveFocus();
+    expect(within(dialog).getByRole("region", { name: "Downloads" })).toBeInTheDocument();
+
+    fireEvent.keyDown(downloadsButton, { key: "ArrowDown" });
     const accountsButton = within(dialog).getByRole("button", { name: "Mail Accounts" });
     expect(accountsButton).toHaveAttribute("aria-current", "true");
     expect(accountsButton).toHaveFocus();
     expect(within(dialog).getByRole("region", { name: "Mail Accounts" })).toBeInTheDocument();
 
     fireEvent.keyDown(accountsButton, { key: "ArrowUp" });
+    fireEvent.keyDown(downloadsButton, { key: "ArrowUp" });
     fireEvent.keyDown(defaultAppsButton, { key: "ArrowUp" });
     expect(appearanceButton).toHaveAttribute("aria-current", "true");
     expect(appearanceButton).toHaveFocus();
@@ -181,9 +189,9 @@ describe("settings section navigation", () => {
     fireEvent.click(defaultApps);
     expect(defaultApps).toHaveFocus();
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-    const accounts = within(dialog).getByRole("button", { name: "Mail Accounts" });
-    expect(accounts).toHaveAttribute("aria-current", "true");
-    expect(accounts).toHaveFocus();
+    const downloads = within(dialog).getByRole("button", { name: "Downloads" });
+    expect(downloads).toHaveAttribute("aria-current", "true");
+    expect(downloads).toHaveFocus();
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     expect(defaultApps).toHaveAttribute("aria-current", "true");
     expect(defaultApps).toHaveFocus();
@@ -254,7 +262,7 @@ describe("settings section navigation", () => {
     const dialog = await openSettings();
     const nav = within(dialog).getByRole("navigation", { name: "Settings sections" });
     expect(within(nav).getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Appearance", "Default Apps",
+      "Appearance", "Default Apps", "Downloads",
       "Mail Accounts", "Calendar Accounts", "Organizations",
       "Reading & Triage", "Split Inboxes", "Muted Senders", "Signatures", "Snippets", "Writing Profile", "Notes",
       "Profiles", "Account Defaults", "Meeting Types",

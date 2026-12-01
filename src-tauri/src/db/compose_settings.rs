@@ -72,6 +72,66 @@ impl Database {
         validate_retention_days(days).map_err(DatabaseError::Validation)?;
         self.with_transaction(|transaction| write_retention_days(transaction, days))
     }
+
+    /// Custom downloads folder chosen on this device, or `None` to use the
+    /// operating system's default Downloads folder.
+    pub fn download_directory(&self) -> DbResult<Option<String>> {
+        self.with_connection(|c| {
+            let value: Option<String> = c
+                .query_row(
+                    "SELECT value FROM compose_settings WHERE key='download_directory'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(value.filter(|path| !path.trim().is_empty()))
+        })
+    }
+
+    pub fn set_download_directory(&self, path: Option<&str>) -> DbResult<()> {
+        let cleaned = path.map(str::trim).filter(|value| !value.is_empty());
+        self.with_connection(|c| {
+            match cleaned {
+                Some(value) => c.execute(
+                    "INSERT INTO compose_settings VALUES ('download_directory', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [value],
+                ),
+                None => c.execute(
+                    "DELETE FROM compose_settings WHERE key='download_directory'",
+                    [],
+                ),
+            }?;
+            Ok(())
+        })
+    }
+
+    /// Whether saving an attachment opens a Save dialog (`true`, the default)
+    /// or writes directly into the configured downloads folder (`false`).
+    pub fn download_prompt_each_time(&self) -> DbResult<bool> {
+        self.with_connection(|c| {
+            let value: Option<String> = c
+                .query_row(
+                    "SELECT value FROM compose_settings WHERE key='download_prompt_each_time'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(!matches!(value.as_deref(), Some("false" | "0")))
+        })
+    }
+
+    pub fn set_download_prompt_each_time(&self, prompt: bool) -> DbResult<()> {
+        let value = if prompt { "true" } else { "false" };
+        self.with_connection(|c| {
+            c.execute(
+                "INSERT INTO compose_settings VALUES ('download_prompt_each_time', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [value],
+            )?;
+            Ok(())
+        })
+    }
 }
 
 /// Stores the retention choice, `None` for Forever, and drops the new

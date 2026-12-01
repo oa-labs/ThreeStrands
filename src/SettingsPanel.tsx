@@ -13,6 +13,7 @@ import {
   Coffee,
   Check,
   Clock,
+  Download,
   History,
   Inbox,
   KeyRound,
@@ -34,6 +35,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Modal } from "./AppChrome";
 import { DefaultAppsSettings } from "./DefaultAppsSettings";
+import { DownloadsSettings } from "./DownloadsSettings";
 import type { Label, RecoveryStatus, SyncStatus } from "./domain";
 import type { SettingsImportResult } from "./userPreferences";
 import { queuePortablePreferences } from "./syncedPreferences";
@@ -94,6 +96,7 @@ const SETTINGS_GROUPS: SettingsGroup[] = ["General", "Accounts", "Workflow", "Av
 export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
   { id: "appearance", label: "Appearance", group: "General", description: "Choose how ThreeStrands looks and what it opens to.", keywords: "theme light dark accent color font size family email zoom magnification minimum email font size accessibility start startup launch open today backdrop sky sun moon evening", icon: Palette, autosaves: true },
   { id: "defaultApps", label: "Default Apps", group: "General", description: "Open email links and calendar invitations in ThreeStrands.", keywords: "mailto default email reader mail client ics calendar invitation handler macos windows linux", icon: AppWindow },
+  { id: "downloads", label: "Downloads", group: "General", description: "Choose where attachments are saved and whether to ask each time.", keywords: "downloads folder attachment save prompt ask directory path", icon: Download, autosaves: true },
   { id: "accounts", label: "Mail Accounts", group: "Accounts", description: "Connect mail accounts and manage their identity and order.", keywords: "gmail imap smtp sender name color reconnect disconnect", icon: Mail },
   { id: "calendarAccounts", label: "Calendar Accounts", group: "Accounts", description: "Connect calendars and choose which ones appear in the sidebar.", keywords: "google calendar connect selection", icon: CalendarDays },
   { id: "organizations", label: "Organizations", group: "Accounts", description: "Join an organization, link work accounts, and manage team setup and logos.", keywords: "workspace google oauth setup join code updates brand logo", icon: Building2 },
@@ -337,6 +340,7 @@ export function Settings({
           ) : null}
           {section === "appearance" ? <><StartupSettings /><TodayBackdropSettings /></> : null}
           {section === "defaultApps" ? <DefaultAppsSettings /> : null}
+          {section === "downloads" ? <DownloadsSettings /> : null}
           {section === "accounts" ? (
             <AccountsSettings
               authStatus={mailAccounts.authStatus}
