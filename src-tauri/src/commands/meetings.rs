@@ -55,11 +55,13 @@ pub(crate) async fn prepare_meeting_brief(
     provider: ai::AiProvider,
     model: String,
     endpoint: Option<String>,
+    custom_endpoint_id: Option<String>,
     reasoning: Option<ai::Reasoning>,
     control: Option<ai::requests::RequestControl>,
     state: State<'_, AppState>,
 ) -> AppResult<ai::MeetingPrepBrief> {
-    let api_key = ai::get_key()?.ok_or_else(|| AppError::from("No AI API key configured"))?;
+    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
+        .ok_or_else(|| AppError::from("No AI API key configured"))?;
     let database = state.database.clone();
     let reference_for_db = reference.clone();
     let (preview, prepared, snapshot) = run_database_task(move || {

@@ -230,10 +230,12 @@ pub(crate) async fn cloud_transcribe_recording(
     provider: ai::AiProvider,
     model: String,
     endpoint: Option<String>,
+    custom_endpoint_id: Option<String>,
     diarize: bool,
     state: State<'_, AppState>,
 ) -> AppResult<RecordingTranscript> {
-    let api_key = ai::get_key()?.ok_or_else(|| AppError::from("No AI API key configured"))?;
+    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
+        .ok_or_else(|| AppError::from("No AI API key configured"))?;
     let runtime = state.recording.clone();
     run_database_task(move || {
         runtime.cloud_transcribe_recording(
@@ -379,6 +381,7 @@ pub(crate) async fn summarize_recording(
     provider: ai::AiProvider,
     model: String,
     endpoint: Option<String>,
+    custom_endpoint_id: Option<String>,
     reasoning: Option<ai::Reasoning>,
     include_my_notes: Option<bool>,
     range: Option<ai::RecapTimeRange>,
@@ -386,7 +389,8 @@ pub(crate) async fn summarize_recording(
     control: Option<ai::requests::RequestControl>,
     state: State<'_, AppState>,
 ) -> AppResult<ai::MeetingRecap> {
-    let api_key = ai::get_key()?.ok_or_else(|| AppError::from("No AI API key configured"))?;
+    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
+        .ok_or_else(|| AppError::from("No AI API key configured"))?;
     let database = state.database.clone();
     let rec_id = id.clone();
     let include_notes = include_my_notes.unwrap_or(false);

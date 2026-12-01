@@ -110,6 +110,7 @@ pub struct RecordingSettings {
     pub cloud_transcription_provider: Option<AiProvider>,
     pub cloud_transcription_model: String,
     pub cloud_transcription_endpoint: Option<String>,
+    pub cloud_transcription_custom_endpoint_id: Option<String>,
     pub cloud_transcription_diarize: bool,
 }
 
@@ -138,6 +139,7 @@ impl Default for RecordingSettings {
             cloud_transcription_provider: None,
             cloud_transcription_model: policy::CLOUD_DEFAULT_MODEL_OPENROUTER.to_string(),
             cloud_transcription_endpoint: None,
+            cloud_transcription_custom_endpoint_id: None,
             cloud_transcription_diarize: true,
         }
     }

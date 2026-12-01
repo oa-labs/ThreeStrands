@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
-import { readAiEndpoint, readAiProvider } from "./aiSettings";
+import {
+  readAiCustomEndpointId,
+  readAiCustomEndpointsWithLegacy,
+  readAiEndpoint,
+  readAiProvider,
+} from "./aiSettings";
 import { Modal } from "./AppChrome";
 import { mailClient } from "./data/client";
 import type { MeetingRecording, RecordingSettings, RecordingTranscript } from "./domain";
@@ -57,9 +62,9 @@ export function TranscriptDialog({ recording, onClose, onDeleted }: { recording:
     setError(null);
     setStatusNote(null);
     const activeProvider = readAiProvider();
-    const provider = isCloudTranscriptionProvider(activeProvider)
-      ? activeProvider
-      : settings.cloudTranscriptionProvider;
+    const provider = settings.cloudTranscriptionProvider && isCloudTranscriptionProvider(settings.cloudTranscriptionProvider)
+      ? settings.cloudTranscriptionProvider
+      : (isCloudTranscriptionProvider(activeProvider) ? activeProvider : null);
     if (!provider || !isCloudTranscriptionProvider(provider)) {
       setError("Choose OpenRouter, OpenAI, Fireworks, or Custom Endpoint in AI settings first.");
       return;
@@ -69,18 +74,33 @@ export function TranscriptDialog({ recording, onClose, onDeleted }: { recording:
       setError("Set a cloud transcription model in Settings → Meeting Recording first.");
       return;
     }
+    const customEndpointId = provider === "custom"
+      ? (settings.cloudTranscriptionCustomEndpointId ?? readAiCustomEndpointId() ?? null)
+      : null;
+    const customEndpoint = customEndpointId
+      ? readAiCustomEndpointsWithLegacy().find((entry) => entry.id === customEndpointId)?.endpoint
+      : null;
     const endpoint = provider === "custom"
-      ? (readAiEndpoint().trim() || settings.cloudTranscriptionEndpoint || null)
+      ? (settings.cloudTranscriptionEndpoint || customEndpoint || readAiEndpoint().trim() || null)
       : null;
     setCloudBusy(true);
     try {
-      const updated = await mailClient.cloudTranscribeRecording(
-        recording.id,
-        provider,
-        model,
-        endpoint,
-        settings.cloudTranscriptionDiarize,
-      );
+      const updated = customEndpointId
+        ? await mailClient.cloudTranscribeRecording(
+            recording.id,
+            provider,
+            model,
+            endpoint,
+            settings.cloudTranscriptionDiarize,
+            customEndpointId,
+          )
+        : await mailClient.cloudTranscribeRecording(
+            recording.id,
+            provider,
+            model,
+            endpoint,
+            settings.cloudTranscriptionDiarize,
+          );
       setTranscript(updated);
       setStatusNote("Re-transcribed with cloud.");
     } catch (reason) {

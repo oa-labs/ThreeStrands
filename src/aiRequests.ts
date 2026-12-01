@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
-import { resolveAiPrice, type AiProvider } from "./aiSettings";
+import { readAiCustomEndpointId, resolveAiPrice, type AiProvider } from "./aiSettings";
 import { invokeWithPolicy, WAIT_FOR_NATIVE_COMPLETION } from "./invoke";
 
 export type AiRequestPolicy = { dailyBudgetUsd: number | null };
@@ -26,9 +26,15 @@ export async function invokeAi<T>(command: string, args: Record<string, unknown>
   const price = resolveAiPrice(args.provider as AiProvider, String(args.model ?? ""));
   const request = args.request as { threadId?: string; sourceMessageId?: string } | undefined;
   const target = owner ?? (args.threadId as string | undefined) ?? request?.threadId ?? request?.sourceMessageId ?? (args.id as string | undefined) ?? null;
+  const customEndpointId = args.provider === "custom" && args.customEndpointId === undefined
+    ? readAiCustomEndpointId()
+    : undefined;
+  const payload = customEndpointId
+    ? { ...args, customEndpointId, control: { requestId, price: price ?? null } }
+    : { ...args, control: { requestId, price: price ?? null } };
   pending = [...pending, { requestId, command, owner: target }]; publish();
   try {
-    return await invokeWithPolicy<T>(command, { ...args, control: { requestId, price: price ?? null } }, WAIT_FOR_NATIVE_COMPLETION);
+    return await invokeWithPolicy<T>(command, payload, WAIT_FOR_NATIVE_COMPLETION);
   } finally {
     pending = pending.filter((request) => request.requestId !== requestId); publish();
   }

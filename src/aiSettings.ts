@@ -13,6 +13,38 @@ export const AI_PROVIDERS = [
 
 export type AiProvider = (typeof AI_PROVIDERS)[number]["id"];
 
+/** A user-defined OpenAI-compatible endpoint with its own OS keychain API key. */
+export type AiCustomEndpoint = {
+  id: string;
+  name: string;
+  endpoint: string;
+};
+
+/** Built-in providers that can be configured independently in Settings → AI → Providers. */
+export const CONFIGURABLE_AI_PROVIDERS = AI_PROVIDERS.filter(
+  (entry): entry is Exclude<(typeof AI_PROVIDERS)[number], { id: "none" } | { id: "custom" }> =>
+    entry.id !== "none" && entry.id !== "custom",
+);
+
+/** Stable identifier for a provider's keychain slot (`openrouter`, `straitly`, `custom:<id>`). */
+export function aiProviderKeySlot(provider: AiProvider, customEndpointId?: string | null): string {
+  if (provider === "custom" && customEndpointId?.trim()) return `custom:${customEndpointId.trim()}`;
+  return provider;
+}
+
+/** Human-readable provider label, resolving a named custom endpoint when present. */
+export function aiProviderLabel(
+  provider: AiProvider,
+  customEndpointId?: string | null,
+  customEndpoints: readonly AiCustomEndpoint[] = readAiCustomEndpoints(),
+): string {
+  if (provider === "custom" && customEndpointId) {
+    const match = customEndpoints.find((entry) => entry.id === customEndpointId);
+    if (match?.name.trim()) return match.name.trim();
+  }
+  return AI_PROVIDERS.find((entry) => entry.id === provider)?.label ?? provider;
+}
+
 /** A model offered by a provider's catalog, from the `ai_list_models` command. */
 export type AiModelInfo = { id: string; label: string | null; price?: AiModelPrice | null };
 
@@ -184,7 +216,7 @@ export function readAiRequestConfig(action: string, use: AiModelUse): AiRequestC
   if (provider === "none") throw new Error(`Choose an AI provider in AI settings before ${action}.`);
   const model = resolveAiModelFor(provider, use, readAiModel(), readAiFastModel());
   if (!model) throw new Error(`Set a model in AI settings before ${action}.`);
-  const endpoint = provider === "custom" ? readAiEndpoint().trim() : null;
+  const endpoint = provider === "custom" ? resolveActiveCustomEndpointUrl() : null;
   if (provider === "custom" && !endpoint) throw new Error(`Set an endpoint URL in AI settings before ${action}.`);
   return { provider, model, endpoint, reasoning: aiReasoningFor(use, readAiFastModel()) };
 }
@@ -193,6 +225,8 @@ const PROVIDER_KEY = "threestrands.settings.ai.provider";
 const MODEL_KEY = "threestrands.settings.ai.model";
 const FAST_MODEL_KEY = "threestrands.settings.ai.fastModel";
 const ENDPOINT_KEY = "threestrands.settings.ai.endpoint";
+const CUSTOM_ENDPOINTS_KEY = "threestrands.settings.ai.customEndpoints";
+const CUSTOM_ENDPOINT_ID_KEY = "threestrands.settings.ai.customEndpointId";
 const FEATURES_KEY = "threestrands.settings.ai.features";
 const PRICES_KEY = "threestrands.settings.ai.prices";
 
@@ -261,6 +295,102 @@ export function saveAiEndpoint(value: string): void {
   } catch {
     // Ignored; see readAiEndpoint.
   }
+}
+
+const VALID_CUSTOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function readAiCustomEndpoints(): AiCustomEndpoint[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CUSTOM_ENDPOINTS_KEY) ?? "null") as unknown;
+    if (!Array.isArray(saved)) return [];
+    const seen = new Set<string>();
+    const result: AiCustomEndpoint[] = [];
+    for (const item of saved) {
+      if (!item || typeof item !== "object") continue;
+      const candidate = item as Partial<AiCustomEndpoint>;
+      const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+      const name = typeof candidate.name === "string" ? candidate.name.trim() : "";
+      const endpoint = typeof candidate.endpoint === "string" ? candidate.endpoint.trim() : "";
+      if (!VALID_CUSTOM_ID.test(id) || seen.has(id) || !endpoint) continue;
+      seen.add(id);
+      result.push({ id, name: name || "Custom Endpoint", endpoint });
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export function saveAiCustomEndpoints(endpoints: readonly AiCustomEndpoint[]): void {
+  try {
+    if (endpoints.length === 0) localStorage.removeItem(CUSTOM_ENDPOINTS_KEY);
+    else localStorage.setItem(CUSTOM_ENDPOINTS_KEY, JSON.stringify(endpoints));
+  } catch {
+    // Ignored; see readAiEndpoint.
+  }
+}
+
+export function readAiCustomEndpointId(): string | null {
+  try {
+    const saved = localStorage.getItem(CUSTOM_ENDPOINT_ID_KEY)?.trim() ?? "";
+    return VALID_CUSTOM_ID.test(saved) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAiCustomEndpointId(id: string | null): void {
+  try {
+    const trimmed = id?.trim() ?? "";
+    if (!trimmed) localStorage.removeItem(CUSTOM_ENDPOINT_ID_KEY);
+    else localStorage.setItem(CUSTOM_ENDPOINT_ID_KEY, trimmed);
+  } catch {
+    // Ignored; see readAiEndpoint.
+  }
+}
+
+/**
+ * Resolves the active custom endpoint URL from the selected custom endpoint
+ * record, falling back to the legacy single `aiEndpoint` value.
+ */
+export function resolveActiveCustomEndpointUrl(): string {
+  const id = readAiCustomEndpointId();
+  if (id) {
+    const found = readAiCustomEndpoints().find((entry) => entry.id === id);
+    if (found?.endpoint.trim()) return found.endpoint.trim();
+  }
+  return readAiEndpoint().trim();
+}
+
+/**
+ * Generates a unique, keychain-safe id for a new custom endpoint from its name.
+ */
+export function createAiCustomEndpointId(name: string, existing: readonly AiCustomEndpoint[]): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32) || "endpoint";
+  const taken = new Set(existing.map((entry) => entry.id));
+  if (!taken.has(base)) return base;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${base}-${i}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${base}-${Date.now()}`;
+}
+
+/**
+ * Returns saved custom endpoints, synthesizing a legacy entry if the user
+ * previously configured a single custom endpoint URL before multiple endpoints
+ * were supported.
+ */
+export function readAiCustomEndpointsWithLegacy(): AiCustomEndpoint[] {
+  const saved = readAiCustomEndpoints();
+  if (saved.length > 0) return saved;
+  const legacyUrl = readAiEndpoint().trim();
+  if (!legacyUrl) return [];
+  return [{ id: "default", name: "Custom Endpoint", endpoint: legacyUrl }];
 }
 
 export function readAiFeatures(): AiFeatureFlags {
@@ -386,40 +516,99 @@ function isTauri(): boolean {
   return "__TAURI_INTERNALS__" in window;
 }
 
-// The API key is a secret: it must never be written to localStorage or the mail
-// SQLite database. The Tauri build stores it in the OS keychain (see
-// src-tauri/src/ai.rs), the same way the Google OAuth token is stored. Outside
-// Tauri (browser preview, tests) it only ever lives in memory for the session.
-let demoKeyConfigured = false;
+// API keys are secrets: they must never be written to localStorage or the mail
+// SQLite database. The Tauri build stores one key per provider (or custom
+// endpoint) in the OS keychain (see src-tauri/src/ai/provider.rs). Outside
+// Tauri (browser preview, tests) they only ever live in memory for the session.
+const demoConfiguredKeys = new Set<string>();
+let legacyKeyMigrated = false;
 
-export async function isAiApiKeyConfigured(): Promise<boolean> {
-  if (!isTauri()) return demoKeyConfigured;
-  return invoke("ai_api_key_configured");
+export async function migrateLegacyAiApiKey(
+  provider: AiProvider = readAiProvider(),
+  customEndpointId: string | null = readAiCustomEndpointId(),
+): Promise<boolean> {
+  if (!isTauri() || provider === "none" || legacyKeyMigrated) return false;
+  legacyKeyMigrated = true;
+  try {
+    return await invoke<boolean>("ai_migrate_legacy_api_key", {
+      provider,
+      customEndpointId: provider === "custom" ? customEndpointId : null,
+    });
+  } catch {
+    legacyKeyMigrated = false;
+    return false;
+  }
 }
 
-export async function setAiApiKey(key: string): Promise<void> {
+export async function isAiApiKeyConfigured(
+  provider?: AiProvider,
+  customEndpointId?: string | null,
+): Promise<boolean> {
   if (!isTauri()) {
-    demoKeyConfigured = key.trim().length > 0;
+    if (!provider) return demoConfiguredKeys.size > 0;
+    return demoConfiguredKeys.has(aiProviderKeySlot(provider, customEndpointId))
+      || demoConfiguredKeys.has("default");
+  }
+  if (!provider) return invoke("ai_api_key_configured");
+  return invoke("ai_api_key_configured", {
+    provider,
+    customEndpointId: provider === "custom" ? (customEndpointId ?? null) : null,
+  });
+}
+
+export async function listConfiguredAiProviders(
+  customEndpointIds: readonly string[] = readAiCustomEndpoints().map((entry) => entry.id),
+): Promise<Set<string>> {
+  if (!isTauri()) return new Set(demoConfiguredKeys);
+  const result = await invoke<unknown>("ai_configured_providers", {
+    customEndpointIds: [...customEndpointIds],
+  });
+  return new Set(Array.isArray(result) ? (result as string[]) : []);
+}
+
+export async function setAiApiKey(
+  key: string,
+  provider?: AiProvider,
+  customEndpointId?: string | null,
+): Promise<void> {
+  const slot = provider ? aiProviderKeySlot(provider, customEndpointId) : "default";
+  if (!isTauri()) {
+    if (key.trim().length > 0) demoConfiguredKeys.add(slot);
+    else demoConfiguredKeys.delete(slot);
     return;
   }
-  await invoke("set_ai_api_key", { key });
+  if (!provider) {
+    await invoke("set_ai_api_key", { key });
+    return;
+  }
+  await invoke("set_ai_api_key", {
+    key,
+    provider,
+    customEndpointId: provider === "custom" ? (customEndpointId ?? null) : null,
+  });
 }
 
-export async function clearAiApiKey(): Promise<void> {
-  return setAiApiKey("");
+export async function clearAiApiKey(
+  provider?: AiProvider,
+  customEndpointId?: string | null,
+): Promise<void> {
+  return setAiApiKey("", provider, customEndpointId);
 }
 
 export async function testAiConnection(
   provider: AiProvider,
   model: string,
   endpoint: string,
+  customEndpointId?: string | null,
 ): Promise<void> {
   if (!isTauri()) return;
-  await invokeAi("ai_test_connection", {
+  const args: Record<string, unknown> = {
     provider,
     model,
     endpoint: endpoint.trim() || null,
-  });
+  };
+  if (provider === "custom" && customEndpointId) args.customEndpointId = customEndpointId;
+  await invokeAi("ai_test_connection", args);
 }
 
 /**
@@ -443,9 +632,14 @@ export function isLikelyChatModel(id: string): boolean {
  * (missing key, offline, rate limit) propagate so the panel can fall back to
  * free text with the reason shown.
  */
-export async function listAiModels(provider: AiProvider): Promise<AiModelInfo[]> {
+export async function listAiModels(
+  provider: AiProvider,
+  customEndpointId?: string | null,
+): Promise<AiModelInfo[]> {
   if (!isTauri() || provider === "none" || provider === "custom") return [];
-  const result = await invoke<unknown>("ai_list_models", { provider });
+  const args: Record<string, unknown> = { provider };
+  if (customEndpointId) args.customEndpointId = customEndpointId;
+  const result = await invoke<unknown>("ai_list_models", args);
   return Array.isArray(result) ? (result as AiModelInfo[]) : [];
 }
 

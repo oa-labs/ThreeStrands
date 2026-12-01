@@ -2045,6 +2045,8 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         // AI assistance
         commands::ai::ai_api_key_configured,
         commands::ai::set_ai_api_key,
+        commands::ai::ai_migrate_legacy_api_key,
+        commands::ai::ai_configured_providers,
         commands::ai::ai_test_connection,
         commands::ai::ai_list_models,
         commands::ai::ai_summarize_thread,

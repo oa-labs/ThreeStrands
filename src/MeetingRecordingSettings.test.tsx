@@ -615,9 +615,35 @@ describe("Transcription Model", () => {
     const onOpenAiSettings = vi.fn();
     try {
       setupTranscription(available, { ...defaults, cloudTranscriptionEnabled: true }, [model("fast"), model("accurate")], onOpenAiSettings);
-      const link = await screen.findByRole("button", { name: "AI Provider" });
+      const link = await screen.findByRole("button", { name: "AI Providers" });
       fireEvent.click(link);
       expect(onOpenAiSettings).toHaveBeenCalledOnce();
+    } finally {
+      localStorage.removeItem("threestrands.settings.ai.provider");
+    }
+  });
+
+  it("lets the user pick an independent Cloud Transcription provider while using another main LLM provider", async () => {
+    localStorage.setItem("threestrands.settings.ai.provider", "straitly");
+    try {
+      const { save } = setupTranscription(available, {
+        ...defaults,
+        cloudTranscriptionEnabled: true,
+        cloudTranscriptionDisclosureAcknowledged: true,
+        cloudTranscriptionProvider: null,
+        cloudTranscriptionModel: "",
+      });
+      const providerSelect = await screen.findByRole("combobox", { name: "Cloud Transcription Provider" });
+      fireEvent.change(providerSelect, { target: { value: "openrouter" } });
+      await waitFor(() => expect(save).toHaveBeenLastCalledWith({
+        ...defaults,
+        cloudTranscriptionEnabled: true,
+        cloudTranscriptionDisclosureAcknowledged: true,
+        cloudTranscriptionProvider: "openrouter",
+        cloudTranscriptionCustomEndpointId: null,
+        cloudTranscriptionEndpoint: null,
+        cloudTranscriptionModel: "microsoft/mai-transcribe-2",
+      }));
     } finally {
       localStorage.removeItem("threestrands.settings.ai.provider");
     }
@@ -644,7 +670,7 @@ describe("MeetingSummarySettings", () => {
     render(<MeetingSummarySettings aiConfigured={false} onOpenAiSettings={onOpenAiSettings} onChange={onChange} />);
 
     expect(screen.getByRole("note")).toHaveTextContent("Configure an AI provider");
-    fireEvent.click(screen.getByRole("button", { name: "AI Provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "AI Providers" }));
     expect(onOpenAiSettings).toHaveBeenCalledOnce();
 
     const toggle = await screen.findByRole("checkbox", { name: "Summarize with AI" });

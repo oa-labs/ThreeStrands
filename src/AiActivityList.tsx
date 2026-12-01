@@ -24,6 +24,10 @@ const FEATURE_LABELS: Record<string, string> = {
   reply: "Draft Reply",
   draft_review: "Draft Review",
   find_times: "Find Times",
+  meeting_prep: "Meeting Agenda",
+  meeting_recap: "Meeting Recap",
+  cloud_transcription: "Cloud Transcription",
+  connection: "Test Connection",
 };
 
 /** The name a feature id has in the app, such as "Brief" for `brief`. */
@@ -39,7 +43,7 @@ function providerLabel(provider: string): string {
  * The most recent requests sent to an AI provider: what each was for, which
  * conversation, how many messages, and how large. Email text is never kept.
  */
-export function AiActivityList() {
+export function AiActivityList({ initialShown = AI_ACTIVITY_SHOWN }: { initialShown?: number } = {}) {
   const [entries, setEntries] = useState<AiActivity[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
@@ -52,10 +56,10 @@ export function AiActivityList() {
     return () => { active = false; };
   }, []);
 
-  const shown = entries ? (showAll ? entries : entries.slice(0, AI_ACTIVITY_SHOWN)) : [];
+  const shown = entries ? (showAll ? entries : entries.slice(0, initialShown)) : [];
   return <section className="ai-activity" aria-label="AI activity">
-    <h3>Activity</h3>
-    <p className="settings-hint">What was sent to your AI provider recently. Only these details are kept on this device, never the email text.</p>
+    <h3>Recent Calls</h3>
+    <p className="settings-hint">What was sent to your AI providers recently. Only these details are kept on this device, never the email text.</p>
     {error ? <p className="form-error" role="alert">{error}</p> : null}
     {!entries && !error ? <p className="settings-hint">Loading activity…</p> : null}
     {entries && entries.length === 0 ? <p className="settings-hint">Nothing has been sent yet.</p> : null}
@@ -83,8 +87,8 @@ export function AiActivityList() {
         </tr>)}</tbody>
       </table>
     </div> : null}
-    {entries && entries.length > AI_ACTIVITY_SHOWN ? <button type="button" className="btn-link" onClick={() => setShowAll(!showAll)}>
-      {showAll ? "Show Fewer" : `Show ${entries.length - AI_ACTIVITY_SHOWN} More`}
+    {entries && entries.length > initialShown ? <button type="button" className="btn-link" onClick={() => setShowAll(!showAll)}>
+      {showAll ? "Show Fewer" : `Show ${entries.length - initialShown} More`}
     </button> : null}
   </section>;
 }

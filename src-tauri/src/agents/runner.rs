@@ -13,7 +13,7 @@ use super::analyzer::{analyze_candidate, analyze_digest_chunk, DigestGist};
 use super::candidates::{CandidateBatch, DeterministicProposal};
 use super::policy::*;
 use super::{AgentId, AiRunConfig, InboxAgentRun, InboxAgentRunUsage};
-use crate::ai::{get_key, AiProvider};
+use crate::ai::{get_key_for, AiProvider};
 use crate::db::Database;
 
 #[derive(Clone, Debug)]
@@ -101,11 +101,11 @@ impl Executor for ProductionExecutor {
                     .into(),
             );
         };
-        let api_key = get_key()
+        let api_key = get_key_for(ai_cfg.provider, ai_cfg.custom_endpoint_id.as_deref())
             .map_err(|e| format!("Could not read AI API key: {e}"))?
             .filter(|k| !k.trim().is_empty())
             .ok_or_else(|| {
-                "Save an AI API key in Settings → AI Provider before running Inbox Assistants."
+                "Save an AI API key in Settings → AI → Providers before running Inbox Assistants."
                     .to_string()
             })?;
 
@@ -193,7 +193,7 @@ async fn execute_digest(
     let ai_cfg =
         ai.filter(|cfg| !matches!(cfg.provider, AiProvider::None) && !cfg.model.trim().is_empty());
     if let (Some(ai_cfg), false) = (ai_cfg, batch.ai_candidates.is_empty()) {
-        match get_key() {
+        match get_key_for(ai_cfg.provider, ai_cfg.custom_endpoint_id.as_deref()) {
             Ok(Some(api_key)) if !api_key.trim().is_empty() => {
                 let current_date = DateTime::<Utc>::from_timestamp(now, 0)
                     .unwrap_or_else(Utc::now)

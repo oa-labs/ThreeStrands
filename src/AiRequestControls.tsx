@@ -15,7 +15,13 @@ export function AiCancelButton({ command, owner, label, className = "btn btn-sm 
   }}>{label ?? `Cancel AI Request${matching.length > 1 ? "s" : ""}`}</button>{error ? <p role="alert" className="form-error">{error}</p> : null}</>;
 }
 
-export function AiRequestControls() {
+export function AiRequestControls({
+  showBudget = true,
+  showActivity = true,
+}: {
+  showBudget?: boolean;
+  showActivity?: boolean;
+} = {}) {
   const [snapshot, setSnapshot] = useState<AiRequestSnapshot | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [budget, setBudget] = useState("");
@@ -29,7 +35,7 @@ export function AiRequestControls() {
       if (loading) return;
       loading = true;
       try {
-        const next = await aiRequestSnapshot(historyOpen);
+        const next = await aiRequestSnapshot(showActivity && historyOpen);
         if (active) { setSnapshot(next); if (first.current) { setBudget(next.policy.dailyBudgetUsd?.toString() ?? ""); first.current = false; } }
       } catch (reason) { if (active) setError(errorMessage(reason)); }
       finally { loading = false; }
@@ -37,13 +43,15 @@ export function AiRequestControls() {
     void refresh();
     const timer = setInterval(() => void refresh(), 1000);
     return () => { active = false; clearInterval(timer); };
-  }, [historyOpen]);
-  return <section className="settings-section ai-request-controls" aria-label="AI request controls">
-    <h3>Request Controls</h3>
-    <p id={hint} className="settings-hint">A daily estimated spending limit for this device. Enter model prices under Usage first. Each request reserves its full output allowance; failed or cancelled requests keep their reservation when billing is unknown. Your provider’s bill can differ.</p>
+  }, [historyOpen, showActivity]);
+  return <section className="settings-section ai-request-controls" aria-label={showBudget ? "AI request controls" : "AI request provenance"}>
+    {showBudget ? <>
+      <h3>Request Controls</h3>
+      <p id={hint} className="settings-hint">A daily estimated spending limit for this device. Enter model prices below first. Each request reserves its full output allowance; failed or cancelled requests keep their reservation when billing is unknown. Your provider’s bill can differ.</p>
+    </> : null}
     {error ? <p role="alert" className="form-error">{error}</p> : null}
-    {!snapshot && error ? <details><summary>Recover AI Controls</summary><p>Recovery preserves the unreadable file and resets the budget and history. Today's unknown spending reservations will be lost.</p><button type="button" className="btn" onClick={() => void recoverAiRequests().then(() => aiRequestSnapshot(historyOpen)).then((next) => {setSnapshot(next);setError("");setBudget("");}).catch((reason: unknown) => setError(errorMessage(reason)))}>Reset Controls and Unknown Reservations</button></details> : null}
-    <div className="ai-budget-row">
+    {!snapshot && error ? <details><summary>Recover AI Controls</summary><p>Recovery preserves the unreadable file and resets the budget and history. Today's unknown spending reservations will be lost.</p><button type="button" className="btn" onClick={() => void recoverAiRequests().then(() => aiRequestSnapshot(showActivity && historyOpen)).then((next) => {setSnapshot(next);setError("");setBudget("");}).catch((reason: unknown) => setError(errorMessage(reason)))}>Reset Controls and Unknown Reservations</button></details> : null}
+    {showBudget ? <div className="ai-budget-row">
       <label className="settings-field">Daily AI Budget (USD)
         <input type="number" min="0.01" step="0.01" aria-describedby={hint} value={budget} onChange={(event) => setBudget(event.target.value)} placeholder="No limit" />
       </label>
@@ -51,18 +59,23 @@ export function AiRequestControls() {
         const dailyBudgetUsd = budget.trim() === "" ? null : Number(budget);
         if (dailyBudgetUsd !== null && (!Number.isFinite(dailyBudgetUsd) || dailyBudgetUsd <= 0)) { setError("Enter a positive daily AI budget, or leave it blank."); return; }
         setError("");
-        void setAiRequestPolicy({ dailyBudgetUsd }).then(() => aiRequestSnapshot(historyOpen)).then(setSnapshot).catch((reason: unknown) => setError(errorMessage(reason)));
+        void setAiRequestPolicy({ dailyBudgetUsd }).then(() => aiRequestSnapshot(showActivity && historyOpen)).then(setSnapshot).catch((reason: unknown) => setError(errorMessage(reason)));
       }}>Save Budget</button>
-    </div>
+    </div> : null}
     {snapshot ? <>
-      <p className="settings-hint">{formatUsd(snapshot.chargedUsd)} charged or reserved today; unpriced requests are not included. Up to {snapshot.maxConcurrent} requests run at once; at most {snapshot.maxPending} can be running or waiting.</p>
-      {snapshot.active.map((request) => <p key={request.requestId}>{aiActivityFeatureLabel(request.feature)} <button type="button" className="btn btn-sm" onClick={() => void cancelAiRequest(request.requestId).catch((reason: unknown) => setError(errorMessage(reason)))}>Cancel Request</button></p>)}
-      <details className="settings-disclosure ai-request-history" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}><summary>Request Provenance</summary>
-        <div className="settings-disclosure-body">
-          <p className="settings-hint">Kept on this device for 30 days, up to 500 attempts and 8 MB. Source references and fingerprints are retained; email text, instructions, profiles, and provider replies are not.</p>
-          {historyOpen ? snapshot.records.length ? <ul>{snapshot.records.slice(0, 20).map((record) => <ProvenanceEntry key={record.attemptId} record={record} />)}</ul> : <p className="settings-hint">No requests recorded yet.</p> : null}
-        </div>
-      </details>
+      {showBudget ? <p className="settings-hint">{formatUsd(snapshot.chargedUsd)} charged or reserved today; unpriced requests are not included. Up to {snapshot.maxConcurrent} requests run at once; at most {snapshot.maxPending} can be running or waiting.</p> : null}
+      {showActivity ? <>
+        {Array.isArray(snapshot.active) && snapshot.active.length > 0 ? <div>
+          <h3>Active Requests</h3>
+          {snapshot.active.map((request) => <p key={request.requestId}>{aiActivityFeatureLabel(request.feature)} <button type="button" className="btn btn-sm" onClick={() => void cancelAiRequest(request.requestId).catch((reason: unknown) => setError(errorMessage(reason)))}>Cancel Request</button></p>)}
+        </div> : null}
+        <details className="settings-disclosure ai-request-history" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}><summary>Request Provenance</summary>
+          <div className="settings-disclosure-body">
+            <p className="settings-hint">Kept on this device for 30 days, up to 500 attempts and 8 MB. Source references and fingerprints are retained; email text, instructions, profiles, and provider replies are not.</p>
+            {historyOpen ? Array.isArray(snapshot.records) && snapshot.records.length ? <ul>{snapshot.records.slice(0, 20).map((record) => <ProvenanceEntry key={record.attemptId} record={record} />)}</ul> : <p className="settings-hint">No requests recorded yet.</p> : null}
+          </div>
+        </details>
+      </> : null}
     </> : null}
   </section>;
 }

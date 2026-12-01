@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { readAiEndpoint, readAiProvider } from "./aiSettings";
+import {
+  aiProviderKeySlot,
+  listConfiguredAiProviders,
+  readAiCustomEndpointId,
+  readAiCustomEndpointsWithLegacy,
+  readAiEndpoint,
+  readAiProvider,
+  type AiProvider,
+} from "./aiSettings";
 import { mailClient } from "./data/client";
 import type { AudioInputDevice, KeepAudio, RecordingCapabilities, RecordingSettings, RecordingsUsage, TranscriptionModelName, TranscriptionModelStatus, TrayNextMeetingTitle, VocabularySuggestion } from "./domain";
 import { errorMessage } from "./errors";
@@ -437,6 +445,8 @@ export function MeetingTranscriptionSettings({ capabilities, onOpenAiSettings }:
   const [selectedSuggestions, setSelectedSuggestions] = useState<string[]>([]);
   const [confirmingCloud, setConfirmingCloud] = useState(false);
   const [cloudModelDraft, setCloudModelDraft] = useState("");
+  const [configuredAiProviders, setConfiguredAiProviders] = useState<Set<string> | null>(null);
+  const customEndpoints = readAiCustomEndpointsWithLegacy();
   const cloudModelPendingRef = useRef<string | null>(null);
   const changeRef = useRef(change);
   changeRef.current = change;
@@ -444,8 +454,17 @@ export function MeetingTranscriptionSettings({ capabilities, onOpenAiSettings }:
   const radioGroupName = useId();
   const ids = {
     model: useId(), language: useId(), languageControl: useId(), during: useId(), vocab: useId(),
-    cloud: useId(), cloudModel: useId(), cloudModelControl: useId(), cloudDiarize: useId(), cloudDefault: useId(),
+    cloud: useId(), cloudProvider: useId(), cloudProviderControl: useId(), cloudModel: useId(), cloudModelControl: useId(), cloudDiarize: useId(), cloudDefault: useId(),
   };
+
+  useEffect(() => {
+    let active = true;
+    const idsList = readAiCustomEndpointsWithLegacy().map((entry) => entry.id);
+    void listConfiguredAiProviders(idsList).then((found) => {
+      if (active) setConfiguredAiProviders(found);
+    });
+    return () => { active = false; };
+  }, []);
 
   const storedCloudModel = settings?.cloudTranscriptionModel ?? "";
   useEffect(() => {
@@ -551,7 +570,9 @@ export function MeetingTranscriptionSettings({ capabilities, onOpenAiSettings }:
     const activeProvider = readAiProvider();
     const provider = settings.cloudTranscriptionProvider ?? (isCloudTranscriptionProvider(activeProvider) ? activeProvider : null);
     const model = settings.cloudTranscriptionModel.trim() || defaultCloudTranscriptionModel(provider ?? "openrouter") || "microsoft/mai-transcribe-2";
-    const endpoint = settings.cloudTranscriptionEndpoint ?? (activeProvider === "custom" ? readAiEndpoint().trim() || null : null);
+    const customId = settings.cloudTranscriptionCustomEndpointId
+      ?? (provider === "custom" ? readAiCustomEndpointId() : null);
+    const endpoint = settings.cloudTranscriptionEndpoint ?? (provider === "custom" ? readAiEndpoint().trim() || null : null);
     setConfirmingCloud(false);
     cloudModelPendingRef.current = null;
     await runCloudSave(() => change({
@@ -560,6 +581,7 @@ export function MeetingTranscriptionSettings({ capabilities, onOpenAiSettings }:
       cloudTranscriptionProvider: provider,
       cloudTranscriptionModel: model,
       cloudTranscriptionEndpoint: endpoint,
+      ...(customId ? { cloudTranscriptionCustomEndpointId: customId } : {}),
     }));
   };
 
@@ -574,8 +596,21 @@ export function MeetingTranscriptionSettings({ capabilities, onOpenAiSettings }:
   const displayedLanguage = languageLocked ? "en" : (settings?.transcriptionLanguage ?? "");
   const vocabCount = settings?.customVocabulary.length ?? 0;
   const atVocabLimit = vocabCount >= CUSTOM_VOCAB_MAX_TERMS;
-  const providerConfigured = isCloudTranscriptionProvider(readAiProvider())
-    || Boolean(settings?.cloudTranscriptionProvider && isCloudTranscriptionProvider(settings.cloudTranscriptionProvider));
+  const effectiveCloudProvider: AiProvider | null =
+    (settings?.cloudTranscriptionProvider && isCloudTranscriptionProvider(settings.cloudTranscriptionProvider))
+      ? settings.cloudTranscriptionProvider
+      : (isCloudTranscriptionProvider(readAiProvider()) ? readAiProvider() : null);
+  const effectiveCloudCustomId = effectiveCloudProvider === "custom"
+    ? (settings?.cloudTranscriptionCustomEndpointId ?? readAiCustomEndpointId() ?? customEndpoints[0]?.id ?? null)
+    : null;
+  const cloudProviderSelectValue = effectiveCloudProvider === "custom" && effectiveCloudCustomId
+    ? `custom:${effectiveCloudCustomId}`
+    : (effectiveCloudProvider ?? "");
+  const providerConfigured = Boolean(effectiveCloudProvider);
+  const cloudProviderHasKey = effectiveCloudProvider && configuredAiProviders
+    ? configuredAiProviders.has(aiProviderKeySlot(effectiveCloudProvider, effectiveCloudCustomId))
+      || (effectiveCloudProvider === "custom" && effectiveCloudCustomId === "default" && configuredAiProviders.has("custom"))
+    : true;
 
   const switchPromptTarget = speechAnalyzerAvailable
     ? "Whisper Accurate or Apple On-Device"
@@ -886,9 +921,59 @@ export function MeetingTranscriptionSettings({ capabilities, onOpenAiSettings }:
           {!providerConfigured ? (
             <p className="settings-inline-note" role="note">
               Configure OpenRouter, OpenAI, Fireworks, or Custom Endpoint in AI settings to use Cloud Transcription.
-              {onOpenAiSettings ? <> <button type="button" className="btn-link" onClick={onOpenAiSettings}>AI Provider</button></> : null}
+              {onOpenAiSettings ? <> <button type="button" className="btn-link" onClick={onOpenAiSettings}>AI Providers</button></> : null}
+            </p>
+          ) : !cloudProviderHasKey ? (
+            <p className="settings-inline-note" role="status">
+              Save an API key for the selected Cloud Transcription provider in AI → Providers.
+              {onOpenAiSettings ? <> <button type="button" className="btn-link" onClick={onOpenAiSettings}>AI Providers</button></> : null}
             </p>
           ) : null}
+          <div className="settings-item">
+            <div className="settings-item-control">
+              <label htmlFor={ids.cloudProviderControl}>Cloud Transcription Provider</label>
+              <select
+                id={ids.cloudProviderControl}
+                value={cloudProviderSelectValue}
+                disabled={savingCloud}
+                aria-describedby={ids.cloudProvider}
+                onChange={(event) => {
+                  const raw = event.target.value;
+                  if (!raw) return;
+                  const nextProvider: AiProvider = raw.startsWith("custom:") ? "custom" : (raw as AiProvider);
+                  const nextCustomId = raw.startsWith("custom:") ? raw.slice("custom:".length) : null;
+                  const matchedCustom = nextCustomId ? customEndpoints.find((entry) => entry.id === nextCustomId) : null;
+                  const nextEndpoint = nextProvider === "custom" ? ((matchedCustom?.endpoint ?? readAiEndpoint().trim()) || null) : null;
+                  const previousDefault = effectiveCloudProvider ? defaultCloudTranscriptionModel(effectiveCloudProvider) : "";
+                  const currentModel = cloudModelDraft.trim();
+                  const nextDefaultModel = defaultCloudTranscriptionModel(nextProvider);
+                  const shouldUpdateModel = (!currentModel || currentModel === previousDefault) && Boolean(nextDefaultModel);
+                  const nextModel = shouldUpdateModel ? nextDefaultModel : settings.cloudTranscriptionModel;
+                  if (shouldUpdateModel) {
+                    setCloudModelDraft(nextModel);
+                    cloudModelPendingRef.current = null;
+                  }
+                  void runCloudSave(() => change({
+                    cloudTranscriptionProvider: nextProvider,
+                    cloudTranscriptionCustomEndpointId: nextCustomId,
+                    cloudTranscriptionEndpoint: nextEndpoint,
+                    cloudTranscriptionModel: nextModel,
+                  }));
+                }}
+              >
+                {!cloudProviderSelectValue ? <option value="">Choose a provider…</option> : null}
+                <option value="openrouter">OpenRouter</option>
+                <option value="openai">OpenAI</option>
+                <option value="fireworks">Fireworks</option>
+                {customEndpoints.map((entry) => (
+                  <option key={entry.id} value={`custom:${entry.id}`}>{entry.name}</option>
+                ))}
+              </select>
+            </div>
+            <p className="settings-hint" id={ids.cloudProvider}>
+              Independent of your default chat provider—for example, keep Straitly for email while using OpenRouter for MAI-Transcribe-2.
+            </p>
+          </div>
           <div className="settings-item">
             <div className="settings-item-control">
               <label htmlFor={ids.cloudModelControl}>Cloud Transcription Model</label>
@@ -990,7 +1075,7 @@ export function MeetingSummarySettings({ aiConfigured = true, onOpenAiSettings, 
       {aiConfigured ? null : (
         <p className="settings-hint" role="note">
           Configure an AI provider to summarize recorded meetings.
-          {onOpenAiSettings ? <> <button type="button" className="btn-link" onClick={onOpenAiSettings}>AI Provider</button></> : null}
+          {onOpenAiSettings ? <> <button type="button" className="btn-link" onClick={onOpenAiSettings}>AI Providers</button></> : null}
         </p>
       )}
       <label className="settings-switch">

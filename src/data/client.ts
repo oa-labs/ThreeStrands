@@ -546,6 +546,7 @@ export interface MailClient extends CorrespondenceClient {
     model: string,
     endpoint: string | null,
     diarize: boolean,
+    customEndpointId?: string | null,
   ): Promise<RecordingTranscript>;
   latestTranscribedRecording(): Promise<MeetingRecording | null>;
   recordingReviewContext(id: string): Promise<RecordingReviewContext>;
@@ -994,8 +995,10 @@ export const tauriClient: MailClient = {
   transcribeRecording: (id) => complete("transcribe_recording", { id }),
   recordingTranscript: (id) => read("recording_transcript", { id }),
   suggestRecordingVocabulary: () => read("suggest_recording_vocabulary"),
-  cloudTranscribeRecording: (id, provider, model, endpoint, diarize) =>
-    complete("cloud_transcribe_recording", { id, provider, model, endpoint, diarize }),
+  cloudTranscribeRecording: (id, provider, model, endpoint, diarize, customEndpointId) =>
+    complete("cloud_transcribe_recording", customEndpointId
+      ? { id, provider, model, endpoint, diarize, customEndpointId }
+      : { id, provider, model, endpoint, diarize }),
   latestTranscribedRecording: () => read("latest_transcribed_recording"),
   recordingReviewContext: (id) => read("recording_review_context", { id }),
   summarizeRecording: (id, provider, model, endpoint, reasoning = "default", includeMyNotes = false, range = null, summaryInstructions = null) =>

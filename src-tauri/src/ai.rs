@@ -43,7 +43,8 @@ pub use meeting_recap::{
     RecapTranscriptSegment,
 };
 pub use provider::{
-    configured, get_key, list_models, set, test_connection, AiProvider, ModelInfo, Reasoning,
+    configured, configured_for, get_key_for, list_models, migrate_legacy_key, set, set_for,
+    test_connection, AiProvider, ModelInfo, Reasoning,
 };
 pub use usage::{
     set_usage_recorder, with_purpose, with_purpose_recorded, with_usage_tap, RequestPurpose,

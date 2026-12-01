@@ -199,6 +199,7 @@ export function createDemoRecordings(options: {
       _model: string,
       _endpoint: string | null,
       diarize: boolean,
+      _customEndpointId?: string | null,
     ): Promise<RecordingTranscript> {
       const recording = recordings.find((candidate) => candidate.id === id);
       if (!recording || !audio.has(id)) throw new Error("This recording has no audio to transcribe.");

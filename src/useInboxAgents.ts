@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { mailClient } from "./data/client";
-import { readAiEndpoint, readAiFastModel, readAiModel, readAiProvider, resolveAiModel } from "./aiSettings";
+import {
+  readAiCustomEndpointId,
+  readAiFastModel,
+  readAiModel,
+  readAiProvider,
+  resolveActiveCustomEndpointUrl,
+  resolveAiModel,
+} from "./aiSettings";
 import type {
   AiRunConfig,
   InboxAgentId,
@@ -18,14 +25,16 @@ export function readCurrentAiRunConfig(): AiRunConfig | null {
   if (provider === "none") return null;
   const model = resolveAiModel(provider, readAiModel());
   if (!model) return null;
-  const endpoint = provider === "custom" ? readAiEndpoint().trim() : null;
+  const endpoint = provider === "custom" ? resolveActiveCustomEndpointUrl() : null;
   if (provider === "custom" && !endpoint) return null;
+  const customEndpointId = provider === "custom" ? readAiCustomEndpointId() : null;
   const fastModel = readAiFastModel().trim() || null;
   return {
     provider,
     model,
     fastModel,
     endpoint,
+    ...(customEndpointId ? { customEndpointId } : {}),
     reasoning: fastModel ? "off" : "default",
   };
 }

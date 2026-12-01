@@ -779,6 +779,7 @@ mod tests {
             model: "test-model".into(),
             fast_model: None,
             endpoint: Some(endpoint),
+            custom_endpoint_id: None,
             reasoning: Reasoning::Default,
         };
         let candidate = sample_candidate();
@@ -926,6 +927,7 @@ mod tests {
             model: "test-model".into(),
             fast_model: None,
             endpoint: Some(endpoint),
+            custom_endpoint_id: None,
             reasoning: Reasoning::Default,
         };
         let result = analyze_candidate(

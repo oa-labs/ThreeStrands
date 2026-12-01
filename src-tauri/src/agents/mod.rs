@@ -188,6 +188,8 @@ pub(crate) struct AiRunConfig {
     pub fast_model: Option<String>,
     pub endpoint: Option<String>,
     #[serde(default)]
+    pub custom_endpoint_id: Option<String>,
+    #[serde(default)]
     pub reasoning: Reasoning,
 }
 

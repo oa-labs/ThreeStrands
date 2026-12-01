@@ -3242,6 +3242,15 @@ input.sync-join-code[aria-invalid="true"] { height: var(--control-h); border-col
 .ai-model-list-status { display: flex; flex-direction: column; gap: var(--space-1); }
 .ai-model-list-status .btn-link { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--space-1); }
 .ai-connection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2-5); }
+.ai-provider-list { display: grid; gap: var(--space-2); width: 100%; }
+.ai-provider-card { display: grid; gap: var(--space-3); width: 100%; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: transparent; }
+.ai-provider-card-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.ai-provider-card-title { display: grid; gap: var(--space-0-5); min-width: 0; }
+.ai-provider-card-title strong { color: var(--text); font-size: var(--text-body); }
+.ai-provider-card-title .settings-hint { margin: 0; overflow-wrap: anywhere; }
+.ai-provider-card-actions { display: flex; align-items: center; gap: var(--space-2-5); flex-wrap: wrap; }
+.ai-provider-card-body { display: grid; gap: var(--space-2-5); padding-top: var(--space-2-5); border-top: 1px solid var(--border); }
+.ai-custom-endpoint-form { display: grid; gap: var(--space-2-5); }
 /* Label-left form rows: a fixed label column keeps every control in a section
    aligned, and .settings-field-detail indents hints and secondary controls
    under the control they belong to. */
