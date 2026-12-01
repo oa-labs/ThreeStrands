@@ -897,6 +897,46 @@ fn add_search_thread(database: &Database, id: &str, date: &str, body: &str) {
 }
 
 #[test]
+fn participant_prefix_search_prioritizes_recent_sent_mail() {
+    let database = database();
+    // One outgoing message and older incoming threads, including ones with
+    // repeated body hits and one that only mentions the contact in the body.
+    let contact = "Quinn Silva <qsilva@example.test>";
+    for (id, age, body_hits) in [
+        ("latest-sent", 26, 0),
+        ("recent-reply", 34, 12),
+        ("older-reply", 43, 5),
+        ("early-reply", 50, 2),
+        ("body-only", 33, 12),
+    ] {
+        let body = format!(
+            "Checking the inventory forecast. {}",
+            "qsilva ".repeat(body_hits)
+        );
+        let mut mail = message(&format!("{id}-message"), id, &days_ago(age), &body);
+        let mut thread = Vec::new();
+        match id {
+            "latest-sent" => {
+                mail.to = vec![contact.into()];
+                mail.labels = vec!["SENT".into()];
+                thread.push(message("first-message", id, &days_ago(52), "Checking in."));
+            }
+            "body-only" => (),
+            _ => mail.from = contact.into(),
+        }
+        thread.push(mail);
+        database.upsert_thread("default", &thread).unwrap();
+    }
+
+    let direct = ["latest-sent", "recent-reply", "older-reply", "early-reply"];
+    assert_eq!(search_provider_ids(&database, "Quinn Sil"), direct);
+    let expected = [direct.as_slice(), &["body-only"]].concat();
+    for query in ["qsil", "qsil in:inbox subject:Subject"] {
+        assert_eq!(search_provider_ids(&database, query), expected, "{query}");
+    }
+}
+
+#[test]
 fn search_results_rank_high_relevance_over_modest_recency() {
     let database = database();
     // The older thread (11 days apart) repeats the term many times, so its

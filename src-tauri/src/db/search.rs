@@ -17,7 +17,7 @@ use rusqlite::{params, types::Value, OptionalExtension};
 type IndexedMessageRow = (String, String, String, Option<(Vec<String>, Vec<String>)>);
 
 /// Age, in days, at which a thread's relevance counts for half as much as an
-/// identical match received right now. A MATCH query orders by
+/// identical match received right now. The relevance score is
 /// `rank / (1 + age_days / RECENCY_HALF_WEIGHT_DAYS)`: FTS5 `rank` is bm25, so
 /// it is negative and more negative means more relevant. Dividing by a factor
 /// that is 1 for fresh mail and grows with age pulls older threads toward 0,
@@ -26,11 +26,18 @@ type IndexedMessageRow = (String, String, String, Option<(Vec<String>, Vec<Strin
 /// `last_received_at` counts as the Julian epoch (very old).
 const RECENCY_HALF_WEIGHT_DAYS: f64 = 270.0;
 
-/// The ORDER BY terms for MATCH queries. The constant is formatted in; it is
-/// not user input.
+/// A full match in the sender/recipient column sorts ahead of matches that
+/// need other fields. Order these participant matches by the latest message
+/// (including sent replies), then use age-weighted BM25 for other matches.
+/// Both MATCH expressions reuse the same bound FTS query.
 fn match_order_by() -> String {
     format!(
-        "rank / (1.0 + MAX(0.0, julianday('now') - COALESCE(julianday(t.last_received_at), 0.0)) / {RECENCY_HALF_WEIGHT_DAYS:?}), t.last_received_at DESC, t.id"
+        "CASE WHEN s.rowid IN (
+             SELECT rowid FROM thread_search
+             WHERE thread_search MATCH 'participants : (' || :fts || ')'
+         ) THEN NULL
+         ELSE rank / (1.0 + MAX(0.0, julianday('now') - COALESCE(julianday(t.last_received_at), 0.0)) / {RECENCY_HALF_WEIGHT_DAYS:?})
+         END NULLS FIRST, julianday(t.last_message_at) DESC, t.id"
     )
 }
 
@@ -43,9 +50,8 @@ impl Database {
     /// `label:`/`in:`) and no `Raw` term takes the OPERATOR-AWARE structured
     /// path ([`Self::structured_search_threads`]); every other query — free
     /// text only, and anything with unmodelled syntax (negation, `OR`,
-    /// parentheses, an empty `label:`/`in:`) — takes the unchanged legacy FTS
-    /// path below, byte-identical to before. The decision is the pure
-    /// [`LocalSearchPlan`] in `search_query.rs`.
+    /// parentheses, an empty `label:`/`in:`) — takes the legacy FTS
+    /// path below. [`LocalSearchPlan`] makes that decision.
     pub fn search_threads(
         &self,
         request: &SearchThreadsRequest,
@@ -62,9 +68,8 @@ impl Database {
         }
     }
 
-    /// The pre-run-2a local search: hand the raw query string to `fts_query`
-    /// and MATCH it against `thread_search`. Unchanged — a legacy query
-    /// produces the same SQL and the same results as before run 2a.
+    /// Hand the raw query string to `fts_query` and MATCH it against
+    /// `thread_search`.
     fn legacy_search_threads(
         &self,
         request: &SearchThreadsRequest,
@@ -101,7 +106,7 @@ impl Database {
                         snippet(thread_search, -1, '\u{1}', '\u{2}', '…', 12) AS match_snippet
                  FROM thread_search s
                  JOIN threads t ON t.id = s.thread_id
-                 WHERE thread_search MATCH ?1 {archived_filter} {account_filter}
+                 WHERE thread_search MATCH :fts {archived_filter} {account_filter}
                  ORDER BY {order_by}
                  LIMIT ?2 OFFSET ?3"
             );
@@ -140,8 +145,7 @@ impl Database {
             let limit = request.limit.unwrap_or(50).min(200) as i64;
             let offset = request.offset.unwrap_or(0) as i64;
 
-            // Bound parameters, in the order the `?N` placeholders below are
-            // appended. Everything user-controlled is a parameter.
+            // Bound parameters, in order of first appearance in the SQL.
             let mut binds: Vec<Value> = Vec::new();
             let mut predicates: Vec<String> = Vec::new();
 
@@ -157,7 +161,7 @@ impl Database {
                     return Ok(Vec::new());
                 }
                 binds.push(Value::Text(fts.clone()));
-                predicates.push("thread_search MATCH ?".to_string());
+                predicates.push("thread_search MATCH :fts".to_string());
             }
 
             for term in &plan.terms {
@@ -194,9 +198,8 @@ impl Database {
             // When MATCH is used, read from the FTS table joined to `threads`
             // exactly as the legacy path does: `snippet()` and `rank` only work
             // inside the MATCH query itself, so a correlated subquery cannot
-            // supply them. With MATCH, order by recency-weighted relevance (see
-            // `match_order_by`), then recency, then a deterministic `t.id`. With no
-            // MATCH there is no rank and no snippet, so order on recency then
+            // supply them. With MATCH, use the legacy ranking. With no MATCH
+            // there is no rank and no snippet, so order on recency then
             // `t.id`, and return NULL.
             let (from_clause, snippet_select, order_by) = if uses_match {
                 (
@@ -212,16 +215,14 @@ impl Database {
                 )
             };
 
-            // Rewrite the sequential `?` placeholders into positional `?N` so
-            // the bind order is explicit and the limit/offset tail is stable.
             let where_clause = predicates.join(" AND ");
-            let sql = number_placeholders(&format!(
+            let sql = format!(
                 "SELECT {THREAD_COLUMNS}, {snippet_select}
                  FROM {from_clause}
                  WHERE {where_clause}
                  {order_by}
                  LIMIT ? OFFSET ?"
-            ));
+            );
             binds.push(Value::Integer(limit));
             binds.push(Value::Integer(offset));
 
@@ -559,28 +560,6 @@ fn system_location_predicate(value: &str) -> Option<String> {
         "anywhere" => Some("1 = 1".to_string()),
         _ => None,
     }
-}
-
-/// Rewrites sequential anonymous `?` placeholders into positional `?1`, `?2`,
-/// … left to right. The structured query is assembled from a variable number
-/// of predicate fragments, so numbering them after assembly keeps each bound
-/// value tied to its position without the fragments having to know their own
-/// index. There are no literal `?` characters in the generated SQL other than
-/// placeholders (user text is bound, never inlined), so a plain left-to-right
-/// rewrite is unambiguous.
-fn number_placeholders(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len() + 16);
-    let mut index = 0u32;
-    for ch in sql.chars() {
-        if ch == '?' {
-            index += 1;
-            out.push('?');
-            out.push_str(&index.to_string());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 /// Builds an FTS5 MATCH expression, ANDing together every unquoted word and
