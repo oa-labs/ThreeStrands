@@ -26,7 +26,8 @@
 //! saved note content, the same on every synced device. One the user moved
 //! under the meeting's line still counts.
 use crate::meeting_excerpt::{
-    self, fence_run, indent, is_list_item, item_end, lines, MeetingBlockKind,
+    self, child_indent, fence_run, heading_end, heading_level, indent, is_list_item, item_end,
+    lines, MeetingBlockKind,
 };
 use crate::meeting_policy::{MAX_FOLLOW_THROUGH_ITEMS, MAX_FOLLOW_THROUGH_ITEM_CHARS};
 use crate::note_entities::{self, NoteReference};
@@ -148,13 +149,49 @@ fn is_date(value: &str) -> bool {
     value.len() == 10 && chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
 }
 
-/// Whether `line` is a follow-through section's first line.
+fn strip_trailing_note_markers(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_end();
+        if let Some(before) = trimmed.strip_suffix(" -->") {
+            if let Some(start) = before.rfind("<!-- threestrands-") {
+                let tag = &before[start..];
+                if (tag.starts_with("<!-- threestrands-task:")
+                    || tag.starts_with("<!-- threestrands-plan:"))
+                    && !before[..start].ends_with('\\')
+                {
+                    s = &before[..start];
+                    continue;
+                }
+            }
+        }
+        return trimmed;
+    }
+}
+
+/// Whether `line` starts a follow-through section (either a list item or an ATX heading).
 pub fn is_section_line(line: &str) -> bool {
-    is_list_item(line)
-        && line
-            .trim_end()
+    (is_list_item(line) || heading_level(line).is_some())
+        && strip_trailing_note_markers(line)
             .strip_suffix(FOLLOW_THROUGH_MARKER)
             .is_some_and(|before| !before.ends_with('\\'))
+}
+
+fn is_labeled_follow_through_item(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let after_marker = if let Some(r) = rest
+        .strip_prefix("- ")
+        .or_else(|| rest.strip_prefix("* "))
+        .or_else(|| rest.strip_prefix("+ "))
+    {
+        r
+    } else {
+        let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || !matches!(rest.as_bytes().get(digits), Some(b'.' | b')')) {
+            return false;
+        }
+        rest[digits + 1..].trim_start_matches([' ', '\t'])
+    };
+    after_marker.trim_start().starts_with(FOLLOW_THROUGH_LABEL)
 }
 
 /// The date written after the label, if any.
@@ -203,7 +240,46 @@ pub fn sections(
             {
                 continue;
             }
-            if let Some(end) = item_end(&all, at) {
+            let end = if let Some(level) = heading_level(line.text) {
+                heading_end(&all, at, level)
+            } else if at == first || is_labeled_follow_through_item(line.text) {
+                item_end(&all, at)
+            } else {
+                // Direct-child follow-through nested under a meeting bullet:
+                // runs through the end of the meeting block or until the next
+                // sibling follow-through marker inside the same block.
+                let marker_indent = indent(line.text);
+                let mut end = line.end();
+                let mut inner_fence: Option<(u8, usize)> = None;
+                for next in &all[at + 1..] {
+                    if next.start >= block.end {
+                        break;
+                    }
+                    if let Some((mark, size)) = inner_fence {
+                        if let Some((ch, run, trailing)) = fence_run(next.text) {
+                            if ch == mark && run >= size && !trailing {
+                                inner_fence = None;
+                            }
+                        }
+                        end = next.end();
+                        continue;
+                    }
+                    if next.text.trim().is_empty() {
+                        continue;
+                    }
+                    if let Some((mark, run, _)) = fence_run(next.text) {
+                        inner_fence = Some((mark, run));
+                        end = next.end();
+                        continue;
+                    }
+                    if is_section_line(next.text) && indent(next.text) <= marker_indent {
+                        break;
+                    }
+                    end = next.end();
+                }
+                inner_fence.is_none().then_some(end)
+            };
+            if let Some(end) = end {
                 out.push(FollowThroughSection {
                     date: section_date(line.text),
                     start: line.start,
@@ -252,9 +328,21 @@ fn sanitize_summary_line(raw: &str) -> String {
     }
 }
 
-fn checked_summary(raw: Option<&str>) -> Result<Vec<String>, String> {
+fn strip_wrapping_bold(line: &str) -> Option<&str> {
+    let inner = line.strip_prefix("**")?.strip_suffix("**")?;
+    if inner.is_empty()
+        || inner.contains("**")
+        || inner.starts_with(char::is_whitespace)
+        || inner.ends_with(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(inner)
+}
+
+fn validate_summary_lines(raw: Option<&str>) -> Result<Option<(bool, Vec<String>)>, String> {
     let Some(raw) = raw else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let normalized = raw.replace("\r\n", "\n");
     let non_empty: Vec<&str> = normalized
@@ -263,7 +351,7 @@ fn checked_summary(raw: Option<&str>) -> Result<Vec<String>, String> {
         .filter(|line| !line.is_empty())
         .collect();
     if non_empty.is_empty() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let is_structured = normalized.contains('\n')
         || non_empty[0].starts_with("- ")
@@ -282,7 +370,7 @@ fn checked_summary(raw: Option<&str>) -> Result<Vec<String>, String> {
                 "Shorten the summary to {MAX_RECAP_SUMMARY_WORDS} words or fewer."
             ));
         }
-        return Ok(vec![format!("  - Summary: {}", escape_inline(&text))]);
+        return Ok(Some((false, vec![text])));
     }
 
     let cleaned_lines: Vec<String> = non_empty.iter().map(|line| collapse(line)).collect();
@@ -312,6 +400,19 @@ fn checked_summary(raw: Option<&str>) -> Result<Vec<String>, String> {
             "Shorten the summary to {MAX_RECAP_SUMMARY_WORDS} words or fewer."
         ));
     }
+    Ok(Some((true, cleaned_lines)))
+}
+
+fn checked_summary_indented(raw: Option<&str>, base_indent: &str) -> Result<Vec<String>, String> {
+    let Some((is_structured, cleaned_lines)) = validate_summary_lines(raw)? else {
+        return Ok(Vec::new());
+    };
+    if !is_structured {
+        return Ok(vec![format!(
+            "{base_indent}- Summary: {}",
+            escape_inline(&cleaned_lines[0])
+        )]);
+    }
 
     let mut out = Vec::new();
     let mut has_parent = false;
@@ -326,9 +427,9 @@ fn checked_summary(raw: Option<&str>) -> Result<Vec<String>, String> {
                 continue;
             }
             if has_parent {
-                out.push(format!("    - {safe}"));
+                out.push(format!("{base_indent}  - {safe}"));
             } else {
-                out.push(format!("  - {safe}"));
+                out.push(format!("{base_indent}- {safe}"));
             }
         } else {
             let safe = sanitize_summary_line(line);
@@ -340,11 +441,75 @@ fn checked_summary(raw: Option<&str>) -> Result<Vec<String>, String> {
                 && !line.starts_with("Summary:")
                 && !line.starts_with("Overview:")
             {
-                out.push(format!("  - **Overview:** {safe}"));
+                out.push(format!("{base_indent}- **Overview:** {safe}"));
             } else {
-                out.push(format!("  - {safe}"));
+                out.push(format!("{base_indent}- {safe}"));
             }
             has_parent = true;
+        }
+    }
+    Ok(out)
+}
+
+fn checked_summary_headings(raw: Option<&str>) -> Result<Vec<String>, String> {
+    let Some((is_structured, cleaned_lines)) = validate_summary_lines(raw)? else {
+        return Ok(Vec::new());
+    };
+    if !is_structured {
+        return Ok(vec![escape_inline(&cleaned_lines[0])]);
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let mut last_was_bullet = false;
+    for (index, line) in cleaned_lines.iter().enumerate() {
+        let bullet_body = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("• "));
+        if let Some(body) = bullet_body {
+            let safe = sanitize_summary_line(body);
+            if safe.is_empty() {
+                continue;
+            }
+            if !out.is_empty() && !last_was_bullet {
+                out.push(String::new());
+            }
+            out.push(format!("- {safe}"));
+            last_was_bullet = true;
+        } else if let Some(heading) = strip_wrapping_bold(line) {
+            let safe = escape_inline(heading);
+            if safe.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push(format!("### {safe}"));
+            last_was_bullet = false;
+        } else if index == 0
+            || line.starts_with("**Overview:**")
+            || line.starts_with("Overview:")
+            || line.starts_with("Summary:")
+        {
+            let safe = sanitize_summary_line(line);
+            if safe.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push(safe);
+            last_was_bullet = false;
+        } else {
+            let safe = escape_inline(line);
+            if safe.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push(format!("### {safe}"));
+            last_was_bullet = false;
         }
     }
     Ok(out)
@@ -373,38 +538,77 @@ fn append_section_chunk(body: &str, section: &str) -> String {
     }
 }
 
-fn render_grouped_items(items: &[FollowThroughItem]) -> Result<Vec<String>, String> {
+fn render_grouped_items_indented(
+    items: &[FollowThroughItem],
+    base_indent: &str,
+) -> Result<Vec<String>, String> {
     let lines = item_lines(items)?;
     let mut decisions = Vec::new();
     let mut actions = Vec::new();
     let mut questions = Vec::new();
     for (item, line) in items.iter().zip(lines) {
+        let indented = format!("{base_indent}  - {line}");
         match item {
-            FollowThroughItem::Decision { .. } => decisions.push(format!("  - {line}")),
-            FollowThroughItem::Question { .. } => questions.push(format!("  - {line}")),
+            FollowThroughItem::Decision { .. } => decisions.push(indented),
+            FollowThroughItem::Question { .. } => questions.push(indented),
             FollowThroughItem::Task { .. }
             | FollowThroughItem::Checklist { .. }
             | FollowThroughItem::Action { .. }
-            | FollowThroughItem::Link { .. } => actions.push(format!("  - {line}")),
+            | FollowThroughItem::Link { .. } => actions.push(indented),
         }
     }
     let mut out = Vec::new();
     if !decisions.is_empty() {
-        out.push("  - **Decisions**".into());
+        out.push(format!("{base_indent}- **Decisions**"));
         out.extend(decisions);
     }
     if !actions.is_empty() {
-        out.push("  - **Actions**".into());
+        out.push(format!("{base_indent}- **Actions**"));
         out.extend(actions);
     }
     if !questions.is_empty() {
-        out.push("  - **Open Questions**".into());
+        out.push(format!("{base_indent}- **Open Questions**"));
         out.extend(questions);
     }
     Ok(out)
 }
 
-fn render_section_lines(
+fn render_section_lines_indented(
+    summary: Option<&str>,
+    items: &[FollowThroughItem],
+    transcript: Option<(&str, &str)>,
+    base_indent: &str,
+) -> Result<Vec<String>, String> {
+    if items.len() > MAX_FOLLOW_THROUGH_ITEMS {
+        return Err(format!(
+            "Save at most {MAX_FOLLOW_THROUGH_ITEMS} decisions and actions at a time."
+        ));
+    }
+    let mut rendered = checked_summary_indented(summary, base_indent)?;
+    let has_summary = !rendered.is_empty();
+    if !items.is_empty() {
+        if has_summary {
+            rendered.extend(render_grouped_items_indented(items, base_indent)?);
+        } else {
+            rendered.extend(
+                item_lines(items)?
+                    .into_iter()
+                    .map(|line| format!("{base_indent}- {line}")),
+            );
+        }
+    }
+    if let Some((label, href)) = transcript {
+        let name = collapse(label);
+        let safe_label = escape_inline(if name.is_empty() { "Transcript" } else { &name });
+        rendered.push(format!("{base_indent}- Transcript: [{safe_label}]({href})"));
+    }
+    if rendered.is_empty() {
+        return Err("Add a decision or an action to save.".into());
+    }
+    Ok(rendered)
+}
+
+fn render_heading_section_body(
     summary: Option<&str>,
     items: &[FollowThroughItem],
     transcript: Option<(&str, &str)>,
@@ -414,41 +618,66 @@ fn render_section_lines(
             "Save at most {MAX_FOLLOW_THROUGH_ITEMS} decisions and actions at a time."
         ));
     }
-    let mut rendered = checked_summary(summary)?;
-    let has_summary = !rendered.is_empty();
+    let mut out = checked_summary_headings(summary)?;
+    let has_summary = !out.is_empty();
     if !items.is_empty() {
+        let lines = item_lines(items)?;
         if has_summary {
-            rendered.extend(render_grouped_items(items)?);
+            let mut decisions = Vec::new();
+            let mut actions = Vec::new();
+            let mut questions = Vec::new();
+            for (item, line) in items.iter().zip(lines) {
+                let bullet = format!("- {line}");
+                match item {
+                    FollowThroughItem::Decision { .. } => decisions.push(bullet),
+                    FollowThroughItem::Question { .. } => questions.push(bullet),
+                    FollowThroughItem::Task { .. }
+                    | FollowThroughItem::Checklist { .. }
+                    | FollowThroughItem::Action { .. }
+                    | FollowThroughItem::Link { .. } => actions.push(bullet),
+                }
+            }
+            for (heading, group) in [
+                ("### Decisions", decisions),
+                ("### Actions", actions),
+                ("### Open Questions", questions),
+            ] {
+                if !group.is_empty() {
+                    if !out.is_empty() {
+                        out.push(String::new());
+                    }
+                    out.push(heading.into());
+                    out.push(String::new());
+                    out.extend(group);
+                }
+            }
         } else {
-            rendered.extend(
-                item_lines(items)?
-                    .into_iter()
-                    .map(|line| format!("  - {line}")),
-            );
+            out.extend(lines.into_iter().map(|line| format!("- {line}")));
         }
     }
     if let Some((label, href)) = transcript {
         let name = collapse(label);
         let safe_label = escape_inline(if name.is_empty() { "Transcript" } else { &name });
-        rendered.push(format!("  - Transcript: [{safe_label}]({href})"));
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.push(format!("Transcript: [{safe_label}]({href})"));
     }
-    if rendered.is_empty() {
+    if out.is_empty() {
         return Err("Add a decision or an action to save.".into());
     }
-    Ok(rendered)
+    Ok(out)
 }
 
-/// `body` with a follow-through section for `occurrence`, dated `date`,
-/// as a top-level list item linking the occurrence by `name`, with an
-/// optional recap summary and transcript attachment link. It goes after
-/// the last top-level meeting block of this occurrence (its meeting line, or
-/// an earlier follow-through), else after the top-level item holding a
-/// nested meeting line, else at the end of the note. Refuses a note whose
-/// end is inside a code block that never closes.
+/// `body` with a follow-through section for `occurrence`, dated `date`.
 ///
-/// The section is always top-level, with its items one level in: the note
-/// parser reads a list item indented four or more columns after a sibling
-/// at that depth as code, so deeper items would lose their tasks and links.
+/// When `body` already contains a list-item meeting line for `occurrence`
+/// (such as in a daily note), the follow-through items are nested directly
+/// under that meeting bullet with `FOLLOW_THROUGH_MARKER` on the first
+/// inserted line. Otherwise (such as in a dedicated or backlinked meeting
+/// note), it appends a `## Follow-through …` heading section with `###`
+/// subheadings and top-level bullets. Refuses a note whose end is inside a
+/// code block that never closes.
 pub fn insert_with_extras(
     note: &str,
     body: &str,
@@ -462,44 +691,36 @@ pub fn insert_with_extras(
     if !is_date(date) {
         return Err("Invalid date".into());
     }
-    let rendered = render_section_lines(summary, items, transcript)?;
-    let name = collapse(name);
-    let label = escape_inline(if name.is_empty() { "Meeting" } else { &name });
-    let mut section = format!(
-        "- {FOLLOW_THROUGH_LABEL} {date}: [{label}]({}) {FOLLOW_THROUGH_MARKER}",
-        occurrence.href()?
-    );
-    for line in &rendered {
-        section.push_str(&format!("\n{line}"));
-    }
-    let all = lines(body);
     let blocks: Vec<_> = meeting_excerpt::occurrence_blocks(note, body, occurrence)?
         .into_iter()
         .filter(|block| block.kind == MeetingBlockKind::Excerpt)
         .collect();
-    let position = |block_start: usize| all.iter().position(|line| line.start == block_start);
-    let after_top_level = blocks
-        .iter()
-        .rev()
-        .find(|block| position(block.start).is_some_and(|at| indent(all[at].text) == 0))
-        .map(|block| block.end)
-        .or_else(|| {
-            // A nested meeting line: after the top-level item holding it.
-            let block = blocks.first()?;
-            let at = position(block.start)?;
-            let top = (0..at)
-                .rev()
-                .find(|&index| is_list_item(all[index].text) && indent(all[index].text) == 0)?;
-            item_end(&all, top).filter(|end| *end >= block.end)
-        });
-    let (at, chunk) = match after_top_level {
-        Some(end) => (end, format!("\n{section}")),
-        None => {
-            if note_entities::parse(note, body)?.unclosed_fence {
-                return Err("This note has a code block that never closes. Open it before saving follow-through.".into());
-            }
-            (body.len(), append_section_chunk(body, &section))
+    let meeting_bullet = blocks.iter().find(|block| {
+        let first_line = body[block.start..].split('\n').next().unwrap_or_default();
+        is_list_item(first_line) && !is_section_line(first_line)
+    });
+    let (at, chunk) = if let Some(block) = meeting_bullet {
+        let base_indent = child_indent(body, block.start)?;
+        let mut rendered = render_section_lines_indented(summary, items, transcript, &base_indent)?;
+        rendered[0].push(' ');
+        rendered[0].push_str(FOLLOW_THROUGH_MARKER);
+        (block.end, format!("\n{}", rendered.join("\n")))
+    } else {
+        if note_entities::parse(note, body)?.unclosed_fence {
+            return Err(
+                "This note has a code block that never closes. Open it before saving follow-through."
+                    .into(),
+            );
         }
+        let body_lines = render_heading_section_body(summary, items, transcript)?;
+        let name = collapse(name);
+        let label = escape_inline(if name.is_empty() { "Meeting" } else { &name });
+        let header = format!(
+            "## {FOLLOW_THROUGH_LABEL} {date}: [{label}]({}) {FOLLOW_THROUGH_MARKER}",
+            occurrence.href()?
+        );
+        let section = format!("{header}\n\n{}", body_lines.join("\n"));
+        (body.len(), append_section_chunk(body, &section))
     };
     let next = format!("{}{chunk}{}", &body[..at], &body[at..]);
     // The new text must read back as exactly one more section of this
@@ -539,7 +760,7 @@ fn adhoc_section_text(
     items: &[FollowThroughItem],
     transcript: Option<(&str, &str)>,
 ) -> Result<String, String> {
-    let rendered = render_section_lines(summary, items, transcript)?;
+    let rendered = render_section_lines_indented(summary, items, transcript, "  ")?;
     let time = format_adhoc_time(time_label);
     let name = collapse(name);
     let label = escape_inline(if name.is_empty() { "Meeting" } else { &name });
@@ -551,6 +772,24 @@ fn adhoc_section_text(
         section.push_str(&format!("\n{line}"));
     }
     Ok(section)
+}
+
+fn adhoc_heading_section_text(
+    time_label: &str,
+    name: &str,
+    summary: Option<&str>,
+    items: &[FollowThroughItem],
+    transcript: Option<(&str, &str)>,
+) -> Result<String, String> {
+    let body_lines = render_heading_section_body(summary, items, transcript)?;
+    let time = format_adhoc_time(time_label);
+    let name = collapse(name);
+    let label = escape_inline(if name.is_empty() { "Meeting" } else { &name });
+    Ok(format!(
+        "## {} for {label} {FOLLOW_THROUGH_MARKER}\n\n{}",
+        escape_inline(&time),
+        body_lines.join("\n")
+    ))
 }
 
 /// Inserts an ad-hoc recording's follow-through section under `## Meetings` in a
@@ -616,7 +855,7 @@ pub fn insert_adhoc_in_note(
     if !is_date(date) {
         return Err("Invalid date".into());
     }
-    let section = adhoc_section_text(time_label, name, summary, items, transcript)?;
+    let section = adhoc_heading_section_text(time_label, name, summary, items, transcript)?;
     if note_entities::parse(note, body)?.unclosed_fence {
         return Err(
             "This note has a code block that never closes. Open it before saving follow-through."
@@ -1000,10 +1239,10 @@ mod tests {
         assert!(!inserted.body.contains("## Meetings"));
         assert!(inserted
             .body
-            .starts_with("Existing notes.\n\n---\n\n- 2:15 PM for Design Review"));
-        assert!(inserted.body.contains(
-            "  - Summary: Aligned on tokens.\n  - **Decisions**\n  - Decision: Keep dark contrast"
-        ));
+            .starts_with("Existing notes.\n\n---\n\n## 2:15 PM for Design Review"));
+        assert!(inserted
+            .body
+            .contains("Aligned on tokens.\n\n### Decisions\n\n- Decision: Keep dark contrast"));
         let mut undone = inserted.body.clone();
         undone.replace_range(inserted.start..inserted.end, "");
         assert_eq!(undone, "Existing notes.");

@@ -97,6 +97,75 @@ pub(crate) fn fence_run(line: &str) -> Option<(u8, usize, bool)> {
     (run >= 3).then(|| (mark, run, !text[run..].trim().is_empty()))
 }
 
+pub(crate) fn heading_level(line: &str) -> Option<usize> {
+    if indent(line) > 3 {
+        return None;
+    }
+    let rest = line.trim_start_matches([' ', '\t']);
+    let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    match rest.as_bytes().get(hashes) {
+        None | Some(b' ' | b'\t') => Some(hashes),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_thematic_break(line: &str) -> bool {
+    if indent(line) > 3 {
+        return false;
+    }
+    let trimmed = line.trim();
+    let Some(first) = trimmed.bytes().next() else {
+        return false;
+    };
+    if !matches!(first, b'-' | b'*' | b'_') {
+        return false;
+    }
+    let mut count = 0;
+    for b in trimmed.bytes() {
+        if b == first {
+            count += 1;
+        } else if !matches!(b, b' ' | b'\t') {
+            return false;
+        }
+    }
+    count >= 3
+}
+
+/// The end of the heading section starting on line `at` with ATX heading
+/// `level`, or `None` when a nested fence never closes. Ends before the next
+/// heading of the same or higher level, or a top-level thematic break.
+pub(crate) fn heading_end(lines: &[Line<'_>], at: usize, level: usize) -> Option<usize> {
+    let mut end = lines[at].end();
+    let mut fence: Option<(u8, usize)> = None;
+    for line in &lines[at + 1..] {
+        if let Some((mark, size)) = fence {
+            if let Some((ch, run, trailing)) = fence_run(line.text) {
+                if ch == mark && run >= size && !trailing {
+                    fence = None;
+                }
+            }
+            end = line.end();
+            continue;
+        }
+        if line.text.trim().is_empty() {
+            continue;
+        }
+        if heading_level(line.text).is_some_and(|next| next <= level)
+            || is_thematic_break(line.text)
+        {
+            break;
+        }
+        if let Some((mark, run, _)) = fence_run(line.text) {
+            fence = Some((mark, run));
+        }
+        end = line.end();
+    }
+    fence.is_none().then_some(end)
+}
+
 /// The end of the block of the list item on line `at`, or `None` when a
 /// nested fence never closes and the block can't be bounded.
 pub(crate) fn item_end(lines: &[Line<'_>], at: usize) -> Option<usize> {
@@ -157,10 +226,14 @@ pub fn meeting_blocks(
         };
         let line = &lines[at];
         let quoted = line.text.trim_start_matches([' ', '\t']).starts_with('>');
-        let block = match (!quoted && is_list_item(line.text))
-            .then(|| item_end(&lines, at))
-            .flatten()
-        {
+        let end = if !quoted && is_list_item(line.text) {
+            item_end(&lines, at)
+        } else if !quoted {
+            heading_level(line.text).and_then(|level| heading_end(&lines, at, level))
+        } else {
+            None
+        };
+        let block = match end {
             Some(end) => MeetingBlock {
                 kind: MeetingBlockKind::Excerpt,
                 start: line.start,
@@ -243,7 +316,10 @@ pub fn insert_prep_task(
 ) -> Result<PrepInsert, String> {
     let Some(block) = occurrence_blocks(note, body, occurrence)?
         .into_iter()
-        .find(|block| block.kind == MeetingBlockKind::Excerpt)
+        .find(|block| {
+            block.kind == MeetingBlockKind::Excerpt
+                && is_list_item(body[block.start..].split('\n').next().unwrap_or_default())
+        })
     else {
         return Ok(PrepInsert::NoMeetingLine);
     };

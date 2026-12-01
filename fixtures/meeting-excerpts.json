@@ -197,6 +197,16 @@
           "text": "- [9:30am]({A}) for Sync\n  - Last line"
         }
       ]
+    },
+    {
+      "name": "a heading-based section ends before the next same-level heading or horizontal rule",
+      "body": "## Follow-through 2026-11-16: [Sync]({A})\n\nOverview.\n\n### Decisions\n\n- Ship\n\n---\n\n## Follow-through 2026-11-09: [Sync]({B})\n\n- Old\n",
+      "blocks": [
+        {
+          "kind": "excerpt",
+          "text": "## Follow-through 2026-11-16: [Sync]({A})\n\nOverview.\n\n### Decisions\n\n- Ship"
+        }
+      ]
     }
   ],
   "prep": [

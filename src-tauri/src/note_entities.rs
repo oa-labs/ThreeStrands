@@ -237,7 +237,7 @@ pub fn parse(note: &str, body: &str) -> Result<ParsedNote, String> {
     let mut occurrence: HashMap<String, usize> = HashMap::new();
     let mut used = HashSet::new();
     let mut offset = 0;
-    let mut list_indent: Option<usize> = None;
+    let mut list_stack: Vec<usize> = Vec::new();
     for piece in body.split_inclusive('\n') {
         let line = piece.trim_end_matches(['\r', '\n']);
         let text = line.trim_start_matches([' ', '\t']);
@@ -254,10 +254,13 @@ pub fn parse(note: &str, body: &str) -> Result<ParsedNote, String> {
         let mark = text.as_bytes().first().copied().unwrap_or(0);
         let run = text.bytes().take_while(|b| *b == mark).count();
         let inside = fence.is_some();
-        if matches!(mark, b'`' | b'~')
-            && run >= 3
-            && (fence.is_some() || indent <= 3 || list_indent.is_some_and(|parent| indent > parent))
-        {
+        if !inside && !text.is_empty() && !text.starts_with('>') {
+            while list_stack.last().is_some_and(|&col| indent < col) {
+                list_stack.pop();
+            }
+        }
+        let base_col = list_stack.last().copied().unwrap_or(0);
+        if matches!(mark, b'`' | b'~') && run >= 3 && (fence.is_some() || indent < base_col + 4) {
             match fence {
                 None => fence = Some((mark, run)),
                 Some((ch, n)) if ch == mark && run >= n && text[run..].trim().is_empty() => {
@@ -274,7 +277,7 @@ pub fn parse(note: &str, body: &str) -> Result<ParsedNote, String> {
         }
         let quoted = text.starts_with('>');
         if quoted {
-            list_indent = None;
+            list_stack.clear();
             let mut content = text;
             while let Some(rest) = content.strip_prefix('>') {
                 content = rest.strip_prefix(' ').unwrap_or(rest);
@@ -300,16 +303,20 @@ pub fn parse(note: &str, body: &str) -> Result<ParsedNote, String> {
             quote_fence = None;
         }
         let prefix = list_prefix(line);
-        let standalone_code = indent >= 4 && list_indent.is_none_or(|parent| indent <= parent);
-        if !text.is_empty() && indent == 0 && prefix.is_none() {
-            list_indent = None;
-        }
+        let standalone_code = indent >= base_col + 4;
         if standalone_code {
             offset += piece.len();
             continue;
         }
-        if prefix.is_some() {
-            list_indent = Some(indent);
+        if let Some(at) = prefix {
+            let content_col = line[..at].chars().fold(0, |column, ch| {
+                if ch == '\t' {
+                    column + 4 - column % 4
+                } else {
+                    column + 1
+                }
+            });
+            list_stack.push(content_col);
         }
         if !html_comment && !quoted {
             if let Some(at) = prefix {
@@ -828,5 +835,31 @@ mod tests {
         }
         assert!(!parse("n", "```\ncode\n~~~\n```\n").unwrap().unclosed_fence);
         assert!(parse("n", "~~~\ncode\n").unwrap().unclosed_fence);
+    }
+
+    #[test]
+    fn nested_four_space_sibling_tasks_and_links_are_parsed_while_standalone_code_stays_inert() {
+        let task_ref = NoteReference {
+            version: 1,
+            kind: "task".into(),
+            id: "task-1".into(),
+            account: None,
+            calendar: None,
+            note: None,
+            contact: None,
+            series: None,
+        };
+        let href = task_ref.href().unwrap();
+        let body = format!(
+            "- Meeting\n  - **Actions**\n    - ( ) First action\n    - [ ] Second checklist\n    - [Third link]({href})\n    - ( ) Fourth action\n\nProse\n    - ( ) Indented code outside list\n"
+        );
+        let parsed = parse("n", &body).unwrap();
+        let titles: Vec<&str> = parsed.items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["First action", "Second checklist", "Fourth action"]
+        );
+        assert_eq!(parsed.links.len(), 1);
+        assert_eq!(parsed.links[0].label, "Third link");
     }
 }

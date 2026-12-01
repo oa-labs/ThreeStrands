@@ -20,6 +20,29 @@ describe("note entity Markdown contract", () => {
     expect(fromEditorMarkdown(editor, body)).toBe(body);
     expect(fromEditorMarkdown(editor.replace("+ [ ]", "+ [x]"), body)).toContain("1. (x) Proposal");
   });
+  it("parses multiple sibling tasks and links indented four spaces inside nested lists", () => {
+    const taskRef = { version: 1 as const, kind: "task" as const, id: "task-1" };
+    const href = `threestrands:task/${encodeURIComponent(JSON.stringify(taskRef))}`;
+    const body = [
+      "- Meeting",
+      "  - **Actions**",
+      "    - ( ) First action",
+      "    - [ ] Second checklist",
+      `    - [Third link](${href})`,
+      "    - ( ) Fourth action",
+      "",
+      "Prose",
+      "    - ( ) Indented code outside list",
+    ].join("\n");
+    const items = noteItemRanges(body);
+    expect(items.map((item) => body.slice(item.textStart, item.end))).toEqual([
+      "First action",
+      "Second checklist",
+      "Fourth action",
+    ]);
+    expect(extractNoteEntityLinks(body).links).toHaveLength(1);
+  });
+
   it("keeps code and prose parentheses unchanged through the editor adapter", () => {
     const source = "```md\n- ( ) code\n```\nProse ( ) unchanged\n";
     expect(toEditorMarkdown(source)).toBe(source);

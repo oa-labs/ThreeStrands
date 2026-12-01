@@ -26,6 +26,40 @@ export function indent(text: string): number {
 
 export const isListItem = (text: string) => /^[ \t]*(?:[-+*]|\d+[.)])[ \t]/.test(text);
 
+export function headingLevel(text: string): number | null {
+  if (indent(text) > 3) return null;
+  const match = /^[ \t]*(#{1,6})(?:[ \t]|$)/.exec(text);
+  return match ? match[1].length : null;
+}
+
+export function isThematicBreak(text: string): boolean {
+  if (indent(text) > 3) return false;
+  const trimmed = text.trim();
+  return /^(?:-[ \t]*){3,}$|^(?:\*[ \t]*){3,}$|^(?:_[ \t]*){3,}$/.test(trimmed);
+}
+
+/** The end of the heading section on line `at` with ATX heading `level`,
+ * or null when a nested fence never closes. */
+export function headingEnd(all: Line[], at: number, level: number): number | null {
+  let end = lineEnd(all[at]);
+  let fence: { mark: string; run: number } | null = null;
+  for (const line of all.slice(at + 1)) {
+    if (fence) {
+      const run = fenceRun(line.text);
+      if (run && run.mark === fence.mark && run.run >= fence.run && !run.trailing) fence = null;
+      end = lineEnd(line);
+      continue;
+    }
+    if (!line.text.trim()) continue;
+    const nextLevel = headingLevel(line.text);
+    if ((nextLevel !== null && nextLevel <= level) || isThematicBreak(line.text)) break;
+    const run = fenceRun(line.text);
+    if (run) fence = { mark: run.mark, run: run.run };
+    end = lineEnd(line);
+  }
+  return fence ? null : end;
+}
+
 export function fenceRun(text: string): { mark: string; run: number; trailing: boolean } | null {
   const match = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(text);
   return match ? { mark: match[1][0], run: match[1].length, trailing: match[2].trim() !== "" } : null;
@@ -66,7 +100,12 @@ export function meetingBlocks(body: string, isTarget: (reference: NoteReference)
     if (at < 0) continue;
     const line = all[at];
     const quoted = line.text.trimStart().startsWith(">");
-    const end = !quoted && isListItem(line.text) ? itemEnd(all, at) : null;
+    const level = !quoted ? headingLevel(line.text) : null;
+    const end = !quoted && isListItem(line.text)
+      ? itemEnd(all, at)
+      : level !== null
+        ? headingEnd(all, at, level)
+        : null;
     blocks.push(end === null ? { kind: "reference", start: line.start, end: lineEnd(line) } : { kind: "excerpt", start: line.start, end });
   }
   return blocks;
@@ -100,7 +139,7 @@ export const PREP_TASK_PREFIX = "Prepare for ";
  * `"noMeetingLine"`. Mirrors `insert_prep_task` in
  * `src-tauri/src/meeting_excerpt.rs`. */
 export function insertPrepTask(body: string, occurrence: NoteReference, name: string): string | "existing" | "noMeetingLine" {
-  const block = occurrenceBlocks(body, occurrence).find((candidate) => candidate.kind === "excerpt");
+  const block = occurrenceBlocks(body, occurrence).find((candidate) => candidate.kind === "excerpt" && isListItem(body.slice(candidate.start).split("\n")[0]));
   if (!block) return "noMeetingLine";
   const prefix = PREP_TASK_PREFIX.trimEnd().toLowerCase();
   const items = noteItemRanges(body);

@@ -1,5 +1,5 @@
 import type { FollowThroughItem, MeetingContext } from "./domain";
-import { fenceRun, indent, isListItem, itemEnd, lines, occurrenceBlocks } from "./meetingExcerpt";
+import { fenceRun, headingEnd, headingLevel, indent, isListItem, itemEnd, lineEnd, lines, occurrenceBlocks } from "./meetingExcerpt";
 import { escapeMarkdownText, extractNoteEntityLinks, normalizeContactAddress, noteReferenceHref, noteReferenceKey, parseNoteReference, type NoteReference } from "./noteEntities";
 import { insertMeetingLine } from "./noteMeetings";
 
@@ -73,21 +73,28 @@ function sanitizeSummaryLine(raw: string): string {
   return /^\([ xX]\)\s/.test(escaped) ? `\\${escaped}` : escaped;
 }
 
-function checkedSummaryLines(raw: string | null | undefined): string[] {
-  if (!raw) return [];
+function stripWrappingBold(line: string): string | null {
+  if (!line.startsWith("**") || !line.endsWith("**") || line.length <= 4) return null;
+  const inner = line.slice(2, -2);
+  if (!inner || inner.includes("**") || /^\s|\s$/.test(inner)) return null;
+  return inner;
+}
+
+function validateSummaryLines(raw: string | null | undefined): { structured: boolean; lines: string[] } | null {
+  if (!raw) return null;
   const normalized = raw.replace(/\r\n/g, "\n");
   const nonEmpty = normalized.split("\n").map((line) => line.trim()).filter(Boolean);
-  if (!nonEmpty.length) return [];
-  const isStructured = normalized.includes("\n")
+  if (!nonEmpty.length) return null;
+  const structured = normalized.includes("\n")
     || nonEmpty[0].startsWith("- ")
     || nonEmpty[0].startsWith("* ")
     || nonEmpty[0].startsWith("• ")
     || nonEmpty[0].startsWith("**");
-  if (!isStructured) {
+  if (!structured) {
     const out = collapse(normalized);
     if ([...out].length > MAX_FOLLOW_THROUGH_SUMMARY_CHARS) throw new Error(`Shorten the summary to ${MAX_FOLLOW_THROUGH_SUMMARY_CHARS} characters or fewer.`);
     if (out.split(/\s+/u).filter(Boolean).length > MAX_RECAP_SUMMARY_WORDS) throw new Error(`Shorten the summary to ${MAX_RECAP_SUMMARY_WORDS} words or fewer.`);
-    return [`  - Summary: ${escapeMarkdownText(out)}`];
+    return { structured: false, lines: [out] };
   }
 
   const cleaned = nonEmpty.map(collapse);
@@ -98,24 +105,72 @@ function checkedSummaryLines(raw: string | null | undefined): string[] {
     return sum + content.split(/\s+/u).filter(Boolean).length;
   }, 0);
   if (totalWords > MAX_RECAP_SUMMARY_WORDS) throw new Error(`Shorten the summary to ${MAX_RECAP_SUMMARY_WORDS} words or fewer.`);
+  return { structured: true, lines: cleaned };
+}
+
+function checkedSummaryLinesIndented(raw: string | null | undefined, baseIndent: string): string[] {
+  const validated = validateSummaryLines(raw);
+  if (!validated) return [];
+  if (!validated.structured) return [`${baseIndent}- Summary: ${escapeMarkdownText(validated.lines[0])}`];
 
   const out: string[] = [];
   let hasParent = false;
-  for (const [index, line] of cleaned.entries()) {
+  for (const [index, line] of validated.lines.entries()) {
     const bulletMatch = /^(?:- |\* |• )(.*)$/.exec(line);
     if (bulletMatch) {
       const safe = sanitizeSummaryLine(bulletMatch[1]);
       if (!safe) continue;
-      out.push(hasParent ? `    - ${safe}` : `  - ${safe}`);
+      out.push(hasParent ? `${baseIndent}  - ${safe}` : `${baseIndent}- ${safe}`);
     } else {
       const safe = sanitizeSummaryLine(line);
       if (!safe) continue;
       if (index === 0 && !line.startsWith("**") && !line.startsWith("Summary:") && !line.startsWith("Overview:")) {
-        out.push(`  - **Overview:** ${safe}`);
+        out.push(`${baseIndent}- **Overview:** ${safe}`);
       } else {
-        out.push(`  - ${safe}`);
+        out.push(`${baseIndent}- ${safe}`);
       }
       hasParent = true;
+    }
+  }
+  return out;
+}
+
+function checkedSummaryHeadings(raw: string | null | undefined): string[] {
+  const validated = validateSummaryLines(raw);
+  if (!validated) return [];
+  if (!validated.structured) return [escapeMarkdownText(validated.lines[0])];
+
+  const out: string[] = [];
+  let lastWasBullet = false;
+  for (const [index, line] of validated.lines.entries()) {
+    const bulletMatch = /^(?:- |\* |• )(.*)$/.exec(line);
+    if (bulletMatch) {
+      const safe = sanitizeSummaryLine(bulletMatch[1]);
+      if (!safe) continue;
+      if (out.length && !lastWasBullet) out.push("");
+      out.push(`- ${safe}`);
+      lastWasBullet = true;
+    } else {
+      const heading = stripWrappingBold(line);
+      if (heading !== null) {
+        const safe = escapeMarkdownText(heading);
+        if (!safe) continue;
+        if (out.length) out.push("");
+        out.push(`### ${safe}`);
+        lastWasBullet = false;
+      } else if (index === 0 || line.startsWith("**Overview:**") || line.startsWith("Overview:") || line.startsWith("Summary:")) {
+        const safe = sanitizeSummaryLine(line);
+        if (!safe) continue;
+        if (out.length) out.push("");
+        out.push(safe);
+        lastWasBullet = false;
+      } else {
+        const safe = escapeMarkdownText(line);
+        if (!safe) continue;
+        if (out.length) out.push("");
+        out.push(`### ${safe}`);
+        lastWasBullet = false;
+      }
     }
   }
   return out;
@@ -132,43 +187,91 @@ function appendSectionChunk(body: string, section: string): string {
   return `${separator}---\n\n${section}\n`;
 }
 
-function groupedItemLines(items: readonly FollowThroughItem[]): string[] {
+function groupedItemLinesIndented(items: readonly FollowThroughItem[], baseIndent: string): string[] {
   const rendered = itemLines(items);
   const decisions: string[] = [];
   const actions: string[] = [];
   const questions: string[] = [];
   items.forEach((item, index) => {
-    const line = `  - ${rendered[index]}`;
+    const line = `${baseIndent}  - ${rendered[index]}`;
     if (item.kind === "decision") decisions.push(line);
     else if (item.kind === "question") questions.push(line);
     else actions.push(line);
   });
   const out: string[] = [];
-  if (decisions.length) out.push("  - **Decisions**", ...decisions);
-  if (actions.length) out.push("  - **Actions**", ...actions);
-  if (questions.length) out.push("  - **Open Questions**", ...questions);
+  if (decisions.length) out.push(`${baseIndent}- **Decisions**`, ...decisions);
+  if (actions.length) out.push(`${baseIndent}- **Actions**`, ...actions);
+  if (questions.length) out.push(`${baseIndent}- **Open Questions**`, ...questions);
   return out;
 }
 
-function sectionBodyLines(summary: string | null | undefined, items: readonly FollowThroughItem[], transcript: { label: string; href: string } | null | undefined): string[] {
+function sectionBodyLinesIndented(summary: string | null | undefined, items: readonly FollowThroughItem[], transcript: { label: string; href: string } | null | undefined, baseIndent: string): string[] {
   if (items.length > MAX_FOLLOW_THROUGH_ITEMS) throw new Error(`Save at most ${MAX_FOLLOW_THROUGH_ITEMS} decisions and actions at a time.`);
-  const linesOut: string[] = checkedSummaryLines(summary);
+  const linesOut: string[] = checkedSummaryLinesIndented(summary, baseIndent);
   const hasSummary = linesOut.length > 0;
   if (items.length) {
-    linesOut.push(...(hasSummary ? groupedItemLines(items) : itemLines(items).map((line) => `  - ${line}`)));
+    linesOut.push(...(hasSummary ? groupedItemLinesIndented(items, baseIndent) : itemLines(items).map((line) => `${baseIndent}- ${line}`)));
   }
   if (transcript) {
     const label = collapse(transcript.label) || "Transcript";
-    linesOut.push(`  - Transcript: [${escapeMarkdownText(label)}](${transcript.href})`);
+    linesOut.push(`${baseIndent}- Transcript: [${escapeMarkdownText(label)}](${transcript.href})`);
   }
   if (!linesOut.length) throw new Error("Add a decision or an action to save.");
   return linesOut;
 }
 
+function headingSectionBodyLines(summary: string | null | undefined, items: readonly FollowThroughItem[], transcript: { label: string; href: string } | null | undefined): string[] {
+  if (items.length > MAX_FOLLOW_THROUGH_ITEMS) throw new Error(`Save at most ${MAX_FOLLOW_THROUGH_ITEMS} decisions and actions at a time.`);
+  const out: string[] = checkedSummaryHeadings(summary);
+  const hasSummary = out.length > 0;
+  if (items.length) {
+    const rendered = itemLines(items);
+    if (hasSummary) {
+      const decisions: string[] = [];
+      const actions: string[] = [];
+      const questions: string[] = [];
+      items.forEach((item, index) => {
+        const line = `- ${rendered[index]}`;
+        if (item.kind === "decision") decisions.push(line);
+        else if (item.kind === "question") questions.push(line);
+        else actions.push(line);
+      });
+      for (const [heading, group] of [["### Decisions", decisions], ["### Actions", actions], ["### Open Questions", questions]] as const) {
+        if (!group.length) continue;
+        if (out.length) out.push("");
+        out.push(heading, "", ...group);
+      }
+    } else {
+      out.push(...rendered.map((line) => `- ${line}`));
+    }
+  }
+  if (transcript) {
+    const label = collapse(transcript.label) || "Transcript";
+    if (out.length) out.push("");
+    out.push(`Transcript: [${escapeMarkdownText(label)}](${transcript.href})`);
+  }
+  if (!out.length) throw new Error("Add a decision or an action to save.");
+  return out;
+}
+
+function stripTrailingNoteMarkers(line: string): string {
+  let trimmed = line.trimEnd();
+  while (true) {
+    const match = /(?:[ \t]+)?<!-- threestrands-(?:task|plan):[^>\n]* -->$/.exec(trimmed);
+    if (!match || trimmed.slice(0, match.index).endsWith("\\")) return trimmed;
+    trimmed = trimmed.slice(0, match.index).trimEnd();
+  }
+}
+
 /** Whether `line` starts a follow-through section; mirrors `is_section_line`. */
 export function isSectionLine(line: string): boolean {
-  const trimmed = line.trimEnd();
-  return isListItem(line) && trimmed.endsWith(FOLLOW_THROUGH_MARKER) && !trimmed.slice(0, -FOLLOW_THROUGH_MARKER.length).endsWith("\\");
+  const trimmed = stripTrailingNoteMarkers(line);
+  return (isListItem(line) || headingLevel(line) !== null) && trimmed.endsWith(FOLLOW_THROUGH_MARKER) && !trimmed.slice(0, -FOLLOW_THROUGH_MARKER.length).endsWith("\\");
+}
+
+function isLabeledFollowThroughItem(line: string): boolean {
+  const match = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+(.*)$/.exec(line);
+  return Boolean(match && match[1].trimStart().startsWith(FOLLOW_THROUGH_LABEL));
 }
 
 function sectionDate(line: string): string | null {
@@ -176,6 +279,13 @@ function sectionDate(line: string): string | null {
   if (at < 0) return null;
   const candidate = line.slice(at + FOLLOW_THROUGH_LABEL.length).trimStart().slice(0, 10);
   return isDate(candidate) ? candidate : null;
+}
+
+function childIndentOf(body: string, start: number): string {
+  const itemLine = body.slice(start).split("\n")[0];
+  const match = /^([ \t]*)(\S+)([ \t]+)/.exec(itemLine);
+  if (!match) throw new Error("Invalid meeting line");
+  return `${match[1]}${" ".repeat(match[2].length + match[3].length)}`;
 }
 
 /** Follow-through sections inside this occurrence's meeting blocks; mirrors
@@ -199,15 +309,39 @@ export function followThroughSections(body: string, occurrence: NoteReference): 
       }
       if (run) { fence = { mark: run.mark, run: run.run }; continue; }
       if (!isSectionLine(line.text) || out.some((section) => section.start === line.start)) continue;
-      const end = itemEnd(all, at);
+      const level = headingLevel(line.text);
+      let end: number | null;
+      if (level !== null) {
+        end = headingEnd(all, at, level);
+      } else if (at === first || isLabeledFollowThroughItem(line.text)) {
+        end = itemEnd(all, at);
+      } else {
+        const markerIndent = indent(line.text);
+        let curEnd = lineEnd(line);
+        let innerFence: { mark: string; run: number } | null = null;
+        for (let j = at + 1; j < all.length; j++) {
+          const next = all[j];
+          if (next.start >= block.end) break;
+          const nextRun = fenceRun(next.text);
+          if (innerFence) {
+            if (nextRun && nextRun.mark === innerFence.mark && nextRun.run >= innerFence.run && !nextRun.trailing) innerFence = null;
+            curEnd = lineEnd(next);
+            continue;
+          }
+          if (!next.text.trim()) continue;
+          if (nextRun) { innerFence = { mark: nextRun.mark, run: nextRun.run }; curEnd = lineEnd(next); continue; }
+          if (isSectionLine(next.text) && indent(next.text) <= markerIndent) break;
+          curEnd = lineEnd(next);
+        }
+        end = innerFence ? null : curEnd;
+      }
       if (end !== null) out.push({ date: sectionDate(line.text), start: line.start, end });
     }
   }
   return out.sort((a, b) => a.start - b.start);
 }
 
-/** The section's Markdown as it will be written, without the line break or
- * blank line that separates it from the text before it. */
+/** Heading-based follow-through section as written into a dedicated or backlinked note. */
 export function followThroughSectionText(
   occurrence: NoteReference,
   name: string,
@@ -216,10 +350,19 @@ export function followThroughSectionText(
   extras?: { summary?: string | null; transcript?: { label: string; href: string } | null },
 ): string {
   const label = escapeMarkdownText(collapse(name) || "Meeting");
-  return [
-    `- ${FOLLOW_THROUGH_LABEL} ${date}: [${label}](${noteReferenceHref(occurrence)}) ${FOLLOW_THROUGH_MARKER}`,
-    ...sectionBodyLines(extras?.summary, items, extras?.transcript),
-  ].join("\n");
+  const bodyLines = headingSectionBodyLines(extras?.summary, items, extras?.transcript);
+  return `## ${FOLLOW_THROUGH_LABEL} ${date}: [${label}](${noteReferenceHref(occurrence)}) ${FOLLOW_THROUGH_MARKER}\n\n${bodyLines.join("\n")}`;
+}
+
+/** Nested follow-through lines as written directly under an existing meeting bullet in a daily note. */
+export function nestedFollowThroughText(
+  items: readonly FollowThroughItem[],
+  extras?: { summary?: string | null; transcript?: { label: string; href: string } | null },
+  baseIndent = "  ",
+): string {
+  const rendered = sectionBodyLinesIndented(extras?.summary, items, extras?.transcript, baseIndent);
+  rendered[0] = `${rendered[0]} ${FOLLOW_THROUGH_MARKER}`;
+  return rendered.join("\n");
 }
 
 /** Formats the daily-note `## Meetings` entry linking an ad-hoc meeting note. */
@@ -228,7 +371,7 @@ export function adhocDailyMeetingLine(timeLabel: string, title: string): string 
   return `- ${time} for [[${title}]]`;
 }
 
-/** Formats an ad-hoc recording's follow-through section (no calendar occurrence link). */
+/** Formats an ad-hoc recording's follow-through section for a daily note (under `## Meetings`). */
 export function adhocFollowThroughSectionText(
   timeLabel: string,
   name: string,
@@ -239,11 +382,24 @@ export function adhocFollowThroughSectionText(
   const label = escapeMarkdownText(collapse(name) || "Meeting");
   return [
     `- ${time} for ${label} ${FOLLOW_THROUGH_MARKER}`,
-    ...sectionBodyLines(extras?.summary, items, extras?.transcript),
+    ...sectionBodyLinesIndented(extras?.summary, items, extras?.transcript, "  "),
   ].join("\n");
 }
 
-/** `body` with the section added; mirrors `insert`. */
+/** Formats an ad-hoc recording's heading-based follow-through section for a dedicated note. */
+export function adhocHeadingSectionText(
+  timeLabel: string,
+  name: string,
+  items: readonly FollowThroughItem[],
+  extras?: { summary?: string | null; transcript?: { label: string; href: string } | null },
+): string {
+  const time = escapeMarkdownText(collapse(timeLabel) || "Meeting");
+  const label = escapeMarkdownText(collapse(name) || "Meeting");
+  const bodyLines = headingSectionBodyLines(extras?.summary, items, extras?.transcript);
+  return `## ${time} for ${label} ${FOLLOW_THROUGH_MARKER}\n\n${bodyLines.join("\n")}`;
+}
+
+/** `body` with the section added; mirrors `insert_with_extras`. */
 export function insertFollowThrough(
   body: string,
   occurrence: NoteReference,
@@ -253,27 +409,22 @@ export function insertFollowThrough(
   extras?: { summary?: string | null; transcript?: { label: string; href: string } | null },
 ): { body: string; start: number; end: number } {
   if (!isDate(date)) throw new Error("Invalid date");
-  const section = followThroughSectionText(occurrence, name, date, items, extras);
-  const all = lines(body);
   const blocks = occurrenceBlocks(body, occurrence).filter((block) => block.kind === "excerpt");
-  const position = (start: number) => all.findIndex((line) => line.start === start);
-  let after: number | null = null;
-  for (const block of [...blocks].reverse()) {
-    const at = position(block.start);
-    if (at >= 0 && indent(all[at].text) === 0) { after = block.end; break; }
-  }
-  if (after === null && blocks.length) {
-    const at = position(blocks[0].start);
-    let top = -1;
-    for (let index = at - 1; index >= 0; index--) if (isListItem(all[index].text) && indent(all[index].text) === 0) { top = index; break; }
-    const end = at >= 0 && top >= 0 ? itemEnd(all, top) : null;
-    if (end !== null && end >= blocks[0].end) after = end;
-  }
+  const meetingBullet = blocks.find((block) => {
+    const firstLine = body.slice(block.start).split("\n")[0];
+    return isListItem(firstLine) && !isSectionLine(firstLine);
+  });
   let at: number, chunk: string;
-  if (after !== null) { at = after; chunk = `\n${section}`; }
-  else {
+  if (meetingBullet) {
+    const baseIndent = childIndentOf(body, meetingBullet.start);
+    const rendered = nestedFollowThroughText(items, extras, baseIndent);
+    at = meetingBullet.end;
+    chunk = `\n${rendered}`;
+  } else {
     if (extractNoteEntityLinks(body).unclosedFence) throw new Error("This note has a code block that never closes. Open it before saving follow-through.");
-    at = body.length; chunk = appendSectionChunk(body, section);
+    const section = followThroughSectionText(occurrence, name, date, items, extras);
+    at = body.length;
+    chunk = appendSectionChunk(body, section);
   }
   const next = body.slice(0, at) + chunk + body.slice(at);
   if (followThroughSections(next, occurrence).length !== followThroughSections(body, occurrence).length + 1) throw new Error("This note's layout changed. Open it before saving follow-through.");
@@ -308,7 +459,7 @@ export function insertAdhocFollowThrough(
   return { body: next, start, end };
 }
 
-/** Inserts an ad-hoc recording's follow-through section directly into a dedicated meeting note. */
+/** Inserts an ad-hoc recording's heading-based follow-through section directly into a dedicated meeting note. */
 export function insertAdhocFollowThroughInNote(
   body: string,
   timeLabel: string,
@@ -318,7 +469,7 @@ export function insertAdhocFollowThroughInNote(
   extras?: { summary?: string | null; transcript?: { label: string; href: string } | null },
 ): { body: string; start: number; end: number } {
   if (!isDate(date)) throw new Error("Invalid date");
-  const section = adhocFollowThroughSectionText(timeLabel, name, items, extras);
+  const section = adhocHeadingSectionText(timeLabel, name, items, extras);
   if (extractNoteEntityLinks(body).unclosedFence) throw new Error("This note has a code block that never closes. Open it before saving follow-through.");
   const at = body.length;
   const chunk = appendSectionChunk(body, section);
@@ -434,8 +585,8 @@ const unescape = (text: string) => text.replace(/\\(.)/g, "$1");
  * only. Task anchors and other comments are left out. */
 export function itemsFromSection(text: string): FollowThroughItem[] {
   const items: FollowThroughItem[] = [];
-  for (const raw of text.split("\n").slice(1)) {
-    const match = /^[ \t]+[-+*][ \t]+(.*)$/.exec(raw);
+  for (const raw of text.split("\n")) {
+    const match = /^[ \t]*[-+*][ \t]+(.*)$/.exec(raw);
     if (!match) continue;
     const line = match[1].replace(/\s*<!--[\s\S]*?-->\s*$/, "").trim();
     const link = /^\[((?:\\.|[^\]\\])*)\]\((threestrands:task\/[^)]+)\)$/.exec(line);

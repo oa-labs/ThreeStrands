@@ -64,11 +64,12 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.change(dialog.getByRole("combobox", { name: "Kind of Item 2" }), { target: { value: "checklist" } });
     fireEvent.click(dialog.getByRole("button", { name: "Link Task" }));
     expect(dialog.getByText("Adds after this meeting's line in Daily note, Mon, Nov 16.")).toBeInTheDocument();
-    expect(dialog.getByLabelText("Insertion preview").textContent).toMatch(/^- Follow-through 2026-11-16: \[Sync\]\(threestrands:event\/.*\) <!-- threestrands-follow-through -->\n {2}- Decision: Ship on Friday\n {2}- \[ \] Book the room\n {2}- \[Review the contract\]\(threestrands:task\/.*\)$/);
+    expect(dialog.getByLabelText("Insertion preview").textContent).toMatch(/^ {2}- Decision: Ship on Friday <!-- threestrands-follow-through -->\n {2}- \[ \] Book the room\n {2}- \[Review the contract\]\(threestrands:task\/.*\)$/);
     expect(save).not.toHaveBeenCalled();
 
     fireEvent.change(dialog.getByRole("combobox", { name: "Save To" }), { target: { value: "n-sync" } });
     expect(dialog.getByText("Adds at the end of “Sync notes”, linking this meeting.")).toBeInTheDocument();
+    expect(dialog.getByLabelText("Insertion preview").textContent).toMatch(/^## Follow-through 2026-11-16: \[Sync\]\(threestrands:event\/.*\) <!-- threestrands-follow-through -->\n\n- Decision: Ship on Friday\n- \[ \] Book the room\n- \[Review the contract\]\(threestrands:task\/.*\)$/);
     fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(save).toHaveBeenCalledWith(reference, { noteId: "n-sync" }, "r9", expect.any(String), {

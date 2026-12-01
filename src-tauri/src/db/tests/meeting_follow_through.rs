@@ -120,7 +120,7 @@ fn saving_nests_one_section_under_the_meeting_line_and_marks_only_that_meeting_r
     assert!(!saved.replayed);
     let body = &saved.note.body;
     assert!(body.starts_with(&format!(
-        "## Meetings\n\n- [9:30am]({0}) for Sync\n  - Agenda\n- Follow-through 2026-11-16: [Sync]({0}) {FOLLOW_THROUGH_MARKER}\n  - Decision: Ship on Friday\n  - ( ) Send the deck <!-- threestrands-task:",
+        "## Meetings\n\n- [9:30am]({0}) for Sync\n  - Agenda\n  - Decision: Ship on Friday {FOLLOW_THROUGH_MARKER}\n  - ( ) Send the deck <!-- threestrands-task:",
         href("evt-1")
     )), "{body}");
     assert!(body.ends_with(&format!(
@@ -147,7 +147,10 @@ fn saving_nests_one_section_under_the_meeting_line_and_marks_only_that_meeting_r
         .meeting_context(&occurrence("evt-1"), None, now())
         .unwrap();
     assert_eq!(context.follow_through.items.len(), 1);
-    assert_eq!(context.follow_through.items[0].date.as_deref(), Some(DAY));
+    assert_eq!(
+        context.follow_through.items[0].daily_date.as_deref(),
+        Some(DAY)
+    );
     assert_eq!(context.follow_through.items[0].note_id, note.id);
 }
 
@@ -262,7 +265,7 @@ fn a_reusable_meeting_note_gets_a_section_that_names_the_occurrence() {
     assert_eq!(
         saved.note.body,
         format!(
-            "Running notes\n\n---\n\n- Follow-through 2026-11-16: [Sync]({}) {FOLLOW_THROUGH_MARKER}\n  - Decision: Ship\n",
+            "Running notes\n\n---\n\n## Follow-through 2026-11-16: [Sync]({}) {FOLLOW_THROUGH_MARKER}\n\n- Decision: Ship\n",
             href("evt-1")
         )
     );
@@ -732,8 +735,16 @@ fn save_adhoc_follow_through_with_link_creates_backlinked_note_and_undoes_atomic
     assert!(saved
         .note
         .body
-        .contains("**Overview:** Reviewed storage engine."));
-    assert!(saved.note.body.contains("( ) Share benchmark"));
+        .contains("## 3:30 PM for Architecture Review"));
+    assert!(saved.note.body.contains("Reviewed storage engine."));
+    assert!(saved
+        .note
+        .body
+        .contains("### Next Phase\n\n- Benchmark SQLite"));
+    assert!(saved
+        .note
+        .body
+        .contains("### Actions\n\n- ( ) Share benchmark"));
     let att_id = saved.attachment_id.clone().unwrap();
     assert!(saved.note.body.contains(&format!("(attachment:{att_id})")));
 

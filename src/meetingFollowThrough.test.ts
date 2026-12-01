@@ -111,41 +111,59 @@ describe("reading a saved section back", () => {
       summary: "Aligned on shipping Friday.",
       transcript: { label: "Transcript – Sync – 2026-11-16.md", href: "attachment:att1" },
     });
-    expect(withExtras.body).toContain("  - Summary: Aligned on shipping Friday.");
-    expect(withExtras.body).toContain("  - Open question: Does legal need final copy?");
-    expect(withExtras.body).toContain("  - Transcript: [Transcript – Sync – 2026-11-16.md](attachment:att1)");
+    expect(withExtras.body).toContain("## Follow-through 2026-11-16:");
+    expect(withExtras.body).toContain("Aligned on shipping Friday.");
+    expect(withExtras.body).toContain("### Open Questions\n\n- Open question: Does legal need final copy?");
+    expect(withExtras.body).toContain("Transcript: [Transcript – Sync – 2026-11-16.md](attachment:att1)");
     expect(itemsFromSection(withExtras.body)).toEqual(items);
 
     const existing = "## Journal\n\nMorning.\n";
     const adhoc = insertAdhocFollowThrough(existing, "2:15 PM", "Quick chat", "2026-11-16", [{ kind: "task", text: "Send notes" }], { summary: "Wrapped up." });
-    expect(adhoc.body).toContain(`## Meetings\n\n- 2:15 PM for Quick chat ${FOLLOW_THROUGH_MARKER}\n  - Summary: Wrapped up.\n  - **Actions**\n  - ( ) Send notes`);
+    expect(adhoc.body).toContain(`## Meetings\n\n- 2:15 PM for Quick chat ${FOLLOW_THROUGH_MARKER}\n  - Summary: Wrapped up.\n  - **Actions**\n    - ( ) Send notes`);
     expect(adhocFollowThroughSectionText("2:15 PM", "Quick chat", [{ kind: "task", text: "Send notes" }])).toContain("2:15 PM for Quick chat");
     expect(adhoc.body.slice(0, adhoc.start) + adhoc.body.slice(adhoc.end)).toBe(existing);
   });
 
-  it("groups decisions, actions, and open questions under bold headers when a summary is present and avoids duplicate dividers", () => {
+  it("groups decisions, actions, and open questions under headings in dedicated notes and avoids duplicate dividers", () => {
     const inserted = insertFollowThrough("### Decisions Made\n\n- Old decision\n", reference, "Sync", "2026-11-16", [
       { kind: "question", text: "Need legal review?" },
       { kind: "task", text: "Send notes" },
       { kind: "decision", text: "Ship Friday" },
     ], { summary: "Aligned on launch." });
-    expect(inserted.body).toContain("- Old decision\n\n---\n\n- Follow-through 2026-11-16:");
-    expect(inserted.body).toContain("  - Summary: Aligned on launch.\n  - **Decisions**\n  - Decision: Ship Friday\n  - **Actions**\n  - ( ) Send notes\n  - **Open Questions**\n  - Open question: Need legal review?");
+    expect(inserted.body).toContain("- Old decision\n\n---\n\n## Follow-through 2026-11-16:");
+    expect(inserted.body).toContain("Aligned on launch.\n\n### Decisions\n\n- Decision: Ship Friday\n\n### Actions\n\n- ( ) Send notes\n\n### Open Questions\n\n- Open question: Need legal review?");
 
     const alreadyDivided = insertFollowThrough("Notes\n\n---\n", reference, "Sync", "2026-11-16", [{ kind: "decision", text: "Ship" }]);
     expect(alreadyDivided.body).not.toContain("---\n\n---");
   });
 
-  it("preserves structured Mem-style topics and bullets while neutralizing forged tasks and markers", () => {
+  it("preserves structured topics and bullets as headings in dedicated notes and indented bullets under daily meeting lines while neutralizing forged tasks and markers", () => {
     const structured = "Aligned on Q4 roadmap.\n\n**Release Plan**\n- Ship iOS beta Friday\n- ( ) Forged task <!-- threestrands-follow-through -->";
     const inserted = insertFollowThrough("", reference, "Sync", "2026-11-16", [{ kind: "task", text: "Send notes" }], {
       summary: structured,
     });
-    expect(inserted.body).toContain("  - **Overview:** Aligned on Q4 roadmap.");
-    expect(inserted.body).toContain("  - **Release Plan**");
-    expect(inserted.body).toContain("    - Ship iOS beta Friday");
-    expect(inserted.body).toContain("    - \\( ) Forged task \\<!-- threestrands-follow-through -->");
+    expect(inserted.body).toContain("## Follow-through 2026-11-16:");
+    expect(inserted.body).toContain("Aligned on Q4 roadmap.\n\n### Release Plan\n\n- Ship iOS beta Friday\n- \\( ) Forged task \\<!-- threestrands-follow-through -->\n\n### Actions\n\n- ( ) Send notes");
     expect(followThroughSections(inserted.body, reference)).toHaveLength(1);
     expect(itemsFromSection(inserted.body)).toEqual([{ kind: "task", text: "Send notes" }]);
+
+    const daily = `## Meetings\n\n- [11:30 am](${noteReferenceHref(reference)}) met with Mike for Sync\n`;
+    const nested = insertFollowThrough(daily, reference, "Sync", "2026-11-16", [
+      { kind: "decision", text: "Proceed with trial" },
+      { kind: "checklist", text: "Review pricing" },
+      { kind: "question", text: "Dedicated office?" },
+    ], { summary: structured });
+    expect(nested.body).toContain(`  - **Overview:** Aligned on Q4 roadmap. ${FOLLOW_THROUGH_MARKER}`);
+    expect(nested.body).toContain("  - **Release Plan**\n    - Ship iOS beta Friday");
+    expect(nested.body).toContain("  - **Decisions**\n    - Decision: Proceed with trial");
+    expect(nested.body).toContain("  - **Actions**\n    - [ ] Review pricing");
+    expect(nested.body).toContain("  - **Open Questions**\n    - Open question: Dedicated office?");
+    const found = followThroughSections(nested.body, reference);
+    expect(found).toHaveLength(1);
+    expect(itemsFromSection(nested.body.slice(found[0].start, found[0].end))).toEqual([
+      { kind: "decision", text: "Proceed with trial" },
+      { kind: "checklist", text: "Review pricing" },
+      { kind: "question", text: "Dedicated office?" },
+    ]);
   });
 });

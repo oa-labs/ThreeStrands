@@ -218,22 +218,28 @@ function scanListItems(body: string) {
   const lines: { start: number; end: number; prefix: string; bullet: string }[] = [];
   const found: { start: number; end: number; markerStart: number; markerEnd: number; textStart: number; task: boolean; checked: boolean; bullet: string; prefix: string; id?: string }[] = [];
   let offset = 0, fence: { ch: string; size: number } | null = null, comment = false;
-  let listIndent: number | null = null;
+  const listStack: number[] = [];
   for (const piece of body.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const line = piece.replace(/[\r\n]+$/, ""), text = line.replace(/^[ \t]*/, ""), indent = indentationColumns(line);
+    if (!fence && text && !text.startsWith(">")) {
+      while (listStack.length && indent < listStack[listStack.length - 1]) listStack.pop();
+    }
+    const baseCol = listStack.length ? listStack[listStack.length - 1] : 0;
     const run = /^(`{3,}|~{3,})(.*)$/.exec(text);
-    if (run && (fence || indent <= 3 || (listIndent !== null && indent > listIndent))) {
+    if (run && (fence || indent < baseCol + 4)) {
       if (!fence) fence = { ch: run[1][0], size: run[1].length };
       else if (fence.ch === run[1][0] && run[1].length >= fence.size && !run[2].trim()) fence = null;
       offset += piece.length; continue;
     }
     if (fence) { offset += piece.length; continue; }
-    if (text.startsWith(">")) { listIndent = null; offset += piece.length; continue; }
+    if (text.startsWith(">")) { listStack.length = 0; offset += piece.length; continue; }
     const list = /^([ \t]*)([-+*]|\d+[.)])([ \t]+)/.exec(line);
-    const code = indent >= 4 && (listIndent === null || indent <= listIndent);
-    if (text && indent === 0 && !list) listIndent = null;
+    const code = indent >= baseCol + 4;
     if (code) { offset += piece.length; continue; }
-    if (list) listIndent = indent;
+    if (list) {
+      const contentCol = [...list[0]].reduce((column, ch) => ch === "\t" ? column + 4 - column % 4 : column + 1, 0);
+      listStack.push(contentCol);
+    }
     if (list && !comment) lines.push({ start: offset, end: offset + line.length, prefix: list[0], bullet: list[2] });
     if (list && !comment) {
       const at = list[0].length, rest = line.slice(at);
@@ -359,24 +365,31 @@ function labelEnds(line: string): Map<number, number> {
 export function extractNoteEntityLinks(body: string): { links: EntityLink[]; unclosedFence: boolean } {
   const links: EntityLink[] = [];
   let quoteFence: { ch: string; size: number } | null = null;
-  let offset = 0, fence: { ch: string; size: number } | null = null, comment = false, listIndent: number | null = null;
+  let offset = 0, fence: { ch: string; size: number } | null = null, comment = false;
+  const listStack: number[] = [];
   for (const piece of body.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const line = piece.replace(/[\r\n]+$/, ""), text = line.replace(/^[ \t]*/, ""), indent = indentationColumns(line);
+    if (!fence && text && !text.startsWith(">")) {
+      while (listStack.length && indent < listStack[listStack.length - 1]) listStack.pop();
+    }
+    const baseCol = listStack.length ? listStack[listStack.length - 1] : 0;
     const run = /^(`{3,}|~{3,})(.*)$/.exec(text);
-    if (run && (fence || indent <= 3 || (listIndent !== null && indent > listIndent))) { if (!fence) fence = { ch: run[1][0], size: run[1].length }; else if (fence.ch === run[1][0] && run[1].length >= fence.size && !run[2].trim()) fence = null; offset += piece.length; continue; }
+    if (run && (fence || indent < baseCol + 4)) { if (!fence) fence = { ch: run[1][0], size: run[1].length }; else if (fence.ch === run[1][0] && run[1].length >= fence.size && !run[2].trim()) fence = null; offset += piece.length; continue; }
     if (fence) { offset += piece.length; continue; }
     if (text.startsWith(">")) {
-      listIndent = null;
+      listStack.length = 0;
       const content = text.replace(/^(?:> ?)+/, "");
       const run = /^(`{3,}|~{3,})(.*)$/.exec(content);
       if (run) { if (!quoteFence) quoteFence = { ch: run[1][0], size: run[1].length }; else if (quoteFence.ch === run[1][0] && run[1].length >= quoteFence.size && !run[2].trim()) quoteFence = null; offset += piece.length; continue; }
       if (quoteFence || content.startsWith("    ") || content.startsWith("\t")) { offset += piece.length; continue; }
     } else quoteFence = null;
     const list = /^([ \t]*)([-+*]|\d+[.)])([ \t]+)/.exec(line);
-    const code = indent >= 4 && (listIndent === null || indent <= listIndent);
-    if (text && indent === 0 && !list) listIndent = null;
+    const code = indent >= baseCol + 4;
     if (code) { offset += piece.length; continue; }
-    if (list) listIndent = indent;
+    if (list) {
+      const contentCol = [...list[0]].reduce((column, ch) => ch === "\t" ? column + 4 - column % 4 : column + 1, 0);
+      listStack.push(contentCol);
+    }
     const labels = labelEnds(line);
     for (let i = 0; i < line.length;) {
       if (comment) { const end = line.indexOf("-->", i); if (end < 0) break; i = end + 3; comment = false; continue; }

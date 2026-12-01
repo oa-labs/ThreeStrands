@@ -14,8 +14,8 @@ import type {
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import {
-  adhocFollowThroughSectionText, discardFollowThroughRecovery, followThroughSectionText, followUpBody, followUpRecipients, MAX_FOLLOW_THROUGH_ITEMS,
-  readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, type FollowThroughRecovery, type ReviewItem,
+  adhocFollowThroughSectionText, adhocHeadingSectionText, discardFollowThroughRecovery, followThroughSectionText, followUpBody, followUpRecipients, MAX_FOLLOW_THROUGH_ITEMS,
+  nestedFollowThroughText, readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, type FollowThroughRecovery, type ReviewItem,
 } from "./meetingFollowThrough";
 import { readMeetingSummaryInstructions } from "./meetingSummaryInstructions";
 import { meetingDate, meetingEventReference } from "./meetingNoteEntry";
@@ -322,10 +322,16 @@ export function MeetingFollowThroughDialog({
   const preview = (() => {
     if (!hasContent) return "";
     try {
+      const extras = { summary: cleanSummary || null, transcript: transcriptPreview };
       if (reference) {
-        return followThroughSectionText(reference, meetingTitle, today, filled, { summary: cleanSummary || null, transcript: transcriptPreview });
+        const useHeadings = destination ? destination.kind !== "excerpt" : newNoteMode === "newLinkedNote";
+        return useHeadings
+          ? followThroughSectionText(reference, meetingTitle, today, filled, extras)
+          : nestedFollowThroughText(filled, extras);
       }
-      return adhocFollowThroughSectionText(timeLabel, meetingTitle, filled, { summary: cleanSummary || null, transcript: transcriptPreview });
+      return newNoteMode === "newLinkedNote"
+        ? adhocHeadingSectionText(timeLabel, meetingTitle, filled, extras)
+        : adhocFollowThroughSectionText(timeLabel, meetingTitle, filled, extras);
     } catch {
       return "";
     }
