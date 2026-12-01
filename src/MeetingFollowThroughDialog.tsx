@@ -1,5 +1,5 @@
-import { Copy, Plus, Sparkles, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { ChevronDown, ChevronRight, Copy, Plus, Sparkles, X } from "lucide-react";
+import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
 import { cancelAiRequest, usePendingAiRequests } from "./aiRequests";
 import { readAiRequestConfig } from "./aiSettings";
 import { formatEventTime } from "./calendarTime";
@@ -42,6 +42,29 @@ const newId = () => crypto.randomUUID();
 const submitOnModEnter = (event: KeyboardEvent<HTMLFormElement>) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); event.currentTarget.requestSubmit(); }
 };
+
+const AutoGrowingTextarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
+  function AutoGrowingTextarea({ value, ...props }, forwardedRef) {
+    const innerRef = useRef<HTMLTextAreaElement | null>(null);
+    useLayoutEffect(() => {
+      const element = innerRef.current;
+      if (!element) return;
+      element.style.height = "auto";
+      if (element.scrollHeight > 0) {
+        element.style.height = `${element.scrollHeight + element.offsetHeight - element.clientHeight}px`;
+      }
+    }, [value]);
+    return <textarea
+      ref={(node) => {
+        innerRef.current = node;
+        if (typeof forwardedRef === "function") forwardedRef(node);
+        else if (forwardedRef) forwardedRef.current = node;
+      }}
+      value={value}
+      {...props}
+    />;
+  },
+);
 
 function itemsFromRecap(recap: MeetingRecap): ReviewItem[] {
   const out: ReviewItem[] = [];
@@ -135,10 +158,18 @@ export function MeetingFollowThroughDialog({
   const [newNoteMode, setNewNoteMode] = useState<"newLinkedNote" | "dailyNote">("newLinkedNote");
   const dirtyRef = useRef(Boolean(restored));
   const firstRef = useRef<HTMLButtonElement>(null);
-  const lastText = useRef<HTMLInputElement>(null);
+  const lastText = useRef<HTMLTextAreaElement>(null);
+  const summaryId = useId();
   const [focusNew, setFocusNew] = useState(false);
+  const [expandedEvidence, setExpandedEvidence] = useState<ReadonlySet<string>>(() => new Set());
   const pendingAi = usePendingAiRequests();
   useEffect(() => { if (focusNew) { lastText.current?.focus(); setFocusNew(false); } }, [focusNew]);
+  const toggleEvidence = (id: string) => setExpandedEvidence((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
 
   const recordingId = recording?.id ?? null;
   const restoredAttach = restored?.attachTranscript;
@@ -345,10 +376,17 @@ export function MeetingFollowThroughDialog({
     }
   };
 
+  const hasSuggested = record.items.some((item) => item.suggested);
+  const hasRecapNotice = Boolean(reviewCtx?.notesExcludedFromAi || reviewCtx?.overBudget || recap?.withheldCount || aiError);
+
   return <Modal title="Review Follow-through" className="follow-through-modal" initialFocusRef={firstRef} onClose={close}>
     <form className="modal-form" onSubmit={(submitted) => void submit(submitted)} onKeyDown={submitOnModEnter}>
       <p className="modal-form-context">{meetingTitle} · {dayLabel(today)}</p>
-      <p className="modal-form-hint">Write down what was decided and what happens next. Each action can be a task in Tasks, a checklist item that stays in the note, or a note that isn't tracked.</p>
+      <p className="modal-form-hint">
+        {recording || hasSuggested
+          ? "Review what was decided and what happens next. Actions can be saved to Tasks, kept as a checklist, or left untracked."
+          : "Write down what was decided and what happens next. Actions can be saved to Tasks, kept as a checklist, or left untracked."}
+      </p>
       {restored ? <p className="modal-form-hint" role="status">Restored the review you hadn't saved. <button type="button" className="btn-link" onClick={discard}>Discard</button></p> : null}
       {context?.followThrough.items.length ? <p className="modal-form-hint">Already reviewed {context.followThrough.items.map((item) => item.date ? dayLabel(item.date) : destinationLabel(item)).join(", ")}. Saving adds another section.</p> : null}
 
@@ -367,40 +405,43 @@ export function MeetingFollowThroughDialog({
         </label> : null}
       </> : null}
 
-      {recording ? <div className="follow-through-recap">
-        <div className="follow-through-recap-controls">
-          {!summarizing ? (
-            <button type="button" className="btn btn-sm" disabled={saving || Boolean(reviewCtx?.overBudget && rangeEndMin <= rangeStartMin)} onClick={() => void runSummarize()}>
-              <Sparkles size={ICON_SIZE.sm} aria-hidden="true" />
-              {recap || recording.hasRecap ? "Re-summarize" : "Summarize"}
-            </button>
-          ) : (
-            <>
-              <span className="modal-form-hint" role="status">Summarizing…</span>
-              {activeAiRequest ? <button type="button" className="btn btn-sm" onClick={cancelSummarize}>Cancel</button> : null}
-            </>
-          )}
-          {reviewCtx?.hasUserNotes ? <label className="modal-form-check">
-            <input type="checkbox" checked={includeMyNotes} disabled={saving || summarizing} onChange={(change) => setIncludeMyNotes(change.target.checked)} />
-            Include My Notes
-          </label> : null}
+      <div className="follow-through-summary-field">
+        <div className="follow-through-summary-header">
+          <label htmlFor={summaryId}>Summary</label>
+          {recording ? <div className="follow-through-recap-controls">
+            {reviewCtx?.hasUserNotes ? <label className="modal-form-check follow-through-include-notes">
+              <input type="checkbox" checked={includeMyNotes} disabled={saving || summarizing} onChange={(change) => setIncludeMyNotes(change.target.checked)} />
+              Include My Notes
+            </label> : null}
+            {!summarizing ? (
+              <button type="button" className="btn btn-sm" disabled={saving || Boolean(reviewCtx?.overBudget && rangeEndMin <= rangeStartMin)} onClick={() => void runSummarize()}>
+                <Sparkles size={ICON_SIZE.sm} aria-hidden="true" />
+                {recap || recording.hasRecap ? "Re-summarize" : "Summarize"}
+              </button>
+            ) : (
+              <>
+                <span className="modal-form-hint" role="status">Summarizing…</span>
+                {activeAiRequest ? <button type="button" className="btn btn-sm" onClick={cancelSummarize}>Cancel</button> : null}
+              </>
+            )}
+          </div> : null}
         </div>
-        {reviewCtx?.notesExcludedFromAi ? <p className="modal-form-hint">
-          {reviewCtx.hasUserNotes ? "One or more notes for this meeting are excluded from AI." : "This meeting's note is excluded from AI."}
-        </p> : null}
-        {reviewCtx?.overBudget ? <div className="follow-through-recap-range">
-          <p className="modal-form-hint" role="note">This transcript is longer than one summary can hold. Choose a minute range to summarize.</p>
-          <label>Start (min)<input type="number" min={0} max={Math.max(0, rangeEndMin - 1)} value={rangeStartMin} disabled={saving || summarizing} onChange={(e) => setRangeStartMin(Math.max(0, Number(e.target.value) || 0))} /></label>
-          <label>End (min)<input type="number" min={rangeStartMin + 1} value={rangeEndMin} disabled={saving || summarizing} onChange={(e) => setRangeEndMin(Math.max(1, Number(e.target.value) || 1))} /></label>
+        {recording && hasRecapNotice ? <div className="follow-through-recap-notice">
+          {reviewCtx?.notesExcludedFromAi ? <p className="modal-form-hint">
+            {reviewCtx.hasUserNotes ? "One or more notes for this meeting are excluded from AI." : "This meeting's note is excluded from AI."}
+          </p> : null}
+          {reviewCtx?.overBudget ? <div className="follow-through-recap-range">
+            <p className="modal-form-hint" role="note">This transcript is longer than one summary can hold. Choose a minute range to summarize.</p>
+            <label>Start (min)<input type="number" min={0} max={Math.max(0, rangeEndMin - 1)} value={rangeStartMin} disabled={saving || summarizing} onChange={(e) => setRangeStartMin(Math.max(0, Number(e.target.value) || 0))} /></label>
+            <label>End (min)<input type="number" min={rangeStartMin + 1} value={rangeEndMin} disabled={saving || summarizing} onChange={(e) => setRangeEndMin(Math.max(1, Number(e.target.value) || 1))} /></label>
+          </div> : null}
+          {recap?.withheldCount ? <p className="modal-form-hint" role="status">
+            {recap.withheldCount} {recap.withheldCount === 1 ? "suggestion was" : "suggestions were"} withheld because {recap.withheldCount === 1 ? "it wasn't" : "they weren't"} grounded in the transcript.
+          </p> : null}
+          {aiError ? <p className="form-error" role="alert">{aiError}</p> : null}
         </div> : null}
-        {recap?.withheldCount ? <p className="modal-form-hint" role="status">
-          {recap.withheldCount} {recap.withheldCount === 1 ? "suggestion was" : "suggestions were"} withheld because {recap.withheldCount === 1 ? "it wasn't" : "they weren't"} grounded in the transcript.
-        </p> : null}
-        {aiError ? <p className="form-error" role="alert">{aiError}</p> : null}
-      </div> : null}
-
-      <label>Summary
-        <textarea
+        <AutoGrowingTextarea
+          id={summaryId}
           className="follow-through-summary"
           rows={3}
           value={summaryText}
@@ -408,7 +449,7 @@ export function MeetingFollowThroughDialog({
           disabled={saving}
           onChange={(change) => edit((current) => ({ ...current, summary: change.target.value }))}
         />
-      </label>
+      </div>
 
       {context?.thisMeeting.items.length ? <div className="modal-form-evidence">
         <label>Source
@@ -435,27 +476,50 @@ export function MeetingFollowThroughDialog({
 
       <fieldset className="follow-through-items" disabled={saving}>
         <legend>Decisions and Actions</legend>
+        {hasSuggested ? <p className="modal-form-hint follow-through-suggested-hint">Suggested from the transcript — edit or remove any item before saving.</p> : null}
         {record.items.length === 0 ? <p className="modal-form-hint">Nothing added yet.</p> : null}
-        {record.items.map((item, index) => <div key={item.id} className="follow-through-item-wrap">
-          {item.suggested ? <span className="follow-through-suggested-badge">Suggested</span> : null}
-          <div className="follow-through-item">
-            {item.kind === "link"
-              ? <><span className="follow-through-kind">Linked Task</span><span className="follow-through-linked">{item.title}</span></>
-              : <>
-                <select aria-label={`Kind of Item ${index + 1}`} value={item.kind} onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, kind: change.target.value as Exclude<Kind, "link"> } : other))}>
-                  {(Object.keys(KIND_LABEL) as Exclude<Kind, "link">[]).map((kind) => <option key={kind} value={kind}>{KIND_LABEL[kind]}</option>)}
-                </select>
-                <input ref={index === record.items.length - 1 ? lastText : undefined} aria-label={`Item ${index + 1}`} value={item.text} maxLength={2000}
-                  onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, text: change.target.value } : other))} />
-              </>}
-            <button type="button" className="btn-icon btn-icon-sm" aria-label={`Remove Item ${index + 1}`} title="Remove" onClick={() => setItems((all) => all.filter((other) => other.id !== item.id))}><X size={ICON_SIZE.sm} aria-hidden="true" /></button>
-          </div>
-          {item.evidence?.length ? <div className="follow-through-evidence">
-            {item.evidence.map((ev, evIndex) => (
-              <span key={`${ev.segmentId}:${evIndex}`}>[{formatElapsed(ev.startMs)}] {ev.speakerLabel}: “{ev.text}”</span>
-            ))}
-          </div> : null}
-        </div>)}
+        {record.items.map((item, index) => {
+          const evidenceCount = item.evidence?.length ?? 0;
+          const evidenceOpen = evidenceCount > 0 && expandedEvidence.has(item.id);
+          return <div key={item.id} className="follow-through-item-card">
+            <div className="follow-through-item">
+              {item.kind === "link"
+                ? <><span className="follow-through-kind">Linked Task</span><span className="follow-through-linked">{item.title}</span></>
+                : <>
+                  <select aria-label={`Kind of Item ${index + 1}`} value={item.kind} onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, kind: change.target.value as Exclude<Kind, "link"> } : other))}>
+                    {(Object.keys(KIND_LABEL) as Exclude<Kind, "link">[]).map((kind) => <option key={kind} value={kind}>{KIND_LABEL[kind]}</option>)}
+                  </select>
+                  <AutoGrowingTextarea
+                    ref={index === record.items.length - 1 ? lastText : undefined}
+                    className="follow-through-item-text"
+                    rows={1}
+                    aria-label={`Item ${index + 1}`}
+                    value={item.text}
+                    maxLength={2000}
+                    onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, text: change.target.value } : other))}
+                  />
+                </>}
+              <button type="button" className="btn-icon btn-icon-sm" aria-label={`Remove Item ${index + 1}`} title="Remove" onClick={() => setItems((all) => all.filter((other) => other.id !== item.id))}><X size={ICON_SIZE.sm} aria-hidden="true" /></button>
+            </div>
+            {item.suggested || evidenceCount > 0 ? <div className="follow-through-item-meta">
+              {evidenceCount > 0 ? <button
+                type="button"
+                className="follow-through-evidence-toggle"
+                aria-expanded={evidenceOpen}
+                onClick={() => toggleEvidence(item.id)}
+              >
+                {evidenceOpen ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
+                Source · {formatElapsed(item.evidence![0]!.startMs)} ({evidenceCount} {evidenceCount === 1 ? "line" : "lines"})
+              </button> : null}
+              {item.suggested ? <span className="follow-through-suggested-tag">Suggested</span> : null}
+            </div> : null}
+            {evidenceOpen ? <div className="follow-through-evidence">
+              {item.evidence!.map((ev, evIndex) => (
+                <span key={`${ev.segmentId}:${evIndex}`}>[{formatElapsed(ev.startMs)}] {ev.speakerLabel}: “{ev.text}”</span>
+              ))}
+            </div> : null}
+          </div>;
+        })}
         <div className="follow-through-add">
           <button ref={firstRef} type="button" className="btn btn-sm" disabled={record.items.length >= MAX_FOLLOW_THROUGH_ITEMS} onClick={() => add({ kind: "decision", text: "" })}><Plus size={ICON_SIZE.sm} aria-hidden="true" />Add Decision</button>
           <button type="button" className="btn btn-sm" disabled={record.items.length >= MAX_FOLLOW_THROUGH_ITEMS} onClick={() => add({ kind: "task", text: "" })}><Plus size={ICON_SIZE.sm} aria-hidden="true" />Add Action</button>
