@@ -157,6 +157,7 @@ pub(crate) async fn ai_summarize_thread(
             .messages
             .into_iter()
             .map(|message| ai::ThreadMessageInput {
+                id: message.id,
                 sender: message.sender,
                 sent_at: message.sent_at,
                 body_text: message.body_text,
@@ -1415,23 +1416,20 @@ pub(crate) fn ai_reply_assist_context(
         .source_id
         .ok_or_else(|| "Reply draft has no source message".to_string())?;
     let detail = state.database.get_thread_for_message(&source_id)?;
-    let source_index = detail
-        .messages
-        .iter()
-        .position(|message| message.id == source_id);
     Ok(ai::reply_context_for_message(
         detail.thread.subject,
         detail
             .messages
             .into_iter()
             .map(|message| ai::ThreadMessageInput {
+                id: message.id,
                 sender: message.sender,
                 sent_at: message.sent_at,
                 body_text: message.body_text,
             })
             .collect(),
-        source_index,
-    ))
+        Some(&source_id),
+    )?)
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1574,13 +1572,14 @@ pub(crate) async fn ai_generate_reply(
             .messages
             .into_iter()
             .map(|message| ai::ThreadMessageInput {
+                id: message.id,
                 sender: message.sender,
                 sent_at: message.sent_at,
                 body_text: message.body_text,
             })
             .collect(),
-        context.reply_to_message_index,
-    );
+        context.source_message_id.as_deref(),
+    )?;
     let mut purpose =
         ai::RequestPurpose::about("reply", &bounded.subject, Some(bounded.messages.len()));
     purpose.control = control;

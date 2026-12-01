@@ -1030,6 +1030,7 @@ export type ActionAnalysis = {
 };
 
 export type ReplyAssistMessage = {
+  id: string;
   sender: string;
   sentAt: string;
   bodyText: string;
@@ -1038,7 +1039,7 @@ export type ReplyAssistMessage = {
 /** The exact, bounded mailbox content that will be sent to the selected AI provider. */
 export type ReplyAssistContext = {
   subject: string;
-  replyToMessageIndex?: number;
+  sourceMessageId?: string;
   messages: ReplyAssistMessage[];
 };
 

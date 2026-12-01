@@ -1414,7 +1414,9 @@ describe("Composer Reply Assist", () => {
   };
   const context = {
     subject: "Project timing",
+    sourceMessageId: "source-message",
     messages: [{
+      id: "source-message",
       sender: "Sender <sender@example.com>",
       sentAt: "2026-09-16T12:00:00Z",
       bodyText: "Can we meet Friday?",
@@ -1500,7 +1502,8 @@ describe("Composer Reply Assist", () => {
 
     const assist = await screen.findByRole("dialog", { name: "Reply Assist" });
     expect(await within(assist).findByText("Project timing")).toBeInTheDocument();
-    expect(within(assist).getByText("Can we meet Friday?")).toBeInTheDocument();
+    const message = within(assist).getByText("Can we meet Friday?").closest("article")!;
+    expect(within(message).getByText("Replying to this message")).toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "Optional Short Instruction" }), {
       target: { value: "Accept and ask what time." },
     });

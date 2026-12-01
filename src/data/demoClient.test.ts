@@ -378,7 +378,8 @@ describe("showcase dataset", () => {
     expect(draft.account).toBe(SHOWCASE_WORK_ACCOUNT);
     expect(draft.to).toContain("priya@harborlight.example");
     const context = await client.replyAssistContext(draft.id);
-    expect(context.messages).toHaveLength(3);
+    expect(context.messages.map((message) => message.id)).toEqual(detail.messages.map((message) => message.id));
+    expect(context.sourceMessageId).toBe("launch-plan-message-3");
     await client.discardDraft(draft.id);
   });
 

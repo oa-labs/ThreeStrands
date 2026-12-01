@@ -1319,6 +1319,7 @@ pub struct ThreadBriefResult {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplyAssistMessage {
+    pub id: String,
     pub sender: String,
     pub sent_at: String,
     pub body_text: String,
@@ -1331,7 +1332,7 @@ pub struct ReplyAssistMessage {
 pub struct ReplyAssistContext {
     pub subject: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply_to_message_index: Option<usize>,
+    pub source_message_id: Option<String>,
     pub messages: Vec<ReplyAssistMessage>,
 }
 

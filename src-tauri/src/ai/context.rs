@@ -1,8 +1,9 @@
 //! Bounds the thread content sent to a provider: which messages, how much of
 //! each body, and quoted history the model already has.
 
-/// One thread message reduced to what the summarizer needs, oldest first.
+/// One thread message reduced to the fields Summary and Reply Assist need.
 pub struct ThreadMessageInput {
+    pub id: String,
     pub sender: String,
     pub sent_at: String,
     pub body_text: String,
@@ -40,14 +41,12 @@ pub(super) fn action_context(
     focus_from: Option<&str>,
 ) -> Vec<ActionMessageInput> {
     let window = &messages[messages.len().saturating_sub(MAX_MESSAGES)..];
-    let bodies = bounded_bodies_capped(window.iter().map(|message| {
-        let cap = if is_new_message(&message.sent_at, focus_from) {
-            MAX_BODY_CHARS
-        } else {
-            MAX_BACKGROUND_BODY_CHARS
-        };
-        (message.body_text.as_str(), cap)
-    }));
+    let bodies = focused_thread_bodies(
+        window
+            .iter()
+            .map(|message| (message.sent_at.as_str(), message.body_text.as_str())),
+        focus_from,
+    );
     window
         .iter()
         .zip(bodies)
@@ -59,6 +58,21 @@ pub(super) fn action_context(
             body_text,
         })
         .collect()
+}
+
+/// Apply the same focus caps and quote handling to Summary and action extraction.
+pub(super) fn focused_thread_bodies<'a>(
+    messages: impl IntoIterator<Item = (&'a str, &'a str)>,
+    focus_from: Option<&str>,
+) -> Vec<String> {
+    bounded_bodies_capped(messages.into_iter().map(|(sent_at, body)| {
+        let cap = if is_new_message(sent_at, focus_from) {
+            MAX_BODY_CHARS
+        } else {
+            MAX_BACKGROUND_BODY_CHARS
+        };
+        (body, cap)
+    }))
 }
 
 /// Keep the opening message and a few related requests in scope even when

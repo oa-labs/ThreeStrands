@@ -684,9 +684,9 @@ export const Composer = forwardRef<ComposerHandle, {
                     {replyProfile.reviewInstructions ? <><p>Review Instructions</p><pre>{replyProfile.reviewInstructions}</pre></> : null}
                   </section> : null}
                   <p><strong>Subject:</strong> {replyAssistContext.subject}</p>
-                  {replyAssistContext.messages.map((message, index) => (
-                    <article key={`${message.sentAt}-${index}`}>
-                      {replyAssistContext.replyToMessageIndex === index ? <p><strong>Replying to this message</strong></p> : null}
+                  {replyAssistContext.messages.map((message) => (
+                    <article key={message.id}>
+                      {replyAssistContext.sourceMessageId === message.id ? <p><strong>Replying to this message</strong></p> : null}
                       <p><strong>From:</strong> {message.sender}</p>
                       <p><strong>Date:</strong> {message.sentAt}</p>
                       <pre>{message.bodyText}</pre>

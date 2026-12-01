@@ -803,8 +803,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const detail = await threadForMessage(replyDraft.sourceId);
       return {
         subject: detail.thread.subject,
-        replyToMessageIndex: detail.messages.findIndex((message) => message.id === replyDraft.sourceId),
+        sourceMessageId: replyDraft.sourceId,
         messages: detail.messages.map((message) => ({
+          id: message.id,
           sender: message.sender,
           sentAt: message.sentAt,
           bodyText: message.bodyText,

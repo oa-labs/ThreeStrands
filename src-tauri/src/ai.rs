@@ -28,8 +28,8 @@ pub use brief::{
 pub use chat::{chat, chat_search_terms, ChatAttachmentInput, ChatRequest, ChatThreadInput};
 pub(crate) use chat::{MAX_CHAT_TURN_CHARS, MAX_MAILBOX_CHAT_THREADS};
 pub use compose::{
-    generate_reply, reply_context, reply_context_for_message, review_draft, DraftReviewRequest,
-    DraftReviewResult, ReplyWritingProfile,
+    generate_reply, reply_context_for_message, review_draft, DraftReviewRequest, DraftReviewResult,
+    ReplyWritingProfile,
 };
 pub(crate) use compose::{MAX_WRITING_PROFILE_ABOUT_CHARS, MAX_WRITING_PROFILE_INSTRUCTIONS_CHARS};
 pub use contact::{
@@ -61,7 +61,7 @@ mod tests {
         build_chat_prompt, chat, chat_output_schema, chat_output_schema_for, ChatRequest,
         ChatThreadInput,
     };
-    use crate::ai::compose::{generate_reply, reply_context};
+    use crate::ai::compose::{generate_reply, reply_context_for_message};
     use crate::ai::contact::{
         contact_output_schema, enrich_contact, ContactEnrichmentRequest, ContactMessageInput,
         CONTACT_FIELDS,
@@ -174,15 +174,21 @@ mod tests {
         );
     }
 
+    fn reply_context(subject: String, messages: Vec<ThreadMessageInput>) -> ReplyAssistContext {
+        reply_context_for_message(subject, messages, None).unwrap()
+    }
+
     fn quoting_thread() -> Vec<ThreadMessageInput> {
         let original = "Can you check whether the nightly feed import still fails for the west region accounts?";
         vec![
             ThreadMessageInput {
+                id: "a".into(),
                 sender: "a@example.com".into(),
                 sent_at: "2026-10-01T09:00:00Z".into(),
                 body_text: format!("{original}\n\nAshlyn"),
             },
             ThreadMessageInput {
+                id: "b".into(),
                 sender: "b@example.com".into(),
                 sent_at: "2026-10-02T09:00:00Z".into(),
                 body_text: format!("It is fixed now.\n\nOn Thu, Oct 1, 2026 at 9:00 AM, A <a@example.com> wrote:\n> {original}\n>\n> Ashlyn"),
@@ -209,6 +215,7 @@ mod tests {
                 .messages
                 .iter()
                 .map(|message| ThreadMessageInput {
+                    id: message.id.clone(),
                     sender: message.sender.clone(),
                     sent_at: message.sent_at.clone(),
                     body_text: message.body_text.clone(),
@@ -260,11 +267,13 @@ mod tests {
         for (reply_body, expect_exact) in [(&standalone, true), (&with_quote, false)] {
             let thread = vec![
                 ThreadMessageInput {
+                    id: "m0".into(),
                     sender: "jody@example.com".into(),
                     sent_at: "2026-11-29T01:00:00Z".into(),
                     body_text: offered.into(),
                 },
                 ThreadMessageInput {
+                    id: "m1".into(),
                     sender: "stan@example.com".into(),
                     sent_at: "2026-11-29T01:30:00Z".into(),
                     body_text: reply_body.clone(),
@@ -310,6 +319,7 @@ mod tests {
         let reply = messages.pop().unwrap();
         let reply_body = reply.body_text.clone();
         messages.extend((0..MAX_MESSAGES - 1).map(|index| ThreadMessageInput {
+            id: format!("c{index}"),
             sender: "c@example.com".into(),
             sent_at: format!("2026-10-01T1{index}:00:00Z"),
             body_text: format!("Unrelated note {index}."),
@@ -327,11 +337,13 @@ mod tests {
             "Feed".into(),
             vec![
                 ThreadMessageInput {
+                    id: "a".into(),
                     sender: "a@example.com".into(),
                     sent_at: "1".into(),
                     body_text: long,
                 },
                 ThreadMessageInput {
+                    id: "b".into(),
                     sender: "b@example.com".into(),
                     sent_at: "2".into(),
                     body_text: quote_of_tail.clone(),
@@ -386,6 +398,7 @@ mod tests {
                 reasoning: Reasoning::Default,
                 subject: "Hello".into(),
                 messages: vec![ThreadMessageInput {
+                    id: "jane".into(),
                     sender: "jane@example.com".into(),
                     sent_at: "2026-09-25".into(),
                     body_text: "Hello".into(),
@@ -400,8 +413,9 @@ mod tests {
         let _ = generate_reply(
             &ReplyAssistContext {
                 subject: "Hello".into(),
-                reply_to_message_index: None,
+                source_message_id: None,
                 messages: vec![ReplyAssistMessage {
+                    id: "m1".into(),
                     sender: "jane@example.com".into(),
                     sent_at: "2026-09-25".into(),
                     body_text: "Hello".into(),

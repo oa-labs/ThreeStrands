@@ -52,11 +52,11 @@ impl Feature {
     /// Bump when instructions/interpretation change; hashes also detect drift.
     pub fn prompt_version(self) -> u32 {
         match self {
-            Self::Summary => 4,
+            Self::Summary => 5,
             Self::Brief => 6,
             Self::Suggestions => 3,
             Self::Chat => 4,
-            Self::Reply => 4,
+            Self::Reply => 5,
             Self::DraftReview => 5,
             Self::Contact => 5,
             Self::FindTimes => 4,
@@ -177,8 +177,8 @@ impl PreparedContext {
             }
             Ok(())
         }
-        // Legacy plain-text summaries remain a single explicit thread excerpt;
-        // JSON-based features expose individual message/attachment/profile fields.
+        // JSON-based requests expose individual message, attachment, and profile
+        // fields. Plain-text inputs are recorded as one source.
         let value = serde_json::from_str(payload).unwrap_or_else(|_| Value::String(payload.into()));
         visit(&value, "", None, false, &mut sources)?;
         Ok(Self {

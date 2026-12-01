@@ -184,6 +184,7 @@ fn messages(case: &Case) -> Vec<ThreadMessageInput> {
     case.messages
         .iter()
         .map(|m| ThreadMessageInput {
+            id: m.id.clone(),
             sender: m.sender.clone(),
             sent_at: m.sent_at.clone(),
             body_text: m.body_text.clone(),
@@ -271,7 +272,11 @@ async fn execute(case: &Case, provider: AiProvider, options: &Options) -> Result
             )
         }
         Feature::Reply => {
-            let context = reply_context(case.subject.clone(), messages(case));
+            let context = reply_context_for_message(
+                case.subject.clone(),
+                messages(case),
+                case.messages.last().map(|message| message.id.as_str()),
+            )?;
             let profile: ReplyWritingProfile = if case.profile.is_null() {
                 Default::default()
             } else {
