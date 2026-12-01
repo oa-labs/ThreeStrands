@@ -11,7 +11,7 @@ The **Working tree** and **In the tart VM** rules always take precedence over
 this section.
 
 ### Roles
-- **Orchestrator (`claude`, `agy`):** Architecture, task decomposition,
+- **Orchestrator (`claude`, `agy`, `codex`):** Architecture, task decomposition,
   dependency setup, code review, integrating workers' branches, and the
   feature's changelog entry.
 - **Worker (`muse`):** Implements one bead (feature code, boilerplate,
