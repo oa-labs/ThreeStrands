@@ -121,10 +121,42 @@ function checkedSummaryLines(raw: string | null | undefined): string[] {
   return out;
 }
 
+function appendSectionChunk(body: string, section: string): string {
+  const trimmed = body.trimEnd();
+  const separator = !body || body.endsWith("\n\n") ? "" : body.endsWith("\n") ? "\n" : "\n\n";
+  if (!trimmed) return `${separator}${section}\n`;
+  const lastLine = trimmed.split("\n").pop()?.trim() ?? "";
+  if (lastLine === "---" || lastLine === "***" || lastLine === "___") {
+    return `${separator}${section}\n`;
+  }
+  return `${separator}---\n\n${section}\n`;
+}
+
+function groupedItemLines(items: readonly FollowThroughItem[]): string[] {
+  const rendered = itemLines(items);
+  const decisions: string[] = [];
+  const actions: string[] = [];
+  const questions: string[] = [];
+  items.forEach((item, index) => {
+    const line = `  - ${rendered[index]}`;
+    if (item.kind === "decision") decisions.push(line);
+    else if (item.kind === "question") questions.push(line);
+    else actions.push(line);
+  });
+  const out: string[] = [];
+  if (decisions.length) out.push("  - **Decisions**", ...decisions);
+  if (actions.length) out.push("  - **Actions**", ...actions);
+  if (questions.length) out.push("  - **Open Questions**", ...questions);
+  return out;
+}
+
 function sectionBodyLines(summary: string | null | undefined, items: readonly FollowThroughItem[], transcript: { label: string; href: string } | null | undefined): string[] {
   if (items.length > MAX_FOLLOW_THROUGH_ITEMS) throw new Error(`Save at most ${MAX_FOLLOW_THROUGH_ITEMS} decisions and actions at a time.`);
   const linesOut: string[] = checkedSummaryLines(summary);
-  if (items.length) linesOut.push(...itemLines(items).map((line) => `  - ${line}`));
+  const hasSummary = linesOut.length > 0;
+  if (items.length) {
+    linesOut.push(...(hasSummary ? groupedItemLines(items) : itemLines(items).map((line) => `  - ${line}`)));
+  }
   if (transcript) {
     const label = collapse(transcript.label) || "Transcript";
     linesOut.push(`  - Transcript: [${escapeMarkdownText(label)}](${transcript.href})`);
@@ -241,8 +273,7 @@ export function insertFollowThrough(
   if (after !== null) { at = after; chunk = `\n${section}`; }
   else {
     if (extractNoteEntityLinks(body).unclosedFence) throw new Error("This note has a code block that never closes. Open it before saving follow-through.");
-    const separator = !body || body.endsWith("\n\n") ? "" : body.endsWith("\n") ? "\n" : "\n\n";
-    at = body.length; chunk = `${separator}${section}\n`;
+    at = body.length; chunk = appendSectionChunk(body, section);
   }
   const next = body.slice(0, at) + chunk + body.slice(at);
   if (followThroughSections(next, occurrence).length !== followThroughSections(body, occurrence).length + 1) throw new Error("This note's layout changed. Open it before saving follow-through.");
@@ -289,9 +320,8 @@ export function insertAdhocFollowThroughInNote(
   if (!isDate(date)) throw new Error("Invalid date");
   const section = adhocFollowThroughSectionText(timeLabel, name, items, extras);
   if (extractNoteEntityLinks(body).unclosedFence) throw new Error("This note has a code block that never closes. Open it before saving follow-through.");
-  const separator = !body || body.endsWith("\n\n") ? "" : body.endsWith("\n") ? "\n" : "\n\n";
   const at = body.length;
-  const chunk = `${separator}${section}\n`;
+  const chunk = appendSectionChunk(body, section);
   return { body: `${body}${chunk}`, start: at, end: at + chunk.length };
 }
 
@@ -317,7 +347,7 @@ function writeList(key: string, values: unknown[]) {
 
 export type ReviewEvidence = { segmentId: number; startMs: number; speaker: "you" | "others" | null; speakerLabel: string; text: string };
 /** An item being edited in the review: its kind and text, or the task it links. */
-export type ReviewItem = { id: string; suggested?: boolean; evidence?: ReviewEvidence[] } & FollowThroughItem;
+export type ReviewItem = { id: string; suggested?: boolean; owner?: "you" | "attendee" | "unclear"; evidence?: ReviewEvidence[] } & FollowThroughItem;
 /** A review in progress, kept on this device until it is saved or discarded. */
 export type FollowThroughRecovery = {
   reference: NoteReference | null;
@@ -330,6 +360,7 @@ export type FollowThroughRecovery = {
   recordingId?: string | null;
   adhocTitle?: string;
   items: ReviewItem[];
+  otherActions?: ReviewItem[];
   updatedAt: number;
 };
 const RECOVERY_KEY = "threestrands.meetings.followThroughReviews";

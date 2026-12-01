@@ -262,7 +262,7 @@ fn a_reusable_meeting_note_gets_a_section_that_names_the_occurrence() {
     assert_eq!(
         saved.note.body,
         format!(
-            "Running notes\n\n- Follow-through 2026-11-16: [Sync]({}) {FOLLOW_THROUGH_MARKER}\n  - Decision: Ship\n",
+            "Running notes\n\n---\n\n- Follow-through 2026-11-16: [Sync]({}) {FOLLOW_THROUGH_MARKER}\n  - Decision: Ship\n",
             href("evt-1")
         )
     );

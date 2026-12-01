@@ -118,9 +118,22 @@ describe("reading a saved section back", () => {
 
     const existing = "## Journal\n\nMorning.\n";
     const adhoc = insertAdhocFollowThrough(existing, "2:15 PM", "Quick chat", "2026-11-16", [{ kind: "task", text: "Send notes" }], { summary: "Wrapped up." });
-    expect(adhoc.body).toContain(`## Meetings\n\n- 2:15 PM for Quick chat ${FOLLOW_THROUGH_MARKER}\n  - Summary: Wrapped up.\n  - ( ) Send notes`);
+    expect(adhoc.body).toContain(`## Meetings\n\n- 2:15 PM for Quick chat ${FOLLOW_THROUGH_MARKER}\n  - Summary: Wrapped up.\n  - **Actions**\n  - ( ) Send notes`);
     expect(adhocFollowThroughSectionText("2:15 PM", "Quick chat", [{ kind: "task", text: "Send notes" }])).toContain("2:15 PM for Quick chat");
     expect(adhoc.body.slice(0, adhoc.start) + adhoc.body.slice(adhoc.end)).toBe(existing);
+  });
+
+  it("groups decisions, actions, and open questions under bold headers when a summary is present and avoids duplicate dividers", () => {
+    const inserted = insertFollowThrough("### Decisions Made\n\n- Old decision\n", reference, "Sync", "2026-11-16", [
+      { kind: "question", text: "Need legal review?" },
+      { kind: "task", text: "Send notes" },
+      { kind: "decision", text: "Ship Friday" },
+    ], { summary: "Aligned on launch." });
+    expect(inserted.body).toContain("- Old decision\n\n---\n\n- Follow-through 2026-11-16:");
+    expect(inserted.body).toContain("  - Summary: Aligned on launch.\n  - **Decisions**\n  - Decision: Ship Friday\n  - **Actions**\n  - ( ) Send notes\n  - **Open Questions**\n  - Open question: Need legal review?");
+
+    const alreadyDivided = insertFollowThrough("Notes\n\n---\n", reference, "Sync", "2026-11-16", [{ kind: "decision", text: "Ship" }]);
+    expect(alreadyDivided.body).not.toContain("---\n\n---");
   });
 
   it("preserves structured Mem-style topics and bullets while neutralizing forged tasks and markers", () => {
