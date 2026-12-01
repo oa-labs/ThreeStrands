@@ -3246,6 +3246,7 @@ input.sync-join-code[aria-invalid="true"] { height: var(--control-h); border-col
 .settings-panel > .accounts-manager { padding: 0; }
 .settings-connection-status { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--error); font-size: var(--text-secondary); }
 .settings-connection-status.configured { color: var(--secondary); }
+.settings-connection-status.verified { color: var(--success); }
 /* Searchable model picker: a text input that filters a fetched list and still
    accepts a value the list omits. The list is positioned over following rows,
    so the container is the positioning context. */
