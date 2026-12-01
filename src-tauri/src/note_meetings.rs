@@ -37,29 +37,44 @@ pub struct MeetingEntry {
 
 /// Escapes only the characters that would change how the note editor reads
 /// a link label or plain text, and turns line breaks into spaces. The editor
-/// shows Markdown source, so every backslash is visible; `.`, `-`, `(`, and
-/// other punctuation that is inert mid-line stays as written. `_` is escaped
-/// only at a word edge, where it could start or end emphasis, and `&` only
-/// where it would begin an entity. `src/noteEntities.ts` mirrors this as
-/// `escapeMarkdownText`.
+/// shows Markdown source, so every backslash is visible; inert punctuation
+/// stays as written:
+/// - `_` is escaped only at a word edge, where it could start or end emphasis.
+/// - `&` is escaped only where it starts a numeric or common HTML entity.
+/// - `$` / `$$` is escaped only when it forms a paired inline-math span
+///   (matching Meowdown's Pandoc-style currency rule, so `$4k–$5k` stays plain).
+/// - `~~` and `==` are escaped only when paired with valid flanking delimiters
+///   (plus leading `~~~` to prevent a tilde code fence).
+/// - `#` is escaped only where it would start a `#tag` or a leading ATX heading.
+/// `src/noteEntities.ts` mirrors this as `escapeMarkdownText`.
 pub fn escape_inline(text: &str) -> String {
     let chars: Vec<char> = text
         .chars()
         .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
         .collect();
+    let mut escape_mask = vec![false; chars.len()];
+    mark_inline_math(&chars, &mut escape_mask);
+    mark_paired_double_delim(&chars, '~', &mut escape_mask);
+    mark_paired_double_delim(&chars, '=', &mut escape_mask);
+    if chars.len() >= 3 && chars[0] == '~' && chars[1] == '~' && chars[2] == '~' {
+        escape_mask[0] = true;
+    }
+
     let mut out = String::with_capacity(text.len());
     for (index, &ch) in chars.iter().enumerate() {
-        let escape = match ch {
-            '\\' | '`' | '*' | '[' | ']' | '<' | '~' | '=' | '$' | '#' => true,
-            '_' => {
-                let before = index.checked_sub(1).map(|at| chars[at]);
-                let after = chars.get(index + 1);
-                !(before.is_some_and(char::is_alphanumeric)
-                    && after.is_some_and(|c| c.is_alphanumeric()))
-            }
-            '&' => starts_entity(&chars[index + 1..]),
-            _ => false,
-        };
+        let escape = escape_mask[index]
+            || match ch {
+                '\\' | '`' | '*' | '[' | ']' | '<' => true,
+                '_' => {
+                    let before = index.checked_sub(1).map(|at| chars[at]);
+                    let after = chars.get(index + 1);
+                    !(before.is_some_and(char::is_alphanumeric)
+                        && after.is_some_and(|c| c.is_alphanumeric()))
+                }
+                '&' => starts_entity(&chars[index + 1..]),
+                '#' => starts_hashtag_or_heading(&chars, index),
+                _ => false,
+            };
         if escape {
             out.push('\\');
         }
@@ -68,8 +83,147 @@ pub fn escape_inline(text: &str) -> String {
     out
 }
 
-/// Whether text after `&` reads as a character reference, such as `amp;`,
-/// `#38;`, or `#x26;`.
+/// Marks `$` / `$$` runs that would form a valid inline-math span under
+/// Meowdown's Pandoc-style rules: matching 1- or 2-dollar delimiters, no
+/// leading/trailing space inside, and the closing run not followed by a digit.
+fn mark_inline_math(chars: &[char], escape_mask: &mut [bool]) {
+    let mut pos = 0;
+    while pos < chars.len() {
+        if chars[pos] != '$' {
+            pos += 1;
+            continue;
+        }
+        let mut delim_len = 1;
+        while pos + delim_len < chars.len() && chars[pos + delim_len] == '$' {
+            delim_len += 1;
+        }
+        if delim_len > 2 {
+            pos += delim_len;
+            continue;
+        }
+        let content_from = pos + delim_len;
+        if content_from >= chars.len() || chars[content_from].is_whitespace() {
+            pos += delim_len;
+            continue;
+        }
+        let mut matched_end = None;
+        let mut i = content_from;
+        while i < chars.len() {
+            if chars[i] != '$' {
+                i += 1;
+                continue;
+            }
+            let mut close_len = 1;
+            while i + close_len < chars.len() && chars[i + close_len] == '$' {
+                close_len += 1;
+            }
+            let valid_close = close_len == delim_len
+                && !chars[i - 1].is_whitespace()
+                && !chars.get(i + close_len).is_some_and(char::is_ascii_digit);
+            if valid_close {
+                matched_end = Some(i);
+            }
+            // First closing candidate decides, matching Meowdown's math parser.
+            break;
+        }
+        if let Some(close_at) = matched_end {
+            for slot in &mut escape_mask[pos..pos + delim_len] {
+                *slot = true;
+            }
+            for slot in &mut escape_mask[close_at..close_at + delim_len] {
+                *slot = true;
+            }
+            pos = close_at + delim_len;
+        } else {
+            pos += delim_len;
+        }
+    }
+}
+
+fn is_md_punctuation(ch: char) -> bool {
+    ch.is_ascii_punctuation() || ch == '\u{00A1}' || ('\u{2010}'..='\u{2027}').contains(&ch)
+}
+
+/// Marks exact-length-2 runs of `delim` (`~~` or `==`) that pair into
+/// strikethrough or highlight under CommonMark/GFM flanking rules.
+fn mark_paired_double_delim(chars: &[char], delim: char, escape_mask: &mut [bool]) {
+    let mut openers: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != delim {
+            i += 1;
+            continue;
+        }
+        let mut run = 1;
+        while i + run < chars.len() && chars[i + run] == delim {
+            run += 1;
+        }
+        if run == 2 {
+            let before = i.checked_sub(1).map(|at| chars[at]);
+            let after = chars.get(i + 2).copied();
+            let space_before = before.is_none_or(char::is_whitespace);
+            let space_after = after.is_none_or(char::is_whitespace);
+            let punct_before = before.is_some_and(is_md_punctuation);
+            let punct_after = after.is_some_and(is_md_punctuation);
+            let can_open = !space_after && (!punct_after || space_before || punct_before);
+            let can_close = !space_before && (!punct_before || space_after || punct_after);
+            if can_close && !openers.is_empty() {
+                if let Some(open_at) = openers.pop() {
+                    escape_mask[open_at] = true;
+                    escape_mask[open_at + 1] = true;
+                    escape_mask[i] = true;
+                    escape_mask[i + 1] = true;
+                }
+            } else if can_open {
+                openers.push(i);
+            }
+        }
+        i += run;
+    }
+}
+
+fn is_tag_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || ch == '-'
+        || ch == '_'
+        || (!ch.is_ascii() && (ch.is_alphabetic() || ch.is_numeric()))
+}
+
+/// Whether `#` at `index` starts a Meowdown `#tag` (at start or after
+/// whitespace, followed by tag chars containing at least one letter) or a
+/// leading ATX heading (`# `..`###### ` at start).
+fn starts_hashtag_or_heading(chars: &[char], index: usize) -> bool {
+    if index == 0 {
+        let hashes = chars.iter().take_while(|&&c| c == '#').count();
+        if hashes <= 6 && chars.get(hashes).is_none_or(|c| c.is_whitespace()) {
+            return true;
+        }
+    }
+    if index > 0 && !chars[index - 1].is_whitespace() {
+        return false;
+    }
+    let mut has_letter = false;
+    for &ch in &chars[index + 1..] {
+        if !is_tag_char(ch) {
+            break;
+        }
+        if ch.is_alphabetic() {
+            has_letter = true;
+        }
+    }
+    has_letter
+}
+
+const COMMON_HTML_ENTITIES: &[&str] = &[
+    "amp", "apos", "bull", "cent", "copy", "deg", "divide", "euro", "gt", "hellip", "laquo",
+    "ldquo", "lrm", "lsquo", "lt", "mdash", "middot", "nbsp", "ndash", "para", "plusmn", "pound",
+    "quot", "raquo", "rdquo", "reg", "rlm", "rsquo", "sect", "shy", "times", "trade", "yen", "zwj",
+    "zwnj",
+];
+
+/// Whether text after `&` reads as a numeric character reference (`#38;`,
+/// `#x26;`) or a common HTML named entity (`amp;`, `lt;`, `nbsp;`, etc.).
+/// Arbitrary `&<letters>;` such as `R&D;` or `Q&A;` stay unescaped.
 fn starts_entity(rest: &[char]) -> bool {
     let end = rest.iter().position(|c| *c == ';');
     let Some(end) = end.filter(|end| *end > 0 && *end <= 32) else {
@@ -77,9 +231,19 @@ fn starts_entity(rest: &[char]) -> bool {
     };
     let name = &rest[..end];
     match name {
-        ['#', 'x' | 'X', hex @ ..] => !hex.is_empty() && hex.iter().all(char::is_ascii_hexdigit),
-        ['#', digits @ ..] => !digits.is_empty() && digits.iter().all(char::is_ascii_digit),
-        _ => name.iter().all(char::is_ascii_alphanumeric),
+        ['#', 'x' | 'X', hex @ ..] => {
+            !hex.is_empty() && hex.len() <= 6 && hex.iter().all(char::is_ascii_hexdigit)
+        }
+        ['#', digits @ ..] => {
+            !digits.is_empty() && digits.len() <= 7 && digits.iter().all(char::is_ascii_digit)
+        }
+        _ => {
+            if name.len() < 2 || !name.iter().all(char::is_ascii_alphabetic) {
+                return false;
+            }
+            let s: String = name.iter().collect();
+            COMMON_HTML_ENTITIES.binary_search(&s.as_str()).is_ok()
+        }
     }
 }
 

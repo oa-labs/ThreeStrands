@@ -598,7 +598,43 @@
     ],
     [
       "AT&amp; &#38; &#x26; &X; & ;",
-      "AT\\&amp; \\&\\#38; \\&\\#x26; \\&X; & ;"
+      "AT\\&amp; \\&#38; \\&#x26; &X; & ;"
+    ],
+    [
+      "R&D; Q&A; AT&T; next steps",
+      "R&D; Q&A; AT&T; next steps"
+    ],
+    [
+      "Pricing $4k–$5k and $20,000 to $30,000 ($100/mo)",
+      "Pricing $4k–$5k and $20,000 to $30,000 ($100/mo)"
+    ],
+    [
+      "$4k–$5k and $x$ plus $$y$$",
+      "$4k–$5k and \\$x\\$ plus \\$\\$y\\$\\$"
+    ],
+    [
+      "~50% ~$4k–~$5k ~approx~ a ~~ b ~~unclosed",
+      "~50% ~$4k–~$5k ~approx~ a ~~ b ~~unclosed"
+    ],
+    [
+      "~~~fence",
+      "\\~~~fence"
+    ],
+    [
+      "a = b, c == d, x === y, ==unclosed",
+      "a = b, c == d, x === y, ==unclosed"
+    ],
+    [
+      "#1 priority, Issue #42, C#, #2026, #ops #q3-plan",
+      "#1 priority, Issue #42, C#, #2026, \\#ops \\#q3-plan"
+    ],
+    [
+      "# Heading",
+      "\\# Heading"
+    ],
+    [
+      "## Subheading",
+      "\\## Subheading"
     ],
     [
       "café_ñ two\nlines\r",

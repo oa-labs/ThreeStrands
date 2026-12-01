@@ -82,18 +82,119 @@ export function contactNoteReferences(addresses: string[]): NoteReference[] {
   });
 }
 const isWordChar = (ch: string | undefined) => ch !== undefined && /[\p{Alphabetic}\p{N}]/u.test(ch);
+const isMdPunctuation = (ch: string | undefined) => ch !== undefined && /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~\u00A1\u2010-\u2027]/.test(ch);
+const isTagChar = (ch: string) => /[A-Za-z0-9_-]|[^\x00-\x7F]/.test(ch) && (/[A-Za-z0-9_-]/.test(ch) || /[\p{Alphabetic}\p{N}]/u.test(ch));
+const COMMON_HTML_ENTITIES = new Set([
+  "amp", "apos", "bull", "cent", "copy", "deg", "divide", "euro", "gt", "hellip", "laquo",
+  "ldquo", "lrm", "lsquo", "lt", "mdash", "middot", "nbsp", "ndash", "para", "plusmn", "pound",
+  "quot", "raquo", "rdquo", "reg", "rlm", "rsquo", "sect", "shy", "times", "trade", "yen", "zwj",
+  "zwnj",
+]);
+
+function markInlineMath(chars: string[], escapeMask: boolean[]) {
+  let pos = 0;
+  while (pos < chars.length) {
+    if (chars[pos] !== "$") { pos++; continue; }
+    let delimLen = 1;
+    while (pos + delimLen < chars.length && chars[pos + delimLen] === "$") delimLen++;
+    if (delimLen > 2) { pos += delimLen; continue; }
+    const contentFrom = pos + delimLen;
+    if (contentFrom >= chars.length || /\s/.test(chars[contentFrom])) { pos += delimLen; continue; }
+    let matchedEnd = -1;
+    for (let i = contentFrom; i < chars.length; i++) {
+      if (chars[i] !== "$") continue;
+      let closeLen = 1;
+      while (i + closeLen < chars.length && chars[i + closeLen] === "$") closeLen++;
+      const nextAfter = chars[i + closeLen];
+      const validClose = closeLen === delimLen
+        && !/\s/.test(chars[i - 1])
+        && !(nextAfter !== undefined && /^[0-9]$/.test(nextAfter));
+      if (validClose) matchedEnd = i;
+      break;
+    }
+    if (matchedEnd >= 0) {
+      for (let k = pos; k < pos + delimLen; k++) escapeMask[k] = true;
+      for (let k = matchedEnd; k < matchedEnd + delimLen; k++) escapeMask[k] = true;
+      pos = matchedEnd + delimLen;
+    } else {
+      pos += delimLen;
+    }
+  }
+}
+
+function markPairedDoubleDelim(chars: string[], delim: string, escapeMask: boolean[]) {
+  const openers: number[] = [];
+  let i = 0;
+  while (i < chars.length) {
+    if (chars[i] !== delim) { i++; continue; }
+    let run = 1;
+    while (i + run < chars.length && chars[i + run] === delim) run++;
+    if (run === 2) {
+      const before = chars[i - 1], after = chars[i + 2];
+      const spaceBefore = before === undefined || /\s/.test(before);
+      const spaceAfter = after === undefined || /\s/.test(after);
+      const punctBefore = isMdPunctuation(before);
+      const punctAfter = isMdPunctuation(after);
+      const canOpen = !spaceAfter && (!punctAfter || spaceBefore || punctBefore);
+      const canClose = !spaceBefore && (!punctBefore || spaceAfter || punctAfter);
+      if (canClose && openers.length > 0) {
+        const openAt = openers.pop()!;
+        escapeMask[openAt] = true;
+        escapeMask[openAt + 1] = true;
+        escapeMask[i] = true;
+        escapeMask[i + 1] = true;
+      } else if (canOpen) {
+        openers.push(i);
+      }
+    }
+    i += run;
+  }
+}
+
+function startsHashtagOrHeading(chars: string[], index: number): boolean {
+  if (index === 0) {
+    let hashes = 0;
+    while (hashes < chars.length && chars[hashes] === "#") hashes++;
+    if (hashes <= 6 && (hashes === chars.length || /\s/.test(chars[hashes]))) return true;
+  }
+  if (index > 0 && !/\s/.test(chars[index - 1])) return false;
+  let hasLetter = false;
+  for (let i = index + 1; i < chars.length; i++) {
+    if (!isTagChar(chars[i])) break;
+    if (/\p{Alphabetic}/u.test(chars[i])) hasLetter = true;
+  }
+  return hasLetter;
+}
+
+function startsEntity(rest: string[]): boolean {
+  const end = rest.indexOf(";");
+  if (end <= 0 || end > 32) return false;
+  const name = rest.slice(0, end).join("");
+  if (/^#[xX][0-9A-Fa-f]{1,6}$/.test(name)) return true;
+  if (/^#[0-9]{1,7}$/.test(name)) return true;
+  return COMMON_HTML_ENTITIES.has(name);
+}
+
 /** Escapes only what would change how the note editor reads a link label or
  * plain text, and turns line breaks into spaces. The editor shows Markdown
- * source, so every backslash is visible; inert punctuation such as `.`, `-`,
- * and `(` stays as written. `_` is escaped only at a word edge and `&` only
- * where it would begin an entity. Mirrors `escape_inline` in
- * `src-tauri/src/note_meetings.rs`. */
+ * source, so every backslash is visible; inert punctuation stays as written.
+ * `_` is escaped only at a word edge, `&` only where it begins a numeric or
+ * common HTML entity, `$`/`$$` only when paired as inline math, `~~`/`==` only
+ * when paired (plus leading `~~~`), and `#` only for `#tag` or leading ATX
+ * headings. Mirrors `escape_inline` in `src-tauri/src/note_meetings.rs`. */
 export function escapeMarkdownText(text: string): string {
   const chars = [...text.replace(/[\r\n]/g, " ")];
+  const escapeMask = new Array<boolean>(chars.length).fill(false);
+  markInlineMath(chars, escapeMask);
+  markPairedDoubleDelim(chars, "~", escapeMask);
+  markPairedDoubleDelim(chars, "=", escapeMask);
+  if (chars.length >= 3 && chars[0] === "~" && chars[1] === "~" && chars[2] === "~") escapeMask[0] = true;
   return chars.map((ch, index) => {
-    const escape = /[\\`*[\]<~=$#]/.test(ch)
+    const escape = escapeMask[index]
+      || /[\\`*[\]<]/.test(ch)
       || (ch === "_" && !(isWordChar(chars[index - 1]) && isWordChar(chars[index + 1])))
-      || (ch === "&" && /^(?:[A-Za-z0-9]{1,32}|#[0-9]{1,31}|#[xX][0-9A-Fa-f]{1,30});/.test(chars.slice(index + 1, index + 34).join("")));
+      || (ch === "&" && startsEntity(chars.slice(index + 1, index + 34)))
+      || (ch === "#" && startsHashtagOrHeading(chars, index));
     return escape ? `\\${ch}` : ch;
   }).join("");
 }
