@@ -1039,11 +1039,15 @@ mod tests {
             ),
             (
                 "{tag} NO [UNAVAILABLE] Backend AUTHENTICATIONFAILED",
-                ProviderError::TransientTransport(String::new()),
+                ProviderError::RetryableServer(String::new()),
             ),
             (
                 "{tag} NO [INUSE] Mailbox busy",
-                ProviderError::TransientTransport(String::new()),
+                ProviderError::RetryableServer(String::new()),
+            ),
+            (
+                "{tag} NO [LIMIT] Too many requests",
+                ProviderError::RetryableServer(String::new()),
             ),
             (
                 "{tag} NO [OVERQUOTA] Storage exhausted",

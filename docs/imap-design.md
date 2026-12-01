@@ -516,8 +516,9 @@ across all of that user's devices. Dovecot's default is 10.
 
 **Errors** are mapped onto `ProviderError` using RFC 5530 response codes:
 - `AUTHENTICATIONFAILED` → `ReauthenticationRequired`.
-- `UNAVAILABLE`, `INUSE`, a dropped connection or a timeout →
-  `TransientTransport`.
+- `UNAVAILABLE`, `INUSE` or `LIMIT` (only in the response-code position) →
+  `RetryableServer`, so sync backs off instead of retrying every few seconds.
+- A dropped connection or a timeout → `TransientTransport`.
 - `OVERQUOTA` → `PermanentClientRejection`, with a message the user can read.
 - `TRYCREATE` → create the target mailbox, then retry once.
 - `BAD` → `InvalidOperation`.

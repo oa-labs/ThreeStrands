@@ -1420,7 +1420,7 @@ async fn a_partial_failure_persists_the_succeeded_mailbox_and_a_retry_touches_on
         .await
         .unwrap_err();
     assert!(
-        matches!(err, ProviderError::TransientTransport(_)),
+        matches!(err, ProviderError::RetryableServer(_)),
         "Trash select busy: {err:?}"
     );
     assert!(err.retry_mutation(), "transient so the engine retries");
@@ -2351,10 +2351,7 @@ async fn trash_partial_failure_persists_first_source_and_retry_touches_only_the_
         .modify_thread("imap:t:th", &["TRASH".into()], &["INBOX".into()])
         .await
         .unwrap_err();
-    assert!(
-        matches!(err, ProviderError::TransientTransport(_)),
-        "{err:?}"
-    );
+    assert!(matches!(err, ProviderError::RetryableServer(_)), "{err:?}");
     // a (Archive, processed first) moved to Trash and is persisted; b is
     // still only in INBOX.
     assert_eq!(local_mailboxes_of(&store, &a), vec!["Trash".to_string()]);
@@ -4105,7 +4102,7 @@ async fn label_removal_preserves_transient_backup_check_failures_without_writing
         .modify_messages(&[id], &[], &["lf:Clients".into()])
         .await;
     assert!(
-        matches!(result, Err(ProviderError::TransientTransport(_))),
+        matches!(result, Err(ProviderError::RetryableServer(_))),
         "{result:?}"
     );
     assert_eq!(uids_in(&server, "Labels/Clients"), vec![1]);

@@ -48,6 +48,8 @@ const IMAP_STEADY_BACKGROUND_FOLDER_INTERVAL: Duration = Duration::from_secs(5 *
 /// Fallback Inbox check while the server's notification watch (IDLE) is
 /// connected: it only guards against a missed notification, so it is rare.
 const IDLE_FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Longest wait between folder rounds while consecutive rounds keep failing.
+const IMAP_FOLDER_MAX_FAILURE_DELAY: Duration = Duration::from_secs(15 * 60);
 /// A stalled folder session releases the shared IMAP command connection.
 const IMAP_FOLDER_BATCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Yield through an Inbox burst before resuming folder maintenance.
@@ -738,6 +740,20 @@ impl SyncService {
         }
     }
 
+    /// A folder round the server throttled makes the Inbox poll and catch-ups
+    /// stand off too. Unlike [`Self::record_backoff`] this never clears or
+    /// shortens a backoff: a successful folder round says nothing about the
+    /// Inbox poll's.
+    fn extend_backoff(&self, error: &ProviderError, now: Instant) {
+        if !matches!(error, ProviderError::RetryableServer(_)) {
+            return;
+        }
+        if let Ok(mut backoff_until) = self.backoff_until.lock() {
+            let until = now + MAX_POLL_INTERVAL;
+            *backoff_until = Some(backoff_until.map_or(until, |current| current.max(until)));
+        }
+    }
+
     fn backing_off(&self, now: Instant) -> bool {
         self.backoff_until
             .lock()
@@ -1117,6 +1133,9 @@ impl SyncService {
         tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
         // Slow down only once history is downloaded and a round found nothing.
         let mut steady = false;
+        // Consecutive failed rounds; a success resets it, an interrupted round
+        // leaves it alone.
+        let mut failures: u32 = 0;
         loop {
             if self.is_connected().await && !self.backing_off(Instant::now()) {
                 let trace = imap_diagnostics::Run::new(self.account_id(), "folders");
@@ -1126,6 +1145,7 @@ impl SyncService {
                 steady = false;
                 match result {
                     Some(Ok(Ok(round))) => {
+                        failures = 0;
                         let change = MailChanged::from_round(self.account_id(), &round);
                         trace.finish("ok", round.inbox, log::Level::Info);
                         if change.affects_listing() {
@@ -1143,9 +1163,12 @@ impl SyncService {
                     Some(Ok(Err(error))) => {
                         trace.finish("error", false, log::Level::Warn);
                         log::warn!("IMAP folder sync for {} failed: {error}", self.account_id());
+                        failures = failures.saturating_add(1);
+                        self.extend_backoff(&error, Instant::now());
                     }
                     Some(Err(_)) => {
                         trace.finish("timeout", false, log::Level::Warn);
+                        failures = failures.saturating_add(1);
                     }
                     None => {
                         trace.finish("interrupted", false, log::Level::Info);
@@ -1156,12 +1179,13 @@ impl SyncService {
             }
             let mut foreground = self.foreground.subscribe();
             let in_foreground = *foreground.borrow_and_update();
-            let delay = imap_folder_delay(in_foreground, steady);
+            let delay = imap_folder_delay(in_foreground, steady, failures);
             let explicitly_requested = tokio::select! {
                 _ = tokio::time::sleep(delay) => false,
                 _ = self.folders_requested.notified() => true,
-                // Coming to the foreground runs a round now, even when steady.
-                _ = foreground.wait_for(|focused| *focused), if !in_foreground => false,
+                // Coming to the foreground runs a round now, even when steady,
+                // unless the server is failing: that would hammer it.
+                _ = foreground.wait_for(|focused| *focused), if !in_foreground && failures == 0 => false,
             };
             if explicitly_requested {
                 tokio::time::sleep(IMAP_FOLDER_RESUME_DELAY).await;
@@ -1297,8 +1321,23 @@ fn mail_changed(changed: bool, pending_after: i64, pending_before: i64) -> bool 
     changed || pending_after != pending_before
 }
 
-/// How long the folder loop sleeps between rounds.
-fn imap_folder_delay(foreground: bool, steady: bool) -> Duration {
+/// How long the folder loop sleeps between rounds. After `failures`
+/// consecutive failed rounds the normal (non-steady) cadence doubles per
+/// failure, up to [`IMAP_FOLDER_MAX_FAILURE_DELAY`].
+fn imap_folder_delay(foreground: bool, steady: bool, failures: u32) -> Duration {
+    if failures > 0 {
+        let base = if foreground {
+            IMAP_FOLDER_POLL_INTERVAL
+        } else {
+            IMAP_BACKGROUND_FOLDER_INTERVAL
+        };
+        // 2^20 times any base already exceeds the cap, and keeps the shift
+        // and multiplication from overflowing for any count.
+        let factor = 1u32 << failures.min(20);
+        return base
+            .saturating_mul(factor)
+            .min(IMAP_FOLDER_MAX_FAILURE_DELAY);
+    }
     match (foreground, steady) {
         (true, false) => IMAP_FOLDER_POLL_INTERVAL,
         (false, false) => IMAP_BACKGROUND_FOLDER_INTERVAL,
@@ -3249,6 +3288,31 @@ mod tests {
     }
 
     #[test]
+    fn a_throttled_folder_round_extends_the_backoff_and_never_clears_one() {
+        let service = offline_service();
+        let now = Instant::now();
+        let busy = ProviderError::RetryableServer("[LIMIT] slow down".into());
+        service.extend_backoff(&busy, now);
+        assert!(service.backing_off(now + MAX_POLL_INTERVAL - Duration::from_secs(1)));
+        assert!(!service.backing_off(now + MAX_POLL_INTERVAL));
+        // Other failures neither start nor clear a backoff.
+        service.extend_backoff(&ProviderError::TransientTransport("offline".into()), now);
+        service.extend_backoff(&ProviderError::InvalidOperation("bad".into()), now);
+        assert!(service.backing_off(now));
+        // An earlier throttle never shortens a later one.
+        service.extend_backoff(&busy, now - Duration::from_secs(100));
+        assert!(service.backing_off(now + MAX_POLL_INTERVAL - Duration::from_secs(1)));
+        // A later one lengthens it.
+        let later = now + Duration::from_secs(100);
+        service.extend_backoff(&busy, later);
+        assert!(service.backing_off(later + MAX_POLL_INTERVAL - Duration::from_secs(1)));
+        // Without any throttle, other errors leave it unset.
+        let fresh = offline_service();
+        fresh.extend_backoff(&ProviderError::TransientTransport("x".into()), now);
+        assert!(!fresh.backing_off(now));
+    }
+
+    #[test]
     fn polling_backoff_uses_structured_rate_limit_classification() {
         assert_eq!(
             next_poll_delay(
@@ -3566,21 +3630,58 @@ mod tests {
 
     #[test]
     fn folder_polling_slows_only_in_the_steady_state() {
-        assert_eq!(imap_folder_delay(true, false), IMAP_FOLDER_POLL_INTERVAL);
+        assert_eq!(imap_folder_delay(true, false, 0), IMAP_FOLDER_POLL_INTERVAL);
         assert_eq!(
-            imap_folder_delay(false, false),
+            imap_folder_delay(false, false, 0),
             IMAP_BACKGROUND_FOLDER_INTERVAL
         );
         assert_eq!(
-            imap_folder_delay(true, true),
+            imap_folder_delay(true, true, 0),
             IMAP_STEADY_FOLDER_POLL_INTERVAL
         );
         assert_eq!(
-            imap_folder_delay(false, true),
+            imap_folder_delay(false, true, 0),
             IMAP_STEADY_BACKGROUND_FOLDER_INTERVAL
         );
         assert!(IMAP_STEADY_FOLDER_POLL_INTERVAL > IMAP_FOLDER_POLL_INTERVAL);
         assert!(IMAP_STEADY_BACKGROUND_FOLDER_INTERVAL > IMAP_BACKGROUND_FOLDER_INTERVAL);
+    }
+
+    #[test]
+    fn folder_failures_double_the_delay_up_to_the_cap() {
+        let secs = Duration::from_secs;
+        // Foreground: 30s base -> 60, 120, 240, 480, then 900 (cap, exact at
+        // 30 * 2^5 = 960 > 900).
+        for (failures, expected) in [(1, 60), (2, 120), (3, 240), (4, 480), (5, 900), (6, 900)] {
+            assert_eq!(imap_folder_delay(true, false, failures), secs(expected));
+        }
+        // Background: 120s base -> 240, 480, then 900 (960 is over the cap).
+        for (failures, expected) in [(1, 240), (2, 480), (3, 900), (4, 900)] {
+            assert_eq!(imap_folder_delay(false, false, failures), secs(expected));
+        }
+        // The steady flag does not matter once failing.
+        assert_eq!(
+            imap_folder_delay(true, true, 1),
+            imap_folder_delay(true, false, 1)
+        );
+        // Exactly at the cap: 15 minutes is reachable and not exceeded.
+        assert_eq!(IMAP_FOLDER_MAX_FAILURE_DELAY, secs(900));
+        // Far past the cap, including counts that would overflow a shift.
+        for failures in [20, 21, 31, 32, 33, 64, 1000, u32::MAX] {
+            for foreground in [true, false] {
+                assert_eq!(
+                    imap_folder_delay(foreground, false, failures),
+                    IMAP_FOLDER_MAX_FAILURE_DELAY
+                );
+            }
+        }
+        // Delay never shrinks as failures accumulate.
+        let mut previous = Duration::ZERO;
+        for failures in 0..40 {
+            let delay = imap_folder_delay(true, false, failures);
+            assert!(delay >= previous);
+            previous = delay;
+        }
     }
 
     #[tokio::test]

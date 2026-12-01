@@ -5,7 +5,8 @@
 //! | IMAP condition                                   | `ProviderError`              |
 //! |--------------------------------------------------|------------------------------|
 //! | `AUTHENTICATIONFAILED`                           | `ReauthenticationRequired`   |
-//! | `UNAVAILABLE`, `INUSE`, dropped conn, timeout    | `TransientTransport`         |
+//! | `UNAVAILABLE`, `INUSE`, `LIMIT`                  | `RetryableServer`            |
+//! | dropped conn, timeout                            | `TransientTransport`         |
 //! | `OVERQUOTA`                                      | `PermanentClientRejection`   |
 //! | `TRYCREATE`                                      | (caller) create + retry once |
 //! | `BAD`, and `NO` with an unrecognised code        | `InvalidOperation`           |
@@ -35,7 +36,8 @@ use crate::provider::ProviderError;
 pub enum ImapFailure {
     /// `AUTHENTICATIONFAILED` — credentials no longer work.
     AuthenticationFailed(String),
-    /// `UNAVAILABLE` / `INUSE` — the server is temporarily refusing, retry.
+    /// `UNAVAILABLE` / `INUSE` / `LIMIT` — the server is temporarily busy or
+    /// throttling us. Maps to `RetryableServer`, so the sync engine backs off.
     ServerUnavailable(String),
     /// A dropped connection, a read/write IO error, or a timeout.
     TransportDropped(String),
@@ -58,9 +60,8 @@ impl ImapFailure {
     pub fn into_provider_error(self) -> ProviderError {
         match self {
             ImapFailure::AuthenticationFailed(m) => ProviderError::ReauthenticationRequired(m),
-            ImapFailure::ServerUnavailable(m) | ImapFailure::TransportDropped(m) => {
-                ProviderError::TransientTransport(m)
-            }
+            ImapFailure::ServerUnavailable(m) => ProviderError::RetryableServer(m),
+            ImapFailure::TransportDropped(m) => ProviderError::TransientTransport(m),
             ImapFailure::OverQuota(m) => ProviderError::PermanentClientRejection(format!(
                 "the mail server reports the account is over its storage quota: {m}"
             )),
@@ -98,7 +99,9 @@ pub fn classify_response_code(code: Option<&ResponseCode<'_>>, text: &str) -> Im
                 Some("AUTHENTICATIONFAILED") => ImapFailure::AuthenticationFailed(text.to_string()),
                 Some("OVERQUOTA") => ImapFailure::OverQuota(text.to_string()),
                 Some("TRYCREATE") => ImapFailure::TryCreate(text.to_string()),
-                Some("UNAVAILABLE" | "INUSE") => ImapFailure::ServerUnavailable(text.to_string()),
+                Some("UNAVAILABLE" | "INUSE" | "LIMIT") => {
+                    ImapFailure::ServerUnavailable(text.to_string())
+                }
                 _ => ImapFailure::Bad(text.to_string()),
             }
         }
@@ -231,7 +234,7 @@ fn uncoded_no_detail(err: &async_imap::error::Error) -> Option<String> {
 /// tagged `NO` to LOGIN as "user name or password rejected", so one with no
 /// response code, or with `AUTHORIZATIONFAILED` or `EXPIRED`, is an
 /// authentication failure (as is `AUTHENTICATIONFAILED`, which the table
-/// already maps). `UNAVAILABLE` and `INUSE` stay transient, and a `BAD`, a
+/// already maps). `UNAVAILABLE`, `INUSE` and `LIMIT` are retryable server errors, and a `BAD`, a
 /// dropped connection, or any other coded `NO` keeps its mapping. Used only
 /// for LOGIN: on any other command an uncoded `NO` is no statement about the
 /// credentials.
@@ -312,10 +315,106 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_inuse_drop_and_timeout_are_transient_transport() {
+    fn unavailable_inuse_and_limit_are_retryable_server_errors() {
         for failure in [
             ImapFailure::ServerUnavailable("[UNAVAILABLE] try later".into()),
             ImapFailure::ServerUnavailable("[INUSE] too many connections".into()),
+            ImapFailure::ServerUnavailable("[LIMIT] too many requests".into()),
+        ] {
+            let err = failure.into_provider_error();
+            assert!(
+                matches!(err, ProviderError::RetryableServer(_)),
+                "expected RetryableServer, got {err:?}"
+            );
+            assert!(err.retry_mutation());
+            assert!(!err.requires_reauthentication());
+        }
+    }
+
+    #[test]
+    fn limit_is_recognised_only_at_the_response_code_position() {
+        for text in [
+            "[LIMIT] too many requests",
+            "[limit] too many requests",
+            "[Limit] too many requests",
+            "  [LIMIT]  padded",
+        ] {
+            assert!(
+                matches!(
+                    classify_status_text(text),
+                    ImapFailure::ServerUnavailable(_)
+                ),
+                "{text}"
+            );
+            assert!(
+                matches!(
+                    classify_response_code(None, text),
+                    ImapFailure::ServerUnavailable(_)
+                ),
+                "{text}"
+            );
+        }
+        assert!(matches!(
+            classify_status_text("a1 NO [LIMIT] too many requests"),
+            ImapFailure::ServerUnavailable(_)
+        ));
+        assert!(matches!(
+            classify_status_text("a1 no [limit] slow down"),
+            ImapFailure::ServerUnavailable(_)
+        ));
+        // Anywhere else, or as part of a longer code word, it does not count.
+        for text in [
+            "[NONEXISTENT] Unknown mailbox: LIMIT",
+            "[NONEXISTENT] LIMIT",
+            "[LIMITS] nope",
+            "[X-LIMIT] nope",
+            "LIMIT exceeded",
+            "a1 NO LIMIT exceeded",
+            "a1 NO [CONTACTADMIN] LIMIT",
+            "a1 NO [] LIMIT",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    classify_status_text(text),
+                    ImapFailure::Bad(_) | ImapFailure::OperationFailed(_)
+                ),
+                "{text}"
+            );
+        }
+        // The bracketed text async-imap erases a tagged NO into, in both of its
+        // debug formats; the typed path never carries LIMIT, so a typed code
+        // beats bracketed diagnostics.
+        for text in [
+            "code: None, info: Some(\"[LIMIT] slow down\")",
+            "code: None, info: Some(\"[limit] slow down\")",
+            "outcome: Outcome { code: None, information: Some(\"[LIMIT] slow down\") }",
+        ] {
+            assert!(
+                matches!(
+                    classify_async_imap_status_text(text),
+                    ImapFailure::ServerUnavailable(_)
+                ),
+                "{text}"
+            );
+        }
+        assert!(matches!(
+            classify_async_imap_status_text("code: None, info: Some(\"Mailbox LIMIT reached\")"),
+            ImapFailure::Bad(_)
+        ));
+        assert!(matches!(
+            classify_response_code(Some(&ResponseCode::Alert), "[LIMIT] diagnostic"),
+            ImapFailure::Bad(_)
+        ));
+        assert!(matches!(
+            classify_tagged_response(&Status::No, None, "[LIMIT] slow down"),
+            ImapFailure::ServerUnavailable(_)
+        ));
+    }
+
+    #[test]
+    fn drop_and_timeout_are_transient_transport() {
+        for failure in [
             ImapFailure::TransportDropped("connection lost".into()),
             ImapFailure::TransportDropped("io error: timed out".into()),
         ] {
@@ -430,10 +529,11 @@ mod tests {
         for text in [
             "code: None, info: Some(\"[UNAVAILABLE] try later\")",
             "code: None, info: Some(\"[INUSE] too many connections\")",
+            "code: None, info: Some(\"[LIMIT] too many logins\")",
         ] {
             let err = map_login_error(&no(text));
             assert!(
-                matches!(err, ProviderError::TransientTransport(_)),
+                matches!(err, ProviderError::RetryableServer(_)),
                 "{text}: {err:?}"
             );
         }
@@ -562,9 +662,12 @@ mod tests {
             ("a4 NO [NONEXISTENT] no such mailbox", |e| {
                 matches!(e, ProviderError::InvalidOperation(_))
             }),
-            // UNAVAILABLE — transient, retry.
+            // UNAVAILABLE / LIMIT — throttling, retry with backoff.
             ("a5 NO [UNAVAILABLE] try later", |e| {
-                matches!(e, ProviderError::TransientTransport(_))
+                matches!(e, ProviderError::RetryableServer(_))
+            }),
+            ("a6 NO [LIMIT] too many requests", |e| {
+                matches!(e, ProviderError::RetryableServer(_))
             }),
         ];
         for (response, ok) in cases {
