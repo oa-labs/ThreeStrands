@@ -1,7 +1,9 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { AccountMark } from "./AccountMark";
+import { formatDateTime } from "./dateFormatting";
 import { GoogleSetupImportForm, type GoogleSetupImport } from "./GoogleSetupImport";
 import type { GoogleOAuthClientSummary, ManagedOrgChannelSummary, OrganizationSummary, OrgSubscriptionSummary } from "./domain";
+import { InlineConfirm } from "./InlineConfirm";
 import { OrganizationCodeShare } from "./OrganizationCodeShare";
 import { useSettingsOperation } from "./settingsOperations";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
@@ -228,34 +230,95 @@ export function TeamSetupForm({ organization, clients, setup, setupImport }: {
 
 export function OrganizationSubscription({ subscription, settings }: {
   subscription: OrgSubscriptionSummary;
-  settings: GoogleOAuthClientsState;
+  settings: Pick<GoogleOAuthClientsState, "pollSubscription" | "unsubscribe">;
 }) {
-  const { busy, error, run } = useSettingsOperation();
-  const { orgId, lastRevision, lastError, sourceSummary } = subscription;
+  const { busy, pending, error, errorKey, runFor, setError } = useSettingsOperation();
+  const [updatedRevision, setUpdatedRevision] = useState<number | null>(null);
+  const [confirmingStop, setConfirmingStop] = useState(false);
+  const stopButton = useRef<HTMLButtonElement>(null);
+  const { orgId, lastRevision, lastPolledAt, lastError, sourceSummary } = subscription;
   const { pollSubscription, unsubscribe } = settings;
+  const lastCheckedAt = lastError ? null : lastPolledAt;
+  const checkError = errorKey === "check" ? error : lastError;
+  let status = "Waiting for the first team update";
+  if (lastRevision > 0) status = lastCheckedAt ? "Up to date" : "Team updates enabled";
+  if (updatedRevision === lastRevision) status = "Team update applied";
+  if (checkError) status = "Update check failed";
+  if (pending === "check") status = "Checking for updates…";
+
   return (
     <div className="organization-updates" role="group" aria-label="Team updates from this organization">
-      <div className="oauth-client-row-main">
+      <div className="organization-update-status">
+        <div role="status" aria-label="Team update status">{status}</div>
         <div className="oauth-client-row-usage">
-          {lastRevision > 0 ? `Team update version ${lastRevision}` : "Waiting for the first team update"}
-          {lastError ? ` · Update failed: ${lastError}` : ""}
+          {lastCheckedAt && (
+            <>Last checked <time dateTime={lastCheckedAt}>{formatDateTime(new Date(lastCheckedAt))}</time></>
+          )}
+          {lastCheckedAt && lastRevision > 0 ? " · " : null}
+          {lastRevision > 0 ? `Version ${lastRevision}` : null}
         </div>
-        <details className="oauth-client-row-meta"><summary>Update Source</summary><code>{sourceSummary}</code></details>
       </div>
+      {pending !== "check" && checkError ? (
+        <p className="organization-update-message form-error" role="alert">{checkError}</p>
+      ) : null}
       <div className="oauth-client-row-actions">
         {pollSubscription ? (
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => run(() => pollSubscription(orgId))}>
+          <button type="button" className="btn btn-primary btn-sm" disabled={busy || confirmingStop} onClick={() => {
+            setUpdatedRevision(null);
+            runFor("check", async () => {
+              const result = await pollSubscription(orgId);
+              if (result.lastRevision > lastRevision) setUpdatedRevision(result.lastRevision);
+            });
+          }}>
             Check for Updates
           </button>
         ) : null}
         {unsubscribe ? (
-          <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => run(() => unsubscribe(orgId))}>
-            Stop Team Updates
+          <button ref={stopButton} type="button" className="btn-link organization-update-stop" aria-expanded={confirmingStop}
+            disabled={busy} onClick={() => setConfirmingStop(true)}>
+            Stop Team Updates…
           </button>
         ) : null}
       </div>
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {confirmingStop && unsubscribe ? (
+        <InlineConfirm ariaLabel="Confirm stopping team updates" title="Stop team updates on this device?" stacked
+          focusCancel cancelLabel="Cancel" disabled={busy} onCancel={() => {
+            setConfirmingStop(false);
+            if (errorKey === "stop") setError(null);
+            stopButton.current?.focus();
+          }}
+          actions={[{ label: "Stop Team Updates", className: "btn btn-danger", onClick: () => runFor("stop", async () => {
+            await unsubscribe(orgId);
+            setConfirmingStop(false);
+          }) }]}>
+          You’ll need a team join code to receive updates again.
+          {errorKey === "stop" && <p className="form-error" role="alert">{error}</p>}
+        </InlineConfirm>
+      ) : null}
+      <SubscriptionUpdateSource key={sourceSummary} summary={sourceSummary} />
     </div>
+  );
+}
+
+function SubscriptionUpdateSource({ summary }: { summary: string }) {
+  const [copyFeedback, setCopyFeedback] = useState("");
+  const source = summary.replace(/^HTTPS · (?=https:\/\/)/i, "");
+  return (
+    <details className="oauth-client-row-meta organization-update-source">
+      <summary>Update Source</summary>
+      <div className="organization-update-source-row">
+        <code>{source}</code>
+        <button type="button" className="btn btn-sm" onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(source);
+            setCopyFeedback("Source copied.");
+          } catch {
+            setCopyFeedback("Couldn’t copy the source.");
+          }
+        }}>Copy Source</button>
+      </div>
+      <div role="status">{copyFeedback}</div>
+    </details>
   );
 }
 

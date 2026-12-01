@@ -2,10 +2,11 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountsSettings } from "./AccountsSettings";
 import { OrganizationsSettings } from "./OrganizationsSettings";
+import { OrganizationSubscription } from "./OrganizationTeamUpdates";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 import * as replicatedSync from "./replicatedSync";
 import { mailClient } from "./data/client";
-import type { Account } from "./domain";
+import type { Account, OrgSubscriptionSummary } from "./domain";
 import type { ComponentProps } from "react";
 
 const account: Account = {
@@ -19,6 +20,20 @@ const account: Account = {
   connectedAt: "2026-10-08T12:00:00Z",
   lastSyncedAt: null,
   onThisDevice: true,
+};
+
+const teamSubscription: OrgSubscriptionSummary = {
+  orgId: "aa".repeat(16),
+  orgName: "Northwind Org",
+  verifyKeyHex: "11".repeat(32),
+  hasReadKey: true,
+  sourceSummary: "HTTPS · https://config.northwind.example/org.cbor",
+  pollIntervalSecs: 3600,
+  lastRevision: 2,
+  lastPolledAt: "2026-11-30T00:10:00Z",
+  lastAppliedAt: "2026-11-30T00:10:00Z",
+  lastError: null,
+  createdAt: "2026-11-30T00:00:00Z",
 };
 
 function renderAccounts(
@@ -863,6 +878,39 @@ describe("switching Gmail to IMAP", () => {
     expect(saveStaged).toHaveBeenCalledTimes(2);
   });
 
+});
+
+describe("team updates", () => {
+  it("reports progress, a newly applied revision, and manual check errors in the team update card", async () => {
+    const initial = { ...teamSubscription, lastRevision: 0, lastPolledAt: null, lastAppliedAt: null };
+    const updated = { ...teamSubscription, lastRevision: 1 };
+    let resolveCheck!: (result: OrgSubscriptionSummary) => void;
+    const pollSubscription = vi.fn()
+      .mockImplementationOnce(() => new Promise<OrgSubscriptionSummary>((resolve) => { resolveCheck = resolve; }))
+      .mockRejectedValueOnce(new Error("The update source is unavailable."));
+    const settings = { pollSubscription };
+    const { rerender } = render(<OrganizationSubscription subscription={initial} settings={settings} />);
+    const status = screen.getByRole("status", { name: "Team update status" });
+    const check = screen.getByRole("button", { name: "Check for Updates" });
+    expect(status).toHaveTextContent("Waiting for the first team update");
+    expect(screen.queryByText(/Last checked|Version/)).not.toBeInTheDocument();
+    fireEvent.click(check);
+    expect(check).toBeDisabled();
+    expect(status).toHaveTextContent("Checking for updates…");
+    await act(async () => {
+      rerender(<OrganizationSubscription subscription={updated} settings={settings} />);
+      resolveCheck(updated);
+    });
+    expect(status).toHaveTextContent("Team update applied");
+    expect(screen.getByText(/Last checked/).querySelector("time")).toHaveAttribute("datetime", updated.lastPolledAt);
+    expect(screen.getByText(/Version 1/)).toBeVisible();
+
+    await act(async () => { fireEvent.click(check); });
+    expect(status).toHaveTextContent("Update check failed");
+    expect(screen.getByRole("alert")).toHaveTextContent("The update source is unavailable.");
+    expect(screen.getByText(/Last checked/)).toBeVisible();
+  });
+
   it("subscribes to and manages Tier-2 live organization channels", async () => {
     const savedClient = {
       clientId: "acme.apps.googleusercontent.com",
@@ -873,19 +921,7 @@ describe("switching Gmail to IMAP", () => {
       mailAccounts: [],
       calendarAccounts: [],
     };
-    const subscription = {
-      orgId: "aa".repeat(16),
-      orgName: "Northwind Org",
-      verifyKeyHex: "11".repeat(32),
-      hasReadKey: true,
-      sourceSummary: "HTTPS · https://config.northwind.example/org.cbor",
-      pollIntervalSecs: 3600,
-      lastRevision: 2,
-      lastPolledAt: "2026-11-30T00:10:00Z",
-      lastAppliedAt: "2026-11-30T00:10:00Z",
-      lastError: null,
-      createdAt: "2026-11-30T00:00:00Z",
-    };
+    const subscription = teamSubscription;
     const managed = {
       orgId: "bb".repeat(16),
       orgName: "Acme Managed",
@@ -940,12 +976,41 @@ describe("switching Gmail to IMAP", () => {
     });
 
     const joinedCard = within(screen.getByText(subscription.orgName).closest("li")!);
+    expect(joinedCard.getByRole("status", { name: "Team update status" })).toHaveTextContent("Up to date");
+    const address = "https://config.northwind.example/org.cbor";
+    expect(joinedCard.getByText(address, { exact: true })).not.toBeVisible();
+    const sourceDisclosure = joinedCard.getByText("Update Source");
+    fireEvent.click(sourceDisclosure);
+    expect(joinedCard.getByText(address, { exact: true })).toBeVisible();
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      await act(async () => { fireEvent.click(joinedCard.getByRole("button", { name: "Copy Source" })); });
+      expect(writeText).toHaveBeenCalledWith(address);
+      expect(joinedCard.getByText("Source copied.")).toBeVisible();
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+    fireEvent.click(sourceDisclosure);
     await act(async () => {
       fireEvent.click(joinedCard.getByRole("button", { name: "Check for Updates" }));
     });
     expect(pollSubscription).toHaveBeenCalledWith(subscription.orgId);
+    const stop = joinedCard.getByRole("button", { name: "Stop Team Updates…" });
+    fireEvent.click(stop);
+    const confirm = within(joinedCard.getByRole("group", { name: "Confirm stopping team updates" }));
+    expect(confirm.getByText(/need a team join code/)).toBeVisible();
+    const cancel = confirm.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    fireEvent.click(cancel);
+    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(stop).toHaveFocus();
+    fireEvent.click(stop);
+    const confirmStop = within(joinedCard.getByRole("group", { name: "Confirm stopping team updates" }));
     await act(async () => {
-      fireEvent.click(joinedCard.getByRole("button", { name: "Stop Team Updates" }));
+      fireEvent.click(confirmStop.getByRole("button", { name: "Stop Team Updates" }));
     });
     expect(unsubscribe).toHaveBeenCalledWith(subscription.orgId);
 
@@ -957,7 +1022,7 @@ describe("switching Gmail to IMAP", () => {
       fireEvent.click(screen.getByRole("button", { name: "Save to Shared Folder" }));
     });
     expect(publishManagedChannel).toHaveBeenCalledWith(managed.orgId, [savedClient.clientId], true);
-    expect(screen.getByRole("status")).toHaveTextContent("Update saved to /tmp/acme/org-manifest.cbor.");
+    expect(managedCard.getByRole("status")).toHaveTextContent("Update saved to /tmp/acme/org-manifest.cbor.");
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Share Team Join Code…" }));

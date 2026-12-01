@@ -2911,6 +2911,13 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .organization-admin-setup .oauth-clients-section { margin-top: var(--space-2); }
 .team-setup-logo { display: flex; flex-direction: column; gap: var(--space-1); }
 .organization-updates { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2-5); width: 100%; border-top: 1px solid var(--border); padding-top: var(--space-2-5); }
+.organization-update-status { flex: 1 1 13rem; min-width: 0; font-size: var(--text-body); }
+.organization-update-status > [role="status"] { font-weight: var(--weight-semibold); }
+.organization-update-stop { color: var(--error); min-height: var(--control-h-sm); }
+.organization-update-source { width: 100%; }
+.organization-update-source > summary { cursor: pointer; }
+.organization-update-source-row { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-2); margin-top: var(--space-1); }
+.organization-update-source-row > code { flex: 1 1 13rem; min-width: 0; user-select: text; }
 .organization-update-message, .oauth-client-removal-hint { width: 100%; margin: 0; overflow-wrap: anywhere; }
 .oauth-clients-section .oauth-client-row-usage { color: var(--text); font-size: var(--text-secondary); }
 .oauth-clients-list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
