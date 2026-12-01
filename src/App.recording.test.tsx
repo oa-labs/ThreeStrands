@@ -47,9 +47,11 @@ describe("App meeting recording wiring", () => {
     await mailClient.setRecordingSettings(settings({ recordMeetings: false, consentAcknowledged: false }));
   });
 
-  it("starts an ad-hoc recording from the palette, shows the indicator and the reminder, and stops from the indicator", async () => {
+  it("starts an ad-hoc recording from the palette, shows the indicator and the reminder, and pauses/resumes/stops from the popover", async () => {
     await mailClient.setRecordingSettings(settings());
     const start = vi.spyOn(mailClient, "startRecording");
+    const pause = vi.spyOn(mailClient, "pauseRecording");
+    const resume = vi.spyOn(mailClient, "resumeRecording");
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Command Palette (Ctrl+K)" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "Filter Commands" }), { target: { value: "Start Recording" } });
@@ -57,10 +59,17 @@ describe("App meeting recording wiring", () => {
     await waitFor(() => expect(command).toBeEnabled());
     fireEvent.click(command);
     await waitFor(() => expect(start).toHaveBeenCalledWith({ eventRef: null, title: expect.stringMatching(/^Meeting at / ) }));
-    expect(await screen.findByRole("group", { name: "Recording" })).toBeInTheDocument();
+    const group = await screen.findByRole("group", { name: "Recording" });
+    expect(group).toBeInTheDocument();
     expect(await screen.findByText("Let everyone know this meeting is being recorded.")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Stop Recording" }));
+    fireEvent.click(within(group).getByRole("button", { name: /^Recording:/ }));
+    fireEvent.click(await within(group).findByRole("button", { name: "Pause Recording" }));
+    await waitFor(() => expect(pause).toHaveBeenCalledOnce());
+    fireEvent.click(await within(group).findByRole("button", { name: "Resume Recording" }));
+    await waitFor(() => expect(resume).toHaveBeenCalledOnce());
+
+    fireEvent.click(within(group).getByRole("button", { name: "Stop Recording" }));
     await waitFor(() => expect(screen.queryByRole("group", { name: "Recording" })).not.toBeInTheDocument());
   });
 

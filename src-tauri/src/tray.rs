@@ -42,12 +42,13 @@ pub enum TrayCommand {
     Review,
     Open,
     Settings,
+    OpenSystemAudioSettings,
     Quit,
 }
 
 impl TrayCommand {
     #[cfg(test)]
-    const STATIC: [Self; 9] = [
+    const STATIC: [Self; 10] = [
         Self::RecordOffer,
         Self::Start,
         Self::Pause,
@@ -56,6 +57,7 @@ impl TrayCommand {
         Self::Review,
         Self::Open,
         Self::Settings,
+        Self::OpenSystemAudioSettings,
         Self::Quit,
     ];
 
@@ -73,6 +75,9 @@ impl TrayCommand {
             Self::Review => Cow::Borrowed("recording-tray-review"),
             Self::Open => Cow::Borrowed("recording-tray-open"),
             Self::Settings => Cow::Borrowed("recording-tray-settings"),
+            Self::OpenSystemAudioSettings => {
+                Cow::Borrowed("recording-tray-open-system-audio-settings")
+            }
             Self::Quit => Cow::Borrowed("recording-tray-quit"),
         }
     }
@@ -105,6 +110,7 @@ impl TrayCommand {
             "recording-tray-review" => Some(Self::Review),
             "recording-tray-open" => Some(Self::Open),
             "recording-tray-settings" => Some(Self::Settings),
+            "recording-tray-open-system-audio-settings" => Some(Self::OpenSystemAudioSettings),
             "recording-tray-quit" => Some(Self::Quit),
             _ => None,
         }
@@ -200,17 +206,23 @@ fn format_remaining(minutes: u64) -> String {
     }
 }
 
-/// Optional status text shown next to the macOS menu bar icon for the next
-/// active or imminent meeting.
+/// Optional status text shown next to the macOS menu bar icon: the live
+/// elapsed timer while recording or paused, or the next active/imminent meeting.
 pub fn tray_title<Tz: chrono::TimeZone>(
     status: &RecordingStatus,
     settings: &RecordingSettings,
     upcoming: &[TrayMeeting],
     now: chrono::DateTime<Tz>,
 ) -> Option<String> {
+    match status.state {
+        RecordingPhase::Recording => return Some(format_elapsed(status.elapsed_ms)),
+        RecordingPhase::Paused => {
+            return Some(format!("Paused · {}", format_elapsed(status.elapsed_ms)))
+        }
+        RecordingPhase::Idle => {}
+    }
     if !settings.show_upcoming_meetings_in_tray
         || settings.tray_next_meeting_title == TrayNextMeetingTitle::Off
-        || status.state != RecordingPhase::Idle
     {
         return None;
     }
@@ -265,6 +277,41 @@ fn microphone_only(status: &RecordingStatus) -> bool {
                     TrackRunState::Unavailable | TrackRunState::Failed
                 )
         })
+}
+
+/// Live microphone and system-audio signal status while actively recording.
+fn audio_monitor_line(status: &RecordingStatus) -> Option<String> {
+    if status.state != RecordingPhase::Recording {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if let Some(mic) = status
+        .tracks
+        .iter()
+        .find(|track| track.track == Track::Mic && track.state == TrackRunState::Active)
+    {
+        parts.push(if mic.signal_active {
+            "Mic: Active"
+        } else {
+            "Mic: Silent"
+        });
+    }
+    if let Some(system) = status
+        .tracks
+        .iter()
+        .find(|track| track.track == Track::System && track.state == TrackRunState::Active)
+    {
+        parts.push(if system.signal_active {
+            "System: Active"
+        } else {
+            "System: Silent"
+        });
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
 }
 
 /// The tray menu for upcoming meetings, recording state, and transcription.
@@ -337,6 +384,16 @@ pub fn tray_menu<Tz: chrono::TimeZone>(
                     line.push_str(" · Microphone only");
                 }
                 items.push(MenuItemModel::Status(line));
+                if let Some(monitor) = audio_monitor_line(status) {
+                    items.push(MenuItemModel::Status(monitor));
+                }
+                if status.system_audio_silent_warning {
+                    items.push(MenuItemModel::Status("System audio is silent".into()));
+                    items.push(action(
+                        TrayCommand::OpenSystemAudioSettings,
+                        "Check System Audio Permission…",
+                    ));
+                }
                 if status.still_recording_nudge && !paused {
                     items.push(MenuItemModel::Status("Still recording — Stop?".into()));
                 }
@@ -1002,6 +1059,16 @@ fn run_command(app: &tauri::AppHandle, command: TrayCommand) {
             request(TrayRequest::OpenSettings, None, None, None);
             Ok(())
         }
+        TrayCommand::OpenSystemAudioSettings => {
+            #[cfg(target_os = "macos")]
+            {
+                open::that(policy::SYSTEM_AUDIO_SETTINGS_URL).map_err(|error| error.to_string())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Ok(())
+            }
+        }
         TrayCommand::Open => {
             crate::focus_main_window(app);
             Ok(())
@@ -1138,6 +1205,7 @@ mod tests {
         let menu = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
         let mut expected = vec![
             "[Recording “Weekly Sync” · 12:34]",
+            "[Mic: Silent · System: Silent]",
             "Pause Recording",
             "Stop Recording",
         ];
@@ -1150,8 +1218,70 @@ mod tests {
     }
 
     #[test]
+    fn recording_shows_live_audio_monitors_and_silent_system_audio_warning() {
+        let mut status = recording(RecordingPhase::Recording, TrackRunState::Active);
+        let before = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
+        status.tracks[0].signal_active = true;
+        let mic_active = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
+        assert!(same_shape(&before, &mic_active));
+        assert_eq!(
+            status_lines(&mic_active),
+            [
+                "Recording “Weekly Sync” · 12:34",
+                "Mic: Active · System: Silent"
+            ]
+        );
+
+        status.tracks[1].signal_active = true;
+        let both_active = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
+        assert_eq!(
+            status_lines(&both_active),
+            [
+                "Recording “Weekly Sync” · 12:34",
+                "Mic: Active · System: Active"
+            ]
+        );
+
+        let mic_only = recording(RecordingPhase::Recording, TrackRunState::Unavailable);
+        assert_eq!(
+            status_lines(&tray_menu(
+                &mic_only,
+                &rec_on(),
+                None,
+                None,
+                None,
+                &[],
+                fixed_now()
+            )),
+            [
+                "Recording “Weekly Sync” · 12:34 · Microphone only",
+                "Mic: Silent"
+            ]
+        );
+
+        let mut warned = recording(RecordingPhase::Recording, TrackRunState::Active);
+        warned.system_audio_silent_warning = true;
+        let warned_menu = tray_menu(&warned, &rec_on(), None, None, None, &[], fixed_now());
+        let mut expected = vec![
+            "[Recording “Weekly Sync” · 12:34]",
+            "[Mic: Silent · System: Silent]",
+            "[System audio is silent]",
+            "Check System Audio Permission…",
+            "Pause Recording",
+            "Stop Recording",
+        ];
+        expected.extend(FOOTER);
+        assert_eq!(labels(&warned_menu), expected);
+        assert!(warned_menu.contains(&MenuItemModel::Action {
+            command: TrayCommand::OpenSystemAudioSettings,
+            label: "Check System Audio Permission…".into(),
+        }));
+    }
+
+    #[test]
     fn paused_offers_resume() {
-        let status = recording(RecordingPhase::Paused, TrackRunState::Active);
+        let mut status = recording(RecordingPhase::Paused, TrackRunState::Active);
+        status.tracks[0].signal_active = true;
         let menu = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
         let mut expected = vec![
             "[Paused “Weekly Sync” · 12:34]",
@@ -1413,6 +1543,7 @@ mod tests {
             status_lines(&both),
             [
                 "Recording “Weekly Sync” · 12:34",
+                "Mic: Silent · System: Silent",
                 "Transcribing “Design Review”… 40%"
             ]
         );
@@ -1532,7 +1663,11 @@ mod tests {
         let nudged = tray_menu(&live, &settings, None, None, None, &[], fixed_now());
         assert_eq!(
             status_lines(&nudged),
-            ["Recording “Weekly Sync” · 12:34", "Still recording — Stop?"]
+            [
+                "Recording “Weekly Sync” · 12:34",
+                "Mic: Silent · System: Silent",
+                "Still recording — Stop?"
+            ]
         );
     }
 
@@ -1801,7 +1936,27 @@ mod tests {
         assert_eq!(tray_title(&idle(), &off, &active, now), None);
 
         let live = recording(RecordingPhase::Recording, TrackRunState::Active);
-        assert_eq!(tray_title(&live, &defaults, &active, now), None);
+        assert_eq!(
+            tray_title(&live, &defaults, &active, now).as_deref(),
+            Some("12:34")
+        );
+        assert_eq!(
+            tray_title(&live, &off, &active, now).as_deref(),
+            Some("12:34")
+        );
+        let tray_hidden_meetings = RecordingSettings {
+            show_upcoming_meetings_in_tray: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            tray_title(&live, &tray_hidden_meetings, &active, now).as_deref(),
+            Some("12:34")
+        );
+        let paused = recording(RecordingPhase::Paused, TrackRunState::Active);
+        assert_eq!(
+            tray_title(&paused, &defaults, &active, now).as_deref(),
+            Some("Paused · 12:34")
+        );
     }
 
     #[test]

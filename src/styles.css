@@ -142,6 +142,7 @@
   --duration-spin: 1s;
   --duration-pop: 200ms;   /* the newly selected account avatar */
   --duration-pulse: 500ms; /* highlight that fades out after the account in view changes */
+  --duration-recording-pulse: 1.6s; /* subtle live pulse for active recording dot */
   --all-accounts-mark: conic-gradient(#4285F4, #34A853, #EA4335, #FBBC05, #4285F4);
   --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1); /* surfaces that rise into place */
   --sidebar-item-size: 34px;
@@ -4613,14 +4614,30 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .pull-refresh-status { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-3); font-size: var(--text-secondary); }
 .calendar-hidden-events { border: 1px solid var(--border); background: var(--raised); box-shadow: var(--shadow-control); color: var(--text); font-size: var(--text-meta); }
 
-/* Meeting recording: the sidebar indicator, shown only while a recording is under way. */
-.recording-indicator { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); align-self: stretch; padding-block-end: var(--space-2); border-bottom: 1px solid var(--border); font-size: var(--text-meta); color: var(--muted); }
-.recording-indicator-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-circle); background: var(--error); }
-.recording-indicator.paused .recording-indicator-dot { background: var(--muted); }
-.recording-indicator-time { font-variant-numeric: tabular-nums; color: var(--body-text); }
-.recording-indicator-signals { display: flex; gap: var(--space-1); }
-.recording-signal-pill { padding: 0 var(--space-1); border-radius: var(--radius-sm); border: 1px solid var(--border); color: var(--muted); font-size: var(--text-meta); }
-.recording-signal-pill.active { border-color: var(--accent); color: var(--accent); }
-.recording-indicator-warning { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); text-align: center; color: var(--error); }
-.recording-indicator-nudge { color: var(--warning); font-size: var(--text-meta); text-align: center; }
-.recording-indicator-stop { min-width: 0; padding-inline: var(--space-1-5); }
+/* Meeting recording: bottom sidebar rail trigger and attached popover, shown only while a recording is under way. */
+@keyframes recording-pulse { 0%, 100% { opacity: 1; } 50% { opacity: var(--opacity-dimmed); } }
+.recording-indicator-anchor { position: relative; display: flex; align-items: center; justify-content: center; }
+.recording-indicator-anchor.open .hover-tooltip { display: none; }
+.recording-indicator-trigger { background: color-mix(in srgb, var(--error) 14%, transparent); color: var(--error); }
+.recording-indicator-trigger:hover { background: color-mix(in srgb, var(--error) 22%, transparent); }
+.recording-indicator-trigger.paused { background: var(--hover); color: var(--muted); }
+.recording-indicator-trigger.paused:hover { background: var(--selected); }
+.recording-indicator-dot { flex-shrink: 0; width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-circle); background: var(--error); }
+.recording-indicator-dot:not(.paused) { animation: recording-pulse var(--duration-recording-pulse) ease-in-out infinite; }
+.recording-indicator-dot.paused { background: var(--muted); }
+.recording-indicator-alert-dot { position: absolute; top: var(--space-0-5); right: var(--space-0-5); width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-circle); border: 2px solid var(--sidebar); background: var(--warning); pointer-events: none; }
+.recording-popover { position: absolute; left: calc(100% + var(--space-3)); bottom: 0; z-index: var(--z-popover); min-width: 248px; max-width: 280px; display: flex; flex-direction: column; gap: var(--space-2-5); padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: var(--shadow-popover); animation: motion-rise-in var(--duration-entrance) var(--ease-emphasized); }
+.recording-popover-header { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.recording-popover-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: var(--space-0-5); }
+.recording-popover-title { font-size: var(--text-body); font-weight: var(--weight-semibold); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recording-popover-time { font-size: var(--text-meta); font-variant-numeric: tabular-nums; color: var(--secondary); }
+.recording-popover-monitors { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-1-5) var(--space-2); border-radius: var(--radius-sm); background: var(--surface); font-size: var(--text-meta); color: var(--muted); }
+.recording-monitor { display: inline-flex; align-items: center; gap: var(--space-1-5); }
+.recording-monitor.active { color: var(--body-text); }
+.recording-monitor-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-circle); background: var(--muted); opacity: var(--opacity-dimmed); }
+.recording-monitor.active .recording-monitor-dot { background: var(--success); opacity: 1; }
+.recording-popover-warning { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1-5); padding: var(--space-2); border: 1px solid color-mix(in srgb, var(--error) 35%, var(--border)); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--error) 10%, var(--surface)); font-size: var(--text-secondary); color: var(--error); }
+.recording-popover-warning-text { display: flex; align-items: center; gap: var(--space-1-5); font-weight: var(--weight-medium); }
+.recording-popover-nudge { display: flex; align-items: center; gap: var(--space-1-5); font-size: var(--text-secondary); color: var(--warning); font-weight: var(--weight-medium); }
+.recording-popover-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); padding-top: var(--space-1); border-top: 1px solid var(--border); }
+.recording-popover-actions .btn { flex: 1; }

@@ -1310,7 +1310,6 @@ export function App() {
     <RecordingContext.Provider value={recording}>
     <main className={`app-shell${rightWorkspace === "agents" ? " agents-open" : rightWorkspace === "today" ? " today-open" : rightWorkspace === "files" ? " files-open" : rightWorkspace === "notes" ? " notes-open" : rightWorkspace === "tasks" ? " tasks-open" : rightWorkspace === "contacts" ? " contacts-open" : rightWorkspace === "week" ? " week-open" : ""}${sideDrawerShown ? " side-drawer-open" : ""}${mailInView && !narrowLayout && mailPanelCollapsed ? " side-panel-collapsed" : ""}`} style={{ "--inbox-width": `${inboxSize.width}px`, "--side-panel-width": `${mailPanel.size.width}px` } as CSSProperties}>
       <nav className="sidebar" aria-label="Mailboxes">
-        <RecordingIndicator status={recording.status} onStop={() => void recording.stop()} />
         <AccountSwitcher
           showAllAccounts={rightWorkspace === "tasks" || splitInboxCatalog.views.some(isSavedSearchView)}
           accounts={accounts}
@@ -1400,6 +1399,12 @@ export function App() {
           <HoverTooltip title={`Settings (${formatShortcut("Mod+,")})`}><button className="nav-button" aria-label={`Settings (${formatShortcut("Mod+,")})`} onClick={() => executeById("settings.open")}>
             <SettingsIcon size={ICON_SIZE.lg} />
           </button></HoverTooltip>
+          <RecordingIndicator
+            status={recording.status}
+            onStop={() => void recording.stop()}
+            onPause={() => void recording.pause()}
+            onResume={() => void recording.resume()}
+          />
         </div>
       </nav>
 
