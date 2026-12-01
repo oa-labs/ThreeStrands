@@ -13,6 +13,7 @@ pub mod manifest;
 mod meeting;
 pub mod meeting_recap;
 pub(crate) mod output;
+mod prompts;
 mod proposals;
 pub(crate) mod provider;
 pub mod requests;

@@ -437,12 +437,19 @@ async fn send_with_fallbacks(
             attempts.push((Reasoning::Default, None));
         }
     }
+    let requested_schema = schema;
     let mut attempts = attempts.into_iter().peekable();
     let mut transient_retries = 0;
     while let Some((reasoning, schema)) = attempts.next() {
         request.reasoning = reasoning;
+        let fallback_schema = if schema.is_none() {
+            requested_schema
+        } else {
+            None
+        };
         let result = loop {
-            let result = send_provider_request(base_url, &request, schema, api_key).await;
+            let result =
+                send_provider_request(base_url, &request, schema, fallback_schema, api_key).await;
             if let Err(error) = &result {
                 if let Some(delay) = error.retry_after {
                     if transient_retries < super::requests::MAX_TRANSIENT_RETRIES {
@@ -543,6 +550,7 @@ async fn send_provider_request(
     base_url: &str,
     request: &ProviderRequest<'_>,
     schema: Option<&OutputSchema>,
+    fallback_schema: Option<&OutputSchema>,
     api_key: &str,
 ) -> Result<ProviderReply, ProviderError> {
     let context = match request.context {
@@ -551,18 +559,24 @@ async fn send_provider_request(
             super::manifest::PreparedContext::new(request.prompt, super::usage::scope())?.manifest
         }
     };
+    let effective_system_prompt =
+        super::prompts::with_schema_fallback(request.system_prompt, fallback_schema);
+    let effective_request = ProviderRequest {
+        system_prompt: &effective_system_prompt,
+        ..*request
+    };
     let schema_bytes = schema.map(|schema| serde_json::to_vec(&schema.schema).expect("JSON value"));
     let record = super::requests::RequestRecord {
         attempt_id: uuid::Uuid::new_v4().to_string(),
         request_id: String::new(),
         at: chrono::Utc::now().to_rfc3339(),
-        feature: request.feature.id().into(),
-        provider: request.provider.id().into(),
-        model: request.model.into(),
+        feature: effective_request.feature.id().into(),
+        provider: effective_request.provider.id().into(),
+        model: effective_request.model.into(),
         endpoint_revision: super::manifest::fingerprint(base_url.as_bytes()),
-        prompt_version: request.feature.prompt_version(),
-        schema_version: request.feature.schema_version(),
-        prompt_revision: super::manifest::fingerprint(request.system_prompt.as_bytes()),
+        prompt_version: effective_request.feature.prompt_version(),
+        schema_version: effective_request.feature.schema_version(),
+        prompt_revision: super::manifest::fingerprint(effective_request.system_prompt.as_bytes()),
         schema_revision: schema_bytes
             .as_ref()
             .map(|bytes| super::manifest::fingerprint(bytes)),
@@ -575,13 +589,15 @@ async fn send_provider_request(
     };
     let reservation = super::requests::reserve_current(
         record,
-        request.system_prompt.len()
-            + request.prompt.len()
+        effective_request.system_prompt.len()
+            + effective_request.prompt.len()
             + schema_bytes.as_ref().map_or(0, Vec::len),
-        request.max_tokens,
+        effective_request.max_tokens,
     )?;
-    if let Some(text) = super::evaluation::replay_response(request.provider.descriptor().protocol) {
-        let parsed = parse_provider_reply(request.provider.descriptor().protocol, &text);
+    if let Some(text) =
+        super::evaluation::replay_response(effective_request.provider.descriptor().protocol)
+    {
+        let parsed = parse_provider_reply(effective_request.provider.descriptor().protocol, &text);
         reservation.finish(
             &text,
             0,
@@ -596,10 +612,12 @@ async fn send_provider_request(
         )?;
         return parsed.map_err(ProviderError::from);
     }
-    let protocol = request.provider.descriptor().protocol;
+    let protocol = effective_request.provider.descriptor().protocol;
     let (path, body) = match protocol {
-        ApiProtocol::Anthropic => ("messages", anthropic_body(request, schema)),
-        ApiProtocol::OpenAiCompatible => ("chat/completions", openai_body(request, schema)),
+        ApiProtocol::Anthropic => ("messages", anthropic_body(&effective_request, schema)),
+        ApiProtocol::OpenAiCompatible => {
+            ("chat/completions", openai_body(&effective_request, schema))
+        }
         ApiProtocol::Disabled => {
             return Err("Select an AI provider in settings".to_string().into())
         }
@@ -713,11 +731,23 @@ fn anthropic_body(
     request: &ProviderRequest<'_>,
     schema: Option<&OutputSchema>,
 ) -> serde_json::Value {
+    // Ephemeral caching on `system` caches the entire prefix up to this point
+    // (including `tools` when present) and is silently ignored below model
+    // minimum token thresholds.
+    let system = if request.system_prompt.is_empty() {
+        json!("")
+    } else {
+        json!([{
+            "type": "text",
+            "text": request.system_prompt,
+            "cache_control": {"type": "ephemeral"},
+        }])
+    };
     let mut body = json!({
         "model": request.model,
         "max_tokens": request.max_tokens,
         "temperature": request.temperature,
-        "system": request.system_prompt,
+        "system": system,
         "messages": [{"role": "user", "content": request.prompt}],
     });
     if let Some(schema) = schema {
@@ -1492,6 +1522,14 @@ mod tests {
         }
         let request = provider_request(AiProvider::Anthropic);
         let body = anthropic_body(&request, Some(&schema));
+        assert_eq!(
+            body["system"],
+            json!([{
+                "type": "text",
+                "text": "system",
+                "cache_control": {"type": "ephemeral"},
+            }])
+        );
         assert_eq!(body["tools"][0]["name"], "contact_suggestions");
         assert_eq!(body["tools"][0]["input_schema"], schema.schema);
         assert_eq!(
@@ -1501,6 +1539,11 @@ mod tests {
         let plain = anthropic_body(&request, None);
         assert!(plain.get("tools").is_none());
         assert!(plain.get("tool_choice").is_none());
+        let empty_system = ProviderRequest {
+            system_prompt: "",
+            ..provider_request(AiProvider::Anthropic)
+        };
+        assert_eq!(anthropic_body(&empty_system, None)["system"], json!(""));
     }
 
     #[tokio::test]
@@ -1559,8 +1602,12 @@ mod tests {
             let calls = requests.lock().unwrap();
             assert_eq!(calls.len(), expected_calls, "{status}");
             assert!(calls[0].get("response_format").is_some());
+            assert_eq!(calls[0]["messages"][0]["content"], "system");
             if expected_calls == 2 {
                 assert!(calls[1].get("response_format").is_none());
+                let fallback_system = calls[1]["messages"][0]["content"].as_str().unwrap();
+                assert!(fallback_system.starts_with("system\n\nOutput schema"));
+                assert!(fallback_system.contains("\"suggestions\""));
             }
             drop(calls);
             server.abort();
