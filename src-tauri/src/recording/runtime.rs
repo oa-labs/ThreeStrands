@@ -59,7 +59,7 @@ pub trait RecordingNotifier: Send + Sync {
         settings: &RecordingSettings,
         transcribing: Option<&TrayTranscription>,
         review: Option<&TrayReview>,
-        offer: Option<&TrayOffer>,
+        offers: &[TrayOffer],
         upcoming: &[TrayMeeting],
         now: SystemTime,
         supported: bool,
@@ -148,8 +148,8 @@ pub struct RecordingRuntime {
     last_sweep: Mutex<Option<SystemTime>>,
     mic_probe: Arc<dyn MicActivityProbe>,
     offers: Mutex<OfferEngine>,
-    current_offer: Mutex<Option<TrayOffer>>,
-    cached_meeting: Mutex<Option<(SystemTime, Option<OfferedMeeting>)>>,
+    current_offers: Mutex<Vec<TrayOffer>>,
+    cached_meetings: Mutex<Option<(SystemTime, Vec<OfferedMeeting>)>>,
     cached_upcoming: Mutex<Option<(SystemTime, Vec<TrayMeeting>)>>,
     last_upcoming_snapshot: Mutex<Vec<TrayMeeting>>,
     last_tray_minute: Mutex<Option<i64>>,
@@ -243,8 +243,8 @@ impl RecordingRuntime {
             last_sweep: Mutex::new(None),
             mic_probe,
             offers: Mutex::new(OfferEngine::default()),
-            current_offer: Mutex::new(None),
-            cached_meeting: Mutex::new(None),
+            current_offers: Mutex::new(Vec::new()),
+            cached_meetings: Mutex::new(None),
             cached_upcoming: Mutex::new(None),
             last_upcoming_snapshot: Mutex::new(Vec::new()),
             last_tray_minute: Mutex::new(None),
@@ -348,14 +348,14 @@ impl RecordingRuntime {
             let now = self.clock.now();
             let settings = self.settings();
             let review = self.review_candidate();
-            let offer = lock(&self.current_offer).clone();
+            let offers = lock(&self.current_offers).clone();
             let upcoming = self.upcoming_meetings_for(now, &settings);
             self.notifier.refresh_tray(
                 &status,
                 &settings,
                 self.scheduler.tray().as_ref(),
                 review.as_ref(),
-                offer.as_ref(),
+                &offers,
                 &upcoming,
                 now,
                 self.supported,
@@ -379,12 +379,17 @@ impl RecordingRuntime {
         self.review_candidate()
     }
 
-    pub fn current_offer(&self) -> Option<TrayOffer> {
-        lock(&self.current_offer).clone()
+    pub fn current_offer(&self, index: usize) -> Option<TrayOffer> {
+        lock(&self.current_offers).get(index).cloned()
+    }
+
+    #[cfg(test)]
+    pub fn current_offers(&self) -> Vec<TrayOffer> {
+        lock(&self.current_offers).clone()
     }
 
     pub fn invalidate_calendar_offers(&self) {
-        *lock(&self.cached_meeting) = None;
+        *lock(&self.cached_meetings) = None;
         *lock(&self.cached_event_end) = None;
         *lock(&self.cached_upcoming) = None;
         let offer_changed = self.evaluate_offers();
@@ -410,22 +415,22 @@ impl RecordingRuntime {
         let now = self.clock.now();
         let settings = self.settings();
         let review = self.review_candidate();
-        let offer = lock(&self.current_offer).clone();
+        let offers = lock(&self.current_offers).clone();
         let upcoming = self.upcoming_meetings_for(now, &settings);
         self.notifier.refresh_tray(
             &self.status(),
             &settings,
             self.scheduler.tray().as_ref(),
             review.as_ref(),
-            offer.as_ref(),
+            &offers,
             &upcoming,
             now,
             self.supported,
         );
     }
 
-    fn scheduled_meeting(&self, now: SystemTime) -> Option<OfferedMeeting> {
-        if let Some((fetched_at, cached)) = lock(&self.cached_meeting).as_ref() {
+    fn scheduled_meetings(&self, now: SystemTime) -> Vec<OfferedMeeting> {
+        if let Some((fetched_at, cached)) = lock(&self.cached_meetings).as_ref() {
             if now.duration_since(*fetched_at).unwrap_or_default()
                 < policy::OFFER_CALENDAR_CACHE_TTL
             {
@@ -434,10 +439,9 @@ impl RecordingRuntime {
         }
         let fresh = self
             .database
-            .active_or_upcoming_meeting(now, policy::OFFER_WINDOW)
-            .ok()
-            .flatten();
-        *lock(&self.cached_meeting) = Some((now, fresh.clone()));
+            .active_or_upcoming_meetings(now, policy::OFFER_WINDOW)
+            .unwrap_or_default();
+        *lock(&self.cached_meetings) = Some((now, fresh.clone()));
         fresh
     }
 
@@ -457,7 +461,7 @@ impl RecordingRuntime {
     }
 
     /// Evaluates active conferencing/calendar offers and post-call silence nudges.
-    /// Returns true if `current_offer` changed.
+    /// Returns true if `current_offers` changed.
     fn evaluate_offers(&self) -> bool {
         if !self.supported {
             return false;
@@ -471,15 +475,17 @@ impl RecordingRuntime {
                 settings: &settings,
                 phase: RecordingPhase::Idle,
                 recording_id: None,
-                scheduled_meeting: None,
+                scheduled_meetings: &[],
                 recording_event_end: None,
                 both_tracks_silent_for: Duration::ZERO,
                 mic: &empty_mic,
             });
             let _ = outcome;
             lock(&self.service).set_still_recording_nudge(false);
-            let prev = lock(&self.current_offer).take();
-            return prev.is_some();
+            let mut current = lock(&self.current_offers);
+            let had_offers = !current.is_empty();
+            current.clear();
+            return had_offers;
         }
 
         let (phase, recording_id, event_ref, silent_for) = {
@@ -493,9 +499,9 @@ impl RecordingRuntime {
             )
         };
         let scheduled = if phase == RecordingPhase::Idle {
-            self.scheduled_meeting(now)
+            self.scheduled_meetings(now)
         } else {
-            None
+            Vec::new()
         };
         let recording_event_end = match (recording_id.as_deref(), event_ref.as_ref()) {
             (Some(id), Some(ref_val)) if phase != RecordingPhase::Idle => {
@@ -509,7 +515,7 @@ impl RecordingRuntime {
             settings: &settings,
             phase,
             recording_id: recording_id.as_deref(),
-            scheduled_meeting: scheduled.as_ref(),
+            scheduled_meetings: &scheduled,
             recording_event_end,
             both_tracks_silent_for: silent_for,
             mic: &mic,
@@ -517,9 +523,9 @@ impl RecordingRuntime {
         if phase != RecordingPhase::Idle {
             lock(&self.service).set_still_recording_nudge(outcome.still_recording_nudge);
         }
-        let mut current = lock(&self.current_offer);
-        let changed = *current != outcome.offer;
-        *current = outcome.offer;
+        let mut current = lock(&self.current_offers);
+        let changed = *current != outcome.offers;
+        *current = outcome.offers;
         changed
     }
 
@@ -642,7 +648,7 @@ impl RecordingRuntime {
         self.scheduler
             .set_transcribe_during_meetings(settings.transcribe_during_meetings);
         *lock(&self.settings) = settings.clone();
-        *lock(&self.cached_meeting) = None;
+        *lock(&self.cached_meetings) = None;
         *lock(&self.cached_upcoming) = None;
         self.evaluate_offers();
         self.refresh_tray_now();
@@ -1276,7 +1282,7 @@ mod tests {
             settings: &RecordingSettings,
             _: Option<&TrayTranscription>,
             _: Option<&TrayReview>,
-            _: Option<&TrayOffer>,
+            _: &[TrayOffer],
             _: &[TrayMeeting],
             _: SystemTime,
             _: bool,
@@ -1807,14 +1813,15 @@ mod tests {
 
         // First tick starts the delay clock: no unscheduled offer yet.
         h.runtime.tick();
-        assert_eq!(h.runtime.current_offer(), None);
+        assert_eq!(h.runtime.current_offers(), Vec::new());
 
         // Past OFFER_MIC_DELAY: raises badged "Zoom Call" offer.
         h.advance(policy::OFFER_MIC_DELAY);
         h.runtime.tick();
-        let offer = h.runtime.current_offer().unwrap();
+        let offer = h.runtime.current_offer(0).unwrap();
         assert_eq!(offer.title, "Zoom Call");
         assert!(offer.badged);
+        assert_eq!(h.runtime.current_offer(1), None);
 
         // Starting the recording transitions into recording phase.
         h.runtime.start(None, &offer.title).unwrap();

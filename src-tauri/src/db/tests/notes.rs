@@ -2779,6 +2779,18 @@ fn active_or_upcoming_meeting_and_cached_event_end_respect_lead_status_and_kind(
             None,
             None,
         ),
+        // Overlapping in-progress 14:50..15:30 (unaccepted/needsAction should still be offered)
+        mk(
+            "live-overlap",
+            "you@example.com",
+            "Architecture Sync",
+            "2026-11-27T14:50:00Z",
+            "2026-11-27T15:30:00Z",
+            false,
+            Some("needsAction"),
+            None,
+            None,
+        ),
         // In-progress 14:45..15:15
         mk(
             "live",
@@ -2798,36 +2810,38 @@ fn active_or_upcoming_meeting_and_cached_event_end_respect_lead_status_and_kind(
         .unwrap();
 
     let lead = Duration::from_secs(10 * 60);
-    // At 14:34:59 (below 10 min lead before 14:45): no offer yet.
+    // At 14:34:59 (below 10 min lead before 14:45): no offers yet.
     let before = SystemTime::from(Utc.with_ymd_and_hms(2026, 11, 27, 14, 34, 59).unwrap());
-    assert_eq!(db.active_or_upcoming_meeting(before, lead).unwrap(), None);
-
-    // At 14:35:00 (exact 10 min lead before 14:45): offers Weekly Sync.
-    let at_lead = SystemTime::from(Utc.with_ymd_and_hms(2026, 11, 27, 14, 35, 0).unwrap());
-    let first = db
-        .active_or_upcoming_meeting(at_lead, lead)
-        .unwrap()
-        .unwrap();
-    assert_eq!(first.title, "Weekly Sync");
-    assert_eq!(first.event_ref.id, "live");
-
-    // At 15:05:00 (both live and upcoming are inside window): prefers in-progress Weekly Sync.
-    let during = SystemTime::from(Utc.with_ymd_and_hms(2026, 11, 27, 15, 5, 0).unwrap());
-    let picked = db
-        .active_or_upcoming_meeting(during, lead)
-        .unwrap()
-        .unwrap();
-    assert_eq!(picked.event_ref.id, "live");
-
-    // At 15:15:00 (live has ended): moves to upcoming Design Review.
-    let after_live = SystemTime::from(Utc.with_ymd_and_hms(2026, 11, 27, 15, 15, 0).unwrap());
-    let next = db
-        .active_or_upcoming_meeting(after_live, lead)
-        .unwrap()
-        .unwrap();
-    assert_eq!(next.event_ref.id, "upcoming");
     assert_eq!(
-        db.cached_event_end(&next.event_ref).unwrap(),
+        db.active_or_upcoming_meetings(before, lead).unwrap(),
+        vec![]
+    );
+
+    // At 14:35:00 (exact 10 min lead before 14:45): offers Weekly Sync only.
+    let at_lead = SystemTime::from(Utc.with_ymd_and_hms(2026, 11, 27, 14, 35, 0).unwrap());
+    let first = db.active_or_upcoming_meetings(at_lead, lead).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].title, "Weekly Sync");
+    assert_eq!(first[0].event_ref.id, "live");
+
+    // At 15:05:00 (two live meetings + one upcoming within lead): returns all three,
+    // ordered with in-progress meetings (earliest end first) before upcoming.
+    let during = SystemTime::from(Utc.with_ymd_and_hms(2026, 11, 27, 15, 5, 0).unwrap());
+    let during_ids: Vec<String> = db
+        .active_or_upcoming_meetings(during, lead)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.event_ref.id)
+        .collect();
+    assert_eq!(during_ids, vec!["live", "live-overlap", "upcoming"]);
+
+    // At 15:15:00 (live has ended): both still-active overlap and now-live upcoming appear.
+    let after_live = SystemTime::from(Utc.with_ymd_and_hms(2026, 11, 27, 15, 15, 0).unwrap());
+    let next = db.active_or_upcoming_meetings(after_live, lead).unwrap();
+    let next_ids: Vec<&str> = next.iter().map(|m| m.event_ref.id.as_str()).collect();
+    assert_eq!(next_ids, vec!["live-overlap", "upcoming"]);
+    assert_eq!(
+        db.cached_event_end(&next[1].event_ref).unwrap(),
         Some(SystemTime::from(
             Utc.with_ymd_and_hms(2026, 11, 27, 15, 40, 0).unwrap()
         ))

@@ -92,6 +92,8 @@ pub const OFFER_MIC_DELAY: Duration = Duration::from_secs(3);
 pub const OFFER_CALENDAR_CACHE_TTL: Duration = Duration::from_secs(15);
 /// Maximum number of remaining meetings for today shown in the menu bar dropdown.
 pub const MAX_TRAY_MEETINGS: usize = 6;
+/// Maximum number of concurrent/imminent recording offers shown in the menu bar dropdown.
+pub const MAX_TRAY_OFFERS: usize = 6;
 /// How far before a meeting starts its countdown may appear in the macOS menu bar.
 pub const TRAY_TITLE_WINDOW: Duration = Duration::from_secs(2 * 60 * 60);
 /// Maximum characters for a meeting title in the macOS menu bar text.

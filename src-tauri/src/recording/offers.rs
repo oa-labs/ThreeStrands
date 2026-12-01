@@ -318,7 +318,7 @@ pub struct OfferInput<'a> {
     pub settings: &'a RecordingSettings,
     pub phase: RecordingPhase,
     pub recording_id: Option<&'a str>,
-    pub scheduled_meeting: Option<&'a OfferedMeeting>,
+    pub scheduled_meetings: &'a [OfferedMeeting],
     pub recording_event_end: Option<SystemTime>,
     pub both_tracks_silent_for: Duration,
     pub mic: &'a MicActivitySnapshot,
@@ -326,7 +326,7 @@ pub struct OfferInput<'a> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OfferOutcome {
-    pub offer: Option<TrayOffer>,
+    pub offers: Vec<TrayOffer>,
     pub still_recording_nudge: bool,
 }
 
@@ -405,7 +405,7 @@ impl OfferEngine {
             self.last_recording_id = None;
 
             let qualifying_mic =
-                conferencing_app.is_some() || (browser && input.scheduled_meeting.is_some());
+                conferencing_app.is_some() || (browser && !input.scheduled_meetings.is_empty());
             if qualifying_mic {
                 self.mic_active_since.get_or_insert(input.now);
             } else {
@@ -414,25 +414,33 @@ impl OfferEngine {
             let badged = self.mic_active_since.is_some_and(|since| {
                 policy::offer_delay_elapsed(input.now.duration_since(since).unwrap_or_default())
             });
-            let offer = if let Some(meeting) = input.scheduled_meeting {
-                Some(TrayOffer {
-                    event_ref: Some(meeting.event_ref.clone()),
-                    title: meeting.title.clone(),
-                    attendees: meeting.attendees.clone(),
-                    badged,
-                })
+            let offers = if !input.scheduled_meetings.is_empty() {
+                input
+                    .scheduled_meetings
+                    .iter()
+                    .take(policy::MAX_TRAY_OFFERS)
+                    .map(|meeting| TrayOffer {
+                        event_ref: Some(meeting.event_ref.clone()),
+                        title: meeting.title.clone(),
+                        attendees: meeting.attendees.clone(),
+                        badged,
+                    })
+                    .collect()
             } else if badged {
-                conferencing_app.map(|app_name| TrayOffer {
-                    event_ref: None,
-                    title: format!("{app_name} Call"),
-                    attendees: Vec::new(),
-                    badged: true,
-                })
+                conferencing_app
+                    .map(|app_name| TrayOffer {
+                        event_ref: None,
+                        title: format!("{app_name} Call"),
+                        attendees: Vec::new(),
+                        badged: true,
+                    })
+                    .into_iter()
+                    .collect()
             } else {
-                None
+                Vec::new()
             };
             return OfferOutcome {
-                offer,
+                offers,
                 still_recording_nudge: false,
             };
         }
@@ -456,7 +464,7 @@ impl OfferEngine {
 
         if input.phase == RecordingPhase::Paused {
             return OfferOutcome {
-                offer: None,
+                offers: Vec::new(),
                 still_recording_nudge: false,
             };
         }
@@ -470,7 +478,7 @@ impl OfferEngine {
             && policy::still_recording_silence_reached(input.both_tracks_silent_for, false);
 
         OfferOutcome {
-            offer: None,
+            offers: Vec::new(),
             still_recording_nudge: nudge_after_call || nudge_past_end,
         }
     }
@@ -531,7 +539,7 @@ mod tests {
                 settings: &settings(true),
                 phase: RecordingPhase::Idle,
                 recording_id: None,
-                scheduled_meeting: None,
+                scheduled_meetings: &[],
                 recording_event_end: None,
                 both_tracks_silent_for: Duration::ZERO,
                 mic: &zoom,
@@ -545,13 +553,13 @@ mod tests {
                     settings: &settings(true),
                     phase: RecordingPhase::Idle,
                     recording_id: None,
-                    scheduled_meeting: None,
+                    scheduled_meetings: &[],
                     recording_event_end: None,
                     both_tracks_silent_for: Duration::ZERO,
                     mic: &zoom,
                 })
-                .offer,
-            None
+                .offers,
+            Vec::new()
         );
 
         // At 3s (OFFER_MIC_DELAY): unscheduled call offer + badge appears.
@@ -560,19 +568,19 @@ mod tests {
             settings: &settings(true),
             phase: RecordingPhase::Idle,
             recording_id: None,
-            scheduled_meeting: None,
+            scheduled_meetings: &[],
             recording_event_end: None,
             both_tracks_silent_for: Duration::ZERO,
             mic: &zoom,
         });
         assert_eq!(
-            at_delay.offer,
-            Some(TrayOffer {
+            at_delay.offers,
+            vec![TrayOffer {
                 event_ref: None,
                 title: "Zoom Call".into(),
                 attendees: Vec::new(),
                 badged: true,
-            })
+            }]
         );
     }
 
@@ -602,13 +610,13 @@ mod tests {
                     settings: &settings(true),
                     phase: RecordingPhase::Idle,
                     recording_id: None,
-                    scheduled_meeting: None,
+                    scheduled_meetings: &[],
                     recording_event_end: None,
                     both_tracks_silent_for: Duration::ZERO,
                     mic: &chrome,
                 })
-                .offer,
-            None
+                .offers,
+            Vec::new()
         );
         assert_eq!(
             engine
@@ -617,13 +625,13 @@ mod tests {
                     settings: &settings(true),
                     phase: RecordingPhase::Idle,
                     recording_id: None,
-                    scheduled_meeting: None,
+                    scheduled_meetings: &[],
                     recording_event_end: None,
                     both_tracks_silent_for: Duration::ZERO,
                     mic: &chrome,
                 })
-                .offer,
-            None
+                .offers,
+            Vec::new()
         );
 
         // Chrome WITH a scheduled meeting shows the meeting offer immediately and badges after delay.
@@ -633,24 +641,24 @@ mod tests {
             settings: &settings(true),
             phase: RecordingPhase::Idle,
             recording_id: None,
-            scheduled_meeting: Some(&meeting),
+            scheduled_meetings: std::slice::from_ref(&meeting),
             recording_event_end: None,
             both_tracks_silent_for: Duration::ZERO,
             mic: &chrome,
         });
-        assert!(!initial.offer.as_ref().unwrap().badged);
+        assert!(!initial.offers[0].badged);
         let badged = engine.evaluate(OfferInput {
             now: t0 + policy::OFFER_MIC_DELAY,
             settings: &settings(true),
             phase: RecordingPhase::Idle,
             recording_id: None,
-            scheduled_meeting: Some(&meeting),
+            scheduled_meetings: std::slice::from_ref(&meeting),
             recording_event_end: None,
             both_tracks_silent_for: Duration::ZERO,
             mic: &chrome,
         });
-        assert_eq!(badged.offer.as_ref().unwrap().title, "Weekly Sync");
-        assert!(badged.offer.as_ref().unwrap().badged);
+        assert_eq!(badged.offers[0].title, "Weekly Sync");
+        assert!(badged.offers[0].badged);
 
         // Own PID + denylisted dictation tools do not badge a scheduled meeting or raise call offers.
         let ignored = engine.evaluate(OfferInput {
@@ -658,12 +666,45 @@ mod tests {
             settings: &settings(true),
             phase: RecordingPhase::Idle,
             recording_id: None,
-            scheduled_meeting: Some(&meeting),
+            scheduled_meetings: std::slice::from_ref(&meeting),
             recording_event_end: None,
             both_tracks_silent_for: Duration::ZERO,
             mic: &denied_and_own,
         });
-        assert!(!ignored.offer.unwrap().badged);
+        assert!(!ignored.offers[0].badged);
+    }
+
+    #[test]
+    fn overlapping_scheduled_meetings_each_produce_an_offer_capped_by_policy() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let mut engine = OfferEngine::new(999);
+        let silent_mic = MicActivitySnapshot::default();
+        let meetings: Vec<OfferedMeeting> = (0..policy::MAX_TRAY_OFFERS + 2)
+            .map(|i| {
+                let mut m = scheduled(t0);
+                m.event_ref.id = format!("evt-{i}");
+                m.title = format!("Meeting {i}");
+                m
+            })
+            .collect();
+
+        let outcome = engine.evaluate(OfferInput {
+            now: t0,
+            settings: &settings(true),
+            phase: RecordingPhase::Idle,
+            recording_id: None,
+            scheduled_meetings: &meetings,
+            recording_event_end: None,
+            both_tracks_silent_for: Duration::ZERO,
+            mic: &silent_mic,
+        });
+        assert_eq!(outcome.offers.len(), policy::MAX_TRAY_OFFERS);
+        assert_eq!(outcome.offers[0].title, "Meeting 0");
+        assert_eq!(outcome.offers[1].title, "Meeting 1");
+        assert_eq!(
+            outcome.offers[1].event_ref.as_ref().map(|r| r.id.as_str()),
+            Some("evt-1")
+        );
     }
 
     #[test]
@@ -686,7 +727,7 @@ mod tests {
                     settings: &settings(true),
                     phase: RecordingPhase::Recording,
                     recording_id: Some("rec-1"),
-                    scheduled_meeting: None,
+                    scheduled_meetings: &[],
                     recording_event_end: event_end,
                     both_tracks_silent_for: Duration::from_secs(600),
                     mic: &zoom,
@@ -702,7 +743,7 @@ mod tests {
                     settings: &settings(true),
                     phase: RecordingPhase::Recording,
                     recording_id: Some("rec-1"),
-                    scheduled_meeting: None,
+                    scheduled_meetings: &[],
                     recording_event_end: event_end,
                     both_tracks_silent_for: policy::STILL_RECORDING_SILENCE
                         - Duration::from_secs(1),
@@ -717,7 +758,7 @@ mod tests {
                     settings: &settings(true),
                     phase: RecordingPhase::Recording,
                     recording_id: Some("rec-1"),
-                    scheduled_meeting: None,
+                    scheduled_meetings: &[],
                     recording_event_end: event_end,
                     both_tracks_silent_for: policy::STILL_RECORDING_SILENCE,
                     mic: &silent_mic,
@@ -733,7 +774,7 @@ mod tests {
                     settings: &settings(true),
                     phase: RecordingPhase::Paused,
                     recording_id: Some("rec-1"),
-                    scheduled_meeting: None,
+                    scheduled_meetings: &[],
                     recording_event_end: event_end,
                     both_tracks_silent_for: policy::STILL_RECORDING_SILENCE,
                     mic: &silent_mic,
@@ -747,7 +788,7 @@ mod tests {
                     settings: &settings(true),
                     phase: RecordingPhase::Recording,
                     recording_id: Some("rec-1"),
-                    scheduled_meeting: None,
+                    scheduled_meetings: &[],
                     recording_event_end: event_end,
                     both_tracks_silent_for: Duration::ZERO,
                     mic: &silent_mic,
@@ -761,7 +802,7 @@ mod tests {
                     settings: &settings(true),
                     phase: RecordingPhase::Recording,
                     recording_id: Some("rec-1"),
-                    scheduled_meeting: None,
+                    scheduled_meetings: &[],
                     recording_event_end: event_end,
                     both_tracks_silent_for: policy::STILL_RECORDING_PAST_END_SILENCE,
                     mic: &silent_mic,
@@ -776,7 +817,7 @@ mod tests {
                 settings: &settings(false),
                 phase: RecordingPhase::Recording,
                 recording_id: Some("rec-1"),
-                scheduled_meeting: None,
+                scheduled_meetings: &[],
                 recording_event_end: event_end,
                 both_tracks_silent_for: policy::STILL_RECORDING_SILENCE,
                 mic: &silent_mic,

@@ -34,7 +34,7 @@ use std::time::SystemTime;
 pub enum TrayCommand {
     JoinMeeting(usize),
     OpenMeeting(usize),
-    RecordOffer,
+    RecordOffer(usize),
     Start,
     Pause,
     Resume,
@@ -48,8 +48,7 @@ pub enum TrayCommand {
 
 impl TrayCommand {
     #[cfg(test)]
-    const STATIC: [Self; 10] = [
-        Self::RecordOffer,
+    const STATIC: [Self; 9] = [
         Self::Start,
         Self::Pause,
         Self::Resume,
@@ -67,7 +66,7 @@ impl TrayCommand {
         match self {
             Self::JoinMeeting(index) => Cow::Owned(format!("recording-tray-join-{index}")),
             Self::OpenMeeting(index) => Cow::Owned(format!("recording-tray-open-meeting-{index}")),
-            Self::RecordOffer => Cow::Borrowed("recording-tray-record-offer"),
+            Self::RecordOffer(index) => Cow::Owned(format!("recording-tray-record-offer-{index}")),
             Self::Start => Cow::Borrowed("recording-tray-start"),
             Self::Pause => Cow::Borrowed("recording-tray-pause"),
             Self::Resume => Cow::Borrowed("recording-tray-resume"),
@@ -101,8 +100,16 @@ impl TrayCommand {
             }
             return None;
         }
+        if let Some(rest) = id.strip_prefix("recording-tray-record-offer-") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                let index: usize = rest.parse().ok()?;
+                if index < policy::MAX_TRAY_OFFERS {
+                    return Some(Self::RecordOffer(index));
+                }
+            }
+            return None;
+        }
         match id {
-            "recording-tray-record-offer" => Some(Self::RecordOffer),
             "recording-tray-start" => Some(Self::Start),
             "recording-tray-pause" => Some(Self::Pause),
             "recording-tray-resume" => Some(Self::Resume),
@@ -320,7 +327,7 @@ pub fn tray_menu<Tz: chrono::TimeZone>(
     settings: &RecordingSettings,
     transcribing: Option<&TrayTranscription>,
     review: Option<&TrayReview>,
-    offer: Option<&TrayOffer>,
+    offers: &[TrayOffer],
     upcoming: &[TrayMeeting],
     now: chrono::DateTime<Tz>,
 ) -> Vec<MenuItemModel> {
@@ -363,9 +370,9 @@ pub fn tray_menu<Tz: chrono::TimeZone>(
         match status.state {
             RecordingPhase::Idle => {
                 if settings.offer_to_record {
-                    if let Some(target) = offer {
+                    for (index, target) in offers.iter().take(policy::MAX_TRAY_OFFERS).enumerate() {
                         items.push(action(
-                            TrayCommand::RecordOffer,
+                            TrayCommand::RecordOffer(index),
                             &format!("Record “{}”", short_title(&target.title)),
                         ));
                     }
@@ -699,7 +706,7 @@ struct TrayUpdate {
     settings: RecordingSettings,
     transcribing: Option<TrayTranscription>,
     review: Option<TrayReview>,
-    offer: Option<TrayOffer>,
+    offers: Vec<TrayOffer>,
     upcoming: Vec<TrayMeeting>,
     now: SystemTime,
     supported: bool,
@@ -747,7 +754,7 @@ impl RecordingNotifier for AppNotifier {
         settings: &RecordingSettings,
         transcribing: Option<&TrayTranscription>,
         review: Option<&TrayReview>,
-        offer: Option<&TrayOffer>,
+        offers: &[TrayOffer],
         upcoming: &[TrayMeeting],
         now: SystemTime,
         supported: bool,
@@ -757,7 +764,7 @@ impl RecordingNotifier for AppNotifier {
             settings: settings.clone(),
             transcribing: transcribing.cloned(),
             review: review.cloned(),
-            offer: offer.cloned(),
+            offers: offers.to_vec(),
             upcoming: upcoming.to_vec(),
             now,
             supported,
@@ -892,7 +899,7 @@ impl TrayWorker {
             &update.settings,
             transcribing,
             update.review.as_ref(),
-            update.offer.as_ref(),
+            &update.offers,
             &update.upcoming,
             local_now,
         );
@@ -903,7 +910,7 @@ impl TrayWorker {
             local_now,
         );
         let offer_badged =
-            update.settings.offer_to_record && update.offer.as_ref().is_some_and(|o| o.badged);
+            update.settings.offer_to_record && update.offers.iter().any(|o| o.badged);
         let kind = icon_kind(&update.status, transcribing.is_some(), offer_badged);
         match self.icon.clone() {
             None => {
@@ -1019,11 +1026,11 @@ fn run_command(app: &tauri::AppHandle, command: TrayCommand) {
             request(TrayRequest::OpenMeeting, None, None, meeting_event);
             Ok(())
         }
-        TrayCommand::RecordOffer => {
+        TrayCommand::RecordOffer(index) => {
             if start_shows_window(&runtime.settings()) {
                 crate::focus_main_window(app);
             }
-            if let Some(offer) = runtime.current_offer() {
+            if let Some(offer) = runtime.current_offer(index) {
                 request(
                     TrayRequest::StartOffer,
                     None,
@@ -1186,7 +1193,7 @@ mod tests {
 
     #[test]
     fn idle_offers_start_and_the_app_items() {
-        let menu = tray_menu(&idle(), &rec_on(), None, None, None, &[], fixed_now());
+        let menu = tray_menu(&idle(), &rec_on(), None, None, &[], &[], fixed_now());
         let mut expected = vec!["Start Recording"];
         expected.extend(FOOTER);
         assert_eq!(labels(&menu), expected);
@@ -1202,7 +1209,7 @@ mod tests {
     #[test]
     fn recording_shows_a_status_line_pause_and_stop() {
         let status = recording(RecordingPhase::Recording, TrackRunState::Active);
-        let menu = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
+        let menu = tray_menu(&status, &rec_on(), None, None, &[], &[], fixed_now());
         let mut expected = vec![
             "[Recording “Weekly Sync” · 12:34]",
             "[Mic: Silent · System: Silent]",
@@ -1220,9 +1227,9 @@ mod tests {
     #[test]
     fn recording_shows_live_audio_monitors_and_silent_system_audio_warning() {
         let mut status = recording(RecordingPhase::Recording, TrackRunState::Active);
-        let before = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
+        let before = tray_menu(&status, &rec_on(), None, None, &[], &[], fixed_now());
         status.tracks[0].signal_active = true;
-        let mic_active = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
+        let mic_active = tray_menu(&status, &rec_on(), None, None, &[], &[], fixed_now());
         assert!(same_shape(&before, &mic_active));
         assert_eq!(
             status_lines(&mic_active),
@@ -1233,7 +1240,7 @@ mod tests {
         );
 
         status.tracks[1].signal_active = true;
-        let both_active = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
+        let both_active = tray_menu(&status, &rec_on(), None, None, &[], &[], fixed_now());
         assert_eq!(
             status_lines(&both_active),
             [
@@ -1249,7 +1256,7 @@ mod tests {
                 &rec_on(),
                 None,
                 None,
-                None,
+                &[],
                 &[],
                 fixed_now()
             )),
@@ -1261,7 +1268,7 @@ mod tests {
 
         let mut warned = recording(RecordingPhase::Recording, TrackRunState::Active);
         warned.system_audio_silent_warning = true;
-        let warned_menu = tray_menu(&warned, &rec_on(), None, None, None, &[], fixed_now());
+        let warned_menu = tray_menu(&warned, &rec_on(), None, None, &[], &[], fixed_now());
         let mut expected = vec![
             "[Recording “Weekly Sync” · 12:34]",
             "[Mic: Silent · System: Silent]",
@@ -1282,7 +1289,7 @@ mod tests {
     fn paused_offers_resume() {
         let mut status = recording(RecordingPhase::Paused, TrackRunState::Active);
         status.tracks[0].signal_active = true;
-        let menu = tray_menu(&status, &rec_on(), None, None, None, &[], fixed_now());
+        let menu = tray_menu(&status, &rec_on(), None, None, &[], &[], fixed_now());
         let mut expected = vec![
             "[Paused “Weekly Sync” · 12:34]",
             "Resume Recording",
@@ -1302,7 +1309,7 @@ mod tests {
                     &rec_on(),
                     None,
                     None,
-                    None,
+                    &[],
                     &[],
                     fixed_now()
                 )),
@@ -1318,7 +1325,7 @@ mod tests {
                 &rec_on(),
                 None,
                 None,
-                None,
+                &[],
                 &[],
                 fixed_now()
             )),
@@ -1335,7 +1342,7 @@ mod tests {
             &rec_on(),
             None,
             None,
-            None,
+            &[],
             &[],
             fixed_now()
         ))
@@ -1353,7 +1360,7 @@ mod tests {
                 &rec_on(),
                 None,
                 None,
-                None,
+                &[],
                 &[],
                 fixed_now()
             )),
@@ -1375,19 +1382,19 @@ mod tests {
     fn only_the_status_line_changing_keeps_the_menu_shape() {
         let settings = rec_on();
         let mut status = recording(RecordingPhase::Recording, TrackRunState::Active);
-        let before = tray_menu(&status, &settings, None, None, None, &[], fixed_now());
+        let before = tray_menu(&status, &settings, None, None, &[], &[], fixed_now());
         status.elapsed_ms += 1000;
-        let after = tray_menu(&status, &settings, None, None, None, &[], fixed_now());
+        let after = tray_menu(&status, &settings, None, None, &[], &[], fixed_now());
         assert!(same_shape(&before, &after));
         assert_ne!(status_line(&before), status_line(&after));
         status.state = RecordingPhase::Paused;
         assert!(!same_shape(
             &before,
-            &tray_menu(&status, &settings, None, None, None, &[], fixed_now())
+            &tray_menu(&status, &settings, None, None, &[], &[], fixed_now())
         ));
         assert!(!same_shape(
             &before,
-            &tray_menu(&idle(), &settings, None, None, None, &[], fixed_now())
+            &tray_menu(&idle(), &settings, None, None, &[], &[], fixed_now())
         ));
     }
 
@@ -1406,6 +1413,12 @@ mod tests {
                 Some(TrayCommand::OpenMeeting(i))
             );
         }
+        for i in 0..policy::MAX_TRAY_OFFERS {
+            assert_eq!(
+                TrayCommand::from_id(TrayCommand::RecordOffer(i).id().as_ref()),
+                Some(TrayCommand::RecordOffer(i))
+            );
+        }
         assert_eq!(
             TrayCommand::from_id(&format!(
                 "recording-tray-join-{}",
@@ -1413,8 +1426,16 @@ mod tests {
             )),
             None
         );
+        assert_eq!(
+            TrayCommand::from_id(&format!(
+                "recording-tray-record-offer-{}",
+                policy::MAX_TRAY_OFFERS
+            )),
+            None
+        );
         assert_eq!(TrayCommand::from_id("recording-tray-join-+0"), None);
         assert_eq!(TrayCommand::from_id("recording-tray-open-meeting-99"), None);
+        assert_eq!(TrayCommand::from_id("recording-tray-record-offer-+0"), None);
         assert_eq!(TrayCommand::from_id("quit"), None);
         assert_eq!(TrayCommand::from_id("recording-tray-status"), None);
     }
@@ -1517,7 +1538,7 @@ mod tests {
             &settings,
             Some(&job(40)),
             None,
-            None,
+            &[],
             &[],
             fixed_now(),
         );
@@ -1535,7 +1556,7 @@ mod tests {
             &settings,
             Some(&job(40)),
             None,
-            None,
+            &[],
             &[],
             fixed_now(),
         );
@@ -1555,14 +1576,14 @@ mod tests {
                 &settings,
                 Some(&job(41)),
                 None,
-                None,
+                &[],
                 &[],
                 fixed_now()
             )
         ));
         assert!(!same_shape(
             &menu,
-            &tray_menu(&idle(), &settings, None, None, None, &[], fixed_now())
+            &tray_menu(&idle(), &settings, None, None, &[], &[], fixed_now())
         ));
         let mut long = job(5);
         long.title = "Quarterly planning review with the whole extended team".into();
@@ -1572,7 +1593,7 @@ mod tests {
                 &settings,
                 Some(&long),
                 None,
-                None,
+                &[],
                 &[],
                 fixed_now()
             )),
@@ -1592,7 +1613,7 @@ mod tests {
             &settings,
             None,
             Some(&review),
-            None,
+            &[],
             &[],
             fixed_now(),
         );
@@ -1623,19 +1644,64 @@ mod tests {
             &settings,
             None,
             None,
-            Some(&offer),
+            std::slice::from_ref(&offer),
             &[],
             fixed_now(),
         );
         assert_eq!(
             offered[0],
             MenuItemModel::Action {
-                command: TrayCommand::RecordOffer,
+                command: TrayCommand::RecordOffer(0),
                 label: "Record “Zoom Call”".into(),
             }
         );
         assert_eq!(
             offered[1],
+            MenuItemModel::Action {
+                command: TrayCommand::Start,
+                label: "Start Recording".into(),
+            }
+        );
+
+        let overlapping = vec![
+            TrayOffer {
+                event_ref: None,
+                title: "Weekly Sync".into(),
+                attendees: Vec::new(),
+                badged: false,
+            },
+            TrayOffer {
+                event_ref: None,
+                title: "Design Review".into(),
+                attendees: Vec::new(),
+                badged: false,
+            },
+        ];
+        let multi = tray_menu(
+            &idle(),
+            &settings,
+            None,
+            None,
+            &overlapping,
+            &[],
+            fixed_now(),
+        );
+        assert_eq!(
+            multi[0],
+            MenuItemModel::Action {
+                command: TrayCommand::RecordOffer(0),
+                label: "Record “Weekly Sync”".into(),
+            }
+        );
+        assert_eq!(
+            multi[1],
+            MenuItemModel::Action {
+                command: TrayCommand::RecordOffer(1),
+                label: "Record “Design Review”".into(),
+            }
+        );
+        assert_eq!(
+            multi[2],
             MenuItemModel::Action {
                 command: TrayCommand::Start,
                 label: "Start Recording".into(),
@@ -1652,7 +1718,7 @@ mod tests {
             &disabled,
             None,
             None,
-            Some(&offer),
+            std::slice::from_ref(&offer),
             &[],
             fixed_now(),
         );
@@ -1660,7 +1726,7 @@ mod tests {
 
         let mut live = recording(RecordingPhase::Recording, TrackRunState::Active);
         live.still_recording_nudge = true;
-        let nudged = tray_menu(&live, &settings, None, None, None, &[], fixed_now());
+        let nudged = tray_menu(&live, &settings, None, None, &[], &[], fixed_now());
         assert_eq!(
             status_lines(&nudged),
             [
@@ -1783,7 +1849,7 @@ mod tests {
 
         // Recording off: only upcoming meetings + footer appear.
         let rec_off = RecordingSettings::default();
-        let menu_off = tray_menu(&idle(), &rec_off, None, None, None, &meetings, now);
+        let menu_off = tray_menu(&idle(), &rec_off, None, None, &[], &meetings, now);
         assert_eq!(
             labels(&menu_off),
             [
@@ -1819,7 +1885,15 @@ mod tests {
             attendees: Vec::new(),
             badged: false,
         };
-        let menu_on = tray_menu(&idle(), &rec_on(), None, None, Some(&offer), &meetings, now);
+        let menu_on = tray_menu(
+            &idle(),
+            &rec_on(),
+            None,
+            None,
+            std::slice::from_ref(&offer),
+            &meetings,
+            now,
+        );
         assert_eq!(
             labels(&menu_on),
             [
@@ -1847,7 +1921,7 @@ mod tests {
             Some("Zoom"),
             true,
         )];
-        let menu_tmr = tray_menu(&idle(), &rec_off, None, None, None, &tomorrow_only, now);
+        let menu_tmr = tray_menu(&idle(), &rec_off, None, None, &[], &tomorrow_only, now);
         assert_eq!(
             labels(&menu_tmr),
             [

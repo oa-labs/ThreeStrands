@@ -77,7 +77,7 @@ impl RecordingNotifier for Recorder {
         _: &RecordingSettings,
         transcribing: Option<&TrayTranscription>,
         _: Option<&TrayReview>,
-        _: Option<&TrayOffer>,
+        _: &[TrayOffer],
         _: &[crate::db::note_entities::TrayMeeting],
         _: std::time::SystemTime,
         _: bool,

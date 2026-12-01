@@ -697,14 +697,14 @@ impl Database {
         Ok(end)
     }
 
-    /// The timed, undeclined meeting under way at `now` or starting within
-    /// `lead` in any connected calendar account, preferring an in-progress
-    /// meeting over an upcoming one.
-    pub fn active_or_upcoming_meeting(
+    /// All timed, undeclined meetings under way at `now` or starting within
+    /// `lead` in any connected calendar account, ordered with in-progress
+    /// meetings before upcoming ones.
+    pub fn active_or_upcoming_meetings(
         &self,
         now: std::time::SystemTime,
         lead: std::time::Duration,
-    ) -> DbResult<Option<OfferedMeeting>> {
+    ) -> DbResult<Vec<OfferedMeeting>> {
         let bodies = self.with_connection(|c| {
             let mut q = c.prepare(
                 "SELECT body FROM note_event_cache WHERE EXISTS(SELECT 1 FROM calendar_accounts WHERE email=account AND status='connected')",
@@ -715,7 +715,7 @@ impl Database {
             Ok(rows)
         })?;
         let horizon = now + lead;
-        let mut best: Option<OfferedMeeting> = None;
+        let mut meetings = Vec::new();
         for body in bodies {
             let Ok(event) = serde_json::from_str::<crate::models::ScheduleEvent>(&body) else {
                 continue;
@@ -740,44 +740,29 @@ impl Database {
             if now >= end || horizon < start {
                 continue;
             }
-            let candidate = OfferedMeeting {
+            meetings.push(OfferedMeeting {
                 event_ref: event_reference_for(&event),
                 title: event.title,
                 attendees: event.attendees,
                 start,
                 end,
-            };
-            let replace = match &best {
-                None => true,
-                Some(current) => {
-                    let cand_live = candidate.start <= now;
-                    let curr_live = current.start <= now;
-                    match (cand_live, curr_live) {
-                        (true, false) => true,
-                        (false, true) => false,
-                        (true, true) => {
-                            (
-                                candidate.end,
-                                std::cmp::Reverse(candidate.start),
-                                &candidate.event_ref.id,
-                            ) < (
-                                current.end,
-                                std::cmp::Reverse(current.start),
-                                &current.event_ref.id,
-                            )
-                        }
-                        (false, false) => {
-                            (candidate.start, &candidate.event_ref.id)
-                                < (current.start, &current.event_ref.id)
-                        }
-                    }
-                }
-            };
-            if replace {
-                best = Some(candidate);
-            }
+            });
         }
-        Ok(best)
+        meetings.sort_by(|a, b| {
+            let a_live = a.start <= now;
+            let b_live = b.start <= now;
+            match (a_live, b_live) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                (true, true) => (a.end, std::cmp::Reverse(a.start), &a.event_ref.id).cmp(&(
+                    b.end,
+                    std::cmp::Reverse(b.start),
+                    &b.event_ref.id,
+                )),
+                (false, false) => (a.start, &a.event_ref.id).cmp(&(b.start, &b.event_ref.id)),
+            }
+        });
+        Ok(meetings)
     }
 
     /// Remaining timed, undeclined meetings for today (capped at `max_today`),
