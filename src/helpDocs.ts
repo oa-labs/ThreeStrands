@@ -24,6 +24,8 @@ export const SETTINGS_HELP: Record<SettingsSection, { slug: string; section?: st
   meetingTranscription: { slug: "meeting-recording" },
   meetingSummaries: { slug: "meeting-recording" },
   ai: { slug: "ai" },
+  aiSettings: { slug: "ai" },
+  aiActivity: { slug: "ai" },
   privacy: { slug: "privacy" },
   diagnostics: { slug: "troubleshooting" },
   data: { slug: "settings-and-sync" },

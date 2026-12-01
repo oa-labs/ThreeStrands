@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isAiApiKeyConfigured, readAiFeatures, readAiProvider } from "./aiSettings";
+import {
+  isAiApiKeyConfigured,
+  migrateLegacyAiApiKey,
+  readAiCustomEndpointId,
+  readAiFeatures,
+  readAiProvider,
+} from "./aiSettings";
 
 /**
  * Which AI features to show. A feature is *enabled* when an AI provider is
@@ -45,7 +51,9 @@ export function useAiAvailability(settingsOpen: boolean) {
       setAiContactAvailable(false);
       return;
     }
-    void isAiApiKeyConfigured()
+    const customEndpointId = provider === "custom" ? readAiCustomEndpointId() : null;
+    void migrateLegacyAiApiKey(provider, customEndpointId)
+      .then(() => isAiApiKeyConfigured(provider, customEndpointId))
       .then((configured) => {
         if (request !== generation.current) return;
         setAiSummaryAvailable(configured && summaryEnabled);

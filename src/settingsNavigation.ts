@@ -21,6 +21,8 @@ const sections: Record<SettingsSection, true> = {
   meetingTranscription: true,
   meetingSummaries: true,
   ai: true,
+  aiSettings: true,
+  aiActivity: true,
   replicatedSync: true,
   privacy: true,
   diagnostics: true,

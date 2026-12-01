@@ -1,26 +1,143 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { AI_MODEL_PLACEHOLDERS, readAiFastModel, readAiFeatures, readAiModel, saveAiProvider } from "./aiSettings";
-import { AiProviderSettings } from "./AiProviderSettings";
+import {
+  AI_MODEL_PLACEHOLDERS,
+  readAiCustomEndpointId,
+  readAiCustomEndpoints,
+  readAiEndpoint,
+  readAiFastModel,
+  readAiFeatures,
+  readAiModel,
+  readAiProvider,
+  saveAiCustomEndpoints,
+  saveAiProvider,
+} from "./aiSettings";
+import { AiActivitySettings } from "./AiActivitySettings";
+import { AiModelsSettings } from "./AiModelsSettings";
+import { AiProvidersSettings } from "./AiProvidersSettings";
 import { queuePortablePreferences } from "./syncedPreferences";
 
-describe("AI provider feature settings", () => {
+describe("AI Providers settings tab", () => {
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
-    vi.mocked(invoke).mockResolvedValue(false);
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "ai_configured_providers") return [];
+      if (command === "ai_migrate_legacy_api_key") return false;
+      return undefined;
+    });
+  });
+  afterEach(cleanup);
+
+  it("connects multiple providers independently with their own API keys", async () => {
+    const savedKeys = new Set<string>();
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_migrate_legacy_api_key") return false;
+      if (command === "set_ai_api_key") {
+        const { provider, key } = args as { provider: string; key: string };
+        if (key) savedKeys.add(provider);
+        else savedKeys.delete(provider);
+        return undefined;
+      }
+      if (command === "ai_configured_providers") return [...savedKeys];
+      return undefined;
+    });
+
+    const onChange = vi.fn();
+    render(<AiProvidersSettings onChange={onChange} />);
+
+    // Configure Straitly
+    fireEvent.click(screen.getByRole("button", { name: "Configure Straitly" }));
+    const straitlyItem = screen.getByText("Straitly").closest("[role='listitem']") as HTMLElement;
+    fireEvent.change(within(straitlyItem).getByLabelText("API Key"), { target: { value: "straitly-secret" } });
+    fireEvent.click(within(straitlyItem).getByRole("button", { name: "Save Key" }));
+    await waitFor(() => expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key configured"));
+
+    // Configure OpenRouter alongside Straitly
+    fireEvent.click(screen.getByRole("button", { name: "Configure OpenRouter" }));
+    const openRouterItem = screen.getByText("OpenRouter").closest("[role='listitem']") as HTMLElement;
+    fireEvent.change(within(openRouterItem).getByLabelText("API Key"), { target: { value: "or-secret" } });
+    fireEvent.click(within(openRouterItem).getByRole("button", { name: "Save Key" }));
+    await waitFor(() => expect(within(openRouterItem).getByRole("status")).toHaveTextContent("API key configured"));
+
+    // Both stay configured simultaneously
+    expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key configured");
+    expect(within(openRouterItem).getByRole("status")).toHaveTextContent("API key configured");
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it("supports adding and removing multiple custom endpoints", async () => {
+    const savedKeys = new Set<string>();
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_migrate_legacy_api_key") return false;
+      if (command === "set_ai_api_key") {
+        const { provider, customEndpointId, key } = args as { provider: string; customEndpointId?: string | null; key: string };
+        const slot = customEndpointId ? `${provider}:${customEndpointId}` : provider;
+        if (key) savedKeys.add(slot);
+        else savedKeys.delete(slot);
+        return undefined;
+      }
+      if (command === "ai_configured_providers") return [...savedKeys];
+      return undefined;
+    });
+
+    render(<AiProvidersSettings onChange={queuePortablePreferences} />);
+
+    // Add first custom endpoint
+    fireEvent.click(screen.getByRole("button", { name: "Add Custom Endpoint" }));
+    const form = screen.getByRole("region", { name: "Add custom endpoint" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Local Ollama" } });
+    fireEvent.change(within(form).getByLabelText("Endpoint URL"), { target: { value: "http://localhost:11434/v1" } });
+    fireEvent.change(within(form).getByLabelText("API Key"), { target: { value: "ollama-key" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save Endpoint" }));
+
+    await waitFor(() => expect(screen.getByText("Local Ollama")).toBeInTheDocument());
+
+    // Add second custom endpoint
+    fireEvent.click(screen.getByRole("button", { name: "Add Custom Endpoint" }));
+    const form2 = screen.getByRole("region", { name: "Add custom endpoint" });
+    fireEvent.change(within(form2).getByLabelText("Name"), { target: { value: "Company Gateway" } });
+    fireEvent.change(within(form2).getByLabelText("Endpoint URL"), { target: { value: "https://llm.corp.example/v1" } });
+    fireEvent.click(within(form2).getByRole("button", { name: "Save Endpoint" }));
+
+    await waitFor(() => expect(screen.getByText("Company Gateway")).toBeInTheDocument());
+    expect(readAiCustomEndpoints()).toEqual([
+      { id: "local-ollama", name: "Local Ollama", endpoint: "http://localhost:11434/v1" },
+      { id: "company-gateway", name: "Company Gateway", endpoint: "https://llm.corp.example/v1" },
+    ]);
+
+    // Remove the first custom endpoint
+    fireEvent.click(screen.getByRole("button", { name: "Manage Local Ollama" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Endpoint" }));
+    await waitFor(() => expect(screen.queryByText("Local Ollama")).not.toBeInTheDocument());
+    expect(readAiCustomEndpoints()).toEqual([
+      { id: "company-gateway", name: "Company Gateway", endpoint: "https://llm.corp.example/v1" },
+    ]);
+  });
+});
+
+describe("AI Settings & Models tab", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "ai_request_snapshot") {
+        return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
+      }
+      return false;
+    });
     saveAiProvider("openai");
   });
   afterEach(cleanup);
 
   it("saves the latest flags before queueing them for sync", async () => {
-    render(<AiProviderSettings onChange={queuePortablePreferences} />);
-    // The writing profile has its own Workflow section.
+    render(<AiModelsSettings onChange={queuePortablePreferences} />);
     expect(screen.queryByRole("textbox", { name: "About You" })).not.toBeInTheDocument();
 
     act(() => {
@@ -41,26 +158,32 @@ describe("AI provider feature settings", () => {
     expect(readAiFeatures()).toMatchObject({ draftAssist: false, contactEnrichment: false });
   });
 
-  it("queues every model and endpoint edit for sync so a later pull cannot revert it", async () => {
-    saveAiProvider("custom");
-    render(<AiProviderSettings onChange={queuePortablePreferences} />);
+  it("queues every model edit and custom endpoint selection for sync", async () => {
+    saveAiCustomEndpoints([
+      { id: "local-ollama", name: "Local Ollama", endpoint: "https://api.example.com/v1" },
+    ]);
+    render(<AiModelsSettings onChange={queuePortablePreferences} />);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "custom:local-ollama" } });
+    expect(readAiProvider()).toBe("custom");
+    expect(readAiCustomEndpointId()).toBe("local-ollama");
+    expect(readAiEndpoint()).toBe("https://api.example.com/v1");
 
     const fast = screen.getByRole("combobox", { name: "Fast model" });
     const reasoning = screen.getByRole("combobox", { name: "Reasoning model" });
-    // The combobox commits on blur, not per keystroke, so each edit ends with a blur.
     fireEvent.change(fast, { target: { value: "example/fast" } });
     fireEvent.blur(fast);
     fireEvent.change(reasoning, { target: { value: "example/reasoning" } });
     fireEvent.blur(reasoning);
-    fireEvent.change(screen.getByRole("textbox", { name: "Endpoint URL" }), { target: { value: "https://api.example.com/v1" } });
 
     await waitFor(() => expect(vi.mocked(invoke).mock.calls
       .filter(([command]) => command === "update_synced_preferences")).toHaveLength(3));
     const queued = vi.mocked(invoke).mock.calls
       .filter(([command]) => command === "update_synced_preferences");
-    expect(queued[0][1]).toEqual({ preferences: expect.objectContaining({ aiFastModel: "example/fast" }) });
     expect(queued[2][1]).toEqual({
       preferences: expect.objectContaining({
+        aiProvider: "custom",
+        aiCustomEndpointId: "local-ollama",
         aiFastModel: "example/fast",
         aiModel: "example/reasoning",
         aiEndpoint: "https://api.example.com/v1",
@@ -68,13 +191,18 @@ describe("AI provider feature settings", () => {
     });
   });
 
-  /** Answers the key check and model lists; `lists` maps provider to its catalog. */
   function mockCatalog(
-    keyConfigured: boolean,
+    configuredProviders: Record<string, boolean>,
     lists: Record<string, unknown> = {},
   ) {
     vi.mocked(invoke).mockImplementation(async (command, args) => {
-      if (command === "ai_api_key_configured") return keyConfigured;
+      if (command === "ai_request_snapshot") {
+        return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
+      }
+      if (command === "ai_api_key_configured") {
+        const provider = (args as { provider?: string } | undefined)?.provider ?? "openai";
+        return configuredProviders[provider] ?? false;
+      }
       if (command === "ai_list_models") {
         const provider = (args as { provider: string }).provider;
         return lists[provider] ?? [];
@@ -87,39 +215,37 @@ describe("AI provider feature settings", () => {
     .map(([, args]) => (args as { provider: string }).provider);
 
   it("loads the saved provider's models once, after the key check answers", async () => {
-    mockCatalog(true, { openai: [{ id: "gpt-4.1", label: null }] });
-    render(<AiProviderSettings />);
+    mockCatalog({ openai: true }, { openai: [{ id: "gpt-4.1", label: null }] });
+    render(<AiModelsSettings />);
 
     await waitFor(() => expect(listCalls()).toEqual(["openai"]));
-    // The key check resolving must not start a second fetch.
     await act(async () => {});
     expect(listCalls()).toEqual(["openai"]);
   });
 
-  it("never sends the saved key to a newly selected provider's catalog on its own", async () => {
-    mockCatalog(true);
-    render(<AiProviderSettings />);
+  it("checks the newly selected provider's own key before loading its catalog", async () => {
+    mockCatalog({ openai: true, anthropic: false, openrouter: false });
+    render(<AiModelsSettings />);
     await waitFor(() => expect(listCalls()).toEqual(["openai"]));
     const providerSelect = screen.getByRole("combobox", { name: "Provider" });
 
+    // Anthropic has no key saved, so its catalog is not fetched.
     fireEvent.change(providerSelect, { target: { value: "anthropic" } });
     await act(async () => {});
     expect(listCalls()).toEqual(["openai"]);
 
-    // OpenRouter's catalog is public and fetched without the key.
+    // OpenRouter's catalog is public and fetched without a key.
     fireEvent.change(providerSelect, { target: { value: "openrouter" } });
     await waitFor(() => expect(listCalls()).toEqual(["openai", "openrouter"]));
-
-    // A keyed provider loads only on an explicit refresh.
-    fireEvent.change(providerSelect, { target: { value: "anthropic" } });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh model list" }));
-    await waitFor(() => expect(listCalls()).toEqual(["openai", "openrouter", "anthropic"]));
   });
 
   it("ignores a model list that arrives after the user switched providers", async () => {
     saveAiProvider("openrouter");
     let resolveOpenRouter: (models: unknown) => void = () => {};
     vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_request_snapshot") {
+        return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
+      }
       if (command === "ai_api_key_configured") return true;
       if (command === "ai_list_models") {
         const provider = (args as { provider: string }).provider;
@@ -128,11 +254,10 @@ describe("AI provider feature settings", () => {
       }
       return false;
     });
-    render(<AiProviderSettings />);
+    render(<AiModelsSettings />);
     await waitFor(() => expect(listCalls()).toEqual(["openrouter"]));
 
     fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "openai" } });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh model list" }));
     await waitFor(() => expect(listCalls()).toEqual(["openrouter", "openai"]));
     await act(async () => resolveOpenRouter([{ id: "openai/gpt-4o", label: null }]));
 
@@ -143,17 +268,21 @@ describe("AI provider feature settings", () => {
   });
 
   it("offers no catalog refresh for a custom endpoint", async () => {
+    saveAiCustomEndpoints([{ id: "gw", name: "Gateway", endpoint: "https://gw.example/v1" }]);
     saveAiProvider("custom");
-    mockCatalog(true);
-    render(<AiProviderSettings />);
+    mockCatalog({ custom: true });
+    render(<AiModelsSettings />);
     await act(async () => {});
-    expect(screen.getByRole("textbox", { name: "Endpoint URL" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Refresh model list" })).not.toBeInTheDocument();
     expect(listCalls()).toEqual([]);
   });
 
-  it("saves a reasoning model and an optional fast model separately", () => {
-    render(<AiProviderSettings />);
+  it("shows reasoning model, fast model, daily budget, and model prices on Settings & Models", async () => {
+    const onOpenProviders = vi.fn();
+    render(<AiModelsSettings onOpenProvidersSettings={onOpenProviders} />);
+    for (const name of ["Default Provider & Models", "Show AI In", "Automatic Briefs", "Request Controls"]) {
+      expect(screen.getByRole("heading", { name })).toBeInTheDocument();
+    }
     const fast = screen.getByRole("combobox", { name: "Fast model" });
     expect(fast).toHaveValue("");
     expect(fast).toHaveAttribute("placeholder", "Same as reasoning model");
@@ -166,41 +295,20 @@ describe("AI provider feature settings", () => {
 
     expect(readAiModel()).toBe("example/reasoning");
     expect(readAiFastModel()).toBe("example/fast");
-    expect(screen.getByText(/Used for summaries, reply drafts, and contact enrichment/)).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Prices for example/fast" })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Prices for example/reasoning" })).toBeInTheDocument();
-  });
+    expect(screen.getByLabelText("Daily AI Budget (USD)")).toBeInTheDocument();
+    // Usage totals and Recent Calls live on the Activity tab, not Settings & Models.
+    expect(screen.queryByRole("heading", { name: "Usage" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Recent Calls" })).not.toBeInTheDocument();
 
-  it("groups the page by where AI shows and keeps the fast model under a disclosure", () => {
-    render(<AiProviderSettings />);
-    for (const name of ["Connection", "Show AI In", "Automatic Briefs"]) {
-      expect(screen.getByRole("heading", { name })).toBeInTheDocument();
-    }
-    expect(screen.queryByRole("heading", { name: "Features" })).not.toBeInTheDocument();
-    const advanced = screen.getByText("Fast Model and Usage").closest("details");
-    expect(advanced).not.toHaveAttribute("open");
-    expect(advanced).toContainElement(screen.getByRole("combobox", { name: "Fast model" }));
-    expect(screen.getByRole("checkbox", { name: "Contacts" }))
-      .toHaveAccessibleDescription();
-    expect(screen.getByRole("checkbox", { name: "Writing" }))
-      .toHaveAccessibleDescription();
-    // No key is saved, so there is nothing to remove yet.
-    expect(screen.getByRole("status")).toHaveTextContent("API key required");
-    expect(screen.getByLabelText("API Key")).toHaveAccessibleDescription();
-    expect(screen.queryByRole("button", { name: "Remove Key" })).not.toBeInTheDocument();
-  });
-
-  it("shows the reasoning model beside the connection it is tested with", () => {
-    render(<AiProviderSettings />);
-    const reasoning = screen.getByRole("combobox", { name: "Reasoning model" });
-    expect(screen.getByText("Fast Model and Usage").closest("details")).not.toContainElement(reasoning);
-    // It sits before Test Connection, so the value the test sends is in view.
-    expect(reasoning.compareDocumentPosition(screen.getByRole("button", { name: "Test Connection" })))
-      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    // Missing key note links back to Providers tab.
+    fireEvent.click(await screen.findByRole("button", { name: "Manage Providers" }));
+    expect(onOpenProviders).toHaveBeenCalledOnce();
   });
 
   it("drops the old provider's models when the provider changes, so the new default applies", () => {
-    render(<AiProviderSettings onChange={queuePortablePreferences} />);
+    render(<AiModelsSettings onChange={queuePortablePreferences} />);
     for (const [name, value] of [["Reasoning model", "gpt-4.1"], ["Fast model", "gpt-4.1-mini"]]) {
       const field = screen.getByRole("combobox", { name });
       fireEvent.change(field, { target: { value } });
@@ -215,7 +323,6 @@ describe("AI provider feature settings", () => {
     expect(reasoning).toHaveValue("");
     expect(reasoning).toHaveAttribute("placeholder", AI_MODEL_PLACEHOLDERS.anthropic);
 
-    // Choosing the same provider again keeps what the user just entered.
     fireEvent.change(reasoning, { target: { value: "claude-example" } });
     fireEvent.blur(reasoning);
     fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "anthropic" } });
@@ -223,7 +330,7 @@ describe("AI provider feature settings", () => {
   });
 
   it("offers every on-demand area once a provider is chosen, and keeps automatic briefs off", () => {
-    render(<AiProviderSettings />);
+    render(<AiModelsSettings />);
     for (const name of ["Reading", "Writing", "Contacts"]) {
       expect(screen.getByRole("checkbox", { name })).toBeChecked();
     }
@@ -231,15 +338,8 @@ describe("AI provider feature settings", () => {
     expect(readAiFeatures()).toMatchObject({ proactiveBriefs: false, proactiveKnownSendersOnly: false });
   });
 
-  it("turns the whole Reading area off together and explains how to enter and leave chat", () => {
-    render(<AiProviderSettings />);
-    expect(screen.getByText(/press q or Ctrl\+J to ask, and Escape returns to shortcuts/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Reading" }));
-    expect(readAiFeatures()).toMatchObject({ summarize: false, actionExtraction: false, threadChat: false });
-  });
-
-  it("saves automatic briefs as one choice and needs Reading for it", () => {
-    render(<AiProviderSettings />);
+  it("turns the whole Reading area off together and saves automatic briefs as one choice", () => {
+    render(<AiModelsSettings />);
     const group = screen.getByRole("radiogroup", { name: "Automatic briefs" });
     expect(group).toHaveAccessibleDescription();
 
@@ -248,13 +348,34 @@ describe("AI provider feature settings", () => {
     fireEvent.click(screen.getByRole("radio", { name: "All Conversations" }));
     expect(readAiFeatures()).toMatchObject({ proactiveBriefs: true, proactiveKnownSendersOnly: false });
 
-    // Without Reading there is no brief to prepare, so the choice resets to Never.
     fireEvent.click(screen.getByRole("checkbox", { name: "Reading" }));
     expect(screen.getByRole("radio", { name: "Never" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "All Conversations" })).toBeDisabled();
-    expect(group).toHaveAccessibleDescription(/Turn on Reading to use automatic briefs/);
-    expect(readAiFeatures()).toMatchObject({ proactiveBriefs: false, proactiveKnownSendersOnly: false });
-    expect(screen.getByRole("region", { name: "AI usage" })).toBeInTheDocument();
+    expect(readAiFeatures()).toMatchObject({ summarize: false, actionExtraction: false, threadChat: false, proactiveBriefs: false, proactiveKnownSendersOnly: false });
   });
 });
 
+describe("AI Activity settings tab", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "ai_usage_summary") return [];
+      if (command === "ai_activity") return [];
+      if (command === "ai_request_snapshot") {
+        return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
+      }
+      return undefined;
+    });
+  });
+  afterEach(cleanup);
+
+  it("shows Usage totals, Recent Calls, and Request Provenance without budget controls", async () => {
+    render(<AiActivitySettings />);
+    expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Recent Calls" })).toBeInTheDocument();
+    expect(await screen.findByText("Request Provenance")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Daily AI Budget (USD)")).not.toBeInTheDocument();
+  });
+});

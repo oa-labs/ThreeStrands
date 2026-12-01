@@ -34,10 +34,16 @@ describe("settings section navigation", () => {
             case "replicated_sync_pending_requests":
             case "replicated_sync_device_roster":
             case "replicated_sync_list_join_codes":
-            case "replicated_sync_join_code_notices": return [];
+            case "replicated_sync_join_code_notices":
+            case "ai_configured_providers":
+            case "ai_usage_summary":
+            case "ai_activity": return [];
+            case "ai_request_snapshot":
+              return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
             case "replicated_sync_enabled": return true;
             case "replicated_sync_beta_enabled":
-            case "replicated_sync_protocol_reset_notice": return false;
+            case "replicated_sync_protocol_reset_notice":
+            case "ai_migrate_legacy_api_key": return false;
             case "replicated_sync_enrollment_status": return { state: "notStarted" };
             default: return 1;
           }
@@ -241,7 +247,7 @@ describe("settings section navigation", () => {
     expect(within(dialog).getByText("Workflow")).toBeInTheDocument();
     expect(within(dialog).getByRole("region", { name: "Writing Profile" })).toBeInTheDocument();
     const nav = within(dialog).getByRole("navigation", { name: "Settings sections" });
-    expect(within(nav).queryByRole("button", { name: "AI Provider" })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole("button", { name: "Providers" })).not.toBeInTheDocument();
   });
 
   it("orders sections by task within each group", async () => {
@@ -252,7 +258,8 @@ describe("settings section navigation", () => {
       "Mail Accounts", "Calendar Accounts", "Organizations",
       "Reading & Triage", "Split Inboxes", "Muted Senders", "Signatures", "Snippets", "Writing Profile", "Notes",
       "Profiles", "Account Defaults", "Meeting Types",
-      "AI Provider", "Replicated Sync",
+      "Providers", "Settings & Models", "Activity",
+      "Replicated Sync",
       "Privacy", "Diagnostics", "Data Transfer",
     ]);
   });

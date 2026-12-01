@@ -30,6 +30,7 @@ describe("demoClient recording settings", () => {
       cloudTranscriptionProvider: null,
       cloudTranscriptionModel: "microsoft/mai-transcribe-2",
       cloudTranscriptionEndpoint: null,
+      cloudTranscriptionCustomEndpointId: null,
       cloudTranscriptionDiarize: true,
     });
     const settings = { ...(await client.recordingSettings()), recordMeetings: true, keepAudio: "untilDeleted" as const };

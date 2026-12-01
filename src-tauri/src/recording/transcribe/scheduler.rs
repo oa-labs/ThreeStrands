@@ -519,10 +519,13 @@ impl RecordingRuntime {
                 .cloud_transcription_provider
                 .filter(|provider| policy::cloud_provider_supported(*provider))
                 .and_then(|provider| {
-                    crate::ai::get_key()
-                        .ok()
-                        .flatten()
-                        .map(|api_key| (provider, api_key))
+                    crate::ai::get_key_for(
+                        provider,
+                        settings.cloud_transcription_custom_endpoint_id.as_deref(),
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|api_key| (provider, api_key))
                 })
         } else {
             None

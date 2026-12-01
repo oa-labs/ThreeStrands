@@ -173,6 +173,105 @@ fn entry() -> Result<Entry, String> {
     Entry::new(SERVICE, KEY).map_err(display)
 }
 
+const MAX_CUSTOM_ENDPOINT_ID_LEN: usize = 64;
+
+fn validate_custom_endpoint_id(id: &str) -> Result<&str, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_CUSTOM_ENDPOINT_ID_LEN {
+        return Err("Invalid custom endpoint identifier".into());
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Invalid custom endpoint identifier".into());
+    }
+    Ok(trimmed)
+}
+
+fn keychain_account_for(
+    provider: AiProvider,
+    custom_endpoint_id: Option<&str>,
+) -> Result<String, String> {
+    match provider {
+        AiProvider::None => Err("Select an AI provider in settings".into()),
+        AiProvider::Custom => match custom_endpoint_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => Ok(format!("{KEY}:custom:{}", validate_custom_endpoint_id(id)?)),
+            None => Ok(format!("{KEY}:custom")),
+        },
+        built_in => Ok(format!("{KEY}:{}", built_in.id())),
+    }
+}
+
+fn entry_for(provider: AiProvider, custom_endpoint_id: Option<&str>) -> Result<Entry, String> {
+    let account = keychain_account_for(provider, custom_endpoint_id)?;
+    Entry::new(SERVICE, &account).map_err(display)
+}
+
+/// Whether a dedicated API key is saved in the OS keychain for this provider
+/// (or custom endpoint). Does not fall back to the legacy single-key slot so
+/// unconfigured providers do not appear configured.
+pub fn configured_for(provider: AiProvider, custom_endpoint_id: Option<&str>) -> bool {
+    entry_for(provider, custom_endpoint_id)
+        .and_then(|entry| entry.get_password().map_err(display))
+        .is_ok()
+}
+
+/// Saves or clears the API key for a specific provider (or custom endpoint).
+pub fn set_for(
+    provider: AiProvider,
+    custom_endpoint_id: Option<&str>,
+    key: &str,
+) -> Result<(), String> {
+    let entry = entry_for(provider, custom_endpoint_id)?;
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    entry.set_password(trimmed).map_err(display)
+}
+
+/// Reads the API key for a specific provider (or custom endpoint), falling
+/// back to the legacy single-key slot until the app migrates it.
+pub fn get_key_for(
+    provider: AiProvider,
+    custom_endpoint_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    match entry_for(provider, custom_endpoint_id)?.get_password() {
+        Ok(password) => Ok(Some(password)),
+        Err(keyring::Error::NoEntry) => get_key(),
+        Err(error) => Err(display(error)),
+    }
+}
+
+/// Moves a legacy single-provider API key (`ai-provider-api-key`) into the
+/// active provider's scoped keychain entry and removes the legacy entry.
+/// Idempotent: returns `Ok(false)` when no legacy key exists.
+pub fn migrate_legacy_key(
+    provider: AiProvider,
+    custom_endpoint_id: Option<&str>,
+) -> Result<bool, String> {
+    if matches!(provider, AiProvider::None) {
+        return Ok(false);
+    }
+    let Some(legacy_key) = get_key()? else {
+        return Ok(false);
+    };
+    let scoped = entry_for(provider, custom_endpoint_id)?;
+    match scoped.get_password() {
+        Ok(_) => {}
+        Err(keyring::Error::NoEntry) => {
+            scoped.set_password(&legacy_key).map_err(display)?;
+        }
+        Err(error) => return Err(display(error)),
+    }
+    clear()?;
+    Ok(true)
+}
+
 /// Whether the provider stopped because it reached the output token limit
 /// rather than because the model finished. Reasoning models can spend the
 /// whole budget thinking and return no answer at all.
@@ -1748,5 +1847,28 @@ mod tests {
         for stop in [Some("stop"), Some("end_turn"), Some("tool_use"), None] {
             assert!(!reply_was_cut_off(&reply(stop)), "{stop:?}");
         }
+    }
+
+    #[test]
+    fn keychain_accounts_are_scoped_per_provider_and_custom_endpoint() {
+        assert_eq!(
+            keychain_account_for(AiProvider::OpenRouter, None).unwrap(),
+            "ai-provider-api-key:openrouter"
+        );
+        assert_eq!(
+            keychain_account_for(AiProvider::Straitly, None).unwrap(),
+            "ai-provider-api-key:straitly"
+        );
+        assert_eq!(
+            keychain_account_for(AiProvider::Custom, None).unwrap(),
+            "ai-provider-api-key:custom"
+        );
+        assert_eq!(
+            keychain_account_for(AiProvider::Custom, Some("local-ollama_1")).unwrap(),
+            "ai-provider-api-key:custom:local-ollama_1"
+        );
+        assert!(keychain_account_for(AiProvider::None, None).is_err());
+        assert!(keychain_account_for(AiProvider::Custom, Some("../bad")).is_err());
+        assert!(keychain_account_for(AiProvider::Custom, Some(&"a".repeat(65))).is_err());
     }
 }

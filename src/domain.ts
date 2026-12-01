@@ -1982,6 +1982,7 @@ export type AiRunConfig = {
   model: string;
   fastModel: string | null;
   endpoint: string | null;
+  customEndpointId?: string | null;
   reasoning: "default" | "off";
 };
 
@@ -2088,6 +2089,7 @@ export type RecordingSettings = {
   cloudTranscriptionProvider: import("./aiSettings").AiProvider | null;
   cloudTranscriptionModel: string;
   cloudTranscriptionEndpoint: string | null;
+  cloudTranscriptionCustomEndpointId?: string | null;
   cloudTranscriptionDiarize: boolean;
 };
 

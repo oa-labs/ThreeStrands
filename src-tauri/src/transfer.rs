@@ -153,6 +153,14 @@ pub struct AiFeaturePreferences {
     pub meeting_assistance: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferAiCustomEndpoint {
+    pub id: String,
+    pub name: String,
+    pub endpoint: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TransferPreferences {
@@ -212,6 +220,12 @@ pub struct TransferPreferences {
     #[serde(default)]
     pub ai_fast_model: String,
     pub ai_endpoint: String,
+    // Added for multiple custom endpoints; omitted when empty so earlier
+    // versions still import exports that do not configure custom endpoints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_custom_endpoints: Vec<TransferAiCustomEndpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_custom_endpoint_id: Option<String>,
     pub ai_features: AiFeaturePreferences,
     #[serde(default = "default_availability_preferences")]
     pub availability_preferences: AvailabilityPreferences,
@@ -344,6 +358,10 @@ impl TransferPreferences {
         validate_text("AI model", &self.ai_model, MAX_TEXT_LENGTH)?;
         validate_text("AI fast model", &self.ai_fast_model, MAX_TEXT_LENGTH)?;
         validate_text("AI endpoint", &self.ai_endpoint, MAX_TEXT_LENGTH)?;
+        validate_custom_endpoints(
+            &self.ai_custom_endpoints,
+            self.ai_custom_endpoint_id.as_deref(),
+        )?;
         crate::availability::validate_preferences(&self.availability_preferences)
             .map_err(|_| "The transfer contains invalid availability preferences".to_string())?;
         validate_calendar_colors(&self.calendar_colors)?;
@@ -351,6 +369,44 @@ impl TransferPreferences {
         validate_meeting_summary_instructions(&self.meeting_summary_instructions)?;
         validate_availability_profiles(&self.availability_profiles, &self.availability_preferences)
     }
+}
+
+fn validate_custom_endpoints(
+    endpoints: &[TransferAiCustomEndpoint],
+    selected_id: Option<&str>,
+) -> Result<(), String> {
+    if endpoints.len() > 32 {
+        return Err("The transfer contains too many custom AI endpoints".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for entry in endpoints {
+        let id = entry.id.trim();
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("The transfer contains an invalid custom AI endpoint id".into());
+        }
+        if !seen.insert(id) {
+            return Err("The transfer contains duplicate custom AI endpoint ids".into());
+        }
+        validate_text("custom AI endpoint name", &entry.name, 120)?;
+        validate_text("custom AI endpoint URL", &entry.endpoint, MAX_TEXT_LENGTH)?;
+    }
+    if let Some(id) = selected_id {
+        let trimmed = id.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 64
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("The transfer contains an invalid selected custom AI endpoint id".into());
+        }
+    }
+    Ok(())
 }
 
 fn validate_meeting_summary_instructions(instructions: &str) -> Result<(), String> {
@@ -1555,6 +1611,7 @@ mod tests {
                 cloud_transcription_provider: Some(crate::ai::AiProvider::OpenRouter),
                 cloud_transcription_model: "microsoft/mai-transcribe-2".into(),
                 cloud_transcription_endpoint: Some("https://custom.example/v1".into()),
+                cloud_transcription_custom_endpoint_id: Some("custom-1".into()),
                 cloud_transcription_diarize: true,
             })
             .unwrap();
@@ -1568,10 +1625,47 @@ mod tests {
         assert!(keys.iter().any(|key| *key == "cloudTranscriptionEnabled"));
         assert!(keys.iter().any(|key| *key == "showUpcomingMeetingsInTray"));
         assert!(keys.iter().any(|key| *key == "trayNextMeetingTitle"));
-        assert_eq!(keys.len(), 23);
+        assert!(keys
+            .iter()
+            .any(|key| *key == "cloudTranscriptionCustomEndpointId"));
+        assert_eq!(keys.len(), 24);
         for key in keys {
             assert!(!after.contains(key.as_str()), "{key}");
         }
+    }
+
+    #[test]
+    fn custom_ai_endpoints_round_trip_and_omit_when_empty() {
+        let default_json = serde_json::to_value(&payload().preferences).unwrap();
+        assert!(default_json.get("aiCustomEndpoints").is_none());
+        assert!(default_json.get("aiCustomEndpointId").is_none());
+
+        let mut with_custom = payload();
+        with_custom.preferences.ai_provider = AiProvider::Custom;
+        with_custom.preferences.ai_endpoint = "https://gw.example/v1".into();
+        with_custom.preferences.ai_custom_endpoint_id = Some("corp-gw".into());
+        with_custom.preferences.ai_custom_endpoints = vec![
+            TransferAiCustomEndpoint {
+                id: "corp-gw".into(),
+                name: "Corp Gateway".into(),
+                endpoint: "https://gw.example/v1".into(),
+            },
+            TransferAiCustomEndpoint {
+                id: "local-ollama".into(),
+                name: "Local Ollama".into(),
+                endpoint: "http://localhost:11434/v1".into(),
+            },
+        ];
+        let encoded = encrypt(&with_custom, "correct horse").unwrap();
+        let decoded = decrypt(&encoded, "correct horse").unwrap();
+        assert_eq!(
+            decoded.preferences.ai_custom_endpoints,
+            with_custom.preferences.ai_custom_endpoints
+        );
+        assert_eq!(
+            decoded.preferences.ai_custom_endpoint_id.as_deref(),
+            Some("corp-gw")
+        );
     }
 
     #[test]
@@ -1647,6 +1741,8 @@ mod tests {
                 ai_model: String::new(),
                 ai_fast_model: String::new(),
                 ai_endpoint: String::new(),
+                ai_custom_endpoints: Vec::new(),
+                ai_custom_endpoint_id: None,
                 ai_features: AiFeaturePreferences {
                     draft_assist: false,
                     summarize: false,
@@ -2907,6 +3003,8 @@ mod tests {
                 ai_model: "example-model-v3".to_string(),
                 ai_fast_model: "example-fast-model".to_string(),
                 ai_endpoint: String::new(),
+                ai_custom_endpoints: Vec::new(),
+                ai_custom_endpoint_id: None,
                 ai_features: AiFeaturePreferences {
                     draft_assist: true,
                     summarize: true,

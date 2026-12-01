@@ -1,16 +1,21 @@
 import { EMAIL_TEXT_COLORS, EMAIL_ZOOM, type EmailTextColors } from "./emailRenderingPolicy";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  readAiCustomEndpointId,
+  readAiCustomEndpoints,
   readAiEndpoint,
   readAiFastModel,
   readAiFeatures,
   readAiModel,
   readAiProvider,
+  saveAiCustomEndpointId,
+  saveAiCustomEndpoints,
   saveAiEndpoint,
   saveAiFastModel,
   saveAiFeatures,
   saveAiModel,
   saveAiProvider,
+  type AiCustomEndpoint,
   type AiFeatureFlags,
   type AiProvider,
 } from "./aiSettings";
@@ -89,6 +94,10 @@ export type ExportablePreferences = {
   /** Blank means every feature uses `aiModel`. */
   aiFastModel: string;
   aiEndpoint: string;
+  /** Optional on the wire: omitted when no custom endpoints are configured. */
+  aiCustomEndpoints?: AiCustomEndpoint[];
+  /** Optional on the wire: omitted when no named custom endpoint is selected. */
+  aiCustomEndpointId?: string | null;
   aiFeatures: AiFeatureFlags;
   /** The shared timezone and slot increment, with the default profile's hours. */
   availabilityPreferences: AvailabilityPreferences;
@@ -123,6 +132,8 @@ export type SettingsImportResult = {
 export function readExportablePreferences(): ExportablePreferences {
   const availabilityPreferences = readAvailabilityPreferences();
   const availabilityProfiles = readAvailabilityProfiles();
+  const aiCustomEndpoints = readAiCustomEndpoints();
+  const aiCustomEndpointId = readAiCustomEndpointId();
   return {
     showStarredInbox: readShowStarredInbox(),
     theme: readTheme(),
@@ -145,6 +156,8 @@ export function readExportablePreferences(): ExportablePreferences {
     aiModel: readAiModel(),
     aiFastModel: readAiFastModel(),
     aiEndpoint: readAiEndpoint(),
+    ...(aiCustomEndpoints.length > 0 ? { aiCustomEndpoints } : {}),
+    ...(aiCustomEndpointId ? { aiCustomEndpointId } : {}),
     aiFeatures: readAiFeatures(),
     availabilityPreferences,
     availabilityProfiles: {
@@ -179,6 +192,8 @@ export function applyExportablePreferences(preferences: ExportablePreferences): 
   saveAiModel(preferences.aiModel);
   saveAiFastModel(preferences.aiFastModel ?? "");
   saveAiEndpoint(preferences.aiEndpoint);
+  saveAiCustomEndpoints(preferences.aiCustomEndpoints ?? []);
+  saveAiCustomEndpointId(preferences.aiCustomEndpointId ?? null);
   saveAiFeatures(preferences.aiFeatures);
   // Exports from before the buffer was shared hold one per profile; keep the largest.
   saveAvailabilityPreferences({
