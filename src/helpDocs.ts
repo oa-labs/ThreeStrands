@@ -14,6 +14,7 @@ export const SETTINGS_HELP: Record<SettingsSection, { slug: string; section?: st
   appearance: { slug: "appearance" },
   reading: { slug: "triage", section: "mark-as-read" },
   defaultApps: { slug: "getting-started", section: "settings-worth-a-look" },
+  downloads: { slug: "getting-started", section: "settings-worth-a-look" },
   splitInboxes: { slug: "triage", section: "split-inboxes" },
   mutedSenders: { slug: "triage", section: "newsletter-controls" },
   snippets: { slug: "compose", section: "snippets" },

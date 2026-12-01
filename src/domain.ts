@@ -93,6 +93,16 @@ export type DefaultAppStatus = {
   opensSystemSettings: boolean;
 };
 
+/** Attachment download folder and prompt behavior on this device. */
+export type DownloadSettings = {
+  /** Custom folder chosen by the user, or null when using the system default. */
+  customDirectory: string | null;
+  /** Folder that will be used (custom folder or OS Downloads folder). */
+  effectiveDirectory: string | null;
+  /** True to show a Save dialog each time; false to save directly. */
+  promptEachTime: boolean;
+};
+
 export type CalendarAccount = {
   email: string;
   connectedAt: string;

@@ -39,6 +39,7 @@ import type {
   CreateCalendarEventRequest,
   DefaultAppRole,
   DefaultAppStatus,
+  DownloadSettings,
   UpdateCalendarEventRequest,
   ContactSuggestion,
   SystemContactsStatus,
@@ -469,6 +470,10 @@ export interface MailClient extends CorrespondenceClient {
   defaultAppStatus(): Promise<DefaultAppStatus>;
   /** Asks macOS (which confirms with the user) to make ThreeStrands the default for `role`. */
   makeDefaultApp(role: DefaultAppRole): Promise<DefaultAppStatus>;
+  getDownloadSettings(): Promise<DownloadSettings>;
+  chooseDownloadDirectory(): Promise<DownloadSettings>;
+  resetDownloadDirectory(): Promise<DownloadSettings>;
+  setDownloadPromptEachTime(prompt: boolean): Promise<DownloadSettings>;
   createCalendarEvent(request: CreateCalendarEventRequest): Promise<ScheduleEvent>;
   /** Changes an event the user organizes and notifies its guests. */
   updateCalendarEvent(request: UpdateCalendarEventRequest): Promise<ScheduleEvent>;
@@ -935,6 +940,10 @@ export const tauriClient: MailClient = {
   searchEventLocations: (query) => complete("search_event_locations", { query }),
   defaultAppStatus: () => read("default_app_status"),
   makeDefaultApp: (role) => complete("make_default_app", { role }),
+  getDownloadSettings: () => read("get_download_settings"),
+  chooseDownloadDirectory: () => complete("choose_download_directory"),
+  resetDownloadDirectory: () => complete("reset_download_directory"),
+  setDownloadPromptEachTime: (prompt) => complete("set_download_prompt_each_time", { prompt }),
   createCalendarEvent: (request) => complete("create_calendar_event", { request }),
   updateCalendarEvent: (request) => complete("update_calendar_event", { request }),
   deleteCalendarEvent: (event) =>

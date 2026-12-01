@@ -405,32 +405,17 @@ async fn attachment_with_bytes(
     )
 }
 
-/// Saves a copy of an attached file where the user chooses, quarantined
-/// like a saved mail attachment.
+/// Saves a copy of an attached file to the configured downloads folder (or
+/// asks where to save it), quarantined like a saved mail attachment.
 #[tauri::command]
-pub(crate) async fn note_attachment_save(id: String, state: State<'_, AppState>) -> AppResult<()> {
+pub(crate) async fn note_attachment_save(
+    id: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
     let (attachment, bytes) = attachment_with_bytes(id, &state).await?;
-    let filename = attachment_security::normalize_filename(&attachment.name);
-    let Some(destination) = rfd::AsyncFileDialog::new()
-        .set_file_name(&filename)
-        .save_file()
+    super::attachments::save_bytes_with_download_settings(&app, &state, &attachment.name, bytes)
         .await
-    else {
-        return Ok(());
-    };
-    std::fs::write(destination.path(), bytes)
-        .map_err(|error| format!("Unable to save the file: {error}"))?;
-    if let Err(error) = attachment_security::quarantine(destination.path()) {
-        return match std::fs::remove_file(destination.path()) {
-            Ok(()) => Err(AppError::message(format!(
-                "Unable to save the file safely because quarantine metadata could not be applied: {error}"
-            ))),
-            Err(remove_error) => Err(AppError::message(format!(
-                "Quarantine metadata could not be applied to the saved file ({error}), and the unsafe copy could not be removed ({remove_error})"
-            ))),
-        };
-    }
-    Ok(())
 }
 
 /// A picture of an attached file for Files, drawn the way mail attachment
