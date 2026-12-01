@@ -1,5 +1,32 @@
 # Agent guidance
 
+## Multi-Agent Orchestration Rules
+
+### Roles
+- **Orchestrator (`claude`, `agy`):** Architecture, task decomposition, dependency setup, code review, integration, and final merge.
+- **Implementation Worker (`muse`):** Scoped feature implementation, boilerplate, migrations, and unit tests inside isolated git worktrees.
+
+### Task Tracking (`bd` / Beads)
+- Track all multi-step features in Beads (`bd`). Never use interactive commands like `bd edit`.
+- **Decompose (Orchestrator only):**
+  1. Create an epic for the feature: `bd create "<Feature title>" -t epic -p 1 --json`
+  2. Create atomic subtasks (1–3 files each) with acceptance criteria: `bd create "<Subtask>" --parent <epic-id> --json`
+  3. Wire dependencies so blocked tasks stay out of the queue: `bd dep add <blocked-id> <blocker-id>`
+- **Execute (Worker or Orchestrator):**
+  1. Check unblocked tasks: `bd ready --json`
+  2. Claim a task before touching files: `bd update <id> --claim`
+  3. If a blocker or side-bug is discovered, log it instead of expanding scope: `bd create "<Issue>" -t bug --deps discovered-from:<id> --json`
+  4. Close with a concise summary of changes and test results: `bd close <id> --reason "<summary>"`
+
+### Delegation & Review Loop (Orchestrator Only)
+- **Skip delegation** for changes under ~50 lines or tightly coupled core refactors—implement directly.
+- **Delegate to Muse Code** for self-contained subtasks:
+  1. Create an isolated worktree per subtask: `git worktree add ../wt-<id> -b feat/<id>`
+  2. Invoke Muse headless inside that worktree:
+     `muse exec --trust-workspace --disable-approval "Read AGENTS.md, claim bead <id>, implement its requirements, run relevant tests, and close the bead with a summary."`
+  3. Inspect `git -C ../wt-<id> diff` and run the test suite yourself.
+  4. Fix any architectural or edge-case issues, merge `feat/<id>` back, and clean up with `git worktree remove ../wt-<id>`.
+
 ## Working tree
 
 Do every task that changes files in its own git worktree on a new branch from
