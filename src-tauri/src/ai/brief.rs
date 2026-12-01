@@ -175,11 +175,7 @@ pub(super) fn action_system_prompt(has_goals: bool) -> String {
         super::prompts::EMAIL_UNTRUSTED_PREAMBLE
     );
     let proposals = super::prompts::proposal_rules(has_goals);
-    super::prompts::join_sections(&[
-        &intro,
-        super::prompts::THREAD_PARTICIPANT_RULES,
-        &proposals,
-    ])
+    super::prompts::join_sections(&[&intro, super::prompts::THREAD_PARTICIPANT_RULES, &proposals])
 }
 
 /// Combines the thread summary and action extraction into one provider call,
@@ -1372,7 +1368,9 @@ mod tests {
     #[test]
     fn brief_prompt_drops_answered_requests_and_counts_lists() {
         let prompt = brief_system_prompt(false);
-        assert!(prompt.contains("never present an answered request as something you still need to do"));
+        assert!(
+            prompt.contains("never present an answered request as something you still need to do")
+        );
         assert!(prompt.contains("by count and kind"));
     }
 

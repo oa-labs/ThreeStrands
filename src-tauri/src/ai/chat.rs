@@ -203,6 +203,7 @@ pub(super) fn build_chat_prompt(
     serde_json::to_string_pretty(&prompt).map_err(display)
 }
 
+#[cfg(test)]
 pub(super) fn chat_output_schema() -> OutputSchema {
     chat_output_schema_for(true)
 }
@@ -217,7 +218,10 @@ pub(super) fn chat_output_schema_for(proposals_allowed: bool) -> OutputSchema {
     ];
     let mut properties = serde_json::Map::from_iter([
         ("answer".to_string(), json!({"type": "string"})),
-        ("replyDraft".to_string(), json!({"type": ["string", "null"]})),
+        (
+            "replyDraft".to_string(),
+            json!({"type": ["string", "null"]}),
+        ),
         (
             "sourceThreadIds".to_string(),
             json!({"type": "array", "items": {"type": "string"}}),

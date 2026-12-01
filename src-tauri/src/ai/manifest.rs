@@ -52,22 +52,22 @@ impl Feature {
     /// Bump when instructions/interpretation change; hashes also detect drift.
     pub fn prompt_version(self) -> u32 {
         match self {
-            Self::Summary => 2,
-            Self::Brief => 3,
-            Self::Suggestions => 1,
-            Self::Chat => 2,
-            Self::Reply => 2,
-            Self::DraftReview => 2,
-            Self::Contact => 2,
-            Self::FindTimes => 1,
-            Self::MeetingPrep => 1,
-            Self::MeetingRecap => 1,
+            Self::Summary => 3,
+            Self::Brief => 4,
+            Self::Suggestions => 2,
+            Self::Chat => 3,
+            Self::Reply => 3,
+            Self::DraftReview => 3,
+            Self::Contact => 3,
+            Self::FindTimes => 2,
+            Self::MeetingPrep => 2,
+            Self::MeetingRecap => 2,
             Self::CloudTranscription => 1,
             Self::Connection => 1,
             Self::AgentStaleReads
             | Self::AgentResolvedSweeper
             | Self::AgentAgingReplies
-            | Self::AgentStaleReadsDigest => 1,
+            | Self::AgentStaleReadsDigest => 2,
         }
     }
     pub fn schema_version(self) -> u32 {
