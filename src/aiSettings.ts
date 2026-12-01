@@ -6,7 +6,7 @@ export const AI_PROVIDERS = [
   { id: "openai", label: "OpenAI", modelPlaceholder: "gpt-4o", modelSuggestions: ["gpt-4o", "gpt-4o-mini", "gpt-4.1-mini", "o3-mini"] },
   { id: "anthropic", label: "Anthropic", modelPlaceholder: "claude-sonnet-5", modelSuggestions: ["claude-sonnet-5", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"] },
   { id: "openrouter", label: "OpenRouter", modelPlaceholder: "openai/gpt-4o", modelSuggestions: ["openai/gpt-4o", "anthropic/claude-3.5-sonnet", "google/gemini-2.0-flash-001"] },
-  { id: "fireworks", label: "Fireworks", modelPlaceholder: "accounts/fireworks/models/llama-v3p1-70b-instructh", modelSuggestions: ["accounts/fireworks/models/glm-5p3-flash", "accounts/fireworks/models/deepseek-v4p1-flash"] },
+  { id: "fireworks", label: "Fireworks", modelPlaceholder: "accounts/fireworks/models/glm-5p3-flash", modelSuggestions: ["accounts/fireworks/models/glm-5p3-flash", "accounts/fireworks/models/deepseek-v4p1-flash"] },
   { id: "straitly", label: "Straitly", modelPlaceholder: "claude-sonnet-5", modelSuggestions: ["claude-sonnet-5", "gpt-5.6-terra", "deepseek/deepseek-v4-flash"] },
   { id: "custom", label: "Custom Endpoint", modelPlaceholder: "model name", modelSuggestions: [] },
 ] as const;
@@ -595,16 +595,25 @@ export async function clearAiApiKey(
   return setAiApiKey("", provider, customEndpointId);
 }
 
+/**
+ * Whether `GET /models` authenticates the API key for this provider, so a
+ * provider-level connection test can verify credentials without depending on a
+ * chat model ID.
+ */
+export function hasKeyedModelsEndpoint(provider: AiProvider): boolean {
+  return provider === "openai" || provider === "anthropic" || provider === "fireworks";
+}
+
 export async function testAiConnection(
   provider: AiProvider,
-  model: string,
+  model: string | null,
   endpoint: string,
   customEndpointId?: string | null,
 ): Promise<void> {
   if (!isTauri()) return;
   const args: Record<string, unknown> = {
     provider,
-    model,
+    model: model?.trim() || null,
     endpoint: endpoint.trim() || null,
   };
   if (provider === "custom" && customEndpointId) args.customEndpointId = customEndpointId;

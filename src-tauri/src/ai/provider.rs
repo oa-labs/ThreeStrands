@@ -124,6 +124,13 @@ impl AiProvider {
         matches!(self, Self::OpenRouter | Self::Straitly)
     }
 
+    /// Whether `GET /models` authenticates the API key, so a provider-level
+    /// connection test can verify credentials without depending on a chat
+    /// model ID.
+    fn has_keyed_models_endpoint(self) -> bool {
+        matches!(self, Self::OpenAi | Self::Anthropic | Self::Fireworks)
+    }
+
     pub(crate) fn base_url(self, endpoint: Option<&str>) -> Result<String, String> {
         if let Some(base_url) = self.descriptor().base_url {
             return Ok(base_url.to_string());
@@ -726,6 +733,43 @@ fn anthropic_body(
     body
 }
 
+/// Verifies a provider connection. When `model` is omitted or blank and the
+/// provider authenticates `GET /models` (OpenAI, Anthropic, Fireworks), this
+/// checks the key directly against `/models` so the test does not depend on a
+/// hardcoded chat model ID or spend completion tokens. Otherwise it runs a
+/// one-token completion test against `model`.
+pub async fn test_provider_connection(
+    provider: AiProvider,
+    model: Option<&str>,
+    endpoint: Option<&str>,
+    api_key: &str,
+) -> Result<(), String> {
+    let trimmed_model = model.map(str::trim).filter(|m| !m.is_empty());
+    if trimmed_model.is_none() && provider.has_keyed_models_endpoint() {
+        let base_url = provider.base_url(endpoint)?;
+        return verify_key_with_models_endpoint(provider, &base_url, api_key).await;
+    }
+    test_connection(provider, trimmed_model.unwrap_or(""), endpoint, api_key).await
+}
+
+async fn verify_key_with_models_endpoint(
+    provider: AiProvider,
+    base_url: &str,
+    api_key: &str,
+) -> Result<(), String> {
+    let protocol = provider.descriptor().protocol;
+    let url = match protocol {
+        ApiProtocol::Anthropic => format!("{base_url}/models?limit=1"),
+        _ => format!("{base_url}/models"),
+    };
+    let request = authorize(ai_client()?.get(url), protocol, api_key);
+    let response = request.send().await.map_err(display)?;
+    checked(response)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.message)
+}
+
 /// Sends a bounded, content-free prompt so the settings screen can verify the
 /// provider, endpoint, model, and key without exposing any mail data.
 ///
@@ -1224,6 +1268,76 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "Set a model name in AI settings");
+    }
+
+    #[tokio::test]
+    async fn provider_connection_test_requires_a_model_when_catalog_is_not_keyed() {
+        for provider in [
+            AiProvider::OpenRouter,
+            AiProvider::Straitly,
+            AiProvider::Custom,
+        ] {
+            let error = test_provider_connection(
+                provider,
+                None,
+                Some("https://example.com/v1"),
+                "test-key",
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error, "Set a model name in AI settings");
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_key_with_models_endpoint_authenticates_and_hides_error_bodies() {
+        let captured = Arc::new(Mutex::new(Vec::<(String, axum::http::HeaderMap)>::new()));
+        async fn respond(
+            State(captured): State<Arc<Mutex<Vec<(String, axum::http::HeaderMap)>>>>,
+            uri: axum::http::Uri,
+            headers: axum::http::HeaderMap,
+        ) -> (axum::http::StatusCode, &'static str) {
+            captured
+                .lock()
+                .unwrap()
+                .push((uri.to_string(), headers.clone()));
+            let auth_ok = headers.get("authorization").and_then(|v| v.to_str().ok())
+                == Some("Bearer good-key")
+                || headers.get("x-api-key").and_then(|v| v.to_str().ok()) == Some("good-key");
+            if auth_ok {
+                (axum::http::StatusCode::OK, r#"{"data":[]}"#)
+            } else {
+                (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    "secret-token-echo-must-not-leak",
+                )
+            }
+        }
+        let app = Router::new()
+            .route("/models", axum::routing::get(respond))
+            .with_state(captured.clone());
+        let (base_url, server) = crate::test_util::serve(app).await;
+
+        verify_key_with_models_endpoint(AiProvider::Fireworks, &base_url, "good-key")
+            .await
+            .unwrap();
+        verify_key_with_models_endpoint(AiProvider::Anthropic, &base_url, "good-key")
+            .await
+            .unwrap();
+        let error = verify_key_with_models_endpoint(AiProvider::Fireworks, &base_url, "bad-key")
+            .await
+            .unwrap_err();
+        assert_eq!(error, "AI provider returned 401 Unauthorized");
+        assert!(!error.contains("secret-token-echo"));
+
+        let calls = captured.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].0, "/models");
+        assert_eq!(calls[0].1.get("authorization").unwrap(), "Bearer good-key");
+        assert_eq!(calls[1].0, "/models?limit=1");
+        assert_eq!(calls[1].1.get("x-api-key").unwrap(), "good-key");
+        assert!(calls[1].1.get("anthropic-version").is_some());
+        server.abort();
     }
 
     #[test]

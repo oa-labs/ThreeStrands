@@ -123,6 +123,14 @@ describe("AI Providers settings tab", () => {
     fireworksShouldFail = false;
     fireEvent.click(within(fireworksItem).getByRole("button", { name: "Test Connection" }));
     await waitFor(() => expect(within(fireworksItem).getByRole("status")).toHaveTextContent("Connection verified"));
+
+    // Keyed-catalog providers (Fireworks) test without a chat model ID, while
+    // public-catalog providers (Straitly) pass a model ID.
+    const testCalls = vi.mocked(invoke).mock.calls
+      .filter(([command]) => command === "ai_test_connection")
+      .map(([, args]) => args as { provider: string; model: string | null });
+    expect(testCalls).toContainEqual(expect.objectContaining({ provider: "fireworks", model: null }));
+    expect(testCalls).toContainEqual(expect.objectContaining({ provider: "straitly", model: AI_MODEL_PLACEHOLDERS.straitly }));
   });
 
   it("supports adding and removing multiple custom endpoints", async () => {

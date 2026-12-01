@@ -6,6 +6,7 @@ import {
   aiProviderKeySlot,
   clearAiApiKey,
   createAiCustomEndpointId,
+  hasKeyedModelsEndpoint,
   listConfiguredAiProviders,
   migrateLegacyAiApiKey,
   readAiCustomEndpointId,
@@ -162,7 +163,7 @@ export function AiProvidersSettings({
 
   const testProviderSlot = async (
     provider: AiProvider,
-    model: string,
+    model: string | null,
     endpoint: string,
     customEndpointId: string | null,
   ) => {
@@ -278,9 +279,12 @@ export function AiProvidersSettings({
           const testStatus = connectionStatus[slot];
           const error = slotErrors[slot];
           const keyInput = keyInputs[slot] ?? "";
-          const testModel = activeProvider === entry.id
-            ? resolveAiModel(entry.id, activeModel)
-            : AI_MODEL_PLACEHOLDERS[entry.id];
+          const usesKeyedModelsTest = hasKeyedModelsEndpoint(entry.id);
+          const testModel = usesKeyedModelsTest
+            ? null
+            : activeProvider === entry.id
+              ? resolveAiModel(entry.id, activeModel)
+              : AI_MODEL_PLACEHOLDERS[entry.id];
           const capabilities = isCloudTranscriptionProvider(entry.id)
             ? "Chat & Cloud Transcription"
             : "Chat";
@@ -331,7 +335,7 @@ export function AiProvidersSettings({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      disabled={busy || testing || !configured || !testModel}
+                      disabled={busy || testing || !configured || (!usesKeyedModelsTest && !testModel)}
                       onClick={() => void testProviderSlot(entry.id, testModel, "", null)}
                     >
                       <RefreshCw size={ICON_SIZE.xs} aria-hidden="true" />

@@ -87,7 +87,7 @@ pub(crate) async fn ai_configured_providers(
 #[tauri::command]
 pub(crate) async fn ai_test_connection(
     provider: ai::AiProvider,
-    model: String,
+    model: Option<String>,
     endpoint: Option<String>,
     custom_endpoint_id: Option<String>,
     control: Option<ai::requests::RequestControl>,
@@ -98,7 +98,7 @@ pub(crate) async fn ai_test_connection(
     purpose.control = control;
     ai::with_purpose(
         purpose,
-        ai::test_connection(provider, &model, endpoint.as_deref(), &api_key),
+        ai::test_provider_connection(provider, model.as_deref(), endpoint.as_deref(), &api_key),
     )
     .await
     .map_err(AppError::from)
