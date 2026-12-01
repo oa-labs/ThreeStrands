@@ -58,7 +58,8 @@ mod tests {
         AnalyzeRequest, SummarizeRequest,
     };
     use crate::ai::chat::{
-        build_chat_prompt, chat, chat_output_schema, ChatRequest, ChatThreadInput,
+        build_chat_prompt, chat, chat_output_schema, chat_output_schema_for, ChatRequest,
+        ChatThreadInput,
     };
     use crate::ai::compose::{generate_reply, reply_context};
     use crate::ai::contact::{
@@ -145,6 +146,11 @@ mod tests {
             chat["properties"]["proposals"],
             action["properties"]["proposals"]
         );
+        let chat_without_proposals = chat_output_schema_for(false).schema;
+        assert_strict(&chat_without_proposals);
+        assert!(chat_without_proposals["properties"]
+            .get("proposals")
+            .is_none());
 
         let brief = brief_output_schema().schema;
         assert_strict(&brief);
