@@ -53,7 +53,7 @@ async function configureDemoAi(page: Page, areas: string[]) {
   await settings.getByRole("combobox", { name: "Provider", exact: true }).selectOption("openai");
   await settings.getByLabel("API Key", { exact: true }).fill("fictional-showcase-key");
   await settings.getByRole("button", { name: "Save Key", exact: true }).click();
-  await expect(settings.getByText("API key configured", { exact: true })).toBeVisible();
+  await expect(settings.getByText("API key saved", { exact: true })).toBeVisible();
   // Areas start on with a provider, so each scene shows only the ones it names.
   for (const area of ["Reading", "Writing", "Contacts"]) {
     await settings.getByRole("checkbox", { name: area, exact: true }).setChecked(areas.includes(area));

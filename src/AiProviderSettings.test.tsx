@@ -56,19 +56,73 @@ describe("AI Providers settings tab", () => {
     const straitlyItem = screen.getByText("Straitly").closest("[role='listitem']") as HTMLElement;
     fireEvent.change(within(straitlyItem).getByLabelText("API Key"), { target: { value: "straitly-secret" } });
     fireEvent.click(within(straitlyItem).getByRole("button", { name: "Save Key" }));
-    await waitFor(() => expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key configured"));
+    await waitFor(() => expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key saved"));
 
     // Configure OpenRouter alongside Straitly
     fireEvent.click(screen.getByRole("button", { name: "Configure OpenRouter" }));
     const openRouterItem = screen.getByText("OpenRouter").closest("[role='listitem']") as HTMLElement;
     fireEvent.change(within(openRouterItem).getByLabelText("API Key"), { target: { value: "or-secret" } });
     fireEvent.click(within(openRouterItem).getByRole("button", { name: "Save Key" }));
-    await waitFor(() => expect(within(openRouterItem).getByRole("status")).toHaveTextContent("API key configured"));
+    await waitFor(() => expect(within(openRouterItem).getByRole("status")).toHaveTextContent("API key saved"));
 
-    // Both stay configured simultaneously
-    expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key configured");
-    expect(within(openRouterItem).getByRole("status")).toHaveTextContent("API key configured");
+    // Both stay saved simultaneously
+    expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key saved");
+    expect(within(openRouterItem).getByRole("status")).toHaveTextContent("API key saved");
     expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it("reflects connection test failures and successes in the provider header status", async () => {
+    const savedKeys = new Set<string>(["fireworks", "straitly"]);
+    let fireworksShouldFail = true;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_migrate_legacy_api_key") return false;
+      if (command === "ai_configured_providers") return [...savedKeys];
+      if (command === "set_ai_api_key") {
+        const { provider, key } = args as { provider: string; key: string };
+        if (key) savedKeys.add(provider);
+        else savedKeys.delete(provider);
+        return undefined;
+      }
+      if (command === "ai_test_connection") {
+        const { provider } = args as { provider: string };
+        if (provider === "fireworks" && fireworksShouldFail) {
+          throw new Error("AI provider returned 404 Not Found");
+        }
+        return undefined;
+      }
+      return undefined;
+    });
+
+    render(<AiProvidersSettings />);
+
+    const fireworksItem = screen.getByText("Fireworks").closest("[role='listitem']") as HTMLElement;
+    const straitlyItem = screen.getByText("Straitly").closest("[role='listitem']") as HTMLElement;
+    await waitFor(() => expect(within(fireworksItem).getByRole("status")).toHaveTextContent("API key saved"));
+    expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key saved");
+
+    // Failed connection test replaces the neutral saved state with Connection failed
+    fireEvent.click(screen.getByRole("button", { name: "Manage Fireworks" }));
+    fireEvent.click(within(fireworksItem).getByRole("button", { name: "Test Connection" }));
+    await waitFor(() => expect(within(fireworksItem).getByRole("status")).toHaveTextContent("Connection failed"));
+    expect(within(fireworksItem).getByRole("alert")).toHaveTextContent("AI provider returned 404 Not Found");
+
+    // Verifying another provider keeps Fireworks's failed status intact
+    fireEvent.click(screen.getByRole("button", { name: "Manage Straitly" }));
+    fireEvent.click(within(straitlyItem).getByRole("button", { name: "Test Connection" }));
+    await waitFor(() => expect(within(straitlyItem).getByRole("status")).toHaveTextContent("Connection verified"));
+    expect(within(fireworksItem).getByRole("status")).toHaveTextContent("Connection failed");
+
+    // Saving a new key clears the failed status back to API key saved until re-tested
+    fireEvent.click(screen.getByRole("button", { name: "Manage Fireworks" }));
+    fireEvent.change(within(fireworksItem).getByLabelText("API Key"), { target: { value: "fw-new-key" } });
+    fireEvent.click(within(fireworksItem).getByRole("button", { name: "Save Key" }));
+    await waitFor(() => expect(within(fireworksItem).getByRole("status")).toHaveTextContent("API key saved"));
+    expect(within(fireworksItem).queryByRole("alert")).not.toBeInTheDocument();
+
+    // Re-testing with a working key marks it verified
+    fireworksShouldFail = false;
+    fireEvent.click(within(fireworksItem).getByRole("button", { name: "Test Connection" }));
+    await waitFor(() => expect(within(fireworksItem).getByRole("status")).toHaveTextContent("Connection verified"));
   });
 
   it("supports adding and removing multiple custom endpoints", async () => {

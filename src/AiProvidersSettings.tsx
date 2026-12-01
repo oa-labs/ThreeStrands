@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { CircleAlert, CircleCheck, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   AI_MODEL_PLACEHOLDERS,
@@ -26,6 +26,41 @@ import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import { isCloudTranscriptionProvider } from "./recordingPolicy";
 
+type ConnectionTestStatus = "verified" | "failed";
+
+function renderConnectionStatus(configured: boolean, testStatus: ConnectionTestStatus | undefined) {
+  if (!configured) {
+    return (
+      <span className="settings-connection-status" role="status">
+        <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" />
+        Not configured
+      </span>
+    );
+  }
+  if (testStatus === "verified") {
+    return (
+      <span className="settings-connection-status verified" role="status">
+        <CircleCheck size={ICON_SIZE.xs} aria-hidden="true" />
+        Connection verified
+      </span>
+    );
+  }
+  if (testStatus === "failed") {
+    return (
+      <span className="settings-connection-status" role="status">
+        <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" />
+        Connection failed
+      </span>
+    );
+  }
+  return (
+    <span className="settings-connection-status configured" role="status">
+      <KeyRound size={ICON_SIZE.xs} aria-hidden="true" />
+      API key saved
+    </span>
+  );
+}
+
 /**
  * Settings → AI → Providers.
  * Connects multiple AI providers simultaneously (e.g., Straitly for chat and
@@ -45,7 +80,7 @@ export function AiProvidersSettings({
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
   const [busySlot, setBusySlot] = useState<string | null>(null);
   const [testingSlot, setTestingSlot] = useState<string | null>(null);
-  const [testedSlot, setTestedSlot] = useState<string | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<Record<string, ConnectionTestStatus>>({});
   const [slotErrors, setSlotErrors] = useState<Record<string, string>>({});
 
   // Custom endpoint edit state
@@ -80,13 +115,23 @@ export function AiProvidersSettings({
     });
   };
 
+  const setSlotConnectionStatus = (slot: string, status: ConnectionTestStatus | null) => {
+    setConnectionStatus((current) => {
+      if (!status) {
+        const { [slot]: _removed, ...rest } = current;
+        return rest;
+      }
+      return { ...current, [slot]: status };
+    });
+  };
+
   const saveKeyFor = async (provider: AiProvider, customEndpointId: string | null) => {
     const slot = aiProviderKeySlot(provider, customEndpointId);
     const value = (keyInputs[slot] ?? "").trim();
     if (!value) return;
     setBusySlot(slot);
     setSlotError(slot, null);
-    setTestedSlot((current) => (current === slot ? null : current));
+    setSlotConnectionStatus(slot, null);
     try {
       await setAiApiKey(value, provider, customEndpointId);
       setKeyInputs((current) => ({ ...current, [slot]: "" }));
@@ -103,7 +148,7 @@ export function AiProvidersSettings({
     const slot = aiProviderKeySlot(provider, customEndpointId);
     setBusySlot(slot);
     setSlotError(slot, null);
-    setTestedSlot((current) => (current === slot ? null : current));
+    setSlotConnectionStatus(slot, null);
     try {
       await clearAiApiKey(provider, customEndpointId);
       await refreshConfigured(customEndpoints);
@@ -124,11 +169,12 @@ export function AiProvidersSettings({
     const slot = aiProviderKeySlot(provider, customEndpointId);
     setTestingSlot(slot);
     setSlotError(slot, null);
-    setTestedSlot((current) => (current === slot ? null : current));
+    setSlotConnectionStatus(slot, null);
     try {
       await testAiConnection(provider, model, endpoint, customEndpointId);
-      setTestedSlot(slot);
+      setSlotConnectionStatus(slot, "verified");
     } catch (reason) {
+      setSlotConnectionStatus(slot, "failed");
       setSlotError(slot, errorMessage(reason));
     } finally {
       setTestingSlot(null);
@@ -177,6 +223,7 @@ export function AiProvidersSettings({
       return;
     }
     setSlotError(slot, null);
+    if (endpoint !== entry.endpoint) setSlotConnectionStatus(slot, null);
     const next = customEndpoints.map((item) => (item.id === entry.id ? { ...item, name, endpoint } : item));
     saveAiCustomEndpoints(next);
     setCustomEndpoints(next);
@@ -190,6 +237,7 @@ export function AiProvidersSettings({
     const slot = aiProviderKeySlot("custom", entry.id);
     setBusySlot(slot);
     setSlotError(slot, null);
+    setSlotConnectionStatus(slot, null);
     try {
       await clearAiApiKey("custom", entry.id);
       const next = customEndpoints.filter((item) => item.id !== entry.id);
@@ -227,7 +275,7 @@ export function AiProvidersSettings({
           const expanded = expandedSlot === slot;
           const busy = busySlot === slot;
           const testing = testingSlot === slot;
-          const tested = testedSlot === slot;
+          const testStatus = connectionStatus[slot];
           const error = slotErrors[slot];
           const keyInput = keyInputs[slot] ?? "";
           const testModel = activeProvider === entry.id
@@ -245,10 +293,7 @@ export function AiProvidersSettings({
                   <span className="settings-hint">{capabilities}</span>
                 </div>
                 <div className="ai-provider-card-actions">
-                  <span className={`settings-connection-status${configured ? " configured" : ""}`} role="status">
-                    {configured ? <CircleCheck size={ICON_SIZE.xs} aria-hidden="true" /> : <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" />}
-                    {configured ? "API key configured" : "Not configured"}
-                  </span>
+                  {renderConnectionStatus(configured, testStatus)}
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -301,11 +346,6 @@ export function AiProvidersSettings({
                       >
                         Remove Key
                       </button>
-                    ) : null}
-                    {tested ? (
-                      <span className="settings-connection-status configured" role="status">
-                        <CircleCheck size={ICON_SIZE.xs} aria-hidden="true" /> Connection successful
-                      </span>
                     ) : null}
                   </div>
                   {error ? <p className="form-error" role="alert">{error}</p> : null}
@@ -381,7 +421,7 @@ export function AiProvidersSettings({
             const expanded = expandedSlot === slot;
             const busy = busySlot === slot;
             const testing = testingSlot === slot;
-            const tested = testedSlot === slot;
+            const testStatus = connectionStatus[slot];
             const error = slotErrors[slot];
             const keyInput = keyInputs[slot] ?? "";
             const draft = editDrafts[entry.id] ?? { name: entry.name, endpoint: entry.endpoint, testModel: activeProvider === "custom" && readAiCustomEndpointId() === entry.id ? activeModel : "" };
@@ -394,10 +434,7 @@ export function AiProvidersSettings({
                     <span className="settings-hint">{entry.endpoint}</span>
                   </div>
                   <div className="ai-provider-card-actions">
-                    <span className={`settings-connection-status${configured ? " configured" : ""}`} role="status">
-                      {configured ? <CircleCheck size={ICON_SIZE.xs} aria-hidden="true" /> : <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" />}
-                      {configured ? "API key configured" : "Not configured"}
-                    </span>
+                    {renderConnectionStatus(configured, testStatus)}
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -501,11 +538,6 @@ export function AiProvidersSettings({
                       >
                         <Trash2 size={ICON_SIZE.xs} aria-hidden="true" /> Remove Endpoint
                       </button>
-                      {tested ? (
-                        <span className="settings-connection-status configured" role="status">
-                          <CircleCheck size={ICON_SIZE.xs} aria-hidden="true" /> Connection successful
-                        </span>
-                      ) : null}
                     </div>
                     {error ? <p className="form-error" role="alert">{error}</p> : null}
                   </div>
