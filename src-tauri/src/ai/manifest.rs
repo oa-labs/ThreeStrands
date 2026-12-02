@@ -52,7 +52,7 @@ impl Feature {
     /// Bump when instructions/interpretation change; hashes also detect drift.
     pub fn prompt_version(self) -> u32 {
         match self {
-            Self::Summary => 5,
+            Self::Summary => 6,
             Self::Brief => 6,
             Self::Suggestions => 3,
             Self::Chat => 4,
@@ -72,7 +72,7 @@ impl Feature {
     }
     pub fn schema_version(self) -> u32 {
         match self {
-            Self::Summary | Self::Reply | Self::Connection => 0,
+            Self::Reply | Self::Connection => 0,
             Self::Brief
             | Self::Chat
             | Self::DraftReview

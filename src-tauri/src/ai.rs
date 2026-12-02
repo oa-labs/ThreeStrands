@@ -56,7 +56,7 @@ pub use usage::{
 mod tests {
     use crate::ai::brief::{
         action_output_schema, analyze, brief, brief_output_schema, build_summary_prompt, summarize,
-        AnalyzeRequest, SummarizeRequest,
+        summary_output_schema, AnalyzeRequest, SummarizeRequest,
     };
     use crate::ai::chat::{
         build_chat_prompt, chat, chat_output_schema, chat_output_schema_for, ChatRequest,
@@ -159,6 +159,9 @@ mod tests {
             brief["properties"]["proposals"],
             action["properties"]["proposals"]
         );
+
+        let summary = summary_output_schema().schema;
+        assert_strict(&summary);
 
         let contact = contact_output_schema(&CONTACT_FIELDS).schema;
         assert_strict(&contact);

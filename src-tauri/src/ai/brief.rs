@@ -1,6 +1,6 @@
 //! Thread briefs, summaries, and suggested calendar additions and to-dos.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error_text::display;
@@ -12,7 +12,8 @@ use super::context::{
 };
 use super::output::{decode_json_output, OutputDecodeError};
 use super::proposals::{
-    proposal_array_schema, proposal_evidence, resolve_evidence, validate_proposal_items,
+    find_normalized_case_insensitive, proposal_array_schema, proposal_evidence, resolve_evidence,
+    validate_proposal_items,
 };
 use super::provider::{
     call_provider, call_provider_reply, AiCall, AiProvider, OutputSchema, Reasoning,
@@ -146,11 +147,12 @@ pub(super) const SYSTEM_PROMPT: &str = concat!(
     "You summarize email threads for a mail client. ",
     super::prompts::untrusted_data_guard!("Email subjects, senders, and bodies in emailContext"),
     r#" Use only supported facts.
-- Reply with 1 to 3 short plain-text bullet lines starting with "- " (no markdown formatting, headings, or preamble).
+Return only valid JSON with keys bullets, earlier, earlierSourceMessageId, and earlierExcerpt (no markdown fences, commentary, or extra keys).
+- bullets: 1 to 3 short plain-text sentences (no leading "- " or markdown), each with sourceMessageId and an exact verbatim excerpt from a message with isNew set to true supporting it.
 - Lead with the immediate request and any stated deadline, or the current situation when no action is needed; add only distinct facts needed to understand it.
-- Aim for at most 80 words total (fewer for short emails), one sentence per line; never repeat a request, name, or deadline across lines.
-- Preserve uncertainty and distinguish an immediate review from a later decision.
-- Summarize messages with isNew set to true. Messages with isNew set to false are background the user already knows, so avoid restating them. You may end with one "- Earlier: " sentence only when the new messages are hard to follow without it."#
+- Aim for at most 80 words total (fewer for short emails); never repeat a request, name, or deadline across bullets; preserve uncertainty and distinguish an immediate review from a later decision.
+- Summarize messages with isNew set to true. Messages with isNew set to false are background the user already knows: bullets must summarize only new messages and never restate earlier ones.
+- earlier: at most one short sentence recapping isNew: false messages (without an "Earlier: " prefix) only when the new messages are hard to follow without it, with earlierSourceMessageId and an exact verbatim earlierExcerpt from an isNew: false message; otherwise set earlier, earlierSourceMessageId, and earlierExcerpt to null."#
 );
 
 const BRIEF_CORE_RULES: &str = r#"Voice and grounding:
@@ -806,12 +808,200 @@ fn strip_label<'a>(line: &'a str, label: &str) -> &'a str {
     }
 }
 
-pub async fn summarize(request: SummarizeRequest, api_key: &str) -> Result<String, String> {
-    let prompt = build_summary_prompt(
-        &request.subject,
-        &request.messages,
-        request.focus_from.as_deref(),
+const MAX_SUMMARY_BULLETS: usize = 3;
+
+struct SummaryWindowMessage<'a> {
+    id: &'a str,
+    sender: &'a str,
+    sent_at: &'a str,
+    is_new: bool,
+    body_text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawSummaryBullet {
+    text: String,
+    source_message_id: String,
+    excerpt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawThreadSummary {
+    bullets: Vec<RawSummaryBullet>,
+    earlier: Option<String>,
+    earlier_source_message_id: Option<String>,
+    earlier_excerpt: Option<String>,
+}
+
+pub(super) fn summary_output_schema() -> OutputSchema {
+    OutputSchema {
+        name: "thread_summary",
+        description: "Short plain-text summary bullets and optional earlier-context recap, each backed by an exact message excerpt.",
+        schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["bullets", "earlier", "earlierSourceMessageId", "earlierExcerpt"],
+            "properties": {
+                "bullets": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["text", "sourceMessageId", "excerpt"],
+                        "properties": {
+                            "text": { "type": "string" },
+                            "sourceMessageId": { "type": "string" },
+                            "excerpt": { "type": "string" }
+                        }
+                    }
+                },
+                "earlier": { "type": ["string", "null"] },
+                "earlierSourceMessageId": { "type": ["string", "null"] },
+                "earlierExcerpt": { "type": ["string", "null"] }
+            }
+        }),
+    }
+}
+
+fn summary_window_messages<'a>(
+    messages: &'a [ThreadMessageInput],
+    focus_from: Option<&str>,
+) -> Vec<SummaryWindowMessage<'a>> {
+    let window = &messages[messages.len().saturating_sub(MAX_MESSAGES)..];
+    let bodies = focused_thread_bodies(
+        window
+            .iter()
+            .map(|message| (message.sent_at.as_str(), message.body_text.as_str())),
+        focus_from,
     );
+    window
+        .iter()
+        .zip(bodies)
+        .map(|(message, body_text)| SummaryWindowMessage {
+            id: &message.id,
+            sender: &message.sender,
+            sent_at: &message.sent_at,
+            is_new: is_new_message(&message.sent_at, focus_from),
+            body_text,
+        })
+        .collect()
+}
+
+fn clean_summary_line(raw: &str) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stripped = collapsed
+        .strip_prefix('-')
+        .or_else(|| collapsed.strip_prefix('\u{2022}'))
+        .or_else(|| collapsed.strip_prefix('*'))
+        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        .map_or(collapsed.as_str(), str::trim_start);
+    let bounded: String = stripped
+        .chars()
+        .take(MAX_BRIEF_SUMMARY_LINE_CHARS)
+        .collect();
+    let trimmed = bounded.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn verify_summary_excerpt(
+    source_message_id: &str,
+    raw_excerpt: &str,
+    subject: &str,
+    messages: &[SummaryWindowMessage<'_>],
+    want_new: bool,
+) -> bool {
+    if raw_excerpt.trim().is_empty() {
+        return false;
+    }
+    let cited = messages
+        .iter()
+        .filter(|m| m.is_new == want_new && m.id == source_message_id);
+    let others = messages
+        .iter()
+        .filter(|m| m.is_new == want_new && m.id != source_message_id);
+    if cited
+        .chain(others)
+        .any(|m| find_normalized_case_insensitive(&m.body_text, raw_excerpt).is_some())
+    {
+        return true;
+    }
+    want_new
+        && messages
+            .iter()
+            .filter(|m| m.is_new)
+            .all(|m| m.body_text.trim().is_empty())
+        && find_normalized_case_insensitive(subject, raw_excerpt).is_some()
+}
+
+fn parse_and_verify_summary(
+    content: &str,
+    subject: &str,
+    messages: &[SummaryWindowMessage<'_>],
+) -> Result<String, String> {
+    let value = decode_json_output(content, "thread summary").map_err(|error| {
+        match error {
+            OutputDecodeError::Oversized => "The AI provider returned an oversized summary",
+            OutputDecodeError::Empty => "The AI provider returned an empty summary",
+            OutputDecodeError::Malformed => "The AI provider returned malformed summary JSON",
+        }
+        .to_string()
+    })?;
+    let parsed: RawThreadSummary = serde_json::from_value(value)
+        .map_err(|_| "The AI provider returned a summary with an invalid schema".to_string())?;
+
+    let mut lines = Vec::new();
+    for bullet in parsed.bullets.into_iter().take(MAX_SUMMARY_BULLETS) {
+        let Some(text) = clean_summary_line(&bullet.text) else {
+            continue;
+        };
+        if !verify_summary_excerpt(
+            bullet.source_message_id.trim(),
+            &bullet.excerpt,
+            subject,
+            messages,
+            true,
+        ) {
+            continue;
+        }
+        lines.push(format!("- {text}"));
+    }
+
+    if lines.is_empty() {
+        return Err("The AI provider returned an unverified summary".to_string());
+    }
+
+    if messages.iter().any(|m| !m.is_new) {
+        if let (Some(earlier_raw), Some(earlier_id), Some(earlier_excerpt)) = (
+            parsed.earlier.as_deref(),
+            parsed.earlier_source_message_id.as_deref(),
+            parsed.earlier_excerpt.as_deref(),
+        ) {
+            if let Some(cleaned) = clean_summary_line(earlier_raw) {
+                let without_prefix = strip_label(&cleaned, "Earlier:").trim();
+                if !without_prefix.is_empty()
+                    && verify_summary_excerpt(
+                        earlier_id.trim(),
+                        earlier_excerpt,
+                        subject,
+                        messages,
+                        false,
+                    )
+                {
+                    lines.push(format!("- Earlier: {without_prefix}"));
+                }
+            }
+        }
+    }
+
+    Ok(lines.join("\n"))
+}
+
+pub async fn summarize(request: SummarizeRequest, api_key: &str) -> Result<String, String> {
+    let focus_from = request.focus_from.as_deref();
+    let window = summary_window_messages(&request.messages, focus_from);
+    let prompt = format_summary_prompt(&request.subject, &window);
     let content = call_provider_reply(
         AiCall {
             feature: crate::ai::manifest::Feature::Summary,
@@ -822,43 +1012,26 @@ pub async fn summarize(request: SummarizeRequest, api_key: &str) -> Result<Strin
             prompt: &prompt,
             max_tokens: TEXT_OUTPUT_TOKENS,
             temperature: 0.2,
-            schema: None,
+            schema: Some(&summary_output_schema()),
             api_key,
         },
         request.reasoning,
     )
     .await?
     .content;
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return Err("The AI provider returned an empty summary".to_string());
-    }
-    Ok(trimmed.to_string())
+    parse_and_verify_summary(&content, &request.subject, &window)
 }
 
-/// Builds structured email context with shorter bodies for background messages.
-pub(super) fn build_summary_prompt(
-    subject: &str,
-    messages: &[ThreadMessageInput],
-    focus_from: Option<&str>,
-) -> String {
-    let window = &messages[messages.len().saturating_sub(MAX_MESSAGES)..];
-    let bodies = focused_thread_bodies(
-        window
-            .iter()
-            .map(|message| (message.sent_at.as_str(), message.body_text.as_str())),
-        focus_from,
-    );
+fn format_summary_prompt(subject: &str, window: &[SummaryWindowMessage<'_>]) -> String {
     let messages: Vec<_> = window
         .iter()
-        .zip(bodies)
-        .map(|(message, body)| {
+        .map(|message| {
             json!({
                 "sourceMessageId": message.id,
                 "sender": message.sender,
                 "sentAt": message.sent_at,
-                "isNew": is_new_message(&message.sent_at, focus_from),
-                "bodyText": body.trim(),
+                "isNew": message.is_new,
+                "bodyText": message.body_text.trim(),
             })
         })
         .collect();
@@ -867,6 +1040,17 @@ pub(super) fn build_summary_prompt(
         "messages": messages,
     }})
     .to_string()
+}
+
+/// Builds structured email context with shorter bodies for background messages.
+#[cfg(test)]
+pub(super) fn build_summary_prompt(
+    subject: &str,
+    messages: &[ThreadMessageInput],
+    focus_from: Option<&str>,
+) -> String {
+    let window = summary_window_messages(messages, focus_from);
+    format_summary_prompt(subject, &window)
 }
 
 #[cfg(test)]
@@ -2480,5 +2664,71 @@ mod tests {
             // A time still to be agreed is what the scheduler is for, not a doubt to flag.
             assert!(prompt.contains("expected to have no agreed day or time yet"));
         }
+    }
+
+    #[test]
+    fn standalone_summary_verifies_bullet_and_earlier_excerpts_and_drops_ungrounded_lines() {
+        let messages = vec![
+            ThreadMessageInput {
+                id: "m0".into(),
+                sender: "old@example.com".into(),
+                sent_at: "2026-10-01T09:00:00Z".into(),
+                body_text: "We agreed on the Q3 launch scope last week.".into(),
+            },
+            ThreadMessageInput {
+                id: "m1".into(),
+                sender: "new@example.com".into(),
+                sent_at: "2026-10-03T09:00:00Z".into(),
+                body_text: "Please approve the \u{201c}final\u{201d} quote by Oct 12.".into(),
+            },
+        ];
+        let window = summary_window_messages(&messages, Some("2026-10-02T00:00:00Z"));
+        assert!(!window[0].is_new);
+        assert!(window[1].is_new);
+
+        let mixed = json!({
+            "bullets": [
+                {"text": "- Approve the final quote by Oct 12.", "sourceMessageId": "m1", "excerpt": "approve the \"final\" quote by Oct 12."},
+                {"text": "Invented deadline on Dec 31.", "sourceMessageId": "m1", "excerpt": "by Dec 31"},
+                {"text": "Old scope already decided.", "sourceMessageId": "m0", "excerpt": "We agreed on the Q3 launch scope"}
+            ],
+            "earlier": "Earlier: Q3 scope was settled last week.",
+            "earlierSourceMessageId": "m0",
+            "earlierExcerpt": "Q3 launch scope last week."
+        })
+        .to_string();
+        let verified = parse_and_verify_summary(&mixed, "Quote", &window).unwrap();
+        assert_eq!(
+            verified,
+            "- Approve the final quote by Oct 12.\n- Earlier: Q3 scope was settled last week."
+        );
+
+        let unverified_earlier = json!({
+            "bullets": [
+                {"text": "Approve the final quote by Oct 12.", "sourceMessageId": "m1", "excerpt": "final\" quote by Oct 12."}
+            ],
+            "earlier": "Invented earlier fact.",
+            "earlierSourceMessageId": "m0",
+            "earlierExcerpt": "Not in the earlier message"
+        })
+        .to_string();
+        assert_eq!(
+            parse_and_verify_summary(&unverified_earlier, "Quote", &window).unwrap(),
+            "- Approve the final quote by Oct 12."
+        );
+
+        let all_unverified = json!({
+            "bullets": [
+                {"text": "Hallucinated.", "sourceMessageId": "m1", "excerpt": "No such text"}
+            ],
+            "earlier": null,
+            "earlierSourceMessageId": null,
+            "earlierExcerpt": null
+        })
+        .to_string();
+        assert_eq!(
+            parse_and_verify_summary(&all_unverified, "Quote", &window).unwrap_err(),
+            "The AI provider returned an unverified summary"
+        );
     }
 }
