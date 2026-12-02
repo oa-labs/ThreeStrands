@@ -313,7 +313,7 @@ export function AiModelsSettings({
             />
             <SettingsToggle
               label="Writing"
-              description="Draft Reply writes a reply from a short instruction, Draft Review gives feedback on your draft using your Writing Profile, and Find Times reads the conversation for when to meet."
+              description="Draft Reply writes a reply from a short instruction, Draft Review gives feedback on your draft using your Writing Profile, and Find Times reads the conversation for when to meet. In Notes, Suggest Formatting with AI proposes headings and bullets for the open note."
               checked={aiAreaEnabled(features, "writing")}
               onChange={(value) => updateArea("writing", value)}
             />

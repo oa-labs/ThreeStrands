@@ -12,6 +12,7 @@ pub mod find_times;
 pub mod manifest;
 mod meeting;
 pub mod meeting_recap;
+pub(crate) mod note_cleanup;
 pub(crate) mod output;
 pub(crate) mod prompts;
 mod proposals;

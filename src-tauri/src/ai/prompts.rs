@@ -220,6 +220,11 @@ mod tests {
                 true,
             ),
             (
+                "note_cleanup",
+                crate::ai::note_cleanup::SYSTEM_PROMPT.to_string(),
+                false,
+            ),
+            (
                 "contact",
                 crate::ai::contact::contact_system_prompt(&crate::ai::contact::CONTACT_FIELDS),
                 false,

@@ -8,6 +8,7 @@ import { runWorkspaceCommand } from "./workspaceCommands";
 import { mailClient } from "./data/client";
 import { NotesWorkspace, relinkMessage } from "./NotesWorkspace";
 import { lastEditorProps } from "./test/NoteEditorStub";
+import { saveAiProvider } from "./aiSettings";
 import { formatDateTime } from "./dateFormatting";
 import { formatNoteDate } from "./noteDates";
 import { noteTitleKey as noteTitleKeyOf } from "./noteWikiLinks";
@@ -57,6 +58,58 @@ describe("Notes workspace", () => {
     expect(hints.textContent!.indexOf("Clear Formatting")).toBeLessThan(hints.textContent!.indexOf("Strikethrough"));
     act(() => lastEditorProps.current!.onSelectionChange!(false));
     expect(screen.queryByLabelText("Formatting shortcuts")).toBeNull();
+  });
+
+  it("previews local formatting, saves only after apply, and keeps excluded notes local", async () => {
+    const source = "## Supplies\n\n\\- Mulch\n\nOptional materials";
+    const cleaned = "## Supplies\n\n- Mulch\n\nOptional materials";
+    const note = await mailClient.createNote(uniqueTitle("Imported format"), source);
+    await mailClient.setNoteExcludeFromAi(note.id, true);
+    const suggest = vi.spyOn(mailClient, "suggestNoteLayout");
+    const save = vi.spyOn(mailClient, "updateNote");
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} noteFormattingAi />);
+    const open = await screen.findByRole("button", { name: "Cleanup formatting" });
+    await waitFor(() => expect(open).toBeEnabled());
+    expect(open).toHaveAttribute("title", "Cleanup formatting");
+    fireEvent.click(open);
+    const dialog = within(screen.getByRole("dialog", { name: "Cleanup formatting" }));
+    expect(dialog.getByRole("textbox", { name: "Preview" })).toHaveValue(cleaned);
+    expect(dialog.queryByRole("button", { name: "Suggest Formatting with AI" })).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(source);
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    fireEvent.click(screen.getByRole("button", { name: "Apply Cleanup" }));
+    const body = screen.getByRole("textbox", { name: "Note text" });
+    expect(body).toHaveValue(cleaned);
+    fireEvent.blur(body, { relatedTarget: document.body });
+    await waitFor(async () => expect((await mailClient.getNote(note.id))?.body).toBe(cleaned));
+    expect(suggest).not.toHaveBeenCalled();
+  });
+
+  it("requests AI layout only on click and blocks applying a stale preview", async () => {
+    const source = "## Supplies\n\nOptional materials\n\nMulch";
+    const note = await mailClient.createNote(uniqueTitle("Rough format"), source);
+    saveAiProvider("openai");
+    const suggest = vi.spyOn(mailClient, "suggestNoteLayout").mockResolvedValue([
+      { line: 3, style: "subheading" }, { line: 5, style: "bullet" },
+    ]);
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} noteFormattingAi />);
+    const open = await screen.findByRole("button", { name: "Cleanup formatting" });
+    await waitFor(() => expect(open).toBeEnabled());
+    fireEvent.click(open);
+    const dialog = within(screen.getByRole("dialog", { name: "Cleanup formatting" }));
+    const ai = dialog.getByRole("button", { name: "Suggest Formatting with AI" });
+    expect(ai).toHaveAccessibleDescription("Sends this note’s text to OpenAI to suggest headings and bullets.");
+    expect(suggest).not.toHaveBeenCalled();
+    expect(dialog.getByRole("button", { name: "Apply Cleanup" })).toBeDisabled();
+    fireEvent.click(ai);
+    expect(await dialog.findByRole("textbox", { name: "Preview" })).toHaveValue("## Supplies\n\n### Optional materials\n\n- Mulch");
+    expect(suggest).toHaveBeenCalledWith(note.id, { markdown: source, candidateLines: [3, 5] }, "openai", expect.any(String), null, "default");
+    act(() => lastEditorProps.current!.onChange(source + "\n\nDesk lamp"));
+    expect(dialog.getByRole("button", { name: "Apply Cleanup" })).toBeDisabled();
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(source + "\n\nDesk lamp");
   });
 
   it("stars the open note without saving an unfinished title, and cycles its split with Tab", async () => {
