@@ -1118,47 +1118,66 @@ describe("TodayWorkspace", () => {
       });
     };
 
-    it("marks starred work done after the task form saves, without booking time or adding it to the plan", async () => {
-      serve("starredMail", [{ next: null, candidates: [candidate("conversation", { title: "Review proposal", threadId: "thread", action: { kind: "taskForm", threadId: "thread", accountId: "you@example.com" } })] }, { next: null, candidates: [] }]);
-      const created = task("email-task", { title: "Review proposal", threadId: "thread", sourceMessageId: "message" });
-      const onCreateTask = vi.fn().mockResolvedValue(created);
-      const complete = vi.spyOn(mailClient, "setTaskStatus").mockResolvedValue({ ...created, status: "completed", completedAt: new Date().toISOString() });
+    const starredEmail = () => candidate("conversation", {
+      title: "Review proposal", threadId: "thread",
+      action: { kind: "taskForm", threadId: "thread", accountId: "you@example.com", messageId: "message" },
+    });
+    const completedEmail = () => task("email-task", {
+      title: "Review proposal", threadId: "thread", sourceMessageId: "message",
+      status: "completed", completedAt: new Date().toISOString(),
+    });
+
+    it("checks off starred mail directly into Done Today", async () => {
+      serve("starredMail", [{ next: null, candidates: [starredEmail()] }, { next: null, candidates: [] }]);
+      const onCreateTask = vi.fn();
+      const create = vi.spyOn(mailClient, "createTask").mockResolvedValue(completedEmail());
+      const changeStatus = vi.spyOn(mailClient, "setTaskStatus");
       const add = vi.spyOn(mailClient, "addToDailyPlan");
       const book = vi.spyOn(mailClient, "createCalendarEvent");
+      const mutate = vi.spyOn(mailClient, "mutateThread");
       renderToday({ onCreateTask }); chooseSource("Emails");
+
       fireEvent.click(await screen.findByRole("checkbox", { name: "Mark Review proposal Done" }));
-      expect(await screen.findByRole("checkbox", { name: "Mark Review proposal Not Done" })).toBeChecked();
-      expect(onCreateTask).toHaveBeenCalledExactlyOnceWith({ kind: "conversation", threadId: "thread", accountId: "you@example.com" });
-      expect(complete).toHaveBeenCalledExactlyOnceWith(created.id, "completed");
-      expect(add).not.toHaveBeenCalled(); expect(book).not.toHaveBeenCalled();
-      expect(screen.queryByRole("checkbox", { name: "Mark Review proposal Done" })).not.toBeInTheDocument();
+      const done = within(screen.getByRole("region", { name: "Done Today" }));
+      expect(await done.findByRole("checkbox", { name: "Mark Review proposal Not Done" })).toBeChecked();
+      expect(create).toHaveBeenCalledExactlyOnceWith({
+        accountId: "you@example.com", threadId: "thread", sourceMessageId: "message",
+        title: "Review proposal", subjectSnapshot: "Review proposal", kind: "action",
+      }, { completed: true });
+      expect(onCreateTask).not.toHaveBeenCalled();
+      expect(changeStatus).not.toHaveBeenCalled();
+      expect(add).not.toHaveBeenCalled();
+      expect(book).not.toHaveBeenCalled();
+      expect(mutate).not.toHaveBeenCalled();
+      expect(inbox().queryByRole("checkbox", { name: "Mark Review proposal Done" })).not.toBeInTheDocument();
     });
 
-    it("leaves a starred suggestion active on task-form Cancel and prevents another action while it is pending", async () => {
-      serve("starredMail", [{ next: null, candidates: [candidate("conversation", { title: "Review proposal", threadId: "thread", action: { kind: "taskForm", threadId: "thread", accountId: "you@example.com" } })] }]);
-      let finish!: (task: ThreadTask | null) => void;
-      const onCreateTask = vi.fn(() => new Promise<ThreadTask | null>((resolve) => { finish = resolve; }));
-      const complete = vi.spyOn(mailClient, "setTaskStatus");
-      renderToday({ onCreateTask }); chooseSource("Emails");
-      const checkbox = await screen.findByRole("checkbox", { name: "Mark Review proposal Done" });
-      fireEvent.click(checkbox); fireEvent.click(checkbox);
-      expect(onCreateTask).toHaveBeenCalledOnce(); expect(checkbox).toBeDisabled();
-      expect(screen.getByRole("button", { name: "Schedule: Review proposal" })).toBeDisabled();
-      await act(async () => finish(null));
-      expect(checkbox).toBeEnabled(); expect(checkbox).not.toBeChecked();
-      expect(complete).not.toHaveBeenCalled();
-      expect(within(screen.getByRole("region", { name: "Done Today" })).queryByRole("checkbox")).not.toBeInTheDocument();
-    });
-
-    it("does not claim email work is completed when the task status cannot save", async () => {
-      serve("starredMail", [{ next: null, candidates: [candidate("conversation", { title: "Review proposal", threadId: "thread", action: { kind: "taskForm", threadId: "thread", accountId: "you@example.com" } })] }]);
+    it("keeps a starred email available to retry if its completion fails", async () => {
+      serve("starredMail", [{ next: null, candidates: [starredEmail()] }, { next: null, candidates: [] }]);
+      let fail!: (error: Error) => void;
+      const create = vi.spyOn(mailClient, "createTask")
+        .mockImplementationOnce(() => new Promise<ThreadTask>((_resolve, reject) => { fail = reject; }))
+        .mockResolvedValueOnce(completedEmail());
       const onNotice = vi.fn();
-      vi.spyOn(mailClient, "setTaskStatus").mockRejectedValue(new Error("Completion failed"));
-      renderToday({ onCreateTask: vi.fn().mockResolvedValue(task("created")), onNotice }); chooseSource("Emails");
-      fireEvent.click(await screen.findByRole("checkbox", { name: "Mark Review proposal Done" }));
-      await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "Completion failed" }));
-      expect(within(screen.getByRole("region", { name: "Done Today" })).queryByRole("checkbox")).not.toBeInTheDocument();
-      expect(screen.getByRole("checkbox", { name: "Mark Review proposal Done" })).not.toBeChecked();
+      renderToday({ onNotice }); chooseSource("Emails");
+
+      const checkbox = await screen.findByRole("checkbox", { name: "Mark Review proposal Done" });
+      fireEvent.click(checkbox);
+      fireEvent.click(checkbox);
+      expect(create).toHaveBeenCalledOnce();
+      expect(checkbox).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Schedule: Review proposal" })).toBeDisabled();
+
+      await act(async () => fail(new Error("Completion failed")));
+      expect(onNotice).toHaveBeenCalledWith({ message: "Completion failed" });
+      expect(checkbox).toBeEnabled();
+      expect(checkbox).not.toBeChecked();
+      const done = within(screen.getByRole("region", { name: "Done Today" }));
+      expect(done.queryByRole("checkbox")).not.toBeInTheDocument();
+
+      fireEvent.click(checkbox);
+      expect(await done.findByRole("checkbox", { name: "Mark Review proposal Not Done" })).toBeChecked();
+      expect(create).toHaveBeenCalledTimes(2);
     });
 
     it("reads starred mail for All and places conversations with existing tasks under Tasks", async () => {
