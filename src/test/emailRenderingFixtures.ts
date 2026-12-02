@@ -445,4 +445,21 @@ Second line: no further action is required from you unless an export fails, in w
     <div style="position:fixed;top:0;left:0;z-index:99;animation:spin 1s;cursor:pointer">No overlay</div>
     <img src="javascript:alert(1)"><form action="https://example.com"><input value="bad"></form>
   `,
+  // Linked vs standalone images across both table and flow layouts. Includes
+  // anchors with a stripped or missing href, which are not clickable links
+  // and must keep the zoom-in cursor.
+  linkedImagesTable: `
+    <table width="100%" cellpadding="0" cellspacing="0">
+      <tr><td><a href="https://example.com/banner"><img src="https://example.com/banner.png" width="48" height="48" alt="Linked banner"></a></td></tr>
+      <tr><td><img src="https://example.com/photo.png" width="48" height="48" alt="Standalone photo"></td></tr>
+      <tr><td><a href="javascript:alert(1)"><img src="https://example.com/unsafe.png" width="48" height="48" alt="Unsafe link photo"></a></td></tr>
+    </table>
+  `,
+  linkedImagesFlow: `
+    <div>
+      <a href="https://example.com/card"><span><img src="https://example.com/card.png" width="48" height="48" alt="Nested linked card"></span></a>
+      <img src="https://example.com/diagram.png" width="48" height="48" alt="Standalone diagram">
+      <a><img src="https://example.com/hrefless.png" width="48" height="48" alt="Hrefless anchor photo"></a>
+    </div>
+  `,
 } as const;

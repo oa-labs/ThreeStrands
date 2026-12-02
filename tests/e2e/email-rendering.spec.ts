@@ -700,6 +700,37 @@ test.describe("email rendering fixtures", () => {
     await expect(body).toContainText("Engineering Lead");
     await expect(body).toContainText("Earlier message content.");
   });
+
+  for (const { fixture, linkedAlt, standaloneAlt, unlinkedAnchorAlt } of [
+    {
+      fixture: "linkedImagesTable",
+      linkedAlt: "Linked banner",
+      standaloneAlt: "Standalone photo",
+      unlinkedAnchorAlt: "Unsafe link photo",
+    },
+    {
+      fixture: "linkedImagesFlow",
+      linkedAlt: "Nested linked card",
+      standaloneAlt: "Standalone diagram",
+      unlinkedAnchorAlt: "Hrefless anchor photo",
+    },
+  ]) {
+    test(`${fixture} shows pointer cursor on linked images and zoom-in on standalone or hrefless images`, async ({ page }) => {
+      await openRenderingFixture(page, `/tests/email-rendering.html?fixture=${fixture}&images`);
+      const content = page.locator("iframe.message-body").contentFrame();
+      const linked = content.getByAltText(linkedAlt);
+      const standalone = content.getByAltText(standaloneAlt);
+      const unlinkedAnchor = content.getByAltText(unlinkedAnchorAlt);
+
+      for (const image of [linked, standalone, unlinkedAnchor]) {
+        await expect(image).toHaveAttribute("src", /^data:/);
+      }
+
+      expect(await linked.evaluate((el) => getComputedStyle(el).cursor)).toBe("pointer");
+      expect(await standalone.evaluate((el) => getComputedStyle(el).cursor)).toBe("zoom-in");
+      expect(await unlinkedAnchor.evaluate((el) => getComputedStyle(el).cursor)).toBe("zoom-in");
+    });
+  }
 });
 
 test("attachment thumbnail fallback retains only small rasters for landscape JPEG and PNG sources", async ({ page }) => {

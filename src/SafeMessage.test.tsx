@@ -2127,6 +2127,59 @@ it("does not report a click on a still-blocked image", () => {
   expect(onImageClick).not.toHaveBeenCalled();
 });
 
+it("gives linked images a pointer cursor fallback after zoom-in while keeping CSP and stripping sender cursor rules", () => {
+  render(
+    <SafeMessage
+      html='<style>.fake-link img { cursor: zoom-in; }</style><a href="https://example.com"><img src="https://example.com/linked.png" style="cursor: wait"></a><a href="javascript:alert(1)"><img src="https://example.com/unsafe.png"></a>'
+    />,
+  );
+  const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
+  const parsed = new DOMParser().parseFromString(frame.srcdoc, "text/html");
+  const baseStyles = parsed.querySelector("style")?.textContent ?? "";
+  const zoomIndex = baseStyles.indexOf(":where(img[src]) { cursor: zoom-in; }");
+  const pointerIndex = baseStyles.indexOf(":where(a[href] img[src]) { cursor: pointer; }");
+
+  expect(zoomIndex).toBeGreaterThan(-1);
+  expect(pointerIndex).toBeGreaterThan(zoomIndex);
+  expect(frame.srcdoc).toContain("script-src 'none'");
+  expect(frame.srcdoc).toContain("img-src data:");
+  expect(frame.srcdoc).not.toContain("cursor: wait");
+
+  const anchors = parsed.body.querySelectorAll("a");
+  expect(anchors).toHaveLength(2);
+  expect(anchors[0].getAttribute("href")).toBe("https://example.com");
+  expect(anchors[1].hasAttribute("href")).toBe(false);
+});
+
+it("opens the link instead of the lightbox for a linked image, and opens the lightbox when an unsafe href was stripped", async () => {
+  const resolveImage = vi.fn(async (url: string) => `data:image/png;base64,${btoa(url)}`);
+  const onImageClick = vi.fn();
+  render(
+    <SafeMessage
+      html='<a href="https://example.com"><img alt="Linked" src="https://example.com/linked.png"></a><a href="javascript:alert(1)"><img alt="Unsafe" src="https://example.com/unsafe.png"></a>'
+      loadImages
+      resolveImage={resolveImage}
+      onImageClick={onImageClick}
+    />,
+  );
+  const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
+  const linkedImage = live.querySelector<HTMLImageElement>('img[alt="Linked"]')!;
+  const unsafeImage = live.querySelector<HTMLImageElement>('img[alt="Unsafe"]')!;
+  await waitFor(() => {
+    expect(linkedImage.getAttribute("src")).toContain("data:image/png;base64,");
+    expect(unsafeImage.getAttribute("src")).toContain("data:image/png;base64,");
+  });
+
+  fireEvent.click(linkedImage);
+  expect(openUrl).toHaveBeenCalledWith("https://example.com");
+  expect(onImageClick).not.toHaveBeenCalled();
+
+  vi.mocked(openUrl).mockClear();
+  fireEvent.click(unsafeImage);
+  expect(openUrl).not.toHaveBeenCalled();
+  expect(onImageClick).toHaveBeenCalledWith(`data:image/png;base64,${btoa("https://example.com/unsafe.png")}`);
+});
+
 it("leaves an image blocked when resolveImage rejects, rather than crashing", async () => {
   const resolveImage = vi.fn(async () => {
     throw new Error("network error");
