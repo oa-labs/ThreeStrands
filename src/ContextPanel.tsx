@@ -54,7 +54,7 @@ export type ContextPerson = {
  * sender's history and one-click decisions first in the person group. Other
  * conversations show Trust only when something needs a look.
  */
-export function ContextPanel({ detail, accounts, selectedEmail = null, readingMessageId = null, reply = null, onOpenThread, onOpenContact, onShowMessage, onShowLink, availability, hasProposedTimes = false, actions, assist, related, chat, sender, idle = null, onKeyDown }: {
+export function ContextPanel({ detail, accounts, selectedEmail = null, readingMessageId = null, reply = null, onOpenThread, onOpenContact, onShowMessage, onShowLink, availability, hasProposedTimes = false, onboarding = null, actions, assist, related, chat, sender, idle = null, onKeyDown }: {
   detail: ThreadDetail | null;
   accounts: Account[];
   /** A participant the reader picked from a message header; ignored if not on the conversation. */
@@ -88,6 +88,8 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
   sender?: SenderActions;
   /** Keyboard handling for the panel while focus is inside it. */
   onKeyDown?(event: KeyboardEvent<HTMLElement>): void;
+  /** First-run Getting Started checklist docked above conversation context. */
+  onboarding?: ReactNode;
   /** Shown when no conversation is open, such as what's next at inbox zero. */
   idle?: ReactNode;
 }) {
@@ -236,6 +238,7 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
   const showMessage = onShowMessage ?? ((threadId: string) => onOpenThread(threadId));
   return (
     <aside id="mail-side-panel" className="context-panel" aria-label="Conversation context" tabIndex={-1} onKeyDown={onKeyDown}>
+      {onboarding}
       {detail && reply ? reply.checks : null}
       {detail ? null : idle}
       {detail ? <div className="context-ai-row">

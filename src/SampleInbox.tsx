@@ -1,0 +1,305 @@
+import { Archive, Mail, MailOpen, RotateCcw, Star } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ActionButton, HoverTooltip } from "./AppChrome";
+import type { Thread } from "./domain";
+import { ICON_SIZE } from "./iconSizes";
+import { ThreadList, ThreadRow } from "./ThreadList";
+
+type SampleMessage = {
+  id: string;
+  subject: string;
+  snippet: string;
+  sender: string;
+  paragraphs: string[];
+};
+
+const SAMPLE_MESSAGES: SampleMessage[] = [
+  {
+    id: "sample-welcome",
+    subject: "Welcome to ThreeStrands",
+    snippet: "Press j and k to move between conversations in your inbox.",
+    sender: "ThreeStrands",
+    paragraphs: [
+      "Welcome to ThreeStrands — a local-first, keyboard-driven inbox.",
+      "Press j and k (or the arrow keys) to move through these sample conversations, and press ⌘K at any time to open the command palette.",
+    ],
+  },
+  {
+    id: "sample-triage",
+    subject: "Try keyboard triage",
+    snippet: "Press e to archive, Shift+E to undo, s to star, and u to mark unread.",
+    sender: "Keyboard Guide",
+    paragraphs: [
+      "Every triage action works right from the keyboard:",
+      "Press e to archive this conversation, Shift+E to bring it back, s to star it, or u to toggle read and unread.",
+    ],
+  },
+  {
+    id: "sample-local",
+    subject: "Private and local-first",
+    snippet: "Your mail, notes, and contacts live on this device.",
+    sender: "ThreeStrands",
+    paragraphs: [
+      "ThreeStrands stores your mail locally in an on-device database so search and triage stay fast even offline.",
+      "Whenever you're ready to use your real inbox, choose Connect Mail Account above.",
+    ],
+  },
+];
+
+function buildSampleThreads(): Thread[] {
+  const now = Date.now();
+  return SAMPLE_MESSAGES.map((item, index) => {
+    const timestamp = new Date(now - index * 12 * 60_000).toISOString();
+    return {
+      id: item.id,
+      providerThreadId: item.id,
+      subject: item.subject,
+      snippet: item.snippet,
+      participants: [item.sender],
+      lastMessageAt: timestamp,
+      lastReceivedAt: timestamp,
+      unread: index === 0,
+      starred: false,
+      archived: false,
+      trashed: false,
+      labels: ["INBOX"],
+      accountId: "sample",
+      summary: null,
+      summaryGeneratedAt: null,
+      summaryRevision: null,
+      hasAttachments: false,
+    };
+  });
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+export function SampleInbox({
+  shortcutsDisabled = false,
+  onConnectMail,
+  onArchive,
+  onboardingPanel,
+}: {
+  shortcutsDisabled?: boolean;
+  onConnectMail(): void;
+  onArchive(): void;
+  onboardingPanel?: ReactNode;
+}) {
+  const [threads, setThreads] = useState<Thread[]>(buildSampleThreads);
+  const [selectedId, setSelectedId] = useState<string>(SAMPLE_MESSAGES[0].id);
+  const [archivedStack, setArchivedStack] = useState<string[]>([]);
+
+  const visibleThreads = useMemo(() => threads.filter((thread) => !thread.archived), [threads]);
+  const selectedThread = useMemo(
+    () => visibleThreads.find((thread) => thread.id === selectedId) ?? visibleThreads[0] ?? null,
+    [visibleThreads, selectedId],
+  );
+  const selectedBody = useMemo(
+    () => SAMPLE_MESSAGES.find((item) => item.id === selectedThread?.id) ?? null,
+    [selectedThread],
+  );
+
+  const selectRelative = useCallback((delta: number) => {
+    if (visibleThreads.length === 0) return;
+    const currentIndex = selectedThread ? visibleThreads.findIndex((thread) => thread.id === selectedThread.id) : -1;
+    const nextIndex = currentIndex === -1
+      ? 0
+      : Math.max(0, Math.min(visibleThreads.length - 1, currentIndex + delta));
+    setSelectedId(visibleThreads[nextIndex]!.id);
+  }, [visibleThreads, selectedThread]);
+
+  const archiveSelected = useCallback(() => {
+    if (!selectedThread) return;
+    const currentIndex = visibleThreads.findIndex((thread) => thread.id === selectedThread.id);
+    const nextSelection = visibleThreads[currentIndex + 1]?.id ?? visibleThreads[currentIndex - 1]?.id ?? "";
+    setThreads((current) => current.map((item) => (
+      item.id === selectedThread.id ? { ...item, archived: true } : item
+    )));
+    setArchivedStack((current) => [...current, selectedThread.id]);
+    if (nextSelection) setSelectedId(nextSelection);
+    onArchive();
+  }, [selectedThread, visibleThreads, onArchive]);
+
+  const unarchiveLast = useCallback(() => {
+    const lastId = archivedStack[archivedStack.length - 1];
+    if (!lastId) return;
+    setArchivedStack((current) => current.slice(0, -1));
+    setThreads((current) => current.map((item) => (
+      item.id === lastId ? { ...item, archived: false } : item
+    )));
+    setSelectedId(lastId);
+  }, [archivedStack]);
+
+  const toggleStarSelected = useCallback(() => {
+    if (!selectedThread) return;
+    setThreads((current) => current.map((item) => (
+      item.id === selectedThread.id ? { ...item, starred: !item.starred } : item
+    )));
+  }, [selectedThread]);
+
+  const toggleReadSelected = useCallback(() => {
+    if (!selectedThread) return;
+    setThreads((current) => current.map((item) => (
+      item.id === selectedThread.id ? { ...item, unread: !item.unread } : item
+    )));
+  }, [selectedThread]);
+
+  const restoreSampleInbox = useCallback(() => {
+    setThreads(buildSampleThreads());
+    setArchivedStack([]);
+    setSelectedId(SAMPLE_MESSAGES[0].id);
+  }, []);
+
+  useEffect(() => {
+    if (shortcutsDisabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableElement(event.target)) return;
+      const key = event.key;
+      if (key === "j" || key === "ArrowDown") {
+        event.preventDefault();
+        selectRelative(1);
+      } else if (key === "k" || key === "ArrowUp") {
+        event.preventDefault();
+        selectRelative(-1);
+      } else if (key === "e" && !event.shiftKey) {
+        event.preventDefault();
+        archiveSelected();
+      } else if ((key === "E" || key === "e") && event.shiftKey) {
+        event.preventDefault();
+        unarchiveLast();
+      } else if (key === "s" && !event.shiftKey) {
+        event.preventDefault();
+        toggleStarSelected();
+      } else if (key === "u" && !event.shiftKey) {
+        event.preventDefault();
+        toggleReadSelected();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shortcutsDisabled, selectRelative, archiveSelected, unarchiveLast, toggleStarSelected, toggleReadSelected]);
+
+  return (
+    <>
+      <section id="inbox-panel" className="thread-column" aria-label="Inbox">
+        <div className="sample-inbox-banner" role="region" aria-label="Sample inbox">
+          <div className="sample-inbox-banner-text">
+            <strong>Sample inbox</strong>
+            <span>Try keyboard triage before connecting mail.</span>
+          </div>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onConnectMail}>
+            Connect Mail Account
+          </button>
+        </div>
+        <header className="thread-header">
+          <div className="thread-header-title">
+            <div className="mailbox-heading">
+              <div className="mailbox-title-row">
+                <h1>{visibleThreads.length} {visibleThreads.length === 1 ? "conversation" : "conversations"}</h1>
+              </div>
+            </div>
+          </div>
+        </header>
+        <ThreadList role="listbox" aria-label="Inbox">
+          {visibleThreads.length === 0 ? (
+            <div className="sample-inbox-empty">
+              <p>You’ve triaged the sample inbox.</p>
+              <div className="sample-inbox-empty-actions">
+                <button type="button" className="btn btn-primary" onClick={onConnectMail}>
+                  Connect Mail Account
+                </button>
+                <button type="button" className="btn" onClick={restoreSampleInbox}>
+                  <RotateCcw size={ICON_SIZE.sm} aria-hidden="true" />
+                  Restore Sample Inbox
+                </button>
+              </div>
+            </div>
+          ) : (
+            visibleThreads.map((thread) => (
+              <ThreadRow
+                key={thread.id}
+                thread={thread}
+                selected={thread.id === selectedThread?.id}
+                checked={false}
+                showAccount={false}
+                onSelect={setSelectedId}
+                onToggleCheck={() => {}}
+              />
+            ))
+          )}
+        </ThreadList>
+      </section>
+
+      <section className="reader" aria-label="Conversation">
+        {selectedThread && selectedBody ? (
+          <>
+            <header className="reader-header">
+              <div>
+                <div className="subject-row">
+                  <h2>{selectedThread.subject}</h2>
+                </div>
+              </div>
+              <div className="reader-actions">
+                <HoverTooltip label={selectedThread.starred ? "Unstar" : "Star"} shortcut="s" placement="bottom">
+                  <ActionButton
+                    label={selectedThread.starred ? "Unstar" : "Star"}
+                    shortcut="s"
+                    onClick={toggleStarSelected}
+                  >
+                    <Star size={ICON_SIZE.lg} fill={selectedThread.starred ? "currentColor" : "none"} />
+                  </ActionButton>
+                </HoverTooltip>
+                <HoverTooltip label={selectedThread.unread ? "Mark read" : "Mark unread"} shortcut="u" placement="bottom">
+                  <ActionButton
+                    label={selectedThread.unread ? "Mark Read" : "Mark Unread"}
+                    shortcut="u"
+                    onClick={toggleReadSelected}
+                  >
+                    {selectedThread.unread ? <MailOpen size={ICON_SIZE.lg} /> : <Mail size={ICON_SIZE.lg} />}
+                  </ActionButton>
+                </HoverTooltip>
+                <HoverTooltip label="Archive" shortcut="e" placement="bottom">
+                  <ActionButton label="Archive" shortcut="e" onClick={archiveSelected}>
+                    <Archive size={ICON_SIZE.lg} />
+                  </ActionButton>
+                </HoverTooltip>
+              </div>
+            </header>
+            <div className="message-stack">
+              <article className="message sample-message">
+                <header>
+                  <div className="message-header-details">
+                    <div className="message-sender-row">
+                      <strong>{selectedBody.sender}</strong>
+                    </div>
+                    <div className="message-recipients">to You</div>
+                  </div>
+                </header>
+                <div className="sample-message-body">
+                  {selectedBody.paragraphs.map((paragraph, index) => (
+                    <p key={index}>{paragraph}</p>
+                  ))}
+                </div>
+              </article>
+            </div>
+          </>
+        ) : (
+          <div className="inbox-zero-empty">
+            <p className="inbox-zero-title">Sample inbox cleared</p>
+            <p className="inbox-zero-subtitle">Connect your mail account or restore the sample threads to keep exploring.</p>
+          </div>
+        )}
+      </section>
+
+      <aside id="mail-side-panel" className="context-panel" aria-label="Conversation context">
+        {onboardingPanel}
+      </aside>
+    </>
+  );
+}

@@ -2062,45 +2062,71 @@ describe("getting started checklist", () => {
   beforeEach(() => localStorage.removeItem("threestrands.gettingStarted"));
   afterEach(() => localStorage.removeItem("threestrands.gettingStarted"));
 
-  it("checks off the connected account, the palette, and an archive as they happen", async () => {
+  it("renders inline in the context panel and checks off the connected account, palette, and archive live", async () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    expect(await screen.findByRole("button", { name: "Getting Started, 5 Steps Left" })).toBeInTheDocument();
+    const panel = await screen.findByRole("region", { name: "Getting Started" });
+    expect(within(panel).getByText("1 of 3")).toBeInTheDocument();
+    expect(within(panel).getByRole("listitem", { name: "Connect a mail account, done" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Getting Started, / })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Command Palette (Ctrl+K)" }));
     await screen.findByRole("textbox", { name: "Filter Commands" });
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(await screen.findByRole("button", { name: "Getting Started, 4 Steps Left" })).toBeInTheDocument();
+    expect(await within(panel).findByText("2 of 3")).toBeInTheDocument();
+    expect(within(panel).getByRole("listitem", { name: "Open the command palette, done" })).toBeInTheDocument();
 
     await archiveSelected();
-    expect(await screen.findByRole("button", { name: "Getting Started, 3 Steps Left" })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Getting Started, 3 Steps Left" }));
-    const dialog = await screen.findByRole("dialog", { name: "Getting Started" });
-    expect(within(dialog).getByRole("listitem", { name: "Connect a mail account, done" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("listitem", { name: "Archive a conversation, done" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("listitem", { name: "Open the command palette, done" })).toBeInTheDocument();
+    const updatedPanel = await screen.findByRole("region", { name: "Getting Started" });
+    expect(await within(updatedPanel).findByRole("heading", { name: "You’re all set" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Getting Started, / })).toBeNull();
   });
 
-  it("opens from a step into the matching place in the app", async () => {
+  it("collapses to the left rail, hides on request, and reopens from the command palette", async () => {
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Getting Started, \d+ Steps Left$/ }));
-    const dialog = await screen.findByRole("dialog", { name: "Getting Started" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Show Shortcuts" }));
+    const panel = await screen.findByRole("region", { name: "Getting Started" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Collapse Getting Started" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Getting Started" })).toBeNull());
+
+    const railButton = await screen.findByRole("button", { name: "Getting Started, 2 Steps Left" });
+    fireEvent.click(railButton);
+    const reopened = await screen.findByRole("region", { name: "Getting Started" });
+
+    fireEvent.click(within(reopened).getByRole("button", { name: "Show Shortcuts" }));
     expect(await screen.findByRole("dialog", { name: "Keyboard Shortcuts" })).toBeInTheDocument();
-    expect(screen.queryByRole("dialog", { name: "Getting Started" })).toBeNull();
-  });
+    fireEvent.keyDown(window, { key: "Escape" });
 
-  it("can be hidden from the sidebar and reopened from the command palette", async () => {
-    render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Getting Started, \d+ Steps Left$/ }));
-    fireEvent.click(within(await screen.findByRole("dialog", { name: "Getting Started" })).getByRole("button", { name: "Hide Getting Started" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: /^Getting Started, / })).toBeNull());
+    fireEvent.click(within(reopened).getByRole("button", { name: "Hide Getting Started" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Getting Started" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Getting Started, / })).toBeNull();
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Command Palette (Ctrl+K)" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "Filter Commands" }), { target: { value: "Getting Started" } });
     fireEvent.click(screen.getByRole("button", { name: /Getting Started/ }));
-    expect(await screen.findByRole("dialog", { name: "Getting Started" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Getting Started" })).toBeInTheDocument();
+  });
+
+  it("shows the welcome canvas with zero accounts and lets users explore sample mode", async () => {
+    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([]);
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Work Gmail/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Import Settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("listbox", { name: "Inbox" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Set Up AI" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try Sample Inbox" }));
+    const sampleList = await screen.findByRole("listbox", { name: "Inbox" });
+    expect(within(sampleList).getAllByRole("option")).toHaveLength(3);
+    const panel = await screen.findByRole("region", { name: "Getting Started" });
+    expect(within(panel).getByText("0 of 3")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "e" });
+    expect(await within(panel).findByText("1 of 3")).toBeInTheDocument();
+    expect(within(panel).getByRole("listitem", { name: "Archive a conversation, done" })).toBeInTheDocument();
   });
 });
 

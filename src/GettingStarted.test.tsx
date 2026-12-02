@@ -1,8 +1,13 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GettingStartedDialog, useGettingStarted } from "./GettingStarted";
-import { GETTING_STARTED_STEPS, GETTING_STARTED_STORAGE_KEY, readGettingStarted } from "./gettingStartedSteps";
+import { GettingStartedPanel, useGettingStarted } from "./GettingStarted";
+import {
+  CORE_GETTING_STARTED_STEPS,
+  GETTING_STARTED_STORAGE_KEY,
+  readGettingStarted,
+  saveGettingStarted,
+} from "./gettingStartedSteps";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
@@ -14,55 +19,121 @@ afterEach(() => {
   vi.mocked(openUrl).mockClear();
 });
 
-describe("GettingStartedDialog", () => {
-  it("shows progress, offers actions only for open steps, and marks optional ones", () => {
+describe("GettingStartedPanel", () => {
+  it("shows core progress out of 3, highlights the next core step, and lists optional steps separately", () => {
     const onAction = vi.fn();
-    render(<GettingStartedDialog state={{ completed: ["connectMail"], dismissed: false }} onAction={onAction} onDismiss={vi.fn()} onClose={vi.fn()} />);
-    const dialog = screen.getByRole("dialog", { name: "Getting Started" });
-    expect(within(dialog).getByText(`1 of ${GETTING_STARTED_STEPS.length} done`)).toBeInTheDocument();
-    expect(within(dialog).getByRole("progressbar", { name: "Getting Started progress" })).toHaveAttribute("value", "1");
+    render(
+      <GettingStartedPanel
+        state={{ completed: ["connectMail"], dismissed: false }}
+        coreDone={false}
+        onAction={onAction}
+        onCollapse={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+    const panel = screen.getByRole("region", { name: "Getting Started" });
+    expect(within(panel).getByText(`1 of ${CORE_GETTING_STARTED_STEPS.length}`)).toBeInTheDocument();
+    const progress = within(panel).getByRole("progressbar", { name: "Getting Started progress" });
+    expect(progress).toHaveAttribute("value", "1");
+    expect(progress).toHaveAttribute("max", String(CORE_GETTING_STARTED_STEPS.length));
 
-    const connect = within(dialog).getByRole("listitem", { name: "Connect a mail account, done" });
+    const connect = within(panel).getByRole("listitem", { name: "Connect a mail account, done" });
     expect(within(connect).queryByRole("button", { name: "Add Account" })).toBeNull();
-    const calendar = within(dialog).getByRole("listitem", { name: "Connect a calendar" });
-    expect(within(calendar).getByText("Optional")).toBeInTheDocument();
 
+    const archive = within(panel).getByRole("listitem", { name: "Archive a conversation" });
+    expect(within(archive).getByRole("button", { name: "Go to Inbox" })).toHaveClass("btn-primary");
+
+    const calendar = within(panel).getByRole("listitem", { name: "Connect a calendar" });
     fireEvent.click(within(calendar).getByRole("button", { name: "Connect Calendar" }));
     expect(onAction).toHaveBeenCalledWith("connectCalendar");
   });
 
   it("opens step docs and the docs home in the system browser", () => {
-    render(<GettingStartedDialog state={{ completed: [], dismissed: false }} onAction={vi.fn()} onDismiss={vi.fn()} onClose={vi.fn()} />);
+    render(
+      <GettingStartedPanel
+        state={{ completed: [], dismissed: false }}
+        coreDone={false}
+        onAction={vi.fn()}
+        onCollapse={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Learn More: Set up AI assistance" }));
     expect(openUrl).toHaveBeenLastCalledWith("https://www.threestrands.app/docs/ai.html");
     fireEvent.click(screen.getByRole("button", { name: "Read the Docs" }));
     expect(openUrl).toHaveBeenLastCalledWith("https://www.threestrands.app/docs/index.html");
   });
 
-  it("hides the checklist on request", () => {
+  it("collapses and dismisses on request", () => {
+    const onCollapse = vi.fn();
     const onDismiss = vi.fn();
-    render(<GettingStartedDialog state={{ completed: [], dismissed: false }} onAction={vi.fn()} onDismiss={onDismiss} onClose={vi.fn()} />);
+    render(
+      <GettingStartedPanel
+        state={{ completed: [], dismissed: false }}
+        coreDone={false}
+        onAction={vi.fn()}
+        onCollapse={onCollapse}
+        onDismiss={onDismiss}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Getting Started" }));
+    expect(onCollapse).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Hide Getting Started" }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the completion state with remaining optional links and Done button", () => {
+    const onAction = vi.fn();
+    const onDismiss = vi.fn();
+    render(
+      <GettingStartedPanel
+        state={{ completed: ["connectMail", "archive", "commandPalette"], dismissed: false }}
+        coreDone={true}
+        onAction={onAction}
+        onCollapse={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    );
+    const panel = screen.getByRole("region", { name: "Getting Started" });
+    expect(within(panel).getByRole("heading", { name: "You’re all set" })).toBeInTheDocument();
+    expect(within(panel).getByText("You’ve got the basics down.")).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: "Set Up AI" }));
+    expect(onAction).toHaveBeenCalledWith("setUpAi");
+    fireEvent.click(within(panel).getByRole("button", { name: "Done" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("useGettingStarted", () => {
-  it("checks off fact-backed steps as they become true and keeps them after", () => {
+  it("counts only core steps in remaining and checks off fact-backed steps as they become true", () => {
     const { result, rerender } = renderHook((facts) => useGettingStarted(facts), { initialProps: noFacts });
-    expect(result.current.remaining).toBe(GETTING_STARTED_STEPS.length);
+    expect(result.current.remaining).toBe(CORE_GETTING_STARTED_STEPS.length);
     rerender({ ...noFacts, mailConnected: true });
     expect(result.current.state.completed).toEqual(["connectMail"]);
+    expect(result.current.remaining).toBe(CORE_GETTING_STARTED_STEPS.length - 1);
     rerender(noFacts);
     expect(result.current.state.completed).toEqual(["connectMail"]);
     expect(readGettingStarted().completed).toEqual(["connectMail"]);
   });
 
-  it("records completed actions and dismissal on this device", () => {
-    const { result } = renderHook(() => useGettingStarted(noFacts));
+  it("surfaces justCompletedCore when the last core step completes live, but not when already complete on mount", () => {
+    const { result } = renderHook(() => useGettingStarted({ ...noFacts, mailConnected: true }));
+    expect(result.current.justCompletedCore).toBe(false);
+    act(() => result.current.complete("archive"));
+    expect(result.current.coreDone).toBe(false);
     act(() => result.current.complete("commandPalette"));
-    act(() => result.current.dismiss());
+    expect(result.current.coreDone).toBe(true);
+    expect(result.current.justCompletedCore).toBe(true);
     expect(result.current.visible).toBe(false);
-    expect(readGettingStarted()).toEqual({ completed: ["commandPalette"], dismissed: true });
+    expect(result.current.showPanel).toBe(true);
+    act(() => result.current.dismiss());
+    expect(result.current.showPanel).toBe(false);
+
+    cleanup();
+    saveGettingStarted({ completed: ["connectMail", "archive", "commandPalette"], dismissed: false });
+    const mountedDone = renderHook(() => useGettingStarted({ ...noFacts, mailConnected: true }));
+    expect(mountedDone.result.current.coreDone).toBe(true);
+    expect(mountedDone.result.current.justCompletedCore).toBe(false);
+    expect(mountedDone.result.current.showPanel).toBe(false);
   });
 });

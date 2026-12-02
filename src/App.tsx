@@ -67,7 +67,9 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type Dispatch,
   type KeyboardEvent as ReactKeyboardEvent,
+  type SetStateAction,
 } from "react";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { RecordingIndicator } from "./RecordingIndicator";
@@ -76,7 +78,9 @@ import { RecordingContext } from "./recordingContext";
 import { useMeetingRecording } from "./useMeetingRecording";
 import { AccountScopeChip, AccountScopeProvider } from "./AccountScope";
 import { ActionButton, CommandPalette, FiltersButton, HoverTooltip, ShortcutHelp } from "./AppChrome";
-import { GettingStartedDialog, useGettingStarted } from "./GettingStarted";
+import { GettingStartedPanel, useGettingStarted } from "./GettingStarted";
+import { FirstRunWelcome } from "./FirstRunWelcome";
+import { SampleInbox } from "./SampleInbox";
 import { inboxCheckedLabel } from "./inboxZero";
 import { InboxZeroSections } from "./InboxZeroSections";
 import { SearchStatusToast } from "./SearchStatusToast";
@@ -241,10 +245,9 @@ export function App() {
   }, []);
 
   const mailAccounts = useAccounts(settingsOpen);
-  const googleOAuthClients = useGoogleOAuthClients(settingsOpen);
-  const refreshGoogleOAuthClients = googleOAuthClients.refresh;
   const {
     accounts,
+    accountsLoaded,
     syncStatus,
     setSyncStatus,
     activeAccountId,
@@ -256,6 +259,14 @@ export function App() {
     newlyAvailableAccounts,
     acknowledgeAvailableAccounts,
   } = mailAccounts;
+  const [exploringSample, setExploringSample] = useState(false);
+  useEffect(() => {
+    if (accounts.length > 0) setExploringSample(false);
+  }, [accounts.length]);
+  const showWelcomeCanvas = accountsLoaded && accounts.length === 0 && !exploringSample;
+  const showSampleInbox = accountsLoaded && accounts.length === 0 && exploringSample;
+  const googleOAuthClients = useGoogleOAuthClients(settingsOpen || showWelcomeCanvas);
+  const refreshGoogleOAuthClients = googleOAuthClients.refresh;
   const viewingAccountSettings = settingsOpen && settingsSection === "accounts";
   // Seeing the account list counts as seeing the accounts offered there.
   useEffect(() => {
@@ -377,7 +388,8 @@ export function App() {
   } = reader;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
-  const [gettingStartedOpen, setGettingStartedOpen] = useState(false);
+  const [gettingStartedCollapsed, setGettingStartedCollapsed] = useState(false);
+  const [gettingStartedForcedOpen, setGettingStartedForcedOpen] = useState(false);
   const [unsubscribeMessageId, setUnsubscribeMessageId] = useState<string | null>(null);
   const [splitTarget, setSplitTarget] = useState<SenderTarget | null>(null);
   const [muteTarget, setMuteTarget] = useState<{ target: SenderTarget; inboxThreadIds: string[]; proposalId?: string } | null>(null);
@@ -501,9 +513,9 @@ export function App() {
     mailAccountSettings, applyImportedSettings,
   } = useSettingsIntegration({ mailAccounts, preferences, mailboxThreads, refreshSplitInboxes, refreshAiAvailability, setSettingsSection });
   useEffect(() => {
-    if (!settingsOpen) return;
+    if (!settingsOpen && !showWelcomeCanvas) return;
     void refreshGoogleOAuthClients().catch(logBackgroundFailure("Google OAuth client listing"));
-  }, [settingsOpen, accounts, calendar.accounts, refreshGoogleOAuthClients]);
+  }, [settingsOpen, showWelcomeCanvas, accounts, calendar.accounts, refreshGoogleOAuthClients]);
   const {
     labelsByAccount, createLabel, deleteLabel, renameLabel,
   } = useLabelCatalog(accounts, detail?.thread.accountId, labelTargetAccountId, () => loadThreads(query), activeAccountId);
@@ -717,7 +729,7 @@ export function App() {
     ? "compose"
     : paletteOpen
       ? "palette"
-      : Boolean(snoozeTargets) || settingsOpen || shortcutHelpOpen || gettingStartedOpen || Boolean(unsubscribeMessage) || Boolean(splitTarget) || Boolean(muteTarget) || Boolean(labelTargetIds?.length) || Boolean(folderAccountId) || Boolean(taskEditor) || Boolean(meetingEditor)
+      : Boolean(snoozeTargets) || settingsOpen || shortcutHelpOpen || Boolean(unsubscribeMessage) || Boolean(splitTarget) || Boolean(muteTarget) || Boolean(labelTargetIds?.length) || Boolean(folderAccountId) || Boolean(taskEditor) || Boolean(meetingEditor)
         ? "modal"
         : "read";
 
@@ -944,6 +956,19 @@ export function App() {
       showJoin
     /> : undefined}
   /></Suspense>;
+  const openGettingStartedPanel = useCallback(() => {
+    setGettingStartedForcedOpen(true);
+    setGettingStartedCollapsed(false);
+    setRightWorkspace(null);
+    if (narrowLayout) setSideDrawerOpen(true);
+    else setMailPanelCollapsed(false);
+  }, [narrowLayout, setMailPanelCollapsed, setRightWorkspace, setSideDrawerOpen]);
+  const setGettingStartedOpen = useCallback<Dispatch<SetStateAction<boolean>>>((value) => {
+    const open = typeof value === "function" ? value(false) : value;
+    if (open) openGettingStartedPanel();
+    else setGettingStartedForcedOpen(false);
+  }, [openGettingStartedPanel]);
+
   const context = useAppCommandContext({
     correspondence, reader, workspaces, navigation, selection, tasks, undo, mailboxThreads,
     createCalendarEvent: () => { openCalendarView(); setCreateCalendarEventRequested(true); },
@@ -1212,14 +1237,21 @@ export function App() {
     });
   }, [senderRuleCatalog, loadThreadsRef, queryRef, setNotice, resolveInboxProposal]);
   const runGettingStartedStep = useCallback((id: GettingStartedStepId) => {
-    setGettingStartedOpen(false);
-    if (id === "connectMail") openSettingsAt("accounts");
-    else if (id === "connectCalendar") openSettingsAt("calendarAccounts");
-    else if (id === "setUpAi") openSettingsAt("ai");
-    else if (id === "commandPalette") setPaletteOpen(true);
-    else if (id === "shortcuts") setShortcutHelpOpen(true);
-    else executeById("view.mail");
-  }, [executeById, openSettingsAt]);
+    if (id === "connectMail") {
+      if (showSampleInbox) setExploringSample(false);
+      else openSettingsAt("accounts");
+    } else if (id === "connectCalendar") {
+      openSettingsAt("calendarAccounts");
+    } else if (id === "setUpAi") {
+      openSettingsAt("ai");
+    } else if (id === "commandPalette") {
+      setPaletteOpen(true);
+    } else if (id === "shortcuts") {
+      setShortcutHelpOpen(true);
+    } else {
+      executeById("view.mail");
+    }
+  }, [executeById, openSettingsAt, showSampleInbox]);
 
   const reorderNavbarAccounts = useCallback((emails: string[]) => {
     void reorderAccounts(emails).catch(() => {
@@ -1303,11 +1335,47 @@ export function App() {
   const selectedThreads = threads.filter((thread) => checkedIds.has(thread.id));
   const allSelectedThreadsStarred = selectedThreads.length > 0
     && selectedThreads.every((thread) => thread.starred);
+  const gettingStartedCardVisible = (gettingStarted.showPanel || gettingStartedForcedOpen) && !gettingStartedCollapsed;
+  const gettingStartedInlineInContext = gettingStartedCardVisible && mailInView && !scheduleShown && !composingApart && !showWelcomeCanvas && !showSampleInbox && (!narrowLayout ? !mailPanelCollapsed : sideDrawerOpen);
+  const renderGettingStartedPanel = (canArchive: boolean) => (
+    <GettingStartedPanel
+      state={gettingStarted.state}
+      coreDone={gettingStarted.coreDone}
+      canArchive={canArchive}
+      onAction={runGettingStartedStep}
+      onCollapse={() => {
+        setGettingStartedCollapsed(true);
+        setGettingStartedForcedOpen(false);
+      }}
+      onDismiss={() => {
+        gettingStarted.dismiss();
+        setGettingStartedForcedOpen(false);
+        setGettingStartedCollapsed(false);
+      }}
+    />
+  );
 
   return (
     <AvailabilityProfileChoiceContext.Provider value={profileChoice(threadProfileKey, "conversation", visibleDetail?.thread.accountId)}>
     <AccountScopeProvider accounts={accounts} activeAccountId={activeAccountId}>
     <RecordingContext.Provider value={recording}>
+    <>
+    {showWelcomeCanvas ? (
+      <FirstRunWelcome
+        authStatus={mailAccounts.authStatus}
+        oauthClients={googleOAuthClients}
+        theme={effectiveThemeValue}
+        onToggleTheme={toggleTheme}
+        onOpenSettings={() => openSettingsAt()}
+        onAddAccount={mailAccounts.addAccount}
+        onImapConnected={async () => {
+          await mailAccounts.refreshAccounts();
+        }}
+        onImportSettings={() => openSettingsAt("data")}
+        onJoinSync={() => openSettingsAt("replicatedSync")}
+        onExploreSample={() => setExploringSample(true)}
+      />
+    ) : (
     <main className={`app-shell${rightWorkspace === "agents" ? " agents-open" : rightWorkspace === "today" ? " today-open" : rightWorkspace === "files" ? " files-open" : rightWorkspace === "notes" ? " notes-open" : rightWorkspace === "tasks" ? " tasks-open" : rightWorkspace === "contacts" ? " contacts-open" : rightWorkspace === "week" ? " week-open" : ""}${sideDrawerShown ? " side-drawer-open" : ""}${mailInView && !narrowLayout && mailPanelCollapsed ? " side-panel-collapsed" : ""}`} style={{ "--inbox-width": `${inboxSize.width}px`, "--side-panel-width": `${mailPanel.size.width}px` } as CSSProperties}>
       <nav className="sidebar" aria-label="Mailboxes">
         <AccountSwitcher
@@ -1324,9 +1392,11 @@ export function App() {
         />
         <div className="sidebar-spacer" />
         <div className="sidebar-nav">
+          {!showSampleInbox ? (
           <div className="sidebar-compose">
             <HoverTooltip title="New message (c)"><button className={`nav-button ${composeInView ? "active" : ""}`} aria-label="New Message (c)" onClick={() => executeById("draft.new")}><Pencil size={ICON_SIZE.lg} /></button></HoverTooltip>
           </div>
+          ) : null}
           <HoverTooltip label="Today" shortcut="0"><button className={`nav-button ${rightWorkspace === "today" ? "active" : ""}`} aria-label="Today (0)" onClick={() => navigateFromSidebar(context.openTodayView)}><LayoutDashboard size={ICON_SIZE.lg} /></button></HoverTooltip>
           <HoverTooltip label="Inbox" shortcut="1">
             <button
@@ -1371,9 +1441,11 @@ export function App() {
             <HoverTooltip label="Agents" shortcut="7"><button className={`nav-button ${rightWorkspace === "agents" ? "active" : ""}`} aria-label={inboxAgents.pendingCount ? `Agents (7), ${inboxAgents.pendingCount} Pending` : "Agents (7)"} onClick={() => navigateFromSidebar(context.openAgentsView)}><Bot size={ICON_SIZE.lg} />{inboxAgents.pendingCount > 0 ? <span className="nav-button-badge" aria-hidden="true">{inboxAgents.pendingCount > 99 ? "99+" : inboxAgents.pendingCount}</span> : null}</button></HoverTooltip>
           </div>
           <hr className="sidebar-nav-separator" aria-hidden="true" />
+          {!showSampleInbox ? (
           <HoverTooltip title={checkingMail ? "Checking for mail…" : `Refresh mail (${formatShortcut("Mod+r")})`}><button className="nav-button" aria-label="Refresh Mail" aria-keyshortcuts="Meta+R Control+R" aria-busy={checkingMail} onClick={() => executeById("mail.refresh")}>
             <RefreshCw size={ICON_SIZE.lg} className={checkingMail ? "spin" : ""} />
           </button></HoverTooltip>
+          ) : null}
           <HoverTooltip label={`Switch to ${effectiveThemeValue === "dark" ? "light" : "dark"} mode`} shortcut="Mod+d">
             <button className="nav-button" aria-label={`Switch to ${effectiveThemeValue === "dark" ? "Light" : "Dark"} Mode`} aria-keyshortcuts="Meta+D Control+D" onClick={() => executeById("theme.toggle")}>
               {effectiveThemeValue === "dark" ? <Sun size={ICON_SIZE.lg} /> : <Moon size={ICON_SIZE.lg} />}
@@ -1388,9 +1460,9 @@ export function App() {
               <CommandIcon size={ICON_SIZE.lg} />
             </button>
           </HoverTooltip>
-          {gettingStarted.visible ? (
+          {gettingStarted.visible && !gettingStartedInlineInContext && !showSampleInbox ? (
             <HoverTooltip title={`Getting started · ${gettingStarted.remaining} left`}>
-              <button className="nav-button" aria-label={`Getting Started, ${gettingStarted.remaining} Steps Left`} onClick={() => setGettingStartedOpen(true)}>
+              <button className="nav-button" aria-label={`Getting Started, ${gettingStarted.remaining} Steps Left`} onClick={openGettingStartedPanel}>
                 <ListChecks size={ICON_SIZE.lg} />
                 <span className="nav-button-badge" aria-hidden="true">{gettingStarted.remaining}</span>
               </button>
@@ -1408,7 +1480,24 @@ export function App() {
         </div>
       </nav>
 
-      {mailInView ? <>
+      {mailInView && showSampleInbox ? (
+        <SampleInbox
+          shortcutsDisabled={interactionScope !== "read"}
+          onConnectMail={() => setExploringSample(false)}
+          onArchive={() => completeGettingStartedStep("archive")}
+          onboardingPanel={
+            gettingStartedCardVisible ? (
+              renderGettingStartedPanel(true)
+            ) : gettingStarted.visible ? (
+              <div className="getting-started-collapsed-bar">
+                <span>Getting Started · {gettingStarted.remaining} left</span>
+                <button type="button" className="btn-link" onClick={openGettingStartedPanel}>Show</button>
+              </div>
+            ) : null
+          }
+        />
+      ) : null}
+      {mailInView && !showSampleInbox ? <>
       <section id="inbox-panel" className="thread-column" aria-label="Inbox">
         <PanelResizeHandle {...inboxSize} label="Resize Inbox" controlsId="inbox-panel" title="Drag to resize inbox. Use arrow keys to adjust; double-click to reset." />
         <ErrorBoundary area="the inbox" resetKey={`${activeAccountId ?? "all"}:${mailbox}`}>
@@ -1536,7 +1625,7 @@ export function App() {
                         else context.openTrash();
                       }}
                     />
-                    <AccountScopeChip accountId={activeAccountId} />
+                    {accounts.length > 1 ? <AccountScopeChip accountId={activeAccountId} /> : null}
                   </div>
                   <div className="mailbox-title-row">
                     <h1>
@@ -1649,21 +1738,7 @@ export function App() {
           {loading ? <p className="empty">Loading inbox…</p> : null}
           {mailboxError ? <p className="empty mailbox-error" role="alert">{mailboxError}</p> : null}
           {!loading && threads.length === 0 ? (
-            accounts.length === 0 ? (
-              <div className="connect-account-cta">
-                <Mail size={ICON_SIZE.display} />
-                <h2>Connect your first account</h2>
-                <p>Add a Gmail account or any IMAP mail server, such as Proton Mail Bridge, to start syncing mail.</p>
-                <div className="connect-account-cta-actions">
-                  <button type="button" className="btn btn-primary" onClick={() => openSettingsAt("accounts")}>
-                    Add Account
-                  </button>
-                  <button type="button" className="btn" onClick={() => setGettingStartedOpen(true)}>
-                    Getting Started
-                  </button>
-                </div>
-              </div>
-            ) : query.trim() && remoteSearchState === "searching" ? null : (
+            query.trim() && remoteSearchState === "searching" ? null : (
               // An empty Main inbox is announced once, centered in the reader.
               inboxZero || mailboxError ? null : (
                 <p className="empty">{query.trim() ? "No conversations match your search." : mailbox === "trash" ? "No trashed messages." : mailbox === "sent" ? "No sent messages." : mailbox === "split" ? `No conversations in ${mailboxTitle}.` : "No conversations."}</p>
@@ -1725,7 +1800,9 @@ export function App() {
                     </button>
                   </HoverTooltip>
                 ) : null}
-                <span className="reader-account-scope">{visibleDetail.thread.accountId}</span>
+                {accounts.length > 1 && visibleDetail.thread.accountId !== "default" ? (
+                  <span className="reader-account-scope">{visibleDetail.thread.accountId}</span>
+                ) : null}
                 {conversationSystemLabels.length > 0 ? (
                   <span className="eyebrow">{conversationSystemLabels.join(" · ")}</span>
                 ) : null}
@@ -2008,15 +2085,15 @@ export function App() {
         </Suspense>
         </ErrorBoundary>
       ) : null}
-      {mailInView && !narrowLayout ? <SidePanelControls panel={mailPanel} label={scheduleShown ? "Schedule" : "Context"} controlsId={MAIL_SIDE_PANEL_ID} /> : null}
-      {sideDrawerShown ? (
+      {mailInView && !showSampleInbox && !narrowLayout ? <SidePanelControls panel={mailPanel} label={scheduleShown ? "Schedule" : "Context"} controlsId={MAIL_SIDE_PANEL_ID} /> : null}
+      {sideDrawerShown && !showSampleInbox ? (
         <HoverTooltip label={`Hide ${scheduleShown ? "schedule" : "context"}`} shortcut="Escape" placement="bottom">
           <button type="button" className="btn-icon side-drawer-close" aria-label={`Hide ${scheduleShown ? "Schedule" : "Context"}`} onClick={() => setSideDrawerOpen(false)}>
             <PanelRightClose size={ICON_SIZE.lg} />
           </button>
         </HoverTooltip>
       ) : null}
-      {mailInView && scheduleShown ? (
+      {mailInView && !showSampleInbox && scheduleShown ? (
         <ErrorBoundary area="the calendar" variant="side">
         <CalendarSidebar
           key={calendarSidebarStart?.key ?? 0}
@@ -2030,7 +2107,7 @@ export function App() {
         />
         </ErrorBoundary>
       ) : null}
-      {mailInView && !scheduleShown && composingApart && correspondence.liveDraft ? (
+      {mailInView && !showSampleInbox && !scheduleShown && composingApart && correspondence.liveDraft ? (
         <ErrorBoundary area="this draft's context" variant="side" resetKey={correspondence.liveDraft.id}>
         <AvailabilityProfileChoiceContext.Provider value={profileChoice(`draft:${correspondence.liveDraft.id}`, "message", correspondence.liveDraft.account)}>
         <ComposeContext
@@ -2058,11 +2135,12 @@ export function App() {
         </AvailabilityProfileChoiceContext.Provider>
         </ErrorBoundary>
       ) : null}
-      {mailInView && !scheduleShown && !composingApart ? (
+      {mailInView && !showSampleInbox && !scheduleShown && !composingApart ? (
         <ErrorBoundary area="the context panel" variant="side" resetKey={selectedId}>
         <ContextPanel
           hasProposedTimes={Boolean(offeredTimes?.times.length || offeredTimesError)}
           detail={visibleDetail}
+          onboarding={gettingStartedInlineInContext ? renderGettingStartedPanel(threads.length > 0) : null}
           idle={inboxZero ? (
             <InboxZeroSections onOpenToday={() => executeById("view.today")} />
           ) : null}
@@ -2144,7 +2222,7 @@ export function App() {
               senderHygiene={senderHygiene}
             />
           ) : null}
-          assist={visibleDetail ? (
+          assist={visibleDetail && (aiProviderChosen || !gettingStartedInlineInContext) ? (
             <ThreadAssist
               detail={visibleDetail}
               providerChosen={aiProviderChosen}
@@ -2465,6 +2543,8 @@ export function App() {
           people={addToNoteParticipants} calendarConnected={calendarConnected} timeZone={availabilityPreferences.timeZone}
           onClose={() => setAddToNoteSource(null)} onSubmit={submitAddToNote} />
       ) : null}
+    </main>
+    )}
       {paletteOpen ? (
         <CommandPalette
           context={context}
@@ -2477,14 +2557,6 @@ export function App() {
       ) : null}
       {shortcutHelpOpen ? (
         <ShortcutHelp extraCommands={paletteExtraCommands} onClose={() => setShortcutHelpOpen(false)} />
-      ) : null}
-      {gettingStartedOpen ? (
-        <GettingStartedDialog
-          state={gettingStarted.state}
-          onAction={runGettingStartedStep}
-          onDismiss={() => { gettingStarted.dismiss(); setGettingStartedOpen(false); }}
-          onClose={() => setGettingStartedOpen(false)}
-        />
       ) : null}
       {settingsOpen ? (
         <ErrorBoundary area="Settings" variant="floating" onDismiss={() => setSettingsOpen(false)}>
@@ -2588,7 +2660,7 @@ export function App() {
         onAddMeetingNote={(ev) => { void openMeetingNote(ev); }}
         onNotice={setNotice}
       />
-    </main>
+    </>
     </RecordingContext.Provider>
     </AccountScopeProvider>
     </AvailabilityProfileChoiceContext.Provider>

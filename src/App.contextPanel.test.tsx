@@ -31,13 +31,19 @@ it("keeps one read-only context panel beside the conversation, with a single Set
   fireEvent.keyDown(window, { key: "A", shiftKey: true });
   expect(screen.getByRole("complementary", { name: "Conversation context" })).toBe(panel);
   expect(screen.queryByRole("complementary", { name: "Actions" })).not.toBeInTheDocument();
-  // Without a provider, the brief section is the one place AI is mentioned; Ask isn't offered at all.
-  const brief = within(panel).getByRole("region", { name: "Brief" });
+  // While Getting Started is visible inline, Brief doesn't duplicate the Set Up AI hint.
+  expect(within(panel).getByRole("region", { name: "Getting Started" })).toBeInTheDocument();
+  expect(within(panel).queryByRole("region", { name: "Brief" })).not.toBeInTheDocument();
+
+  // After dismissing Getting Started, Brief is the single place AI is mentioned; Ask isn't offered at all.
+  fireEvent.click(within(panel).getByRole("button", { name: "Hide Getting Started" }));
+  const brief = await within(panel).findByRole("region", { name: "Brief" });
   expect(within(brief).getByRole("button", { name: "Set Up AI" })).toBeInTheDocument();
   expect(within(panel).queryByRole("region", { name: "Ask about this conversation" })).not.toBeInTheDocument();
   expect(within(panel).queryByText(/AI settings/i)).not.toBeInTheDocument();
   expect(within(panel).queryByRole("textbox")).not.toBeInTheDocument();
   expect(within(panel).queryByRole("combobox")).not.toBeInTheDocument();
+  localStorage.removeItem("threestrands.gettingStarted");
 
   fireEvent.keyDown(window, { key: "3" });
   expect(screen.getByRole("region", { name: "Tasks" })).toBeInTheDocument();

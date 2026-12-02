@@ -3,27 +3,31 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   completeSteps,
+  CORE_GETTING_STARTED_STEPS,
+  coreComplete,
   docsUrl,
   GETTING_STARTED_STEPS,
   GETTING_STARTED_STORAGE_KEY,
   INITIAL_GETTING_STARTED,
+  OPTIONAL_GETTING_STARTED_STEPS,
   parseGettingStarted,
   readGettingStarted,
-  remainingSteps,
+  remainingCoreSteps,
   satisfiedFactSteps,
   saveGettingStarted,
   showGettingStarted,
 } from "./gettingStartedSteps";
 import { readExportablePreferences } from "./userPreferences";
 
-const allIds = GETTING_STARTED_STEPS.map((step) => step.id);
-
 describe("getting started checklist", () => {
   afterEach(() => localStorage.removeItem(GETTING_STARTED_STORAGE_KEY));
 
-  it("starts with every step open and the checklist shown", () => {
+  it("starts with 3 core steps open, 3 optional steps, and the checklist shown", () => {
+    expect(CORE_GETTING_STARTED_STEPS).toHaveLength(3);
+    expect(OPTIONAL_GETTING_STARTED_STEPS).toHaveLength(3);
     expect(readGettingStarted()).toEqual(INITIAL_GETTING_STARTED);
-    expect(remainingSteps(INITIAL_GETTING_STARTED)).toHaveLength(GETTING_STARTED_STEPS.length);
+    expect(remainingCoreSteps(INITIAL_GETTING_STARTED)).toHaveLength(3);
+    expect(coreComplete(INITIAL_GETTING_STARTED)).toBe(false);
     expect(showGettingStarted(INITIAL_GETTING_STARTED)).toBe(true);
   });
 
@@ -38,10 +42,14 @@ describe("getting started checklist", () => {
     expect(satisfiedFactSteps({ mailConnected: true, calendarConnected: false, aiReady: true })).toEqual(["connectMail", "setUpAi"]);
   });
 
-  it("hides once every step is done, including optional ones, or when dismissed", () => {
-    const allButOptional = completeSteps(INITIAL_GETTING_STARTED, GETTING_STARTED_STEPS.filter((step) => !step.optional).map((step) => step.id));
-    expect(showGettingStarted(allButOptional)).toBe(true);
-    expect(showGettingStarted(completeSteps(INITIAL_GETTING_STARTED, allIds))).toBe(false);
+  it("retires as soon as the 3 core steps are done even when optional steps are open, or when dismissed", () => {
+    const allCore = completeSteps(
+      INITIAL_GETTING_STARTED,
+      CORE_GETTING_STARTED_STEPS.map((step) => step.id),
+    );
+    expect(coreComplete(allCore)).toBe(true);
+    expect(remainingCoreSteps(allCore)).toHaveLength(0);
+    expect(showGettingStarted(allCore)).toBe(false);
     expect(showGettingStarted({ ...INITIAL_GETTING_STARTED, dismissed: true })).toBe(false);
   });
 

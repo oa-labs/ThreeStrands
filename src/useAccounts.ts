@@ -21,6 +21,7 @@ export const ACCOUNT_STATUS_REFRESH_MS = 15_000;
 export function useAccounts(settingsOpen: boolean) {
   // Every catalogued account, including ones only set up on other devices.
   const [catalog, setCatalog] = useState<Account[]>([]);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   const accounts = useMemo(() => catalog.filter((account) => account.onThisDevice), [catalog]);
   const availableAccounts = useMemo(() => catalog.filter((account) => !account.onThisDevice), [catalog]);
   const [seenAvailable, setSeenAvailable] = useState<string[]>(readSeenAvailableAccounts);
@@ -56,7 +57,10 @@ export function useAccounts(settingsOpen: boolean) {
       })
       // A transient status request failure should not hide account controls.
       .catch(logBackgroundFailure("Account status refresh"))
-      .finally(() => { accountsInFlight.current -= 1; });
+      .finally(() => {
+        accountsInFlight.current -= 1;
+        if (requestId === accountsRequest.current) setAccountsLoaded(true);
+      });
   }, []);
 
   const refreshMailboxUnreadCounts = useCallback((accountOverride?: string | null) => {
@@ -198,6 +202,7 @@ export function useAccounts(settingsOpen: boolean) {
 
   return {
     accounts,
+    accountsLoaded,
     availableAccounts,
     newlyAvailableAccounts,
     acknowledgeAvailableAccounts,

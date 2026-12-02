@@ -11,7 +11,7 @@ export function docsUrl(slug: string, section?: string): string {
   return `${DOCS_BASE_URL}${slug}.html${section ? `#${section}` : ""}`;
 }
 
-export type GettingStartedStepId = "connectMail" | "archive" | "commandPalette" | "shortcuts" | "connectCalendar" | "setUpAi";
+export type GettingStartedStepId = "connectMail" | "archive" | "commandPalette" | "connectCalendar" | "setUpAi" | "shortcuts";
 
 /** Steps the app can see directly from its own state, rather than from something the user did. */
 export type GettingStartedFacts = { mailConnected: boolean; calendarConnected: boolean; aiReady: boolean };
@@ -25,7 +25,7 @@ export type GettingStartedStep = {
   docSection?: string;
   /** Satisfied by app state; the other steps are satisfied by doing them once. */
   fact?: keyof GettingStartedFacts;
-  /** Labelled optional, since not everyone wants it. It still counts toward finishing. */
+  /** Optional steps are offered beside/after onboarding without blocking completion. */
   optional?: boolean;
 };
 
@@ -53,13 +53,6 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
     docSlug: "keyboard-shortcuts",
   },
   {
-    id: "shortcuts",
-    title: "Learn the keyboard shortcuts",
-    description: "Press ? at any time to see every shortcut.",
-    actionLabel: "Show Shortcuts",
-    docSlug: "keyboard-shortcuts",
-  },
-  {
     id: "connectCalendar",
     title: "Connect a calendar",
     description: "See your day beside your mail and create events from conversations.",
@@ -77,7 +70,18 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
     fact: "aiReady",
     optional: true,
   },
+  {
+    id: "shortcuts",
+    title: "Browse keyboard shortcuts",
+    description: "Press ? at any time to see every shortcut.",
+    actionLabel: "Show Shortcuts",
+    docSlug: "keyboard-shortcuts",
+    optional: true,
+  },
 ];
+
+export const CORE_GETTING_STARTED_STEPS = GETTING_STARTED_STEPS.filter((step) => !step.optional);
+export const OPTIONAL_GETTING_STARTED_STEPS = GETTING_STARTED_STEPS.filter((step) => step.optional);
 
 export type GettingStartedState = { completed: GettingStartedStepId[]; dismissed: boolean };
 
@@ -129,7 +133,15 @@ export function remainingSteps(state: GettingStartedState): GettingStartedStep[]
   return GETTING_STARTED_STEPS.filter((step) => !state.completed.includes(step.id));
 }
 
-/** The sidebar entry stays until every step is done or the user hides it. */
+export function remainingCoreSteps(state: GettingStartedState): GettingStartedStep[] {
+  return CORE_GETTING_STARTED_STEPS.filter((step) => !state.completed.includes(step.id));
+}
+
+export function coreComplete(state: GettingStartedState): boolean {
+  return remainingCoreSteps(state).length === 0;
+}
+
+/** The onboarding checklist and badge stay until the core steps are done or the user hides it. */
 export function showGettingStarted(state: GettingStartedState): boolean {
-  return !state.dismissed && remainingSteps(state).length > 0;
+  return !state.dismissed && !coreComplete(state);
 }
