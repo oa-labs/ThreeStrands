@@ -16,7 +16,8 @@ use crate::db::note_entities::TrayMeeting;
 use crate::db::recordings::TrayReview;
 use crate::note_entities::NoteReference;
 use crate::recording::capture::{SystemAudioSupport, Track};
-use crate::recording::offers::TrayOffer;
+use crate::recording::notifications::{NotificationCenter, NotificationResponse};
+use crate::recording::offers::{RecordingNotification, TrayOffer};
 use crate::recording::policy;
 use crate::recording::runtime::RecordingNotifier;
 use crate::recording::settings::{RecordingSettings, TrayNextMeetingTitle};
@@ -25,6 +26,7 @@ use crate::recording::transcribe::scheduler::TrayTranscription;
 use crate::recording::{RecordingPhase, RecordingStatus, TrackRunState};
 use serde::Serialize;
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 // ---------------------------------------------------------------------------
@@ -215,18 +217,78 @@ fn format_remaining(minutes: u64) -> String {
     }
 }
 
+fn same_event_ref(a: &NoteReference, b: &NoteReference) -> bool {
+    match (a.target(), b.target()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => (&a.id, &a.account, &a.calendar) == (&b.id, &b.account, &b.calendar),
+    }
+}
+
+fn next_recording_countdown(
+    settings: &RecordingSettings,
+    status: &RecordingStatus,
+    upcoming: &[TrayMeeting],
+    now_sys: SystemTime,
+) -> Option<String> {
+    if !settings.show_upcoming_meetings_in_tray
+        || settings.tray_next_meeting_title == TrayNextMeetingTitle::Off
+    {
+        return None;
+    }
+    let next = upcoming.iter().find(|meeting| {
+        meeting.start > now_sys
+            && status
+                .event_ref
+                .as_ref()
+                .is_none_or(|active_ref| !same_event_ref(active_ref, &meeting.event_ref))
+    })?;
+    let until = next.start.duration_since(now_sys).unwrap_or_default();
+    if until > policy::TRAY_TITLE_WINDOW {
+        return None;
+    }
+    let timing = format_until(until.as_secs().div_ceil(60));
+    match settings.tray_next_meeting_title {
+        TrayNextMeetingTitle::Off => None,
+        TrayNextMeetingTitle::TimeOnly => Some(format!("Next {timing}")),
+        TrayNextMeetingTitle::TitleAndTime => Some(format!(
+            "{} {timing}",
+            short_title_max(&next.title, policy::TRAY_RECORDING_TITLE_MAX_CHARS)
+        )),
+    }
+}
+
 /// Optional status text shown next to the macOS menu bar icon: the live
-/// elapsed timer while recording or paused, or the next active/imminent meeting.
+/// elapsed timer (with stop cue or imminent next meeting) while recording or
+/// paused, or the next active/imminent meeting while idle or transcribing.
 pub fn tray_title<Tz: chrono::TimeZone>(
     status: &RecordingStatus,
     settings: &RecordingSettings,
+    transcribing: Option<&TrayTranscription>,
     upcoming: &[TrayMeeting],
     now: chrono::DateTime<Tz>,
 ) -> Option<String> {
+    let now_sys = SystemTime::from(now.with_timezone(&chrono::Utc));
     match status.state {
-        RecordingPhase::Recording => return Some(format_elapsed(status.elapsed_ms)),
+        RecordingPhase::Recording => {
+            let base = format_elapsed(status.elapsed_ms);
+            if status.still_recording_nudge {
+                return Some(format!("{base} · Stop?"));
+            }
+            return Some(
+                match next_recording_countdown(settings, status, upcoming, now_sys) {
+                    Some(next) => format!("{base} · {next}"),
+                    None => base,
+                },
+            );
+        }
         RecordingPhase::Paused => {
-            return Some(format!("Paused · {}", format_elapsed(status.elapsed_ms)))
+            let base = format!("Paused · {}", format_elapsed(status.elapsed_ms));
+            return Some(
+                match next_recording_countdown(settings, status, upcoming, now_sys) {
+                    Some(next) => format!("{base} · {next}"),
+                    None => base,
+                },
+            );
         }
         RecordingPhase::Idle => {}
     }
@@ -235,8 +297,10 @@ pub fn tray_title<Tz: chrono::TimeZone>(
     {
         return None;
     }
-    let next = upcoming.first()?;
-    let now_sys = SystemTime::from(now.with_timezone(&chrono::Utc));
+    let transcribing_ref = transcribing.and_then(|job| job.event_ref.as_ref());
+    let next = upcoming.iter().find(|meeting| {
+        transcribing_ref.is_none_or(|done_ref| !same_event_ref(done_ref, &meeting.event_ref))
+    })?;
     let timing = if next.start <= now_sys && next.end > now_sys {
         let mins_left = next
             .end
@@ -725,12 +789,96 @@ pub struct TranscriptionProgress {
 pub struct AppNotifier {
     app: tauri::AppHandle,
     tray: std::sync::mpsc::Sender<TrayUpdate>,
+    notifications: Arc<NotificationCenter>,
 }
 
 impl AppNotifier {
     pub fn new(app: tauri::AppHandle) -> Self {
         let tray = TrayWorker::spawn(app.clone());
-        Self { app, tray }
+        let notif_app = app.clone();
+        let notifications = Arc::new(NotificationCenter::new(Arc::new(move |response| {
+            handle_notification_response(&notif_app, response);
+        })));
+        Self {
+            app,
+            tray,
+            notifications,
+        }
+    }
+}
+
+fn emit_tray_command(
+    app: &tauri::AppHandle,
+    command: TrayRequest,
+    recording_id: Option<String>,
+    start_request: Option<TrayStartRequest>,
+    meeting_event: Option<crate::models::ScheduleEvent>,
+) {
+    use tauri::Emitter;
+    let _ = app.emit(
+        "recording-tray-command",
+        TrayCommandEvent {
+            command,
+            recording_id,
+            start_request,
+            meeting_event,
+        },
+    );
+}
+
+fn handle_notification_response(app: &tauri::AppHandle, response: NotificationResponse) {
+    use tauri::Manager;
+    let Some(state) = app.try_state::<crate::AppState>() else {
+        return;
+    };
+    let runtime = &state.recording;
+    match response {
+        NotificationResponse::StartRecording { notification_id } => {
+            if start_shows_window(&runtime.settings()) {
+                crate::focus_main_window(app);
+            }
+            if let Some(offer) = runtime.take_start_notification(&notification_id) {
+                emit_tray_command(
+                    app,
+                    TrayRequest::StartOffer,
+                    None,
+                    Some(TrayStartRequest {
+                        event_ref: offer.event_ref,
+                        title: offer.title,
+                        attendees: offer.attendees,
+                    }),
+                    None,
+                );
+            } else {
+                emit_tray_command(app, TrayRequest::Start, None, None, None);
+            }
+        }
+        NotificationResponse::OpenMeeting { notification_id } => {
+            crate::focus_main_window(app);
+            let meeting_event = runtime
+                .peek_start_notification(&notification_id)
+                .and_then(|offer| offer.event_ref)
+                .and_then(|event_ref| state.database.resolve_note_event(&event_ref).ok().flatten());
+            if meeting_event.is_some() {
+                emit_tray_command(app, TrayRequest::OpenMeeting, None, None, meeting_event);
+            }
+        }
+        NotificationResponse::DismissStart { notification_id } => {
+            runtime.dismiss_start_offer(&notification_id);
+        }
+        NotificationResponse::StopRecording { recording_id } => {
+            if runtime.status().recording_id.as_deref() == Some(recording_id.as_str()) {
+                if let Err(error) = runtime.stop() {
+                    log::warn!(target: "recording", "notification stop: {error}");
+                }
+            }
+        }
+        NotificationResponse::KeepRecording { recording_id } => {
+            runtime.snooze_stop_nudge(&recording_id);
+        }
+        NotificationResponse::FocusApp => {
+            crate::focus_main_window(app);
+        }
     }
 }
 
@@ -787,6 +935,14 @@ impl RecordingNotifier for AppNotifier {
     fn models_changed(&self, statuses: &[TranscriptionModelStatus]) {
         use tauri::Emitter;
         let _ = self.app.emit("transcription-models-changed", statuses);
+    }
+
+    fn show_notification(&self, notification: &RecordingNotification) {
+        self.notifications.show(notification);
+    }
+
+    fn dismiss_notification(&self, notification_id: &str) {
+        self.notifications.dismiss(notification_id);
     }
 }
 
@@ -908,6 +1064,7 @@ impl TrayWorker {
         let next_title = tray_title(
             &update.status,
             &update.settings,
+            transcribing,
             &update.upcoming,
             local_now,
         );
@@ -1526,6 +1683,7 @@ mod tests {
         TrayTranscription {
             title: "Design Review".into(),
             percent,
+            event_ref: None,
         }
     }
 
@@ -1984,29 +2142,29 @@ mod tests {
 
         let defaults = RecordingSettings::default();
         assert_eq!(
-            tray_title(&idle(), &defaults, &active, now).as_deref(),
+            tray_title(&idle(), &defaults, None, &active, now).as_deref(),
             Some("Weekly Sync · 18m left")
         );
         assert_eq!(
-            tray_title(&idle(), &defaults, &soon, now).as_deref(),
+            tray_title(&idle(), &defaults, None, &soon, now).as_deref(),
             Some("Quarterly Planning… · in 12m")
         );
         assert_eq!(
-            tray_title(&idle(), &defaults, &in_90, now).as_deref(),
+            tray_title(&idle(), &defaults, None, &in_90, now).as_deref(),
             Some("Design Review · in 1h 30m")
         );
-        assert_eq!(tray_title(&idle(), &defaults, &far, now), None);
+        assert_eq!(tray_title(&idle(), &defaults, None, &far, now), None);
 
         let time_only = RecordingSettings {
             tray_next_meeting_title: TrayNextMeetingTitle::TimeOnly,
             ..Default::default()
         };
         assert_eq!(
-            tray_title(&idle(), &time_only, &soon, now).as_deref(),
+            tray_title(&idle(), &time_only, None, &soon, now).as_deref(),
             Some("in 12m")
         );
         assert_eq!(
-            tray_title(&idle(), &time_only, &active, now).as_deref(),
+            tray_title(&idle(), &time_only, None, &active, now).as_deref(),
             Some("18m left")
         );
 
@@ -2014,15 +2172,16 @@ mod tests {
             tray_next_meeting_title: TrayNextMeetingTitle::Off,
             ..Default::default()
         };
-        assert_eq!(tray_title(&idle(), &off, &active, now), None);
+        assert_eq!(tray_title(&idle(), &off, None, &active, now), None);
 
+        // Active recording with only the current active meeting shows only elapsed time.
         let live = recording(RecordingPhase::Recording, TrackRunState::Active);
         assert_eq!(
-            tray_title(&live, &defaults, &active, now).as_deref(),
+            tray_title(&live, &defaults, None, &active, now).as_deref(),
             Some("12:34")
         );
         assert_eq!(
-            tray_title(&live, &off, &active, now).as_deref(),
+            tray_title(&live, &off, None, &active, now).as_deref(),
             Some("12:34")
         );
         let tray_hidden_meetings = RecordingSettings {
@@ -2030,13 +2189,69 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            tray_title(&live, &tray_hidden_meetings, &active, now).as_deref(),
+            tray_title(&live, &tray_hidden_meetings, None, &active, now).as_deref(),
             Some("12:34")
         );
-        let paused = recording(RecordingPhase::Paused, TrackRunState::Active);
+
+        // Active recording + upcoming next meeting within window shows countdown alongside timer.
+        let active_and_soon = vec![active[0].clone(), soon[0].clone()];
         assert_eq!(
-            tray_title(&paused, &defaults, &active, now).as_deref(),
+            tray_title(&live, &defaults, None, &active_and_soon, now).as_deref(),
+            Some("12:34 · Quarterly… in 12m")
+        );
+        assert_eq!(
+            tray_title(&live, &time_only, None, &active_and_soon, now).as_deref(),
+            Some("12:34 · Next in 12m")
+        );
+        assert_eq!(
+            tray_title(&live, &off, None, &active_and_soon, now).as_deref(),
+            Some("12:34")
+        );
+        assert_eq!(
+            tray_title(&live, &tray_hidden_meetings, None, &active_and_soon, now).as_deref(),
+            Some("12:34")
+        );
+
+        // Still recording nudge takes precedence over next meeting during active recording.
+        let mut live_nudged = live.clone();
+        live_nudged.still_recording_nudge = true;
+        assert_eq!(
+            tray_title(&live_nudged, &defaults, None, &active_and_soon, now).as_deref(),
+            Some("12:34 · Stop?")
+        );
+
+        // Paused shows next meeting too, and suppresses Stop?.
+        let mut paused = recording(RecordingPhase::Paused, TrackRunState::Active);
+        paused.still_recording_nudge = true;
+        assert_eq!(
+            tray_title(&paused, &defaults, None, &active, now).as_deref(),
             Some("Paused · 12:34")
+        );
+        assert_eq!(
+            tray_title(&paused, &defaults, None, &active_and_soon, now).as_deref(),
+            Some("Paused · 12:34 · Quarterly… in 12m")
+        );
+
+        // Post-stop transcription skips the meeting just recorded (if stopped early) and shows the next one.
+        let transcribing_active = TrayTranscription {
+            title: "Weekly Sync".into(),
+            percent: 40,
+            event_ref: Some(active[0].event_ref.clone()),
+        };
+        assert_eq!(
+            tray_title(
+                &idle(),
+                &defaults,
+                Some(&transcribing_active),
+                &active_and_soon,
+                now
+            )
+            .as_deref(),
+            Some("Quarterly Planning… · in 12m")
+        );
+        assert_eq!(
+            tray_title(&idle(), &defaults, Some(&transcribing_active), &active, now),
+            None
         );
     }
 

@@ -15,7 +15,9 @@
 //! ([`super::transcribe::scheduler`]).
 
 use super::capture::{AudioInputDevice, CaptureBackend, SystemAudioSupport, Track};
-use super::offers::{self, MicActivityProbe, OfferEngine, OfferInput, TrayOffer};
+use super::offers::{
+    self, MicActivityProbe, OfferEngine, OfferInput, RecordingNotification, TrayOffer,
+};
 use super::retention;
 use super::segments;
 use super::settings::{RecordingSettings, TranscriptionModelChoice};
@@ -34,6 +36,7 @@ use crate::db::recordings::{MeetingRecording, RecordingState, TrayReview};
 use crate::db::Database;
 use crate::note_entities::NoteReference;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
@@ -61,6 +64,10 @@ pub trait RecordingNotifier: Send + Sync {
     fn transcription_progress(&self, recording_id: &str, percent: u8);
     /// A transcription model's state or download progress changed.
     fn models_changed(&self, statuses: &[TranscriptionModelStatus]);
+    /// Shows a native recording start or stop notification.
+    fn show_notification(&self, _notification: &RecordingNotification) {}
+    /// Dismisses a previously posted notification by ID.
+    fn dismiss_notification(&self, _notification_id: &str) {}
 }
 
 /// What transcription needs: the worker, cloud backend, power source, memory
@@ -142,11 +149,12 @@ pub struct RecordingRuntime {
     mic_probe: Arc<dyn MicActivityProbe>,
     offers: Mutex<OfferEngine>,
     current_offers: Mutex<Vec<TrayOffer>>,
+    pending_start_notifications: Mutex<HashMap<String, TrayOffer>>,
     cached_meetings: Mutex<Option<(SystemTime, Vec<OfferedMeeting>)>>,
     cached_upcoming: Mutex<Option<(SystemTime, Vec<TrayMeeting>)>>,
     last_upcoming_snapshot: Mutex<Vec<TrayMeeting>>,
     last_tray_minute: Mutex<Option<i64>>,
-    cached_event_end: Mutex<Option<(String, Option<SystemTime>)>>,
+    cached_event_meta: Mutex<Option<(String, Option<(Option<SystemTime>, Option<String>)>)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -237,11 +245,12 @@ impl RecordingRuntime {
             mic_probe,
             offers: Mutex::new(OfferEngine::default()),
             current_offers: Mutex::new(Vec::new()),
+            pending_start_notifications: Mutex::new(HashMap::new()),
             cached_meetings: Mutex::new(None),
             cached_upcoming: Mutex::new(None),
             last_upcoming_snapshot: Mutex::new(Vec::new()),
             last_tray_minute: Mutex::new(None),
-            cached_event_end: Mutex::new(None),
+            cached_event_meta: Mutex::new(None),
         }
     }
 
@@ -308,10 +317,16 @@ impl RecordingRuntime {
             }
         }
         let local_now = chrono::DateTime::<chrono::Local>::from(now);
-        let fresh = self
+        let fresh = match self
             .database
             .upcoming_tray_meetings(local_now, policy::MAX_TRAY_MEETINGS)
-            .unwrap_or_default();
+        {
+            Ok(meetings) => meetings,
+            Err(error) => {
+                log::warn!(target: "recording", "reading upcoming tray meetings: {error}");
+                return lock(&self.last_upcoming_snapshot).clone();
+            }
+        };
         *lock(&self.cached_upcoming) = Some((now, fresh.clone()));
         *lock(&self.last_upcoming_snapshot) = fresh.clone();
         fresh
@@ -357,7 +372,7 @@ impl RecordingRuntime {
 
     pub fn invalidate_calendar_offers(&self) {
         *lock(&self.cached_meetings) = None;
-        *lock(&self.cached_event_end) = None;
+        *lock(&self.cached_event_meta) = None;
         *lock(&self.cached_upcoming) = None;
         let offer_changed = self.evaluate_offers();
         let previous_upcoming = lock(&self.last_upcoming_snapshot).clone();
@@ -419,19 +434,58 @@ impl RecordingRuntime {
         fresh
     }
 
-    fn active_recording_end(
+    fn active_recording_meta(
         &self,
         recording_id: &str,
         event_ref: &NoteReference,
-    ) -> Option<SystemTime> {
-        if let Some((cached_id, end)) = lock(&self.cached_event_end).as_ref() {
+    ) -> (Option<SystemTime>, Option<String>) {
+        if let Some((cached_id, meta)) = lock(&self.cached_event_meta).as_ref() {
             if cached_id == recording_id {
-                return *end;
+                return meta.clone().unwrap_or((None, None));
             }
         }
-        let end = self.database.cached_event_end(event_ref).ok().flatten();
-        *lock(&self.cached_event_end) = Some((recording_id.to_string(), end));
-        end
+        let meta = self
+            .database
+            .cached_event_recording_meta(event_ref)
+            .ok()
+            .flatten();
+        *lock(&self.cached_event_meta) = Some((recording_id.to_string(), meta.clone()));
+        meta.unwrap_or((None, None))
+    }
+
+    pub fn peek_start_notification(&self, notification_id: &str) -> Option<TrayOffer> {
+        lock(&self.pending_start_notifications)
+            .get(notification_id)
+            .cloned()
+    }
+
+    pub fn take_start_notification(&self, notification_id: &str) -> Option<TrayOffer> {
+        let offer = lock(&self.pending_start_notifications).remove(notification_id);
+        self.notifier.dismiss_notification(notification_id);
+        offer
+    }
+
+    pub fn dismiss_start_offer(&self, notification_id: &str) {
+        lock(&self.offers).dismiss_start_offer(notification_id);
+        lock(&self.pending_start_notifications).remove(notification_id);
+        self.notifier.dismiss_notification(notification_id);
+        self.evaluate_offers();
+        self.refresh_tray_now();
+    }
+
+    pub fn snooze_stop_nudge(&self, recording_id: &str) {
+        let now = self.clock.now();
+        lock(&self.offers).snooze_stop_nudge(recording_id, now);
+        let matches = {
+            let service = lock(&self.service);
+            service.status().recording_id.as_deref() == Some(recording_id)
+        };
+        if matches {
+            lock(&self.service).set_still_recording_nudge(false);
+            self.notifier
+                .dismiss_notification(&format!("stop:{recording_id}"));
+            self.publish();
+        }
     }
 
     /// Evaluates active conferencing/calendar offers and post-call silence nudges.
@@ -449,27 +503,38 @@ impl RecordingRuntime {
                 settings: &settings,
                 phase: RecordingPhase::Idle,
                 recording_id: None,
+                recording_title: None,
+                recording_join_provider: None,
                 scheduled_meetings: &[],
                 recording_event_end: None,
                 both_tracks_silent_for: Duration::ZERO,
+                system_track_silent_for: Duration::ZERO,
                 mic: &empty_mic,
             });
-            let _ = outcome;
             lock(&self.service).set_still_recording_nudge(false);
-            let mut current = lock(&self.current_offers);
-            let had_offers = !current.is_empty();
-            current.clear();
+            lock(&self.pending_start_notifications).clear();
+            let had_offers = {
+                let mut current = lock(&self.current_offers);
+                let had = !current.is_empty();
+                current.clear();
+                had
+            };
+            for id in outcome.dismiss_notifications {
+                self.notifier.dismiss_notification(&id);
+            }
             return had_offers;
         }
 
-        let (phase, recording_id, event_ref, silent_for) = {
+        let (phase, recording_id, recording_title, event_ref, both_silent_for, system_silent_for) = {
             let service = lock(&self.service);
             let status = service.status();
             (
                 status.state,
                 status.recording_id,
+                status.title,
                 status.event_ref,
                 service.both_tracks_silent_for(),
+                service.system_track_silent_for(),
             )
         };
         let scheduled = if phase == RecordingPhase::Idle {
@@ -477,29 +542,68 @@ impl RecordingRuntime {
         } else {
             Vec::new()
         };
-        let recording_event_end = match (recording_id.as_deref(), event_ref.as_ref()) {
-            (Some(id), Some(ref_val)) if phase != RecordingPhase::Idle => {
-                self.active_recording_end(id, ref_val)
-            }
-            _ => None,
-        };
+        let (recording_event_end, recording_join_provider) =
+            match (recording_id.as_deref(), event_ref.as_ref()) {
+                (Some(id), Some(ref_val)) if phase != RecordingPhase::Idle => {
+                    self.active_recording_meta(id, ref_val)
+                }
+                _ => (None, None),
+            };
         let mic = self.mic_probe.snapshot();
         let outcome = lock(&self.offers).evaluate(OfferInput {
             now,
             settings: &settings,
             phase,
             recording_id: recording_id.as_deref(),
+            recording_title: recording_title.as_deref(),
+            recording_join_provider: recording_join_provider.as_deref(),
             scheduled_meetings: &scheduled,
             recording_event_end,
-            both_tracks_silent_for: silent_for,
+            both_tracks_silent_for: both_silent_for,
+            system_track_silent_for: system_silent_for,
             mic: &mic,
         });
         if phase != RecordingPhase::Idle {
             lock(&self.service).set_still_recording_nudge(outcome.still_recording_nudge);
         }
-        let mut current = lock(&self.current_offers);
-        let changed = *current != outcome.offers;
-        *current = outcome.offers;
+        {
+            let mut pending = lock(&self.pending_start_notifications);
+            for id in &outcome.dismiss_notifications {
+                pending.remove(id);
+            }
+            for notification in &outcome.notify {
+                if let RecordingNotification::OfferStart {
+                    notification_id,
+                    event_ref,
+                    title,
+                    attendees,
+                    ..
+                } = notification
+                {
+                    pending.insert(
+                        notification_id.clone(),
+                        TrayOffer {
+                            event_ref: event_ref.clone(),
+                            title: title.clone(),
+                            attendees: attendees.clone(),
+                            badged: true,
+                        },
+                    );
+                }
+            }
+        }
+        let changed = {
+            let mut current = lock(&self.current_offers);
+            let changed = *current != outcome.offers;
+            *current = outcome.offers;
+            changed
+        };
+        for id in outcome.dismiss_notifications {
+            self.notifier.dismiss_notification(&id);
+        }
+        for notification in outcome.notify {
+            self.notifier.show_notification(&notification);
+        }
         changed
     }
 
@@ -526,11 +630,18 @@ impl RecordingRuntime {
             return Err(super::capture::UNSUPPORTED_MESSAGE.into());
         }
         let microphone_uid = self.settings().microphone_device_uid;
+        let event_ref_for_mark = event_ref.clone();
         let (result, failed) = {
             let mut service = lock(&self.service);
             let result = service.start_with_options(event_ref, title, microphone_uid, attendees);
             (result, service.take_failed_start())
         };
+        if result.is_ok() {
+            if let Some(ref ref_val) = event_ref_for_mark {
+                lock(&self.offers).mark_event_recorded(ref_val, None);
+            }
+            self.evaluate_offers();
+        }
         let created = result.as_ref().ok().and_then(|s| s.recording_id.clone());
         if let Some(id) = created.or(failed) {
             self.notifier.recordings_changed(&id);
@@ -541,18 +652,27 @@ impl RecordingRuntime {
 
     pub fn pause(&self) -> Result<RecordingStatus, String> {
         let result = lock(&self.service).pause();
+        if result.is_ok() {
+            self.evaluate_offers();
+        }
         self.publish();
         result
     }
 
     pub fn resume(&self) -> Result<RecordingStatus, String> {
         let result = lock(&self.service).resume();
+        if result.is_ok() {
+            self.evaluate_offers();
+        }
         self.publish();
         result
     }
 
     pub fn stop(&self) -> Result<RecordingStatus, String> {
         let result = lock(&self.service).stop();
+        if result.is_ok() {
+            self.evaluate_offers();
+        }
         self.publish();
         // The stopped recording, or what it was waiting behind, can go on.
         self.scheduler.wake();
@@ -573,6 +693,7 @@ impl RecordingRuntime {
     pub fn stop_for_sleep(&self) {
         if self.is_active() {
             lock(&self.service).stop_for_sleep();
+            self.evaluate_offers();
             self.publish();
             self.scheduler.wake();
         }
@@ -1237,6 +1358,8 @@ mod tests {
         State(RecordingPhase),
         Changed(String),
         Tray(RecordingPhase, bool),
+        Notify(RecordingNotification),
+        Dismiss(String),
     }
 
     #[derive(Default)]
@@ -1269,6 +1392,18 @@ mod tests {
         }
         fn transcription_progress(&self, _: &str, _: u8) {}
         fn models_changed(&self, _: &[TranscriptionModelStatus]) {}
+        fn show_notification(&self, notification: &RecordingNotification) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(Call::Notify(notification.clone()));
+        }
+        fn dismiss_notification(&self, notification_id: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(Call::Dismiss(notification_id.into()));
+        }
     }
 
     impl Recorder {
@@ -1781,7 +1916,10 @@ mod tests {
                 pid: 4242,
                 bundle_id: Some("us.zoom.xos".into()),
                 name: Some("zoom.us".into()),
+                running_input: true,
+                running_output: false,
             }],
+            running_conferencing_apps: vec!["us.zoom.xos".into()],
         })));
         let h = Harness::with_backend_and_probe(FakeBackend::new(), probe.clone());
         h.runtime
@@ -2098,5 +2236,128 @@ mod tests {
             .unwrap();
         assert!(!h.runtime.hide_on_close());
         assert_eq!(h.runtime.upcoming_meeting(0), None);
+    }
+
+    #[test]
+    fn calendar_start_notification_dismisses_on_start_and_stop_signals_notify_and_snooze() {
+        let probe = Arc::new(FakeProbe(
+            Mutex::new(offers::MicActivitySnapshot::default()),
+        ));
+        let h = Harness::with_backend_and_probe(FakeBackend::new(), probe.clone());
+        h.database
+            .adopt_calendar_account("you@example.com")
+            .unwrap();
+        h.runtime
+            .set_settings(RecordingSettings {
+                record_meetings: true,
+                offer_to_record: true,
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Meeting starts at 10:00:00Z (same as Harness initial clock) and ends at 10:30:00Z.
+        let event: crate::models::ScheduleEvent = serde_json::from_value(serde_json::json!({
+            "id": "m-zoom",
+            "seriesId": null,
+            "accountId": "you@example.com",
+            "calendarId": "work",
+            "title": "Zoom Sync",
+            "start": "2026-11-27T10:00:00Z",
+            "end": "2026-11-27T10:30:00Z",
+            "allDay": false,
+            "attendees": ["ann@example.org"],
+            "attendeeResponses": {},
+            "responseStatus": "accepted",
+            "canRespond": true,
+            "canEdit": false,
+            "conferenceUrl": "https://zoom.us/j/123456"
+        }))
+        .unwrap();
+        h.database
+            .cache_note_events("you@example.com", &[], "", "", &[event])
+            .unwrap();
+        h.calls.take();
+
+        // Invalidating calendar cache evaluates offers and triggers a single OfferStart notification.
+        h.runtime.invalidate_calendar_offers();
+        let calls = h.calls.take();
+        let start_notif_id = calls
+            .iter()
+            .find_map(|call| match call {
+                Call::Notify(RecordingNotification::OfferStart {
+                    notification_id,
+                    title,
+                    is_scheduled,
+                    ..
+                }) => {
+                    assert_eq!(title, "Zoom Sync");
+                    assert!(*is_scheduled);
+                    Some(notification_id.clone())
+                }
+                _ => None,
+            })
+            .expect("expected OfferStart notification");
+        let peeked = h
+            .runtime
+            .peek_start_notification(&start_notif_id)
+            .expect("start offer stored");
+        let event_ref = peeked.event_ref.clone().expect("event_ref");
+
+        // Starting the recording dismisses the start notification and marks event recorded.
+        let started = h
+            .runtime
+            .start_meeting(Some(event_ref), &peeked.title, &peeked.attendees)
+            .unwrap();
+        let rec_id = started.recording_id.unwrap();
+        let after_start = h.calls.take();
+        assert!(after_start.contains(&Call::Dismiss(start_notif_id.clone())));
+
+        // Muted Zoom client was running, then exits; system audio goes silent past scheduled end.
+        probe.set(offers::MicActivitySnapshot {
+            mic_running: false,
+            processes: Vec::new(),
+            running_conferencing_apps: vec!["us.zoom.xos".into()],
+        });
+        h.runtime.tick();
+        assert!(!h.runtime.status().still_recording_nudge);
+
+        probe.set(offers::MicActivitySnapshot::default());
+        h.backend.emit_frames_with_peak(Track::System, 16_000, 0.05);
+        h.runtime.tick();
+        h.backend
+            .emit_frames_with_peak(Track::System, 16_000, 0.001);
+        h.backend.emit_frames_with_peak(Track::Mic, 16_000, 0.05);
+        h.runtime.tick();
+
+        h.advance(Duration::from_secs(30 * 60));
+        h.backend
+            .emit_frames_with_peak(Track::System, 16_000, 0.001);
+        h.backend.emit_frames_with_peak(Track::Mic, 16_000, 0.05);
+        h.calls.take();
+        h.runtime.tick();
+        assert!(h.runtime.status().still_recording_nudge);
+        let stop_calls = h.calls.take();
+        assert!(stop_calls.iter().any(|call| matches!(
+            call,
+            Call::Notify(RecordingNotification::OfferStop { recording_id, .. }) if recording_id == &rec_id
+        )));
+
+        // Keep Recording snoozes the nudge and dismisses the stop notification.
+        h.runtime.snooze_stop_nudge(&rec_id);
+        assert!(!h.runtime.status().still_recording_nudge);
+        assert!(h
+            .calls
+            .take()
+            .contains(&Call::Dismiss(format!("stop:{rec_id}"))));
+
+        // Stopping does NOT re-notify for the same already-recorded meeting.
+        h.runtime.stop().unwrap();
+        h.calls.take();
+        h.runtime.tick();
+        assert!(!h
+            .calls
+            .take()
+            .iter()
+            .any(|call| matches!(call, Call::Notify(_))));
     }
 }

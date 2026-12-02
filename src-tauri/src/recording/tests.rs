@@ -714,3 +714,66 @@ fn device_change_records_headphones_state_unless_any_output_used_speakers() {
         "stay false once speakers were used"
     );
 }
+
+#[test]
+fn system_track_silence_tracks_independently_of_mic_noise_and_requires_nonzero_audio() {
+    let mut h = Harness::new();
+    h.started();
+
+    // System track with only digital zeros never starts system-silence timer.
+    h.backend.emit_frames_with_peak(Track::System, 16_000, 0.0);
+    h.service.tick();
+    h.advance_secs(60);
+    h.backend.emit_frames_with_peak(Track::System, 16_000, 0.0);
+    h.service.tick();
+    assert_eq!(h.service.system_track_silent_for(), Duration::ZERO);
+
+    // Once system audio has delivered nonzero audio and then drops below signal threshold,
+    // system_track_silent_for advances even while mic hears room noise.
+    h.backend.emit_frames_with_peak(Track::System, 16_000, 0.05);
+    h.service.tick();
+    assert_eq!(h.service.system_track_silent_for(), Duration::ZERO);
+
+    h.backend
+        .emit_frames_with_peak(Track::System, 16_000, 0.001);
+    h.backend.emit_frames_with_peak(Track::Mic, 16_000, 0.05);
+    h.service.tick();
+    assert_eq!(h.service.system_track_silent_for(), Duration::ZERO);
+
+    h.advance_secs(45);
+    h.backend
+        .emit_frames_with_peak(Track::System, 16_000, 0.001);
+    h.backend.emit_frames_with_peak(Track::Mic, 16_000, 0.05);
+    h.service.tick();
+    assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(45));
+    assert_eq!(h.service.both_tracks_silent_for(), Duration::ZERO);
+
+    // Pause clears system silence timer; system audio signal clears nudge & timer.
+    h.service.set_still_recording_nudge(true);
+    h.service.pause().unwrap();
+    assert_eq!(h.service.system_track_silent_for(), Duration::ZERO);
+    h.service.resume().unwrap();
+
+    h.backend
+        .emit_frames_with_peak(Track::System, 16_000, 0.001);
+    h.service.tick();
+    h.advance_secs(90);
+    h.backend
+        .emit_frames_with_peak(Track::System, 16_000, 0.001);
+    h.service.tick();
+    assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(90));
+    h.service.set_still_recording_nudge(true);
+
+    // Mic noise alone does not clear nudge or system silence; system speech clears both.
+    h.backend
+        .emit_frames_with_peak(Track::System, 16_000, 0.001);
+    h.backend.emit_frames_with_peak(Track::Mic, 16_000, 0.05);
+    h.service.tick();
+    assert!(h.service.status().still_recording_nudge);
+    assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(90));
+
+    h.backend.emit_frames_with_peak(Track::System, 16_000, 0.05);
+    h.service.tick();
+    assert!(!h.service.status().still_recording_nudge);
+    assert_eq!(h.service.system_track_silent_for(), Duration::ZERO);
+}

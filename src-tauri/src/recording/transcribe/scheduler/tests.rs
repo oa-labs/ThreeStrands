@@ -491,7 +491,8 @@ fn a_recorded_recording_is_transcribed_with_progress_and_events() {
     assert_eq!(progress, [40, 80, 100]);
     assert!(calls.contains(&Call::Tray(Some(TrayTranscription {
         title: "Weekly Sync".into(),
-        percent: 40
+        percent: 40,
+        event_ref: None,
     }))));
     assert_eq!(
         calls.last(),
@@ -1023,7 +1024,8 @@ fn the_progress_after_stop_counts_what_was_done_during_the_recording() {
     assert!(calls.contains(&Call::Changed(id.clone())));
     assert!(calls.contains(&Call::Tray(Some(TrayTranscription {
         title: "Standup".into(),
-        percent: 93
+        percent: 93,
+        event_ref: None,
     }))));
     h.run();
     assert_eq!(h.state(&id), RecordingState::Transcribed);
@@ -1862,7 +1864,8 @@ fn batches_give_the_transcript_and_percentages_of_one_worker() {
     let calls = h.calls.take();
     assert!(calls.contains(&Call::Tray(Some(TrayTranscription {
         title: "Weekly Sync".into(),
-        percent: 88
+        percent: 88,
+        event_ref: None,
     }))));
     let progress: Vec<u8> = calls
         .iter()

@@ -576,6 +576,8 @@ pub struct OfferedMeeting {
     pub attendees: Vec<String>,
     pub start: std::time::SystemTime,
     pub end: std::time::SystemTime,
+    pub is_meeting: bool,
+    pub join_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -684,6 +686,7 @@ impl Database {
         })
     }
 
+    #[cfg(test)]
     pub fn cached_event_end(
         &self,
         reference: &NoteReference,
@@ -697,6 +700,26 @@ impl Database {
         Ok(end)
     }
 
+    /// Returns `(scheduled_end, join_provider)` for a cached calendar event reference.
+    pub fn cached_event_recording_meta(
+        &self,
+        reference: &NoteReference,
+    ) -> DbResult<Option<(Option<std::time::SystemTime>, Option<String>)>> {
+        let Some(event) = self.resolve_note_event(reference)? else {
+            return Ok(None);
+        };
+        let end = chrono::DateTime::parse_from_rfc3339(&event.end)
+            .ok()
+            .map(std::time::SystemTime::from);
+        let join_provider = crate::recording::meeting_links::extract_join_link(
+            event.conference_url.as_deref(),
+            event.location.as_deref(),
+            event.description.as_deref(),
+        )
+        .and_then(|link| link.provider.map(str::to_string));
+        Ok(Some((end, join_provider)))
+    }
+
     /// All timed, undeclined meetings under way at `now` or starting within
     /// `lead` in any connected calendar account, ordered with in-progress
     /// meetings before upcoming ones.
@@ -705,7 +728,7 @@ impl Database {
         now: std::time::SystemTime,
         lead: std::time::Duration,
     ) -> DbResult<Vec<OfferedMeeting>> {
-        let bodies = self.with_connection(|c| {
+        let bodies = self.with_read_connection(|c| {
             let mut q = c.prepare(
                 "SELECT body FROM note_event_cache WHERE EXISTS(SELECT 1 FROM calendar_accounts WHERE email=account AND status='connected')",
             )?;
@@ -740,12 +763,21 @@ impl Database {
             if now >= end || horizon < start {
                 continue;
             }
+            let join_link = crate::recording::meeting_links::extract_join_link(
+                event.conference_url.as_deref(),
+                event.location.as_deref(),
+                event.description.as_deref(),
+            );
+            let is_meeting = is_meeting_event(&event, join_link.as_ref());
+            let join_provider = join_link.and_then(|link| link.provider.map(str::to_string));
             meetings.push(OfferedMeeting {
                 event_ref: event_reference_for(&event),
                 title: event.title,
                 attendees: event.attendees,
                 start,
                 end,
+                is_meeting,
+                join_provider,
             });
         }
         meetings.sort_by(|a, b| {
@@ -774,7 +806,7 @@ impl Database {
         now: chrono::DateTime<Tz>,
         max_today: usize,
     ) -> DbResult<Vec<TrayMeeting>> {
-        let bodies = self.with_connection(|c| {
+        let bodies = self.with_read_connection(|c| {
             let mut q = c.prepare(
                 "SELECT body FROM note_event_cache WHERE EXISTS(SELECT 1 FROM calendar_accounts WHERE email=account AND status='connected')",
             )?;

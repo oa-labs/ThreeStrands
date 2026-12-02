@@ -12,6 +12,7 @@
 pub mod capture;
 pub mod files;
 pub mod meeting_links;
+pub mod notifications;
 pub mod offers;
 pub mod permissions;
 pub mod policy;
@@ -161,6 +162,7 @@ struct Active {
     mic_speech_secs_while_tap_zero: u64,
     system_audio_silent_warning: bool,
     both_tracks_silent_since: Option<SystemTime>,
+    system_track_silent_since: Option<SystemTime>,
     still_recording_nudge: bool,
 }
 
@@ -322,6 +324,7 @@ impl RecordingService {
             mic_speech_secs_while_tap_zero: 0,
             system_audio_silent_warning: false,
             both_tracks_silent_since: None,
+            system_track_silent_since: None,
             still_recording_nudge: false,
         });
         Ok(self.status())
@@ -343,6 +346,7 @@ impl RecordingService {
         }
         active.paused_since = Some(now);
         active.both_tracks_silent_since = None;
+        active.system_track_silent_since = None;
         active.still_recording_nudge = false;
         for run in active.tracks.values_mut() {
             run.signal_active = false;
@@ -365,6 +369,7 @@ impl RecordingService {
             .ok_or("The recording isn't paused.")?;
         active.paused_total += now.duration_since(since).unwrap_or_default();
         active.both_tracks_silent_since = None;
+        active.system_track_silent_since = None;
         active.still_recording_nudge = false;
         for run in active.tracks.values_mut() {
             // Silence while paused is not a stall.
@@ -471,7 +476,10 @@ impl RecordingService {
                     run.signal_active = peak >= policy::SIGNAL_ACTIVE_PEAK;
                     if run.signal_active {
                         active.both_tracks_silent_since = None;
-                        active.still_recording_nudge = false;
+                        if track == Track::System {
+                            active.system_track_silent_since = None;
+                            active.still_recording_nudge = false;
+                        }
                     }
                     if peak > 0.0 {
                         run.ever_nonzero_audio = true;
@@ -580,6 +588,7 @@ impl RecordingService {
         if let Some(active) = self.active.as_mut() {
             if active.paused_since.is_some() {
                 active.both_tracks_silent_since = None;
+                active.system_track_silent_since = None;
                 active.still_recording_nudge = false;
             } else {
                 let any_signal = active
@@ -588,9 +597,18 @@ impl RecordingService {
                     .any(|run| matches!(run.state, RunState::Active) && run.signal_active);
                 if any_signal {
                     active.both_tracks_silent_since = None;
-                    active.still_recording_nudge = false;
                 } else {
                     active.both_tracks_silent_since.get_or_insert(now);
+                }
+                let system_silent = active.tracks.get(&Track::System).is_some_and(|run| {
+                    matches!(run.state, RunState::Active)
+                        && run.ever_nonzero_audio
+                        && !run.signal_active
+                });
+                if system_silent {
+                    active.system_track_silent_since.get_or_insert(now);
+                } else {
+                    active.system_track_silent_since = None;
                 }
             }
         }
@@ -600,6 +618,15 @@ impl RecordingService {
         self.active
             .as_ref()
             .and_then(|a| a.both_tracks_silent_since)
+            .map_or(Duration::ZERO, |since| {
+                self.clock.now().duration_since(since).unwrap_or_default()
+            })
+    }
+
+    pub fn system_track_silent_for(&self) -> Duration {
+        self.active
+            .as_ref()
+            .and_then(|a| a.system_track_silent_since)
             .map_or(Duration::ZERO, |since| {
                 self.clock.now().duration_since(since).unwrap_or_default()
             })

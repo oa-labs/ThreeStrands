@@ -52,6 +52,7 @@ use super::power::PowerSource;
 use super::protocol::{HeldAudio, TranscriptLine, WorkerEngine};
 use super::{JobConfig, JobError, StopCheck, Transcriber, TranscriptionSession, ENGINE};
 use crate::db::recordings::{RecordingState, TranscriptRow};
+use crate::note_entities::NoteReference;
 use crate::recording::capture::Track;
 use crate::recording::policy;
 use crate::recording::runtime::RecordingRuntime;
@@ -67,6 +68,7 @@ use std::time::{Duration, Instant};
 pub struct CurrentJob {
     pub recording_id: String,
     pub title: String,
+    pub event_ref: Option<NoteReference>,
     pub model: TranscriptionModelChoice,
     /// Whole percent of audio done, once the recording has stopped and the
     /// job is running; `None` while it is still being recorded or waits.
@@ -78,6 +80,7 @@ pub struct CurrentJob {
 pub struct TrayTranscription {
     pub title: String,
     pub percent: u8,
+    pub event_ref: Option<NoteReference>,
 }
 
 /// What a job's worker checks while the parent waits on it.
@@ -291,6 +294,7 @@ impl Scheduler {
             job.percent.map(|percent| TrayTranscription {
                 title: job.title,
                 percent,
+                event_ref: job.event_ref,
             })
         })
     }
@@ -568,12 +572,12 @@ impl RecordingRuntime {
             return None;
         }
         let live = Some(&row.id) == active.as_ref();
-        let title = self
+        let (title, event_ref) = self
             .database
             .recording(&row.id)
             .ok()
             .flatten()
-            .map(|r| r.title)
+            .map(|r| (r.title, r.event_ref))
             .unwrap_or_default();
         let attendees = self
             .database
@@ -631,6 +635,7 @@ impl RecordingRuntime {
             CurrentJob {
                 recording_id: row.id.clone(),
                 title,
+                event_ref,
                 model,
                 percent: None,
             },

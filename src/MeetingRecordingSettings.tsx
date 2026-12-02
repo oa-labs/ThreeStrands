@@ -384,7 +384,7 @@ export function MeetingRecordingSettings({ capabilities }: { capabilities: Recor
           onChange={(event) => void change({ offerToRecord: event.target.checked })} />
       </label>
       <p className="settings-hint" id={ids.offer}>
-        Offers the current or upcoming meeting in the menu bar and shows a badge when a conferencing app or meeting in a browser uses your microphone. Never starts or stops a recording on its own.
+        Offers to start recording in the menu bar and via macOS notifications when a scheduled meeting begins or a conferencing app uses your microphone, and prompts you to stop when a call ends or goes silent past its scheduled end. Never starts or stops a recording on its own.
       </p>
 
       <label className="settings-switch">

@@ -6,7 +6,7 @@
 //! user chooses to download a model, and each download is checked against its
 //! pinned size and SHA-256 before it is used.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -98,6 +98,8 @@ pub const MAX_TRAY_OFFERS: usize = 6;
 pub const TRAY_TITLE_WINDOW: Duration = Duration::from_secs(2 * 60 * 60);
 /// Maximum characters for a meeting title in the macOS menu bar text.
 pub const TRAY_TITLE_MAX_CHARS: usize = 22;
+/// Maximum characters for an upcoming meeting title shown beside an active recording timer.
+pub const TRAY_RECORDING_TITLE_MAX_CHARS: usize = 16;
 /// How often background calendar sync refreshes cached events for the menu bar.
 pub const TRAY_CALENDAR_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// Silence across both tracks after a conferencing app releases the mic before
@@ -105,6 +107,17 @@ pub const TRAY_CALENDAR_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60
 pub const STILL_RECORDING_SILENCE: Duration = Duration::from_secs(3 * 60);
 /// Shorter silence threshold once the recorded meeting's scheduled end passes.
 pub const STILL_RECORDING_PAST_END_SILENCE: Duration = Duration::from_secs(30);
+/// System-audio silence after call audio ends (or call client exits) before
+/// offering to stop, even if ambient microphone noise continues.
+pub const STILL_RECORDING_SYSTEM_SILENCE: Duration = Duration::from_secs(90);
+/// System-audio silence past a meeting's scheduled end even if the call app/tab stayed open.
+pub const STILL_RECORDING_PAST_END_OVERDUE_SYSTEM_SILENCE: Duration = Duration::from_secs(2 * 60);
+/// Snooze duration after the user chooses Keep Recording on a stop offer.
+pub const STILL_RECORDING_DISMISS_SNOOZE: Duration = Duration::from_secs(10 * 60);
+/// Window after a scheduled meeting's start during which a proactive start notification fires.
+pub const START_OFFER_NOTIFY_GRACE: Duration = Duration::from_secs(5 * 60);
+/// Cooldown before notifying again for an unscheduled conferencing call of the same app.
+pub const UNSCHEDULED_OFFER_NOTIFY_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 
 /// Known conferencing apps that trigger tray recording offers (bundle id, display name).
 pub const CONFERENCING_APPS: &[(&str, &str)] = &[
@@ -238,6 +251,29 @@ pub fn still_recording_silence_reached(silent_for: Duration, past_event_end: boo
         STILL_RECORDING_SILENCE
     };
     silent_for >= threshold
+}
+
+pub fn start_offer_notify_window_open(now: SystemTime, start: SystemTime, end: SystemTime) -> bool {
+    now >= start
+        && now < end
+        && now.duration_since(start).unwrap_or_default() <= START_OFFER_NOTIFY_GRACE
+}
+
+pub fn still_recording_system_silence_reached(
+    system_silent_for: Duration,
+    past_event_end: bool,
+    call_ended: bool,
+) -> bool {
+    match (call_ended, past_event_end) {
+        (true, true) => system_silent_for >= STILL_RECORDING_PAST_END_SILENCE,
+        (true, false) => system_silent_for >= STILL_RECORDING_SYSTEM_SILENCE,
+        (false, true) => system_silent_for >= STILL_RECORDING_PAST_END_OVERDUE_SYSTEM_SILENCE,
+        (false, false) => false,
+    }
+}
+
+pub fn stop_nudge_snoozed(since_dismiss: Duration) -> bool {
+    since_dismiss < STILL_RECORDING_DISMISS_SNOOZE
 }
 
 /// Voice activity detection (transcription stage): probability at which
@@ -910,6 +946,66 @@ mod tests {
             STILL_RECORDING_PAST_END_SILENCE,
             true
         ));
+
+        // System-audio silence matrix (below, at, and above thresholds).
+        assert!(!still_recording_system_silence_reached(
+            STILL_RECORDING_PAST_END_OVERDUE_SYSTEM_SILENCE + ms,
+            false,
+            false
+        ));
+        assert!(!still_recording_system_silence_reached(
+            STILL_RECORDING_SYSTEM_SILENCE - ms,
+            false,
+            true
+        ));
+        assert!(still_recording_system_silence_reached(
+            STILL_RECORDING_SYSTEM_SILENCE,
+            false,
+            true
+        ));
+        assert!(!still_recording_system_silence_reached(
+            STILL_RECORDING_PAST_END_SILENCE - ms,
+            true,
+            true
+        ));
+        assert!(still_recording_system_silence_reached(
+            STILL_RECORDING_PAST_END_SILENCE,
+            true,
+            true
+        ));
+        assert!(!still_recording_system_silence_reached(
+            STILL_RECORDING_PAST_END_OVERDUE_SYSTEM_SILENCE - ms,
+            true,
+            false
+        ));
+        assert!(still_recording_system_silence_reached(
+            STILL_RECORDING_PAST_END_OVERDUE_SYSTEM_SILENCE,
+            true,
+            false
+        ));
+
+        // Start notification grace window and stop-nudge snooze.
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let end = start + Duration::from_secs(1800);
+        assert!(!start_offer_notify_window_open(start - ms, start, end));
+        assert!(start_offer_notify_window_open(start, start, end));
+        assert!(start_offer_notify_window_open(
+            start + START_OFFER_NOTIFY_GRACE,
+            start,
+            end
+        ));
+        assert!(!start_offer_notify_window_open(
+            start + START_OFFER_NOTIFY_GRACE + ms,
+            start,
+            end
+        ));
+        assert!(!start_offer_notify_window_open(end, start, end));
+        let short_end = start + Duration::from_secs(60);
+        assert!(!start_offer_notify_window_open(short_end, start, short_end));
+
+        assert!(stop_nudge_snoozed(STILL_RECORDING_DISMISS_SNOOZE - ms));
+        assert!(!stop_nudge_snoozed(STILL_RECORDING_DISMISS_SNOOZE));
+        assert!(!stop_nudge_snoozed(STILL_RECORDING_DISMISS_SNOOZE + ms));
     }
 
     #[test]

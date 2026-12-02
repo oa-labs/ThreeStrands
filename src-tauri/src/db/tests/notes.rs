@@ -2846,6 +2846,70 @@ fn active_or_upcoming_meeting_and_cached_event_end_respect_lead_status_and_kind(
             Utc.with_ymd_and_hms(2026, 11, 27, 15, 40, 0).unwrap()
         ))
     );
+    assert!(next[0].is_meeting);
+    assert_eq!(next[0].join_provider, None);
+
+    // Solo event without attendees or join link has is_meeting = false;
+    // solo event with join link has is_meeting = true and join_provider populated.
+    let solo_plain: crate::models::ScheduleEvent = serde_json::from_value(serde_json::json!({
+        "id": "solo-plain",
+        "seriesId": null,
+        "accountId": "you@example.com",
+        "calendarId": "work",
+        "title": "Deep Work",
+        "start": "2026-11-27T16:00:00Z",
+        "end": "2026-11-27T16:30:00Z",
+        "allDay": false,
+        "attendees": [],
+        "attendeeResponses": {},
+        "responseStatus": "accepted",
+        "canRespond": false,
+        "canEdit": true,
+    }))
+    .unwrap();
+    let solo_zoom: crate::models::ScheduleEvent = serde_json::from_value(serde_json::json!({
+        "id": "solo-zoom-offer",
+        "seriesId": null,
+        "accountId": "you@example.com",
+        "calendarId": "work",
+        "title": "Webinar",
+        "start": "2026-11-27T16:00:00Z",
+        "end": "2026-11-27T16:30:00Z",
+        "allDay": false,
+        "attendees": [],
+        "attendeeResponses": {},
+        "responseStatus": "accepted",
+        "canRespond": false,
+        "canEdit": true,
+        "conferenceUrl": "https://zoom.us/j/999888"
+    }))
+    .unwrap();
+    db.cache_note_events("you@example.com", &[], "", "", &[solo_plain, solo_zoom])
+        .unwrap();
+    let at_1605 = SystemTime::from(Utc.with_ymd_and_hms(2026, 11, 27, 16, 5, 0).unwrap());
+    let offered = db.active_or_upcoming_meetings(at_1605, lead).unwrap();
+    let plain_offer = offered
+        .iter()
+        .find(|m| m.event_ref.id == "solo-plain")
+        .unwrap();
+    assert!(!plain_offer.is_meeting);
+    assert_eq!(plain_offer.join_provider, None);
+    let zoom_offer = offered
+        .iter()
+        .find(|m| m.event_ref.id == "solo-zoom-offer")
+        .unwrap();
+    assert!(zoom_offer.is_meeting);
+    assert_eq!(zoom_offer.join_provider.as_deref(), Some("Zoom"));
+    assert_eq!(
+        db.cached_event_recording_meta(&zoom_offer.event_ref)
+            .unwrap(),
+        Some((
+            Some(SystemTime::from(
+                Utc.with_ymd_and_hms(2026, 11, 27, 16, 30, 0).unwrap()
+            )),
+            Some("Zoom".into())
+        ))
+    );
 }
 
 #[test]
