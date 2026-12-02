@@ -616,13 +616,12 @@ function TodayLayout({
   const taskResolution = (task: Pick<ThreadTask, "id" | "title" | "accountId">) => ({ addition: { kind: "link" as const, reference: taskReference(task.id), label: task.title }, block: { title: task.title, sourceTaskId: task.id, accountId: task.accountId, sourcePlanKey: planItemKey(taskReference(task.id)) }, title: task.title });
   const completingEmails = useRef(new Set<string>());
   const [busyEmails, setBusyEmails] = useState(new Set<string>());
-  const completeEmail = async (key: string, resolve: () => Promise<{ taskId: string } | null>) => {
+  const completeEmail = async (key: string, save: () => Promise<ThreadTask | null>) => {
     if (completingEmails.current.has(key)) return null;
     completingEmails.current.add(key); setBusyEmails(new Set(completingEmails.current));
     try {
-      const resolved = await resolve();
-      if (!resolved) return null;
-      const updated = await mailClient.setTaskStatus(resolved.taskId, "completed");
+      const updated = await save();
+      if (!updated) return null;
       applyTaskUpdate(updated);
       starredPage.remove(key);
       setAnnouncement(`Completed: ${updated.title}`);
@@ -765,20 +764,26 @@ function TodayLayout({
   const candidates: (InboxEntry | null)[] = [
     ...tasks.filter((task) => isActiveTaskStatus(task.status) && (accountId === null || task.accountId === accountId)).map((task) => candidateEntry(taskCandidate(task), "tasks", writeTaskEmail(task))),
     ...noteCandidates.map((candidate) => candidateEntry(candidate, "tasks")),
-    ...pageCandidates(starredPage, "starredMail").map((candidate) => {
+    ...starredPage.candidates.map((source) => {
+      const candidate = remoteCandidate("starredMail")(source);
       const entry = candidateEntry(candidate, candidate.taskId ? "tasks" : "emails");
-      if (!entry || candidate.taskId) return entry;
-      const key = candidate.planKey ?? candidate.id;
-      return { ...entry, busy: busyEmails.has(key), row: { ...entry.row, control: <TodayCompletionCheckbox checked={false} transition={completion} disabled={busyEmails.has(key)} label={`Mark ${candidate.title} Done`} save={() => completeEmail(key, async () => {
-        const resolved = await candidate.resolve();
-        return resolved?.block.sourceTaskId ? { taskId: resolved.block.sourceTaskId } : null;
-      })} /> } };
+      const action = source.action;
+      if (!entry || candidate.taskId || action.kind !== "taskForm" || !action.messageId) return entry;
+      const key = source.key;
+      const busy = busyEmails.has(key);
+      const subject = source.title.trim() || "(no subject)";
+      return { ...entry, busy, row: { ...entry.row, control: <TodayCompletionCheckbox checked={false} transition={completion} disabled={busy} label={`Mark ${candidate.title} Done`} save={() => completeEmail(key, () =>
+        mailClient.createTask({
+          accountId: action.accountId, threadId: action.threadId, sourceMessageId: action.messageId,
+          subjectSnapshot: subject, title: subject, kind: "action",
+        }, { completed: true }),
+      )} /> } };
     }),
     ...openPromises.filter((promise) => accountId === null || promise.thread.accountId === accountId).map((promise) => {
       const candidate = promiseCandidate(promise);
       candidate.row = { ...candidate.row, control: <TodayCompletionCheckbox checked={false} transition={completion} disabled={busyEmails.has(candidate.id)} label={`Mark ${candidate.title} Done`} save={() => completeEmail(candidate.id, async () => {
         const created = await trackPromise(promise, false);
-        return created ? { taskId: created.id } : null;
+        return created ? mailClient.setTaskStatus(created.id, "completed") : null;
       })} /> };
       const entry = candidateEntry(candidate, "emails", [
         { label: "Make a Task", onSelect: () => void trackPromise(promise) },

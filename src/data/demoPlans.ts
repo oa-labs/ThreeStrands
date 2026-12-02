@@ -181,7 +181,7 @@ export function createDemoPlans(sources: Sources): Pick<MailClient, "dailyPlan" 
           .map((thread) => {
             const task = open.find((candidate) => candidate.threadId === thread.id);
             const candidate = task ? { ...forTask(task, "starred"), detail: thread.subject }
-              : { ...base(planItemKey(conversation(thread)), thread.subject, "starred", { kind: "taskForm", threadId: thread.id, accountId: thread.accountId }), detail: thread.participants[0] ?? null };
+              : { ...base(planItemKey(conversation(thread)), thread.subject, "starred", { kind: "taskForm", threadId: thread.id, accountId: thread.accountId, messageId: sources.latestMessageId?.(thread.id) ?? null }), detail: thread.participants[0] ?? null };
             return { ...candidate, accountId: thread.accountId, threadId: thread.id };
           });
       } else if (source === "promises") {

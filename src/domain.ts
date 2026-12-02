@@ -1435,7 +1435,7 @@ export type PlanCandidateReason = "overdue" | "dueToday" | "inProgress" | "waiti
 export type PlanCandidateAction =
   | { kind: "link"; addition: import("./dailyPlan").PlanAddition }
   | { kind: "makeTask"; threadId: string; messageId: string }
-  | { kind: "taskForm"; threadId: string; accountId: string }
+  | { kind: "taskForm"; threadId: string; accountId: string; messageId?: string | null }
   | { kind: "newTaskForGoal"; goalId: string; accountId: string };
 export type PlanCandidate = {
   /** The plan item key adding it produces; a conversation's target before its task exists; `goal:<id>` for a goal. */

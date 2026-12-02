@@ -134,6 +134,26 @@ describe("demoClient default dataset messages", () => {
     }));
   });
 
+  it("keeps a checked-off email starred and offers its task again after reopening", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const starred = () => client.planSources("2026-11-17", "starredMail", DEMO_ACCOUNT_ID, null);
+    const [candidate] = (await starred()).candidates;
+    const action = candidate.action;
+    if (action.kind !== "taskForm" || !action.messageId) throw new Error("Expected starred mail with a source message");
+    const request = {
+      accountId: action.accountId, threadId: action.threadId, sourceMessageId: action.messageId,
+      title: candidate.title, subjectSnapshot: candidate.title, kind: "action" as const,
+    };
+    const done = await client.createTask(request, { completed: true });
+    expect(done).toMatchObject({ status: "completed", completionSource: "user", completedAt: expect.any(String) });
+    expect(await client.createTask(request, { completed: true })).toEqual(done);
+    expect((await starred()).candidates).not.toContainEqual(expect.objectContaining({ threadId: action.threadId }));
+    expect((await client.getThread(action.threadId)).thread).toMatchObject({ starred: true, archived: false });
+
+    await client.setTaskStatus(done.id, "open");
+    expect((await starred()).candidates).toContainEqual(expect.objectContaining({ taskId: done.id }));
+  });
+
   it("keeps unsubscribe limited to messages that advertise it", async () => {
     const client = createDemoClient(defaultDemoDataset());
     await expect(client.unsubscribe("welcome-message")).resolves.toMatchObject({ method: "oneClick", outcome: "requested" });

@@ -20,9 +20,14 @@ pub(crate) async fn list_tasks(
 #[tauri::command(async)]
 pub(crate) fn create_task(
     request: CreateTaskRequest,
+    completed: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadTask> {
-    let task = state.database.create_task(&request)?;
+    let task = if completed.unwrap_or_default() {
+        state.database.create_task_with_completion(&request, true)?
+    } else {
+        state.database.create_task(&request)?
+    };
     kick_replicated_sync(&state);
     Ok(task)
 }
