@@ -428,11 +428,27 @@ describe("trust signals from the user's own history", () => {
       expect(detail).toBe("Links to 5 sites you haven't confirmed for ana@customer.example: http://a.example, a.example:8443, one.example (and 2 more)");
     });
 
-    it("says the address differs when no confirmation matches this sender address or Reply-To", () => {
+    it("says the address differs for delegated mail, and does not warn on direct mail from a confirmed Reply-To requester", () => {
       expect(changed(delivery(["https://a.example"], [first], { sender: "other@signing.example" }))?.detail)
         .toBe("Sent from other@signing.example with replies to ana@customer.example, not an address you've confirmed for ana@customer.example");
-      expect(changed(delivery(["https://a.example"], [first], { trust: { ...verified, fromDomain: "signing.example", replyTo: null } }))?.detail)
-        .toBe("Sent from requests@signing.example, not an address you've confirmed for requests@signing.example");
+      expect(changed(delivery(["https://a.example"], [first], {
+        sender: "ana@customer.example",
+        trust: { ...verified, fromDomain: "customer.example", replyTo: null },
+      }))).toBeUndefined();
+      expect(changed(delivery(["https://a.example"], [first], { trust: { ...verified, fromDomain: "signing.example", replyTo: null } }))).toBeUndefined();
+
+      const direct: SenderDeliveryPattern = { ...first, senderEmail: "ana@customer.example", replyTo: null };
+      const directMail = (urls: string[], patterns: SenderDeliveryPattern[], overrides: Partial<TrustInput> = {}) => delivery(urls, patterns, {
+        sender: "ana@customer.example",
+        trust: { ...verified, fromDomain: "customer.example", replyTo: null },
+        ...overrides,
+      });
+      expect(changed(directMail(["https://new.example"], [direct]))?.detail)
+        .toBe("Links to 1 site you haven't confirmed for ana@customer.example: new.example");
+      const now = new Date("2026-11-24T12:00:00Z");
+      const expiredDirect = { ...direct, confirmedAt: new Date(now.getTime() - (DELIVERY_TRUST_DAYS + 1) * 86_400_000).toISOString() };
+      expect(changed(directMail(["https://a.example"], [expiredDirect], { now }))?.detail)
+        .toBe("You last confirmed ana@customer.example more than a year ago");
     });
   });
 

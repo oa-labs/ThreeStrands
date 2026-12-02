@@ -515,13 +515,14 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   // and truncated link analysis never authorize a quieter assessment.
   const patterns = familiarity?.deliveryPatterns;
   const linkOrigins = deliveryLinkOrigins(links);
-  const requester = trust?.replyTo?.toLocaleLowerCase() || email;
+  const replyTo = trust?.replyTo?.toLocaleLowerCase() ?? null;
+  const requester = replyTo || email;
   const fresh = (pattern: SenderDeliveryPattern) => {
     const age = Date.parse(pattern.confirmedAt);
     return !Number.isNaN(age) && (now.getTime() - age) / DAY_MS <= DELIVERY_TRUST_DAYS;
   };
   const exact = patterns?.find((pattern) => pattern.senderEmail === email
-    && pattern.replyTo === (trust?.replyTo?.toLocaleLowerCase() ?? null)
+    && pattern.replyTo === replyTo
     && pattern.linkOrigins.length === linkOrigins.length
     && pattern.linkOrigins.every((origin, index) => origin === linkOrigins[index])) ?? null;
   // Trust grows: each confirmation adds its origins for the same sender
@@ -531,7 +532,7 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   const matching = exact && fresh(exact) ? exact : null;
   const everConfirmed = patterns?.filter((pattern) => pattern.authenticated
     && pattern.senderEmail === email
-    && pattern.replyTo === (trust?.replyTo?.toLocaleLowerCase() ?? null)) ?? [];
+    && pattern.replyTo === replyTo) ?? [];
   const sameIdentity = everConfirmed.filter(fresh);
   const confirmedOrigins = new Set(sameIdentity.flatMap((pattern) => pattern.linkOrigins));
   const newOrigins = linkOrigins.filter((origin) => !confirmedOrigins.has(origin));
@@ -541,7 +542,13 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
     : undefined;
   const recognizedDelivery = Boolean(feedback && covered && trust?.authentication?.dmarc === "pass");
   const confirmedMessage = Boolean(feedback && messageId && exact?.sourceMessageId === messageId);
-  if (feedback && !covered && patterns?.some((pattern) => pattern.authenticated)) {
+  // Confirming a third-party service that sends with Reply-To: requester
+  // shouldn't make direct mail from the requester itself look suspicious.
+  const delegated = Boolean(replyTo && replyTo !== email);
+  const hasRelevantConfirmation = delegated
+    ? Boolean(patterns?.some((pattern) => pattern.authenticated))
+    : everConfirmed.length > 0;
+  if (feedback && !covered && hasRelevantConfirmation) {
     const listed = newOrigins.slice(0, TRUST_MISMATCH_LIMIT).map(describeOrigin);
     const more = newOrigins.length - listed.length;
     const detail = everConfirmed.length > 0 && sameIdentity.length === 0
