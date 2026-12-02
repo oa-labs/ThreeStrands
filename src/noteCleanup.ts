@@ -1,3 +1,5 @@
+import { markdownToDoc } from "@meowdown/core";
+import { Marked, type Tokens } from "marked";
 import { noteCleanupRanges } from "./noteEntities";
 
 export type NoteLayoutEdit = { line: number; style: "heading" | "subheading" | "bullet" };
@@ -19,13 +21,62 @@ function editRanges(markdown: string, replace: (
   return parts.length ? parts.join("") + markdown.slice(offset) : markdown;
 }
 
-/** Restore imported bullet syntax without interpreting other backslashes. */
+const markdownLexer = new Marked();
+const singleLineItem = /^[^\n]+(?:\n[ \t]*)*$/;
+const lineBreakCount = (text: string) => text.split("\n").length - 1;
+
+function noteBlocks(markdown: string) {
+  const blocks: ReturnType<typeof markdownToDoc>[] = [];
+  markdownToDoc(markdown, { frontmatter: true }).forEach((node) => {
+    if (node.type.name !== "paragraph" || node.content.size > 0) blocks.push(node);
+  });
+  return blocks;
+}
+
+/** Use top-level list tokens to keep spacing in structured items and other blocks. */
+function tightenSimpleLists(markdown: string): string {
+  const lines: string[] = markdown.match(/[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$/g) ?? [];
+  const normalized = markdown.replace(/\r\n?/g, "\n");
+  const frontmatter = /^---[ \t]*\n(?:[\s\S]*?\n)?---[ \t]*(?:\n|$)/.exec(normalized)?.[0] ?? "";
+  const body = normalized.slice(frontmatter.length);
+  const tokens = markdownLexer.lexer(body);
+  if (tokens.map(({ raw }) => raw).join("") !== body) return markdown;
+
+  let line = lineBreakCount(frontmatter);
+  for (const [index, token] of tokens.entries()) {
+    const items: Tokens.ListItem[] = token.type === "list" ? token.items : [];
+    if (items.length > 1 && items.every(({ raw }) => singleLineItem.test(raw))) {
+      let itemLine = line;
+      for (const item of items.slice(0, -1)) {
+        const nextItemLine = itemLine + lineBreakCount(item.raw);
+        lines.fill("", itemLine + 1, nextItemLine);
+        itemLine = nextItemLine;
+      }
+      const gap = tokens[index - 1];
+      if (gap?.type === "space" && tokens[index - 2]?.type === "heading") {
+        lines.fill("", line - lineBreakCount(gap.raw) + 2, line);
+      }
+    }
+    line += lineBreakCount(token.raw);
+  }
+
+  const tightened = lines.join("");
+  // Notes also support syntax outside the lexer grammar, such as math fences.
+  // Check with the editor's parser before accepting changes to source spacing.
+  if (tightened === markdown) return markdown;
+  const before = noteBlocks(markdown), after = noteBlocks(tightened);
+  return before.length === after.length && before.every((block, index) => block.eq(after[index]))
+    ? tightened : markdown;
+}
+
+/** Restore imported bullet syntax and tighten simple lists. */
 export function cleanupNoteFormatting(markdown: string): string {
-  return editRanges(markdown, ({ kind }, text) => {
+  const repaired = editRanges(markdown, ({ kind }, text) => {
     if (kind !== "escapedBullet") return;
     const cleaned = text.replace(/^\\+-[ \t]+/, "- ").replace(/(?:[ \t]*(?:&#x20;|&#32;))+[ \t]*$/i, "");
     if (/^- \S/.test(cleaned) && !/^(?:-[ \t]*){3,}$/.test(cleaned)) return cleaned;
   });
+  return tightenSimpleLists(repaired);
 }
 
 export function noteLayoutCandidateLines(markdown: string): number[] {

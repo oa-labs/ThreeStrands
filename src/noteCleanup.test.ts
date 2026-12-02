@@ -27,6 +27,31 @@ describe("Note formatting cleanup", () => {
     expect(cleanupNoteFormatting(original)).toBe(original);
   });
 
+  it("tightens a simple list, keeping a blank line after its heading and preserving line endings", () => {
+    const source = "### Equipment\r\n\r\n\r\n* Tent\r\n \r\n\r\n* Lantern\r\n\r\n* Stove\r\n\r\nPack Friday.";
+    const expected = "### Equipment\r\n\r\n* Tent\r\n* Lantern\r\n* Stove\r\n\r\nPack Friday.";
+    expect(cleanupNoteFormatting(source)).toBe(expected);
+    expect(cleanupNoteFormatting(expected)).toBe(expected);
+  });
+
+  it("tightens numbered items and preserves spacing between distinct lists", () => {
+    const source = "1. Check the valves\n\n2. Fill the tank\n\n- Fuel\n\n* Spare parts";
+    expect(cleanupNoteFormatting(source)).toBe("1. Check the valves\n2. Fill the tank\n\n- Fuel\n\n* Spare parts");
+  });
+
+  it.each([
+    "- Luggage\n\n- Supplies\n\n  - Spare parts\n\n  - Tools",
+    "- Luggage\n\n- Supplies\n\n  Load these last.\n\n- Tools",
+    "> - Luggage\n>\n> - Supplies",
+    "```text\n* Luggage\n\n* Supplies\n```",
+    "$$\n* Luggage\n\n* Supplies\n$$",
+    "---\npacking:\n- Luggage\n\n- Supplies\n---",
+    "<!--\n* Luggage\n\n* Supplies\n-->",
+    "\\* Literal marker\n\n\\* Another literal marker",
+  ])("preserves spacing in protected or structured Markdown %#", (source) => {
+    expect(cleanupNoteFormatting(source)).toBe(source);
+  });
+
   it("applies layout suggestions only to eligible paragraphs without replacing text", () => {
     const markdown = "## Garden\n\nSpring supplies\n\nMulch\n\n- [ ] Turn soil\n\n```\nLeave this\n```\n";
     expect(noteLayoutCandidateLines(markdown)).toEqual([3, 5]);

@@ -61,8 +61,8 @@ describe("Notes workspace", () => {
   });
 
   it("previews local formatting, saves only after apply, and keeps excluded notes local", async () => {
-    const source = "## Supplies\n\n\\- Mulch\n\nOptional materials";
-    const cleaned = "## Supplies\n\n- Mulch\n\nOptional materials";
+    const source = "## Supplies\n\n\n\\- Mulch\n\n- Spare tray\n\nOptional materials";
+    const cleaned = "## Supplies\n\n- Mulch\n- Spare tray\n\nOptional materials";
     const note = await mailClient.createNote(uniqueTitle("Imported format"), source);
     await mailClient.setNoteExcludeFromAi(note.id, true);
     const suggest = vi.spyOn(mailClient, "suggestNoteLayout");
