@@ -19,7 +19,11 @@ required-features = ["ai-eval"]
 
 [lib]
 name = "threestrands_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop builds and tests link only the rlib; each extra crate type would make
+# every build link the whole app again. `pnpm tauri android ...` adds the
+# cdylib Android needs while it runs (scripts/android-crate-types.mjs), so
+# keep this line as is. An iOS build would also need "staticlib".
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }

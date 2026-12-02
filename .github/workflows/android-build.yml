@@ -11,6 +11,8 @@ on:
       - 'pnpm-lock.yaml'
       - 'bunfig.toml'
       - 'scripts/test-frontend.mjs'
+      - 'scripts/tauri.mjs'
+      - 'scripts/android-crate-types*.mjs'
       - '.github/workflows/android-build.yml'
   workflow_dispatch:
     inputs:
@@ -46,6 +48,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsc --noEmit
       - run: pnpm test apps/mobile
+      - run: node --test scripts/android-crate-types.test.mjs
       - name: Build test APK
         if: inputs.version_code == ''
         run: |
