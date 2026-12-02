@@ -17,7 +17,12 @@ unsound = "workspace"
 yanked = "deny"
 # Accepted maintenance risk: chrono and chrono-tz have no patched releases,
 # and upstream dependencies also use them. Scope exceptions to these notices.
-ignore = ["RUSTSEC-2026-0543", "RUSTSEC-2026-0555", "RUSTSEC-2026-0620"]
+ignore = [
+  "RUSTSEC-2026-0543",
+  "RUSTSEC-2026-0555",
+  "RUSTSEC-2026-0620",
+  { crate = "pin-project-lite@0.2.17", reason = "yanked; the only unyanked release is unvetted and under 7 days old" },
+]
 # RUSTSEC-2026-0620 (curve25519-dalek 5.0.0, AVX-512 backend): that backend
 # compiles only with `--cfg curve25519_dalek_backend="avx512"` or
 # `+avx512ifma,+avx512vl` (e.g. `-C target-cpu=native`). No build here sets
@@ -27,6 +32,12 @@ ignore = ["RUSTSEC-2026-0543", "RUSTSEC-2026-0555", "RUSTSEC-2026-0620"]
 # x25519-dalek (unaffected). Remove this once 5.1.0 or later is vetted and old
 # enough. Never add RUSTFLAGS with an AVX-512 target feature or target-cpu=native
 # to a release build while this entry stands.
+# pin-project-lite 0.2.17 is yanked, as is every release back to 0.2.14; only
+# 0.2.19 is not. That release fixes its `pin_project!` macro accepting input
+# that `pin-project` rejects, a compile-time check that matters only when a
+# crate's own source misuses the macro. It is a transitive dependency of tokio,
+# hyper, reqwest, tower and tracing. Remove the entry and update once 0.2.19 or
+# later is vetted and old enough.
 
 [sources]
 unknown-registry = "deny"
