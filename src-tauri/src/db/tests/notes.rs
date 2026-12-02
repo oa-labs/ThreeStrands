@@ -1949,6 +1949,66 @@ fn notes_titled(db: &Database, title: &str) -> Vec<Note> {
 }
 
 #[test]
+fn note_search_snippets_highlight_visible_text_instead_of_markdown() {
+    let db = database();
+    let mut entry = meeting("juniper", true);
+    entry.name = "Design review at Juniper".into();
+    let meeting = db.add_meeting_to_daily_note(DAY, None, &entry).unwrap();
+    let checklist = db
+        .create_note(
+            "Workshop",
+            "---\n\n- **Venue:** Book [Juniper](https://example.com/%7B%7D).",
+        )
+        .unwrap();
+
+    let hits = db.search_notes("juniper", 10).unwrap();
+    let daily = hits.iter().find(|hit| hit.id == meeting.note.id).unwrap();
+    assert!(daily.match_snippet.starts_with('…'));
+    assert!(daily
+        .match_snippet
+        .ends_with("for Design review at \u{1}Juniper\u{2}"));
+    let (leading, _) = daily.match_snippet.split_once('\u{1}').unwrap();
+    assert!(leading.chars().count() <= 1 + SNIPPET_LEADING_CHARS);
+    let workshop = hits.iter().find(|hit| hit.id == checklist.id).unwrap();
+    assert_eq!(workshop.match_snippet, "Venue: Book \u{1}Juniper\u{2}.");
+}
+
+#[test]
+fn upgrading_notes_replaces_raw_markdown_in_the_search_index() {
+    let db = database();
+    let note = db
+        .create_note(
+            "Workshop",
+            "- **Venue:** Book [Juniper](https://example.com/private-path).",
+        )
+        .unwrap();
+    db.trash_note(&note.id).unwrap();
+    let trashed = db.get_note(&note.id).unwrap().unwrap();
+    {
+        let mut connection = db.test_connection().unwrap();
+        connection
+            .execute(
+                "UPDATE note_search SET body=?1 WHERE note_id=?2",
+                rusqlite::params![note.body, note.id],
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 143).unwrap();
+        crate::schema::migrate(&mut connection).unwrap();
+    }
+
+    let scope = crate::models::NoteSearchScope::Trash;
+    let hits = db.search_notes_in_scope("junip", 10, scope).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, note.id);
+    assert_eq!(hits[0].match_snippet, "Venue: Book \u{1}Juniper\u{2}.");
+    assert!(db
+        .search_notes_in_scope("private-path", 10, scope)
+        .unwrap()
+        .is_empty());
+    assert_eq!(db.get_note(&note.id).unwrap().unwrap(), trashed);
+}
+
+#[test]
 fn a_meeting_line_goes_into_its_days_meetings_section_once_per_occurrence() {
     let db = database();
     let first = db

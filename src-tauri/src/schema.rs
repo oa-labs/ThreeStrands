@@ -90,6 +90,7 @@ const MIGRATIONS: &[Migration] = &[
     (141, to_v141),
     (142, to_v142),
     (143, to_v143),
+    (144, to_v144),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1629,6 +1630,10 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
     )
     .map_err(error)?;
     Ok(())
+}
+
+fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
+    crate::db::notes::rebuild_search_index(tx).map_err(error)
 }
 
 /// Adds an indexed normalized `sender_email` column on `messages` so sender
