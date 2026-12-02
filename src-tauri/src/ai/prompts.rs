@@ -25,6 +25,19 @@ macro_rules! untrusted_data_guard {
 }
 pub(crate) use untrusted_data_guard;
 
+/// Shared factual limits for user-facing reply drafts.
+macro_rules! reply_grounding_rule {
+    ($sources:literal) => {
+        concat!(
+            "Use only facts supported by ",
+            $sources,
+            "; do not invent commitments, dates, availability, people, or attachments."
+        )
+    };
+}
+
+pub(crate) use reply_grounding_rule;
+
 /// Untrusted-email boundary and time-normalization rule shared by thread
 /// extraction prompts.
 pub(super) const EMAIL_UNTRUSTED_PREAMBLE: &str = concat!(

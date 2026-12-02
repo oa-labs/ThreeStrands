@@ -179,15 +179,18 @@ fn load_thread_messages(
     conn: &Connection,
     thread_id: &str,
     own_addresses: &BTreeSet<String>,
+    message_limit: usize,
+    body_limit: usize,
 ) -> DbResult<Vec<CandidateMessage>> {
     let mut stmt = conn.prepare(
         "SELECT id, sender, recipients_json, sent_at, body_text, body_text_z, unsubscribe_json
          FROM messages
          WHERE thread_id = ?1
-         ORDER BY sent_at ASC",
+         ORDER BY sent_at DESC, rowid DESC
+         LIMIT ?2",
     )?;
     let rows = stmt
-        .query_map([thread_id], |row| {
+        .query_map(params![thread_id, message_limit as i64], |row| {
             let sender: String = row.get(1)?;
             let body = readable_body_text(resolve_body(5, row.get(4)?, row.get(5)?)?);
             let unsub: Option<String> = row.get(6)?;
@@ -197,30 +200,12 @@ fn load_thread_messages(
                 sender,
                 recipients: decode_json(row.get::<_, String>(2)?)?,
                 sent_at: row.get(3)?,
-                body_text: body,
+                body_text: truncate_chars(&body, body_limit),
                 has_unsubscribe: unsub.is_some(),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    if rows.len() <= MAX_CANDIDATE_MESSAGES {
-        Ok(rows
-            .into_iter()
-            .map(|mut msg| {
-                msg.body_text = truncate_chars(&msg.body_text, MAX_CANDIDATE_BODY_CHARS);
-                msg
-            })
-            .collect())
-    } else {
-        let start = rows.len() - MAX_CANDIDATE_MESSAGES;
-        Ok(rows
-            .into_iter()
-            .skip(start)
-            .map(|mut msg| {
-                msg.body_text = truncate_chars(&msg.body_text, MAX_CANDIDATE_BODY_CHARS);
-                msg
-            })
-            .collect())
-    }
+    Ok(rows.into_iter().rev().collect())
 }
 
 fn completed_task_for_thread(
@@ -294,13 +279,13 @@ fn find_related_threads(
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare(
-        "SELECT id, subject, last_message_at, snippet, participants_json, labels_json
+        "SELECT id, subject, last_message_at, participants_json, labels_json
          FROM threads
          WHERE account_id = ?1
            AND id != ?2
            AND trashed = 0
-           AND last_message_at > ?3
-         ORDER BY last_message_at DESC
+           AND julianday(last_message_at) > julianday(?3)
+         ORDER BY julianday(last_message_at) DESC
          LIMIT 25",
     )?;
     let mut matches = Vec::new();
@@ -311,14 +296,13 @@ fn find_related_threads(
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
+                decode_json(row.get::<_, String>(3)?)?,
                 decode_json(row.get::<_, String>(4)?)?,
-                decode_json(row.get::<_, String>(5)?)?,
             ))
         },
     )?;
     for row in rows {
-        let (id, subject, last_message_at, snippet, participants, labels) = row?;
+        let (id, subject, last_message_at, participants, labels) = row?;
         let shares_external = participants
             .iter()
             .map(|p| normalize_sender(p).0)
@@ -330,12 +314,21 @@ fn find_related_threads(
         if !user_replied {
             continue;
         }
+        let messages = load_thread_messages(
+            conn,
+            &id,
+            own_addresses,
+            MAX_RELATED_MESSAGES_PER_THREAD,
+            MAX_RELATED_BODY_CHARS,
+        )?;
+        if messages.is_empty() {
+            continue;
+        }
         matches.push(RelatedThreadContext {
             thread_id: id,
             subject,
             last_message_at,
-            snippet: truncate_chars(&snippet, 220),
-            user_replied,
+            messages,
         });
         if matches.len() >= MAX_RELATED_THREADS {
             break;
@@ -362,8 +355,8 @@ fn find_related_events(
     let mut stmt = conn.prepare(
         "SELECT id, start, end, body
          FROM note_event_cache
-         WHERE end < ?1 AND start > ?2
-         ORDER BY end DESC
+         WHERE julianday(end) < julianday(?1) AND julianday(start) > julianday(?2)
+         ORDER BY julianday(end) DESC
          LIMIT 40",
     )?;
     let mut matches = Vec::new();
@@ -384,11 +377,22 @@ fn find_related_events(
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|att| att["email"].as_str())
+            .filter_map(|att| att.as_str().or_else(|| att["email"].as_str()))
             .any(|email| external_emails.contains(&email.to_ascii_lowercase()));
-        if !attendee_hit {
+        if !attendee_hit || value["responseStatus"] == "declined" || value["status"] == "cancelled"
+        {
             continue;
         }
+        let Some(description) = value["description"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+        else {
+            continue;
+        };
+        let description = truncate_chars(
+            &readable_body_text(description.to_owned()),
+            MAX_RELATED_BODY_CHARS,
+        );
         let title = value["summary"]
             .as_str()
             .or_else(|| value["title"].as_str())
@@ -397,6 +401,7 @@ fn find_related_events(
         matches.push(RelatedEventContext {
             event_id,
             title,
+            description,
             start,
             end,
         });
@@ -458,7 +463,13 @@ pub(super) fn select_candidates(
             .entry(thread.account_id.clone())
             .or_insert_with(|| sending_addresses_for_account(conn, &thread.account_id))
             .clone();
-        let messages = load_thread_messages(conn, &thread.id, &own)?;
+        let messages = load_thread_messages(
+            conn,
+            &thread.id,
+            &own,
+            MAX_CANDIDATE_MESSAGES,
+            MAX_CANDIDATE_BODY_CHARS,
+        )?;
         if messages.is_empty() {
             continue;
         }
@@ -487,6 +498,7 @@ pub(super) fn select_candidates(
                     last_message_at: thread.last_message_at,
                     age_days,
                     has_unsubscribe,
+                    user_addresses: own,
                     messages,
                     related_threads: Vec::new(),
                     related_events: Vec::new(),
@@ -520,8 +532,17 @@ pub(super) fn select_candidates(
                     });
                     continue;
                 }
-                let related_threads = find_related_threads(conn, &thread, &own)?;
-                let related_events = find_related_events(conn, &thread, &own, &now_iso)?;
+                let (related_threads, related_events) = if messages
+                    .iter()
+                    .any(|message| message.is_addressed_to_user(&own))
+                {
+                    (
+                        find_related_threads(conn, &thread, &own)?,
+                        find_related_events(conn, &thread, &own, &now_iso)?,
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
                 let has_expiry_clues = contains_expiry_clue(&thread.subject, &messages);
                 if related_threads.is_empty() && related_events.is_empty() && !has_expiry_clues {
                     continue;
@@ -533,6 +554,7 @@ pub(super) fn select_candidates(
                     last_message_at: thread.last_message_at,
                     age_days,
                     has_unsubscribe,
+                    user_addresses: own,
                     messages,
                     related_threads,
                     related_events,
@@ -541,7 +563,10 @@ pub(super) fn select_candidates(
             AgentId::SenderHygiene | AgentId::StaleReadsDigest => continue,
             AgentId::AgingReplies => {
                 let latest = messages.last().unwrap();
-                if latest.is_own || has_unsubscribe || has_bulk_label(&thread.labels) {
+                if !latest.is_addressed_to_user(&own)
+                    || has_unsubscribe
+                    || has_bulk_label(&thread.labels)
+                {
                     continue;
                 }
                 let latest_email = normalize_sender(&latest.sender).0;
@@ -562,6 +587,7 @@ pub(super) fn select_candidates(
                     last_message_at: thread.last_message_at,
                     age_days,
                     has_unsubscribe,
+                    user_addresses: own,
                     messages,
                     related_threads: Vec::new(),
                     related_events: Vec::new(),
@@ -675,7 +701,13 @@ fn select_stale_reads_digest(
             .entry(thread.account_id.clone())
             .or_insert_with(|| sending_addresses_for_account(conn, &thread.account_id))
             .clone();
-        let messages = load_thread_messages(conn, &thread.id, &own)?;
+        let messages = load_thread_messages(
+            conn,
+            &thread.id,
+            &own,
+            MAX_CANDIDATE_MESSAGES,
+            MAX_CANDIDATE_BODY_CHARS,
+        )?;
         let Some(newest) = messages.last() else {
             continue;
         };
@@ -733,6 +765,7 @@ fn select_stale_reads_digest(
             last_message_at: thread.last_message_at,
             age_days,
             has_unsubscribe: messages.iter().any(|m| m.has_unsubscribe),
+            user_addresses: own,
             messages,
             related_threads: Vec::new(),
             related_events: Vec::new(),

@@ -16,6 +16,8 @@ pub(crate) const MAX_CANDIDATE_MESSAGES: usize = 8;
 pub(crate) const MAX_CANDIDATE_BODY_CHARS: usize = 4_000;
 pub(crate) const MAX_RELATED_THREADS: usize = 3;
 pub(crate) const MAX_RELATED_EVENTS: usize = 3;
+pub(crate) const MAX_RELATED_MESSAGES_PER_THREAD: usize = 3;
+pub(crate) const MAX_RELATED_BODY_CHARS: usize = 1_000;
 pub(crate) const MAX_EXCERPT_CHARS: usize = 240;
 
 pub(crate) const MIN_RESOLVED_CONFIDENCE: f64 = 0.75;

@@ -109,25 +109,19 @@ impl Executor for ProductionExecutor {
                     .to_string()
             })?;
 
-        let current_date = DateTime::<Utc>::from_timestamp(now, 0)
-            .unwrap_or_else(Utc::now)
-            .format("%Y-%m-%d")
-            .to_string();
-
         for candidate in &batch.ai_candidates {
             if stopped.load(Ordering::SeqCst) {
                 return Err("Execution interrupted".into());
             }
-            let step_now = Utc::now().timestamp();
+            let step_now = chrono::Local::now().fixed_offset();
             let still_active = db
-                .renew_inbox_agent_run_lease(&run.id, owner, step_now)
+                .renew_inbox_agent_run_lease(&run.id, owner, step_now.timestamp())
                 .map_err(|e| e.to_string())?;
             if !still_active {
                 return Err("Run was paused or cancelled".into());
             }
             scanned += 1;
-            match analyze_candidate(run.agent_id, candidate, ai_cfg, &api_key, &current_date).await
-            {
+            match analyze_candidate(run.agent_id, candidate, ai_cfg, &api_key, step_now).await {
                 Ok(Some(analyzed)) => {
                     let saved = db
                         .save_inbox_agent_proposal(
@@ -140,7 +134,7 @@ impl Executor for ProductionExecutor {
                             &analyzed.reason,
                             &analyzed.payload,
                             &analyzed.evidence,
-                            step_now,
+                            step_now.timestamp(),
                         )
                         .map_err(|e| e.to_string())?;
                     if saved {

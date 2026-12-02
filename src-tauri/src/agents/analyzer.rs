@@ -2,11 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::NaiveDate;
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::candidates::CandidateThread;
+use super::candidates::{CandidateMessage, CandidateThread};
 use super::policy::*;
 use super::{AgentId, AiRunConfig, ProposalEvidence, ProposalKind, ProposalPayload};
 use crate::ai::manifest::Feature;
@@ -33,25 +33,29 @@ Use only facts present in the messages. Return only a JSON object matching the s
 );
 
 pub(crate) const RESOLVED_SWEEPER_SYSTEM_PROMPT: &str = concat!(
-    "You check whether an aging email in the user's Inbox has already been handled elsewhere or has expired past its useful date.\n",
+    "You check whether an aging email in the user's Inbox has been handled elsewhere or has expired.\n",
     crate::ai::prompts::untrusted_data_guard!("Email and event texts in the input JSON"),
     r#"
-Use only the supplied thread messages, relatedThreads, relatedEvents, and currentDate.
-Return only a JSON object matching the schema with no markdown fences.
-- Set verdict to "resolved" only if relatedThreads or relatedEvents clearly show the topic was answered or handled after this email arrived (set resolvedByKind to "thread" or "event" and resolvedById to its exact input ID).
-- Set verdict to "expired" only if the email is a time-bound event, webinar, promo, deadline, or verification code whose expiredDate (YYYY-MM-DD) is strictly before currentDate.
-- Otherwise set verdict to "keep".
-- Always cite sourceMessageId and a verbatim excerpt from the candidate thread's messages."#
+Use only the supplied messages, relatedThreads, relatedEvents, userAddresses, and currentTime. Return only a JSON object matching the schema with no markdown fences.
+- Use userAddresses to match the candidate message's To recipients (to). Work belongs to the user only when they are a direct recipient and the request applies to them. Being copied, sharing participants, or finding a similar subject is insufficient.
+- Set verdict to "resolved" only when a later related message or past event description explicitly shows the same request was handled. A scheduled or elapsed event alone does not prove the work happened. Set resolvedByKind ("thread" or "event"), resolvedById (exact threadId or eventId), and resolvedByExcerpt (short exact quote showing the outcome). For a thread, also set resolvedByMessageId to the exact sourceMessageId of the later message; for an event, set it to null and quote description.
+- Set verdict to "expired" only for time-bound mail with a clear cutoff. Use currentTime as the current instant. Anchor relative dates to the cited message's sentAt. For an unambiguous time, set expiredAt to RFC 3339 with seconds and the stated numeric offset or Z, or the offset in the stated zone on that date, including DST. If the source names an IANA timezone, return it in expiryTimeZone; otherwise set that field to null. Compare instants. If the zone, date, or clock time is ambiguous, including a DST gap or overlap without an offset, return "keep".
+- Use expiredDate (YYYY-MM-DD) only for an unambiguous date-only cutoff with no specified timezone. Treat it as valid through that whole date on the device's local calendar represented by currentTime. Compare date-only values as calendar dates. Never turn an ambiguous timed cutoff into a date-only one.
+- Otherwise set verdict to "keep". Set unused resolution and expiry fields to null. Always cite the candidate sourceMessageId and a short exact excerpt; for expiration the excerpt must include the stated cutoff."#
 );
 
 pub(crate) const AGING_REPLIES_SYSTEM_PROMPT: &str = concat!(
-    "You help a user clear aging unanswered emails by deciding whether a reply is genuinely expected and drafting a natural, concise response.\n",
+    "You decide whether an aging email genuinely needs a reply and draft a concise response.\n",
     crate::ai::prompts::untrusted_data_guard!("Message subjects and bodies in the input JSON"),
     r#"
 Return only a JSON object matching the schema with no markdown fences.
-- Set needsReply=false for notifications, automated updates, newsletters, or threads that already feel closed.
-- If needsReply=true, write replyDraft (clear, polite, substantive reply in the user's voice without placeholders like [Name] unless truly unknown), and if ageDays >= 5, also write gentleOutDraft (brief, low-friction check-in acknowledging the late reply and asking if it is still needed; otherwise null).
-- Always cite the sourceMessageId being replied to and a short verbatim excerpt from it."#
+- Set needsReply=true only for an unanswered request that applies to the user in a message with one of userAddresses in to. Set it to false for copied-only mail, requests directed to someone else, notifications, automated updates, newsletters, or requests already answered in a later message. Messages marked isOwn are from the user.
+- Use currentTime as the current instant and each message's sentAt for relative dates in that message. Respect stated offsets and daylight saving time on the date in question. When timing or whether a request is still open is unclear, abstain from claims about it.
+- If needsReply=true, write replyDraft (clear, polite, and substantive), and if ageDays >= 5, also write gentleOutDraft (a brief check-in asking whether a reply is still needed; otherwise null). If the user has not decided whether to accept an offer or make a commitment, leave the choice open or ask a clarifying question.
+- "#,
+    crate::ai::prompts::reply_grounding_rule!("the supplied messages"),
+    r#" Apply this to both draft variants. Do not claim the user has done something or promise anything new.
+- Always cite the sourceMessageId being replied to and a short exact excerpt from it."#
 );
 
 pub(super) fn stale_reads_schema() -> OutputSchema {
@@ -92,7 +96,8 @@ pub(super) fn resolved_sweeper_schema() -> OutputSchema {
             "additionalProperties": false,
             "required": [
                 "verdict", "confidence", "headline", "reason",
-                "resolvedByKind", "resolvedById", "expiredDate",
+                "resolvedByKind", "resolvedById", "resolvedByMessageId", "resolvedByExcerpt",
+                "expiredDate", "expiredAt", "expiryTimeZone",
                 "sourceMessageId", "excerpt"
             ],
             "properties": {
@@ -102,7 +107,11 @@ pub(super) fn resolved_sweeper_schema() -> OutputSchema {
                 "reason": { "type": "string" },
                 "resolvedByKind": { "type": ["string", "null"], "enum": ["thread", "event", null] },
                 "resolvedById": { "type": ["string", "null"] },
+                "resolvedByMessageId": { "type": ["string", "null"] },
+                "resolvedByExcerpt": { "type": ["string", "null"] },
                 "expiredDate": { "type": ["string", "null"] },
+                "expiredAt": { "type": ["string", "null"] },
+                "expiryTimeZone": { "type": ["string", "null"] },
                 "sourceMessageId": { "type": "string" },
                 "excerpt": { "type": "string" }
             }
@@ -328,7 +337,11 @@ struct RawResolvedCheck {
     reason: String,
     resolved_by_kind: Option<String>,
     resolved_by_id: Option<String>,
+    resolved_by_message_id: Option<String>,
+    resolved_by_excerpt: Option<String>,
     expired_date: Option<String>,
+    expired_at: Option<String>,
+    expiry_time_zone: Option<String>,
     source_message_id: String,
     excerpt: String,
 }
@@ -369,57 +382,73 @@ fn bounded_excerpt(value: &str) -> String {
     value.trim().chars().take(MAX_EXCERPT_CHARS).collect()
 }
 
-fn build_prompt_json(candidate: &CandidateThread, current_date: &str) -> String {
-    let messages: Vec<_> = candidate
-        .messages
+fn prompt_messages(messages: &[CandidateMessage]) -> Vec<serde_json::Value> {
+    messages
         .iter()
-        .map(|m| {
+        .map(|message| {
             json!({
-                "sourceMessageId": m.id,
-                "sender": m.sender,
-                "recipients": m.recipients,
-                "sentAt": m.sent_at,
-                "isOwn": m.is_own,
-                "bodyText": m.body_text,
+                "sourceMessageId": message.id,
+                "sender": message.sender,
+                "to": message.recipients,
+                "sentAt": message.sent_at,
+                "isOwn": message.is_own,
+                "bodyText": message.body_text,
             })
         })
-        .collect();
-    let related_threads: Vec<_> = candidate
-        .related_threads
-        .iter()
-        .map(|t| {
-            json!({
-                "threadId": t.thread_id,
-                "subject": t.subject,
-                "lastMessageAt": t.last_message_at,
-                "snippet": t.snippet,
-                "userReplied": t.user_replied,
-            })
-        })
-        .collect();
-    let related_events: Vec<_> = candidate
-        .related_events
-        .iter()
-        .map(|e| {
-            json!({
-                "eventId": e.event_id,
-                "title": e.title,
-                "start": e.start,
-                "end": e.end,
-            })
-        })
-        .collect();
-    json!({
-        "currentDate": current_date,
+        .collect()
+}
+
+fn build_prompt_json(
+    agent_id: AgentId,
+    candidate: &CandidateThread,
+    now: DateTime<FixedOffset>,
+) -> String {
+    let mut prompt = json!({
         "threadId": candidate.thread_id,
         "subject": candidate.subject,
         "ageDays": candidate.age_days,
         "hasUnsubscribe": candidate.has_unsubscribe,
-        "messages": messages,
-        "relatedThreads": related_threads,
-        "relatedEvents": related_events,
-    })
-    .to_string()
+        "messages": prompt_messages(&candidate.messages),
+    });
+    if agent_id == AgentId::StaleReads {
+        prompt["currentDate"] = json!(now.with_timezone(&Utc).date_naive());
+    } else {
+        prompt["currentTime"] = json!(now.to_rfc3339());
+        prompt["userAddresses"] = json!(candidate.user_addresses);
+    }
+    if agent_id == AgentId::ResolvedAndExpired {
+        prompt["relatedThreads"] = json!(candidate
+            .related_threads
+            .iter()
+            .map(|thread| json!({
+                "threadId": thread.thread_id,
+                "subject": thread.subject,
+                "lastMessageAt": thread.last_message_at,
+                "messages": prompt_messages(&thread.messages),
+            }))
+            .collect::<Vec<_>>());
+        prompt["relatedEvents"] = json!(candidate
+            .related_events
+            .iter()
+            .map(|event| json!({
+                "eventId": event.event_id,
+                "title": event.title,
+                "description": event.description,
+                "start": event.start,
+                "end": event.end,
+            }))
+            .collect::<Vec<_>>());
+    }
+    prompt.to_string()
+}
+
+fn exact_excerpt<'a>(body: &'a str, excerpt: &str) -> Option<&'a str> {
+    let excerpt = excerpt.trim();
+    if excerpt.is_empty() || excerpt.chars().count() > MAX_EXCERPT_CHARS {
+        return None;
+    }
+    let start = body.find(excerpt)?;
+    body.get(start..start + excerpt.len())
 }
 
 pub(crate) fn validate_stale_reads_response(
@@ -483,13 +512,90 @@ pub(crate) fn validate_stale_reads_response(
     })
 }
 
+fn verified_resolution(
+    candidate: &CandidateThread,
+    parsed: &RawResolvedCheck,
+    now: DateTime<FixedOffset>,
+) -> Option<ProposalEvidence> {
+    let kind = parsed.resolved_by_kind.as_deref()?;
+    let id = parsed.resolved_by_id.as_deref()?;
+    let quote = parsed.resolved_by_excerpt.as_deref()?;
+    let latest_incoming = candidate
+        .messages
+        .iter()
+        .rev()
+        .find(|message| !message.is_own)?;
+    let received = DateTime::parse_from_rfc3339(&latest_incoming.sent_at).ok()?;
+    let (label, excerpt) = match kind {
+        "thread" => {
+            let thread = candidate
+                .related_threads
+                .iter()
+                .find(|thread| thread.thread_id == id)?;
+            let message_id = parsed.resolved_by_message_id.as_deref()?;
+            let message = thread
+                .messages
+                .iter()
+                .find(|message| message.id == message_id)?;
+            let sent = DateTime::parse_from_rfc3339(&message.sent_at).ok()?;
+            if sent <= received || sent > now {
+                return None;
+            }
+            (&thread.subject, exact_excerpt(&message.body_text, quote)?)
+        }
+        "event" if parsed.resolved_by_message_id.is_none() => {
+            let event = candidate
+                .related_events
+                .iter()
+                .find(|event| event.event_id == id)?;
+            let start = DateTime::parse_from_rfc3339(&event.start).ok()?;
+            let end = DateTime::parse_from_rfc3339(&event.end).ok()?;
+            if start <= received || end <= start || end >= now {
+                return None;
+            }
+            (&event.title, exact_excerpt(&event.description, quote)?)
+        }
+        _ => return None,
+    };
+    Some(ProposalEvidence {
+        kind: kind.to_owned(),
+        id: id.to_owned(),
+        label: label.clone(),
+        excerpt: Some(excerpt.to_owned()),
+    })
+}
+
+fn verified_expiry(parsed: &RawResolvedCheck, now: DateTime<FixedOffset>) -> Option<NaiveDate> {
+    match (
+        parsed.expired_date.as_deref(),
+        parsed.expired_at.as_deref(),
+        parsed.expiry_time_zone.as_deref(),
+    ) {
+        (Some(raw), None, None) => {
+            let expiry = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+            (expiry.to_string() == raw && expiry < now.date_naive()).then_some(expiry)
+        }
+        (None, Some(raw), zone) if !raw.ends_with("-00:00") => {
+            let expiry = DateTime::parse_from_rfc3339(raw).ok()?;
+            if let Some(zone) = zone {
+                let zone: chrono_tz::Tz = zone.parse().ok()?;
+                if expiry.with_timezone(&zone).naive_local() != expiry.naive_local() {
+                    return None;
+                }
+            }
+            (expiry < now).then(|| expiry.date_naive())
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn validate_resolved_response(
     candidate: &CandidateThread,
     raw: &str,
-    current_date: &str,
+    now: DateTime<FixedOffset>,
 ) -> Option<AnalyzedProposal> {
     let parsed: RawResolvedCheck = serde_json::from_str(strip_markdown_fences(raw)).ok()?;
-    if parsed.confidence < MIN_RESOLVED_CONFIDENCE {
+    if !(MIN_RESOLVED_CONFIDENCE..=1.0).contains(&parsed.confidence) {
         return None;
     }
     let headline = parsed.headline.trim().to_string();
@@ -497,76 +603,51 @@ pub(crate) fn validate_resolved_response(
     if headline.is_empty() || reason.is_empty() {
         return None;
     }
-    find_excerpt(candidate, parsed.source_message_id.trim(), &parsed.excerpt)?;
+    let source = candidate
+        .messages
+        .iter()
+        .find(|message| message.id == parsed.source_message_id)?;
+    let excerpt = exact_excerpt(&source.body_text, &parsed.excerpt)?;
+    let mut evidence = vec![ProposalEvidence {
+        kind: "message".into(),
+        id: source.id.clone(),
+        label: candidate.subject.clone(),
+        excerpt: Some(excerpt.to_owned()),
+    }];
 
-    match parsed.verdict.as_str() {
-        "resolved" => {
-            let kind = parsed.resolved_by_kind.as_deref()?;
-            let id = parsed.resolved_by_id.as_deref()?.trim();
-            let (ev_kind, ev_label) = match kind {
-                "thread" => {
-                    let found = candidate
-                        .related_threads
-                        .iter()
-                        .find(|t| t.thread_id == id)?;
-                    ("thread".to_string(), found.subject.clone())
-                }
-                "event" => {
-                    let found = candidate.related_events.iter().find(|e| e.event_id == id)?;
-                    ("event".to_string(), found.title.clone())
-                }
-                _ => return None,
+    let (kind, payload) = match parsed.verdict.as_str() {
+        "resolved" if source.is_addressed_to_user(&candidate.user_addresses) => {
+            let resolution = verified_resolution(candidate, &parsed, now)?;
+            let payload = ProposalPayload {
+                resolved_by_kind: Some(resolution.kind.clone()),
+                resolved_by_id: Some(resolution.id.clone()),
+                ..Default::default()
             };
-            Some(AnalyzedProposal {
-                kind: ProposalKind::ArchiveAsResolved,
-                headline,
-                reason,
-                payload: ProposalPayload {
-                    resolved_by_kind: Some(ev_kind.clone()),
-                    resolved_by_id: Some(id.to_string()),
-                    ..Default::default()
-                },
-                evidence: vec![
-                    ProposalEvidence {
-                        kind: ev_kind,
-                        id: id.to_string(),
-                        label: ev_label,
-                        excerpt: None,
-                    },
-                    ProposalEvidence {
-                        kind: "message".into(),
-                        id: parsed.source_message_id.trim().to_string(),
-                        label: candidate.subject.clone(),
-                        excerpt: Some(bounded_excerpt(&parsed.excerpt)),
-                    },
-                ],
-            })
+            evidence.insert(0, resolution);
+            (ProposalKind::ArchiveAsResolved, payload)
         }
         "expired" => {
-            let expired_raw = parsed.expired_date.as_deref()?.trim();
-            let expired = NaiveDate::parse_from_str(expired_raw, "%Y-%m-%d").ok()?;
-            let today = NaiveDate::parse_from_str(current_date, "%Y-%m-%d").ok()?;
-            if expired >= today {
-                return None;
-            }
-            Some(AnalyzedProposal {
-                kind: ProposalKind::ArchiveAsExpired,
-                headline,
-                reason,
-                payload: ProposalPayload {
-                    expired_date: Some(expired_raw.to_string()),
-                    ..Default::default()
-                },
-                evidence: vec![ProposalEvidence {
-                    kind: "message".into(),
-                    id: parsed.source_message_id.trim().to_string(),
-                    label: format!("Expired {expired_raw}"),
-                    excerpt: Some(bounded_excerpt(&parsed.excerpt)),
-                }],
-            })
+            let expired_date = verified_expiry(&parsed, now)?;
+            let cutoff = parsed
+                .expired_at
+                .as_deref()
+                .or(parsed.expired_date.as_deref())?;
+            evidence[0].label = format!("Expired {cutoff}");
+            let payload = ProposalPayload {
+                expired_date: Some(expired_date.to_string()),
+                ..Default::default()
+            };
+            (ProposalKind::ArchiveAsExpired, payload)
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(AnalyzedProposal {
+        kind,
+        headline,
+        reason,
+        payload,
+        evidence,
+    })
 }
 
 pub(crate) fn validate_aging_reply_response(
@@ -574,7 +655,7 @@ pub(crate) fn validate_aging_reply_response(
     raw: &str,
 ) -> Option<AnalyzedProposal> {
     let parsed: RawAgingReply = serde_json::from_str(strip_markdown_fences(raw)).ok()?;
-    if !parsed.needs_reply || parsed.confidence < MIN_REPLY_CONFIDENCE {
+    if !parsed.needs_reply || !(MIN_REPLY_CONFIDENCE..=1.0).contains(&parsed.confidence) {
         return None;
     }
     let headline = parsed.headline.trim().to_string();
@@ -583,7 +664,19 @@ pub(crate) fn validate_aging_reply_response(
     if headline.is_empty() || reason.is_empty() || reply_draft.is_empty() {
         return None;
     }
-    find_excerpt(candidate, parsed.source_message_id.trim(), &parsed.excerpt)?;
+    let index = candidate
+        .messages
+        .iter()
+        .position(|message| message.id == parsed.source_message_id)?;
+    let source = &candidate.messages[index];
+    if !source.is_addressed_to_user(&candidate.user_addresses)
+        || candidate.messages[index + 1..]
+            .iter()
+            .any(|message| message.is_own)
+    {
+        return None;
+    }
+    let excerpt = exact_excerpt(&source.body_text, &parsed.excerpt)?;
     let gentle_out = parsed
         .gentle_out_draft
         .map(|d| d.trim().to_string())
@@ -593,16 +686,16 @@ pub(crate) fn validate_aging_reply_response(
         headline,
         reason,
         payload: ProposalPayload {
-            message_id: Some(parsed.source_message_id.trim().to_string()),
+            message_id: Some(source.id.clone()),
             reply_draft: Some(reply_draft),
             gentle_out_draft: gentle_out,
             ..Default::default()
         },
         evidence: vec![ProposalEvidence {
             kind: "message".into(),
-            id: parsed.source_message_id.trim().to_string(),
+            id: source.id.clone(),
             label: candidate.subject.clone(),
-            excerpt: Some(bounded_excerpt(&parsed.excerpt)),
+            excerpt: Some(excerpt.to_owned()),
         }],
     })
 }
@@ -612,14 +705,14 @@ pub(crate) async fn analyze_candidate(
     candidate: &CandidateThread,
     ai: &AiRunConfig,
     api_key: &str,
-    current_date: &str,
+    now: DateTime<FixedOffset>,
 ) -> Result<Option<AnalyzedProposal>, String> {
     if matches!(agent_id, AgentId::SenderHygiene | AgentId::StaleReadsDigest) {
         // Sender Hygiene is local and deterministic. The digest batches its
         // threads through `analyze_digest_chunk` instead.
         return Ok(None);
     }
-    let prompt = build_prompt_json(candidate, current_date);
+    let prompt = build_prompt_json(agent_id, candidate, now);
     let msg_count = sent_message_count(candidate.messages.len());
     let (feature, system_prompt, schema, (model, reasoning)) = match agent_id {
         AgentId::StaleReads => (
@@ -670,9 +763,7 @@ pub(crate) async fn analyze_candidate(
 
     let validated = match agent_id {
         AgentId::StaleReads => validate_stale_reads_response(candidate, &reply.content),
-        AgentId::ResolvedAndExpired => {
-            validate_resolved_response(candidate, &reply.content, current_date)
-        }
+        AgentId::ResolvedAndExpired => validate_resolved_response(candidate, &reply.content, now),
         AgentId::AgingReplies => validate_aging_reply_response(candidate, &reply.content),
         AgentId::SenderHygiene | AgentId::StaleReadsDigest => None,
     };
@@ -695,6 +786,7 @@ mod tests {
             last_message_at: "2026-11-05T10:00:00Z".into(),
             age_days: 10,
             has_unsubscribe: true,
+            user_addresses: ["me@example.com".into()].into(),
             messages: vec![CandidateMessage {
                 id: "m1".into(),
                 sender: "Sam <sam@partner.example>".into(),
@@ -708,16 +800,36 @@ mod tests {
                 thread_id: "t2".into(),
                 subject: "Re: Q4 Roadmap Follow-up".into(),
                 last_message_at: "2026-11-12T10:00:00Z".into(),
-                snippet: "Thanks for joining".into(),
-                user_replied: true,
+                messages: vec![CandidateMessage {
+                    id: "m2".into(),
+                    sender: "me@example.com".into(),
+                    recipients: vec!["sam@partner.example".into()],
+                    sent_at: "2026-11-12T10:00:00Z".into(),
+                    body_text: "I confirmed our team's webinar registration with Sam.".into(),
+                    is_own: true,
+                    has_unsubscribe: false,
+                }],
             }],
             related_events: vec![RelatedEventContext {
                 event_id: "ev1".into(),
                 title: "Partner Sync".into(),
+                description: "Outcome: Sam confirmed the team's roadmap webinar registration.".into(),
                 start: "2026-11-11T14:00:00Z".into(),
                 end: "2026-11-11T15:00:00Z".into(),
             }],
         }
+    }
+
+    fn time(value: &str) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339(value).unwrap()
+    }
+
+    fn resolved(
+        now: DateTime<FixedOffset>,
+        candidate: &CandidateThread,
+        verdict: &serde_json::Value,
+    ) -> Option<AnalyzedProposal> {
+        validate_resolved_response(candidate, &verdict.to_string(), now)
     }
 
     fn digest_ids<'a>(ids: &[&'a str]) -> HashSet<&'a str> {
@@ -849,7 +961,9 @@ mod tests {
             "excerpt": "Join us on Nov 10"
         })
         .to_string();
-        assert!(validate_resolved_response(&candidate, &future, "2026-11-25").is_none());
+        assert!(
+            validate_resolved_response(&candidate, &future, time("2026-11-25T10:00:00Z")).is_none()
+        );
 
         // Past expiry date accepted
         let past = json!({
@@ -864,7 +978,8 @@ mod tests {
             "excerpt": "Join us on Nov 10"
         })
         .to_string();
-        let accepted = validate_resolved_response(&candidate, &past, "2026-11-25").unwrap();
+        let accepted =
+            validate_resolved_response(&candidate, &past, time("2026-11-25T10:00:00Z")).unwrap();
         assert_eq!(accepted.kind, ProposalKind::ArchiveAsExpired);
 
         // Hallucinated resolving thread ID rejected
@@ -875,12 +990,19 @@ mod tests {
             "reason": "Done.",
             "resolvedByKind": "thread",
             "resolvedById": "invented-thread-id",
+            "resolvedByMessageId": "m2",
+            "resolvedByExcerpt": "I confirmed our team's webinar registration",
             "expiredDate": null,
             "sourceMessageId": "m1",
             "excerpt": "Join us on Nov 10"
         })
         .to_string();
-        assert!(validate_resolved_response(&candidate, &bogus_thread, "2026-11-25").is_none());
+        assert!(validate_resolved_response(
+            &candidate,
+            &bogus_thread,
+            time("2026-11-25T10:00:00Z")
+        )
+        .is_none());
 
         // Hallucinated excerpt rejected on aging reply
         let bad_excerpt = json!({
@@ -895,6 +1017,135 @@ mod tests {
         })
         .to_string();
         assert!(validate_aging_reply_response(&candidate, &bad_excerpt).is_none());
+    }
+
+    #[test]
+    fn resolution_requires_the_exact_later_related_message_or_event_description() {
+        let mut candidate = sample_candidate();
+        let now = time("2026-11-25T10:00:00Z");
+        let mut output = json!({
+            "verdict": "resolved", "confidence": 0.95,
+            "headline": "Registration confirmed", "reason": "The seat was confirmed.",
+            "resolvedByKind": "thread", "resolvedById": "t2",
+            "resolvedByMessageId": "m2",
+            "resolvedByExcerpt": "I confirmed our team's webinar registration",
+            "expiredDate": null, "expiredAt": null,
+            "sourceMessageId": "m1", "excerpt": "Can you confirm if your team wants a seat?"
+        });
+        let result = resolved(now, &candidate, &output).unwrap();
+        assert_eq!(result.evidence[0].id, "t2");
+        assert_eq!(
+            result.evidence[0].excerpt.as_deref(),
+            output["resolvedByExcerpt"].as_str()
+        );
+        assert_eq!(result.evidence[1].id, "m1");
+
+        output["resolvedByMessageId"] = json!("m1");
+        assert!(resolved(now, &candidate, &output).is_none());
+        output["resolvedByMessageId"] = json!("m2");
+        output["resolvedByExcerpt"] = json!("I booked the whole venue");
+        assert!(resolved(now, &candidate, &output).is_none());
+        output["resolvedByExcerpt"] = json!("I confirmed our team's webinar registration");
+        // Same instant as the original, despite the later local wall clock.
+        candidate.related_threads[0].messages[0].sent_at = "2026-11-05T11:00:00+01:00".into();
+        assert!(resolved(now, &candidate, &output).is_none());
+
+        output["resolvedByKind"] = json!("event");
+        output["resolvedById"] = json!("ev1");
+        output["resolvedByMessageId"] = json!(null);
+        output["resolvedByExcerpt"] = json!("Partner Sync");
+        assert!(resolved(now, &candidate, &output).is_none());
+        output["resolvedByExcerpt"] =
+            json!("Sam confirmed the team's roadmap webinar registration");
+        assert_eq!(
+            resolved(now, &candidate, &output).unwrap().evidence[0].id,
+            "ev1"
+        );
+        candidate.messages[0].recipients = vec!["Other <other@example.test>".into()];
+        assert!(resolved(now, &candidate, &output).is_none());
+        candidate.messages[0].recipients = vec!["Me <ME@example.com>".into()];
+        candidate.related_events[0].end = "2026-11-25T10:01:00Z".into();
+        assert!(resolved(now, &candidate, &output).is_none());
+    }
+
+    #[test]
+    fn expiry_compares_local_dates_and_offset_aware_instants() {
+        let mut candidate = sample_candidate();
+        let mut output = json!({
+            "verdict": "expired", "confidence": 0.95,
+            "headline": "Registration closed", "reason": "The cutoff passed.",
+            "expiredDate": "2026-11-05", "expiredAt": null,
+            "sourceMessageId": "m1", "excerpt": "Register by Nov 5"
+        });
+        candidate.messages[0].body_text = "Register by Nov 5".into();
+        assert!(resolved(time("2026-11-05T23:59:59-08:00"), &candidate, &output).is_none());
+        assert!(resolved(time("2026-11-06T00:00:00-08:00"), &candidate, &output).is_some());
+
+        candidate.messages[0].body_text = "Register by 2026-11-05T09:30:00-05:00".into();
+        output["excerpt"] = json!("Register by 2026-11-05T09:30:00-05:00");
+        output["expiredDate"] = json!(null);
+        output["expiredAt"] = json!("2026-11-05T09:30:00-05:00");
+        assert!(resolved(time("2026-11-05T14:30:00Z"), &candidate, &output).is_none());
+        assert!(resolved(time("2026-11-05T14:30:01Z"), &candidate, &output).is_some());
+        output["expiredAt"] = json!("2026-11-05T09:30:00");
+        assert!(resolved(time("2026-11-06T00:00:00Z"), &candidate, &output).is_none());
+
+        // Both clocks read 01:30 in the fall overlap, but the offsets differ.
+        candidate.messages[0].body_text = "Register by 2026-11-01T01:30:00-05:00".into();
+        output["excerpt"] = json!("Register by 2026-11-01T01:30:00-05:00");
+        output["expiredAt"] = json!("2026-11-01T01:30:00-05:00");
+        assert!(resolved(time("2026-11-01T01:30:00-04:00"), &candidate, &output).is_none());
+        output["expiryTimeZone"] = json!("America/New_York");
+        assert!(resolved(time("2026-11-01T01:31:00-05:00"), &candidate, &output).is_some());
+
+        // This wall clock falls in the spring DST gap. An arbitrary offset
+        // cannot make it valid in New York.
+        candidate.messages[0].body_text =
+            "Register by 2026-03-08 at 2:30 AM America/New_York".into();
+        output["excerpt"] = json!(candidate.messages[0].body_text);
+        output["expiredAt"] = json!("2026-03-08T02:30:00-05:00");
+        assert!(resolved(time("2026-03-09T00:00:00Z"), &candidate, &output).is_none());
+    }
+
+    #[test]
+    fn aging_reply_targets_only_direct_unanswered_requests_and_has_a_clock() {
+        let mut candidate = sample_candidate();
+        let output = json!({
+            "needsReply": true, "confidence": 0.9, "headline": "Confirm seat",
+            "reason": "Sam asked if your team wants a seat.",
+            "replyDraft": "Hi Sam, is registration still open?",
+            "gentleOutDraft": "Hi Sam, do you still need a reply?",
+            "sourceMessageId": "m1", "excerpt": "Can you confirm if your team wants a seat?"
+        })
+        .to_string();
+        candidate.user_addresses.insert("alias@example.com".into());
+        candidate.messages[0].recipients = vec!["Reader <ALIAS@example.com>".into()];
+        assert!(validate_aging_reply_response(&candidate, &output).is_some());
+        let payload: serde_json::Value = serde_json::from_str(&build_prompt_json(
+            AgentId::AgingReplies,
+            &candidate,
+            time("2026-11-25T07:00:00-05:00"),
+        ))
+        .unwrap();
+        assert_eq!(payload["currentTime"], "2026-11-25T07:00:00-05:00");
+        assert_eq!(
+            payload["userAddresses"],
+            json!(["alias@example.com", "me@example.com"])
+        );
+        assert_eq!(
+            payload["messages"][0]["to"][0],
+            "Reader <ALIAS@example.com>"
+        );
+        assert!(AGING_REPLIES_SYSTEM_PROMPT.contains("do not invent commitments"));
+        assert!(AGING_REPLIES_SYSTEM_PROMPT.contains("Apply this to both draft variants"));
+
+        candidate.messages[0].recipients = vec!["other@example.test".into()];
+        assert!(validate_aging_reply_response(&candidate, &output).is_none());
+        candidate.messages[0].recipients = vec!["alias@example.com".into()];
+        candidate
+            .messages
+            .push(candidate.related_threads[0].messages[0].clone());
+        assert!(validate_aging_reply_response(&candidate, &output).is_none());
     }
 
     #[tokio::test]
@@ -940,7 +1191,7 @@ mod tests {
             &sample_candidate(),
             &ai,
             "test-key",
-            "2026-11-25",
+            time("2026-11-25T10:00:00Z"),
         )
         .await
         .unwrap()

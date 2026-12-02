@@ -1321,6 +1321,112 @@ mod tests {
     }
 
     #[test]
+    fn aging_replies_excludes_mail_where_the_user_was_only_copied() {
+        let db = Database::open_memory();
+        db.adopt_mail_account("me@example.com", MailProviderKind::Gmail)
+            .unwrap();
+        for (id, body) in [
+            ("t-direct", "Can you review the new layout?"),
+            ("t-copied", "Can you review the new schedule?"),
+        ] {
+            seed_thread(
+                &db,
+                id,
+                "Review request",
+                "sender@example.test",
+                "2026-11-05T10:00:00Z",
+                body,
+                r#"["INBOX"]"#,
+                None,
+            );
+        }
+        db.connection()
+            .unwrap()
+            .execute(
+                r#"UPDATE messages SET recipients_json = '["reader@example.test"]',
+                cc_json = '["me@example.com"]' WHERE thread_id = 't-copied'"#,
+                [],
+            )
+            .unwrap();
+        let mut config = db.get_inbox_agent_config(AgentId::AgingReplies).unwrap();
+        config.account_id = Some("me@example.com".into());
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T10:00:00Z")
+            .unwrap()
+            .timestamp();
+        let batch = db.with_inbox_agent_candidates(&config, now).unwrap();
+        assert_eq!(batch.ai_candidates.len(), 1);
+        assert_eq!(batch.ai_candidates[0].thread_id, "t-direct");
+        assert!(batch.ai_candidates[0]
+            .user_addresses
+            .contains("me@example.com"));
+    }
+
+    #[test]
+    fn sweeper_loads_resolving_message_text_and_cached_event_description() {
+        let db = Database::open_memory();
+        db.adopt_mail_account("me@example.com", MailProviderKind::Gmail)
+            .unwrap();
+        seed_thread(
+            &db,
+            "t-request",
+            "Layout review",
+            "recipient@example.test",
+            "2026-11-05T10:00:00Z",
+            "Can you send the revised layout?",
+            r#"["INBOX"]"#,
+            None,
+        );
+        seed_thread(
+            &db,
+            "t-confirm",
+            "Layout signoff",
+            "recipient@example.test",
+            "2026-11-12T10:00:00Z",
+            "The revised layout arrived and is approved.",
+            r#"["SENT"]"#,
+            None,
+        );
+        let conn = db.connection().unwrap();
+        conn.execute("UPDATE threads SET archived=1 WHERE id='t-confirm'", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO note_event_cache VALUES ('calendar-account', 'calendar', 'event', ?1, ?2, ?3)",
+            params![
+                "2026-11-10T08:00:00-05:00",
+                "2026-11-10T08:30:00-05:00",
+                serde_json::json!({
+                    "title": "Layout sync",
+                    "description": "Outcome: the revised layout was delivered.",
+                    "attendees": ["recipient@example.test"]
+                }).to_string(),
+            ],
+        ).unwrap();
+        drop(conn);
+        let mut config = db
+            .get_inbox_agent_config(AgentId::ResolvedAndExpired)
+            .unwrap();
+        config.account_id = Some("me@example.com".into());
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T10:00:00Z")
+            .unwrap()
+            .timestamp();
+        let batch = db.with_inbox_agent_candidates(&config, now).unwrap();
+        let candidate = batch
+            .ai_candidates
+            .iter()
+            .find(|thread| thread.thread_id == "t-request")
+            .unwrap();
+        assert_eq!(candidate.related_threads[0].messages[0].id, "msg-t-confirm");
+        assert_eq!(
+            candidate.related_threads[0].messages[0].body_text,
+            "The revised layout arrived and is approved."
+        );
+        assert_eq!(
+            candidate.related_events[0].description,
+            "Outcome: the revised layout was delivered."
+        );
+    }
+
+    #[test]
     fn dismissed_proposals_do_not_reappear_for_same_revision_and_archive_supersedes() {
         let db = Database::open_memory();
         db.adopt_mail_account("me@example.com", MailProviderKind::Gmail)

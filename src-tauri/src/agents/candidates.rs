@@ -1,5 +1,7 @@
 //! Pure candidate structures passed between `db/agents` and `agents/analyzer`.
 
+use std::collections::BTreeSet;
+
 use super::{ProposalEvidence, ProposalKind, ProposalPayload};
 
 #[derive(Clone, Debug)]
@@ -13,19 +15,30 @@ pub(crate) struct CandidateMessage {
     pub has_unsubscribe: bool,
 }
 
+impl CandidateMessage {
+    pub(crate) fn is_addressed_to_user(&self, user_addresses: &BTreeSet<String>) -> bool {
+        !self.is_own
+            && self.recipients.iter().any(|recipient| {
+                crate::correspondence::stored_addresses(recipient)
+                    .iter()
+                    .any(|(_, address)| user_addresses.contains(&address.to_ascii_lowercase()))
+            })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct RelatedThreadContext {
     pub thread_id: String,
     pub subject: String,
     pub last_message_at: String,
-    pub snippet: String,
-    pub user_replied: bool,
+    pub messages: Vec<CandidateMessage>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct RelatedEventContext {
     pub event_id: String,
     pub title: String,
+    pub description: String,
     pub start: String,
     pub end: String,
 }
@@ -38,6 +51,7 @@ pub(crate) struct CandidateThread {
     pub last_message_at: String,
     pub age_days: i64,
     pub has_unsubscribe: bool,
+    pub user_addresses: BTreeSet<String>,
     pub messages: Vec<CandidateMessage>,
     pub related_threads: Vec<RelatedThreadContext>,
     pub related_events: Vec<RelatedEventContext>,
