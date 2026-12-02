@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { addGmailAccount, connectCalendar } from "./googleOAuth";
+import { addGmailAccount, connectCalendar, signInWithGoogle } from "./googleOAuth";
 
 const threadOptions = (page: import("@playwright/test").Page) => page.getByRole("listbox").getByRole("option");
 
@@ -455,8 +455,9 @@ test("shows and dismisses dedicated keyboard shortcut help", async ({ page }) =>
   await expect(help).not.toBeVisible();
 
   // The sidebar has no dedicated button; the palette entry is the discoverable path.
-  await expect(page.getByRole("button", { name: /Keyboard Shortcuts/ })).toHaveCount(0);
-  await page.getByRole("button", { name: "Command Palette" }).click();
+  const sidebar = page.getByRole("navigation", { name: "Mailboxes" });
+  await expect(sidebar.getByRole("button", { name: /Keyboard Shortcuts/ })).toHaveCount(0);
+  await sidebar.getByRole("button", { name: /^Command Palette \(/ }).click();
   const palette = page.getByRole("dialog", { name: "Command Palette" });
   await palette.getByRole("textbox", { name: "Filter Commands" }).fill("keyboard");
   await palette.getByRole("button", { name: /Keyboard Shortcuts/ }).click();
@@ -673,7 +674,7 @@ test("the account color picker keeps the last color picked, even while dragging 
   expect(initial).not.toBe("#abcdef");
 });
 
-test("prompts to connect a Gmail account when none are connected", async ({ page }) => {
+test("connects Work Gmail from the welcome screen after disconnecting the last account", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "3 conversations" })).toBeVisible();
 
@@ -687,12 +688,11 @@ test("prompts to connect a Gmail account when none are connected", async ({ page
   await page.keyboard.press("Escape");
   await expect(settings).not.toBeVisible();
 
-  await expect(page.getByRole("heading", { name: "Connect your first account" })).toBeVisible();
-  await expect(page.getByText("Add a Gmail account or any IMAP mail server, such as Proton Mail Bridge, to start syncing mail.")).toBeVisible();
-  await page.getByRole("button", { name: "Add Account" }).click();
-  await expect(settings).toBeVisible();
-  await addGmailAccount(settings);
-  await expect(settings.locator(".accounts-list > li")).toHaveCount(1);
+  const setup = page.getByRole("region", { name: "Connect your first mail account" });
+  await setup.getByRole("button", { name: /^Work Gmail/ }).click();
+  await signInWithGoogle(setup);
+  await expect(setup).not.toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Mailboxes" }).getByRole("radio", { name: "demo-1@example.com" })).toBeVisible();
 });
 
 test("opens Superhuman-compatible folder destinations", async ({ page }) => {
