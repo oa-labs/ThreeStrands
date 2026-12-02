@@ -95,6 +95,12 @@ After a meeting, **Review Follow-through** adds its decisions and actions to its
 - **People** lists the contacts the note links to, and links whose title is the name of a saved contact; choose one to open them in Contacts.
 - **Exclude from AI** stops the note's text from being used by AI features on this device or synced devices.
 
+## Cleanup formatting {#cleanup-formatting}
+
+Click the broom in the note header to preview repairs to imported bullets, such as lines starting with `\-`. Click **Apply Cleanup** to save the preview.
+
+If **Writing** is enabled in AI settings, **Suggest Formatting with AI** sends the open note’s text to your configured provider to suggest headings and bullets. You can preview the suggestion before applying it. Notes marked **Exclude from AI** can still use local cleanup.
+
 ## Markdown Syntax {#markdown-syntax}
 
 **Settings → Notes → Markdown Syntax** chooses how much of the Markdown you see. **Hide** shows only the formatting. **Hybrid** shows the Markdown characters around the cursor while you write. **Show** keeps them visible all the time. The choice applies to this device.

@@ -1,0 +1,67 @@
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Sparkles } from "lucide-react";
+import { Modal } from "./AppChrome";
+import { AiCancelButton } from "./AiRequestControls";
+import { aiProviderLabel, readAiCustomEndpointId, readAiProvider, readAiRequestConfig } from "./aiSettings";
+import { mailClient } from "./data/client";
+import { errorMessage } from "./errors";
+import { ICON_SIZE } from "./iconSizes";
+import { applyNoteLayout, cleanupNoteFormatting, noteLayoutCandidateLines } from "./noteCleanup";
+
+export function NoteCleanupDialog({ source, aiNoteId, stale, onApply, onClose }: {
+  source: string;
+  aiNoteId: string | null;
+  stale: boolean;
+  onApply(markdown: string): void;
+  onClose(): void;
+}) {
+  const local = useMemo(() => cleanupNoteFormatting(source), [source]);
+  const [suggested, setSuggested] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const previewText = useRef<HTMLTextAreaElement>(null);
+  const disclosure = useId();
+  const preview = suggested ?? local;
+  const candidateLines = useMemo(() => aiNoteId ? noteLayoutCandidateLines(local) : [], [aiNoteId, local]);
+  useEffect(() => {
+    if (suggested !== null) (previewText.current ?? cancel.current)?.focus();
+  }, [suggested]);
+  const suggest = async () => {
+    if (!aiNoteId || !candidateLines.length || busy || stale) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const config = readAiRequestConfig("suggesting note formatting", "noteCleanup");
+      const edits = await mailClient.suggestNoteLayout(aiNoteId, { markdown: local, candidateLines }, config.provider, config.model, config.endpoint, config.reasoning);
+      setSuggested(applyNoteLayout(local, edits));
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <Modal title="Cleanup formatting" dismissible={!busy} initialFocusRef={cancel} onClose={onClose}>
+    <div className="modal-form">
+      {stale ? <p role="alert">This note changed. Reopen cleanup to preview the latest text.</p> : null}
+      {preview !== source ? <label>Preview
+        <textarea ref={previewText} readOnly rows={10} value={preview} />
+      </label> : <p className="context-status" role="status">{suggested === null ? "No local formatting changes found." : "No formatting changes found."}</p>}
+      {candidateLines.length > 0 && !stale && suggested === null ? <>
+        <p className="context-status" id={disclosure}>Sends this note’s text to {aiProviderLabel(readAiProvider(), readAiCustomEndpointId())} to suggest headings and bullets.</p>
+        <button type="button" className="btn" aria-describedby={disclosure} disabled={busy} onClick={() => void suggest()}>
+          <Sparkles size={ICON_SIZE.sm} aria-hidden="true" />Suggest Formatting with AI
+        </button>
+      </> : null}
+      {busy ? <p className="context-status" role="status">Suggesting formatting…</p> : null}
+      {suggested === local && preview !== source ? <p className="context-status" role="status">AI found no additional formatting changes.</p> : null}
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      <div className="modal-form-actions">
+        {busy ? <AiCancelButton command="ai_suggest_note_layout" owner={aiNoteId} /> : null}
+        <button type="button" className="btn" ref={cancel} disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="button" className="btn btn-primary" disabled={busy || stale || preview === source} onClick={() => onApply(preview)}>Apply Cleanup</button>
+      </div>
+    </div>
+  </Modal>;
+}

@@ -812,6 +812,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         })),
       };
     },
+    async suggestNoteLayout() { return []; },
     async reviewDraft(request): Promise<DraftReviewResult> {
       await new Promise((resolve) => setTimeout(resolve, 400));
       return {

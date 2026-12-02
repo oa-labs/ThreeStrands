@@ -1538,6 +1538,46 @@ pub(crate) async fn ai_review_draft(
     .map_err(AppError::from)
 }
 
+#[tauri::command]
+pub(crate) async fn ai_suggest_note_layout(
+    note_id: String,
+    request: ai::note_cleanup::NoteCleanupRequest,
+    provider: ai::AiProvider,
+    model: String,
+    endpoint: Option<String>,
+    custom_endpoint_id: Option<String>,
+    reasoning: ai::Reasoning,
+    control: Option<ai::requests::RequestControl>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<ai::note_cleanup::NoteLayoutEdit>> {
+    let database = state.database.clone();
+    let note = run_database_task(move || database.get_note(&note_id))
+        .await?
+        .ok_or_else(|| "This note no longer exists.".to_string())?;
+    if note.exclude_from_ai || note.trashed {
+        return Err(AppError::from(
+            "This note is unavailable for AI formatting.".to_string(),
+        ));
+    }
+    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
+        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let mut purpose = ai::RequestPurpose::new("note_cleanup");
+    purpose.control = control;
+    ai::with_purpose(
+        purpose,
+        ai::note_cleanup::suggest(
+            request,
+            provider,
+            &model,
+            endpoint.as_deref(),
+            reasoning,
+            &api_key,
+        ),
+    )
+    .await
+    .map_err(AppError::from)
+}
+
 /// Recent AI provider requests, newest first, for Settings → AI.
 #[tauri::command(async)]
 pub(crate) fn ai_activity(

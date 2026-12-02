@@ -278,7 +278,7 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
           lastEscapedBulletLine = index;
           cleanup.push({ start: offset, end, line: index + 1, kind: "escapedBullet" });
         }
-      } else if (startsParagraph && !pieces[index + 1]?.trim() && /^[\p{L}\p{N}][^<>\[\]`\\]*$/u.test(line)) {
+      } else if (startsParagraph && !pieces[index + 1]?.trim() && /^[\p{L}\p{N}][^<>[\]`\\]*$/u.test(line)) {
         cleanup.push({ start: offset, end, line: index + 1, kind: "paragraph" });
       }
     }

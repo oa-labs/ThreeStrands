@@ -124,13 +124,14 @@ describe("AI provider preferences", () => {
       findTimes: "reasoning",
       meetingPrep: "reasoning",
       meetingRecap: "reasoning",
+      noteCleanup: "fast",
     });
     saveAiProvider("fireworks");
     saveAiModel("example/reasoning");
     saveAiFastModel("  example/fast  ");
     const modelFor = (use: keyof typeof AI_MODEL_TIERS) => readAiRequestConfig("testing", use).model;
-    expect(["summary", "replyDraft", "contactEnrichment"].map((use) => modelFor(use as keyof typeof AI_MODEL_TIERS)))
-      .toEqual(["example/fast", "example/fast", "example/fast"]);
+    expect(["summary", "replyDraft", "contactEnrichment", "noteCleanup"].map((use) => modelFor(use as keyof typeof AI_MODEL_TIERS)))
+      .toEqual(Array(4).fill("example/fast"));
     expect(["actionExtraction", "brief", "threadChat", "draftReview"].map((use) => modelFor(use as keyof typeof AI_MODEL_TIERS)))
       .toEqual(["example/reasoning", "example/reasoning", "example/reasoning", "example/reasoning"]);
   });
@@ -139,15 +140,15 @@ describe("AI provider preferences", () => {
     saveAiProvider("fireworks");
     saveAiModel("example/reasoning");
     const reasoningFor = (use: keyof typeof AI_MODEL_TIERS) => readAiRequestConfig("testing", use).reasoning;
-    const fastUses = ["summary", "replyDraft", "contactEnrichment"] as const;
+    const fastUses = ["summary", "replyDraft", "contactEnrichment", "noteCleanup"] as const;
     const reasoningUses = ["actionExtraction", "brief", "threadChat", "draftReview"] as const;
 
-    expect([...fastUses, ...reasoningUses].map(reasoningFor)).toEqual(Array(7).fill("default"));
+    expect([...fastUses, ...reasoningUses].map(reasoningFor)).toEqual(Array(8).fill("default"));
     saveAiFastModel("example/fast");
-    expect(fastUses.map(reasoningFor)).toEqual(["off", "off", "off"]);
+    expect(fastUses.map(reasoningFor)).toEqual(Array(4).fill("off"));
     expect(reasoningUses.map(reasoningFor)).toEqual(["default", "default", "default", "default"]);
     saveAiFastModel("  ");
-    expect(fastUses.map(reasoningFor)).toEqual(["default", "default", "default"]);
+    expect(fastUses.map(reasoningFor)).toEqual(Array(4).fill("default"));
   });
 
   it("uses the main model for every feature while the fast model is blank", () => {

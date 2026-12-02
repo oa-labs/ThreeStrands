@@ -147,6 +147,7 @@ import type {
   TranscriptionModelStatus,
   VocabularySuggestion,
 } from "../domain";
+import type { NoteLayoutEdit } from "../noteCleanup";
 import type { AiProvider, AiReasoning } from "../aiSettings";
 import { nativeCorrespondence, type CorrespondenceClient } from "../correspondence";
 import { demoClient } from "./demoClient";
@@ -238,6 +239,7 @@ export interface MailClient extends CorrespondenceClient {
     endpoint: string | null,
   ): Promise<ThreadBriefResult>;
   replyAssistContext(draftId: string): Promise<ReplyAssistContext>;
+  suggestNoteLayout(noteId: string, request: { markdown: string; candidateLines: number[] }, provider: AiProvider, model: string, endpoint: string | null, reasoning: AiReasoning): Promise<NoteLayoutEdit[]>;
   reviewDraft(request: DraftReviewRequest, provider: AiProvider, model: string, endpoint: string | null, owner?: string): Promise<DraftReviewResult>;
   /** Reads when to meet from a draft's conversation; the calendar is searched separately. */
   findTimes(request: FindTimesRequest, provider: AiProvider, model: string, endpoint: string | null, owner?: string): Promise<TimeSearch>;
@@ -758,6 +760,7 @@ export const tauriClient: MailClient = {
   briefThread: (threadId, userTimeZone, provider, model, endpoint) =>
     invokeAi("ai_brief_thread", { threadId, userTimeZone, provider, model, endpoint }),
   replyAssistContext: (draftId) => read("ai_reply_assist_context", { draftId }),
+  suggestNoteLayout: (noteId, request, provider, model, endpoint, reasoning) => invokeAi("ai_suggest_note_layout", { noteId, request, provider, model, endpoint, reasoning }, noteId),
   reviewDraft: (request, provider, model, endpoint, owner) => invokeAi("ai_review_draft", { request, provider, model, endpoint }, owner),
   findTimes: (request, provider, model, endpoint, owner) => invokeAi("ai_find_times", { request, provider, model, endpoint }, owner),
   generateReply: (context, instruction, provider, model, endpoint, reasoning = "default", profile, owner) =>
