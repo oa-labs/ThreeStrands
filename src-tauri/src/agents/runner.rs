@@ -160,12 +160,16 @@ impl Executor for ProductionExecutor {
     }
 }
 
-/// Overlays a model-written gist on a digest item's deterministic one.
+/// Overlays a model-written gist and its verified source excerpt on a digest
+/// item's deterministic preview.
 fn apply_digest_gist(item: &mut DeterministicProposal, gist: &DigestGist) {
     item.payload.summary = Some(gist.gist.clone());
     item.payload.takeaways = Some(vec![gist.gist.clone()]);
     item.payload.deadline = gist.deadline.clone();
     item.payload.suggest_save_to_note = Some(gist.suggest_save_to_note);
+    if let Some(first) = item.evidence.first_mut() {
+        first.excerpt = Some(gist.excerpt.clone());
+    }
 }
 
 /// The Stale Reads Digest always produces its items from local data (the
@@ -708,6 +712,7 @@ mod tests {
                 gist: "Model gist.".into(),
                 suggest_save_to_note: true,
                 deadline: Some("Dec 1".into()),
+                excerpt: "Preview text".into(),
             },
         );
         assert_eq!(item.payload.summary.as_deref(), Some("Model gist."));
@@ -717,5 +722,9 @@ mod tests {
         );
         assert_eq!(item.payload.deadline.as_deref(), Some("Dec 1"));
         assert_eq!(item.payload.suggest_save_to_note, Some(true));
+        assert_eq!(
+            item.evidence.first().and_then(|e| e.excerpt.as_deref()),
+            Some("Preview text")
+        );
     }
 }

@@ -15,6 +15,7 @@ pub mod meeting_recap;
 pub(crate) mod output;
 pub(crate) mod prompts;
 mod proposals;
+pub(crate) use proposals::find_normalized_case_insensitive;
 pub(crate) mod provider;
 pub mod requests;
 #[cfg(test)]

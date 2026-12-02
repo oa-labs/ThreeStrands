@@ -152,7 +152,8 @@ Use only facts present in each item. Return only a JSON object matching the sche
 Return one entry per input item, echoing its candidateId exactly:
 - gist: one plain-text sentence (<= 160 chars) saying what the email is actually about, without a "Summary:" prefix.
 - suggestSaveToNote: true only for durable reference material, guides, or ideas worth keeping in Notes; false for announcements, promotions, and one-off reminders.
-- deadline: short date label like "Dec 16" only if an explicit deadline or cutoff date is stated, otherwise null."#
+- deadline: short date label like "Dec 16" only if an explicit deadline or cutoff date is stated in that item, otherwise null.
+- excerpt: a short verbatim substring from that item's bodyText or subject supporting the gist."#
 );
 
 /// What a batched digest request yields for one thread.
@@ -161,6 +162,7 @@ pub(crate) struct DigestGist {
     pub gist: String,
     pub suggest_save_to_note: bool,
     pub deadline: Option<String>,
+    pub excerpt: String,
 }
 
 pub(super) fn digest_schema() -> OutputSchema {
@@ -177,18 +179,32 @@ pub(super) fn digest_schema() -> OutputSchema {
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["candidateId", "gist", "suggestSaveToNote", "deadline"],
+                        "required": ["candidateId", "gist", "suggestSaveToNote", "deadline", "excerpt"],
                         "properties": {
                             "candidateId": { "type": "string" },
                             "gist": { "type": "string" },
                             "suggestSaveToNote": { "type": "boolean" },
-                            "deadline": { "type": ["string", "null"] }
+                            "deadline": { "type": ["string", "null"] },
+                            "excerpt": { "type": "string" }
                         }
                     }
                 }
             }
         }),
     }
+}
+
+fn candidate_digest_body(candidate: &CandidateThread) -> String {
+    candidate
+        .messages
+        .last()
+        .map(|m| {
+            m.body_text
+                .chars()
+                .take(DIGEST_ITEM_BODY_CHARS)
+                .collect::<String>()
+        })
+        .unwrap_or_default()
 }
 
 fn build_digest_prompt_json(candidates: &[&CandidateThread], current_date: &str) -> String {
@@ -201,20 +217,113 @@ fn build_digest_prompt_json(candidates: &[&CandidateThread], current_date: &str)
                 "subject": c.subject,
                 "ageDays": c.age_days,
                 "sender": newest.map(|m| m.sender.as_str()).unwrap_or(""),
-                "bodyText": newest
-                    .map(|m| m.body_text.chars().take(DIGEST_ITEM_BODY_CHARS).collect::<String>())
-                    .unwrap_or_default(),
+                "bodyText": candidate_digest_body(c),
             })
         })
         .collect();
     json!({ "currentDate": current_date, "items": items }).to_string()
 }
 
-/// Keeps only valid entries for known, first-seen candidate IDs. Anything the
-/// model omitted or got wrong is absent from the result, so the caller falls
-/// back to the deterministic gist for it.
+/// Checks that a short deadline label (such as `"Nov 10"`, `"Dec 16"`, or
+/// `"2026-12-16"`) is grounded in the source text: every numeric token and any
+/// month/weekday token in `deadline` must appear in `source` (allowing month
+/// names to match either the month word or its numeric month `1`..`12`).
+fn deadline_is_grounded(deadline: &str, source: &str) -> bool {
+    const MONTHS: &[(&str, &str, &str)] = &[
+        ("jan", "january", "1"),
+        ("feb", "february", "2"),
+        ("mar", "march", "3"),
+        ("apr", "april", "4"),
+        ("may", "may", "5"),
+        ("jun", "june", "6"),
+        ("jul", "july", "7"),
+        ("aug", "august", "8"),
+        ("sep", "september", "9"),
+        ("oct", "october", "10"),
+        ("nov", "november", "11"),
+        ("dec", "december", "12"),
+    ];
+    const WEEKDAYS: &[(&str, &str)] = &[
+        ("mon", "monday"),
+        ("tue", "tuesday"),
+        ("wed", "wednesday"),
+        ("thu", "thursday"),
+        ("fri", "friday"),
+        ("sat", "saturday"),
+        ("sun", "sunday"),
+    ];
+
+    let source_numbers: HashSet<String> = source
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let stripped = s.trim_start_matches('0');
+            if stripped.is_empty() {
+                "0".to_string()
+            } else {
+                stripped.to_string()
+            }
+        })
+        .collect();
+    let source_words: HashSet<String> = source
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase())
+        .collect();
+
+    let mut checked_any = false;
+    for num in deadline
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+    {
+        checked_any = true;
+        let canonical = num.trim_start_matches('0');
+        let canonical = if canonical.is_empty() { "0" } else { canonical };
+        if !source_numbers.contains(canonical) {
+            return false;
+        }
+    }
+
+    for word in deadline
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase())
+    {
+        let prefix3: String = word.chars().take(3).collect();
+        if let Some(&(abbr, full, num)) = MONTHS.iter().find(|&&(abbr, full, _)| {
+            word == abbr || word == full || (word == "sept" && abbr == "sep")
+        }) {
+            checked_any = true;
+            let has_month_word = source_words
+                .iter()
+                .any(|w| w == abbr || w == full || (abbr == "sep" && w == "sept"));
+            if !has_month_word && !source_numbers.contains(num) {
+                return false;
+            }
+        } else if let Some(&(abbr, full)) = WEEKDAYS
+            .iter()
+            .find(|&&(abbr, full)| prefix3 == abbr || word == full)
+        {
+            checked_any = true;
+            if !source_words.iter().any(|w| w == abbr || w == full) {
+                return false;
+            }
+        }
+    }
+
+    if checked_any {
+        true
+    } else {
+        crate::ai::find_normalized_case_insensitive(source, deadline).is_some()
+    }
+}
+
+/// Keeps only valid entries for known, first-seen candidate IDs whose `excerpt`
+/// and optional `deadline` are grounded in that candidate's own subject/body.
+/// Anything omitted, cross-wired from another batch item, or unverified is
+/// absent from the result so the caller falls back to the deterministic gist.
 pub(crate) fn validate_digest_response(
-    candidate_ids: &HashSet<&str>,
+    candidates: &[&CandidateThread],
     raw: &str,
 ) -> HashMap<String, DigestGist> {
     let mut out = HashMap::new();
@@ -224,12 +333,19 @@ pub(crate) fn validate_digest_response(
     let Some(items) = value.get("items").and_then(|v| v.as_array()) else {
         return out;
     };
+    let lookup: HashMap<&str, &CandidateThread> = candidates
+        .iter()
+        .map(|c| (c.thread_id.as_str(), *c))
+        .collect();
     let mut seen: HashSet<String> = HashSet::new();
     for item in items {
         let Some(id) = item.get("candidateId").and_then(|v| v.as_str()) else {
             continue;
         };
-        if !candidate_ids.contains(id) || !seen.insert(id.to_string()) {
+        let Some(&candidate) = lookup.get(id) else {
+            continue;
+        };
+        if !seen.insert(id.to_string()) {
             continue;
         }
         let Some(gist) = item.get("gist").and_then(|v| v.as_str()) else {
@@ -242,6 +358,17 @@ pub(crate) fn validate_digest_response(
         let Some(suggest) = item.get("suggestSaveToNote").and_then(|v| v.as_bool()) else {
             continue;
         };
+        let Some(raw_excerpt) = item.get("excerpt").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let body = candidate_digest_body(candidate);
+        let Some(verified_excerpt) =
+            crate::ai::find_normalized_case_insensitive(&body, raw_excerpt).or_else(|| {
+                crate::ai::find_normalized_case_insensitive(&candidate.subject, raw_excerpt)
+            })
+        else {
+            continue;
+        };
         let deadline = item
             .get("deadline")
             .and_then(|v| v.as_str())
@@ -252,12 +379,19 @@ pub(crate) fn validate_digest_response(
                     .collect::<String>()
             })
             .filter(|d| !d.is_empty());
+        if let Some(ref dl) = deadline {
+            let combined = format!("{}\n{}", candidate.subject, body);
+            if !deadline_is_grounded(dl, &combined) {
+                continue;
+            }
+        }
         out.insert(
             id.to_string(),
             DigestGist {
                 gist,
                 suggest_save_to_note: suggest,
                 deadline,
+                excerpt: bounded_excerpt(verified_excerpt),
             },
         );
     }
@@ -310,8 +444,7 @@ pub(crate) async fn analyze_digest_chunk(
         ),
     )
     .await?;
-    let ids: HashSet<&str> = candidates.iter().map(|c| c.thread_id.as_str()).collect();
-    Ok(validate_digest_response(&ids, &reply.content))
+    Ok(validate_digest_response(candidates, &reply.content))
 }
 
 #[derive(Deserialize)]
@@ -364,18 +497,8 @@ fn find_excerpt<'a>(
     message_id: &str,
     excerpt: &str,
 ) -> Option<&'a str> {
-    let trimmed = excerpt.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
     let msg = candidate.messages.iter().find(|m| m.id == message_id)?;
-    let body_lower = msg.body_text.to_lowercase();
-    let needle = trimmed.to_lowercase();
-    if body_lower.contains(&needle) {
-        Some(&msg.id)
-    } else {
-        None
-    }
+    crate::ai::find_normalized_case_insensitive(&msg.body_text, excerpt)
 }
 
 fn bounded_excerpt(value: &str) -> String {
@@ -485,7 +608,19 @@ pub(crate) fn validate_stale_reads_response(
         .map(|item| format!("• {item}"))
         .collect::<Vec<_>>()
         .join("\n");
-    find_excerpt(candidate, parsed.source_message_id.trim(), &parsed.excerpt)?;
+    let verified_excerpt =
+        find_excerpt(candidate, parsed.source_message_id.trim(), &parsed.excerpt)?;
+    let candidate_text = format!(
+        "{}\n{}",
+        candidate.subject,
+        candidate
+            .messages
+            .iter()
+            .map(|m| m.body_text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let deadline = deadline.filter(|dl| deadline_is_grounded(dl, &candidate_text));
     let note_title = parsed
         .note_title
         .map(|t| t.trim().to_string())
@@ -507,7 +642,7 @@ pub(crate) fn validate_stale_reads_response(
             kind: "message".into(),
             id: parsed.source_message_id.trim().to_string(),
             label: candidate.subject.clone(),
-            excerpt: Some(bounded_excerpt(&parsed.excerpt)),
+            excerpt: Some(bounded_excerpt(verified_excerpt)),
         }],
     })
 }
@@ -832,45 +967,80 @@ mod tests {
         validate_resolved_response(candidate, &verdict.to_string(), now)
     }
 
-    fn digest_ids<'a>(ids: &[&'a str]) -> HashSet<&'a str> {
-        ids.iter().copied().collect()
+    fn digest_candidate(id: &str, subject: &str, body: &str) -> CandidateThread {
+        CandidateThread {
+            thread_id: id.into(),
+            account_id: "me@example.com".into(),
+            subject: subject.into(),
+            last_message_at: "2026-11-15T10:00:00Z".into(),
+            age_days: 10,
+            has_unsubscribe: true,
+            user_addresses: ["me@example.com".into()].into(),
+            messages: vec![CandidateMessage {
+                id: format!("msg-{id}"),
+                sender: "news@example.com".into(),
+                recipients: vec!["me@example.com".into()],
+                sent_at: "2026-11-15T10:00:00Z".into(),
+                body_text: body.into(),
+                is_own: false,
+                has_unsubscribe: true,
+            }],
+            related_threads: vec![],
+            related_events: vec![],
+        }
     }
 
     #[test]
     fn digest_validation_ignores_unknown_duplicate_and_invalid_items() {
         let long = "x".repeat(DIGEST_GIST_MAX_CHARS + 1);
         let exact = "y".repeat(DIGEST_GIST_MAX_CHARS);
+        let ca = digest_candidate("a", "Annual notes", "Submit feedback by Dec 16.");
+        let cb = digest_candidate("b", "Long note", "Detailed guide body.");
+        let cc = digest_candidate("c", "Issue 3", "Checklist inside.");
+        let cd = digest_candidate("d", "Issue 4", "Notes inside.");
+        let ce = digest_candidate("e", "Issue 5", "Blank gist.");
+        let cf = digest_candidate("f", "Issue 6", "Omitted item.");
+        let cg = digest_candidate("g", "Issue 7", "Cross-bleed test body.");
+        let ch = digest_candidate("h", "Issue 8", "No dates mentioned here.");
+        let ci = digest_candidate("i", "Issue 9", "Hallucinated excerpt test.");
+        let candidates = [&ca, &cb, &cc, &cd, &ce, &cf, &cg, &ch, &ci];
         let raw = json!({"items": [
-            {"candidateId": "a", "gist": "  First   gist. ", "suggestSaveToNote": true, "deadline": " Dec 16 "},
-            {"candidateId": "a", "gist": "Second gist for the same thread.", "suggestSaveToNote": false, "deadline": null},
-            {"candidateId": "invented", "gist": "Not a candidate.", "suggestSaveToNote": false, "deadline": null},
-            {"candidateId": "b", "gist": long, "suggestSaveToNote": false, "deadline": null},
-            {"candidateId": "c", "gist": exact, "suggestSaveToNote": false, "deadline": ""},
-            {"candidateId": "d", "gist": "Missing the flag.", "deadline": null},
-            {"candidateId": "e", "gist": "   ", "suggestSaveToNote": false, "deadline": null}
+            {"candidateId": "a", "gist": "  First   gist. ", "suggestSaveToNote": true, "deadline": " Dec 16 ", "excerpt": "Submit feedback by Dec 16."},
+            {"candidateId": "a", "gist": "Second gist for the same thread.", "suggestSaveToNote": false, "deadline": null, "excerpt": "Submit feedback by Dec 16."},
+            {"candidateId": "invented", "gist": "Not a candidate.", "suggestSaveToNote": false, "deadline": null, "excerpt": "Submit feedback"},
+            {"candidateId": "b", "gist": long, "suggestSaveToNote": false, "deadline": null, "excerpt": "Detailed guide body."},
+            {"candidateId": "c", "gist": exact, "suggestSaveToNote": false, "deadline": "", "excerpt": "Checklist inside."},
+            {"candidateId": "d", "gist": "Missing the flag.", "deadline": null, "excerpt": "Notes inside."},
+            {"candidateId": "e", "gist": "   ", "suggestSaveToNote": false, "deadline": null, "excerpt": "Blank gist."},
+            {"candidateId": "g", "gist": "Cross-wired excerpt from thread a.", "suggestSaveToNote": false, "deadline": null, "excerpt": "Submit feedback by Dec 16."},
+            {"candidateId": "h", "gist": "Invented deadline.", "suggestSaveToNote": false, "deadline": "Jan 5", "excerpt": "No dates mentioned here."},
+            {"candidateId": "i", "gist": "Invented excerpt.", "suggestSaveToNote": false, "deadline": null, "excerpt": "Not present anywhere"}
         ]})
         .to_string();
-        let result = validate_digest_response(&digest_ids(&["a", "b", "c", "d", "e", "f"]), &raw);
+        let result = validate_digest_response(&candidates, &raw);
         assert_eq!(result.len(), 2);
         let a = &result["a"];
         assert_eq!(a.gist, "First gist.");
         assert!(a.suggest_save_to_note);
         assert_eq!(a.deadline.as_deref(), Some("Dec 16"));
+        assert_eq!(a.excerpt, "Submit feedback by Dec 16.");
         // Exactly at the limit is kept; an empty deadline becomes none.
         assert_eq!(result["c"].gist.chars().count(), DIGEST_GIST_MAX_CHARS);
         assert_eq!(result["c"].deadline, None);
-        // Over the limit, invalid, and omitted items are absent (deterministic fallback).
-        for id in ["b", "d", "e", "f", "invented"] {
+        assert_eq!(result["c"].excerpt, "Checklist inside.");
+        // Over the limit, invalid, omitted, cross-wired, or ungrounded items are absent (deterministic fallback).
+        for id in ["b", "d", "e", "f", "g", "h", "i", "invented"] {
             assert!(!result.contains_key(id), "{id}");
         }
     }
 
     #[test]
     fn digest_validation_rejects_malformed_output() {
-        let ids = digest_ids(&["a"]);
-        assert!(validate_digest_response(&ids, "not json").is_empty());
-        assert!(validate_digest_response(&ids, "{\"items\": \"nope\"}").is_empty());
-        assert!(validate_digest_response(&ids, "{}").is_empty());
+        let ca = digest_candidate("a", "Annual notes", "Body.");
+        let candidates = [&ca];
+        assert!(validate_digest_response(&candidates, "not json").is_empty());
+        assert!(validate_digest_response(&candidates, "{\"items\": \"nope\"}").is_empty());
+        assert!(validate_digest_response(&candidates, "{}").is_empty());
     }
 
     #[tokio::test]
@@ -882,7 +1052,7 @@ mod tests {
                     "choices": [{
                         "message": {
                             "content": serde_json::to_string(&json!({"items": [
-                                {"candidateId": "t1", "gist": "A roadmap webinar invite.", "suggestSaveToNote": false, "deadline": "Nov 10"}
+                                {"candidateId": "t1", "gist": "A roadmap webinar invite.", "suggestSaveToNote": false, "deadline": "Nov 10", "excerpt": "Join us on Nov 10"}
                             ]})).unwrap()
                         },
                         "finish_reason": "stop"
@@ -905,6 +1075,7 @@ mod tests {
             .unwrap();
         assert_eq!(result["t1"].gist, "A roadmap webinar invite.");
         assert_eq!(result["t1"].deadline.as_deref(), Some("Nov 10"));
+        assert_eq!(result["t1"].excerpt, "Join us on Nov 10");
     }
 
     #[test]
@@ -1253,6 +1424,21 @@ mod tests {
                 .as_slice()
             )
         );
+        assert_eq!(parsed.payload.deadline, None);
+
+        let invented_deadline = json!({
+            "worthSummarizing": true,
+            "headline": "Headline",
+            "reason": "Reason.",
+            "takeaways": ["Covers Q4 roadmap plans."],
+            "deadline": "Dec 31",
+            "noteTitle": null,
+            "suggestSaveToNote": false,
+            "sourceMessageId": "m1",
+            "excerpt": "Q4 Roadmap Webinar"
+        })
+        .to_string();
+        let parsed = validate_stale_reads_response(&candidate, &invented_deadline).unwrap();
         assert_eq!(parsed.payload.deadline, None);
     }
 }

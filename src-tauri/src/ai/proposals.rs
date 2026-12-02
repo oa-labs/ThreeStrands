@@ -285,6 +285,24 @@ pub(super) fn resolve_evidence(
     Err("The AI provider returned unverifiable proposal evidence".to_string())
 }
 
+/// Returns the verbatim slice of `body` whose normalized, case-folded form
+/// matches `raw_excerpt`, tolerating whitespace wraps, `>` quote markers, and
+/// typographic quotes/dashes without ever returning model-altered text.
+pub(crate) fn find_normalized_case_insensitive<'a>(
+    body: &'a str,
+    raw_excerpt: &str,
+) -> Option<&'a str> {
+    let (needle, _) = normalize_evidence_text_folded(raw_excerpt);
+    if needle.is_empty() {
+        return None;
+    }
+    let (haystack, spans) = normalize_evidence_text_folded(body);
+    let byte_start = haystack.find(&needle)?;
+    let start = haystack[..byte_start].chars().count();
+    let end = start + needle.chars().count() - 1;
+    Some(&body[spans[start].0..spans[end].1])
+}
+
 /// Returns the verbatim slice of `body` whose normalized form is `needle`.
 fn find_normalized<'a>(body: &'a str, needle: &str) -> Option<&'a str> {
     let (haystack, spans) = normalize_evidence_text(body);
@@ -292,6 +310,19 @@ fn find_normalized<'a>(body: &'a str, needle: &str) -> Option<&'a str> {
     let start = haystack[..byte_start].chars().count();
     let end = start + needle.chars().count() - 1;
     Some(&body[spans[start].0..spans[end].1])
+}
+
+fn normalize_evidence_text_folded(text: &str) -> (String, Vec<(usize, usize)>) {
+    let (normalized, spans) = normalize_evidence_text(text);
+    let mut folded = String::with_capacity(normalized.len());
+    let mut folded_spans = Vec::with_capacity(spans.len());
+    for (ch, span) in normalized.chars().zip(spans) {
+        for lower in ch.to_lowercase() {
+            folded.push(lower);
+            folded_spans.push(span);
+        }
+    }
+    (folded, folded_spans)
 }
 
 /// Normalizes text for evidence comparison: whitespace runs and line-leading
