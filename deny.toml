@@ -17,7 +17,16 @@ unsound = "workspace"
 yanked = "deny"
 # Accepted maintenance risk: chrono and chrono-tz have no patched releases,
 # and upstream dependencies also use them. Scope exceptions to these notices.
-ignore = ["RUSTSEC-2026-0543", "RUSTSEC-2026-0555"]
+ignore = ["RUSTSEC-2026-0543", "RUSTSEC-2026-0555", "RUSTSEC-2026-0620"]
+# RUSTSEC-2026-0620 (curve25519-dalek 5.0.0, AVX-512 backend): that backend
+# compiles only with `--cfg curve25519_dalek_backend="avx512"` or
+# `+avx512ifma,+avx512vl` (e.g. `-C target-cpu=native`). No build here sets
+# either: Apple Silicon and Android use arm64, and the x86_64 Mac, Windows and
+# Linux builds use the default baseline. The dependents are ed25519-dalek
+# (signature checks, where the worst case is a valid signature rejected) and
+# x25519-dalek (unaffected). Remove this once 5.1.0 or later is vetted and old
+# enough. Never add RUSTFLAGS with an AVX-512 target feature or target-cpu=native
+# to a release build while this entry stands.
 
 [sources]
 unknown-registry = "deny"
