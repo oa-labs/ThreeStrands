@@ -206,6 +206,13 @@ fn tracks_of(connection: &Connection, id: &str) -> DbResult<Vec<MeetingRecording
     Ok(tracks)
 }
 
+/// Unreviewed transcribed recording ready for the tray's Review action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayReview {
+    pub recording_id: String,
+    pub title: String,
+}
+
 const RECORDING_COLUMNS: &str =
     "id,event_ref,title,started_at,ended_at,duration_ms,state,error,audio_deleted_at,audio_dir,recap_json IS NOT NULL,reviewed_operation_id";
 
@@ -603,19 +610,20 @@ impl Database {
         })
     }
 
-    pub fn latest_unreviewed_transcribed_recording(&self) -> DbResult<Option<MeetingRecording>> {
+    pub fn unreviewed_transcribed_recordings(&self) -> DbResult<Vec<TrayReview>> {
         self.with_connection(|c| {
-            c.query_row(
-                &format!(
-                    "SELECT {RECORDING_COLUMNS} FROM meeting_recordings
-                     WHERE state='transcribed' AND reviewed_operation_id IS NULL
-                     ORDER BY started_at DESC, id DESC LIMIT 1"
-                ),
-                [],
-                |row| Ok(read_recording(c, row)),
-            )
-            .optional()?
-            .transpose()
+            let mut statement = c.prepare(
+                "SELECT id, title FROM meeting_recordings
+                 WHERE state='transcribed' AND reviewed_operation_id IS NULL
+                 ORDER BY started_at DESC, id DESC",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(TrayReview {
+                    recording_id: row.get(0)?,
+                    title: row.get(1)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 
@@ -1030,6 +1038,38 @@ mod tests {
             database.recording("b").unwrap().unwrap().state,
             RecordingState::Transcribed
         );
+    }
+
+    #[test]
+    fn tray_reviews_list_all_pending_transcripts_newest_first() {
+        let database = Database::open_memory();
+        create(&database, "older", None, "2026-11-27T10:00:00Z");
+        create(&database, "newer", None, "2026-11-27T11:00:00Z");
+        create(&database, "in-progress", None, "2026-11-27T12:00:00Z");
+        for id in ["older", "newer"] {
+            database.save_transcript(id, &[], "e", "m", None).unwrap();
+        }
+
+        let pending_ids = || {
+            database
+                .unreviewed_transcribed_recordings()
+                .unwrap()
+                .into_iter()
+                .map(|review| review.recording_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pending_ids(), ["newer", "older"]);
+
+        database
+            .with_connection(|c| {
+                c.execute(
+                    "UPDATE meeting_recordings SET reviewed_operation_id='review-op' WHERE id='newer'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(pending_ids(), ["older"]);
     }
 
     #[test]

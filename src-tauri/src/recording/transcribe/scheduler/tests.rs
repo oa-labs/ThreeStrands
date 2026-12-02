@@ -2,11 +2,12 @@
 
 use super::*;
 use crate::clock::Clock;
+use crate::db::recordings::TrayReview;
 use crate::db::recordings::{MeetingRecording, NewRecording, TrackState};
 use crate::db::Database;
 use crate::recording::capture::fake::FakeBackend;
 use crate::recording::offers::TrayOffer;
-use crate::recording::runtime::{RecordingNotifier, TranscriptionParts, TrayReview};
+use crate::recording::runtime::{RecordingNotifier, TranscriptionParts};
 use crate::recording::segments::{self, GapReason, SegmentWriter};
 use crate::recording::settings::{KeepAudio, RecordingSettings};
 use crate::recording::test_support::TempDir;
@@ -76,7 +77,7 @@ impl RecordingNotifier for Recorder {
         _: &RecordingStatus,
         _: &RecordingSettings,
         transcribing: Option<&TrayTranscription>,
-        _: Option<&TrayReview>,
+        _: &[TrayReview],
         _: &[TrayOffer],
         _: &[crate::db::note_entities::TrayMeeting],
         _: std::time::SystemTime,

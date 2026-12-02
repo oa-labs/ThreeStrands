@@ -30,20 +30,13 @@ use super::vocabulary::{self, VocabularySuggestion};
 use super::{policy, DiskProbe, RecordingPhase, RecordingService, RecordingStatus};
 use crate::clock::Clock;
 use crate::db::note_entities::{OfferedMeeting, TrayMeeting};
-use crate::db::recordings::{MeetingRecording, RecordingState};
+use crate::db::recordings::{MeetingRecording, RecordingState, TrayReview};
 use crate::db::Database;
 use crate::note_entities::NoteReference;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
-
-/// Unreviewed transcribed recording ready for the tray's Review action.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrayReview {
-    pub recording_id: String,
-    pub title: String,
-}
 
 /// Where the runtime reports changes. The app sends Tauri events and
 /// refreshes the tray; tests record the calls.
@@ -58,7 +51,7 @@ pub trait RecordingNotifier: Send + Sync {
         status: &RecordingStatus,
         settings: &RecordingSettings,
         transcribing: Option<&TrayTranscription>,
-        review: Option<&TrayReview>,
+        reviews: &[TrayReview],
         offers: &[TrayOffer],
         upcoming: &[TrayMeeting],
         now: SystemTime,
@@ -348,38 +341,9 @@ impl RecordingRuntime {
         }
         let refreshed = changed || status.state != RecordingPhase::Idle;
         if refreshed {
-            let now = self.clock.now();
-            let settings = self.settings();
-            let review = self.review_candidate();
-            let offers = lock(&self.current_offers).clone();
-            let upcoming = self.upcoming_meetings_for(now, &settings);
-            self.notifier.refresh_tray(
-                &status,
-                &settings,
-                self.scheduler.tray().as_ref(),
-                review.as_ref(),
-                &offers,
-                &upcoming,
-                now,
-                self.supported,
-            );
+            self.refresh_tray_with_status(&status);
         }
         refreshed
-    }
-
-    fn review_candidate(&self) -> Option<TrayReview> {
-        self.database
-            .latest_unreviewed_transcribed_recording()
-            .ok()
-            .flatten()
-            .map(|rec| TrayReview {
-                recording_id: rec.id,
-                title: rec.title,
-            })
-    }
-
-    pub fn latest_unreviewed_review(&self) -> Option<TrayReview> {
-        self.review_candidate()
     }
 
     pub fn current_offer(&self, index: usize) -> Option<TrayOffer> {
@@ -415,16 +379,23 @@ impl RecordingRuntime {
 
     /// Refreshes the tray outside a publish (transcription progress, review, or upcoming meetings change).
     pub(super) fn refresh_tray_now(&self) {
+        self.refresh_tray_with_status(&self.status());
+    }
+
+    fn refresh_tray_with_status(&self, status: &RecordingStatus) {
         let now = self.clock.now();
         let settings = self.settings();
-        let review = self.review_candidate();
+        let reviews = self
+            .database
+            .unreviewed_transcribed_recordings()
+            .unwrap_or_default();
         let offers = lock(&self.current_offers).clone();
         let upcoming = self.upcoming_meetings_for(now, &settings);
         self.notifier.refresh_tray(
-            &self.status(),
+            status,
             &settings,
             self.scheduler.tray().as_ref(),
-            review.as_ref(),
+            &reviews,
             &offers,
             &upcoming,
             now,
@@ -769,7 +740,7 @@ impl RecordingRuntime {
         retention::delete_audio_dir(&self.audio_root, &row)
             .map_err(|error| format!("Couldn't delete the recording's audio: {error}"))?;
         self.database.delete_recording(id).map_err(String::from)?;
-        self.notifier.recordings_changed(id);
+        self.notify_recordings_changed(id);
         Ok(())
     }
 
@@ -854,6 +825,7 @@ impl RecordingRuntime {
                 }
             }
         }
+        self.refresh_tray_now();
         first_error.map_or(Ok(()), Err)
     }
 
@@ -1284,7 +1256,7 @@ mod tests {
             status: &RecordingStatus,
             settings: &RecordingSettings,
             _: Option<&TrayTranscription>,
-            _: Option<&TrayReview>,
+            _: &[TrayReview],
             _: &[TrayOffer],
             _: &[TrayMeeting],
             _: SystemTime,
@@ -1586,7 +1558,13 @@ mod tests {
         h.runtime.delete_recording("r1").unwrap();
         assert!(!dir.exists());
         assert!(h.database.recording("r1").unwrap().is_none());
-        assert_eq!(h.calls.take(), vec![Call::Changed("r1".into())]);
+        assert_eq!(
+            h.calls.take(),
+            vec![
+                Call::Changed("r1".into()),
+                Call::Tray(RecordingPhase::Idle, false)
+            ]
+        );
         assert!(h.runtime.delete_recording("r1").is_err());
     }
 
