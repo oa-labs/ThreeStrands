@@ -212,10 +212,13 @@ function indentationColumns(line: string): number {
 /** Source-range scanner for the editor adapter. Never rewrites a whole body
  * with a regex: fenced/indented code, quotes and comments remain literal.
  * Native owns durable ids and projection; shared fixtures keep the grammar aligned. */
-export function noteItemRanges(body: string) { return scanListItems(body).items; }
-function scanListItems(body: string) {
+export function noteItemRanges(body: string) { return scanEditorMarkdown(body).items; }
+function scanEditorMarkdown(body: string) {
   /** Every list item line the scanner treats as live, task or not. */
   const lines: { start: number; end: number; prefix: string; bullet: string }[] = [];
+  const headings: { start: number; end: number }[] = [];
+  const headingBlocks: { start: number; end: number; marker: string }[] = [];
+  const frontmatterEnd = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(body)?.[0].length ?? 0;
   const found: { start: number; end: number; markerStart: number; markerEnd: number; textStart: number; task: boolean; checked: boolean; bullet: string; prefix: string; id?: string }[] = [];
   let offset = 0, fence: { ch: string; size: number } | null = null, comment = false;
   const listStack: number[] = [];
@@ -240,6 +243,13 @@ function scanListItems(body: string) {
       const contentCol = [...list[0]].reduce((column, ch) => ch === "\t" ? column + 4 - column % 4 : column + 1, 0);
       listStack.push(contentCol);
     }
+    if (!comment && offset >= frontmatterEnd && baseCol === 0) {
+      const end = offset + line.length;
+      if (/^ {0,3}#{1,6}[ \t]+\S/.test(line)) headings.push({ start: offset, end });
+      if (line === followThroughHeadingBlock || line === escapedFollowThroughHeadingBlock) {
+        headingBlocks.push({ start: offset, end, marker: line === escapedFollowThroughHeadingBlock ? escapedFollowThrough : FOLLOW_THROUGH_MARKER });
+      }
+    }
     if (list && !comment) lines.push({ start: offset, end: offset + line.length, prefix: list[0], bullet: list[2] });
     if (list && !comment) {
       const at = list[0].length, rest = line.slice(at);
@@ -259,14 +269,23 @@ function scanListItems(body: string) {
     }
     offset += piece.length;
   }
-  return { items: found, lines };
+  return { items: found, lines, headings, headingBlocks };
 }
+/** Mirrors the native marker in `meeting_follow_through.rs`. */
+const FOLLOW_THROUGH_TAG = "threestrands-follow-through";
+export const FOLLOW_THROUGH_MARKER = `<!-- ${FOLLOW_THROUGH_TAG} -->`;
+const escapedFollowThrough = `\\${FOLLOW_THROUGH_MARKER}`;
+// Distinguish projected heading suffixes from authored standalone comments.
+const followThroughHeadingBlock = `<!-- ${FOLLOW_THROUGH_TAG}:heading -->`;
+const escapedFollowThroughHeadingBlock = `<!-- ${FOLLOW_THROUGH_TAG}:escaped-heading -->`;
+const datedRecapHeading = /^## Follow-through \d{4}-\d{2}-\d{2}:/;
+
 const MARKER_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const MARKER_DATE = "\\d{4}-\\d{2}-\\d{2}";
 /** One inert metadata comment the app writes at the end of a list item: a task
  * id, a plan decision (`daily_plan.rs`), or the follow-through section marker
  * (`meeting_follow_through.rs`). Anything else stays authored content. */
-const MARKER = `<!-- (?:threestrands-task:${MARKER_UUID}|threestrands-plan:(?:carried ${MARKER_DATE}|deferred ${MARKER_DATE}|dropped)|threestrands-follow-through) -->`;
+const MARKER = `<!-- (?:threestrands-task:${MARKER_UUID}|threestrands-plan:(?:carried ${MARKER_DATE}|deferred ${MARKER_DATE}|dropped)|${FOLLOW_THROUGH_TAG}) -->`;
 const markerSuffix = new RegExp(`((?: ${MARKER})+)$`, "i");
 const markerBlock = new RegExp(`^(?:\\r?\\n)[ \\t]*(?:\\r?\\n[ \\t]*)?(${MARKER}(?: ${MARKER})*)(?=[ \\t]*(?:\\r?\\n|$))`, "i");
 const planDate = (run: string) => [...run.matchAll(new RegExp(`threestrands-plan:\\w+ (${MARKER_DATE})`, "gi"))].every((m) => !Number.isNaN(Date.parse(`${m[1]}T00:00:00Z`)));
@@ -275,12 +294,21 @@ const endsWithMarker = (line: string) => markerSuffix.test(line) && planDate(mar
 /** Meowdown's + [ ] round tasks are an editor representation. The persisted
  * grammar is ( ); standard Markdown [ ] remains a square checklist. */
 export function toEditorMarkdown(body: string): string {
+  // As with list items, keep heading metadata in an invisible comment atom.
+  for (const { start, end } of scanEditorMarkdown(body).headings.reverse()) {
+    const line = body.slice(start, end);
+    if (line.endsWith(` ${FOLLOW_THROUGH_MARKER}`)) {
+      body = body.slice(0, end - FOLLOW_THROUGH_MARKER.length - 1) + `\n\n${followThroughHeadingBlock}` + body.slice(end);
+    } else if (datedRecapHeading.test(line) && line.endsWith(` ${escapedFollowThrough}`)) {
+      body = body.slice(0, end - escapedFollowThrough.length - 1) + `\n\n${escapedFollowThroughHeadingBlock}` + body.slice(end);
+    }
+  }
   // Inert metadata comments trailing a list item (task id, plan decision,
   // follow-through marker) move onto their own indented line: a block comment
   // is an invisible atom in meowdown, while an inline comment would show as
   // prose and stop the rest of the line from rendering. The move is reversible
   // by `fromEditorMarkdown`; only an exactly spaced, validated run moves.
-  for (const item of scanListItems(body).lines.reverse()) {
+  for (const item of scanEditorMarkdown(body).lines.reverse()) {
     const line = body.slice(item.start, item.end);
     let run = markerSuffix.exec(line);
     if (run && !planDate(run[1])) run = null;
@@ -308,7 +336,7 @@ export function toEditorMarkdown(body: string): string {
  * between the same items, so an untouched note saves byte for byte. */
 function restoreTightLists(body: string, original: string): string {
   const gaps = (text: string) => {
-    const lines = scanListItems(text).lines;
+    const lines = scanEditorMarkdown(text).lines;
     return { lines, gaps: lines.slice(1).map((next, i) => text.slice(lines[i].end, next.start)) };
   };
   const now = gaps(body), before = gaps(original);
@@ -324,10 +352,19 @@ function restoreTightLists(body: string, original: string): string {
   return body;
 }
 export function fromEditorMarkdown(body: string, original = ""): string {
+  const { headings, headingBlocks } = scanEditorMarkdown(body);
+  const headingEnds = new Set(headings.map(({ end }) => end));
+  for (const { start, end, marker } of headingBlocks.reverse()) {
+    const breaks = /(?:\r?\n){1,2}$/.exec(body.slice(Math.max(0, start - 4), start))?.[0] ?? "";
+    const headingEnd = start - breaks.length;
+    // When a heading was deleted or converted, discard its editor-only block.
+    const attached = headingEnds.has(headingEnd);
+    body = body.slice(0, attached ? headingEnd : start) + (attached ? ` ${marker}` : "") + body.slice(end);
+  }
   // Fold only a validated, adjacent metadata block belonging to a list
   // item. Other comments remain authored content.
   let folded = false;
-  for (const item of scanListItems(body).lines.reverse()) {
+  for (const item of scanEditorMarkdown(body).lines.reverse()) {
     if (endsWithMarker(body.slice(item.start, item.end))) continue;
     const following = body.slice(item.end);
     const block = markerBlock.exec(following);

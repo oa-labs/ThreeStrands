@@ -162,6 +162,25 @@ describe("note entity Markdown contract", () => {
       expect(fromEditorMarkdown(stray, stray)).toBe(`- Item ${carried}\n\nText ${T}\n`.replace(/^- Item ([^\n]*)\n/, `- Item $1\n`));
       expect(fromEditorMarkdown(`- Item\n\n  <!-- note -->\n`, "")).toBe(`- Item\n\n  <!-- note -->\n`);
     });
+    it.each([
+      `## Heading\n\n${followThrough}\n\nParagraph\n`,
+      `## Example \\<!-- threestrands-follow-through -->\n`,
+      `> ## Quoted ${followThrough}\n`,
+      `~~~md\n## Example ${followThrough}\n~~~\n`,
+      `    ## Indented ${followThrough}\n`,
+      `---\n## Frontmatter comment ${followThrough}\n---\n`,
+      `<!--\n## Inside another comment ${followThrough}\n`,
+    ])("keeps authored heading content unchanged (%s)", (source) => {
+      expect(toEditorMarkdown(source)).toBe(source);
+      expect(fromEditorMarkdown(throughEditor(source), source)).toBe(throughEditor(source));
+    });
+    it("discards editor metadata when the recap heading is removed", () => {
+      const source = `## Recap ${followThrough}\n\nSummary.\n`;
+      const view = toEditorMarkdown(source).replace("## Recap", "Recap");
+      const saved = fromEditorMarkdown(throughEditor(view), source);
+      expect(saved).not.toContain("threestrands-follow-through");
+      expect(saved).toContain("Summary.");
+    });
     it("a note saved by the previous release's editor, which kept the markers inline, loads and saves unchanged", () => {
       expect(throughEditor(plan)).toBe(plan);
       const view = toEditorMarkdown(plan);

@@ -107,7 +107,7 @@ describe("NoteEditor", () => {
     expect(ref.current!.markdown()).toBe(source);
   });
 
-  describe.each(["hide", "hybrid", "show"] as const)("inert plan markers in %s mode", (mode) => {
+  describe.each(["hide", "hybrid", "show"] as const)("inert note markers in %s mode", (mode) => {
     const carried = "<!-- threestrands-plan:carried 2026-11-16 -->";
     it.each([
       ["a plain item", `- Free text ${carried}\n`],
@@ -116,6 +116,9 @@ describe("NoteEditor", () => {
       ["a task id then plan marker", `- ( ) Proposal <!-- threestrands-task:${TASK_ID} --> ${carried}\n`],
       ["an ordered item", `1. First ${carried}\n2. Second\n`],
       ["a follow-through section line", "- Follow-through 2026-11-16: [Sync](https://example.com/s) <!-- threestrands-follow-through -->\n"],
+      ["a dedicated recap heading", "## Follow-through 2026-11-16: [Sync](https://example.com/s) <!-- threestrands-follow-through -->\n\nAligned on the agenda.\n"],
+      ["an ad-hoc recap heading", "## 2:15 PM for Quick chat <!-- threestrands-follow-through -->\n\nAligned on the agenda.\n"],
+      ["a dated recap with an escaped marker", "## Follow-through 2026-11-16: Weekly sync \\<!-- threestrands-follow-through -->\n\nAligned on the agenda.\n"],
     ])("hides the marker on %s and saves it byte for byte", async (_name, source) => {
       const { box, ref, onChange } = await editorFor(source, { mode });
       expect(box.textContent).not.toContain("threestrands-");
@@ -131,6 +134,14 @@ describe("NoteEditor", () => {
       if (!(node instanceof Text)) throw new Error("No item text");
       await act(async () => { node.data = "Edited text"; await new Promise((resolve) => setTimeout(resolve, 20)); });
       expect(ref.current!.markdown()).toBe(`- Edited text ${carried}\n- Other\n`);
+    });
+    it("keeps recap metadata attached when the heading is edited", async () => {
+      const source = "## 2:15 PM for Quick chat <!-- threestrands-follow-through -->\n\nAligned on the agenda.\n";
+      const { box, onChange } = await editorFor(source, { mode });
+      const node = box.querySelector("h2")?.firstChild;
+      if (!(node instanceof Text)) throw new Error("No heading text");
+      await act(async () => { node.data = "Revised recap"; await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(onChange).toHaveBeenLastCalledWith(source.replace("2:15 PM for Quick chat", "Revised recap"));
     });
     it("still finds a task whose id sits in a hidden marker run", async () => {
       const { box, ref } = await editorFor(`- First\n- ( ) Proposal <!-- threestrands-task:${TASK_ID} --> ${carried}\n`, { mode });

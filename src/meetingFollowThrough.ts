@@ -1,10 +1,9 @@
 import type { FollowThroughItem, MeetingContext } from "./domain";
 import { fenceRun, headingEnd, headingLevel, indent, isListItem, itemEnd, lineEnd, lines, occurrenceBlocks } from "./meetingExcerpt";
-import { escapeMarkdownText, extractNoteEntityLinks, normalizeContactAddress, noteReferenceHref, noteReferenceKey, parseNoteReference, type NoteReference } from "./noteEntities";
+import { escapeMarkdownText, FOLLOW_THROUGH_MARKER, extractNoteEntityLinks, normalizeContactAddress, noteReferenceHref, noteReferenceKey, parseNoteReference, type NoteReference } from "./noteEntities";
 import { insertMeetingLine } from "./noteMeetings";
 
-/** Ends a follow-through section's line; mirrors `FOLLOW_THROUGH_MARKER`. */
-export const FOLLOW_THROUGH_MARKER = "<!-- threestrands-follow-through -->";
+export { FOLLOW_THROUGH_MARKER } from "./noteEntities";
 export const FOLLOW_THROUGH_LABEL = "Follow-through";
 /** Mirrors `src-tauri/src/meeting_policy.rs`. */
 export const MAX_FOLLOW_THROUGH_ITEMS = 50;
