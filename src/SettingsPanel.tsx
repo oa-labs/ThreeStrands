@@ -78,7 +78,7 @@ import type {
 } from "./settingsPanelTypes";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
 
-type SettingsGroup = "General" | "Accounts" | "Workflow" | "Availability" | "Meeting Recording" | "AI" | "Integrations" | "System";
+type SettingsGroup = "General" | "Accounts" | "Workflow" | "Availability" | "Meeting Recording" | "AI Features" | "Integrations" | "System";
 
 type SettingsSectionDefinition = {
   id: SettingsSection;
@@ -91,7 +91,7 @@ type SettingsSectionDefinition = {
   autosaves?: boolean;
 };
 
-const SETTINGS_GROUPS: SettingsGroup[] = ["General", "Accounts", "Workflow", "Availability", "Meeting Recording", "AI", "Integrations", "System"];
+const SETTINGS_GROUPS: SettingsGroup[] = ["General", "Accounts", "Workflow", "Availability", "Meeting Recording", "AI Features", "Integrations", "System"];
 
 export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
   { id: "appearance", label: "Appearance", group: "General", description: "Choose how ThreeStrands looks and what it opens to.", keywords: "theme light dark accent color font size family email zoom magnification minimum email font size accessibility start startup launch open today backdrop sky sun moon evening", icon: Palette, autosaves: true },
@@ -114,9 +114,9 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
   { id: "meetingRecording", label: "Recording & Menu Bar", group: "Meeting Recording", description: "Record meetings on this Mac, choose your microphone, and manage menu bar controls.", keywords: "record recording meeting microphone audio system sound consent keep delete retention participants remind menu bar tray countdown offer", icon: Mic, autosaves: true },
   { id: "meetingTranscription", label: "Transcription & Vocabulary", group: "Meeting Recording", description: "Choose on-device or cloud transcription, custom vocabulary, and Sent-mail suggestions.", keywords: "transcribe transcription model whisper apple speech language vocabulary custom suggest sent mail cloud openrouter mai diarize", icon: Captions, autosaves: true },
   { id: "meetingSummaries", label: "Summaries", group: "Meeting Recording", description: "Turn on AI meeting recaps and customize summary instructions across devices.", keywords: "summarize summary recap ai instructions formatting topics bullets presets sync", icon: ListChecks, autosaves: true },
-  { id: "ai", label: "Providers", group: "AI", description: "Connect AI providers, save API keys, and add custom endpoints.", keywords: "ai provider api key keychain openrouter straitly openai anthropic fireworks custom endpoint", icon: KeyRound },
-  { id: "aiSettings", label: "Settings & Models", group: "AI", description: "Choose default models, turn AI features on or off, and set a daily budget.", keywords: "ai model reasoning fast draft summary actions briefs budget prices", icon: Sparkles },
-  { id: "aiActivity", label: "Activity", group: "AI", description: "Review AI usage totals, recent calls, active requests, and request provenance.", keywords: "ai usage tokens cost recent calls activity history provenance", icon: History },
+  { id: "ai", label: "Providers", group: "AI Features", description: "Connect AI providers, save API keys, and add custom endpoints.", keywords: "ai provider api key keychain openrouter straitly openai anthropic fireworks custom endpoint", icon: KeyRound },
+  { id: "aiSettings", label: "Settings & Models", group: "AI Features", description: "Choose default models, turn AI features on or off, and set a daily budget.", keywords: "ai model reasoning fast draft summary actions briefs budget prices", icon: Sparkles },
+  { id: "aiActivity", label: "Activity", group: "AI Features", description: "Review AI usage totals, recent calls, active requests, and request provenance.", keywords: "ai usage tokens cost recent calls activity history provenance", icon: History },
   { id: "replicatedSync", label: "Replicated Sync", group: "Integrations", description: "Configure end-to-end encrypted replication transports.", keywords: "folder ipfs rpc encrypted", icon: Network },
   { id: "privacy", label: "Privacy", group: "System", description: "Control local retention and remote message content.", keywords: "storage retention remote images cache", icon: ShieldCheck, autosaves: true },
   { id: "diagnostics", label: "Diagnostics", group: "System", description: "Inspect sync health, AI failures, application logs, and crash-reporting controls.", keywords: "sync status errors crash reports troubleshooting AI suggestions logs capture", icon: Activity, autosaves: true },

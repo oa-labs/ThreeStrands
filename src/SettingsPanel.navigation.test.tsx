@@ -270,6 +270,7 @@ describe("settings section navigation", () => {
       "Replicated Sync",
       "Privacy", "Diagnostics", "Data Transfer",
     ]);
+    expect(within(nav).getByText("AI Features")).toBeInTheDocument();
   });
 
   it("opens Organizations from Mail Accounts and shows the join-code workflow", async () => {
