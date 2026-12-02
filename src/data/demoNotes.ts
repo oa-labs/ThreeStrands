@@ -169,9 +169,9 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
       }
       const previousBody = note?.body ?? "";
       const linkPresent = document(note ?? { body: "" } as Note).links.some((link) => noteReferenceKey(link.reference) === noteReferenceKey(reference));
-      const block = composeAddition({ quote: request.quote, subject: source.subject, reference, dateLabel: request.dateLabel, linkPresent });
+      const block = composeAddition({ quote: request.quote, subject: source.subject, reference, dateLabel: request.dateLabel, linkPresent, draft: request.draft });
       if (block === null) return { note: structuredClone(note!), added: false, previousBody, createdNote: false, attachments: [] };
-      const body = appendBlock(previousBody, block);
+      const body = appendBlock(previousBody, block, request.draft !== undefined || !block.startsWith("- "));
       let next: Note;
       if (request.target.kind === "new") {
         const time = now();

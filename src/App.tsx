@@ -1,6 +1,6 @@
 import { outboxBelongsToThread } from "./queuedReplies";
-import { addMeetingToDailyNote, addToNote, planningMeetingNote, type AddToNoteChoice } from "./noteCapture";
-import { AddToNoteDialog } from "./AddToNoteDialog";
+import { addMeetingToDailyNote, addToNote, planningMeetingNote } from "./noteCapture";
+import { AddToNoteDialog, type AddToNoteSubmission } from "./AddToNoteDialog";
 import { conversationParticipants } from "./conversationParticipants";
 import { snapshotMessageSelection } from "./messageSelection";
 import type { MessageQuote } from "./selectedMessageQuote";
@@ -16,7 +16,6 @@ import { dailyNoteName } from "./noteDates";
 import type { ScheduleEvent, ThreadTask } from "./domain";
 import { markdownEntityLink, parseNoteReference, noteReferenceHref } from "./noteEntities";
 import { NoteBacklinks } from "./NoteEntityContext";
-import { MoreActionsMenu } from "./MoreActionsMenu";
 import { useInboxAgents } from "./useInboxAgents";
 import { formatProposalNoteBody } from "./inboxAssistantCard";
 import { InboxAssistantBanner } from "./InboxAssistantBanner";
@@ -803,30 +802,29 @@ export function App() {
   };
   const meetingOwnAddresses = useMemo(() => [...ownAddresses, ...calendar.accounts.map((account) => account.email)], [ownAddresses, calendar.accounts]);
   // Add to Note: the message holding the selection, else the one being read.
-  // The selection is read when the command starts, or as the ⋯ menu begins to
-  // open, because opening a menu or dialog can clear it.
-  const [addToNoteSource, setAddToNoteSource] = useState<{ message: Message; quote: string | null } | null>(null);
-  const menuSelectionRef = useRef<MessageQuote | null>(null);
+  // Capture before the button takes focus and clears the message selection.
+  const [addToNoteSource, setAddToNoteSource] = useState<{ thread: Thread; message: Message; quote: string | null } | null>(null);
+  const captureSelectionRef = useRef<MessageQuote | null | undefined>(undefined);
   const openAddToNote = (snapshot?: MessageQuote | null) => {
     if (!visibleDetail) return;
     const quote = snapshot === undefined ? snapshotMessageSelection() : snapshot;
     const quoted = quote ? displayedMessages.find((item) => item.id === quote.messageId) : undefined;
     const message = quoted ?? displayedMessages.find((item) => item.id === (activeMessageId ?? latestDisplayedMessageId));
     if (!message || message.id.startsWith("outbox-")) { setNotice({ message: "That message hasn't been sent yet." }); return; }
-    setAddToNoteSource({ message, quote: quoted ? quote!.text : null });
+    setAddToNoteSource({ thread: visibleDetail.thread, message, quote: quoted ? quote!.text : null });
   };
   const addToNoteParticipants = useMemo(
     () => addToNoteSource ? conversationParticipants(visibleDetail, new Set(accounts.map((account) => account.email.toLocaleLowerCase()))) : [],
     [addToNoteSource, visibleDetail, accounts],
   );
-  const submitAddToNote = async (input: { choice: AddToNoteChoice; quote: string | null; dateLabel: string; files: string[] }) => {
-    if (!visibleDetail || !addToNoteSource) return;
-    const thread = visibleDetail.thread;
+  const submitAddToNote = async (input: AddToNoteSubmission) => {
+    if (!addToNoteSource) return;
+    const { thread } = addToNoteSource;
     const added = await addToNote({ ...input, thread: thread.id, message: addToNoteSource.message.id });
     setAddToNoteSource(null);
     const name = added.note.dailyDate ? dailyNoteName(added.note.dailyDate) : added.note.title;
     const href = noteReferenceHref({ version: 1, kind: "conversation", id: thread.providerThreadId, account: thread.accountId });
-    const action = { label: "Open Note", run: () => openCapturedNote(added.note.id, added.added ? href : undefined) };
+    const action = { label: "Open Note", run: () => openCapturedNote(added.note.id, added.added && (!input.draft || input.draft.includeSource) ? href : undefined) };
     if (!added.added) { setNotice({ message: `Already in ${name}`, action }); return; }
     const result: CommandResult = {
       message: `Added to ${name}`, action,
@@ -1819,7 +1817,19 @@ export function App() {
                 </div>
               </div>
               <div className="reader-actions">
-                <MoreActionsMenu label="Conversation actions" onBeforeOpen={() => { menuSelectionRef.current = snapshotMessageSelection(); }} actions={[{ label: "Add to Note…", onSelect: () => openAddToNote(menuSelectionRef.current) }]} />
+                <span onPointerDownCapture={() => { captureSelectionRef.current = snapshotMessageSelection(); }}
+                  onPointerCancel={() => { captureSelectionRef.current = undefined; }}
+                  onKeyDownCapture={() => { captureSelectionRef.current = undefined; }}>
+                  <HoverTooltip label="Add to Note…" shortcut="w" placement="bottom">
+                    <ActionButton label="Add to Note…" shortcut="w" onClick={() => {
+                      const selection = captureSelectionRef.current;
+                      captureSelectionRef.current = undefined;
+                      openAddToNote(selection);
+                    }}>
+                      <NotebookPen size={ICON_SIZE.lg} aria-hidden="true" />
+                    </ActionButton>
+                  </HoverTooltip>
+                </span>
                 <HoverTooltip label={selected?.starred ? "Unstar" : "Star"} shortcut="s" placement="bottom">
                   <ActionButton
                     label={selected?.starred ? "Unstar" : "Star"}
@@ -2540,8 +2550,8 @@ export function App() {
         <MeetingNoteDialog event={meetingNoteEvent} ownAddresses={meetingOwnAddresses} onClose={() => setMeetingNoteEvent(null)} onSubmit={addMeeting}
           onOpenNote={(date) => { setMeetingNoteEvent(null); openNote(`daily:${date}`); }} />
       ) : null}
-      {addToNoteSource && visibleDetail ? (
-        <AddToNoteDialog thread={visibleDetail.thread} message={addToNoteSource.message} quote={addToNoteSource.quote} accounts={accounts} ownAddresses={meetingOwnAddresses}
+      {addToNoteSource ? (
+        <AddToNoteDialog draftAi={aiChatAvailable} thread={addToNoteSource.thread} message={addToNoteSource.message} quote={addToNoteSource.quote} accounts={accounts} ownAddresses={meetingOwnAddresses}
           people={addToNoteParticipants} calendarConnected={calendarConnected} timeZone={availabilityPreferences.timeZone}
           onClose={() => setAddToNoteSource(null)} onSubmit={submitAddToNote} />
       ) : null}

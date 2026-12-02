@@ -1,4 +1,4 @@
-import { escapeMarkdownText, markdownEntityLink, type NoteReference } from "./noteEntities";
+import { escapeMarkdownText, extractNoteEntityLinks, markdownEntityLink, type NoteCaptureDraft, type NoteReference } from "./noteEntities";
 
 /**
  * The Markdown Add to Note appends: a quoted passage with a source line, or
@@ -18,10 +18,16 @@ export function formatQuote(text: string): string {
 }
 
 /** The block one addition writes, or null when there is nothing to write. */
-export function composeAddition(input: { quote: string | null; subject: string; reference: NoteReference; dateLabel: string; linkPresent: boolean; files?: { id: string; name: string; image: boolean }[] }): string | null {
+export function composeAddition(input: { quote: string | null; subject: string; reference: NoteReference; dateLabel: string; linkPresent: boolean; draft?: NoteCaptureDraft; files?: { id: string; name: string; image: boolean }[] }): string | null {
   const link = markdownEntityLink(input.subject.trim() || "(No subject)", input.reference);
   let block = "";
-  if (input.quote?.trim()) {
+  if (input.draft) {
+    const body = input.draft.body.trim();
+    if (!body) throw new Error("Write something before saving the note.");
+    if (extractNoteEntityLinks(body).unclosedFence) throw new Error("Close the code block before saving the note.");
+    block = `${body}\n`;
+    if (input.draft.includeSource) block += `\nSource: ${link}\n`;
+  } else if (input.quote?.trim()) {
     const date = input.dateLabel.trim();
     block = formatQuote(input.quote) + `> — ${link}${date ? ` · ${escapeMarkdownText(date)}` : ""}\n`;
   } else if (!input.linkPresent) block = `- ${link}\n`;
@@ -31,9 +37,9 @@ export function composeAddition(input: { quote: string | null; subject: string; 
 }
 
 /** `previous` with `block` at its end; anything but a bullet follows a blank line. */
-export function appendBlock(previous: string, block: string): string {
+export function appendBlock(previous: string, block: string, separate = !block.startsWith("- ")): string {
   if (!previous) return block;
   let body = previous.endsWith("\n") ? previous : `${previous}\n`;
-  if (!block.startsWith("- ") && !body.endsWith("\n\n")) body += "\n";
+  if (separate && !body.endsWith("\n\n")) body += "\n";
   return body + block;
 }

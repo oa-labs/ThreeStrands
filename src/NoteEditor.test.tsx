@@ -1,3 +1,4 @@
+import { emailNoteMarkdown } from "./emailNoteDraft";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -503,6 +504,18 @@ describe("NoteEditor", () => {
       expect(files.image).toHaveBeenCalledWith(`attachment:${ID}`);
       expect(fetchSpy).not.toHaveBeenCalled();
       fetchSpy.mockRestore();
+    });
+
+    it.each([
+      "https://tickets.example.com/access(v2)?token=abc%2Fdef&mode=full#reservation",
+      "https://tickets.example.com/access)?token=abc%2Fdef&mode=full#reservation",
+    ])("opens an email note link with its original path, query, and fragment (%s)", async (href) => {
+      const body = emailNoteMarkdown("A reservation is pending.", [{ href, label: "Open reservation", host: "tickets.example.com" }]);
+      const { container } = await editorFor(body, { readOnly: true });
+      const link = container.querySelector<HTMLAnchorElement>("a")!;
+      expect(link.textContent).toContain("Open reservation");
+      openNoteLink(link.getAttribute("href")!);
+      expect(openUrl).toHaveBeenCalledWith(href);
     });
 
     it("never lets a link navigate the app window, even read-only", async () => {

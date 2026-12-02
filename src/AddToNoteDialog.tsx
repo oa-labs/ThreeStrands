@@ -1,4 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Sparkles } from "lucide-react";
+import { AiCancelButton } from "./AiRequestControls";
+import { aiProviderLabel, readAiCustomEndpointId, readAiProvider, readAiRequestConfig } from "./aiSettings";
+import { emailNoteLinks, emailNoteMarkdown, MAX_DRAFT_LINKS_FOR_AI, MAX_EMAIL_NOTE_INSTRUCTION } from "./emailNoteDraft";
+import { ICON_SIZE } from "./iconSizes";
+import { extractNoteEntityLinks, type NoteCaptureDraft } from "./noteEntities";
 import { Modal } from "./AppChrome";
 import { addDays, eventDate, formatUpcomingDate, startOfLocalDay } from "./calendarTime";
 import { formatClockTime, isDeclined } from "./agendaEvents";
@@ -53,7 +59,16 @@ const noteOption = (note: Pick<NoteSummary, "id" | "title" | "dailyDate">, detai
  * Add to Note: choose a note, see what will be added, and copy files, all
  * from one message. Nothing is written until the user submits.
  */
-export function AddToNoteDialog({ thread, message, quote: selected, accounts, ownAddresses, people, calendarConnected, timeZone, now: start, onClose, onSubmit }: {
+export type AddToNoteSubmission = {
+  choice: AddToNoteChoice;
+  quote: string | null;
+  dateLabel: string;
+  files: string[];
+  draft?: NoteCaptureDraft;
+};
+
+export function AddToNoteDialog({ draftAi = false, thread, message, quote: selected, accounts, ownAddresses, people, calendarConnected, timeZone, now: start, onClose, onSubmit }: {
+  draftAi?: boolean;
   thread: Thread;
   message: Message;
   /** The passage the user had selected in the message, if any. */
@@ -68,7 +83,7 @@ export function AddToNoteDialog({ thread, message, quote: selected, accounts, ow
   now?: Date;
   onClose(): void;
   /** Adds; a rejection keeps the dialog open with its message. */
-  onSubmit(input: { choice: AddToNoteChoice; quote: string | null; dateLabel: string; files: string[] }): Promise<void>;
+  onSubmit(input: AddToNoteSubmission): Promise<void>;
 }) {
   // The clock is read once, so the day's note and the meetings stay those of the moment the dialog opened.
   const [now] = useState(() => start ?? new Date());
@@ -81,6 +96,42 @@ export function AddToNoteDialog({ thread, message, quote: selected, accounts, ow
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [draftMode, setDraftMode] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const [draft, setDraft] = useState<{ title: string; body: string } | null>(null);
+  const [draftLinks, setDraftLinks] = useState<readonly number[]>([]);
+  const [includeSource, setIncludeSource] = useState(false);
+  const [existingDestination, setExistingDestination] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const instructionRef = useRef<HTMLTextAreaElement>(null);
+  const draftTitleRef = useRef<HTMLInputElement>(null);
+  const links = useMemo(() => draftAi ? emailNoteLinks(message) : [], [draftAi, message]);
+  const generate = async () => {
+    if (!draftAi || !instruction.trim() || generating) return;
+    setGenerating(true);
+    setError(null);
+    try {
+      const { provider, model, endpoint, reasoning } = readAiRequestConfig("drafting a note from email", "emailNoteDraft");
+      const result = await mailClient.draftEmailNote({
+        threadId: thread.id, messageId: message.id, instruction: instruction.trim(),
+        linkLabels: links.slice(0, MAX_DRAFT_LINKS_FOR_AI).map(({ label, host }) => label === host ? host : `${label} (${host})`),
+      }, provider, model, endpoint, reasoning);
+      setDraft({ title: result.title, body: result.body });
+      setDraftLinks(result.linkIndexes.filter((index) => Number.isInteger(index) && index >= 0 && index < Math.min(links.length, MAX_DRAFT_LINKS_FOR_AI)));
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const hasDraft = draft !== null;
+  useEffect(() => {
+    if (!draftMode || generating) return;
+    if (hasDraft) draftTitleRef.current?.focus();
+    else instructionRef.current?.focus();
+  }, [draftMode, generating, hasDraft]);
 
   // Meetings in the next few days with someone on the conversation. A range
   // fixed for the dialog's lifetime keeps the schedule cache warm.
@@ -137,13 +188,13 @@ export function AddToNoteDialog({ thread, message, quote: selected, accounts, ow
       const exact = hits.some((hit) => !hit.dailyDate && hit.title.trim().toLocaleLowerCase() === term.toLocaleLowerCase());
       return [
         ...hits.map((hit) => noteOption(hit)),
-        ...(exact ? [] : [{ key: "new", label: `Create note “${term}”`, choice: problem ? undefined : { kind: "new" as const, title: term }, problem: problem ?? undefined }]),
+        ...(exact || draftMode ? [] : [{ key: "new", label: `Create note “${term}”`, choice: problem ? undefined : { kind: "new" as const, title: term }, problem: problem ?? undefined }]),
       ];
     }
     const rows: Option[] = [];
     for (const { event } of meetings) {
       const note = meetingNotes?.key === meetingKey ? meetingNotes.notes.get(`${event.accountId}:${event.id}`) : undefined;
-      if (note === undefined) continue;
+      if (note === undefined || (draftMode && !note)) continue;
       const when = `meeting ${formatUpcomingDate(event, now).toLocaleLowerCase()}${event.allDay ? "" : ` ${formatClockTime(eventDate(event))}`}`;
       rows.push(note
         ? { key: `meeting:${event.id}`, label: note.title, detail: when, choice: { kind: "note", id: note.noteId } }
@@ -153,35 +204,45 @@ export function AddToNoteDialog({ thread, message, quote: selected, accounts, ow
     const taken = new Set(rows.flatMap((row) => row.choice?.kind === "note" ? [row.choice.id] : []));
     rows.push(...recent.filter((note) => !taken.has(note.id)).slice(0, MAX_RECENT_NOTE_SUGGESTIONS).map((note) => noteOption(note, "Recently opened")));
     return rows;
-  }, [term, found, meetings, meetingNotes, meetingKey, recent, today, now]);
+  }, [term, found, meetings, meetingNotes, meetingKey, recent, today, now, draftMode]);
   // Until the user picks, the first suggestion is chosen (a meeting's note when one is offered,
   // else today's note); it follows the suggestions as they load. A search chooses nothing by itself.
-  const chosen = userPick ?? (term ? null : options[0] ?? null);
+  const chosen = userPick ?? (term || draftMode ? null : options[0] ?? null);
   const active = options.length ? Math.min(highlighted, options.length - 1) : -1;
 
   const source = messageSource(message, accounts, now);
   const text = wholeMessageText(message);
-  const quote = selected ?? (includeText && text ? text : null);
-  const problem = quoteProblem(quote);
+  const quote = draftMode ? null : selected ?? (includeText && text ? text : null);
+  const draftBody = draft ? emailNoteMarkdown(draft.body, links.filter((_, index) => draftLinks.includes(index))) : "";
+  const newDraft = draftMode && !existingDestination;
+  const draftTitle = draft?.title.trim() ?? "";
+  const titleProblem = newDraft ? newTitleProblem(draftTitle) : null;
+  const draftProblem = extractNoteEntityLinks(draft?.body ?? "").unclosedFence ? "Close the code block before saving the note." : null;
+  const problem = draftMode ? draftProblem ?? titleProblem : quoteProblem(quote);
   const { files, webImages } = useMemo(() => messageFiles(message), [message]);
   const imageCount = files.filter(isImageAttachment).length;
   const tooManyFiles = picked.size > MAX_ADDITION_FILES;
-  const canSubmit = Boolean(chosen) && !problem && !tooManyFiles && !saving;
+  const hasDestination = newDraft ? Boolean(draftTitle) : Boolean(chosen);
+  const canSubmit = hasDestination && !problem && !tooManyFiles && !saving && !generating
+    && (!draftMode || Boolean(draft && draftBody));
 
   const choose = (option: Option) => {
-    if (!option.choice && !option.meeting) return;
+    if (saving || (!option.choice && !option.meeting)) return;
     setUserPick(option);
     setError(null);
   };
   const submit = async () => {
-    if (!chosen || !canSubmit) return;
+    if (!canSubmit) return;
     setSaving(true); setError(null);
     try {
-      const choice: AddToNoteChoice | undefined = chosen.meeting
+      const choice: AddToNoteChoice | undefined = newDraft ? { kind: "new", title: draftTitle } : chosen?.meeting
         ? { kind: "meeting", date: meetingDate(chosen.meeting), entry: await defaultMeetingEntry(chosen.meeting, ownAddresses) }
-        : chosen.choice;
+        : chosen?.choice;
       if (!choice) throw new Error("Choose a note first.");
-      await onSubmit({ choice, quote, dateLabel: source.dateLabel, files: files.filter((file) => picked.has(file.id)).map((file) => file.id) });
+      await onSubmit({
+        choice, quote, dateLabel: source.dateLabel, files: files.filter((file) => picked.has(file.id)).map((file) => file.id),
+        ...(draftMode ? { draft: { body: draftBody, includeSource } } : {}),
+      });
     } catch (reason) {
       setError(errorMessage(reason));
       setSaving(false);
@@ -193,14 +254,58 @@ export function AddToNoteDialog({ thread, message, quote: selected, accounts, ow
   const otherFiles = files.length - imageCount;
   const summary = [imageCount ? countText(imageCount, "image", "images") : "", otherFiles ? countText(otherFiles, "other file", "other files") : ""].filter(Boolean).join(" and ");
 
-  return <Modal title="Add to Note" className="add-to-note-modal" initialFocusRef={inputRef} onClose={onClose}>
+  return <Modal title="Add to Note" className="add-to-note-modal" initialFocusRef={inputRef} dismissible={!generating && !saving} onClose={onClose}>
     <form className="modal-form" onSubmit={(change) => { change.preventDefault(); void submit(); }}
       onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); } }}>
-      <div className="add-to-note-picker">
+      {draftAi ? <div>
+        <button type="button" className="btn" disabled={saving || generating} onClick={() => {
+          setDraftMode(!draftMode);
+          setError(null);
+          if (draftMode) requestAnimationFrame(() => inputRef.current?.focus());
+        }}>
+          {draftMode ? "Back to Quick Capture" : <><Sparkles size={ICON_SIZE.sm} aria-hidden="true" />Draft with AI</>}
+        </button>
+      </div> : null}
+      {draftMode ? <section className="add-to-note-adding" aria-label="Note draft">
+        {!draft ? <>
+          <label htmlFor={`${listId}-instruction`}>What would you like to save?</label>
+          <textarea id={`${listId}-instruction`} ref={instructionRef} rows={3} maxLength={MAX_EMAIL_NOTE_INSTRUCTION}
+            value={instruction} disabled={generating} onChange={(event) => setInstruction(event.target.value)} />
+          <p id={`${listId}-disclosure`} className="modal-form-hint">Sends this message’s text, link labels, and your instruction to {aiProviderLabel(readAiProvider(), readAiCustomEndpointId())}.</p>
+          <button type="button" className="btn" aria-describedby={`${listId}-disclosure`} disabled={generating || !instruction.trim()} onClick={() => void generate()}>
+            {generating ? "Drafting…" : "Generate Draft"}
+          </button>
+          {generating ? <AiCancelButton command="ai_draft_email_note" owner={message.id} /> : null}
+        </> : <>
+          {!existingDestination ? <label>Title
+            <input ref={draftTitleRef} value={draft.title} disabled={saving} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
+          </label> : null}
+          <label>Note text
+            <textarea rows={5} value={draft.body} disabled={saving} onChange={(event) => setDraft({ ...draft, body: event.target.value })} />
+          </label>
+          {links.length ? <details open={draftLinks.length > 0 || undefined}>
+            <summary>Links from this message{draftLinks.length ? ` (${draftLinks.length} selected)` : ""}</summary>
+            {links.map(({ href, label, host }, index) => <label key={href} className="modal-form-check">
+              <input type="checkbox" checked={draftLinks.includes(index)} disabled={saving}
+                onChange={(event) => setDraftLinks(event.target.checked ? [...draftLinks, index] : draftLinks.filter((item) => item !== index))} />
+              <span title={href}>{label}{label === host ? "" : ` (${host})`}</span>
+            </label>)}
+          </details> : null}
+          <label className="modal-form-check"><input type="checkbox" checked={includeSource} disabled={saving} onChange={(event) => setIncludeSource(event.target.checked)} />Include conversation link</label>
+          <label className="modal-form-check"><input type="checkbox" checked={existingDestination} disabled={saving} onChange={(event) => {
+            setExistingDestination(event.target.checked);
+            setUserPick(null);
+            setQuery("");
+            setHighlighted(0);
+          }} />Add to an existing note</label>
+          {problem ? <p className="form-error" role="alert">{problem}</p> : null}
+        </>}
+      </section> : null}
+      {(!draftMode || (draft && existingDestination)) ? <div className="add-to-note-picker">
         <label htmlFor={`${listId}-input`}>Note</label>
         <input {...SEARCH_INPUT_ATTRIBUTES} id={`${listId}-input`} ref={inputRef} role="combobox" aria-expanded="true" aria-controls={listId} aria-autocomplete="list"
           aria-activedescendant={active >= 0 ? `${listId}-option-${active}` : undefined} aria-describedby={chosen ? `${listId}-chosen` : undefined}
-          placeholder="Search notes or create one" value={query} disabled={saving}
+          placeholder={draftMode ? "Search notes" : "Search notes or create one"} value={query} disabled={saving}
           onChange={(change) => { setQuery(change.target.value); setHighlighted(0); }}
           onKeyDown={(event) => {
             if (event.key === "ArrowDown") { event.preventDefault(); setHighlighted(Math.min(active + 1, options.length - 1)); }
@@ -215,9 +320,9 @@ export function AddToNoteDialog({ thread, message, quote: selected, accounts, ow
           </li>)}
         </ul>
         <p id={`${listId}-chosen`} className="modal-form-hint" role="status">{chosen ? `Adding to ${chosen.label}` : "Choose a note"}</p>
-      </div>
+      </div> : null}
 
-      <section className="add-to-note-adding" aria-label="Adding">
+      {!draftMode ? <section className="add-to-note-adding" aria-label="Adding">
         <h3>Adding</h3>
         {selected !== null || (includeText && text) ? <>
           <blockquote className="add-to-note-quote">{quote}</blockquote>
@@ -226,9 +331,9 @@ export function AddToNoteDialog({ thread, message, quote: selected, accounts, ow
         {selected === null ? <label className="modal-form-check"><input type="checkbox" checked={includeText} disabled={saving || !text} aria-describedby={text ? undefined : `${listId}-no-text`} onChange={(change) => setIncludeText(change.target.checked)} />Include message text</label> : null}
         {selected === null && !text ? <p id={`${listId}-no-text`} className="modal-form-hint">This message has no text.</p> : null}
         {problem ? <p className="form-error" role="alert">{problem}</p> : null}
-      </section>
+      </section> : null}
 
-      {files.length || webImages ? <fieldset className="add-to-note-files">
+      {(!draftMode || draft) && (files.length || webImages) ? <fieldset className="add-to-note-files">
         <legend>Files</legend>
         {summary ? <p className="modal-form-hint">{summary} from this message</p> : null}
         {files.map((file) => <label key={file.id} className="modal-form-check">
@@ -242,8 +347,8 @@ export function AddToNoteDialog({ thread, message, quote: selected, accounts, ow
 
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       <div className="modal-form-actions">
-        <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
-        <button type="submit" className="btn btn-primary" disabled={!canSubmit}>{saving ? "Adding…" : "Add to Note"}</button>
+        <button type="button" className="btn" onClick={onClose} disabled={saving || generating}>Cancel</button>
+        <button type="submit" className="btn btn-primary" disabled={!canSubmit}>{draftMode ? (saving ? "Saving…" : "Save Note") : (saving ? "Adding…" : "Add to Note")}</button>
       </div>
     </form>
   </Modal>;

@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveAiProvider } from "./aiSettings";
 import { AddToNoteDialog } from "./AddToNoteDialog";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { ADD_TO_NOTE_MEETING_DAYS, MAX_ADDITION_FILES, MAX_ADDITION_QUOTE_CHARS, MAX_MEETING_NOTE_SUGGESTIONS, MAX_NOTE_ATTACHMENT_BYTES, MAX_NOTE_SEARCH_SUGGESTIONS, MAX_RECENT_NOTE_SUGGESTIONS } from "./addToNotePolicy";
@@ -37,7 +38,54 @@ describe("AddToNoteDialog", () => {
     vi.spyOn(mailClient, "noteBacklinks").mockResolvedValue([]);
     vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
   });
-  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+
+  it("saves an edited new note with exact selected URLs and a copied file", async () => {
+    saveAiProvider("openai");
+    const generate = vi.spyOn(mailClient, "draftEmailNote").mockResolvedValue({ title: "Equipment plan", body: "A reservation is pending.", linkIndexes: [0, 99] });
+    const { dialog, onSubmit } = renderDialog({ draftAi: true, message: message({
+      bodyHtml: '<a href="https://tickets.example.com/access?token=abc&amp;mode=full">Open reservation</a><a href="https://tickets.example.com/help">Help</a>',
+      attachments: [file("pdf", "reservation.pdf", "application/pdf")],
+    }) });
+    fireEvent.click(dialog.getByRole("button", { name: "Draft with AI" }));
+    expect(dialog.getByRole("textbox", { name: "What would you like to save?" })).toHaveFocus();
+    fireEvent.change(dialog.getByRole("textbox", { name: "What would you like to save?" }), { target: { value: "Save the status and access link" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Generate Draft" }));
+    const title = await dialog.findByRole("textbox", { name: "Title" });
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(generate).toHaveBeenCalledWith({
+      threadId: "thread-1", messageId: "m1", instruction: "Save the status and access link",
+      linkLabels: ["Open reservation (tickets.example.com)", "Help (tickets.example.com)"],
+    }, "openai", expect.any(String), null, expect.any(String));
+    expect(dialog.getByRole("checkbox", { name: "Open reservation (tickets.example.com)" })).toBeChecked();
+    expect(dialog.getByRole("checkbox", { name: "Help (tickets.example.com)" })).not.toBeChecked();
+    fireEvent.change(title, { target: { value: "Equipment reservation" } });
+    fireEvent.change(dialog.getByRole("textbox", { name: "Note text" }), { target: { value: "The reservation is pending." } });
+    fireEvent.click(dialog.getByRole("checkbox", { name: /reservation.pdf/ }));
+    fireEvent.click(dialog.getByRole("button", { name: "Save Note" }));
+    expect(onSubmit).toHaveBeenCalledWith({
+      choice: { kind: "new", title: "Equipment reservation" }, quote: null, dateLabel: expect.any(String), files: ["pdf"],
+      draft: { body: "The reservation is pending.\n\n- [Open reservation](https://tickets.example.com/access?token=abc&mode=full)", includeSource: false },
+    });
+  });
+
+  it("requires an explicit existing note and can keep the conversation link", async () => {
+    saveAiProvider("openai");
+    vi.spyOn(mailClient, "draftEmailNote").mockResolvedValue({ title: "Draft title", body: "Retain this decision.", linkIndexes: [] });
+    const { dialog, onSubmit } = renderDialog({ draftAi: true });
+    fireEvent.click(dialog.getByRole("button", { name: "Draft with AI" }));
+    fireEvent.change(dialog.getByRole("textbox", { name: "What would you like to save?" }), { target: { value: "Save the decision" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Generate Draft" }));
+    fireEvent.click(await dialog.findByRole("checkbox", { name: "Add to an existing note" }));
+    const save = dialog.getByRole("button", { name: "Save Note" });
+    expect(save).toBeDisabled();
+    fireEvent.click(await dialog.findByRole("option", { name: /Roadmap/ }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Include conversation link" }));
+    fireEvent.click(save);
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      choice: { kind: "note", id: "n1" }, draft: { body: "Retain this decision.", includeSource: true },
+    }));
+  });
 
   it("focuses the note picker first, with Cancel before the primary action", async () => {
     const { dialog } = renderDialog();

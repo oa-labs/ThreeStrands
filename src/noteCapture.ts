@@ -2,7 +2,7 @@ import { mailClient } from "./data/client";
 import { errorMessage } from "./errors";
 import { notesChanged, prepareNoteMutation } from "./noteMutations";
 import { noteTargetKey } from "./noteDrafts";
-import type { AddToNoteTarget } from "./noteEntities";
+import type { AddToNoteRequest, AddToNoteTarget } from "./noteEntities";
 import type { ScheduleEvent } from "./domain";
 import { meetingDate, meetingEventReference, primaryMeetingNote } from "./meetingNoteEntry";
 import { noteReferenceHref } from "./noteEntities";
@@ -23,8 +23,8 @@ export type AddToNoteChoice =
  * the meeting note setup. Undo restores the note while nothing changed it
  * since, deletes the files this action stored, and moves a note it created to Trash.
  */
-export async function addToNote(input: { choice: AddToNoteChoice; thread: string; message: string; quote: string | null; dateLabel: string; files: string[] }) {
-  const { choice } = input;
+export async function addToNote(input: Omit<AddToNoteRequest, "target" | "expected"> & { choice: AddToNoteChoice }) {
+  const { choice, ...content } = input;
   let meeting: Awaited<ReturnType<typeof addMeetingToDailyNote>> | null = null;
   try {
     let target: AddToNoteTarget, expected: string | null = null;
@@ -38,7 +38,7 @@ export async function addToNote(input: { choice: AddToNoteChoice; thread: string
       await prepareNoteMutation(target.id);
       if (choice.kind === "note") expected = (await mailClient.getNote(target.id))?.updatedAt ?? null;
     }
-    const added = await mailClient.addToNote({ target, expected, thread: input.thread, message: input.message, quote: input.quote, dateLabel: input.dateLabel, files: input.files });
+    const added = await mailClient.addToNote({ target, expected, ...content });
     if (added.added) await notesChanged(added.note.id);
     const parent = meeting;
     return { ...added, async undo() {

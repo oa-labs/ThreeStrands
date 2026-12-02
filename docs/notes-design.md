@@ -747,7 +747,7 @@ Known gaps:
 
 **Status: built (`0.208.0`).** Covers **Add to Note…** from Mail, explicit
 links between notes and conversations, tasks, events, and contacts, and
-Markdown tasks in **Tasks**. It adds no AI processing.
+Markdown tasks in **Tasks**.
 
 ### User contract
 
@@ -763,7 +763,7 @@ Markdown tasks in **Tasks**. It adds no AI processing.
 ### Add to Note
 
 **Add to Note…** replaced **Add to Today's Note**. Press <kbd>W</kbd> in Mail
-or choose **⋯ → Add to Note…**; the command is also in the palette. It acts
+or choose **Add to Note…** in the reader; the command is also in the palette. It acts
 on the message holding the text selection, else the message being read, and
 opens a modal dialog with three parts:
 
@@ -779,6 +779,11 @@ opens a modal dialog with three parts:
   is a part of the message. Images the message loads from the web are never
   copied; the dialog says how many were left out. Files over the 20 MB note
   limit are disabled with the reason.
+
+With AI enabled for Reading, **Draft with AI** takes an instruction about what
+to keep from the selected message. The draft opens with an editable title and
+body and defaults to a new note. Users can select the original message links
+and files, include a conversation link, or choose an existing note.
 
 One native write (`add_to_note`) appends to the end of the note after a blank
 line, copies the chosen files as note attachments without passing their bytes

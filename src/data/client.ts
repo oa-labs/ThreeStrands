@@ -239,6 +239,7 @@ export interface MailClient extends CorrespondenceClient {
     endpoint: string | null,
   ): Promise<ThreadBriefResult>;
   replyAssistContext(draftId: string): Promise<ReplyAssistContext>;
+  draftEmailNote(request: import("../emailNoteDraft").EmailNoteDraftRequest, provider: AiProvider, model: string, endpoint: string | null, reasoning: AiReasoning): Promise<import("../emailNoteDraft").EmailNoteDraftResult>;
   suggestNoteLayout(noteId: string, request: { markdown: string; candidateLines: number[] }, provider: AiProvider, model: string, endpoint: string | null, reasoning: AiReasoning): Promise<NoteLayoutEdit[]>;
   reviewDraft(request: DraftReviewRequest, provider: AiProvider, model: string, endpoint: string | null, owner?: string): Promise<DraftReviewResult>;
   /** Reads when to meet from a draft's conversation; the calendar is searched separately. */
@@ -760,6 +761,7 @@ export const tauriClient: MailClient = {
   briefThread: (threadId, userTimeZone, provider, model, endpoint) =>
     invokeAi("ai_brief_thread", { threadId, userTimeZone, provider, model, endpoint }),
   replyAssistContext: (draftId) => read("ai_reply_assist_context", { draftId }),
+  draftEmailNote: (request, provider, model, endpoint, reasoning) => invokeAi("ai_draft_email_note", { request, provider, model, endpoint, reasoning }, request.messageId),
   suggestNoteLayout: (noteId, request, provider, model, endpoint, reasoning) => invokeAi("ai_suggest_note_layout", { noteId, request, provider, model, endpoint, reasoning }, noteId),
   reviewDraft: (request, provider, model, endpoint, owner) => invokeAi("ai_review_draft", { request, provider, model, endpoint }, owner),
   findTimes: (request, provider, model, endpoint, owner) => invokeAi("ai_find_times", { request, provider, model, endpoint }, owner),

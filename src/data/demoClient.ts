@@ -816,6 +816,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         })),
       };
     },
+    async draftEmailNote() { throw new Error("Drafting email notes with AI needs the ThreeStrands app."); },
     async suggestNoteLayout() { return []; },
     async reviewDraft(request): Promise<DraftReviewResult> {
       await new Promise((resolve) => setTimeout(resolve, 400));

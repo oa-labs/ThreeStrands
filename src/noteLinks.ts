@@ -6,7 +6,11 @@ import { openMessageLink } from "./mailtoLink";
  * `javascript:`, `file:`, and other schemes do nothing.
  */
 export function noteLinkTarget(href: string): string | null {
-  const value = href.trim();
+  const trimmed = href.trim();
+  // The editor exposes the delimiters of an angle-bracket Markdown destination.
+  const value = /^<https?:\/\/[^<>]+>$/i.test(trimmed)
+    ? trimmed.slice(1, -1).replaceAll("&amp;", "&")
+    : trimmed;
   if (/^www\./i.test(value)) return noteLinkTarget(`https://${value}`);
   try {
     const url = new URL(value);

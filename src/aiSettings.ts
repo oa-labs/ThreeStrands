@@ -166,7 +166,7 @@ export type AiRequestConfig = {
 export type AiReasoning = "default" | "off";
 
 /** The AI work the app sends to a provider, each served by one model tier. */
-export type AiModelUse = "summary" | "replyDraft" | "draftReview" | "contactEnrichment" | "actionExtraction" | "brief" | "threadChat" | "findTimes" | "meetingPrep" | "meetingRecap" | "noteCleanup";
+export type AiModelUse = "summary" | "replyDraft" | "draftReview" | "contactEnrichment" | "actionExtraction" | "brief" | "threadChat" | "findTimes" | "meetingPrep" | "meetingRecap" | "noteCleanup" | "emailNoteDraft";
 
 /**
  * Which model serves each use. Reading and copying (summaries, reply drafts,
@@ -187,6 +187,7 @@ export const AI_MODEL_TIERS: Record<AiModelUse, "fast" | "reasoning"> = {
   meetingPrep: "reasoning",
   meetingRecap: "reasoning",
   noteCleanup: "fast",
+  emailNoteDraft: "fast",
 };
 
 /**

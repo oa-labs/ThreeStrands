@@ -23,6 +23,7 @@ const FEATURE_LABELS: Record<string, string> = {
   contact: "Enhance With AI",
   reply: "Draft Reply",
   draft_review: "Draft Review",
+  email_note: "Draft Note from Email",
   note_cleanup: "Note Formatting",
   find_times: "Find Times",
   meeting_prep: "Meeting Agenda",

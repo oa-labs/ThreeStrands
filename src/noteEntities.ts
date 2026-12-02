@@ -13,7 +13,9 @@ export type NoteDocument = { items: NoteItem[]; links: EntityLink[]; warning: st
 export type NoteTaskRecord = { id: string; markerId: string; noteId: string; noteTitle: string; title: string; checked: boolean; updatedAt: string; completedAt: string | null; conflicted: boolean };
 /** Where Add to Note writes: a note that exists (or a daily note that may not yet), or a new note. */
 export type AddToNoteTarget = { kind: "note"; id: string } | { kind: "new"; title: string };
+export type NoteCaptureDraft = { body: string; includeSource: boolean };
 export type AddToNoteRequest = {
+  draft?: NoteCaptureDraft;
   target: AddToNoteTarget;
   /** The note's `updatedAt` the action began from; null for a missing daily note and a new note. */
   expected: string | null;

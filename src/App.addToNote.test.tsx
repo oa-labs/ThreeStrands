@@ -8,7 +8,7 @@ import { withMessages } from "./test/appHarness";
 
 vi.mock("./messageSelection", () => ({ snapshotMessageSelection: vi.fn(() => null) }));
 
-/** Wiring only: the command, the ⋯ item, and the message each acts on. The dialog and the write have their own tests. */
+/** Wiring only: the command, the button, and the message each acts on. The dialog and the write have their own tests. */
 describe("Add to Note wiring", () => {
   beforeEach(async () => {
     localStorage.clear();
@@ -45,16 +45,14 @@ describe("Add to Note wiring", () => {
     expect(adding).toHaveTextContent("From Ada Lovelace");
   });
 
-  it("the ⋯ menu's Add to Note… keeps the selection read as the menu began to open", async () => {
+  it("the Add to Note button keeps the selection read before focus moves", async () => {
     await openReader();
     const snapshot = vi.mocked(snapshotMessageSelection);
     snapshot.mockReturnValue({ messageId: "first", text: "kept passage" });
-    const trigger = screen.getByRole("button", { name: "Conversation actions" });
+    const trigger = screen.getByRole("button", { name: /Add to Note…/ });
     fireEvent.pointerDown(trigger);
     snapshot.mockReturnValue(null);
     fireEvent.click(trigger, { detail: 1 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Add to Note…" }));
-    expect(screen.queryByRole("menuitem", { name: "Add to Today's Note" })).not.toBeInTheDocument();
     expect(within(await screen.findByRole("dialog", { name: "Add to Note" })).getByRole("region", { name: "Adding" })).toHaveTextContent("kept passage");
   });
 

@@ -240,8 +240,7 @@ test("adding a conversation to today's note stays in Mail, opens today's referen
   const active = await reader.locator(".message-active").getAttribute("data-message-id");
   const expanded = await reader.locator(".message-card-expanded").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-message-id")));
   const addToTodaysNote = async () => {
-    await reader.getByRole("button", { name: "Conversation actions" }).click();
-    await page.getByRole("menuitem", { name: "Add to Note…" }).click();
+    await reader.getByRole("button", { name: /Add to Note…/ }).click();
     const dialog = page.getByRole("dialog", { name: "Add to Note" });
     await expect(dialog.getByRole("combobox", { name: "Note" })).toBeFocused();
     await dialog.getByRole("option", { name: /Today's note/ }).click();
