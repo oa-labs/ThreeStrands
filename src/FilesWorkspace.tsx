@@ -187,7 +187,7 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
             <div className="files-help-panel" role="note" aria-label="About Files"><p>Includes attachments from mail on this device, including archived conversations, and files in your notes. Sender and direction filters show mail only. Stars stay on this device. Starring a file does not keep an offline copy.</p></div>
           </details>
         </div>
-        <div id="file-filter-controls" className="files-filters" role="group" aria-label="File filters" hidden={!filtersOpen} onKeyDown={(event) => {
+        <div id="file-filter-controls" className="files-filters" role="group" aria-label="File filters" hidden={!filtersOpen} data-shortcut-scope="modal" onKeyDown={(event) => {
           if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setFiltersOpen(false); filtersButton.current?.focus(); }
         }}>
           <label>Sender<input {...SEARCH_INPUT_ATTRIBUTES} value={sender} onChange={(event) => setSender(event.target.value)} /></label>
@@ -214,9 +214,9 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
                 if (event.key!=="Enter" || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
                 event.preventDefault(); setSelected(keyFor(item)); window.dispatchEvent(new CustomEvent("threestrands:focus-context", { detail: "File context" }));
               }} onDoubleClick={() => action(openFile(item))}>
-              <span className="file-list-name"><AttachmentIcon filename={item.attachment.filename} mimeType={item.attachment.mimeType} size="sm" />{attachmentMeetingTitle(item) ? <><strong title={attachmentMeetingTitle(item)!}>{attachmentMeetingTitle(item)}</strong><span className="file-list-filename" title={item.attachment.filename}>({item.attachment.filename})</span></> : <strong title={item.attachment.filename}>{item.attachment.filename}</strong>}</span>
-              {item.note ? <span className="file-list-sender file-list-note" title={`In note ${noteName(item)}`}><NotebookText size={ICON_SIZE.xs} aria-label="In note" />{noteName(item)}</span>
-                : <span className="file-list-sender" title={item.sender}>{senderName(item)}{showAccount ? <small className="file-list-account">{item.accountId}</small> : null}</span>}
+              <span className="file-list-name"><AttachmentIcon filename={item.attachment.filename} mimeType={item.attachment.mimeType} size="sm" />{attachmentMeetingTitle(item) ? <><strong>{attachmentMeetingTitle(item)}</strong><span className="file-list-filename">({item.attachment.filename})</span></> : <strong>{item.attachment.filename}</strong>}</span>
+              {item.note ? <span className="file-list-sender file-list-note"><NotebookText size={ICON_SIZE.xs} aria-label="In note" />{noteName(item)}</span>
+                : <span className="file-list-sender">{senderName(item)}{showAccount ? <small className="file-list-account">{item.accountId}</small> : null}</span>}
               <time className="file-list-date" dateTime={item.sentAt}>{formatHistoryDate(item.sentAt)}</time>
               <span className="file-list-size">{formatAttachmentSize(item.attachment.size)}</span>
             </button>
@@ -228,7 +228,7 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
         {files.length<total ? <button type="button" className="btn" disabled={loading} onClick={() => setLoad((current) => ({ offset: files.length, count: PAGE_SIZE, attempt: current.attempt+1 }))}>Load more files</button> : null}
       </div>
       <WorkspaceContextRail label="File context" onReturn={() => rows.current.get(selected ?? "")?.focus()}>
-        <ContextSectionHeader title="File details" icon={<AttachmentIcon filename={file?.attachment.filename ?? ""} mimeType={file?.attachment.mimeType} size="xs" />} />
+        <ContextSectionHeader title="File details" />
         {file?.note ? <>
           <div className="file-detail">
             <FilePreview file={file} online={online} onOpen={() => action(openFile(file))} />
@@ -239,7 +239,7 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
             </dl>
             {risk ? <p className="file-detail-risk" role="note"><TriangleAlert size={ICON_SIZE.sm} aria-hidden="true" />{risk.reason}</p> : null}
             {file.availability === "syncing" ? <p className="file-detail-meta" role="status">This file is still on its way from another device. It arrives the next time notes sync.</p> : null}
-            <div className="file-detail-actions"><button type="button" className="btn btn-primary" title="Open (o)" aria-keyshortcuts="o" disabled={file.availability === "syncing"} onClick={() => action(openFile(file))}><ExternalLink size={ICON_SIZE.sm} />Open</button><button type="button" className="btn" title={`Save as… (${formatShortcut("Mod+Shift+s")})`} aria-keyshortcuts="Meta+Shift+S Control+Shift+S" disabled={file.availability === "syncing"} onClick={() => action(saveFile(file))}><Download size={ICON_SIZE.sm} />Save as…</button><span ref={starButton} title="Star / unstar (s)"><FileStarButton messageId="" attachmentId={file.attachment.id} filename={file.attachment.filename} starred={file.starred} note labeled /></span></div>
+            <div className="file-detail-actions"><button type="button" className="btn btn-primary" title={`Open (${formatShortcut("o")})`} aria-keyshortcuts="o" disabled={file.availability === "syncing"} onClick={() => action(openFile(file))}><ExternalLink size={ICON_SIZE.sm} />Open</button><button type="button" className="btn" title={`Save as… (${formatShortcut("Mod+Shift+s")})`} aria-keyshortcuts="Meta+Shift+S Control+Shift+S" disabled={file.availability === "syncing"} onClick={() => action(saveFile(file))}><Download size={ICON_SIZE.sm} />Save as…</button><span ref={starButton} title={`Star / unstar (${formatShortcut("s")})`}><FileStarButton messageId="" attachmentId={file.attachment.id} filename={file.attachment.filename} starred={file.starred} note labeled /></span></div>
           </div>
           <ContextSection id="file-source" title="Source note" rows={[<ContextRow key="source" icon={<NotebookText size={ICON_SIZE.sm} />} title={noteName(file)} wrapTitle onActivate={onOpenNote ? () => onOpenNote(file.note!.id) : undefined} />]} />
         </> : file ? <>
@@ -254,7 +254,7 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
             </dl>
             {risk ? <p className="file-detail-risk" role="note"><TriangleAlert size={ICON_SIZE.sm} aria-hidden="true" />{risk.reason}</p> : null}
             {file.availability === "offline" ? <p className="file-detail-meta">Available offline</p> : !online ? <p className="file-detail-meta" role="status">{file.availability === "download" ? "Connect to the internet to open this file." : "This file may need an internet connection."}</p> : null}
-            <div className="file-detail-actions"><button type="button" className="btn btn-primary" title="Open (o)" aria-keyshortcuts="o" onClick={() => action(mailClient.openAttachment(file.messageId,file.attachment.id))}><ExternalLink size={ICON_SIZE.sm} />Open</button><button type="button" className="btn" title={`Save as… (${formatShortcut("Mod+Shift+s")})`} aria-keyshortcuts="Meta+Shift+S Control+Shift+S" onClick={() => action(mailClient.saveAttachment(file.messageId,file.attachment.id))}><Download size={ICON_SIZE.sm} />Save as…</button><span ref={starButton} title="Star / unstar (s)"><FileStarButton accountId={file.accountId} messageId={file.messageId} attachmentId={file.attachment.id} filename={file.attachment.filename} starred={file.starred} labeled /></span></div>
+            <div className="file-detail-actions"><button type="button" className="btn btn-primary" title={`Open (${formatShortcut("o")})`} aria-keyshortcuts="o" onClick={() => action(mailClient.openAttachment(file.messageId,file.attachment.id))}><ExternalLink size={ICON_SIZE.sm} />Open</button><button type="button" className="btn" title={`Save as… (${formatShortcut("Mod+Shift+s")})`} aria-keyshortcuts="Meta+Shift+S Control+Shift+S" onClick={() => action(mailClient.saveAttachment(file.messageId,file.attachment.id))}><Download size={ICON_SIZE.sm} />Save as…</button><span ref={starButton} title={`Star / unstar (${formatShortcut("s")})`}><FileStarButton accountId={file.accountId} messageId={file.messageId} attachmentId={file.attachment.id} filename={file.attachment.filename} starred={file.starred} labeled /></span></div>
           </div>
           <ContextSection id="file-source" title="Source conversation" rows={[<ContextRow key="source" icon={<MessageSquareText size={ICON_SIZE.sm} />} title={file.subject} wrapTitle onActivate={() => onOpenThread(file.threadId)} />]}
             footer={onReportSpam && file.direction === "received" ? <div className="file-source-actions"><button type="button" className="btn btn-sm btn-danger" onClick={() => onReportSpam(file.threadId)}><ShieldAlert size={ICON_SIZE.sm} />Mark Spam</button></div> : null} />

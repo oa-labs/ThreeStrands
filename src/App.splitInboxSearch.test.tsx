@@ -459,7 +459,7 @@ describe("split inbox search shortcuts", () => {
     expect(restoredSearch).toBeVisible();
     expect(restoredSearch).toHaveValue("Welcome");
     expect(restoredSearch).toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: "Close Search" }));
+    fireEvent.click(screen.getByRole("button", { name: /Close Search/ }));
     expect(screen.queryByRole("textbox", { name: "Search Mail" })).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(1));
   });

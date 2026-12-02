@@ -641,7 +641,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
                 title={includeTrash ? "Searching notes and Trash. Click to exclude Trash." : "Searching notes only. Click to include Trash."}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setIncludeTrash((current) => !current)}><Trash2 size={ICON_SIZE.sm} aria-hidden="true" /></button> : null}
-              <button type="button" className="btn-icon btn-icon-sm search-close" aria-label="Close Search" title="Close Search (Esc)"
+              <button type="button" className="btn-icon btn-icon-sm search-close" aria-label={`Close Search (${formatShortcut("Escape")})`} title={`Close Search (${formatShortcut("Escape")})`}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={closeSearch}><X size={ICON_SIZE.sm} /></button>
             </span>
@@ -741,8 +741,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
                 onClick={() => setCleanup({ key: selectedKey, source: editor.text.body })}><Broom size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
               {editor.note && !inTrash ? <button type="button" className={`btn btn-icon${starredIds.has(editor.note.id) ? " starred" : ""}`}
                 aria-label={starredIds.has(editor.note.id) ? "Unstar Note" : "Star Note"} aria-pressed={starredIds.has(editor.note.id)}
-                title="Star note (s)" aria-keyshortcuts="s" disabled={busy || readOnly} onClick={() => void toggleStar(editor.note!.id)}><Star size={ICON_SIZE.lg} fill={starredIds.has(editor.note.id) ? "currentColor" : "none"} aria-hidden="true" /></button> : null}
-              {editor.note && !inTrash ? <button type="button" className="btn btn-icon" title="Move to Trash (#)" aria-label="Move to Trash" aria-keyshortcuts="#" disabled={busy || Boolean(stale)} onClick={() => void moveToTrash()}><Trash2 size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
+                title={`Star note (${formatShortcut("s")})`} aria-keyshortcuts="s" disabled={busy || readOnly} onClick={() => void toggleStar(editor.note!.id)}><Star size={ICON_SIZE.lg} fill={starredIds.has(editor.note.id) ? "currentColor" : "none"} aria-hidden="true" /></button> : null}
+              {editor.note && !inTrash ? <button type="button" className="btn btn-icon" title={`Move to Trash (${formatShortcut("#")})`} aria-label={`Move to Trash (${formatShortcut("#")})`} aria-keyshortcuts="#" disabled={busy || Boolean(stale)} onClick={() => void moveToTrash()}><Trash2 size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
             </div>
             {relinkNotice ? <p className="notes-relink-notice" role="status">{relinkNotice}</p> : null}
             <NoteEditor ref={body} noteKey={selectedKey} value={editor.text.body} label="Note text" readOnly={readOnly} mode={syntaxMode} files={files}
@@ -765,7 +765,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         <NotesDayCalendar selected={daily ? target.date : null} today={today.date} onSelect={selectDay} revision={searchRevision} reveal={dayChosen} />
         {daily && calendars?.length && onOpenEvent ? <CalendarAgenda key={target.date} today={parseCalendarDate(target.date) ?? new Date()} day="chosen" id="notes-agenda" calendarFilterKey="notes-agenda" showDate={false}
           calendars={calendars} onOpenEvent={onOpenEvent} onAddNote={onAddNote} onPrepare={renderMeetingPreparation && !inTrash ? openAgendaPreparation : undefined} onVisibleEventsChange={handleVisibleAgendaEvents} /> : null}
-        <ContextSectionHeader title="Note Details" icon={<NotebookText size={ICON_SIZE.xs} />} />
+        <ContextSectionHeader title="Note Details" />
         {entityDocument?.warning ? <p role="alert" className="form-error">{entityDocument.warning}</p> : null}
         {entityLinks.length || !readOnly ? <ContextSection id="note-links" title="Links" count={entityLinks.length || undefined}
           closing={!entityLinks.length ? <div className="note-links-empty">

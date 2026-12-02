@@ -64,7 +64,7 @@ function CalendarDatePicker({ id, label, value, onSelect, onClose }: {
   useEscapeDismiss(onClose);
   const today = dateInputValue(new Date());
   const title = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(cursor);
-  return <div id={id} className="date-picker-panel" role="dialog" aria-label={`Choose ${label.toLowerCase()}`}>
+  return <div id={id} className="date-picker-panel" role="dialog" aria-label={`Choose ${label.toLowerCase()}`} data-shortcut-scope="modal">
     <div className="date-picker-heading">
       <button type="button" className="btn-icon btn-icon-sm" aria-label="Previous Month" onClick={() => setCursor(shiftMonth(cursor, -1))}><ChevronLeft size={ICON_SIZE.sm} /></button>
       <span id={`${id}-month`} aria-live="polite">{title}</span>

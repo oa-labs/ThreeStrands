@@ -113,8 +113,8 @@ describe("Files workspace", () => {
     await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(2));
     const rail=within(screen.getByRole("complementary",{name:"File context"}));
     expect(screen.getByRole("complementary",{name:"File context"})).toHaveClass("context-panel");
-    // The details heading marks its section with a file glyph in the panel's shared glyph column.
-    expect(rail.getByRole("heading",{name:"File details"}).querySelector(".context-row-glyph svg")).not.toBeNull();
+    // DESIGN: section headings have no icon — glyph column is empty for label alignment.
+    expect(rail.getByRole("heading",{name:"File details"}).querySelector(".context-row-glyph svg")).toBeNull();
     expect(screen.queryByText("Download required")).not.toBeInTheDocument();
     expect(rail.getByText(/^PDF document/)).toBeInTheDocument();
     expect(rail.queryByText(/application\/pdf/)).not.toBeInTheDocument();
@@ -315,7 +315,8 @@ describe("Files workspace", () => {
     vi.spyOn(mailClient,"listFiles").mockResolvedValue({files:[report],total:1});
     const {container}=render(<FilesWorkspace accountId={report.accountId} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
     const row=await screen.findByRole("listitem");
-    expect(within(row).getByText("Alice")).toHaveAttribute("title",report.sender);
+    // DESIGN: hover text never repeats visible text — sender name shows no title duplication.
+    expect(within(row).getByText("Alice")).not.toHaveAttribute("title");
     expect(row).not.toHaveTextContent("alice@example.com");
     expect(row).not.toHaveTextContent(report.accountId);
     expect(within(screen.getByRole("complementary",{name:"File context"})).getByText("alice@example.com")).toHaveClass("file-detail-sender-email");

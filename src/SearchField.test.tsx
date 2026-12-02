@@ -71,7 +71,7 @@ describe("SearchField", () => {
   it("closes from the visible button without committing a pending draft", () => {
     const { input, props } = renderField("Welcome");
     fireEvent.change(input, { target: { value: "roadmap" } });
-    fireEvent.click(screen.getByRole("button", { name: "Close Search" }));
+    fireEvent.click(screen.getByRole("button", { name: /Close Search/ }));
     expect(input).toHaveValue("");
     expect(props.onEscape).toHaveBeenCalledOnce();
     act(() => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS); });

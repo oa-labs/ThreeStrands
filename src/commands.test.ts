@@ -304,13 +304,13 @@ describe("command registry", () => {
       }
     }
     expect(Object.fromEntries([...owners].filter(([, ids]) => ids.length > 1))).toEqual({
-      "-": ["today.previousDay", "notes.previousDay"],
-      "=": ["today.nextDay", "notes.nextDay"],
-      j: ["today.nextItem", "notes.next", "thread.next", "tasks.next"],
+      "-": ["calendar.previousWeek", "today.previousDay", "notes.previousDay"],
+      "=": ["calendar.nextWeek", "today.nextDay", "notes.nextDay"],
+      j: ["contacts.next", "today.nextItem", "notes.next", "thread.next", "tasks.next"],
       // Meeting preparation moves between meetings only on Today, while preparing.
-      arrowdown: ["today.nextItem", "notes.next", "meetings.next", "thread.next", "tasks.next"],
-      k: ["today.previousItem", "notes.previous", "thread.previous", "tasks.previous"],
-      arrowup: ["today.previousItem", "notes.previous", "meetings.previous", "thread.previous", "tasks.previous"],
+      arrowdown: ["contacts.next", "today.nextItem", "notes.next", "meetings.next", "thread.next", "tasks.next"],
+      k: ["contacts.previous", "today.previousItem", "notes.previous", "thread.previous", "tasks.previous"],
+      arrowup: ["contacts.previous", "today.previousItem", "notes.previous", "meetings.previous", "thread.previous", "tasks.previous"],
       e: ["today.completeSelected", "tasks.completeSelected", "thread.archive"],
       "shift+e": ["tasks.reopenSelected", "thread.unarchive"],
       o: ["today.openSource", "files.open", "tasks.openSelected", "thread.toggleOlderMessages"],
@@ -332,8 +332,8 @@ describe("command registry", () => {
       arrowleft: ["today.previousInboxTab", "tasks.previousColumn", "message.previous"],
       "[": ["today.previousInboxTab", "tasks.moveBack"],
       "mod+j": ["draft.replyAssist", "chat.open"],
-      tab: ["today.nextView", "notes.nextView", "mailbox.nextSplit", "tasks.nextView", "contacts.nextView"],
-      "shift+tab": ["today.previousView", "notes.previousView", "mailbox.previousSplit", "contacts.previousView", "tasks.previousView"],
+      tab: ["calendar.nextWeek", "today.nextView", "notes.nextView", "mailbox.nextSplit", "tasks.nextView", "contacts.nextView"],
+      "shift+tab": ["calendar.previousWeek", "today.previousView", "notes.previousView", "mailbox.previousSplit", "contacts.previousView", "tasks.previousView"],
       // Close Search stands aside while Back is available; closing meeting
       // preparation comes first while it is open.
       escape: ["today.clearSelection", "meetings.closePrepare", "navigation.back", "search.close"],

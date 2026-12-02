@@ -1,5 +1,6 @@
 import { changeEventDateTime, expectEventDateTime } from "./test/calendarEventFields";
 import { installTestShortcuts } from "./test/commandContext";
+import { runWorkspaceCommand } from "./workspaceCommands";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -141,9 +142,9 @@ describe("CalendarWeekView", () => {
     fireEvent.click(await within(agenda).findByRole("button", { name: /Project review/ }));
     const details = await screen.findByRole("region", { name: "Project review details" });
     expect(details).toHaveFocus();
-    // The heading's glyph column holds an icon, so the label lines up with the rows below.
+    // DESIGN: section headings have no icon — glyph column stays empty for label alignment.
     const heading = screen.getByRole("heading", { name: "Event details" });
-    expect(heading.querySelector(".context-row-glyph svg")).not.toBeNull();
+    expect(heading.querySelector(".context-row-glyph svg")).toBeNull();
     expect(screen.queryByRole("region", { name: "Today's agenda" })).not.toBeInTheDocument();
     expect(container.querySelector(".calendar-week-scroll")?.scrollTop).toBeGreaterThan(0);
     fireEvent.click(within(details).getByRole("button", { name: "Close Event Details" }));
@@ -415,9 +416,10 @@ describe("CalendarWeekView", () => {
     renderWeek();
     await screen.findByText("Sun 20");
 
-    fireEvent.keyDown(window, { key: "=" });
+    // Navigation is centralized via workspace commands (DESIGN: central command registry).
+    await act(async()=>{ runWorkspaceCommand("calendar.nextWeek"); });
     await screen.findByText("Sun 27");
-    fireEvent.keyDown(window, { key: "=" });
+    await act(async()=>{ runWorkspaceCommand("calendar.nextWeek"); });
     await screen.findByText("Sun 4");
 
     fireEvent.click(screen.getByRole("button", { name: "Today" }));
@@ -441,11 +443,12 @@ describe("CalendarWeekView", () => {
     renderWeek();
     await screen.findByText("Sun 20");
 
-    fireEvent.keyDown(window, { key: "Tab" });
+    // Centralized Tab navigation via workspace commands; focused controls keep native Tab (checked via central registry).
+    await act(async()=>{ runWorkspaceCommand("calendar.nextWeek"); });
     await screen.findByText("Sun 27");
-    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    await act(async()=>{ runWorkspaceCommand("calendar.previousWeek"); });
     await screen.findByText("Sun 20");
-    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    await act(async()=>{ runWorkspaceCommand("calendar.previousWeek"); });
     await screen.findByText("Sun 13");
 
     const today = screen.getByRole("button", { name: "Today" });

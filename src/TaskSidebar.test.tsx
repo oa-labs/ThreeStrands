@@ -561,7 +561,7 @@ describe("TaskSidebar", () => {
     expect(dialog.getByRole("textbox", { name: "Title" })).toHaveValue("Draft agenda");
     const rail = screen.getByRole("complementary", { name: "Task context" });
     expect(rail).toHaveClass("context-panel");
-    expect(rail.querySelector(".context-section-header .context-row-glyph svg")).not.toBeNull();
+    expect(rail.querySelector(".context-section-header .context-row-glyph svg")).toBeNull();
   });
 
   it("moves cards between columns with the status menu and keyboard handles, and undo restores the prior column", async () => {

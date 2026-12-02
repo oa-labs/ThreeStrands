@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useEffectEvent, useId, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Eye, Globe, Link2, Mail, Paperclip, Reply, Shield, ShieldAlert, ShieldCheck, TriangleAlert, UserCheck, UserRound } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, Globe, Link2, Mail, Reply, Shield, ShieldAlert, ShieldCheck, TriangleAlert, UserCheck, UserRound } from "lucide-react";
+import { AttachmentIcon } from "./AttachmentIcon";
 import type { Message, MessageTrust, SenderFamiliarity, SenderHistory, SenderRule, SplitInbox } from "./domain";
 import { parseAddress } from "./emailAddress";
 import { mailClient } from "./data/client";
@@ -105,13 +106,14 @@ const FINDING_ICONS: Record<TrustFinding["kind"], typeof Shield> = {
   impersonation: UserRound,
   lookalike: Globe,
   subject: Mail,
-  attachment: Paperclip,
+  attachment: Shield,
   history: UserRound,
   delivery: UserCheck,
 };
 
 function findingIcon(finding: TrustFinding) {
   if (finding.tone === "warning") return <TriangleAlert size={ICON_SIZE.sm} />;
+  if (finding.kind === "attachment") return <AttachmentIcon filename={finding.title ?? ""} mimeType="" size="sm" />;
   const Icon = finding.tone !== "verified" ? FINDING_ICONS[finding.kind]
     : finding.kind === "history" ? UserCheck : ShieldCheck;
   return <Icon size={ICON_SIZE.sm} />;

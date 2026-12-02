@@ -3,6 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { TextAlignStart, CalendarDays, ChevronLeft, ChevronRight, Clock3, Link as LinkIcon, MapPin, Pencil, RefreshCw, Trash, Users, Video, X } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HoverTooltip } from "./AppChrome";
+import { formatShortcut } from "./shortcutLabels";
 import {
   HOUR_HEIGHT,
   HOURS,
@@ -18,11 +19,11 @@ import { calendarDescriptionText } from "./calendarDescription";
 import { attendeeResponseLabel, attendeeResponseSummary, responseLabel } from "./calendarResponse";
 import { calendarColorStyle, useCalendarColors } from "./calendarColors";
 import { removeFromScheduleCache, revalidateScheduleCache } from "./calendarScheduleCache";
-import { isEditableTarget } from "./commands";
 import { mailClient } from "./data/client";
 import type { CalendarAccount, CalendarOption, ScheduleEvent } from "./domain";
 import { calendarAccountVisibility, showHiddenCalendarAccounts } from "./calendarVisibility";
 import { useEscapeDismiss } from "./useEscapeDismiss";
+import { useWorkspaceCommands } from "./workspaceCommands";
 import { errorMessage } from "./errors";
 import { useCalendarSchedule } from "./useCalendarSchedule";
 import { ICON_SIZE } from "./iconSizes";
@@ -302,22 +303,12 @@ export function CalendarSidebar({
     });
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.defaultPrevented) return;
-      if (event.target instanceof HTMLElement && event.target.closest("[data-shortcut-scope='modal'], [data-shortcut-scope='palette']")) return;
-      if (isEditableTarget(event.target)) return;
-      if (event.key === "-") {
-        event.preventDefault();
-        moveDay(-1);
-      } else if (event.key === "=") {
-        event.preventDefault();
-        moveDay(1);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [moveDay]);
+  // Calendar sidebar day navigation is centralized via workspace commands.
+  // Reuses nextWeek/previousWeek (Tab/=, Shift+Tab/-) as the day-step pair for the sidebar.
+  useWorkspaceCommands({
+    "calendar.nextWeek": () => moveDay(1),
+    "calendar.previousWeek": () => moveDay(-1),
+  });
 
   useDaySwipe(sidebarRef, moveDay);
 
@@ -338,10 +329,10 @@ export function CalendarSidebar({
           }).format(date)}</h2>
         </div>
         <div className="calendar-sidebar-actions">
-          <HoverTooltip title="Previous day (-)" placement="bottom"><button type="button" className="btn-icon" aria-label="Previous Day (-)" onClick={() => moveDay(-1)}>
+          <HoverTooltip title={`Previous day (${formatShortcut("-")})`} placement="bottom" shortcut="-"><button type="button" className="btn-icon" aria-label={`Previous Day (${formatShortcut("-")})`} onClick={() => moveDay(-1)}>
             <ChevronLeft size={ICON_SIZE.lg} />
           </button></HoverTooltip>
-          <HoverTooltip title="Next day (=)" placement="bottom"><button type="button" className="btn-icon" aria-label="Next Day (=)" onClick={() => moveDay(1)}>
+          <HoverTooltip title={`Next day (${formatShortcut("=")})`} placement="bottom" shortcut="="><button type="button" className="btn-icon" aria-label={`Next Day (${formatShortcut("=")})`} onClick={() => moveDay(1)}>
             <ChevronRight size={ICON_SIZE.lg} />
           </button></HoverTooltip>
           {!embedded ? (

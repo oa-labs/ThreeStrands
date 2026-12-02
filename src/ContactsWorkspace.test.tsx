@@ -176,7 +176,8 @@ describe("ContactsWorkspace",()=>{
     const onSaved=vi.fn();
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={onSaved}/>);
     await screen.findByDisplayValue("Jane Doe");
-    fireEvent.keyDown(window,{key:"/"});
+    await act(async()=>{ runWorkspaceCommand("contacts.search"); });
+    await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("textbox",{name:"Search Contacts"})));
     const search=screen.getByRole("textbox",{name:"Search Contacts"});
     expect(document.activeElement).toBe(search);
     fireEvent.change(search,{target:{value:"jane"}});
@@ -517,12 +518,13 @@ describe("ContactsWorkspace",()=>{
     const profileHeading=within(suggestions).getByRole("heading",{name:"Profile Suggestions"});
     const profileGlyph=profileHeading.querySelector(".context-row-glyph");
     expect(profileGlyph).toHaveAttribute("aria-hidden","true");
-    expect(profileGlyph?.querySelector("svg.lucide-user-round")).toBeInTheDocument();
+    // DESIGN: section heading has no icon — glyph column stays empty for label alignment.
+    expect(profileGlyph?.querySelector("svg")).toBeNull();
     expect(within(suggestions).queryByRole("button",{name:"Profile Suggestions"})).not.toBeInTheDocument();
     expect(await within(rail).findByRole("button",{name:/Enhance With AI/})).toBeInTheDocument();
     const recent=await within(rail).findByRole("region",{name:"Recent emails"});
     const caret=within(recent).getByRole("button",{name:"Recent emails"}).querySelector(".context-row-glyph svg");
-    expect(profileGlyph?.querySelector("svg")).toHaveAttribute("width",caret?.getAttribute("width"));
+    expect(caret).not.toBeNull();
     expect(within(recent).getAllByRole("button",{name:/^Subject/})).toHaveLength(8);
     expect(within(recent).queryByRole("button",{name:"Load older emails"})).not.toBeInTheDocument();
     fireEvent.click(within(recent).getByRole("button",{name:"Show 12 more"}));
@@ -952,20 +954,22 @@ describe("ContactsWorkspace",()=>{
     pressed(/Jane Doe/);
 
     // The list selection must move synchronously with each keypress, before
-    // the selected profile finishes loading into the editor.
-    fireEvent.keyDown(window,{key:"ArrowUp"});
+    // the selected profile finishes loading into the editor. Navigation is now
+    // via the central command registry (contacts.next/previous),
+    // not window listeners (DESIGN: central command registry).
+    await act(async()=>{ runWorkspaceCommand("contacts.previous"); });
     pressed(/Newer Person/);notPressed(/Jane Doe/);
     await screen.findByDisplayValue("Newer Person");
 
-    fireEvent.keyDown(window,{key:"ArrowUp"});
+    await act(async()=>{ runWorkspaceCommand("contacts.previous"); });
     pressed(/Favorite Person/);notPressed(/Newer Person/);
     await screen.findByDisplayValue("Favorite Person");
 
-    fireEvent.keyDown(window,{key:"ArrowUp"});
+    await act(async()=>{ runWorkspaceCommand("contacts.previous"); });
     pressed(/Favorite Person/);
     expect(screen.getByDisplayValue("Favorite Person")).toBeInTheDocument();
 
-    fireEvent.keyDown(window,{key:"ArrowDown"});
+    await act(async()=>{ runWorkspaceCommand("contacts.next"); });
     pressed(/Newer Person/);notPressed(/Favorite Person/);
     await screen.findByDisplayValue("Newer Person");
 
@@ -1459,10 +1463,10 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board,{...board,id:"group-family",name:"Family"}]);
       groupsView();
       await screen.findByRole("button",{name:/Board/,pressed:true});
-      fireEvent.keyDown(window,{key:"ArrowDown"});
+      await act(async()=>{ runWorkspaceCommand("contacts.next"); });
       expect(screen.getByRole("button",{name:/Family/})).toHaveAttribute("aria-pressed","true");
       expect(screen.getByRole("textbox",{name:"Group Name"})).toHaveValue("Family");
-      fireEvent.keyDown(window,{key:"ArrowUp"});
+      await act(async()=>{ runWorkspaceCommand("contacts.previous"); });
       expect(screen.getByRole("button",{name:/Board/})).toHaveAttribute("aria-pressed","true");
     });
 

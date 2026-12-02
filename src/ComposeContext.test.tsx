@@ -201,7 +201,7 @@ describe("ComposeContext", () => {
     const section = screen.getByRole("region", { name: "Availability" });
     const glyph = within(section).getByRole("heading", { name: "Availability" }).querySelector(".context-row-glyph");
     expect(glyph).toHaveAttribute("aria-hidden", "true");
-    expect(glyph?.querySelector("svg.lucide-calendar-days")).toHaveAttribute("width", String(ICON_SIZE.xs));
+    expect(glyph?.querySelector("svg")).toBeNull();
     const findTimes = within(section).getByRole("button", { name: "Find Times" });
     expect(findTimes).toHaveClass("btn", "btn-sm");
     // Nothing is checked until asked.

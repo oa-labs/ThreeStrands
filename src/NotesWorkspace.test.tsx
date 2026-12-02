@@ -187,7 +187,7 @@ describe("Notes workspace", () => {
     expect(screen.getByRole("tab", { name: "Starred" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("searchbox", { name: "Search Notes" })).toHaveValue("starneedle");
     expect(screen.getByRole("searchbox", { name: "Search Notes" })).not.toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: "Close Search" }));
+    fireEvent.click(screen.getByRole("button", { name: /Close Search/ }));
     expect(screen.queryByRole("searchbox", { name: "Search Notes" })).not.toBeInTheDocument();
     await screen.findByRole("list", { name: "Starred notes" });
     await mailClient.setNoteStarred(note.id, false);
@@ -440,11 +440,11 @@ describe("Notes workspace", () => {
     expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(note.body);
   });
 
-  it("uses an icon in Note Details and a single action to link an empty note", async () => {
+  it("uses no icon in Note Details and a single action to link an empty note", async () => {
     render(<NotesWorkspace />);
     await screen.findByRole("button", { name: /^Today/ });
     const rail = within(screen.getByRole("complementary", { name: "Note context" }));
-    expect(rail.getByRole("heading", { name: "Note Details" }).querySelector('[aria-hidden="true"] svg')).not.toBeNull();
+    expect(rail.getByRole("heading", { name: "Note Details" }).querySelector('[aria-hidden="true"] svg')).toBeNull();
     const links = within(rail.getByRole("region", { name: "Links" }));
     expect(links.getByRole("heading", { name: "Links" })).toBeInTheDocument();
     const add = links.getByRole("button", { name: "Add link" });
@@ -786,7 +786,7 @@ describe("Notes workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Include Trash" }));
     await waitFor(() => expect(results.queryByRole("button", { name: new RegExp(trashed.title) })).not.toBeInTheDocument());
     await results.findByRole("button", { name: new RegExp(active.title) });
-    fireEvent.click(screen.getByRole("button", { name: "Close Search" }));
+    fireEvent.click(screen.getByRole("button", { name: /Close Search/ }));
     expect(screen.queryByRole("searchbox", { name: "Search Notes" })).not.toBeInTheDocument();
     await screen.findByRole("list", { name: "Notes" });
     expect(screen.queryByRole("button", { name: "Include Trash" })).not.toBeInTheDocument();
@@ -932,7 +932,7 @@ describe("Notes workspace", () => {
       shortcuts();
       render(<NotesWorkspace />);
       await waitFor(() => expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue("written today"));
-      fireEvent.click(screen.getByRole("button", { name: "Move to Trash" }));
+      fireEvent.click(screen.getByRole("button", { name: /Move to Trash/ }));
       const banner = within(await screen.findByRole("region", { name: "Note in Trash" }));
       expect(screen.getByRole("button", { name: /^Today/ })).toHaveAttribute("aria-current", "true");
       fireEvent.click(banner.getByRole("button", { name: "Delete Permanently" }));
@@ -952,7 +952,7 @@ describe("Notes workspace", () => {
       const banner = await screen.findByRole("region", { name: "Note in Trash" });
       expect(screen.getByRole("textbox", { name: "Note text" })).toHaveAttribute("readonly");
       expect(screen.getByRole("textbox", { name: "Title" })).toHaveAttribute("readonly");
-      expect(screen.queryByRole("button", { name: "Move to Trash" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Move to Trash/ })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Link to…" })).not.toBeInTheDocument();
       act(() => runWorkspaceCommand("notes.write"));
       await act(() => new Promise(requestAnimationFrame));

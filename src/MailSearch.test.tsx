@@ -36,7 +36,7 @@ describe("named mail searches", () => {
     expect(box).not.toContainElement(manage);
     expect(save.parentElement).toBe(manage.parentElement);
     expect(within(box as HTMLElement).getByRole("button", { name: "Search Only the Inbox" })).toHaveAttribute("aria-pressed", "true");
-    expect(within(box as HTMLElement).getByRole("button", { name: "Close Search" })).toBeInTheDocument();
+    expect(within(box as HTMLElement).getByRole("button", { name: /Close Search/ })).toBeInTheDocument();
   });
   it("opens the shared Split Inboxes management rather than a separate catalog", () => {
     const { props } = renderSearch();

@@ -39,10 +39,10 @@ export function ConversationBatchToolbar({
       </label>
       <span className="batch-count">{selectedCount} selected</span>
       {!inTrash && onSnooze ? (
-        <HoverTooltip label="Clear selection" placement="bottom">
+        <HoverTooltip label="Clear selection" placement="bottom" shortcut="Escape">
           <button
             className="btn-icon"
-            aria-label="Clear Selection" title="Clear selection (Esc)" aria-keyshortcuts="Escape"
+            aria-label={`Clear Selection (${formatShortcut("Escape")})`} title={`Clear selection (${formatShortcut("Escape")})`} aria-keyshortcuts="Escape"
             onClick={onClearSelection}
           >
             <X size={ICON_SIZE.lg} />
@@ -111,10 +111,10 @@ export function ConversationBatchToolbar({
         </HoverTooltip>
 
         {inTrash || !onSnooze ? (
-        <HoverTooltip label="Clear selection" placement="bottom">
+        <HoverTooltip label="Clear selection" placement="bottom" shortcut="Escape">
           <button
             className="btn-icon"
-            aria-label="Clear Selection" title="Clear selection (Esc)" aria-keyshortcuts="Escape"
+            aria-label={`Clear Selection (${formatShortcut("Escape")})`} title={`Clear selection (${formatShortcut("Escape")})`} aria-keyshortcuts="Escape"
             onClick={onClearSelection}
           >
             <X size={ICON_SIZE.lg} />

@@ -350,7 +350,8 @@ describe("Draft review in the composer", () => {
     const heading = within(review).getByRole("heading", { name: "Draft Review" });
     const glyph = heading.querySelector(".context-row-glyph");
     expect(glyph).toHaveAttribute("aria-hidden", "true");
-    expect(glyph?.querySelector("svg.lucide-sparkles")).not.toBeNull();
+    // DESIGN: headings have no icon — glyph column stays empty.
+    expect(glyph?.querySelector("svg")).toBeNull();
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     // Opening it is the request; the draft stays editable above it.
     expect(screen.getByRole("textbox", { name: "Message Body" })).not.toHaveAttribute("contenteditable", "false");

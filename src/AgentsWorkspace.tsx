@@ -5,6 +5,7 @@ import { AccountScopeChip } from "./AccountScope";
 import { AssistantProposalDetail } from "./AssistantProposalDetail";
 import { isEditableTarget } from "./commands";
 import { formatDateTime } from "./dateFormatting";
+import { formatShortcut } from "./shortcutLabels";
 import type { Account, InboxAgentConfig, InboxAgentId, InboxAgentProposal } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
 import {
@@ -450,8 +451,8 @@ export function AgentsWorkspace({
                   <button
                     type="button"
                     className="btn-icon btn-icon-sm assistant-rail-collapse"
-                    aria-label="Hide Assistants"
-                    title="Hide Assistants (\)"
+                    aria-label={`Hide Assistants (${formatShortcut("\\")})`}
+                    title={`Hide Assistants (${formatShortcut("\\")})`}
                     onClick={collapse}
                   >
                     <PanelRightClose size={ICON_SIZE.sm} aria-hidden="true" />
