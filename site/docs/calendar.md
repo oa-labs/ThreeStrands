@@ -89,9 +89,11 @@ The side panel beside the week resizes from its left edge. Drag it past that edg
 
 ## Create and Edit Events {#create-and-edit-events}
 
-Press <kbd>b</kbd> in Mail, **Today**, or Calendar to create an event, or press <kbd>Shift+N</kbd> in Calendar or **Today**. You can also drag across the grid or click **New Event…**. Add a title, times, location, the calendar, people to invite, and a description. Choose **All day** for an event without a specific time, then click **Create event** or press <kbd>⌘/Ctrl + Enter</kbd>.
+Press <kbd>b</kbd> in Mail, **Today**, or Calendar to create an event, or press <kbd>Shift+N</kbd> in Calendar or **Today**. You can also drag across the grid or click **New Event…**. Fill in the event, then click **Create event** or press <kbd>⌘/Ctrl + Enter</kbd>.
 
-**All day** sits beside the start and end fields, and dates open a calendar picker with separate time controls. Events imported or extracted with a date but no specific time default to a regular timed slot with **All day** unchecked until you mark it all-day. The **Calendar** list shows each account's primary calendar at the top. An event added from an email's Brief starts on the primary calendar of the account the email arrived on, and an event opened from an email lets you jump back to the source email from its details.
+<ts-shot scene="calendar-create" alt="A new calendar event with an All day option, location, calendar, and invitee, awaiting Create event."></ts-shot>
+
+Events imported or extracted with a date but no specific time default to a regular timed slot with **All day** unchecked until you mark it all-day. The **Calendar** list shows each account's primary calendar at the top. An event added from an email's Brief starts on the primary calendar of the account the email arrived on, and an event opened from an email lets you jump back to the source email from its details.
 
 As you type a **Location**, ThreeStrands suggests places from your other calendar events, most-used first. Choose one with the arrow keys and <kbd>Enter</kbd>, or keep typing your own.
 
@@ -109,7 +111,11 @@ Click **Add Note** on an event in the agenda or in an event's details to write a
 
 ## Prepare for a Meeting {#prepare-for-a-meeting}
 
-Click **Prepare** in an event's details or beside an event in the agenda, or press <kbd>p</kbd> (also **Prepare for Meeting** in the command palette) while an event's details are open. Press <kbd>p</kbd> or <kbd>Escape</kbd> to close it. On **Today**, the meeting’s note icon opens its notes; in a daily note, click **Prepare** beside the meeting in the **Agenda** list (or **Prepare Meeting** on the event link in **Notes**) to prepare beside the editor. Preparation lists:
+Click **Prepare** in an event's details or beside an event in the agenda, or press <kbd>p</kbd> (also **Prepare for Meeting** in the command palette) while an event's details are open. Press <kbd>p</kbd> or <kbd>Escape</kbd> to close it. On **Today**, the meeting’s note icon opens its notes; in a daily note, click **Prepare** beside the meeting in the **Agenda** list (or **Prepare Meeting** on the event link in **Notes**) to prepare beside the editor.
+
+<ts-shot scene="meeting-prep" alt="Preparation for a weekly one-on-one beside the calendar, with related conversations, notes from the previous meeting in the series, and Follow-through."></ts-shot>
+
+Preparation lists:
 
 - **This meeting**: the part of a note about this meeting, such as its line in a daily note and what you wrote under it, and the meeting note it links. Other entries in the same note are left out.
 - **Previous meetings**: notes from earlier meetings in the same recurring series, newest first. A different event with the same title is never counted.

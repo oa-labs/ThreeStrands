@@ -9,15 +9,17 @@ reviewed: 0.212.0
 
 Click **Notes** in the sidebar or press <kbd>4</kbd>. The list on the left starts with **Today**, then the notes you opened or changed most recently on this device. Notes reopens the note you had open last. Pull down on the list to refresh it.
 
-Star a note from the list, from the open note, or by pressing <kbd>s</kbd> when a note is focused to keep it in the **Starred** tab above the list. Press <kbd>Tab</kbd> and <kbd>Shift + Tab</kbd> to switch between **All Notes**, **Starred**, and **Agenda** (notes linked to calendar events). In **Today**, press <kbd>Tab</kbd> to toggle the inline Daily Note beside your Planning Inbox, or click **Open in Notes** to edit it here.
+Star a note from the list, from the open note, or by pressing <kbd>s</kbd> when a note is focused. Once a note is starred, **All Notes** and **Starred** tabs appear above the list; press <kbd>Tab</kbd> or <kbd>Shift + Tab</kbd> to switch between them. In **Today**, press <kbd>Tab</kbd> to toggle the inline Daily Note beside your Planning Inbox, or click **Open in Notes** to edit it here.
 
 Press <kbd>j</kbd> and <kbd>k</kbd>, or <kbd>↓</kbd> and <kbd>↑</kbd>, to switch notes, even when the list doesn't have focus. While you're writing, the arrow keys move the cursor instead. Drag the right edge of the list to make it wider or narrower. The side panel on the right resizes from its left edge; drag it past that edge or press <kbd>\\</kbd> to hide it, and press <kbd>\\</kbd> again to bring it back.
 
 ## Daily Notes {#daily-notes}
 
-Every day has its own note. The calendar at the top of the side panel opens any day's note, and a dot marks each day you've written in. Its arrows page through the months without opening anything, and **Jump to Today** returns to today.
+Every day has its own note. Pick a day in the side panel's calendar to open it; a dot marks each day you've written in.
 
-On a daily note, use the arrows beside the date, or press <kbd>-</kbd> and <kbd>=</kbd> as in **Calendar**, to step to the previous or next day. Press <kbd>t</kbd> to open today's note. The side panel's **Agenda** section also lists that day's events from your calendars; **Add Note** on one adds the meeting to the note you're reading, and **Prepare** opens meeting preparation beside your note (see [Meeting Notes](#meeting-notes)).
+<ts-shot scene="notes" alt="Today's daily note with meetings, a checklist, and a linked conversation, beside a calendar of days with notes and the day's events."></ts-shot>
+
+Use the arrows beside the date, or press <kbd>-</kbd> and <kbd>=</kbd> as in **Calendar**, to step to the previous or next day, and press <kbd>t</kbd> for today's note. **Agenda** lists the day's events: **Add Note** on one adds the meeting to the note you're reading, and **Prepare** opens meeting preparation beside it (see [Meeting Notes](#meeting-notes)).
 
 A day's note is created when you first write in it, so looking at a day leaves nothing behind.
 
@@ -84,15 +86,14 @@ After a meeting, **Review Follow-through** adds its decisions and actions to its
 
 ## Note Details {#note-details}
 
-The side panel beside a note shows what it's connected to:
+<ts-shot scene="notes-linked" alt="A project note with a checklist and a linked conversation, beside its Links, Checklists and tasks, and Backlinks from two daily notes and a meeting note."></ts-shot>
 
 - **Links** lists the conversations, tasks, and events the note links to; choose one to open it.
-- **Checklists and tasks** lists the note's checklist items and tasks, unfinished ones first, with completed items grouped behind a count. Check an item off here, or use its menu to read its full text or convert it between a checklist and a Task.
-- **Backlinks** lists the notes that link to this one, each with the line the link is on, written as you'd read it.
+- **Checklists and tasks** puts unfinished items first. Check one off here, or use its menu to read its full text or convert it between a checklist and a Task.
+- **Backlinks** lists the notes that link to this one, each with the line the link is on.
 - **Unlinked** lists links in this note to notes that don't exist yet; choose one to create it.
 - **People** lists the contacts the note links to, and links whose title is the name of a saved contact; choose one to open them in Contacts.
 - **Exclude from AI** stops the note's text from being used by AI features on this device or synced devices.
-- **Created** and **Updated** timestamps appear at the bottom of note details.
 
 ## Markdown Syntax {#markdown-syntax}
 
