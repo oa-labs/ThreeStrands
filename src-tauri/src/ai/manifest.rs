@@ -56,7 +56,7 @@ impl Feature {
             Self::Brief => 6,
             Self::Suggestions => 3,
             Self::Chat => 4,
-            Self::Reply => 5,
+            Self::Reply => 6,
             Self::DraftReview => 5,
             Self::Contact => 5,
             Self::FindTimes => 4,
@@ -64,15 +64,13 @@ impl Feature {
             Self::MeetingRecap => 3,
             Self::CloudTranscription => 1,
             Self::Connection => 1,
-            Self::AgentResolvedSweeper
-            | Self::AgentAgingReplies
-            | Self::AgentStaleReadsDigest => 4,
+            Self::AgentResolvedSweeper | Self::AgentAgingReplies | Self::AgentStaleReadsDigest => 4,
             Self::AgentStaleReads => 3,
         }
     }
     pub fn schema_version(self) -> u32 {
         match self {
-            Self::Reply | Self::Connection => 0,
+            Self::Connection => 0,
             Self::Brief
             | Self::Chat
             | Self::DraftReview

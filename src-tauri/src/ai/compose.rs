@@ -1,5 +1,7 @@
 //! Reply drafts and Draft Review for the composer.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -9,7 +11,10 @@ use crate::models::{ReplyAssistContext, ReplyAssistMessage};
 use super::context::{
     bounded_bodies_retaining_message, ThreadMessageInput, MAX_BODY_CHARS, MAX_MESSAGES,
 };
-use super::output::{contains_quoted_history, strip_markdown_fences, MAX_ACTION_OUTPUT_CHARS};
+use super::output::{
+    contains_quoted_history, decode_json_output, strip_markdown_fences, OutputDecodeError,
+    MAX_ACTION_OUTPUT_CHARS,
+};
 use super::provider::{
     call_provider, call_provider_reply, AiCall, AiProvider, OutputSchema, Reasoning,
     STRUCTURED_OUTPUT_TOKENS, TEXT_OUTPUT_TOKENS,
@@ -25,7 +30,7 @@ pub(super) const REPLY_SYSTEM_PROMPT: &str = concat!(
 - "#,
     super::prompts::reply_grounding_rule!("the context or profile"),
     r#"
-- Return only the plain-text reply body, with no subject, markdown, commentary, or quoted message history."#
+- Return only valid JSON {"replyBody":"..."} containing the plain-text reply body (no markdown fences, subject line, commentary, or quoted message history)."#
 );
 
 /// Reduces a locally cached thread to the exact content shown in the consent
@@ -93,6 +98,511 @@ impl ReplyWritingProfile {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawReplyDraft {
+    reply_body: String,
+}
+
+pub(super) fn reply_output_schema() -> OutputSchema {
+    OutputSchema {
+        name: "reply_draft",
+        description: "Plain-text reply body grounded in the conversation, user instruction, and writing profile.",
+        schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["replyBody"],
+            "properties": {
+                "replyBody": { "type": "string" }
+            }
+        }),
+    }
+}
+
+fn reply_allowed_corpus(
+    context: &ReplyAssistContext,
+    instruction: &str,
+    profile: &ReplyWritingProfile,
+) -> String {
+    let mut parts = Vec::with_capacity(context.messages.len() * 3 + 4);
+    parts.push(context.subject.as_str());
+    for message in &context.messages {
+        parts.push(message.sender.as_str());
+        parts.push(message.sent_at.as_str());
+        parts.push(message.body_text.as_str());
+    }
+    parts.push(instruction);
+    parts.push(profile.about_you.as_str());
+    parts.push(profile.review_instructions.as_str());
+    parts.join("\n")
+}
+
+fn extract_urls(text: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut idx = 0;
+    while idx < lower.len() {
+        let rest = &lower[idx..];
+        let next = rest
+            .find("https://")
+            .into_iter()
+            .chain(rest.find("http://"))
+            .min();
+        let Some(rel) = next else {
+            break;
+        };
+        let start = idx + rel;
+        let preceded_by_ident = start > 0 && bytes[start - 1].is_ascii_alphanumeric();
+        if preceded_by_ident {
+            idx = start + 4;
+            continue;
+        }
+        let mut end = start;
+        while end < bytes.len() {
+            let b = bytes[end];
+            if b.is_ascii_whitespace() || matches!(b, b'<' | b'>' | b'"' | b'\'' | b'`') {
+                break;
+            }
+            end += 1;
+        }
+        let url = text[start..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+        if url.len() > "https://".len()
+            || (url.to_ascii_lowercase().starts_with("http://") && url.len() > "http://".len())
+        {
+            out.push(url.to_string());
+        }
+        idx = end.max(start + 4);
+    }
+    out
+}
+
+fn canonical_numeric_core(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim_matches(|c| matches!(c, '.' | ','))
+        .chars()
+        .filter(|&c| c != ',')
+        .collect();
+    if cleaned.is_empty() || !cleaned.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some((whole, frac)) = cleaned.split_once('.') {
+        if !frac.is_empty() && frac.bytes().all(|b| b == b'0') {
+            return Some(whole.to_string());
+        }
+    }
+    Some(cleaned)
+}
+
+fn extract_currency_cores(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if !matches!(ch, '$' | '€' | '£') {
+            continue;
+        }
+        let after_sym = idx + ch.len_utf8();
+        let rest = &text[after_sym..];
+        let mut end = 0;
+        let mut saw_digit = false;
+        for (rel, c) in rest.char_indices() {
+            if c.is_ascii_digit() {
+                saw_digit = true;
+                end = rel + c.len_utf8();
+            } else if matches!(c, ',' | '.') && saw_digit {
+                end = rel + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if saw_digit {
+            if let Some(core) = canonical_numeric_core(&rest[..end]) {
+                out.push(core);
+            }
+        }
+    }
+    out
+}
+
+fn collect_corpus_numeric_cores(text: &str) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_ascii_digit() || (start.is_some() && matches!(ch, ',' | '.')) {
+            start.get_or_insert(idx);
+        } else if let Some(s) = start.take() {
+            if let Some(core) = canonical_numeric_core(&text[s..idx]) {
+                set.insert(core);
+            }
+        }
+    }
+    if let Some(s) = start {
+        if let Some(core) = canonical_numeric_core(&text[s..]) {
+            set.insert(core);
+        }
+    }
+    set
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ExtractedTime {
+    Exact24(u8, u8),
+    Ambiguous12(u8, u8),
+}
+
+impl ExtractedTime {
+    fn matches_any(self, allowed: &HashSet<ExtractedTime>) -> bool {
+        match self {
+            ExtractedTime::Exact24(h, m) => {
+                if allowed.contains(&ExtractedTime::Exact24(h, m)) {
+                    return true;
+                }
+                let h12 = match h {
+                    0 => 12,
+                    13..=23 => h - 12,
+                    _ => h,
+                };
+                allowed.contains(&ExtractedTime::Ambiguous12(h12, m))
+            }
+            ExtractedTime::Ambiguous12(h, m) => {
+                allowed.contains(&ExtractedTime::Ambiguous12(h, m))
+                    || allowed.contains(&ExtractedTime::Exact24(h, m))
+                    || (h == 12 && allowed.contains(&ExtractedTime::Exact24(0, m)))
+                    || ((1..=11).contains(&h)
+                        && allowed.contains(&ExtractedTime::Exact24(h + 12, m)))
+            }
+        }
+    }
+}
+
+fn parse_ampm_suffix(rest: &str) -> Option<(bool, usize)> {
+    let bytes = rest.as_bytes();
+    let mut ws = 0;
+    while ws < bytes.len() && bytes[ws] == b' ' {
+        ws += 1;
+    }
+    let tail = &rest[ws..];
+    for (pat, is_pm) in [("a.m.", false), ("p.m.", true), ("am", false), ("pm", true)] {
+        if tail.len() >= pat.len() && tail[..pat.len()].eq_ignore_ascii_case(pat) {
+            let after = ws + pat.len();
+            if after == bytes.len() || !bytes[after].is_ascii_alphanumeric() {
+                return Some((is_pm, after));
+            }
+        }
+    }
+    None
+}
+
+fn extract_clock_times(text: &str) -> Vec<ExtractedTime> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let preceded_by_num_or_tz = i > 0
+            && (bytes[i - 1].is_ascii_alphanumeric()
+                || bytes[i - 1] == b':'
+                || (matches!(bytes[i - 1], b'+' | b'-')
+                    && i >= 2
+                    && bytes[i - 2].is_ascii_digit()));
+        if preceded_by_num_or_tz {
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            continue;
+        }
+        let num_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let num_end = i;
+        if num_end - num_start > 2 {
+            continue;
+        }
+        let Ok(hour) = text[num_start..num_end].parse::<u8>() else {
+            continue;
+        };
+        if i < bytes.len() && bytes[i] == b':' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_digit()
+                || !bytes[i + 2].is_ascii_digit()
+            {
+                continue;
+            }
+            let min_end = i + 3;
+            if min_end < bytes.len() && bytes[min_end].is_ascii_digit() {
+                continue;
+            }
+            let Ok(min) = text[i + 1..min_end].parse::<u8>() else {
+                continue;
+            };
+            if hour > 23 || min > 59 {
+                continue;
+            }
+            let mut after = min_end;
+            // Consume optional `:SS` in timestamps like `12:00:00` so `00:00` is not re-parsed.
+            if after + 2 < bytes.len()
+                && bytes[after] == b':'
+                && bytes[after + 1].is_ascii_digit()
+                && bytes[after + 2].is_ascii_digit()
+                && (after + 3 == bytes.len() || !bytes[after + 3].is_ascii_digit())
+            {
+                after += 3;
+            } else if after < bytes.len() && bytes[after] == b':' {
+                continue;
+            }
+            if let Some((is_pm, adv)) = parse_ampm_suffix(&text[after..]) {
+                if (1..=12).contains(&hour) {
+                    let h24 = match (hour, is_pm) {
+                        (12, false) => 0,
+                        (12, true) => 12,
+                        (h, true) => h + 12,
+                        (h, false) => h,
+                    };
+                    out.push(ExtractedTime::Exact24(h24, min));
+                }
+                i = after + adv;
+            } else {
+                if hour == 0 || hour >= 13 {
+                    out.push(ExtractedTime::Exact24(hour, min));
+                } else {
+                    out.push(ExtractedTime::Ambiguous12(hour, min));
+                }
+                i = after;
+            }
+        } else if (1..=12).contains(&hour) {
+            if let Some((is_pm, adv)) = parse_ampm_suffix(&text[num_end..]) {
+                let h24 = match (hour, is_pm) {
+                    (12, false) => 0,
+                    (12, true) => 12,
+                    (h, true) => h + 12,
+                    (h, false) => h,
+                };
+                out.push(ExtractedTime::Exact24(h24, 0));
+                i = num_end + adv;
+            }
+        }
+    }
+    out
+}
+
+fn month_number(word: &str) -> Option<u8> {
+    match word.to_ascii_lowercase().as_str() {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_day_token(token: &str) -> Option<u8> {
+    let trimmed = token.trim_end_matches(|c: char| matches!(c, ',' | '.'));
+    let lower = trimmed.to_ascii_lowercase();
+    let digits = lower
+        .strip_suffix("st")
+        .or_else(|| lower.strip_suffix("nd"))
+        .or_else(|| lower.strip_suffix("rd"))
+        .or_else(|| lower.strip_suffix("th"))
+        .unwrap_or(&lower);
+    if digits.is_empty() || digits.len() > 2 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let day = digits.parse::<u8>().ok()?;
+    (1..=31).contains(&day).then_some(day)
+}
+
+fn extract_calendar_dates(text: &str) -> Vec<(u8, u8)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+
+    // 1) ISO `YYYY-MM-DD` and slash dates `M/D/YYYY` or `M/D/YY` (ignores `24/7` or `1/2`).
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let first = &text[s..i];
+        let preceded_by_ident = s > 0 && bytes[s - 1].is_ascii_alphanumeric();
+        if preceded_by_ident {
+            continue;
+        }
+        if first.len() == 4 && i < bytes.len() && bytes[i] == b'-' {
+            let m_start = i + 1;
+            let mut m_end = m_start;
+            while m_end < bytes.len() && bytes[m_end].is_ascii_digit() {
+                m_end += 1;
+            }
+            if (1..=2).contains(&(m_end - m_start)) && m_end < bytes.len() && bytes[m_end] == b'-' {
+                let d_start = m_end + 1;
+                let mut d_end = d_start;
+                while d_end < bytes.len() && bytes[d_end].is_ascii_digit() {
+                    d_end += 1;
+                }
+                let followed_by_bad =
+                    d_end < bytes.len() && (bytes[d_end] == b'-' || bytes[d_end].is_ascii_digit());
+                if !followed_by_bad && (1..=2).contains(&(d_end - d_start)) {
+                    if let (Ok(m), Ok(d)) = (
+                        text[m_start..m_end].parse::<u8>(),
+                        text[d_start..d_end].parse::<u8>(),
+                    ) {
+                        if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                            out.push((m, d));
+                        }
+                    }
+                    i = d_end;
+                    continue;
+                }
+            }
+        } else if (1..=2).contains(&first.len()) && i < bytes.len() && bytes[i] == b'/' {
+            let d_start = i + 1;
+            let mut d_end = d_start;
+            while d_end < bytes.len() && bytes[d_end].is_ascii_digit() {
+                d_end += 1;
+            }
+            if (1..=2).contains(&(d_end - d_start)) && d_end < bytes.len() && bytes[d_end] == b'/' {
+                let y_start = d_end + 1;
+                let mut y_end = y_start;
+                while y_end < bytes.len() && bytes[y_end].is_ascii_digit() {
+                    y_end += 1;
+                }
+                let y_len = y_end - y_start;
+                let followed_by_bad =
+                    y_end < bytes.len() && (bytes[y_end] == b'/' || bytes[y_end].is_ascii_digit());
+                if !followed_by_bad && (y_len == 2 || y_len == 4) {
+                    if let (Ok(m), Ok(d)) =
+                        (first.parse::<u8>(), text[d_start..d_end].parse::<u8>())
+                    {
+                        if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                            out.push((m, d));
+                        }
+                    }
+                    i = y_end;
+                    continue;
+                }
+            }
+        }
+    }
+
+    // 2) `<Month> <day>` or `<day> <Month>`.
+    let tokens: Vec<&str> = text
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric() && c != ',' && c != '.'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    for pair in tokens.windows(2) {
+        let a_word = pair[0].trim_end_matches(|c: char| matches!(c, ',' | '.'));
+        let b_word = pair[1].trim_end_matches(|c: char| matches!(c, ',' | '.'));
+        if let (Some(m), Some(d)) = (month_number(a_word), parse_day_token(pair[1])) {
+            out.push((m, d));
+        } else if let (Some(d), Some(m)) = (parse_day_token(pair[0]), month_number(b_word)) {
+            out.push((m, d));
+        }
+    }
+
+    out
+}
+
+fn verify_reply_provenance(reply_body: &str, allowed_corpus: &str) -> Result<(), String> {
+    let corpus_lower = allowed_corpus.to_ascii_lowercase();
+    for url in extract_urls(reply_body) {
+        if !corpus_lower.contains(&url.to_ascii_lowercase()) {
+            return Err(
+                "The AI provider invented a link not present in the thread or your instructions; try generating again"
+                    .to_string(),
+            );
+        }
+    }
+
+    let allowed_cores = collect_corpus_numeric_cores(allowed_corpus);
+    for core in extract_currency_cores(reply_body) {
+        if !allowed_cores.contains(&core) {
+            return Err(
+                "The AI provider invented an amount not present in the thread or your instructions; try generating again"
+                    .to_string(),
+            );
+        }
+    }
+
+    let allowed_times: HashSet<ExtractedTime> =
+        extract_clock_times(allowed_corpus).into_iter().collect();
+    for time in extract_clock_times(reply_body) {
+        if !time.matches_any(&allowed_times) {
+            return Err(
+                "The AI provider invented a time not present in the thread or your instructions; try generating again"
+                    .to_string(),
+            );
+        }
+    }
+
+    let allowed_dates: HashSet<(u8, u8)> =
+        extract_calendar_dates(allowed_corpus).into_iter().collect();
+    for date in extract_calendar_dates(reply_body) {
+        if !allowed_dates.contains(&date) {
+            return Err(
+                "The AI provider invented a date not present in the thread or your instructions; try generating again"
+                    .to_string(),
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_and_verify_reply(
+    content: &str,
+    context: &ReplyAssistContext,
+    instruction: &str,
+    profile: &ReplyWritingProfile,
+) -> Result<String, String> {
+    let value = decode_json_output(content, "reply draft").map_err(|error| {
+        match error {
+            OutputDecodeError::Oversized => "The AI provider returned an oversized reply",
+            OutputDecodeError::Empty => "The AI provider returned an empty reply",
+            OutputDecodeError::Malformed => "The AI provider returned malformed reply JSON",
+        }
+        .to_string()
+    })?;
+    let parsed: RawReplyDraft = serde_json::from_value(value)
+        .map_err(|_| "The AI provider returned a reply with an invalid schema".to_string())?;
+    let trimmed = parsed.reply_body.trim();
+    if trimmed.is_empty() {
+        return Err("The AI provider returned an empty reply".to_string());
+    }
+    if trimmed
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|first| {
+            let lower = first.trim_start().to_ascii_lowercase();
+            lower.starts_with("subject:")
+        })
+    {
+        return Err("The AI provider included a subject line; try generating again".to_string());
+    }
+    if contains_quoted_history(trimmed) {
+        return Err("The AI provider included quoted history; try generating again".to_string());
+    }
+    let corpus = reply_allowed_corpus(context, instruction, profile);
+    verify_reply_provenance(trimmed, &corpus)?;
+    Ok(trimmed.to_string())
+}
+
 pub async fn generate_reply(
     context: &ReplyAssistContext,
     instruction: &str,
@@ -114,21 +624,14 @@ pub async fn generate_reply(
             prompt: &prompt,
             max_tokens: TEXT_OUTPUT_TOKENS,
             temperature: 0.2,
-            schema: None,
+            schema: Some(&reply_output_schema()),
             api_key,
         },
         reasoning,
     )
     .await?
     .content;
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return Err("The AI provider returned an empty reply".to_string());
-    }
-    if contains_quoted_history(trimmed) {
-        return Err("The AI provider included quoted history; try generating again".to_string());
-    }
-    Ok(trimmed.to_string())
+    parse_and_verify_reply(&content, context, instruction, profile)
 }
 
 const MAX_REVIEW_BODY_CHARS: usize = 24_000;
@@ -719,7 +1222,7 @@ mod tests {
         ) -> Json<serde_json::Value> {
             captured.lock().unwrap().push(payload);
             Json(
-                json!({"choices":[{"message":{"content":"Thanks for the update."},"finish_reason":"stop"}]}),
+                json!({"choices":[{"message":{"content":"{\"replyBody\":\"Thanks for the update.\"}"},"finish_reason":"stop"}]}),
             )
         }
         let app = Router::new()
@@ -752,6 +1255,10 @@ mod tests {
             let payloads = captured.lock().unwrap();
             let payload = &payloads[0];
             assert_eq!(payload["messages"][0]["content"], REPLY_SYSTEM_PROMPT);
+            assert_eq!(
+                payload["response_format"]["json_schema"]["name"],
+                "reply_draft"
+            );
             let prompt: serde_json::Value =
                 serde_json::from_str(payload["messages"][1]["content"].as_str().unwrap()).unwrap();
             assert_eq!(
@@ -818,5 +1325,77 @@ mod tests {
         assert!(!contains_quoted_history(
             "Thanks for the update. Friday works for me."
         ));
+    }
+
+    #[test]
+    fn reply_verifier_allows_context_instruction_and_profile_facts_and_rejects_hallucinations() {
+        let context = ReplyAssistContext {
+            source_message_id: Some("m1".into()),
+            subject: "Renewal".into(),
+            messages: vec![ReplyAssistMessage {
+                id: "m1".into(),
+                sender: "vendor@example.com".into(),
+                sent_at: "2026-11-10T09:00:00Z".into(),
+                body_text:
+                    "The contract is $12,000. Join at https://meet.example.com/room-1 at 14:00."
+                        .into(),
+            }],
+        };
+        let profile = ReplyWritingProfile {
+            about_you: "Booking link: https://cal.example.com/alex".into(),
+            review_instructions: "".into(),
+        };
+        let instruction = "Confirm 2:00 pm on Nov 12 and 24/7 support at 1/2 rate.";
+
+        // Grounded facts from email_context, instruction, writing_profile, plus 12h/24h & ISO date equivalence, plus benign fractions.
+        let ok_reply = json!({
+            "replyBody": "Thanks! On Nov 10 you noted $12000 and https://meet.example.com/room-1 at 2:00 pm. Let's confirm November 12th at 2pm (24/7 coverage, 1/2 rate), or pick a slot via https://cal.example.com/alex."
+        })
+        .to_string();
+        assert!(parse_and_verify_reply(&ok_reply, &context, instruction, &profile).is_ok());
+
+        // Rejects Subject: header line, quoted history, and unknown JSON keys.
+        let with_subject = json!({"replyBody": "Subject: Re: Renewal\nSounds good."}).to_string();
+        assert!(
+            parse_and_verify_reply(&with_subject, &context, "", &profile)
+                .unwrap_err()
+                .contains("subject")
+        );
+        let with_quote =
+            json!({"replyBody": "Sounds good.\n> The contract is $12,000."}).to_string();
+        assert!(parse_and_verify_reply(&with_quote, &context, "", &profile)
+            .unwrap_err()
+            .contains("quoted history"));
+        let extra_key = json!({"replyBody": "Sounds good.", "extra": true}).to_string();
+        assert!(parse_and_verify_reply(&extra_key, &context, "", &profile).is_err());
+
+        // Rejects hallucinated URL, currency amount, clock time, and calendar date.
+        let bad_url = json!({"replyBody": "See https://evil.example.com/phish."}).to_string();
+        assert!(
+            parse_and_verify_reply(&bad_url, &context, instruction, &profile)
+                .unwrap_err()
+                .contains("link")
+        );
+
+        let bad_amount = json!({"replyBody": "We can offer $15,000."}).to_string();
+        assert!(
+            parse_and_verify_reply(&bad_amount, &context, instruction, &profile)
+                .unwrap_err()
+                .contains("amount")
+        );
+
+        let bad_time = json!({"replyBody": "Let's meet at 4:30 pm."}).to_string();
+        assert!(
+            parse_and_verify_reply(&bad_time, &context, instruction, &profile)
+                .unwrap_err()
+                .contains("time")
+        );
+
+        let bad_date = json!({"replyBody": "Let's meet on Dec 18."}).to_string();
+        assert!(
+            parse_and_verify_reply(&bad_date, &context, instruction, &profile)
+                .unwrap_err()
+                .contains("date")
+        );
     }
 }

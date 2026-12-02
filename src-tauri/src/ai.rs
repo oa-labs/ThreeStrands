@@ -62,7 +62,7 @@ mod tests {
         build_chat_prompt, chat, chat_output_schema, chat_output_schema_for, ChatRequest,
         ChatThreadInput,
     };
-    use crate::ai::compose::{generate_reply, reply_context_for_message};
+    use crate::ai::compose::{generate_reply, reply_context_for_message, reply_output_schema};
     use crate::ai::contact::{
         contact_output_schema, enrich_contact, ContactEnrichmentRequest, ContactMessageInput,
         CONTACT_FIELDS,
@@ -162,6 +162,9 @@ mod tests {
 
         let summary = summary_output_schema().schema;
         assert_strict(&summary);
+
+        let reply = reply_output_schema().schema;
+        assert_strict(&reply);
 
         let contact = contact_output_schema(&CONTACT_FIELDS).schema;
         assert_strict(&contact);
