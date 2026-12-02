@@ -19,9 +19,10 @@ Remote images are blocked by default. Choose **Load images** for a message, or e
 
 ## Meeting Recording {#meeting-recording}
 
-On macOS, **Settings → Meeting Recording → Record Meetings** is off by default. Turning it on asks for **Microphone** access (**System Settings → Privacy & Security → Microphone**) and, on **macOS 14.4 or later**, **System Audio** capture permission (no Screen Recording permission is needed; Macs before 14.4 record the microphone only).
+On macOS, **Record Meetings** (**Settings → Meeting Recording → Recording & Menu Bar**) is off by default. Turning it on asks for **Microphone** access (**System Settings → Privacy & Security → Microphone**) and, on **macOS 14.4 or later**, **System Audio** capture permission (no Screen Recording permission is needed; Macs before 14.4 record the microphone only).
 
-- Recordings stay strictly on your Mac in `~/Library/Application Support/app.threestrands.mail/recordings/` with owner-only permissions. Audio files and recording settings never sync across devices and are excluded from settings exports.
+- Recordings stay strictly on your Mac in `~/Library/Application Support/app.threestrands.mail/recordings/` with owner-only permissions. Audio files and recording settings never sync across devices and are excluded from settings exports, except **Summary Instructions**, which sync.
+- Transcription runs on your Mac unless you turn on **Cloud Transcription** (off by default). When you use it, the microphone and system audio tracks and your Custom Vocabulary go to the AI provider you chose. **Summarize** sends the transcript to your AI provider, plus your notes about the meeting only when you check **Include My Notes**.
 - **Keep Audio** defaults to **7 Days** (choices: **7 Days**, **30 Days**, **Until Deleted**, **Until Transcribed**). Use **Delete All Audio** or **Delete All Recordings** under **Recordings on This Mac** to remove files manually.
 - **Remind Me to Tell Participants** stays on by default; ThreeStrands never posts to meeting chats or calendar invitations. See [Meeting Recording](meeting-recording.html).
 

@@ -47,13 +47,15 @@ async function waitForThumbnail(page: Page, filename: string) {
 
 /** Browser-only demo key: no credentials or provider requests are involved. */
 async function configureDemoAi(page: Page, areas: string[]) {
-  await page.getByRole("button", { name: /^Settings/ }).click();
-  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
-  await settings.getByRole("button", { name: "AI Provider", exact: true }).click();
+  const settings = await openSettings(page, "Providers");
+  await settings.getByRole("button", { name: "Configure OpenAI", exact: true }).click();
+  const openai = settings.getByRole("listitem").filter({ has: page.getByText("OpenAI", { exact: true }) });
+  await openai.getByLabel("API Key", { exact: true }).fill("fictional-showcase-key");
+  await openai.getByRole("button", { name: "Save Key", exact: true }).click();
+  await expect(openai.getByText("API key saved", { exact: true })).toBeVisible();
+  // The Providers page links to Settings & Models, as the sidebar entry does.
+  await settings.getByRole("button", { name: "Settings & Models", exact: true }).first().click();
   await settings.getByRole("combobox", { name: "Provider", exact: true }).selectOption("openai");
-  await settings.getByLabel("API Key", { exact: true }).fill("fictional-showcase-key");
-  await settings.getByRole("button", { name: "Save Key", exact: true }).click();
-  await expect(settings.getByText("API key saved", { exact: true })).toBeVisible();
   // Areas start on with a provider, so each scene shows only the ones it names.
   for (const area of ["Reading", "Writing", "Contacts"]) {
     await settings.getByRole("checkbox", { name: area, exact: true }).setChecked(areas.includes(area));
@@ -282,17 +284,17 @@ const scenes: Scene[] = [
       await expect(workspace).toBeVisible();
       for (const name of ["Stale Reads Summarizer", "Aging Reply Drafter", "Sender Hygiene Advisor"]) {
         const card = workspace.getByRole("article", { name, exact: true });
-        await card.getByRole("button", { name: "Enable", exact: true }).click();
-        await card.getByRole("button", { name: "Run Now", exact: true }).click();
+        await card.getByRole("switch", { name: `Enable ${name}`, exact: true }).click();
+        await card.getByRole("button", { name: `Run ${name} now`, exact: true }).click();
       }
-      const suggestions = workspace.getByRole("region", { name: "Inbox suggestions", exact: true });
-      await expect(suggestions.locator(".assistant-proposal-card").first()).toBeVisible();
+      const suggestions = workspace.getByRole("listbox", { name: "Inbox suggestions", exact: true });
+      await expect(suggestions.getByRole("option").first()).toBeVisible();
     },
   },
   {
     name: "meeting-recording",
     capture: async (page) => {
-      const settings = await openSettings(page, "Meeting Recording");
+      const settings = await openSettings(page, "Recording & Menu Bar");
       await settings.getByRole("checkbox", { name: "Record Meetings", exact: true }).check();
       await page.keyboard.press("Escape");
       await expect(settings).toBeHidden();
@@ -306,6 +308,12 @@ const scenes: Scene[] = [
       await expect(notice.or(indicator)).toBeVisible();
       if (await notice.isVisible()) await notice.getByRole("button", { name: "Start Recording", exact: true }).click();
       await expect(indicator).toBeVisible();
+      // The frozen clock would show a recording at 0:00; move it into the meeting.
+      await page.clock.setFixedTime(new Date(frozenNow.getTime() + (12 * 60 + 34) * 1000));
+      await indicator.getByRole("button", { name: /^Recording/ }).click();
+      const controls = page.getByRole("region", { name: "Recording Controls", exact: true });
+      await expect(controls.getByRole("timer", { name: "Recording time", exact: true })).toHaveText("12:34");
+      await expect(controls.getByRole("button", { name: "Stop Recording", exact: true })).toBeVisible();
     },
   },
   {
@@ -402,6 +410,8 @@ const scenes: Scene[] = [
       const series = context.getByRole("region", { name: /Series notes/ });
       await expect(series.getByRole("button", { name: /2026-09-18/ })).toBeVisible();
       await expect(series).toContainText("met with Daniel Kim for 1:1 Daniel / Maya");
+      // Related mail and files load after the panel opens; don't capture the loading line.
+      await expect(context.getByText("Finding related information…", { exact: true })).toBeHidden();
     },
   },
   {

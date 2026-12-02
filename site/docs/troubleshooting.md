@@ -76,7 +76,7 @@ Under **Application Logs**, choose **Open Logs Folder** to find logs from this c
 
 ## Meeting Recording Is Unavailable or Missing Audio {#meeting-recording}
 
-Meeting recording requires macOS, and system audio capture requires macOS 14.4 or later. If system audio or voice is missing, open **System Settings → Privacy & Security** and grant ThreeStrands both **Microphone** and **Screen & System Audio Recording** permissions. On-device transcription also requires downloading the local speech model in **Settings → Meeting Recording**. Recording stops automatically at 4 hours or 2 GB. See [Meeting Recording](meeting-recording.html).
+Meeting recording requires macOS, and system audio capture requires macOS 14.4 or later. If system audio or voice is missing, open **System Settings → Privacy & Security** and grant ThreeStrands both **Microphone** and **System Audio Recording** permissions. A recording waits for a transcription model until you download the Whisper model chosen in **Settings → Meeting Recording → Transcription & Vocabulary**; **Apple On-Device** needs no download. Recording stops automatically at 4 hours or when free disk space drops below 2 GB. See [Meeting Recording](meeting-recording.html).
 
 ## The App Reports a Problem {#the-app-reports-a-problem}
 
