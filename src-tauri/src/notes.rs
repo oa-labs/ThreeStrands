@@ -256,10 +256,11 @@ pub(crate) fn plain_text(body: &str) -> String {
     let mut lines = body.lines().peekable();
     if lines.peek().map(|line| line.trim_end()) == Some("---") {
         lines.next();
-        for line in lines.by_ref() {
-            if matches!(line.trim_end(), "---" | "...") {
-                break;
-            }
+        if !lines
+            .by_ref()
+            .any(|line| matches!(line.trim_end(), "---" | "..."))
+        {
+            lines = body.lines().peekable();
         }
     }
     for line in lines {

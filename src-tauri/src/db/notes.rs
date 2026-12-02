@@ -32,6 +32,8 @@ const NOTE_COLUMNS: &str =
     "id, title, body, daily_date, created_at, updated_at, trashed, trashed_at, authored_title, starred, exclude_from_ai";
 /// Most characters of a note's body shown under its title in the list.
 const PREVIEW_CHARS: usize = 140;
+/// Keep the first highlighted word near the start of a one-line search result.
+const SNIPPET_LEADING_CHARS: usize = 24;
 /// Most rows one list or search returns.
 const MAX_LIST_ROWS: usize = 500;
 
@@ -313,10 +315,26 @@ fn index(tx: &Transaction<'_>, note: &Note) -> DbResult<()> {
     super::note_entities::index(tx, note)?;
     index_links(tx, note)?;
     tx.execute("DELETE FROM note_search WHERE note_id=?1", [&note.id])?;
-    tx.execute(
-        "INSERT INTO note_search(note_id, title, body) VALUES (?1,?2,?3)",
-        params![note.id, note.title, note.body],
-    )?;
+    insert_search_row(tx, &note.id, &note.title, &note.body)
+}
+
+fn insert_search_row(tx: &Transaction<'_>, id: &str, title: &str, body: &str) -> DbResult<()> {
+    tx.prepare_cached("INSERT INTO note_search(note_id, title, body) VALUES (?1,?2,?3)")?
+        .execute(params![id, title, plain_text(body)])?;
+    Ok(())
+}
+
+/// Rebuilds the local index so FTS matches and excerpts use the visible note text.
+pub(crate) fn rebuild_search_index(tx: &Transaction<'_>) -> DbResult<()> {
+    tx.execute("DELETE FROM note_search", [])?;
+    let mut statement = tx.prepare("SELECT id, title, body FROM notes")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let title: String = row.get(1)?;
+        let body: String = row.get(2)?;
+        insert_search_row(tx, &id, &title, &body)?;
+    }
     Ok(())
 }
 
@@ -590,6 +608,19 @@ fn preview(body: &str) -> String {
             .map_or(prefix.as_str(), |(whole, _)| whole)
     };
     format!("{boundary}…")
+}
+
+fn focus_search_snippet(snippet: String) -> String {
+    let Some((before, _)) = snippet.split_once('\u{1}') else {
+        return snippet;
+    };
+    let Some((cut, _)) = before.char_indices().rev().nth(SNIPPET_LEADING_CHARS) else {
+        return snippet;
+    };
+    let start = before[cut..]
+        .find(char::is_whitespace)
+        .map_or(before.len(), |space| cut + space);
+    format!("…{}", snippet[start..].trim_start())
 }
 
 fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteSummary> {
@@ -1076,7 +1107,7 @@ impl Database {
                         id: row.get(0)?,
                         title: row.get(1)?,
                         daily_date: row.get(2)?,
-                        match_snippet: row.get(3)?,
+                        match_snippet: focus_search_snippet(row.get(3)?),
                         trashed: row.get(4)?,
                         starred: row.get(5)?,
                     })

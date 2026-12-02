@@ -86,9 +86,8 @@ export function notePlainText(body: string): string {
   const lines = body.split(/\r?\n/);
   let start = 0;
   if (lines[0]?.trimEnd() === "---") {
-    start = 1;
-    while (start < lines.length && !["---", "..."].includes(lines[start]!.trimEnd())) start++;
-    start++;
+    const end = lines.findIndex((line, index) => index > 0 && ["---", "..."].includes(line.trimEnd()));
+    if (end !== -1) start = end + 1;
   }
   const words: string[] = [];
   for (const raw of lines.slice(start)) {
