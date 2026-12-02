@@ -20,7 +20,11 @@ describe("PlanningInbox", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Contacts" }));
     expect(screen.queryByText("You're up to date with all keep in touch contact goals")).not.toBeInTheDocument();
     view.rerender(<PlanningInbox {...defaults} entries={[]} />);
-    expect(screen.getByText("You're up to date with all keep in touch contact goals")).toBeInTheDocument();
+    const panel = within(screen.getByRole("tabpanel", { name: "Contacts" }));
+    const title = panel.getByText("You're up to date with all keep in touch contact goals", { selector: "strong" });
+    expect(title.closest(".today-inbox-card")).toHaveClass("today-inbox-card-caught-up");
+    expect(panel.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(panel.queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByText("Nothing to schedule here.")).not.toBeInTheDocument();
     view.rerender(<PlanningInbox {...defaults} entries={[]} unavailable={() => true} />);
     expect(screen.queryByText("You're up to date with all keep in touch contact goals")).not.toBeInTheDocument();

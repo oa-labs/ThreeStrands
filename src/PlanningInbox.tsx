@@ -293,7 +293,11 @@ export function PlanningInbox({ ref, entries, commitments = [], onFilterChange, 
     }}>
       {status(filter)}
       {actionError ? <p className="form-error" role="alert">{actionError}</p> : null}
-      {!items.length && !unavailable(filter) && (busy || !more) ? <p className="context-status">{busy ? "Reading planning items…" : filter === "contacts" ? "You're up to date with all keep in touch contact goals" : filter === "commitments" ? "No commitments to review." : "Nothing to schedule here."}</p> : null}
+      {!items.length && !unavailable(filter) && (busy || !more) && (
+        filter === "contacts" && !busy
+          ? <ContextRow className="today-inbox-card today-inbox-card-caught-up" wrapTitle title="You're up to date with all keep in touch contact goals" />
+          : <p className="context-status">{busy ? "Reading planning items…" : filter === "commitments" ? "No commitments to review." : "Nothing to schedule here."}</p>
+      )}
       {items.slice(0, count).map((entry, index) => {
         const selected = selectedEntry?.id === entry.id;
         return <ContextRow {...entry.row} key={entry.id} as="article" title={entry.title} rowKey={rowKey(entry)} current={selected} tabIndex={-1} allowTabShortcut
