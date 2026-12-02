@@ -24,7 +24,7 @@ export default defineConfig({
     {
       name: "webkit-editor-shortcuts",
       testMatch: /(?:compose|notes)\.spec\.ts/,
-      grep: /selection formatting shortcuts/,
+      grep: /selection formatting shortcuts|Markdown paste/,
       use: { browserName: "webkit" },
     },
     {

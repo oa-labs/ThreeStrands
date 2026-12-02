@@ -299,6 +299,43 @@ for (const paste of [
   });
 }
 
+test("Markdown paste supports undo and redo and survives draft reopening", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "New Message (c)" }).click();
+  const composer = page.getByRole("dialog", { name: "New Message" });
+  const body = composer.getByRole("textbox", { name: "Message Body" });
+  await composer.getByRole("textbox", { name: "Subject" }).fill("Markdown clipboard");
+  await body.fill("Replace this selection");
+  const reopen = async () => {
+    await composer.getByRole("button", { name: "Save and Close Draft" }).click();
+    await expect(composer).not.toBeVisible();
+    await page.reload();
+    await (await openFolders(page)).getByRole("button", { name: "Drafts" }).click();
+    await page.getByRole("option", { name: /Markdown clipboard/ }).click();
+  };
+  await reopen();
+  await body.focus();
+  await body.press("ControlOrMeta+a");
+  await body.evaluate((editor) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "**Packing guide**\nBring these supplies:\n\n- Tape\n- Labels");
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  const expectFormatting = async () => {
+    await expect(body.locator("strong, b")).toHaveText("Packing guide");
+    await expect(body.locator("ul > li")).toHaveText(["Tape", "Labels"]);
+  };
+  await expectFormatting();
+  await body.press("ControlOrMeta+z");
+  await expect(body).toHaveText("Replace this selection");
+  await body.press("ControlOrMeta+Shift+z");
+  await expectFormatting();
+  await expect(composer.getByRole("status")).toHaveText("Draft saved");
+
+  await reopen();
+  await expectFormatting();
+});
+
 test("a reply keeps pasted indentation after clicking Send", async ({ page }) => {
   await page.clock.install();
   await page.goto("/");
