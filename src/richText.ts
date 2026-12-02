@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { Marked } from "marked";
 import { matchesShortcut } from "./commands";
 import { sanitizeCssDeclaration } from "./emailRenderingPolicy";
 import { LINKIFY_PATTERN, linkHrefFor, trimTrailingPunctuation } from "./linkify";
@@ -129,7 +130,7 @@ export function applyListShortcut(editor: HTMLElement): boolean {
   return true;
 }
 
-function selectionCodeBlock(editor: HTMLElement): HTMLPreElement | null {
+export function selectionCodeBlock(editor: HTMLElement): HTMLPreElement | null {
   const node = window.getSelection()?.anchorNode;
   const element = node instanceof Element ? node : node?.parentElement;
   const pre = element?.closest("pre");
@@ -513,15 +514,56 @@ export function linkifyPlainText(text: string): string {
   return container.innerHTML;
 }
 
+const composeMarkdown = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    heading({ tokens }) { return `<p><strong>${this.parser.parseInline(tokens)}</strong></p>\n`; },
+    codespan({ text }) { return `<span style="font-family: monospace">${plainTextToHtml(text)}</span>`; },
+    del({ tokens }) { return `<strike>${this.parser.parseInline(tokens)}</strike>`; },
+    html({ raw }) { return plainTextToHtml(raw); },
+    image({ raw }) { return plainTextToHtml(raw); },
+    table({ raw }) { return `<p>${plainTextToHtml(raw.trimEnd())}</p>\n`; },
+    hr({ raw }) { return `<p>${plainTextToHtml(raw.trimEnd())}</p>\n`; },
+    checkbox({ checked }) { return checked ? "[x] " : "[ ] "; },
+  },
+});
+
+const markdownFormatting = new Set(["strong", "em", "del", "heading", "codespan"]);
+
+export function pastedMarkdownToComposeHtml(text: string): string | null {
+  const tokens = composeMarkdown.lexer(text);
+  let detected = false;
+  composeMarkdown.walkTokens(tokens, (token) => {
+    // A lone dash item, indented text, email quotes, and automatic links are
+    // common in plain-text clipboard content.
+    detected ||= markdownFormatting.has(token.type)
+      || (token.type === "list" && token.items.length > 1)
+      || (token.type === "code" && token.codeBlockStyle !== "indented")
+      || (token.type === "link" && !token.autolink);
+  });
+  if (!detected) return null;
+  const first = tokens[0];
+  const html = tokens.length === 1 && first.type === "paragraph" && first.tokens
+    ? composeMarkdown.Parser.parseInline(first.tokens, composeMarkdown.defaults)
+    : composeMarkdown.parser(tokens).trimEnd();
+  return sanitizeComposeHtml(html);
+}
+
 export function sanitizeComposeHtml(html: string): string {
   const clean = DOMPurify.sanitize(html, {
     ALLOWED_TAGS: ["a", "b", "blockquote", "br", "div", "em", "font", "i", "img", "li", "ol", "p", "pre", "span", "strike", "strong", "u", "ul"],
-    ALLOWED_ATTR: ["alt", "color", "face", "href", "src", "style", "type", "width"],
+    ALLOWED_ATTR: ["alt", "color", "face", "href", "src", "start", "style", "type", "width"],
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
   });
   const container = document.createElement("div");
   container.innerHTML = clean;
+  container.querySelectorAll("[start]").forEach((element) => {
+    if (element.tagName !== "OL" || !/^-?\d+$/.test(element.getAttribute("start") ?? "")) {
+      element.removeAttribute("start");
+    }
+  });
   // Legacy <font face> is the older HTML spelling of font-family, and what
   // WebKit's `fontName` produces live. Normalize every face through the
   // shared CSS policy: valid families move to inline style (which the reader

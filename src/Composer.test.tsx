@@ -588,17 +588,44 @@ describe("Composer pasted links", () => {
   });
 
   it.each([false, true])("pastes literal text over the selection without links or images (quoted: %s)", async (quoted) => {
-    const text = '<b>Plain</b>\nhttps://example.com/docs';
+    const text = '<b>Plain</b>\n**Literal**\nhttps://example.com/docs';
     const readText = vi.fn().mockResolvedValue(text);
     vi.stubGlobal("navigator", new Proxy(navigator, { get: (target, key) => key === "clipboard" ? { readText } : Reflect.get(target, key, target) }));
     const { editor, execute } = renderWithSelection(false, quoted);
     editor.focus();
     fireEvent.keyDown(editor, { key: "V", metaKey: true, shiftKey: true });
     await act(async () => {});
-    expect(execute).toHaveBeenCalledWith("insertHTML", false, '&lt;b&gt;Plain&lt;/b&gt;<br>https://example.com/docs');
-    expect(editor.querySelector("a, img, b")).toBeNull();
+    expect(execute).toHaveBeenCalledWith("insertHTML", false, '&lt;b&gt;Plain&lt;/b&gt;<br>**Literal**<br>https://example.com/docs');
+    expect(editor.querySelector("a, img, b, strong")).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
-    expect(mailClient.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ bodyHtml: expect.stringContaining('&lt;b&gt;Plain&lt;/b&gt;<br>https://example.com/docs') }));
+    expect(mailClient.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ bodyHtml: expect.stringContaining('&lt;b&gt;Plain&lt;/b&gt;<br>**Literal**<br>https://example.com/docs') }));
+  });
+
+  it("pastes Markdown with a bold lead and a bulleted list and saves the formatting", async () => {
+    const { editor } = renderWithSelection(false);
+    const text = "**Packing guide**\\\nBring these supplies:\n\n- Tape\n- Labels";
+    fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => type === "text/plain" ? text : "" } });
+    expect(editor.querySelector("strong")).toHaveTextContent("Packing guide");
+    expect(editor.querySelector("strong + br")).toBeInTheDocument();
+    expect(Array.from(editor.querySelectorAll("ul > li"), (item) => item.textContent)).toEqual(["Tape", "Labels"]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(mailClient.saveDraft).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.stringContaining("Packing guide\nBring these supplies:"),
+      bodyHtml: expect.stringMatching(/<strong>Packing guide<\/strong><br>Bring these supplies:.*<ul>\s*<li>Tape<\/li>\s*<li>Labels<\/li>\s*<\/ul>/s),
+    }));
+  });
+
+  it("preserves literal Markdown pasted inside a code block", () => {
+    const { editor } = renderWithSelection(false);
+    editor.innerHTML = "<pre>Replace this</pre>";
+    const range = document.createRange();
+    range.selectNodeContents(editor.querySelector("pre")!);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.paste(editor, { clipboardData: { files: [], getData: () => "**Literal**" } });
+    expect(editor.querySelector("pre")).toHaveTextContent("**Literal**");
+    expect(editor.querySelector("strong, b")).toBeNull();
   });
 
   it("inserts and saves a pasted URL as a link when nothing is selected", async () => {

@@ -13,6 +13,7 @@ import {
   forwardedComposeHtml,
   insertHtmlAtRange,
   pastedLinkHref,
+  pastedMarkdownToComposeHtml,
   plainTextToHtml,
   selectionFormattingHints,
   sanitizeComposeHtml,
@@ -27,6 +28,52 @@ const event = (key: string, options: KeyboardEventInit = {}) =>
 afterEach(() => {
   vi.restoreAllMocks();
   document.body.innerHTML = "";
+});
+
+describe("Markdown clipboard formatting", () => {
+  it.each([
+    "Shipping note\n  Leave by the side door",
+    "- One line",
+    "- Outer\n  - Inner",
+    "> Previously agreed",
+    "    keep my indentation",
+    "Use \\*literal asterisks\\*",
+    "details at https://example.com or orders@example.com",
+  ])("leaves ambiguous or plain clipboard content alone (%s)", (text) => {
+    expect(pastedMarkdownToComposeHtml(text)).toBeNull();
+  });
+
+  it("keeps a single paragraph inline", () => {
+    expect(pastedMarkdownToComposeHtml("a **bold** or *quiet* option"))
+      .toBe("a <strong>bold</strong> or <em>quiet</em> option");
+  });
+
+  it("formats headings, nested lists, numbered lists, links, and code", () => {
+    const root = document.createElement("div");
+    root.innerHTML = pastedMarkdownToComposeHtml([
+      "## Packing guide", "", "- Containers", "  - Glass", "- Labels", "",
+      "3. Seal", "4. Stack", "", "See the [guide](https://example.com/guide) or run `pack`.",
+      "", "```sh", "pack --dry-run", "```",
+    ].join("\r\n"))!;
+    expect(root.querySelector("p > strong")).toHaveTextContent("Packing guide");
+    expect(root.querySelector("ul ul > li")).toHaveTextContent("Glass");
+    expect(root.querySelector("ol")).toHaveAttribute("start", "3");
+    expect(root.querySelector("a")).toHaveAttribute("href", "https://example.com/guide");
+    expect(root.querySelector("span")).toHaveStyle({ fontFamily: "monospace" });
+    expect(root.querySelector("pre")).toHaveTextContent("pack --dry-run");
+  });
+
+  it("keeps clipboard HTML and images inert and strips unsafe link destinations", () => {
+    const root = document.createElement("div");
+    root.innerHTML = pastedMarkdownToComposeHtml(
+      "**Example** <img src=x onerror=alert(1)> ![photo](https://example.com/pixel) [unsafe](javascript:alert(1))",
+    )!;
+    expect(root.querySelector("strong")).toHaveTextContent("Example");
+    expect(root.querySelector("img, script, a[href]")).toBeNull();
+    expect(root.textContent).toContain("<img src=x onerror=alert(1)>");
+    expect(root.textContent).toContain("![photo](https://example.com/pixel)");
+    expect(root.querySelector("a")).toHaveTextContent("unsafe");
+  });
 });
 
 describe("Superhuman formatting shortcuts", () => {

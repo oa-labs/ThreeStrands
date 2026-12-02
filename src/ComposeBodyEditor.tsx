@@ -5,8 +5,8 @@ import type { Attachment, Draft } from "./correspondence";
 import type { Snippet } from "./domain";
 import {
   applyCodeBlockEnter, applyListShortcut, applyFormattingShortcut, formattingShortcutFor, forwardedComposeHtml,
-  insertHtmlAtRange, linkifyPlainText, pastedLinkHref, draftTextToComposeHtml,
-  plainTextToHtml, sanitizeComposeHtml, serializeComposeBody, splitReplyQuote,
+  insertHtmlAtRange, linkifyPlainText, pastedLinkHref, pastedMarkdownToComposeHtml, draftTextToComposeHtml,
+  plainTextToHtml, sanitizeComposeHtml, selectionCodeBlock, serializeComposeBody, splitReplyQuote,
   type FormattingShortcut,
 } from "./richText";
 import { FormattingPromptDialog } from "./FormattingPromptDialog";
@@ -375,11 +375,13 @@ export const ComposeBodyEditor = forwardRef<ComposeBodyEditorHandle, ComposeBody
       const href = pastedLinkHref(text);
       try {
         const linkSelection = href && selection && !selection.isCollapsed && selection.toString().trim() && event.currentTarget.contains(selection.anchorNode);
+        const codeBlock = selectionCodeBlock(event.currentTarget);
+        const insideCode = codeBlock?.contains(selection?.focusNode ?? null);
         // Keep browser undo history, but do not depend on execCommand emitting
         // an input event: some webviews apply the edit without notifying us.
         const applied = linkSelection
           ? document.execCommand("createLink", false, href)
-          : document.execCommand("insertHTML", false, linkifyPlainText(text));
+          : document.execCommand("insertHTML", false, (insideCode ? null : pastedMarkdownToComposeHtml(text)) ?? linkifyPlainText(text));
         if (!applied) throw new Error("The editor could not apply the paste.");
         editBody();
       } catch (reason) {
