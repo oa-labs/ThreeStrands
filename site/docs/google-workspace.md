@@ -2,7 +2,7 @@
 title: Set Up Google Workspace for ThreeStrands
 nav: Google Workspace Setup
 summary: Create an internal Desktop OAuth app for Workspace Gmail and distribute it to your team, with optional Workspace Calendar access.
-reviewed: next
+reviewed: 0.213.0
 ---
 
 Set this up once for your Google Workspace organization. Each teammate uses your organization’s OAuth client and signs in to their own mailbox in Google. If your administrator already gave you a file or join code, [connect your mailbox in Getting Started](getting-started.html#google-workspace-gmail).

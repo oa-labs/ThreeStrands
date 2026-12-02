@@ -2,7 +2,7 @@
 title: Troubleshooting
 nav: Troubleshooting
 summary: Check mail, sending, drafts, calendar, and sync problems before removing data.
-reviewed: next
+reviewed: 0.213.0
 ---
 
 ## Mail Stopped Arriving {#mail-stopped-arriving}

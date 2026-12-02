@@ -2,7 +2,7 @@
 title: Settings Transfer and Sync
 nav: Settings Transfer
 summary: Move selected settings safely, compare transfer with sync, and replace a computer.
-reviewed: next
+reviewed: 0.213.0
 ---
 
 ## Export and Import Settings {#export-and-import-settings}

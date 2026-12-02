@@ -2,7 +2,7 @@
 title: Getting Started
 nav: Getting Started
 summary: Install ThreeStrands and connect Google Workspace Gmail, personal Gmail with an app password, IMAP, or Google Calendar.
-reviewed: next
+reviewed: 0.213.0
 ---
 
 ## Install the App {#install-the-app}

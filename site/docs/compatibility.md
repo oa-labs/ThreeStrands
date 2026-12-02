@@ -2,7 +2,7 @@
 title: Compatibility and Limitations
 nav: Compatibility
 summary: Check mail, calendar, platform, recording, Android, offline, and delivery support before setting up.
-reviewed: next
+reviewed: 0.213.0
 ---
 
 ## Platforms {#platforms}

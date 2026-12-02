@@ -2,7 +2,7 @@
 title: Meeting Recording (macOS)
 nav: Meeting Recording
 summary: Record meetings on your Mac, transcribe them on the device or in the cloud, and save their decisions and actions to your notes.
-reviewed: next
+reviewed: 0.213.0
 ---
 
 ## Requirements and Setup {#requirements-and-setup}

@@ -4,6 +4,107 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.213.0 — 2026-12-02
+
+### New
+- Connect multiple AI providers at once—including multiple named custom endpoints—under **Settings → AI → Providers**, each with its own API key in your OS keychain, and choose a separate provider for **Cloud Transcription** in **Settings → Meeting Recording → Transcription & Vocabulary**.
+- Choose a default downloads folder for attachments in **Settings → Downloads**, and decide whether ThreeStrands asks where to save each file or saves it directly there.
+- Import Google Cloud Desktop OAuth JSON files in **Settings → Mail Accounts** and **Settings → Calendar Accounts** to connect Google Workspace mail and calendar accounts using organization-managed Internal OAuth apps, with support for multiple organizations and switching an account's OAuth client in place.
+- In Notes, use **Cleanup formatting** to preview and repair escaped bullets. With AI enabled for Writing, you can also ask for suggested headings and bullets before applying any changes.
+- Times you offer with **Draft Reply With N Times** or **Insert N Times** are now held once the reply is sent, so offering them in another conversation shows **Offered to** and suggests other times first. A held time is released when the meeting is booked, when you choose **Release**, or after seven days, and stays off your calendar.
+- Share an organization join code or QR code so teammates can set up Google Workspace in **Settings → Organizations**.
+- Administrators can set up automatic team updates for Google sign-in. ThreeStrands checks for updates after teammates use the team join code.
+- Use an organization join code to share Google Workspace sign-in setup. Find join codes in **Settings → Organizations** or enter one while connecting Gmail or Google Calendar.
+- In **Settings → Organizations**, enter a team join code or group work mail accounts locally. Administrators can follow the team setup guidance, choose a logo for linked accounts, and see when the app is waiting for a Google setup file.
+- Team setup keeps your draft when you close Settings and shows when the save finishes. Google setup imports and sharing show progress while you wait.
+
+### Improved
+- **Expired & Already-Handled Sweeper** cites the later message or event that shows a request was handled and checks expiry dates and times against the device clock. **Aging Reply Drafter** skips mail where you were only copied and asks for drafts that leave unconfirmed commitments open.
+- Reorganized **Inbox Assistants** into a three-column layout with a scannable suggestion list on the left, suggestion details and a lightweight conversation preview centered in the middle at the same width as the email reader, and a collapsible **Assistants** panel on the right.
+- Added a **Sort** control (defaulting to **Priority** with deadlines and reply drafts first) and an assistant filter to the suggestion queue.
+- Redesigned assistant cards in the right panel with clearer switches, schedule and threshold chips, pending suggestion filters, and relative last-run status.
+- Added **Full Reply** and **Quick Check-In** preview tabs (plus **Create Task**) to reply suggestions so you can compare both drafts before opening the composer.
+- **Brief** and **Find Times** use the same rules for recognizing open meeting offers. **Suggested Agenda** asks for distinct, source-backed items with the most important decisions and follow-ups first.
+- **Draft Review** asks for short feedback and focused edits that match your writing style. **Enhance With AI** asks for each contact fact in its matching blank field.
+- Email summaries distinguish new messages from earlier context. **Draft Reply** identifies the exact message you’re answering, even in a long conversation.
+- Split AI configuration into three tabs under **Settings → AI**: **Providers** for API keys and custom endpoints, **Settings & Models** for default models, feature switches, and daily budget, and **Activity** for usage totals, recent AI calls, active requests, and request provenance.
+- Pasting Markdown into an email formats bold text, lists, and links. Use <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> on Mac or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> on Windows and Linux to paste the original text.
+- ThreeStrands stays responsive while new mail is being saved during sync and while it does routine background work, so sending, account checks, and changes to accounts, notes, drafts and your daily plan no longer wait behind it.
+- Opening ThreeStrands with no connected accounts now shows a dedicated welcome screen to connect Gmail or IMAP mail, import settings, join device sync, or try a sample inbox.
+- **Getting Started** now lives inline beside the inbox instead of behind a toolbar modal, focuses on 3 core setup steps with optional extras separated out, and clears its badge once those core steps are done.
+- Google Workspace Gmail sign-in now uses your organization’s internal OAuth app, and personal Gmail connects with **Gmail with an app password**. Google Calendar connects separately using ThreeStrands’ built-in Calendar sign-in when available or your organization’s OAuth app.
+- In **Settings → Organizations**, expand a saved Google setup’s client ID to copy it. The card explains why removal is blocked while accounts use the setup and asks for confirmation before removing an unused one.
+- IMAP sync downloads small and medium message bodies in batches instead of one at a time, speeding up initial sync and background mail catch-up.
+- IMAP mailbox refreshes process message updates in batches, reducing database contention while you use Mail.
+- Mail stays more responsive while several accounts sync and process messages in the background.
+- IMAP accounts check for new mail with far less network traffic. On servers that report changes (including Gmail, Fastmail, iCloud, and Dovecot), an unchanged mailbox is skipped and only changed messages are fetched. A large **All Mail** archive is no longer searched in full every 30 seconds.
+- IMAP accounts show new Inbox mail before checking older folders. Refresh shares a check that’s already underway, and folder sync can resume after an Inbox update interrupts it.
+- IMAP folders and labels load immediately even while mail is syncing in the background, unified search checks multiple accounts at once instead of one after another, and checking server drafts skips unnecessary downloads when nothing has changed.
+- IMAP sync stores downloaded message bodies separately so large messages cause less delay when using Mail.
+- IMAP accounts now slow down when the mail server says it is busy or limiting requests, instead of retrying every few seconds.
+- IMAP accounts now keep one connection ready between actions and check for new mail less often while your server's new-mail notifications are connected, so actions like archiving or marking read are faster and use less network and battery.
+- Each assistant in **Inbox Assistants** now shows what its last run cost, and an assistant's settings estimate the monthly cost of running it daily or weekly. Enter your model's price in **Settings → AI Provider** if a cost can't be worked out yet.
+- When you search Mail by a contact’s name or email address, the most recent conversations with that person rise to the top, including messages you sent.
+- Open conversations, switch mailboxes, and search local mail while IMAP sync saves new messages in the background.
+- Meeting summaries now use your name and email address to recognize actions assigned to you by other speakers, focus on major decisions and open questions, and keep other people's actions out of the default list in **Review Follow-through** (with one-click options to include them or promote them to your own tasks).
+- Follow-through sections appended to an existing note now start after a horizontal divider and group decisions, actions, and open questions under clear headings when a summary is included.
+- Shows your next upcoming meeting in the menu bar alongside an active recording timer, and notifies you with **Record** or **Dismiss** when a scheduled meeting begins or a call starts.
+- Prompts you in the menu bar and with a **Stop Recording** / **Keep Recording** notification when a call app closes, a meeting browser tab stops audio, or computer audio goes silent past the meeting's scheduled end.
+- Removed the redundant assumed time zone line from meeting scheduling cards, which use the time zone from **Settings → Availability**.
+- Added a hover explanation to **Use Automatic Hours** describing how it returns to the automatic profile for the meeting type or account.
+- Meeting follow-through summaries now use `##` and `###` headings in dedicated meeting notes and nest items directly under the meeting's bullet in daily notes, with consistent indentation for **Decisions**, **Actions**, and **Open Questions**.
+- Open the contact shown in an email’s side panel directly in Contacts to edit their details.
+- Import or select a Google sign-in setup while setting up a team or preparing an update. The organization card shows which setups you selected.
+- Starting a new meeting recording now pauses any on-device transcription in progress when **Transcribe During Meetings** is turned off, and resumes it automatically after the new recording stops.
+- Conversations show their message headers while the reader loads the active message. Expand a collapsed message to load its body.
+- Meeting recording controls now live primarily in the macOS menu bar, which shows the live recording timer, microphone and system audio activity, and a shortcut to check System Audio permission when needed.
+- Inside the app, an active recording appears as a compact button at the bottom of the sidebar that opens a popover with the meeting title, audio monitors, **Pause**/**Resume**, and **Stop** without shifting your accounts.
+- In **Review Follow-through**, decisions and actions now wrap across multiple lines instead of clipping, transcript quotes collapse behind an expandable source toggle, **Re-summarize** sits inline with **Summary**, and the save bar stays visible while scrolling.
+- Deleting a snippet, from the snippet picker while writing a message or from **Settings → Snippets**, now asks you to confirm first, and tells you if the snippet couldn't be deleted.
+- With Split Inboxes set up, the Inbox and its unread counts load faster in large mailboxes.
+- ThreeStrands opens faster with several accounts: your main account checks for mail first, the others follow a moment later (the account you are viewing goes straight away), and older mail is imported one account at a time without slowing down opening a message, searching, sending, or refreshing.
+- Archiving, trashing, or marking conversations as spam in quick succession is smoother: the list stays put instead of reloading after each action, and the unread badges update right away.
+- In **Settings → Organizations**, see when ThreeStrands last checked for team updates and what the check found. You can also copy the update source and confirm before stopping updates on this device.
+- Screen readers now announce which conversations are unread.
+- When meetings overlap on your calendar, the menu bar dropdown now offers a **Record** option for each active or starting-soon meeting so you can start recording whichever one you join.
+- If an undo can't be saved, Undo stays available so you can try again.
+
+### Fixed
+- Pasted outlines and other indented text keep their leading spaces when you send an email.
+- Saving meeting summaries, tasks, and links to notes no longer inserts visible backslashes before ordinary currency amounts (such as `$4k–$5k`), ampersand abbreviations followed by punctuation (such as `R&D;`), or unpaired `~`, `=`, and `#` characters.
+- Direct emails from someone no longer show a "Different delivery pattern" warning just because you previously confirmed a third-party service that sends with their Reply-To address.
+- An account color picked in **Settings → Mail Accounts** is now saved even if you close Settings right after choosing it.
+- Switching a Gmail account to IMAP now keeps your app password so mail can start syncing as soon as the switch finishes.
+- Replicated sync no longer reports false `null` vs `null` conflicts (such as empty contact phone numbers or other unset fields) when adding a second device to a sync group, and clearing fields like a contact's phone number now syncs reliably across devices.
+- A new Split Inbox now appears as a tab right away when you have a single mail account, instead of staying hidden until you clicked the account in the sidebar.
+- ThreeStrands no longer freezes for minutes at a time while it checks conversation grouping for a Gmail account connected over IMAP.
+- Trying again after a goal couldn't be linked to a task no longer creates a duplicate goal.
+- Meeting recap headings in Notes no longer show an internal comment.
+- The **IMAP Editing Device** dialog in **Settings → Mail Accounts** now aligns the device information with the heading and gives the device picker and its button their own rows.
+- When the mail server temporarily refuses a change, such as marking a message read or archiving it, ThreeStrands now retries it a few times before listing it as a change that couldn't be applied.
+- An IMAP account whose saved password is missing, or whose mail server rejects the password, now shows **Needs reconnect** in **Settings → Mail Accounts** so you can enter it again, instead of silently not syncing.
+- In **Inbox Assistants**, hovering over an assistant's last run now shows which account it ran on, or all accounts. Running an assistant by hand on one account no longer delays its scheduled run.
+- Gmail conversations stay in the Inbox when a refresh omits the Inbox label but still finds the messages there.
+- A mail refresh keeps your reply open even if its conversation leaves the Inbox.
+- Messages in the Outbox can go out while ThreeStrands is saving an earlier message to Sent or waiting for another account’s mail server.
+- **Brief**, **Suggestions**, and inbox previews no longer drop a copied time, option, or line at the end of a reply when it repeats text from an earlier message in the conversation.
+- Hovering over a linked image in a message now shows the link pointer cursor instead of the zoom-in cursor.
+- When you return to Mail from another workspace, the inbox scrolls the selected conversation into view.
+- Menu bar countdowns while transcribing after a recording stops now skip the meeting you just recorded and show your next meeting instead.
+- Aligned dropdowns and form controls flush with their labels and surrounding text on macOS.
+- Prevented left-aligned tooltips in narrow side panels from clipping past the left edge.
+- Notes search shows plain-text excerpts with readable link labels and highlights the matching words.
+- In Notes, the **All Notes** and **Starred** tabs line up with the note titles. Pressing <kbd>/</kbd> puts the cursor in the search field so you can start typing right away.
+- **Share Team Join Code…** works for teams with a Google sign-in setup.
+- In **Settings → AI → Providers**, provider cards now show **API key saved** until a connection test succeeds, switching to **Connection verified** or **Connection failed** based on the test result instead of showing a checkmark while the key is failing.
+- Testing a connection for Fireworks, OpenAI, or Anthropic in **Settings → AI → Providers** now verifies the API key directly against the provider's authenticated model list instead of depending on a hardcoded chat model ID, fixing false `404 Not Found` errors on valid Fireworks keys.
+- Checking for new mail no longer reloads the open Inbox, unread badges, or label list when a quiet poll or a background folder finishes without changing them.
+- Reconnecting a Gmail account in **Settings → Mail Accounts** now finishes as soon as you sign in with Google. It no longer keeps saying **Waiting for Google…** while the account catches up on mail; that catching up continues in the background.
+- Typing a time zone in the **Send Later** window no longer replaces the message you're writing with a "Something went wrong" error.
+- A sender's name can no longer add formatting or links to your reply when a snippet fills in their first name with `{first_name}`; it is always inserted as plain text.
+- Importing a settings file made by an older version no longer resets your drive-time buffer for meeting availability.
+- The menu bar shows a **Review** option for every recording that has finished transcribing and is still waiting for review, so you can open them in any order.
+
 ## 0.212.0 — 2026-11-28
 
 ### New
