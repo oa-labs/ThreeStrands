@@ -34,15 +34,39 @@ pub struct AddToNoteRequest {
     pub message: String,
     /// The passage to quote; absent adds a link to the conversation.
     pub quote: Option<String>,
+    pub draft: Option<NoteCaptureDraft>,
     /// The message's short date, as the dialog showed it.
     pub date_label: String,
     /// Attachment part ids of `message` to copy into the note.
     pub files: Vec<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NoteCaptureDraft {
+    pub body: String,
+    pub include_source: bool,
+}
+
 impl AddToNoteRequest {
     pub fn check(&self) -> Result<(), String> {
-        note_additions::check_limits(self.quote.as_deref(), self.files.len())
+        note_additions::check_limits(self.quote.as_deref(), self.files.len())?;
+        if let Some(draft) = &self.draft {
+            if self.quote.is_some() || draft.body.trim().is_empty() {
+                return Err(
+                    "Provide a note draft or a quote, and include some text in the draft.".into(),
+                );
+            }
+            if draft.body.len() > threestrands_sync_protocol::MAX_NOTE_BODY_BYTES {
+                return Err(
+                    "This note is too long to sync. Shorten it to save your changes.".into(),
+                );
+            }
+            if crate::note_entities::parse("", draft.body.trim())?.unclosed_fence {
+                return Err("Close the code block before saving the note.".into());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -162,14 +186,26 @@ impl Database {
                     image: image_format::sniff_raster_mime(&file.bytes).is_some(),
                 })
                 .collect();
-            let Some(block) = note_additions::compose(
-                request.quote.as_deref(),
-                &subject,
-                &href,
-                &request.date_label,
-                &links,
-                link_present,
-            ) else {
+            let block = if let Some(draft) = &request.draft {
+                Some(note_additions::compose_draft(
+                    &draft.body,
+                    draft
+                        .include_source
+                        .then(|| note_additions::conversation_link(&subject, &href))
+                        .as_deref(),
+                    &links,
+                ))
+            } else {
+                note_additions::compose(
+                    request.quote.as_deref(),
+                    &subject,
+                    &href,
+                    &request.date_label,
+                    &links,
+                    link_present,
+                )
+            };
+            let Some(block) = block else {
                 let note = start
                     .and_then(|s| s.note)
                     .ok_or(DatabaseError::NotFound("Note"))?;
@@ -181,7 +217,11 @@ impl Database {
                     attachments: Vec::new(),
                 });
             };
-            let body = note_additions::append_block(&previous_body, &block);
+            let body = note_additions::append(
+                &previous_body,
+                &block,
+                request.draft.is_some() || !block.starts_with("- "),
+            );
             let (note, created_note) = match (&request.target, &daily, new_title) {
                 (_, _, Some(title)) => {
                     let now = chrono::Utc::now().to_rfc3339();

@@ -12,6 +12,7 @@ fn request(target: AddTarget, expected: Option<&str>, quote: Option<&str>) -> Ad
         thread: "welcome".into(),
         message: "welcome-1".into(),
         quote: quote.map(str::to_string),
+        draft: None,
         date_label: "Oct 30".into(),
         files: Vec::new(),
     }
@@ -351,4 +352,76 @@ fn limits_and_message_ownership_are_checked() {
         )
         .is_err());
     assert!(!db.message_in_thread("nope", "welcome").unwrap());
+}
+
+#[test]
+fn a_draft_and_its_attachment_survive_source_deletion_and_can_be_undone() {
+    let db = database();
+    let mut req = request(
+        AddTarget::New {
+            title: "Equipment reservation".into(),
+        },
+        None,
+        None,
+    );
+    let body = "Reservation pending.\n\n- [Open reservation](https://tickets.example.com/access?token=abc&mode=full)";
+    req.draft = Some(crate::db::note_additions::NoteCaptureDraft {
+        body: body.into(),
+        include_source: false,
+    });
+    req.files = vec!["pdf".into()];
+    let bytes = b"%PDF-1.4 synthetic reservation";
+    let added = db
+        .add_to_note(
+            &req,
+            vec![file("reservation.pdf", "application/pdf", bytes)],
+        )
+        .unwrap();
+    db.connection()
+        .unwrap()
+        .execute("DELETE FROM threads WHERE id = 'welcome'", [])
+        .unwrap();
+
+    let hits = db.search_notes("Equipment reservation", 10).unwrap();
+    assert_eq!(hits[0].id, added.note.id);
+    let saved = db.get_note(&added.note.id).unwrap().unwrap();
+    assert!(saved.body.starts_with(body), "{}", saved.body);
+    assert!(!saved.body.contains("threestrands:conversation"));
+    let attachment = &added.attachments[0];
+    assert_eq!(
+        db.note_attachment_bytes(&attachment.id).unwrap().unwrap().1,
+        bytes
+    );
+    let undone = db
+        .undo_add_to_note(&UndoAddToNote {
+            note_id: added.note.id,
+            expected: added.note.updated_at,
+            previous_body: added.previous_body,
+            created_note: added.created_note,
+            attachments: vec![attachment.id.clone()],
+        })
+        .unwrap();
+    assert!(undone.trashed);
+    assert!(db.note_attachment(&attachment.id).unwrap().is_none());
+}
+
+#[test]
+fn a_draft_appends_after_a_blank_line_and_can_include_the_source() {
+    let db = database();
+    let note = db.create_note("Equipment", "- Existing").unwrap();
+    let mut req = request(existing(&note.id), Some(&note.updated_at), None);
+    req.draft = Some(crate::db::note_additions::NoteCaptureDraft {
+        body: "```\nOpen fence".into(),
+        include_source: true,
+    });
+    assert!(db.add_to_note(&req, Vec::new()).is_err());
+    assert_eq!(db.get_note(&note.id).unwrap().unwrap().body, "- Existing");
+
+    req.draft.as_mut().unwrap().body = "- A reservation is pending.".into();
+    let added = db.add_to_note(&req, Vec::new()).unwrap();
+    assert!(added
+        .note
+        .body
+        .starts_with("- Existing\n\n- A reservation is pending.\n\nSource: "));
+    assert!(added.note.body.contains("threestrands:conversation"));
 }

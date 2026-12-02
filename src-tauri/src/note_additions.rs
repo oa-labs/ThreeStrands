@@ -105,6 +105,20 @@ pub fn compose(
         None if !link_present => block.push_str(&format!("- {link}\n")),
         None => {}
     }
+    append_files(&mut block, files);
+    (!block.is_empty()).then_some(block)
+}
+
+pub fn compose_draft(body: &str, source: Option<&str>, files: &[AddedLink]) -> String {
+    let mut block = format!("{}\n", body.trim());
+    if let Some(source) = source {
+        block.push_str(&format!("\nSource: {source}\n"));
+    }
+    append_files(&mut block, files);
+    block
+}
+
+fn append_files(block: &mut String, files: &[AddedLink]) {
     if !files.is_empty() {
         if !block.is_empty() {
             block.push('\n');
@@ -113,13 +127,12 @@ pub fn compose(
         block.push_str(&line.join(" "));
         block.push('\n');
     }
-    (!block.is_empty()).then_some(block)
 }
 
 /// `previous` with `block` at its end. A bullet follows the last line
 /// directly, as Add to Today's Note appended it; anything else follows a
 /// blank line so a quote never joins the paragraph above it.
-pub fn append_block(previous: &str, block: &str) -> String {
+pub fn append(previous: &str, block: &str, separate: bool) -> String {
     if previous.is_empty() {
         return block.to_string();
     }
@@ -127,7 +140,7 @@ pub fn append_block(previous: &str, block: &str) -> String {
     if !body.ends_with('\n') {
         body.push('\n');
     }
-    if !block.starts_with("- ") && !body.ends_with("\n\n") {
+    if separate && !body.ends_with("\n\n") {
         body.push('\n');
     }
     body.push_str(block);
@@ -201,11 +214,11 @@ mod tests {
 
     #[test]
     fn appends_after_a_blank_line_except_for_a_bullet() {
-        assert_eq!(append_block("", "> q\n"), "> q\n");
-        assert_eq!(append_block("text", "> q\n"), "text\n\n> q\n");
-        assert_eq!(append_block("text\n", "> q\n"), "text\n\n> q\n");
-        assert_eq!(append_block("text\n\n", "> q\n"), "text\n\n> q\n");
-        assert_eq!(append_block("- a", "- [l](x)\n"), "- a\n- [l](x)\n");
+        assert_eq!(append("", "> q\n", true), "> q\n");
+        assert_eq!(append("text", "> q\n", true), "text\n\n> q\n");
+        assert_eq!(append("text\n", "> q\n", true), "text\n\n> q\n");
+        assert_eq!(append("text\n\n", "> q\n", true), "text\n\n> q\n");
+        assert_eq!(append("- a", "- [l](x)\n", false), "- a\n- [l](x)\n");
     }
 
     #[test]

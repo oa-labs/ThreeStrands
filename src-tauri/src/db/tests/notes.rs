@@ -1241,6 +1241,7 @@ fn link_only(
             thread: thread.into(),
             message: String::new(),
             quote: None,
+            draft: None,
             date_label: String::new(),
             files: Vec::new(),
         },
