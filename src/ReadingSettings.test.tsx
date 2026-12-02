@@ -76,6 +76,7 @@ describe("Reading & Triage settings", () => {
   });
 
   it.each([
+    ["Show Total Inbox Count in Account Rail", "showTotalInboxCount"],
     ["Mark Read When Archiving", "markReadOnArchive"],
     ["Mark Read When Moving to Trash", "markReadOnTrash"],
     ["Mark Read When Snoozing", "markReadOnSnooze"],

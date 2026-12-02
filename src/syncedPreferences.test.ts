@@ -95,6 +95,7 @@ describe("synced preferences data boundary", () => {
       "markReadOnTrash",
       "meetingSummaryInstructions",
       "showStarredInbox",
+      "showTotalInboxCount",
       "snoozeReturnsUnread",
       "writingProfiles",
     ]);
@@ -123,6 +124,7 @@ describe("synced preferences data boundary", () => {
       fontFamily: "Georgia",
       selectedAccountId: "remote@example.com",
       markReadOnArchive: true,
+      showTotalInboxCount: true,
       autoReadDelaySeconds: 4,
       loadRemoteImages: false,
       aiProvider: "none",
@@ -151,6 +153,7 @@ describe("synced preferences data boundary", () => {
     expect(localStorage.getItem("threestrands.settings.emailZoom")).toBe("125");
     expect(localStorage.getItem("threestrands.settings.emailTextColors")).toBe("sender");
     expect(localStorage.getItem("threestrands.settings.markReadOnArchive")).toBe("true");
+    expect(localStorage.getItem("threestrands.settings.showTotalInboxCount")).toBe("true");
     expect(localStorage.getItem("threestrands.settings.autoReadDelaySeconds")).toBe("4");
     expect(localStorage.getItem("threestrands.crash-reports")).toBeNull();
   });

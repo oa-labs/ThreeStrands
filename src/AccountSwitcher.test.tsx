@@ -35,7 +35,7 @@ describe("AccountSwitcher", () => {
         sortOrder: 1,
           },
         ]}
-        unreadCounts={{ [primary.email]: 3, "work@example.com": 120 }}
+        inboxCounts={{ [primary.email]: { total: 8, unread: 3 }, "work@example.com": { total: 120, unread: 120 } }}
         activeAccountId={null}
         onSwitch={() => {}}
         onShowAll={() => {}}
@@ -53,12 +53,43 @@ describe("AccountSwitcher", () => {
     expect(screen.getByRole("radio", { name: `${primary.email}, 3 unread` }).querySelector(".account-reconnect-badge")).not.toBeInTheDocument();
   });
 
+  it("shows total Inbox counts, with gray for all-read and accent for unread", async () => {
+    const [account] = await mailClient.listAccounts();
+    const accounts = [
+      { ...account!, email: "work@example.com", nickname: "Work" },
+      { ...account!, email: "personal@example.com", nickname: "Personal" },
+      { ...account!, email: "empty@example.com", nickname: "Empty" },
+    ];
+    const inboxCounts = {
+      "work@example.com": { total: 8, unread: 0 },
+      "personal@example.com": { total: 3, unread: 1 },
+    };
+    const props = { accounts, inboxCounts, activeAccountId: null, onSwitch: vi.fn(), onShowAll: vi.fn(), onReselect: vi.fn(), onReorder: vi.fn() };
+    const { rerender } = render(<AccountSwitcher {...props} />);
+    const badge = (name: string) => screen.getByRole("radio", { name }).querySelector(".account-inbox-badge");
+
+    expect(badge("Work")).toBeNull();
+    expect(badge("Personal, 1 unread")).toHaveAttribute("data-unread", "true");
+    rerender(<AccountSwitcher {...props} showTotalInboxCount />);
+    const work = badge("Work, 8 Inbox conversations, 0 unread");
+    expect(work).toHaveTextContent("8");
+    expect(work).toHaveAttribute("data-unread", "false");
+    expect(badge("Personal, 3 Inbox conversations, 1 unread")).toHaveAttribute("data-unread", "true");
+    expect(badge("All accounts, 11 Inbox conversations, 1 unread")).toHaveTextContent("11");
+    expect(badge("Empty")).toBeNull();
+
+    rerender(<AccountSwitcher {...props} inboxCounts={{ ...inboxCounts, "personal@example.com": { total: 3, unread: 0 } }} showTotalInboxCount />);
+    const all = badge("All accounts, 11 Inbox conversations, 0 unread");
+    expect(all).toHaveTextContent("11");
+    expect(all).toHaveAttribute("data-unread", "false");
+  });
+
   it("shows a lone account as checked, with its email tooltip and no All accounts option", async () => {
     const [account] = await mailClient.listAccounts();
     render(
       <AccountSwitcher
         accounts={[account!]}
-        unreadCounts={{}}
+        inboxCounts={{}}
         activeAccountId={null}
         onSwitch={() => {}}
         onShowAll={() => {}}
@@ -80,7 +111,7 @@ describe("AccountSwitcher", () => {
     ];
     const logo = "data:image/png;base64,dGVzdA==";
     render(<AccountSwitcher accounts={accounts} accountLogos={new Map([[accounts[0]!.email, logo]])}
-      unreadCounts={{ "team@example.com": 3 }} activeAccountId="team@example.com"
+      inboxCounts={{ "team@example.com": { total: 8, unread: 3 } }} activeAccountId="team@example.com"
       onSwitch={vi.fn()} onShowAll={vi.fn()} onReselect={vi.fn()} onReorder={vi.fn()} />);
 
     const team = screen.getByRole("radio", { name: "Team, 3 unread" });
@@ -97,7 +128,7 @@ describe("AccountSwitcher", () => {
   it("keeps All accounts selectable for saved views with only one connected account", async () => {
     const [account] = await mailClient.listAccounts();
     const onShowAll = vi.fn();
-    const props = { accounts: [account!], unreadCounts: {}, onSwitch: vi.fn(), onShowAll, onReselect: vi.fn(), onReorder: vi.fn(), showAllAccounts: true };
+    const props = { accounts: [account!], inboxCounts: {}, onSwitch: vi.fn(), onShowAll, onReselect: vi.fn(), onReorder: vi.fn(), showAllAccounts: true };
     const { rerender } = render(<AccountSwitcher {...props} activeAccountId={account!.email} />);
     const all = screen.getByRole("radio", { name: /^All accounts/i });
     expect(all).toHaveAttribute("aria-checked", "false");
@@ -115,7 +146,7 @@ describe("AccountSwitcher", () => {
       { ...account!, email: "work@example.com", displayName: "Sam Rivera", nickname: "Work" },
       { ...account!, email: "sam.personal@example.net", displayName: "Sam Rivera", nickname: "Personal", status: "needs_reauth" as const },
     ];
-    const { rerender } = render(<AccountSwitcher accounts={accounts} unreadCounts={{ "work@example.com": 10 }}
+    const { rerender } = render(<AccountSwitcher accounts={accounts} inboxCounts={{ "work@example.com": { total: 10, unread: 10 } }}
       activeAccountId="work@example.com" onSwitch={onSwitch} onShowAll={vi.fn()} onReselect={vi.fn()} onReorder={vi.fn()} />);
     const work = screen.getByRole("radio", { name: "Work, 10 unread" });
     expect(work).toHaveTextContent("W10");
@@ -125,7 +156,7 @@ describe("AccountSwitcher", () => {
     expect(screen.getByRole("tooltip", { name: "Personal (sam.personal@example.net) · Needs reconnect in Mail Accounts", hidden: true })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "Personal, Needs reconnect" }));
     expect(onSwitch).toHaveBeenCalledWith("sam.personal@example.net");
-    rerender(<AccountSwitcher accounts={[{ ...accounts[0]!, nickname: null }]} unreadCounts={{}}
+    rerender(<AccountSwitcher accounts={[{ ...accounts[0]!, nickname: null }]} inboxCounts={{}}
       activeAccountId={null} onSwitch={onSwitch} onShowAll={vi.fn()} onReselect={vi.fn()} onReorder={vi.fn()} />);
     expect(screen.getByRole("radio", { name: "Sam Rivera" })).toHaveTextContent("S");
   });
@@ -142,7 +173,7 @@ describe("AccountSwitcher", () => {
 
     it("reselects instead of switching, and switches without reselecting for another account", async () => {
       const h = handlers();
-      render(<AccountSwitcher accounts={await accounts()} unreadCounts={{}} activeAccountId="work@example.com" {...h} />);
+      render(<AccountSwitcher accounts={await accounts()} inboxCounts={{}} activeAccountId="work@example.com" {...h} />);
       fireEvent.click(screen.getByRole("radio", { name: "Work" }));
       expect(h.onReselect).toHaveBeenCalledOnce();
       expect(h.onSwitch).not.toHaveBeenCalled();
@@ -153,11 +184,11 @@ describe("AccountSwitcher", () => {
 
     it("treats All accounts the same way", async () => {
       const h = handlers();
-      const { rerender } = render(<AccountSwitcher accounts={await accounts()} unreadCounts={{}} activeAccountId={null} {...h} />);
+      const { rerender } = render(<AccountSwitcher accounts={await accounts()} inboxCounts={{}} activeAccountId={null} {...h} />);
       fireEvent.click(screen.getByRole("radio", { name: /^All accounts/i }));
       expect(h.onReselect).toHaveBeenCalledOnce();
       expect(h.onShowAll).not.toHaveBeenCalled();
-      rerender(<AccountSwitcher accounts={await accounts()} unreadCounts={{}} activeAccountId="work@example.com" {...h} />);
+      rerender(<AccountSwitcher accounts={await accounts()} inboxCounts={{}} activeAccountId="work@example.com" {...h} />);
       fireEvent.click(screen.getByRole("radio", { name: /^All accounts/i }));
       expect(h.onShowAll).toHaveBeenCalledOnce();
       expect(h.onReselect).toHaveBeenCalledOnce();
@@ -165,7 +196,7 @@ describe("AccountSwitcher", () => {
 
     it("reselects the implicitly selected only account", async () => {
       const h = handlers();
-      render(<AccountSwitcher accounts={[(await accounts())[0]!]} unreadCounts={{}} activeAccountId={null} {...h} />);
+      render(<AccountSwitcher accounts={[(await accounts())[0]!]} inboxCounts={{}} activeAccountId={null} {...h} />);
       fireEvent.click(screen.getByRole("radio", { name: "Work" }));
       expect(h.onReselect).toHaveBeenCalledOnce();
       expect(h.onSwitch).not.toHaveBeenCalled();
@@ -173,7 +204,7 @@ describe("AccountSwitcher", () => {
 
     it("describes the click-again hint only on the selected account outside Mail", async () => {
       const h = handlers();
-      const props = { accounts: await accounts(), unreadCounts: {}, activeAccountId: "work@example.com", ...h };
+      const props = { accounts: await accounts(), inboxCounts: {}, activeAccountId: "work@example.com", ...h };
       const { rerender } = render(<AccountSwitcher {...props} mailInView={false} />);
       expect(screen.getByRole("radio", { name: "Work" })).toHaveAccessibleDescription();
       expect(screen.getByRole("radio", { name: "Personal" })).not.toHaveAccessibleDescription();
@@ -186,7 +217,7 @@ describe("AccountSwitcher", () => {
 
     it("pops the newly selected avatar only after the selection changes", async () => {
       const h = handlers();
-      const props = { accounts: await accounts(), unreadCounts: {}, ...h };
+      const props = { accounts: await accounts(), inboxCounts: {}, ...h };
       const { rerender } = render(<AccountSwitcher {...props} activeAccountId="work@example.com" />);
       expect(screen.getByRole("radio", { name: "Work" })).not.toHaveClass("just-selected");
       rerender(<AccountSwitcher {...props} activeAccountId="sam.personal@example.net" />);

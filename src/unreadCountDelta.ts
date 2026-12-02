@@ -1,4 +1,4 @@
-import type { MailboxUnreadCounts, Thread, UnreadCounts } from "./domain";
+import type { AccountInboxCounts, InboxCount, MailboxUnreadCounts, Thread } from "./domain";
 
 /** A change to the mailbox tab badges. Only the bucket the change landed in is set. */
 export type MailboxUnreadDelta = {
@@ -10,9 +10,9 @@ export type MailboxUnreadDelta = {
 /** Which tab badge the rows of the list on screen count toward, when that is knowable. */
 export type UnreadBucket = { kind: "inbox" } | { kind: "split"; splitId: string };
 
-/** Mirrors the backend's Inbox unread query: unarchived, untrashed, not actively snoozed. */
-export function countsAsInboxUnread(thread: Thread): boolean {
-  return thread.unread && !thread.archived && !thread.trashed && !thread.snoozedUntil;
+/** Mirrors Inbox membership for the account rail. */
+export function countsAsInbox(thread: Thread): boolean {
+  return !thread.archived && !thread.trashed && !thread.snoozedUntil;
 }
 
 /** Mirrors the backend's starred total: starred mail that is not in Trash or Spam. */
@@ -21,8 +21,8 @@ export function countsAsStarred(thread: Thread): boolean {
 }
 
 export type UnreadChange = {
-  /** Per-account Inbox unread change, keyed by account email. */
-  accounts: Record<string, number>;
+  /** Per-account Inbox count changes, keyed by account email. */
+  accounts: AccountInboxCounts;
   /** Net change in unread Inbox conversations across the changed rows. */
   inbox: number;
   starred: number;
@@ -38,10 +38,17 @@ export type UnreadChange = {
 export function unreadChange(rows: ReadonlyArray<readonly [before: Thread, after: Thread]>): UnreadChange {
   const change: UnreadChange = { accounts: {}, inbox: 0, starred: 0, certain: true };
   for (const [before, after] of rows) {
-    const inbox = Number(countsAsInboxUnread(after)) - Number(countsAsInboxUnread(before));
+    const beforeInInbox = countsAsInbox(before);
+    const afterInInbox = countsAsInbox(after);
+    const total = Number(afterInInbox) - Number(beforeInInbox);
+    const inbox = Number(afterInInbox && after.unread) - Number(beforeInInbox && before.unread);
     const starred = Number(countsAsStarred(after)) - Number(countsAsStarred(before));
-    if (before.snoozedUntil && inbox !== 0) change.certain = false;
-    if (inbox !== 0) change.accounts[before.accountId] = (change.accounts[before.accountId] ?? 0) + inbox;
+    if (before.snoozedUntil && total !== 0) change.certain = false;
+    if (total !== 0 || inbox !== 0) {
+      const account = change.accounts[before.accountId] ??= { total: 0, unread: 0 };
+      account.total += total;
+      account.unread += inbox;
+    }
     change.inbox += inbox;
     change.starred += starred;
   }
@@ -72,8 +79,14 @@ export function applyMailboxDelta(counts: MailboxUnreadCounts, delta: MailboxUnr
   };
 }
 
-export function applyAccountDelta(counts: UnreadCounts, delta: Record<string, number>): UnreadCounts {
+export const EMPTY_INBOX_COUNT: InboxCount = { total: 0, unread: 0 };
+
+export function applyAccountDelta(counts: AccountInboxCounts, delta: AccountInboxCounts): AccountInboxCounts {
   const next = { ...counts };
-  for (const [accountId, value] of Object.entries(delta)) next[accountId] = Math.max(0, (next[accountId] ?? 0) + value);
+  for (const [accountId, change] of Object.entries(delta)) {
+    const count = counts[accountId] ?? EMPTY_INBOX_COUNT;
+    const unread = Math.max(0, count.unread + change.unread);
+    next[accountId] = { total: Math.max(unread, count.total + change.total), unread };
+  }
   return next;
 }

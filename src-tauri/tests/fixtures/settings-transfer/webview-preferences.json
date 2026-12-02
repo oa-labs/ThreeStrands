@@ -6,6 +6,7 @@
   "markReadOnArchive": true,
   "markReadOnOpen": false,
   "markReadOnTrash": true,
+  "showTotalInboxCount": true,
   "markReadOnSnooze": true,
   "snoozeReturnsUnread": true,
   "afterTriage": "newer",

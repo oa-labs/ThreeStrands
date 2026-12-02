@@ -14,7 +14,7 @@ import type { AfterTriage } from "./settings";
 import { SAVED_VIEW_PREFIX } from "./mailViews";
 import { STARRED_INBOX_ID } from "./starredInbox";
 import { sortByRecency, triageNow } from "./threadPresentation";
-import { mailboxDelta, unreadChange, type MailboxUnreadDelta, type UnreadBucket } from "./unreadCountDelta";
+import { mailboxDelta, unreadChange, type MailboxUnreadDelta, type UnreadBucket, type UnreadChange } from "./unreadCountDelta";
 import { buildTriageDispositionEvent } from "./triage";
 import type { useMailboxThreads } from "./useMailboxThreads";
 import type { Notice } from "./useNotice";
@@ -35,7 +35,7 @@ type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useM
   /** Re-reads the per-account Inbox totals; only for changes that cannot be adjusted in place. */
   refreshUnreadCounts(): void;
   /** Moves the per-account Inbox totals by a change the list has already painted. */
-  adjustUnreadCounts(delta: Record<string, number>): void;
+  adjustUnreadCounts(delta: UnreadChange["accounts"]): void;
   /** Moves the mailbox tab badges by a change the list has already painted. */
   adjustMailboxUnreadCounts(delta: MailboxUnreadDelta): void;
   mailbox: MailboxKind;
@@ -136,7 +136,7 @@ export function useThreadMutations({
             && (template.kind === "trash" || template.kind === "spam"
               || (template.kind === "archive" && !includeArchived));
 
-    // Unread totals follow the rows already painted. Only changes whose effect
+    // Account counts and unread tab totals follow the rows already painted. Only changes whose effect
     // the client cannot tell (rows not loaded, a snoozed row, a list whose rows
     // belong to no single tab) ask the backend for fresh totals afterwards.
     const query = queryRef.current.trim();

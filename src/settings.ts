@@ -29,6 +29,15 @@ export function saveMarkReadOnOpen(value: boolean): boolean {
   return value;
 }
 
+const SHOW_TOTAL_INBOX_COUNT_KEY = "threestrands.settings.showTotalInboxCount";
+export function readShowTotalInboxCount(): boolean {
+  try { return localStorage.getItem(SHOW_TOTAL_INBOX_COUNT_KEY) === "true"; } catch { return false; }
+}
+export function saveShowTotalInboxCount(value: boolean): boolean {
+  try { localStorage.setItem(SHOW_TOTAL_INBOX_COUNT_KEY, String(value)); } catch { /* session preference still applies */ }
+  return value;
+}
+
 const MARK_READ_ON_TRASH_KEY = "threestrands.settings.markReadOnTrash";
 export function readMarkReadOnTrash(): boolean {
   try { return localStorage.getItem(MARK_READ_ON_TRASH_KEY) === "true"; } catch { return false; }

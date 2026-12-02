@@ -43,7 +43,7 @@ function olderExport(): ExportablePreferences {
   const current = readExportablePreferences();
   const {
     showStarredInbox: _a, emailZoom: _b, emailMinimumFontSize: _c, emailTextColors: _d, markReadOnArchive: _e, markReadOnOpen: _f,
-    markReadOnTrash: _g, markReadOnSnooze: _h, snoozeReturnsUnread: _i, afterTriage: _j, availabilityProfiles: _k,
+    showTotalInboxCount: _total, markReadOnTrash: _g, markReadOnSnooze: _h, snoozeReturnsUnread: _i, afterTriage: _j, availabilityProfiles: _k,
     ...required
   } = current;
   return required as ExportablePreferences;
@@ -67,6 +67,7 @@ describe("useSettingsIntegration applyImportedSettings", () => {
     // Start from non-default state so a missing default is visibly applied.
     localStorage.setItem("threestrands.settings.markReadOnOpen", "false");
     localStorage.setItem("threestrands.settings.markReadOnArchive", "true");
+    localStorage.setItem("threestrands.settings.showTotalInboxCount", "true");
     const { result: hook } = setup();
     const older = olderExport();
     // What applySettingsImport does before handing the result to the UI.
@@ -83,6 +84,7 @@ describe("useSettingsIntegration applyImportedSettings", () => {
       markReadOnArchive: p.markReadOnArchive,
       markReadOnOpen: p.markReadOnOpen,
       markReadOnTrash: p.markReadOnTrash,
+      showTotalInboxCount: p.showTotalInboxCount,
       markReadOnSnooze: p.markReadOnSnooze,
       snoozeReturnsUnread: p.snoozeReturnsUnread,
       afterTriage: p.afterTriage,
@@ -95,6 +97,7 @@ describe("useSettingsIntegration applyImportedSettings", () => {
       markReadOnArchive: stored.markReadOnArchive,
       markReadOnOpen: stored.markReadOnOpen,
       markReadOnTrash: stored.markReadOnTrash,
+      showTotalInboxCount: stored.showTotalInboxCount,
       markReadOnSnooze: stored.markReadOnSnooze,
       snoozeReturnsUnread: stored.snoozeReturnsUnread,
       afterTriage: stored.afterTriage,
@@ -103,6 +106,7 @@ describe("useSettingsIntegration applyImportedSettings", () => {
     // A fresh read of storage after the import agrees with live state too.
     expect(readExportablePreferences()).toEqual(stored);
     expect(p.markReadOnOpen).toBe(true);
+    expect(p.showTotalInboxCount).toBe(false);
   });
 
   it("keeps the shared drive-time buffer an older export stored per profile", async () => {

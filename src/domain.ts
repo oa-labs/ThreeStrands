@@ -1867,8 +1867,9 @@ export type Account = {
   oauthClientMissing?: boolean;
 };
 
-/** Inbox unread thread totals keyed by account email. Accounts with no unread mail may be omitted. */
-export type UnreadCounts = Record<string, number>;
+export type InboxCount = { total: number; unread: number };
+/** Inbox conversation counts keyed by account email. Empty inboxes may be omitted. */
+export type AccountInboxCounts = Record<string, InboxCount>;
 
 /**
  * Unread totals for the mailbox tab bar, scoped to one account (or merged

@@ -27,6 +27,7 @@ import {
   readMarkReadOnArchive, saveMarkReadOnArchive,
   readMarkReadOnOpen, saveMarkReadOnOpen,
   readMarkReadOnTrash, saveMarkReadOnTrash,
+  readShowTotalInboxCount, saveShowTotalInboxCount,
   readMarkReadOnSnooze, saveMarkReadOnSnooze,
   readSnoozeReturnsUnread, saveSnoozeReturnsUnread,
   readAfterTriage, saveAfterTriage, DEFAULT_AFTER_TRIAGE, type AfterTriage,
@@ -80,6 +81,7 @@ export type ExportablePreferences = {
   markReadOnOpen?: boolean;
   /** Earlier exports preserve unread status when moving to Trash. */
   markReadOnTrash?: boolean;
+  showTotalInboxCount?: boolean;
   /** Earlier exports preserve unread status when snoozing. */
   markReadOnSnooze?: boolean;
   /** Earlier exports return snoozed conversations with their read status unchanged. */
@@ -146,6 +148,7 @@ export function readExportablePreferences(): ExportablePreferences {
     markReadOnArchive: readMarkReadOnArchive(),
     markReadOnOpen: readMarkReadOnOpen(),
     markReadOnTrash: readMarkReadOnTrash(),
+    showTotalInboxCount: readShowTotalInboxCount(),
     markReadOnSnooze: readMarkReadOnSnooze(),
     snoozeReturnsUnread: readSnoozeReturnsUnread(),
     afterTriage: readAfterTriage(),
@@ -182,6 +185,7 @@ export function applyExportablePreferences(preferences: ExportablePreferences): 
   saveMarkReadOnArchive(preferences.markReadOnArchive ?? false);
   saveMarkReadOnOpen(preferences.markReadOnOpen ?? true);
   saveMarkReadOnTrash(preferences.markReadOnTrash ?? false);
+  saveShowTotalInboxCount(preferences.showTotalInboxCount ?? false);
   saveMarkReadOnSnooze(preferences.markReadOnSnooze ?? false);
   saveSnoozeReturnsUnread(preferences.snoozeReturnsUnread ?? false);
   saveAfterTriage(preferences.afterTriage ?? DEFAULT_AFTER_TRIAGE);

@@ -752,6 +752,35 @@ test("marks an unread conversation read after the configured delay", async ({ pa
   await expect(page.getByRole("button", { name: "Mark Unread" })).toBeVisible();
 });
 
+test("Reading & Triage can show total Inbox conversations in the account rail", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("threestrands.settings.markReadOnOpen", "false"));
+  await page.goto("/");
+  const account = page.getByRole("radiogroup", { name: "Filter by account" }).getByRole("radio", { name: /^demo@example.com/ });
+  const badge = account.locator(".account-inbox-badge");
+  await expect(badge).toHaveText("1");
+
+  await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Reading & Triage", exact: true }).click();
+  const option = settings.getByRole("checkbox", { name: "Show Total Inbox Count in Account Rail" });
+  await expect(option).not.toBeChecked();
+  await option.check();
+  await page.keyboard.press("Escape");
+
+  await expect(account).toHaveAccessibleName("demo@example.com, 3 Inbox conversations, 1 unread");
+  await expect(badge).toHaveText("3");
+  const accent = await badge.evaluate((element) => getComputedStyle(element).backgroundColor);
+  await page.getByRole("button", { name: "Mark Read (u)" }).click();
+  await expect(account).toHaveAccessibleName("demo@example.com, 3 Inbox conversations, 0 unread");
+  await expect(badge).toHaveText("3");
+  await expect(badge).not.toHaveCSS("background-color", accent);
+
+  await page.getByRole("button", { name: "Archive (e)" }).click();
+  await expect(badge).toHaveText("2");
+  await page.keyboard.press("z");
+  await expect(badge).toHaveText("3");
+});
+
 test("leaves an opened conversation unread when mark read after opening is Never", async ({ page }) => {
   await page.clock.install();
   await page.addInitScript(() => {

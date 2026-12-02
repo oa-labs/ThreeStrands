@@ -167,7 +167,7 @@ import { useLabelCatalog } from "./useLabelCatalog";
 import { loadSearchContacts } from "./searchContacts";
 import { useMailboxThreads } from "./useMailboxThreads";
 import { useMailNavigation } from "./useMailNavigation";
-import { useMailRefresh, useUnreadCounts } from "./useMailRefresh";
+import { useMailRefresh, useAccountInboxCounts } from "./useMailRefresh";
 import { useMailStateActions } from "./useMailStateActions";
 import { useMeetingActions } from "./useMeetingActions";
 import { useNativeMailLinks } from "./useNativeMailLinks";
@@ -272,7 +272,7 @@ export function App() {
   useEffect(() => {
     if (viewingAccountSettings && newlyAvailableAccounts.length > 0) acknowledgeAvailableAccounts();
   }, [viewingAccountSettings, newlyAvailableAccounts, acknowledgeAvailableAccounts]);
-  const { unreadCounts, checkingMail, refreshUnreadCounts, adjustUnreadCounts } = useUnreadCounts(syncStatus, setSyncStatus);
+  const { accountInboxCounts, checkingMail, refreshUnreadCounts, adjustUnreadCounts } = useAccountInboxCounts(syncStatus, setSyncStatus);
   const [activeSplitInboxId, setActiveSplitInboxId] = useState<string | null>(null);
   const [mailbox, setMailbox] = useState<MailboxKind>(() => readSelectedMailboxForAccount(readSelectedAccountId()) ?? "inbox");
   const splitInboxCatalog = useSplitInboxes();
@@ -1382,7 +1382,8 @@ export function App() {
           showAllAccounts={rightWorkspace === "tasks" || splitInboxCatalog.views.some(isSavedSearchView)}
           accounts={accounts}
           accountLogos={googleOAuthClients.organizationSettings.accountLogos}
-          unreadCounts={unreadCounts}
+          inboxCounts={accountInboxCounts}
+          showTotalInboxCount={preferences.showTotalInboxCount}
           activeAccountId={activeAccountId}
           mailInView={mailInView}
           onSwitch={context.switchAccount}

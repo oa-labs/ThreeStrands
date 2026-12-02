@@ -197,6 +197,8 @@ pub struct TransferPreferences {
     #[serde(default, skip_serializing_if = "is_false")]
     pub mark_read_on_trash: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub show_total_inbox_count: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub mark_read_on_snooze: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub snooze_returns_unread: bool,
@@ -1730,6 +1732,7 @@ mod tests {
                 mark_read_on_archive: false,
                 mark_read_on_open: true,
                 mark_read_on_trash: false,
+                show_total_inbox_count: false,
                 mark_read_on_snooze: false,
                 snooze_returns_unread: false,
                 after_triage: default_after_triage(),
@@ -2537,7 +2540,8 @@ mod tests {
         let (_, result) = import_fixture(fixtures::V5_CURRENT);
         let preferences = &result.preferences;
         assert!(
-            !preferences.mark_read_on_trash
+            !preferences.show_total_inbox_count
+                && !preferences.mark_read_on_trash
                 && !preferences.mark_read_on_snooze
                 && !preferences.snooze_returns_unread
         );
@@ -2545,6 +2549,7 @@ mod tests {
         let json = serde_json::to_value(preferences).unwrap();
         for key in [
             "markReadOnTrash",
+            "showTotalInboxCount",
             "markReadOnSnooze",
             "snoozeReturnsUnread",
             "afterTriage",
@@ -2556,6 +2561,7 @@ mod tests {
         }
         let mut payload = decrypt(fixtures::V5_CURRENT, fixtures::PASSWORD).unwrap();
         payload.preferences.mark_read_on_trash = true;
+        payload.preferences.show_total_inbox_count = true;
         payload.preferences.mark_read_on_snooze = true;
         payload.preferences.snooze_returns_unread = true;
         payload.preferences.after_triage = "list".to_string();
@@ -2566,7 +2572,8 @@ mod tests {
         .unwrap()
         .preferences;
         assert!(
-            imported.mark_read_on_trash
+            imported.show_total_inbox_count
+                && imported.mark_read_on_trash
                 && imported.mark_read_on_snooze
                 && imported.snooze_returns_unread
         );
@@ -2992,6 +2999,7 @@ mod tests {
                 mark_read_on_archive: false,
                 mark_read_on_open: true,
                 mark_read_on_trash: false,
+                show_total_inbox_count: false,
                 mark_read_on_snooze: false,
                 snooze_returns_unread: false,
                 after_triage: default_after_triage(),

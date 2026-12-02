@@ -59,6 +59,8 @@ export type SettingsPreferences = {
   markReadOnArchive: boolean;
   setMarkReadOnArchive(value: boolean): void;
   markReadOnOpen: boolean;
+  showTotalInboxCount: boolean;
+  setShowTotalInboxCount(value: boolean): void;
   markReadOnTrash: boolean;
   setMarkReadOnTrash(value: boolean): void;
   markReadOnSnooze: boolean;

@@ -29,7 +29,7 @@ export function useSettingsIntegration({
   } = mailAccounts;
   const {
     setShowStarredInbox, setTheme, setAccent, setFontScale, setFontFamily, setEmailMinimumFontSize, setEmailZoom, setEmailTextColors,
-    setMarkReadOnArchive, setMarkReadOnOpen, setMarkReadOnTrash, setMarkReadOnSnooze, setSnoozeReturnsUnread, setAfterTriage,
+    setMarkReadOnArchive, setMarkReadOnOpen, setMarkReadOnTrash, setMarkReadOnSnooze, setSnoozeReturnsUnread, setAfterTriage, setShowTotalInboxCount,
     setAutoReadDelaySeconds, setLoadRemoteImages, setAvailabilityProfiles,
   } = preferences;
   const { loadThreads, query } = mailboxThreads;
@@ -82,6 +82,7 @@ export function useSettingsIntegration({
     setMarkReadOnSnooze(imported.markReadOnSnooze ?? false);
     setSnoozeReturnsUnread(imported.snoozeReturnsUnread ?? false);
     setAfterTriage(imported.afterTriage ?? DEFAULT_AFTER_TRIAGE);
+    setShowTotalInboxCount(imported.showTotalInboxCount ?? false);
     setAutoReadDelaySeconds(imported.autoReadDelaySeconds);
     setLoadRemoteImages(imported.loadRemoteImages);
     // Same rule as applyExportablePreferences: exports from before the buffer was shared keep the largest per-profile one.
@@ -99,7 +100,7 @@ export function useSettingsIntegration({
     setSettingsSection("accounts");
   }, [
     setShowStarredInbox, setTheme, setAccent, setFontScale, setFontFamily, setEmailMinimumFontSize, setEmailZoom, setEmailTextColors,
-    setMarkReadOnArchive, setMarkReadOnOpen, setMarkReadOnTrash, setMarkReadOnSnooze, setSnoozeReturnsUnread, setAfterTriage,
+    setMarkReadOnArchive, setMarkReadOnOpen, setMarkReadOnTrash, setMarkReadOnSnooze, setSnoozeReturnsUnread, setAfterTriage, setShowTotalInboxCount,
     setAutoReadDelaySeconds, setLoadRemoteImages, setAvailabilityProfiles, setActiveAccountId,
     refreshAccounts, refreshSplitInboxes, setAuthStatus, refreshAiAvailability, setSettingsSection,
   ]);

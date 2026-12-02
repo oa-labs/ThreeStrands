@@ -1,14 +1,16 @@
 import { CircleAlert } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import type { Account, UnreadCounts } from "./domain";
+import type { Account, AccountInboxCounts, InboxCount } from "./domain";
 import { HoverTooltip } from "./AppChrome";
 import { AccountMark } from "./AccountMark";
 import { ICON_SIZE } from "./iconSizes";
+import { EMPTY_INBOX_COUNT } from "./unreadCountDelta";
 
 export function AccountSwitcher({
   accounts,
   accountLogos,
-  unreadCounts,
+  inboxCounts,
+  showTotalInboxCount = false,
   activeAccountId,
   onSwitch,
   onShowAll,
@@ -20,7 +22,8 @@ export function AccountSwitcher({
   accounts: Account[];
   accountLogos?: ReadonlyMap<string, string>;
   showAllAccounts?: boolean;
-  unreadCounts: UnreadCounts;
+  inboxCounts: AccountInboxCounts;
+  showTotalInboxCount?: boolean;
   activeAccountId: string | null;
   onSwitch(email: string): void;
   onShowAll(): void;
@@ -45,7 +48,11 @@ export function AccountSwitcher({
 
   if (accounts.length === 0) return null;
 
-  const totalUnread = accounts.reduce((total, account) => total + (unreadCounts[account.email] ?? 0), 0);
+  const combinedCount = accounts.reduce((sum, account) => {
+    const count = inboxCounts[account.email] ?? EMPTY_INBOX_COUNT;
+    return { total: sum.total + count.total, unread: sum.unread + count.unread };
+  }, EMPTY_INBOX_COUNT);
+  const combinedCountLabel = countLabel(combinedCount, showTotalInboxCount);
 
   const clearDragState = () => {
     draggedEmailRef.current = null;
@@ -75,19 +82,19 @@ export function AccountSwitcher({
           type="button"
           role="radio"
           aria-checked={activeAccountId === null}
-          aria-label={totalUnread > 0 ? `All accounts, ${totalUnread} unread` : "All Accounts"}
+          aria-label={combinedCountLabel ? `All accounts, ${combinedCountLabel}` : "All Accounts"}
           aria-describedby={activeAccountId === null && !mailInView ? "account-rail-hint-all" : undefined}
           className={`account-icon all-accounts ${activeAccountId === null ? "active" : ""}${activeAccountId === null && selectionChanged ? " just-selected" : ""}`}
           onClick={activeAccountId === null ? onReselect : onShowAll}
         >
-          {totalUnread > 0 ? <UnreadBadge count={totalUnread} /> : null}
+          <InboxBadge count={combinedCount} showTotal={showTotalInboxCount} />
         </button>
       </HoverTooltip> : null}
       {accounts.map((account, index) => {
         const nickname = account.nickname?.trim();
         const name = nickname || account.displayName || account.email;
         const identity = nickname ? `${nickname} (${account.email})` : account.email;
-        const unreadCount = unreadCounts[account.email] ?? 0;
+        const count = inboxCounts[account.email] ?? EMPTY_INBOX_COUNT;
         const needsReconnect = account.status === "needs_reauth";
         const selected = activeAccountId === account.email || (accounts.length === 1 && !showAllAccounts && activeAccountId === null);
         const hintId = `account-rail-hint-${index}`;
@@ -99,7 +106,7 @@ export function AccountSwitcher({
               role="radio"
               aria-checked={selected}
               aria-describedby={showHint ? hintId : undefined}
-              aria-label={[name, unreadCount > 0 ? `${unreadCount} unread` : null, needsReconnect ? "Needs reconnect" : null].filter(Boolean).join(", ")}
+              aria-label={[name, countLabel(count, showTotalInboxCount), needsReconnect ? "Needs reconnect" : null].filter(Boolean).join(", ")}
               draggable
               className={`account-icon ${selected ? "active" : ""}${selected && selectionChanged ? " just-selected" : ""} ${draggedEmail === account.email ? "dragging" : ""} ${dragOverEmail === account.email && draggedEmail !== account.email ? "drag-over" : ""}`}
               style={{ "--account-mark-background": account.color, "--account-ring": account.color } as CSSProperties}
@@ -126,7 +133,7 @@ export function AccountSwitcher({
               onDragEnd={clearDragState}
             >
               <AccountMark name={name} logo={accountLogos?.get(account.email)} />
-              {unreadCount > 0 ? <UnreadBadge count={unreadCount} /> : null}
+              <InboxBadge count={count} showTotal={showTotalInboxCount} />
               {needsReconnect ? <span className="account-reconnect-badge" aria-hidden="true"><CircleAlert size={ICON_SIZE.sm} strokeWidth={2.5} /></span> : null}
             </button>
           </HoverTooltip>
@@ -138,6 +145,19 @@ export function AccountSwitcher({
 
 const RESELECT_HINT = "Click again to open Mail";
 
-function UnreadBadge({ count }: { count: number }) {
-  return <span className="account-unread-badge" aria-hidden="true">{count > 99 ? "99+" : count}</span>;
+function countLabel({ total, unread }: InboxCount, showTotal: boolean): string | null {
+  if (showTotal && total > 0) {
+    return `${total} Inbox ${total === 1 ? "conversation" : "conversations"}, ${unread} unread`;
+  }
+  return unread > 0 ? `${unread} unread` : null;
+}
+
+function InboxBadge({ count, showTotal }: { count: InboxCount; showTotal: boolean }) {
+  const displayedCount = showTotal ? count.total : count.unread;
+  if (displayedCount === 0) return null;
+  return (
+    <span className="account-inbox-badge" data-unread={count.unread > 0} aria-hidden="true">
+      {displayedCount > 99 ? "99+" : displayedCount}
+    </span>
+  );
 }

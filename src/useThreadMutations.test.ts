@@ -386,17 +386,17 @@ describe("triage without reloading the list", () => {
     expect(extra.topUpThreads).toHaveBeenCalledTimes(1);
   });
 
-  it("lowers the Inbox badges for an unread conversation that leaves, and not for a read one", async () => {
+  it("lowers the account total for both read and unread conversations that leave the Inbox", async () => {
     const extra = counters();
     const { result } = setup(false, null, undefined, { ...inbox, ...extra });
     await act(async () => { await result.current.mutate(["unread"], { kind: "archive", value: true }); });
-    expect(extra.adjustUnreadCounts).toHaveBeenCalledWith({ "person@example.com": -1 });
+    expect(extra.adjustUnreadCounts).toHaveBeenCalledWith({ "person@example.com": { total: -1, unread: -1 } });
     expect(extra.adjustMailboxUnreadCounts).toHaveBeenCalledWith({ inbox: -1, starred: 0, splits: {} });
 
     extra.adjustUnreadCounts.mockClear();
     extra.adjustMailboxUnreadCounts.mockClear();
     await act(async () => { await result.current.mutate(["read"], { kind: "archive", value: true }); });
-    expect(extra.adjustUnreadCounts).toHaveBeenCalledWith({});
+    expect(extra.adjustUnreadCounts).toHaveBeenCalledWith({ "person@example.com": { total: -1, unread: 0 } });
     expect(extra.adjustMailboxUnreadCounts).toHaveBeenCalledWith({ inbox: 0, starred: 0, splits: {} });
   });
 
@@ -404,7 +404,7 @@ describe("triage without reloading the list", () => {
     const extra = counters();
     const { result } = setup(true, null, undefined, { ...inbox, ...extra });
     await act(async () => { await result.current.mutate(["unread", "read"], { kind: "archive", value: true }); });
-    expect(extra.adjustUnreadCounts).toHaveBeenCalledWith({ "person@example.com": -1 });
+    expect(extra.adjustUnreadCounts).toHaveBeenCalledWith({ "person@example.com": { total: -2, unread: -1 } });
     expect(extra.adjustMailboxUnreadCounts).toHaveBeenCalledWith({ inbox: -1, starred: 0, splits: {} });
   });
 
@@ -421,6 +421,7 @@ describe("triage without reloading the list", () => {
     const initial = [conversation("a", true, { starred: true }), conversation("b", false)];
     const { result } = setup(false, null, undefined, { ...inbox, ...extra }, initial);
     await act(async () => { await result.current.mutate(["a"], { kind: "read", value: true }); });
+    expect(extra.adjustUnreadCounts).toHaveBeenLastCalledWith({ "person@example.com": { total: 0, unread: -1 } });
     expect(extra.adjustMailboxUnreadCounts).toHaveBeenLastCalledWith({ inbox: -1, starred: 0, splits: {} });
     await act(async () => { await result.current.mutate(["a"], { kind: "star", value: false }); });
     expect(extra.adjustMailboxUnreadCounts).toHaveBeenLastCalledWith({ inbox: 0, starred: -1, splits: {} });
@@ -441,7 +442,7 @@ describe("triage without reloading the list", () => {
     const extra = counters();
     const { result } = setup(false, null, undefined, { ...inbox, ...extra });
     await act(async () => { await result.current.mutate(["unread"], { kind: "archive", value: true }); });
-    expect(extra.adjustUnreadCounts.mock.calls).toEqual([[{ "person@example.com": -1 }], [{ "person@example.com": 1 }]]);
+    expect(extra.adjustUnreadCounts.mock.calls).toEqual([[{ "person@example.com": { total: -1, unread: -1 } }], [{ "person@example.com": { total: 1, unread: 1 } }]]);
     expect(extra.adjustMailboxUnreadCounts.mock.calls).toEqual([
       [{ inbox: -1, starred: 0, splits: {} }], [{ inbox: 1, starred: 0, splits: {} }],
     ]);

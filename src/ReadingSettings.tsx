@@ -44,6 +44,8 @@ function SettingToggle({ id, label, hint, checked, onChange }: {
 }
 
 export function ReadingSettings({
+  showTotalInboxCount,
+  onShowTotalInboxCountChange,
   markReadOnArchive,
   onMarkReadOnArchiveChange,
   markReadOnOpen,
@@ -59,6 +61,8 @@ export function ReadingSettings({
   autoReadDelaySeconds,
   onAutoReadDelayChange,
 }: {
+  showTotalInboxCount: boolean;
+  onShowTotalInboxCountChange(value: boolean): void;
   markReadOnArchive: boolean;
   onMarkReadOnArchiveChange(value: boolean): void;
   markReadOnOpen: boolean;
@@ -177,6 +181,16 @@ export function ReadingSettings({
           hint="Snoozed conversations come back to the Inbox marked unread, even if you had read them."
           checked={snoozeReturnsUnread}
           onChange={onSnoozeReturnsUnreadChange}
+        />
+      </section>
+      <section className="settings-section reading-settings" aria-label="Inbox Count">
+        <h3>Inbox Count</h3>
+        <SettingToggle
+          id="show-total-inbox-count"
+          label="Show Total Inbox Count in Account Rail"
+          hint="Count all Inbox conversations, including those you’ve read. The badge turns gray when everything is read."
+          checked={showTotalInboxCount}
+          onChange={onShowTotalInboxCountChange}
         />
       </section>
     </>

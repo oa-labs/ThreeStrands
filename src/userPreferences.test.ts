@@ -57,6 +57,7 @@ describe("exportable preferences", () => {
       markReadOnArchive: true,
       markReadOnOpen: false,
       markReadOnTrash: true,
+      showTotalInboxCount: true,
       markReadOnSnooze: true,
       snoozeReturnsUnread: true,
       afterTriage: "list",
@@ -175,6 +176,14 @@ describe("exportable preferences", () => {
     expect(readExportablePreferences().markReadOnOpen).toBe(false);
     applyExportablePreferences(previous);
     expect(readExportablePreferences().markReadOnOpen).toBe(true);
+  });
+
+  it("defaults to unread Inbox counts when importing an earlier export", () => {
+    const { showTotalInboxCount: _total, ...previous } = nativeContractFixture;
+    applyExportablePreferences(nativeContractFixture);
+    expect(readExportablePreferences().showTotalInboxCount).toBe(true);
+    applyExportablePreferences(previous);
+    expect(readExportablePreferences().showTotalInboxCount).toBe(false);
   });
 
   it("imports the preceding preference schema with the earlier triage behavior", () => {

@@ -109,7 +109,7 @@ import type {
   SenderRule,
   ThreadMutationsResult,
   MuteResult,
-  UnreadCounts,
+  AccountInboxCounts,
   UnsubscribeResult,
   UpdateTaskRequest,
   UpdateGoalRequest,
@@ -181,7 +181,7 @@ export interface MailClient extends CorrespondenceClient {
   listSentPage(accountId: string | undefined, offset: number, limit: number): Promise<ThreadPage>;
   /** Conversations in which one of the account's addresses sent a message from `start` (inclusive) to `end` (exclusive), ISO times, newest own message first. */
   listSentBetween(accountId: string | undefined, start: string, end: string): Promise<SentInRange[]>;
-  listUnreadCounts(): Promise<UnreadCounts>;
+  listAccountInboxCounts(): Promise<AccountInboxCounts>;
   /** Unread totals for the Inbox and each split inbox tab, scoped to `accountId` (merged across all when omitted). */
   mailboxUnreadCounts(accountId?: string): Promise<MailboxUnreadCounts>;
   /** Unread conversations for the Today view, split inbox matches included, newest arrival first. */
@@ -731,7 +731,7 @@ export const tauriClient: MailClient = {
   listStarredPage: (accountId, offset, limit) => read("list_starred_page", { accountId, offset, limit }),
   listSentPage: (accountId, offset, limit) => read("list_sent_page", { accountId, offset, limit }),
   listSentBetween: (accountId, start, end) => read("list_sent_between", { accountId, start, end }),
-  listUnreadCounts: () => read("list_unread_counts"),
+  listAccountInboxCounts: () => read("list_account_inbox_counts"),
   mailboxUnreadCounts: (accountId) => read("mailbox_unread_counts", { accountId }),
   listTodayMail: (accountId) => read("list_today_mail", { accountId }),
   listOpenPromises: (accountId) => read("list_open_promises", { accountId }),

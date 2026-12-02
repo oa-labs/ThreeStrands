@@ -113,7 +113,7 @@ describe("demoClient split inbox exclusion", () => {
   it("keeps split-matched unread mail in Today, which lists all unread", async () => {
     const before = await demoClient.listTodayMail();
     expect(before.threads.every((item) => item.thread.unread && !item.thread.archived && !item.thread.trashed)).toBe(true);
-    expect(before.total).toBe(Object.values(await demoClient.listUnreadCounts()).reduce((sum, count) => sum + count, 0));
+    expect(before.total).toBe(Object.values(await demoClient.listAccountInboxCounts()).reduce((sum, count) => sum + count.unread, 0));
 
     await demoClient.createSplitInbox("ThreeStrands", "pattern", "threestrands", DEMO_ACCOUNT_ID);
     const after = await demoClient.listTodayMail();

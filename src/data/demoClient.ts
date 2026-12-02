@@ -15,6 +15,7 @@ import { demoActiveHolds, demoCorrespondence, demoReleaseHolds } from "./demoCor
 import { isActiveTaskStatus } from "../taskViews";
 import { planBoardRanks } from "../taskBoardRank";
 import { goalPeriodMatches, parentCandidates } from "../goals";
+import { countsAsInbox } from "../unreadCountDelta";
 import type { MailClient } from "./client";
 import { DEMO_ACCOUNT_ID, defaultDemoDataset, type DemoDataset } from "./demoDataset";
 import { buildShowcaseDataset, SHOWCASE_WORK_ACCOUNT } from "./showcaseDataset";
@@ -24,6 +25,7 @@ import { isCalendarAttachment } from "../calendarInvitations";
 import { MAX_KEEP_IN_TOUCH_DAYS } from "../keepInTouch";
 import { MAX_CONTACT_GROUP_MEMBERS, MAX_CONTACT_GROUP_NAME, MAX_CONTACT_GROUPS } from "../contactGroups";
 import type {
+  AccountInboxCounts,
   ContactGroup,
   Account,
   GoogleOAuthClientSummary,
@@ -584,13 +586,15 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         return latest ? [{ thread: structuredClone(thread), lastSentAt: latest.sentAt, sentCount: mine.length, recipients: latest.recipients.filter((recipient) => !isOwn(recipient)) }] : [];
       }).sort((a, b) => Date.parse(b.lastSentAt) - Date.parse(a.lastSentAt));
     },
-    async listUnreadCounts() {
-      return threads.reduce<Record<string, number>>((counts, thread) => {
-        if (thread.unread && !thread.archived && !thread.trashed) {
-          counts[thread.accountId] = (counts[thread.accountId] ?? 0) + 1;
-        }
-        return counts;
-      }, {});
+    async listAccountInboxCounts() {
+      const counts: AccountInboxCounts = {};
+      for (const thread of threads) {
+        if (!countsAsInbox(thread)) continue;
+        const count = counts[thread.accountId] ??= { total: 0, unread: 0 };
+        count.total += 1;
+        if (thread.unread) count.unread += 1;
+      }
+      return counts;
     },
     /** Mirrors `list_today_mail` in `src-tauri/src/db/today.rs`. */
     async listTodayMail(accountId) {

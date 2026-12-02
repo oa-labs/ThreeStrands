@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Thread } from "./domain";
 import {
-  applyAccountDelta, applyMailboxDelta, countsAsInboxUnread, countsAsStarred, mailboxDelta, unreadChange,
+  applyAccountDelta, applyMailboxDelta, countsAsInbox, countsAsStarred, mailboxDelta, unreadChange,
 } from "./unreadCountDelta";
 
 function thread(overrides: Partial<Thread> = {}): Thread {
@@ -16,12 +16,12 @@ function thread(overrides: Partial<Thread> = {}): Thread {
 describe("what counts toward a badge", () => {
   it.each([
     [{}, true],
-    [{ unread: false }, false],
+    [{ unread: false }, true],
     [{ archived: true }, false],
     [{ trashed: true }, false],
     [{ snoozedUntil: "2026-12-01T09:00:00Z" }, false],
-  ] as Array<[Partial<Thread>, boolean]>)("Inbox unread for %j is %s", (overrides, expected) => {
-    expect(countsAsInboxUnread(thread(overrides))).toBe(expected);
+  ] as Array<[Partial<Thread>, boolean]>)("Inbox membership for %j is %s", (overrides, expected) => {
+    expect(countsAsInbox(thread(overrides))).toBe(expected);
   });
 
   it.each([
@@ -40,7 +40,7 @@ describe("unreadChange", () => {
     const a = thread({ id: "1" });
     const b = thread({ id: "2", accountId: "b@example.com" });
     const change = unreadChange([[a, { ...a, archived: true }], [b, { ...b, trashed: true }]]);
-    expect(change).toEqual({ accounts: { "a@example.com": -1, "b@example.com": -1 }, inbox: -2, starred: 0, certain: true });
+    expect(change).toEqual({ accounts: { "a@example.com": { total: -1, unread: -1 }, "b@example.com": { total: -1, unread: -1 } }, inbox: -2, starred: 0, certain: true });
 
     const snoozed = thread({ snoozedUntil: "2026-12-01T09:00:00Z" });
     expect(unreadChange([[snoozed, { ...snoozed, snoozedUntil: null }]]).certain).toBe(false);
@@ -72,7 +72,9 @@ describe("applying deltas", () => {
       .toEqual({ inbox: 0, splits: { work: 1, other: 0 } });
     expect(applyMailboxDelta({ inbox: 1, splits: {}, starred: 4 }, { inbox: 0, starred: -1, splits: {} }))
       .toEqual({ inbox: 1, splits: {}, starred: 3 });
-    expect(applyAccountDelta({ "a@example.com": 1 }, { "a@example.com": -2, "b@example.com": 1 }))
-      .toEqual({ "a@example.com": 0, "b@example.com": 1 });
+    expect(applyAccountDelta(
+      { "a@example.com": { total: 1, unread: 1 } },
+      { "a@example.com": { total: -2, unread: -2 }, "b@example.com": { total: 1, unread: 1 } },
+    )).toEqual({ "a@example.com": { total: 0, unread: 0 }, "b@example.com": { total: 1, unread: 1 } });
   });
 });

@@ -66,17 +66,21 @@ describe("background unread count updates", () => {
     };
   }
 
-  it("refreshes the Inbox badge and the visible thread list in the merged All accounts view", async () => {
+  it("refreshes the account rail total and the visible thread list after background mail changes", async () => {
+    localStorage.setItem("threestrands.settings.showTotalInboxCount", "true");
     // Default activeAccountId (no stored preference) is the merged "All
     // accounts" view, which shows every account's mail, so any account's
     // sync should refresh what's on screen.
     const bridge = setupEventBridge();
-    const listUnreadCounts = vi.spyOn(mailClient, "listUnreadCounts");
+    const listAccountInboxCounts = vi.spyOn(mailClient, "listAccountInboxCounts")
+      .mockResolvedValue({ [DEMO_ACCOUNT_ID]: { total: 8, unread: 0 } });
     const mailboxUnreadCounts = vi.spyOn(mailClient, "mailboxUnreadCounts");
     const listThreadsPage = vi.spyOn(mailClient, "listThreadsPage");
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    listUnreadCounts.mockClear();
+    await screen.findByRole("radio", { name: `${DEMO_ACCOUNT_ID}, 8 Inbox conversations, 0 unread` });
+    listAccountInboxCounts.mockClear();
+    listAccountInboxCounts.mockResolvedValue({ [DEMO_ACCOUNT_ID]: { total: 9, unread: 1 } });
     mailboxUnreadCounts.mockClear();
     listThreadsPage.mockClear();
 
@@ -85,10 +89,12 @@ describe("background unread count updates", () => {
     // The sidebar's per-account badges refresh along with the Inbox badge,
     // after the burst of account polls has collapsed into one refresh.
     await waitFor(() => {
-      expect(listUnreadCounts).toHaveBeenCalled();
+      expect(listAccountInboxCounts).toHaveBeenCalled();
       expect(mailboxUnreadCounts).toHaveBeenCalled();
       expect(listThreadsPage).toHaveBeenCalled();
     });
+    expect(await screen.findByRole("radio", { name: `${DEMO_ACCOUNT_ID}, 9 Inbox conversations, 1 unread` })).toBeInTheDocument();
+    listAccountInboxCounts.mockRestore();
   });
 
   it("spins Refresh while any account checks for mail and picks up the finished sync's status", async () => {

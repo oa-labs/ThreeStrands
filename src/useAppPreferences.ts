@@ -14,6 +14,7 @@ import {
   readMarkReadOnArchive, saveMarkReadOnArchive,
   readMarkReadOnOpen, saveMarkReadOnOpen,
   readMarkReadOnTrash, saveMarkReadOnTrash,
+  readShowTotalInboxCount, saveShowTotalInboxCount,
   readMarkReadOnSnooze, saveMarkReadOnSnooze,
   readSnoozeReturnsUnread, saveSnoozeReturnsUnread,
   readAfterTriage, saveAfterTriage, type AfterTriage,
@@ -72,6 +73,7 @@ export function useAppPreferences() {
   const [fontFamily, setFontFamilyState] = useState(readFontFamily);
   const [markReadOnArchive, setMarkReadOnArchiveState] = useState(readMarkReadOnArchive);
   const [markReadOnOpen, setMarkReadOnOpenState] = useState(readMarkReadOnOpen);
+  const [showTotalInboxCount, setShowTotalInboxCountState] = useState(readShowTotalInboxCount);
   const [markReadOnTrash, setMarkReadOnTrashState] = useState(readMarkReadOnTrash);
   const [markReadOnSnooze, setMarkReadOnSnoozeState] = useState(readMarkReadOnSnooze);
   const [snoozeReturnsUnread, setSnoozeReturnsUnreadState] = useState(readSnoozeReturnsUnread);
@@ -95,6 +97,7 @@ export function useAppPreferences() {
           setMarkReadOnArchiveState(readMarkReadOnArchive());
           setMarkReadOnOpenState(readMarkReadOnOpen());
           setMarkReadOnTrashState(readMarkReadOnTrash());
+          setShowTotalInboxCountState(readShowTotalInboxCount());
           setMarkReadOnSnoozeState(readMarkReadOnSnooze());
           setSnoozeReturnsUnreadState(readSnoozeReturnsUnread());
           setAfterTriageState(readAfterTriage());
@@ -189,6 +192,10 @@ export function useAppPreferences() {
     setMarkReadOnOpenState(saveMarkReadOnOpen(value));
     queuePortablePreferences();
   }, []);
+  const setShowTotalInboxCount = useCallback((value: boolean) => {
+    setShowTotalInboxCountState(saveShowTotalInboxCount(value));
+    queuePortablePreferences();
+  }, []);
   const setMarkReadOnTrash = useCallback((value: boolean) => {
     setMarkReadOnTrashState(saveMarkReadOnTrash(value));
     queuePortablePreferences();
@@ -262,6 +269,7 @@ export function useAppPreferences() {
     markReadOnArchive, setMarkReadOnArchive,
     markReadOnOpen, setMarkReadOnOpen,
     markReadOnTrash, setMarkReadOnTrash,
+    showTotalInboxCount, setShowTotalInboxCount,
     markReadOnSnooze, setMarkReadOnSnooze,
     snoozeReturnsUnread, setSnoozeReturnsUnread,
     afterTriage, setAfterTriage,

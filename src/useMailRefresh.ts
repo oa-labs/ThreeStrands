@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import type { RecoveryStatus, SyncStatus, UnreadCounts } from "./domain";
+import type { AccountInboxCounts, RecoveryStatus, SyncStatus } from "./domain";
 import type { SyncDiagnosticsActions } from "./settingsPanelTypes";
 import { mailClient } from "./data/client";
 import { useMailSyncActivity } from "./useMailSyncActivity";
@@ -9,8 +9,9 @@ import type { useMailboxThreads } from "./useMailboxThreads";
 import { applyAccountDelta } from "./unreadCountDelta";
 import { createMailEventCoalescer } from "./mailChange";
 
-export function useUnreadCounts(syncStatus: SyncStatus | null, setSyncStatus: Dispatch<SetStateAction<SyncStatus | null>>) {
-  const [unreadCounts, setUnreadCounts] = useState<UnreadCounts>({});
+export function useAccountInboxCounts(syncStatus: SyncStatus | null, setSyncStatus: Dispatch<SetStateAction<SyncStatus | null>>) {
+  const [accountInboxCounts, setAccountInboxCounts] = useState<AccountInboxCounts>({});
+  const countRequest = useRef(0);
   const setSyncStatusRef = useRef(setSyncStatus);
   setSyncStatusRef.current = setSyncStatus;
   const syncStatusCoalescer = useRef<ReturnType<typeof createMailEventCoalescer> | null>(null);
@@ -22,14 +23,17 @@ export function useUnreadCounts(syncStatus: SyncStatus | null, setSyncStatus: Di
   const checkingMail = mailSyncActive || syncStatus?.state === "syncing";
 
   const refreshUnreadCounts = useCallback(() => {
-    void mailClient.listUnreadCounts().then(setUnreadCounts).catch(logBackgroundFailure("Unread count refresh"));
+    const request = ++countRequest.current;
+    void mailClient.listAccountInboxCounts().then((counts) => {
+      if (request === countRequest.current) setAccountInboxCounts(counts);
+    }).catch(logBackgroundFailure("Account Inbox count refresh"));
   }, []);
   useEffect(refreshUnreadCounts, [refreshUnreadCounts]);
   /** Moves the per-account Inbox totals without a round trip, for changes already painted. */
-  const adjustUnreadCounts = useCallback((delta: Record<string, number>) => {
-    setUnreadCounts((current) => applyAccountDelta(current, delta));
+  const adjustUnreadCounts = useCallback((delta: AccountInboxCounts) => {
+    setAccountInboxCounts((current) => applyAccountDelta(current, delta));
   }, []);
-  return { unreadCounts, checkingMail, refreshUnreadCounts, adjustUnreadCounts };
+  return { accountInboxCounts, checkingMail, refreshUnreadCounts, adjustUnreadCounts };
 }
 
 type Options = Pick<ReturnType<typeof useMailboxThreads>, "query" | "loadThreadsRef"> & {
