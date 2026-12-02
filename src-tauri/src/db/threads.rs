@@ -26,6 +26,13 @@ pub(super) const INBOX_FILTER: &str = "archived = 0 AND trashed = 0 AND NOT EXIS
 const RECEIVED_ORDER: &str = "last_received_at DESC";
 const LATEST_ORDER: &str = "last_message_at DESC";
 
+/// Counts across the account's Inbox, including conversations in split inboxes.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct AccountInboxCount {
+    pub total: i64,
+    pub unread: i64,
+}
+
 /// Which visible mailboxes a set of provider threads currently occupy.
 /// A background folder commit uses this so the Inbox list is left alone
 /// when the committed threads are not in it.
@@ -131,16 +138,20 @@ impl Database {
         })
     }
 
-    pub fn list_unread_counts(&self) -> DbResult<HashMap<String, i64>> {
+    pub(crate) fn list_account_inbox_counts(&self) -> DbResult<HashMap<String, AccountInboxCount>> {
         self.with_read_connection(|connection| {
-            let mut statement = connection.prepare(
-                "SELECT account_id, COUNT(*)
-                 FROM threads
-                 WHERE archived = 0 AND trashed = 0 AND unread = 1 AND NOT EXISTS(SELECT 1 FROM conversation_snoozes s WHERE s.id=threads.id AND json_extract(s.record_json, '$.state')='active')
-                 GROUP BY account_id",
-            )?;
+            let mut statement = connection.prepare(&format!(
+                "SELECT t.account_id, COUNT(*), COUNT(CASE WHEN t.unread = 1 THEN 1 END)
+                 FROM threads t WHERE {INBOX_FILTER} GROUP BY t.account_id"
+            ))?;
             let rows = statement.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                Ok((
+                    row.get(0)?,
+                    AccountInboxCount {
+                        total: row.get(1)?,
+                        unread: row.get(2)?,
+                    },
+                ))
             })?;
             Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
         })

@@ -120,7 +120,7 @@ fn mailbox_pages_report_remaining_rows() {
 }
 
 #[test]
-fn unread_counts_include_only_unread_inbox_threads_and_group_by_account() {
+fn account_inbox_counts_include_read_and_unread_threads_and_group_by_account() {
     let database = database();
     let connection = database.connection().unwrap();
     connection
@@ -131,23 +131,29 @@ fn unread_counts_include_only_unread_inbox_threads_and_group_by_account() {
         .unwrap();
     connection
         .execute(
-            "UPDATE threads SET unread = 1 WHERE id IN ('welcome', 'roadmap')",
+            "UPDATE threads SET unread = CASE WHEN id = 'welcome' THEN 1 ELSE 0 END",
             [],
         )
         .unwrap();
     drop(connection);
 
-    let counts = database.list_unread_counts().unwrap();
-    assert_eq!(counts.get("default"), Some(&1));
-    assert_eq!(counts.get("work@example.com"), Some(&1));
+    let counts = database.list_account_inbox_counts().unwrap();
+    assert_eq!((counts["default"].total, counts["default"].unread), (1, 1));
+    assert_eq!(
+        (
+            counts["work@example.com"].total,
+            counts["work@example.com"].unread
+        ),
+        (1, 0)
+    );
 
     let connection = database.connection().unwrap();
     connection
         .execute("UPDATE threads SET archived = 1 WHERE id = 'roadmap'", [])
         .unwrap();
     drop(connection);
-    let counts = database.list_unread_counts().unwrap();
-    assert_eq!(counts.get("default"), Some(&1));
+    let counts = database.list_account_inbox_counts().unwrap();
+    assert_eq!((counts["default"].total, counts["default"].unread), (1, 1));
     assert!(!counts.contains_key("work@example.com"));
 }
 

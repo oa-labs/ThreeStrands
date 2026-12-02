@@ -154,8 +154,8 @@ mod wal_readers {
                 assert_eq!(counts.starred, 2);
                 assert_eq!(database.count_unread_inbox().unwrap(), 2);
                 assert_eq!(
-                    database.list_unread_counts().unwrap().get("default"),
-                    Some(&2)
+                    database.list_account_inbox_counts().unwrap()["default"].unread,
+                    2
                 );
                 let _ = finished.send(());
             });

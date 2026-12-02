@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::db::Database;
+use crate::db::{AccountInboxCount, Database};
 use crate::models::{
     CommitmentReply, CreateLabelRequest, Label, MailboxUnreadCounts, OpenPromise,
     SearchThreadsRequest, SentInRange, Thread, ThreadDetail, ThreadMutation, ThreadPage,
@@ -181,11 +181,11 @@ pub(crate) async fn list_threads_page(
 }
 
 #[tauri::command]
-pub(crate) async fn list_unread_counts(
+pub(crate) async fn list_account_inbox_counts(
     state: State<'_, AppState>,
-) -> AppResult<HashMap<String, i64>> {
+) -> AppResult<HashMap<String, AccountInboxCount>> {
     let database = state.database.clone();
-    run_database_task(move || database.list_unread_counts()).await
+    run_database_task(move || database.list_account_inbox_counts()).await
 }
 
 /// Unread mail for the Today view; see `Database::list_today_mail`.
