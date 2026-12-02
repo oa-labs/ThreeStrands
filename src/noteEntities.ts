@@ -213,7 +213,14 @@ function indentationColumns(line: string): number {
  * with a regex: fenced/indented code, quotes and comments remain literal.
  * Native owns durable ids and projection; shared fixtures keep the grammar aligned. */
 export function noteItemRanges(body: string) { return scanEditorMarkdown(body).items; }
-function scanEditorMarkdown(body: string) {
+export function noteCleanupRanges(body: string) { return scanEditorMarkdown(body, true).cleanup; }
+
+function scanEditorMarkdown(body: string, collectCleanup = false) {
+  const cleanup: { start: number; end: number; line: number; kind: "escapedBullet" | "paragraph" }[] = [];
+  const pieces = body.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  let previousBlank = true;
+  let lastEscapedBulletLine = -2;
+  let rawHtml: string | undefined;
   /** Every list item line the scanner treats as live, task or not. */
   const lines: { start: number; end: number; prefix: string; bullet: string }[] = [];
   const headings: { start: number; end: number }[] = [];
@@ -222,8 +229,19 @@ function scanEditorMarkdown(body: string) {
   const found: { start: number; end: number; markerStart: number; markerEnd: number; textStart: number; task: boolean; checked: boolean; bullet: string; prefix: string; id?: string }[] = [];
   let offset = 0, fence: { ch: string; size: number } | null = null, comment = false;
   const listStack: number[] = [];
-  for (const piece of body.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+  for (const [index, piece] of pieces.entries()) {
     const line = piece.replace(/[\r\n]+$/, ""), text = line.replace(/^[ \t]*/, ""), indent = indentationColumns(line);
+    const startsParagraph = previousBlank;
+    previousBlank = !text;
+    if (collectCleanup && !fence && !comment) {
+      // Raw preformatted HTML can contain blank lines and Markdown delimiters.
+      rawHtml ??= /^<(pre|script|style|textarea)(?=[ \t>])/i.exec(text)?.[1]?.toLowerCase();
+      if (rawHtml) {
+        if (text.toLowerCase().includes(`</${rawHtml}>`)) rawHtml = undefined;
+        offset += piece.length;
+        continue;
+      }
+    }
     if (!fence && text && !text.startsWith(">")) {
       while (listStack.length && indent < listStack[listStack.length - 1]) listStack.pop();
     }
@@ -250,6 +268,20 @@ function scanEditorMarkdown(body: string) {
         headingBlocks.push({ start: offset, end, marker: line === escapedFollowThroughHeadingBlock ? escapedFollowThrough : FOLLOW_THROUGH_MARKER });
       }
     }
+    if (collectCleanup && !comment && offset >= frontmatterEnd && baseCol === 0 && indent === 0 && !list) {
+      const end = offset + line.length;
+      const bullet = /^\\{1,2}-[ \t]+(\S.*)$/.exec(line);
+      // A repair must not turn literal checkboxes or task markers into live items.
+      if (bullet && !/^(?:\[[ xX]?\]|\([ xX]?\))(?:\s|$)/.test(bullet[1])) {
+        if (startsParagraph || /^#{1,6}[ \t]/.test(pieces[index - 1] ?? "") ||
+          lastEscapedBulletLine === index - 1) {
+          lastEscapedBulletLine = index;
+          cleanup.push({ start: offset, end, line: index + 1, kind: "escapedBullet" });
+        }
+      } else if (startsParagraph && !pieces[index + 1]?.trim() && /^[\p{L}\p{N}][^<>\[\]`\\]*$/u.test(line)) {
+        cleanup.push({ start: offset, end, line: index + 1, kind: "paragraph" });
+      }
+    }
     if (list && !comment) lines.push({ start: offset, end: offset + line.length, prefix: list[0], bullet: list[2] });
     if (list && !comment) {
       const at = list[0].length, rest = line.slice(at);
@@ -269,7 +301,7 @@ function scanEditorMarkdown(body: string) {
     }
     offset += piece.length;
   }
-  return { items: found, lines, headings, headingBlocks };
+  return { items: found, lines, headings, headingBlocks, cleanup };
 }
 /** Mirrors the native marker in `meeting_follow_through.rs`. */
 const FOLLOW_THROUGH_TAG = "threestrands-follow-through";
