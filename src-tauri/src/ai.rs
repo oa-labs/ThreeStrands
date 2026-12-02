@@ -7,6 +7,7 @@ mod compose;
 mod contact;
 mod context;
 pub(crate) mod diagnostics;
+pub(crate) mod email_note;
 pub mod evaluation;
 pub mod find_times;
 pub mod manifest;

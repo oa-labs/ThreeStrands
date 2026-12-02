@@ -1539,6 +1539,50 @@ pub(crate) async fn ai_review_draft(
 }
 
 #[tauri::command]
+pub(crate) async fn ai_draft_email_note(
+    request: ai::email_note::EmailNoteInput,
+    provider: ai::AiProvider,
+    model: String,
+    endpoint: Option<String>,
+    custom_endpoint_id: Option<String>,
+    reasoning: ai::Reasoning,
+    control: Option<ai::requests::RequestControl>,
+    state: State<'_, AppState>,
+) -> AppResult<ai::email_note::EmailNoteDraft> {
+    let detail = thread_detail(&state, &request.thread_id).await?;
+    let message = detail
+        .messages
+        .iter()
+        .find(|message| message.id == request.message_id)
+        .ok_or_else(|| AppError::message("That message isn't in this conversation."))?;
+    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
+        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let mut purpose = ai::RequestPurpose::new("email_note");
+    purpose.control = control;
+    purpose.scope = ai::manifest::SourceScope {
+        account_ids: vec![detail.thread.account_id],
+        record_id: Some(message.id.clone()),
+        revision: None,
+    };
+    ai::with_purpose(
+        purpose,
+        ai::email_note::draft(
+            request,
+            &detail.thread.subject,
+            &message.body_text,
+            &message.sent_at,
+            provider,
+            &model,
+            endpoint.as_deref(),
+            reasoning,
+            &api_key,
+        ),
+    )
+    .await
+    .map_err(AppError::from)
+}
+
+#[tauri::command]
 pub(crate) async fn ai_suggest_note_layout(
     note_id: String,
     request: ai::note_cleanup::NoteCleanupRequest,

@@ -393,6 +393,9 @@ async fn execute(case: &Case, provider: AiProvider, options: &Options) -> Result
         Feature::MeetingPrep => {
             Err("Meeting preparation does not use quality evaluations yet".into())
         }
+        Feature::EmailNote => {
+            Err("Email note drafts do not use offline replay evaluations yet".into())
+        }
         Feature::NoteCleanup => {
             Err("Note formatting does not use offline replay evaluations".into())
         }

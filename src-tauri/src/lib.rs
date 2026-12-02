@@ -2072,6 +2072,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::ai::ai_reply_assist_context,
         commands::ai::ai_generate_reply,
         commands::ai::ai_review_draft,
+        commands::ai::ai_draft_email_note,
         commands::ai::ai_suggest_note_layout,
         commands::ai::ai_find_times,
         // Inbox assistants
