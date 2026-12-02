@@ -687,7 +687,7 @@ export interface MailClient extends CorrespondenceClient {
   updateSnippet(id: string, name: string, body: string): Promise<Snippet>;
   deleteSnippet(id: string): Promise<void>;
   listTasks(accountId?: string, status?: ThreadTask["status"]): Promise<ThreadTask[]>;
-  createTask(request: CreateTaskRequest): Promise<ThreadTask>;
+  createTask(request: CreateTaskRequest, options?: { completed: boolean }): Promise<ThreadTask>;
   updateTask(request: UpdateTaskRequest): Promise<ThreadTask>;
   setTaskStatus(id: string, status: ThreadTask["status"], source?: "user" | "reply" | "external"): Promise<ThreadTask>;
   /**
@@ -1096,7 +1096,7 @@ export const tauriClient: MailClient = {
   resolveInboxAgentProposal: (id, state) => complete("resolve_inbox_agent_proposal", { id, stateValue: state }),
   syncInboxAgentAiConfig: (aiConfig) => complete("sync_inbox_agent_ai_config", { aiConfig }),
   listTasks: (accountId, status) => read("list_tasks", { accountId, status }),
-  createTask: (request) => complete("create_task", { request }),
+  createTask: (request, options) => complete("create_task", { request, ...options }),
   updateTask: (request) => complete("update_task", { request }),
   setTaskStatus: (id, status, source = "user") => complete("set_task_status", { id, status, source }),
   placeTaskOnBoard: (id, status, orderedIds) => complete("place_task_on_board", { id, status, orderedIds }),

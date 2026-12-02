@@ -323,8 +323,26 @@ impl Database {
     }
 
     pub fn create_task(&self, request: &CreateTaskRequest) -> DbResult<ThreadTask> {
+        self.create_task_with_completion(request, false)
+    }
+
+    pub(crate) fn create_task_with_completion(
+        &self,
+        request: &CreateTaskRequest,
+        completed: bool,
+    ) -> DbResult<ThreadTask> {
+        let title = request.title.trim();
+        let title = if completed {
+            let end = title
+                .char_indices()
+                .nth(MAX_TITLE)
+                .map_or(title.len(), |(end, _)| end);
+            title[..end].trim_end()
+        } else {
+            title
+        };
         validate_task_fields(
-            &request.title,
+            title,
             &request.kind,
             &request.due_kind,
             request.due_value.as_deref(),
@@ -382,33 +400,69 @@ impl Database {
                     .ok_or(DatabaseError::NotFound("Source thread"))?,
                 None => None,
             };
+            if completed {
+                let (Some(thread_id), Some(message_id)) =
+                    (&request.thread_id, &request.source_message_id)
+                else {
+                    return Err(DatabaseError::invalid(
+                        "Email completion requires a source message",
+                    ));
+                };
+                let message_exists = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id=?1 AND id=?2)",
+                    params![thread_id, message_id],
+                    |row| row.get::<_, bool>(0),
+                )?;
+                if !message_exists {
+                    return Err(DatabaseError::NotFound("Source message"));
+                }
+                // A repeated click or a retry after a lost response returns the saved completion.
+                if let Some(task) = connection
+                    .query_row(
+                        &format!(
+                            "{} WHERE account_id=?1 AND thread_id=?2 AND source_message_id=?3
+                                  AND status='completed' ORDER BY completed_at DESC,id LIMIT 1",
+                            select_sql()
+                        ),
+                        params![request.account_id, thread_id, message_id],
+                        task_from_row,
+                    )
+                    .optional()?
+                {
+                    return Ok(task);
+                }
+            }
             let now = Utc::now().to_rfc3339();
+            let status = if completed { "completed" } else { "open" };
             let id = Uuid::new_v4().to_string();
             connection.execute(
                 "INSERT INTO tasks(
                         id, account_id, thread_id, source_message_id, subject_snapshot,
                         title, notes, kind, due_kind, due_value, time_zone,
                         repeat_interval_days, status, evidence_text, wait_after,
-                        created_at, updated_at, goal_id
+                        created_at, updated_at, goal_id, completion_source, completed_at
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                               'open', ?13, ?14, ?15, ?15, ?16)",
+                               ?13, ?14, ?15, ?16, ?16, ?17, ?18, ?19)",
                 params![
                     id,
                     request.account_id,
                     request.thread_id,
                     request.source_message_id,
                     request.subject_snapshot.as_deref().map(str::trim),
-                    request.title.trim(),
+                    title,
                     request.notes.as_deref().map(str::trim),
                     request.kind,
                     request.due_kind,
                     request.due_value,
                     request.time_zone,
                     request.repeat_interval_days,
+                    status,
                     request.evidence_text.as_deref().map(str::trim),
                     wait_after,
                     now,
                     request.goal_id,
+                    completed.then_some("user"),
+                    completed.then_some(&now),
                 ],
             )?;
             let task = connection.query_row(

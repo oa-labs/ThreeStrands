@@ -285,18 +285,30 @@ fn completing_a_starred_messages_work_keeps_the_star_and_allows_work_from_a_late
     original.labels = vec!["INBOX".into(), "STARRED".into()];
     db.upsert_thread(ME, std::slice::from_ref(&original))
         .unwrap();
-    let thread_id = page(&db, PlanSource::StarredMail, Some(ME), None).candidates[0]
-        .thread_id
-        .clone()
-        .unwrap();
-    let message_id = db.message_ids_for_thread(&thread_id).unwrap().remove(0);
-    let work = task(
-        &db,
-        ME,
-        "Review the proposal",
-        serde_json::json!({"threadId": thread_id, "sourceMessageId": message_id, "subjectSnapshot": "Proposal follow-up"}),
+    let source = page(&db, PlanSource::StarredMail, Some(ME), None);
+    let PlanCandidateAction::TaskForm {
+        thread_id,
+        account_id,
+        message_id: Some(message_id),
+    } = &source.candidates[0].action
+    else {
+        panic!("Expected a starred conversation with its source message");
+    };
+    let request = serde_json::from_value(serde_json::json!({
+        "accountId": account_id, "threadId": thread_id, "sourceMessageId": message_id,
+        "subjectSnapshot": "Proposal follow-up", "title": "文".repeat(250), "kind": "action",
+    }))
+    .unwrap();
+    let work = db.create_task_with_completion(&request, true).unwrap();
+    assert_eq!(work.status, "completed");
+    assert_eq!(work.completion_source.as_deref(), Some("user"));
+    assert!(work.completed_at.is_some());
+    assert_eq!(work.title, "文".repeat(240));
+    assert_eq!(
+        db.create_task_with_completion(&request, true).unwrap().id,
+        work.id
     );
-    db.set_task_status(&work.id, "completed", "user").unwrap();
+    assert_eq!(db.list_tasks(Some(ME), None).unwrap().len(), 1);
     assert!(page(&db, PlanSource::StarredMail, Some(ME), None)
         .candidates
         .is_empty());
@@ -304,8 +316,8 @@ fn completing_a_starred_messages_work_keeps_the_star_and_allows_work_from_a_late
     assert_eq!(starred.threads.len(), 1);
     assert!(!starred.threads[0].archived);
     assert_eq!(
-        db.message_ids_for_thread(&thread_id).unwrap(),
-        vec![message_id]
+        db.message_ids_for_thread(thread_id).unwrap(),
+        vec![message_id.clone()]
     );
 
     // Reopening the task offers that existing work, without creating another task.
@@ -330,9 +342,10 @@ fn completing_a_starred_messages_work_keeps_the_star_and_allows_work_from_a_late
     );
     later.labels = vec!["INBOX".into()];
     db.upsert_thread(ME, &[original, later]).unwrap();
+    let source = page(&db, PlanSource::StarredMail, Some(ME), None);
     assert!(matches!(
-        page(&db, PlanSource::StarredMail, Some(ME), None).candidates[0].action,
-        PlanCandidateAction::TaskForm { .. }
+        &source.candidates[0].action,
+        PlanCandidateAction::TaskForm { message_id: Some(later_id), .. } if later_id != message_id
     ));
 }
 

@@ -2174,13 +2174,20 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         .filter((task) => !status || task.status === status)
         .sort((left, right) => (left.dueValue ?? "9999").localeCompare(right.dueValue ?? "9999")));
     },
-    async createTask(request: CreateTaskRequest) {
+    async createTask(request: CreateTaskRequest, { completed } = { completed: false }) {
       const thread = request.threadId
         ? threads.find((candidate) => candidate.id === request.threadId)
         : null;
       if (request.threadId && !thread) throw new Error("Source thread not found");
       if (!request.title.trim()) throw new Error("Task title is required");
       ensureGoalLink(request.accountId, request.goalId);
+      if (completed) {
+        if (!thread || thread.accountId !== request.accountId || !messagesFor(thread).some((message) => message.id === request.sourceMessageId)) {
+          throw new Error("Source message not found");
+        }
+        const existing = tasks.find((task) => task.threadId === thread.id && task.sourceMessageId === request.sourceMessageId && task.status === "completed");
+        if (existing) return structuredClone(existing);
+      }
       const now = new Date().toISOString();
       const task: ThreadTask = {
         id: `demo-task-${crypto.randomUUID()}`,
@@ -2188,20 +2195,20 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         threadId: request.threadId,
         sourceMessageId: request.sourceMessageId ?? null,
         subjectSnapshot: request.subjectSnapshot,
-        title: request.title.trim(),
+        title: completed ? Array.from(request.title.trim()).slice(0, 240).join("").trimEnd() : request.title.trim(),
         notes: request.notes?.trim() || null,
         kind: request.kind,
         dueKind: request.dueKind ?? "none",
         dueValue: request.dueValue ?? null,
         timeZone: request.timeZone ?? null,
         repeatIntervalDays: request.repeatIntervalDays ?? null,
-        status: "open",
-        completionSource: null,
+        status: completed ? "completed" : "open",
+        completionSource: completed ? "user" : null,
         evidenceText: request.evidenceText ?? null,
         waitAfter: thread?.lastReceivedAt ?? null,
         createdAt: now,
         updatedAt: now,
-        completedAt: null,
+        completedAt: completed ? now : null,
         goalId: request.goalId ?? null,
       };
       tasks = [...tasks, task];

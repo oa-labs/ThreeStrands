@@ -71,6 +71,7 @@ pub enum PlanCandidateAction {
     TaskForm {
         thread_id: String,
         account_id: String,
+        message_id: Option<String>,
     },
     /// Open the task form with the goal set (New Task for Goal).
     #[serde(rename_all = "camelCase")]
@@ -428,9 +429,10 @@ impl Database {
                 "{} WHERE thread_id=?1 AND status IN ('open','in_progress') ORDER BY created_at,id LIMIT 1",
                 select_sql()
             ))?;
-            let mut completed = c.prepare(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE thread_id=?1 AND status='completed'
-                 AND source_message_id=(SELECT id FROM messages WHERE thread_id=?1 ORDER BY sent_at DESC,id DESC LIMIT 1))",
+            let mut latest_message = c.prepare(
+                "SELECT m.id, EXISTS(SELECT 1 FROM tasks WHERE thread_id=?1 AND status='completed'
+                                    AND source_message_id=m.id)
+                 FROM messages m WHERE m.thread_id=?1 ORDER BY m.sent_at DESC,m.id DESC LIMIT 1",
             )?;
             let mut candidates = Vec::new();
             for thread in &page.threads {
@@ -439,11 +441,6 @@ impl Database {
                 let task = open
                     .query_row([&thread.id], task_from_row)
                     .optional()?;
-                // Completing work from the current message settles this suggestion,
-                // while a later message can offer new work. The star remains untouched.
-                if task.is_none() && completed.query_row([&thread.id], |row| row.get::<_, bool>(0))? {
-                    continue;
-                }
                 let mut out = match task {
                     Some(task) => {
                         let mut out = task_candidate(&task, PlanCandidateReason::Starred, &goals)?;
@@ -451,6 +448,13 @@ impl Database {
                         out
                     }
                     None => {
+                        // A completed task settles this message. A later message can offer new work.
+                        let latest = latest_message
+                            .query_row([&thread.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))
+                            .optional()?;
+                        if latest.as_ref().is_some_and(|(_, completed)| *completed) {
+                            continue;
+                        }
                         let reference = NoteReference {
                             kind: "conversation".into(),
                             account: Some(thread.account_id.clone()),
@@ -463,6 +467,7 @@ impl Database {
                             PlanCandidateAction::TaskForm {
                                 thread_id: thread.id.clone(),
                                 account_id: thread.account_id.clone(),
+                                message_id: latest.map(|(id, _)| id),
                             },
                         );
                         out.detail = sender;
