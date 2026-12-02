@@ -649,6 +649,27 @@ export function insertHtmlAtRange(editor: HTMLElement, range: Range, html: strin
   selection.addRange(after);
 }
 
+/** Keeps the editor's leading spaces visible in email clients that collapse whitespace. */
+function preserveComposeIndentation(root: HTMLElement): void {
+  let atLineStart = true;
+  root.childNodes.forEach(function visit(node: Node) {
+    if (node instanceof Text) {
+      if (!atLineStart) return;
+      const indent = node.data.match(/^[ \u00a0]+/)?.[0];
+      if (indent?.includes(" ")) node.data = "\u00a0".repeat(indent.length) + node.data.slice(indent.length);
+      atLineStart = node.length === (indent?.length ?? 0);
+      return;
+    }
+    if (!(node instanceof Element)) return;
+    const block = TEXT_BLOCK_ELEMENTS.has(node.tagName);
+    if (block || node.tagName === "BR") atLineStart = true;
+    if (node.tagName === "IMG") atLineStart = false;
+    // Code blocks already preserve their whitespace when sent.
+    if (node.tagName !== "PRE") node.childNodes.forEach(visit);
+    if (block) atLineStart = true;
+  });
+}
+
 /**
  * Removes compose-only image controls and returns the draft's HTML and plain
  * text. Both come from a single clone: the body includes the quoted thread,
@@ -665,6 +686,7 @@ export function serializeComposeBody(editor: HTMLElement, quoted?: HTMLElement |
   stripCaretAnchors(clone);
   const hasQuote = quoted && (quoted.textContent?.trim() || quoted.querySelector("img"));
   if (hasQuote) while (clone.lastChild && isBlankTrailingNode(clone.lastChild)) clone.lastChild.remove();
+  preserveComposeIndentation(clone);
   if (onAuthoredBoundary) {
     stripComposeImageControls(clone);
     onAuthoredBoundary({ html: sanitizeComposeHtml(clone.innerHTML), text: composeHtmlToText(clone) });

@@ -479,6 +479,22 @@ it("omits the caret anchor break from the saved message", () => {
   expect(serializeComposeBody(editor)).toEqual({ html: "Hello", text: "Hello" });
 });
 
+it.each([
+  "- Materials<br>  <b>- Paper</b><br>    - Recycled stock",
+  "<div>- Materials</div><div><span> </span> <b>- Paper</b></div><div>&nbsp;   - Recycled stock</div>",
+])("preserves composed line indentation through the sent HTML reader", (markup) => {
+  const editor = document.createElement("div");
+  editor.innerHTML = `${markup}<div>Order <b>today</b>.</div><pre>  Notes</pre>`;
+  const { html, text } = serializeComposeBody(editor);
+
+  expect(text).toBe("- Materials\n  - Paper\n    - Recycled stock\nOrder today.\n  Notes");
+  const read = document.createElement("div");
+  read.innerHTML = sanitizeMessageHtml(html);
+  expect(read.textContent).toBe("- Materials\u00a0\u00a0- Paper\u00a0\u00a0\u00a0\u00a0- Recycled stockOrder today.  Notes");
+  expect(read.querySelector("b")?.textContent).toBe("- Paper");
+  expect(editor.innerHTML).toBe(`${markup}<div>Order <b>today</b>.</div><pre>  Notes</pre>`);
+});
+
 it("derives the draft's HTML and plain text from a single clone without image controls", () => {
   const editor = document.createElement("div");
   editor.innerHTML = 'Before <span data-compose-image="true"><img src="data:image/png;base64,aGk=" data-compose-source="cid:image-1@threestrands.local" alt="Screenshot"><button data-compose-image-remove="true">×</button><span data-compose-image-resize="true"></span></span> after<br>&gt; quoted';

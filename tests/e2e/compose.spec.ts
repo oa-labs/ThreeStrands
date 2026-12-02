@@ -299,6 +299,29 @@ for (const paste of [
   });
 }
 
+test("a reply keeps pasted indentation after clicking Send", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/");
+  await page.getByLabel("Message content", { exact: true }).contentFrame().locator("body").click();
+  await page.keyboard.press("r");
+  const reply = page.getByRole("dialog", { name: "Reply Message" });
+  const body = reply.getByRole("textbox", { name: "Message Body" });
+  await body.focus();
+  await body.evaluate((editor) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "- Materials\n  - Paper\n    - Recycled stock");
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await reply.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(reply).not.toBeVisible();
+
+  await (await openFolders(page)).getByRole("button", { name: "Outbox" }).click();
+  const reader = page.getByRole("region", { name: "Outgoing message" });
+  const message = reader.getByLabel("Message content", { exact: true }).contentFrame().locator("body");
+  await expect.poll(async () => (await message.innerText()).replaceAll("\u00a0", " ").split("\n").slice(0, 3))
+    .toEqual(["- Materials", "  - Paper", "    - Recycled stock"]);
+});
+
 test("paste without formatting replaces text, supports undo and redo, and survives reopening", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");
