@@ -6,8 +6,8 @@
 //! enumeration every other transport object uses — no new `SyncTransport`
 //! capability is needed. The only real secret that ever crosses this layer
 //! is an epoch key, and it only ever does so as an anonymous
-//! [`threestrands_sync_envelope::seal_to_x25519`] stanza that solely the
-//! intended recipient's static X25519 secret can open.
+//! [`threestrands_sync_envelope::seal_to_recipient`] stanza that solely the
+//! intended recipient's static X25519 secret and ML-KEM seed can open.
 //!
 //! Trust bootstraps two ways:
 //! - **Peer enrollment**: a new device's request and an existing device's

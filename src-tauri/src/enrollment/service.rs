@@ -7,18 +7,20 @@ use std::sync::Arc;
 use chrono::Utc;
 use serde::Serialize;
 use serde_bytes::ByteBuf;
+use threestrands_sync_envelope::limits::MLKEM_PUBLIC_KEY_LEN;
 use threestrands_sync_envelope::{
     compute_cid, decode_signed_enrollment_grant, decode_signed_enrollment_rejection,
     decode_signed_enrollment_request, decode_signed_key_rotation, encode_signed_enrollment_grant,
     encode_signed_enrollment_rejection, encode_signed_enrollment_request,
     encode_signed_key_rotation, enrollment_fingerprint, generate_recovery_seed,
-    recovery_ed25519_signing_key, recovery_phrase_from_seed, recovery_seed_from_phrase,
-    recovery_x25519_secret, seal_to_x25519, sign_enrollment_grant, sign_enrollment_rejection,
-    sign_enrollment_request, sign_key_rotation, try_open_sealed_box, verify_enrollment_grant,
-    verify_enrollment_rejection, verify_enrollment_request, verify_key_rotation,
-    verify_rotation_anchor, verify_rotation_link, EnrollmentGrant, EnrollmentRejection,
-    EnrollmentRequest, KeyRotation, RequestId, RosterEntry, RotationProof, SignedEnrollmentGrant,
-    SignedEnrollmentRequest, SignedKeyRotation, VerifyingKey, X25519PublicKey,
+    mlkem_encapsulation_key_from_seed, recovery_ed25519_signing_key, recovery_mlkem_seed,
+    recovery_phrase_from_seed, recovery_seed_from_phrase, recovery_x25519_secret,
+    sign_enrollment_grant, sign_enrollment_rejection, sign_enrollment_request, sign_key_rotation,
+    try_open_sealed_box, verify_enrollment_grant, verify_enrollment_rejection,
+    verify_enrollment_request, verify_key_rotation, verify_rotation_anchor, verify_rotation_link,
+    EnrollmentGrant, EnrollmentRejection, EnrollmentRequest, KeyRotation, RequestId, RosterEntry,
+    RotationProof, SignedEnrollmentGrant, SignedEnrollmentRequest, SignedKeyRotation, VerifyingKey,
+    X25519PublicKey,
 };
 use threestrands_sync_envelope::{protocol_marker_cid, PROTOCOL_MARKER};
 use threestrands_sync_transport::{Cid as TransportCid, SyncTransport, TransportError};
@@ -29,8 +31,9 @@ use crate::replicated_sync::{
 };
 
 use super::crypto::{
-    adopt_epoch_key, is_self_consistent_rotation, open_earlier_epoch_keys,
-    roster_entry_verifying_key, roster_entry_x25519, seal_earlier_epoch_keys,
+    adopt_epoch_key, is_self_consistent_rotation, kem_recipient_from_bytes,
+    open_earlier_epoch_keys, roster_entry_mlkem, roster_entry_recipient,
+    roster_entry_verifying_key, roster_entry_x25519, seal_earlier_epoch_keys, seal_to,
     store_earlier_epoch_keys, EpochKeyStore,
 };
 use super::deferred::{Deferral, DeferredControlObjects, RetryPolicy};
@@ -69,9 +72,14 @@ impl Database {
     pub(super) fn adopt_roster(&self, roster: &[RosterEntry]) -> EnrollmentResult<()> {
         for entry in roster {
             let verifying_key = roster_entry_verifying_key(entry)?;
-            let x25519_public = roster_entry_x25519(entry)?;
+            let recipient = roster_entry_recipient(entry)?;
             let device_id = *entry.device_id.as_bytes();
-            self.trust_roster_device_keys(&device_id, &verifying_key, &x25519_public)?;
+            self.trust_roster_device_keys(
+                &device_id,
+                &verifying_key,
+                &recipient.x25519_public,
+                &recipient.mlkem_public,
+            )?;
             if entry.status == "revoked" {
                 self.revoke_device(&device_id)?;
             }
@@ -292,11 +300,11 @@ pub(crate) async fn publish_protocol_marker(
 
 /// Starts a brand-new sync space on this device: generates its own device
 /// keys, a fresh epoch-0 key, and a recovery seed, publishes a genesis
-/// [`KeyRotation`] (epoch 0, sealed to itself and to the recovery X25519
-/// key, and anchored by a recovery Ed25519 signature) so a later
+/// [`KeyRotation`] (epoch 0, sealed to itself and to the recovery hybrid
+/// keys, and anchored by a recovery Ed25519 signature) so a later
 /// recovery-phrase import has something to find and trust, and returns
 /// the recovery phrase. **The phrase is shown to the caller exactly
-/// once and is never persisted anywhere** — only its two derived public
+/// once and is never persisted anywhere** — only its derived public
 /// keys are kept, in `sync_spaces`.
 ///
 /// Refuses, before any side effect, when a space already exists on a
@@ -325,11 +333,23 @@ pub async fn begin_genesis(
     let seed = generate_recovery_seed();
     let phrase = recovery_phrase_from_seed(&seed);
     let recovery_x25519_public = X25519PublicKey::from(&recovery_x25519_secret(&seed)).to_bytes();
+    let recovery_mlkem_public = mlkem_encapsulation_key_from_seed(&recovery_mlkem_seed(&seed));
     let recovery_signing_key = recovery_ed25519_signing_key(&seed);
     let recovery_ed25519_public = recovery_signing_key.verifying_key().to_bytes();
-    database.set_recovery_public_keys(&recovery_ed25519_public, &recovery_x25519_public)?;
+    database.set_recovery_public_keys(
+        &recovery_ed25519_public,
+        &recovery_x25519_public,
+        &recovery_mlkem_public,
+    )?;
 
-    let identity_x25519_public = x25519_public_bytes(&identity.x25519_secret);
+    let identity_recipient = threestrands_sync_envelope::KemRecipient::new(
+        x25519_public_bytes(&identity.x25519_secret),
+        identity.mlkem_public,
+    );
+    let recovery_recipient = threestrands_sync_envelope::KemRecipient::new(
+        recovery_x25519_public,
+        recovery_mlkem_public,
+    );
     let mut k_epoch = [0u8; 32];
     rand::Rng::fill_bytes(&mut threestrands_sync_envelope::os_rng(), &mut k_epoch);
 
@@ -339,15 +359,17 @@ pub async fn begin_genesis(
         roster: vec![RosterEntry {
             device_id: identity.device_id,
             ed25519_public: ByteBuf::from(identity.verifying_key.to_bytes().to_vec()),
-            x25519_public: ByteBuf::from(identity_x25519_public.to_vec()),
+            x25519_public: ByteBuf::from(identity_recipient.x25519_public.to_vec()),
+            mlkem_public: ByteBuf::from(identity.mlkem_public.to_vec()),
             status: "active".to_string(),
         }],
         sealed_stanzas: vec![
-            ByteBuf::from(seal_to_x25519(&identity_x25519_public, &k_epoch)),
-            ByteBuf::from(seal_to_x25519(&recovery_x25519_public, &k_epoch)),
+            ByteBuf::from(seal_to(&identity_recipient, &k_epoch)?),
+            ByteBuf::from(seal_to(&recovery_recipient, &k_epoch)?),
         ],
         recovery_ed25519_public: ByteBuf::from(recovery_ed25519_public.to_vec()),
         recovery_x25519_public: ByteBuf::from(recovery_x25519_public.to_vec()),
+        recovery_mlkem_public: ByteBuf::from(recovery_mlkem_public.to_vec()),
         created_at_ms: now_ms(),
     };
     // The anchor is the only proof a recovering device can check without a
@@ -381,7 +403,11 @@ pub async fn publish_enrollment_request(
     refuse_legacy_space(transports).await?;
     database.set_beta_features_enabled(true)?;
     let x25519_public = x25519_public_bytes(&identity.x25519_secret);
-    let fingerprint = enrollment_fingerprint(identity.verifying_key.as_bytes(), &x25519_public);
+    let fingerprint = enrollment_fingerprint(
+        identity.verifying_key.as_bytes(),
+        &x25519_public,
+        &identity.mlkem_public,
+    );
 
     let request_id = RequestId::from_bytes(random_id());
     let request = EnrollmentRequest {
@@ -389,6 +415,7 @@ pub async fn publish_enrollment_request(
         device_id: identity.device_id,
         ed25519_public: ByteBuf::from(identity.verifying_key.to_bytes().to_vec()),
         x25519_public: ByteBuf::from(x25519_public.to_vec()),
+        mlkem_public: ByteBuf::from(identity.mlkem_public.to_vec()),
         created_at_ms: now_ms(),
     };
     let signed = sign_enrollment_request(&identity.signing_key, request)?;
@@ -402,6 +429,7 @@ pub async fn publish_enrollment_request(
         &encode_id(identity.device_id.as_bytes()),
         &identity.verifying_key.to_bytes(),
         &x25519_public,
+        &identity.mlkem_public,
         &fingerprint,
     )?;
     Ok(fingerprint)
@@ -679,6 +707,7 @@ fn apply_incoming_request(
     let fingerprint = enrollment_fingerprint(
         &signed.request.ed25519_public,
         &signed.request.x25519_public,
+        &signed.request.mlkem_public,
     );
     database.record_enrollment_request(
         "incoming",
@@ -686,6 +715,7 @@ fn apply_incoming_request(
         &encode_id(signed.request.device_id.as_bytes()),
         &signed.request.ed25519_public,
         &signed.request.x25519_public,
+        &signed.request.mlkem_public,
         &fingerprint,
     )?;
     Ok(())
@@ -714,16 +744,17 @@ fn apply_incoming_grant(
         let approved_requester = signed.grant.roster.iter().find(|entry| {
             entry.status == "active"
                 && unresolved_incoming.as_ref().is_none_or(
-                    |(requester_id, requester_ed25519, requester_x25519)| {
+                    |(requester_id, requester_ed25519, requester_x25519, requester_mlkem)| {
                         encode_id(entry.device_id.as_bytes()) == *requester_id
                             && entry.ed25519_public.as_slice() == requester_ed25519
                             && entry.x25519_public.as_slice() == requester_x25519
+                            && entry.mlkem_public.as_slice() == requester_mlkem
                     },
                 )
         });
         if approver_verifies {
             if let Some(entry) = approved_requester {
-                if let Some((requester_id, _, _)) = unresolved_incoming {
+                if let Some((requester_id, _, _, _)) = unresolved_incoming {
                     if encode_id(entry.device_id.as_bytes()) == requester_id {
                         database.approve_unresolved_incoming_request(&request_id_hex)?;
                     }
@@ -734,14 +765,20 @@ fn apply_incoming_grant(
                     // pending notice when that request is seen later.
                     let requester_id = encode_id(entry.device_id.as_bytes());
                     let requester_ed25519 = entry.ed25519_public.as_slice();
-                    if let Ok(requester_x25519) = roster_entry_x25519(entry) {
-                        let fingerprint =
-                            enrollment_fingerprint(requester_ed25519, &requester_x25519);
+                    if let (Ok(requester_x25519), Ok(requester_mlkem)) =
+                        (roster_entry_x25519(entry), roster_entry_mlkem(entry))
+                    {
+                        let fingerprint = enrollment_fingerprint(
+                            requester_ed25519,
+                            &requester_x25519,
+                            &requester_mlkem,
+                        );
                         database.record_approved_incoming_request(
                             &request_id_hex,
                             &requester_id,
                             requester_ed25519,
                             &requester_x25519,
+                            &requester_mlkem,
                             &fingerprint,
                         )?;
                     }
@@ -761,7 +798,7 @@ fn apply_incoming_grant(
         if !signed.grant.signed_by_recovery {
             return Ok(());
         }
-        let Some((recovery_ed25519, _)) = database.recovery_public_keys()? else {
+        let Some((recovery_ed25519, _, _)) = database.recovery_public_keys()? else {
             return Ok(());
         };
         let Ok(verifying_key) = VerifyingKey::from_bytes(&recovery_ed25519) else {
@@ -771,9 +808,11 @@ fn apply_incoming_grant(
             return Ok(());
         }
         database.adopt_roster(&signed.grant.roster)?;
-        if let Some(bytes) =
-            try_open_sealed_box(&identity.x25519_secret, &signed.grant.sealed_epoch_key)
-        {
+        if let Some(bytes) = try_open_sealed_box(
+            &identity.x25519_secret,
+            &identity.mlkem_seed,
+            &signed.grant.sealed_epoch_key,
+        ) {
             if let Ok(k_epoch) = bytes.try_into() {
                 epoch_keys.store(signed.grant.key_epoch, &k_epoch)?;
             }
@@ -788,7 +827,7 @@ fn apply_incoming_grant(
     let verifies = if signed.grant.signed_by_recovery {
         database
             .recovery_public_keys()?
-            .and_then(|(ed25519, _)| VerifyingKey::from_bytes(&ed25519).ok())
+            .and_then(|(ed25519, _, _)| VerifyingKey::from_bytes(&ed25519).ok())
             .map(|verifying_key| verify_enrollment_grant(&verifying_key, &signed).is_ok())
             .unwrap_or(false)
     } else {
@@ -805,8 +844,14 @@ fn apply_incoming_grant(
         return Ok(());
     }
     // Only stage it if it is actually addressed to us: it must open with
-    // our own X25519 secret.
-    if try_open_sealed_box(&identity.x25519_secret, &signed.grant.sealed_epoch_key).is_none() {
+    // our own hybrid keys.
+    if try_open_sealed_box(
+        &identity.x25519_secret,
+        &identity.mlkem_seed,
+        &signed.grant.sealed_epoch_key,
+    )
+    .is_none()
+    {
         return Ok(());
     }
 
@@ -857,8 +902,11 @@ pub(super) fn apply_key_share(
     if !enrolled || answers_our_request {
         return Ok(KeyShare::Other);
     }
-    let Some(current) = try_open_sealed_box(&identity.x25519_secret, &grant.sealed_epoch_key)
-    else {
+    let Some(current) = try_open_sealed_box(
+        &identity.x25519_secret,
+        &identity.mlkem_seed,
+        &grant.sealed_epoch_key,
+    ) else {
         return Ok(KeyShare::Other);
     };
     let sender = database.device_status_and_key(&encode_id(grant.approver_device_id.as_bytes()))?;
@@ -873,8 +921,11 @@ pub(super) fn apply_key_share(
     let Ok(current): Result<[u8; 32], _> = current.try_into() else {
         return Ok(KeyShare::Applied);
     };
-    let Some(earlier) = open_earlier_epoch_keys(&identity.x25519_secret, &grant.earlier_epoch_keys)
-    else {
+    let Some(earlier) = open_earlier_epoch_keys(
+        &identity.x25519_secret,
+        &identity.mlkem_seed,
+        &grant.earlier_epoch_keys,
+    ) else {
         return Ok(KeyShare::Applied);
     };
     if !verified {
@@ -904,24 +955,22 @@ pub(crate) async fn share_keys_with_lagging_peers(
     if lagging.is_empty() {
         return Ok(0);
     }
-    let (recovery_ed25519, recovery_x25519) = database
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem) = database
         .recovery_public_keys()?
         .ok_or(EnrollmentError::MissingRecoveryKeys)?;
     let roster = database.full_roster_snapshot()?;
-    for (device_id, x25519_public) in &lagging {
-        let recipient: [u8; 32] = x25519_public
-            .as_slice()
-            .try_into()
-            .map_err(|_| EnrollmentError::MalformedKey("Invalid peer X25519 key"))?;
+    for (device_id, x25519_public, mlkem_public) in &lagging {
+        let recipient = kem_recipient_from_bytes(x25519_public, mlkem_public)?;
         let share = EnrollmentGrant {
             request_id: RequestId::from_bytes(random_id()),
             approver_device_id: keys.device_id,
             signed_by_recovery: false,
             key_epoch: keys.key_epoch,
-            sealed_epoch_key: ByteBuf::from(seal_to_x25519(&recipient, &keys.k_epoch)),
+            sealed_epoch_key: ByteBuf::from(seal_to(&recipient, &keys.k_epoch)?),
             roster: roster.clone(),
             recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
             recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+            recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
             created_at_ms: now_ms(),
             earlier_epoch_keys: seal_earlier_epoch_keys(keys, &recipient)?,
         };
@@ -1064,6 +1113,12 @@ fn apply_rotation_common(
 ) -> EnrollmentResult<RotationOutcome> {
     database.adopt_roster(&signed.rotation.roster)?;
     join_codes::note_admission_if_listed(database, identity, &signed.rotation.roster)?;
+    let recovery_mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = signed
+        .rotation
+        .recovery_mlkem_public
+        .as_slice()
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?;
     database.set_recovery_public_keys(
         signed
             .rotation
@@ -1077,14 +1132,16 @@ fn apply_rotation_common(
             .as_slice()
             .try_into()
             .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?,
+        &recovery_mlkem,
     )?;
 
-    // Try every sealed stanza with our own device secret first, then (if we
-    // hold recovery material) the recovery secret. Anonymous stanzas mean
-    // we cannot know in advance which one, if any, is addressed to us.
+    // Try every sealed stanza with our own hybrid keys. Anonymous stanzas
+    // mean we cannot know in advance which one, if any, is addressed to us.
     let mut opened: Option<[u8; 32]> = None;
     for stanza in &signed.rotation.sealed_stanzas {
-        if let Some(bytes) = try_open_sealed_box(&identity.x25519_secret, stanza) {
+        if let Some(bytes) =
+            try_open_sealed_box(&identity.x25519_secret, &identity.mlkem_seed, stanza)
+        {
             if let Ok(key) = bytes.try_into() {
                 opened = Some(key);
                 break;
@@ -1122,19 +1179,25 @@ pub async fn confirm_and_import_grant(
 ) -> EnrollmentResult<()> {
     let grant_cbor = database.staged_enrollment_grant(request_id_hex)?;
     let signed = decode_signed_enrollment_grant(&grant_cbor)?;
-    let k_epoch_bytes =
-        try_open_sealed_box(&identity.x25519_secret, &signed.grant.sealed_epoch_key).ok_or(
-            EnrollmentError::NotSealedToThisDevice("This grant was not sealed to this device"),
-        )?;
+    let k_epoch_bytes = try_open_sealed_box(
+        &identity.x25519_secret,
+        &identity.mlkem_seed,
+        &signed.grant.sealed_epoch_key,
+    )
+    .ok_or(EnrollmentError::NotSealedToThisDevice(
+        "This grant was not sealed to this device",
+    ))?;
     let k_epoch: [u8; 32] = k_epoch_bytes
         .try_into()
         .map_err(|_| EnrollmentError::MalformedKey("Invalid sealed epoch key"))?;
-    let earlier =
-        open_earlier_epoch_keys(&identity.x25519_secret, &signed.grant.earlier_epoch_keys).ok_or(
-            EnrollmentError::NotSealedToThisDevice(
-                "This grant's earlier keys were not sealed to this device",
-            ),
-        )?;
+    let earlier = open_earlier_epoch_keys(
+        &identity.x25519_secret,
+        &identity.mlkem_seed,
+        &signed.grant.earlier_epoch_keys,
+    )
+    .ok_or(EnrollmentError::NotSealedToThisDevice(
+        "This grant's earlier keys were not sealed to this device",
+    ))?;
 
     database.adopt_roster(&signed.grant.roster)?;
     let recovery_ed25519: [u8; 32] = signed
@@ -1149,7 +1212,13 @@ pub async fn confirm_and_import_grant(
         .as_slice()
         .try_into()
         .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?;
-    database.set_recovery_public_keys(&recovery_ed25519, &recovery_x25519)?;
+    let recovery_mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = signed
+        .grant
+        .recovery_mlkem_public
+        .as_slice()
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?;
+    database.set_recovery_public_keys(&recovery_ed25519, &recovery_x25519, &recovery_mlkem)?;
 
     epoch_keys.store(signed.grant.key_epoch, &k_epoch)?;
     database.set_active_epoch(signed.grant.key_epoch)?;
@@ -1166,7 +1235,7 @@ pub async fn confirm_and_import_grant(
 /// The existing-device side of enrollment: after a human has compared
 /// fingerprints and approved an incoming request, builds and publishes a
 /// grant carrying the current roster and the active epoch key sealed to the
-/// requester's X25519 public key alone.
+/// requester's hybrid public keys.
 pub async fn approve_enrollment_request(
     database: &Database,
     identity: &DeviceIdentity,
@@ -1174,11 +1243,9 @@ pub async fn approve_enrollment_request(
     request_id_hex: &str,
     transports: &[Arc<dyn SyncTransport>],
 ) -> EnrollmentResult<()> {
-    let (requester_device_id, requester_ed25519, requester_x25519) =
+    let (requester_device_id, requester_ed25519, requester_x25519, requester_mlkem) =
         database.pending_incoming_request(request_id_hex)?;
-    let requester_x25519: [u8; 32] = requester_x25519
-        .try_into()
-        .map_err(|_| EnrollmentError::MalformedKey("Invalid requester X25519 key"))?;
+    let requester_recipient = kem_recipient_from_bytes(&requester_x25519, &requester_mlkem)?;
     let requester_ed25519_bytes: [u8; 32] = requester_ed25519
         .try_into()
         .map_err(|_| EnrollmentError::MalformedKey("Invalid requester Ed25519 key"))?;
@@ -1193,11 +1260,12 @@ pub async fn approve_enrollment_request(
     database.trust_device_keys(
         &requester_device_id_bytes,
         &requester_verifying_key,
-        &requester_x25519,
+        &requester_recipient.x25519_public,
+        &requester_recipient.mlkem_public,
     )?;
 
     let roster = database.full_roster_snapshot()?;
-    let (recovery_ed25519, recovery_x25519) = database
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem) = database
         .recovery_public_keys()?
         .ok_or(EnrollmentError::MissingRecoveryKeys)?;
 
@@ -1208,12 +1276,13 @@ pub async fn approve_enrollment_request(
         approver_device_id: identity.device_id,
         signed_by_recovery: false,
         key_epoch: keys.key_epoch,
-        sealed_epoch_key: ByteBuf::from(seal_to_x25519(&requester_x25519, &keys.k_epoch)),
+        sealed_epoch_key: ByteBuf::from(seal_to(&requester_recipient, &keys.k_epoch)?),
         roster,
         recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
         recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+        recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
         created_at_ms: now_ms(),
-        earlier_epoch_keys: seal_earlier_epoch_keys(keys, &requester_x25519)?,
+        earlier_epoch_keys: seal_earlier_epoch_keys(keys, &requester_recipient)?,
     };
     let signed = sign_enrollment_grant(&identity.signing_key, grant)?;
     let bytes = encode_signed_enrollment_grant(&signed)?;
@@ -1243,7 +1312,7 @@ pub async fn rotate_epoch(
     if database.active_epoch()? != keys.key_epoch {
         return Err(EnrollmentError::EpochChanged);
     }
-    let (recovery_ed25519, recovery_x25519) = database
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem) = database
         .recovery_public_keys()?
         .ok_or(EnrollmentError::MissingRecoveryKeys)?;
 
@@ -1268,10 +1337,12 @@ pub async fn rotate_epoch(
 
     let mut sealed_stanzas = Vec::with_capacity(active_recipients.len() + 1);
     for entry in &active_recipients {
-        let x25519 = roster_entry_x25519(entry)?;
-        sealed_stanzas.push(ByteBuf::from(seal_to_x25519(&x25519, &k_epoch)));
+        let recipient = roster_entry_recipient(entry)?;
+        sealed_stanzas.push(ByteBuf::from(seal_to(&recipient, &k_epoch)?));
     }
-    sealed_stanzas.push(ByteBuf::from(seal_to_x25519(&recovery_x25519, &k_epoch)));
+    let recovery_recipient =
+        threestrands_sync_envelope::KemRecipient::new(recovery_x25519, recovery_mlkem);
+    sealed_stanzas.push(ByteBuf::from(seal_to(&recovery_recipient, &k_epoch)?));
 
     let rotation = KeyRotation {
         key_epoch: next_epoch,
@@ -1280,6 +1351,7 @@ pub async fn rotate_epoch(
         sealed_stanzas,
         recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
         recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+        recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
         created_at_ms: now_ms(),
     };
     // The link proves this rotation comes from a holder of the epoch it
@@ -1426,7 +1498,9 @@ pub async fn join_with_recovery_phrase(
     let seed = recovery_seed_from_phrase(phrase).map_err(EnrollmentError::InvalidRecoveryPhrase)?;
     let recovery_secret = recovery_x25519_secret(&seed);
     let recovery_secret_bytes = recovery_secret.to_bytes();
+    let recovery_mlkem_seed_bytes = recovery_mlkem_seed(&seed);
     let recovery_x25519_public = X25519PublicKey::from(&recovery_secret).to_bytes();
+    let recovery_mlkem_public = mlkem_encapsulation_key_from_seed(&recovery_mlkem_seed_bytes);
     let recovery_signing_key = recovery_ed25519_signing_key(&seed);
     let recovery_ed25519_public = recovery_signing_key.verifying_key();
 
@@ -1451,14 +1525,18 @@ pub async fn join_with_recovery_phrase(
                 if signed.rotation.recovery_ed25519_public.as_slice()
                     != recovery_ed25519_public.as_bytes()
                     || signed.rotation.recovery_x25519_public.as_slice() != recovery_x25519_public
+                    || signed.rotation.recovery_mlkem_public.as_slice() != recovery_mlkem_public
                 {
                     continue;
                 }
-                let Some(k_epoch_bytes) = signed
-                    .rotation
-                    .sealed_stanzas
-                    .iter()
-                    .find_map(|stanza| try_open_sealed_box(&recovery_secret_bytes, stanza))
+                let Some(k_epoch_bytes) =
+                    signed.rotation.sealed_stanzas.iter().find_map(|stanza| {
+                        try_open_sealed_box(
+                            &recovery_secret_bytes,
+                            &recovery_mlkem_seed_bytes,
+                            stanza,
+                        )
+                    })
                 else {
                     continue;
                 };
@@ -1506,8 +1584,11 @@ pub async fn join_with_recovery_phrase(
     }
 
     database.adopt_roster(&tip.signed.rotation.roster)?;
-    database
-        .set_recovery_public_keys(&recovery_ed25519_public.to_bytes(), &recovery_x25519_public)?;
+    database.set_recovery_public_keys(
+        &recovery_ed25519_public.to_bytes(),
+        &recovery_x25519_public,
+        &recovery_mlkem_public,
+    )?;
     // Trust ourselves alongside the recovered roster — a fresh device
     // recovering has no prior self-entry there.
     let self_x25519_public = x25519_public_bytes(&identity.x25519_secret);
@@ -1515,6 +1596,7 @@ pub async fn join_with_recovery_phrase(
         identity.device_id.as_bytes(),
         &identity.verifying_key,
         &self_x25519_public,
+        &identity.mlkem_public,
     )?;
     for link in &chain {
         epoch_keys.store(link.signed.rotation.key_epoch, &link.k_epoch)?;
@@ -1527,15 +1609,18 @@ pub async fn join_with_recovery_phrase(
     // about and trusts us too. Signed by the recovery key, not a peer, so
     // every device that already knows the recovery public key applies it
     // immediately — see `apply_incoming_grant`.
+    let self_recipient =
+        threestrands_sync_envelope::KemRecipient::new(self_x25519_public, identity.mlkem_public);
     let announcement = EnrollmentGrant {
         request_id: RequestId::from_bytes(random_id()),
         approver_device_id: identity.device_id,
         signed_by_recovery: true,
         key_epoch: tip_epoch,
-        sealed_epoch_key: ByteBuf::from(seal_to_x25519(&self_x25519_public, &tip_key)),
+        sealed_epoch_key: ByteBuf::from(seal_to(&self_recipient, &tip_key)?),
         roster: database.full_roster_snapshot()?,
         recovery_ed25519_public: ByteBuf::from(recovery_ed25519_public.to_bytes().to_vec()),
         recovery_x25519_public: ByteBuf::from(recovery_x25519_public.to_vec()),
+        recovery_mlkem_public: ByteBuf::from(recovery_mlkem_public.to_vec()),
         created_at_ms: now_ms(),
         earlier_epoch_keys: vec![],
     };
