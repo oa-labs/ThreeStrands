@@ -41,7 +41,7 @@ pub(crate) fn list_calendar_accounts(
         account.oauth_client_missing = client_missing;
         if account.oauth_client_id.is_none() {
             if state.auth_config.has_bundled_calendar() {
-                account.oauth_client_name = Some("Personal Google Calendar".to_string());
+                account.oauth_client_name = Some("Google Calendar (built-in)".to_string());
             } else if state.auth_config.has_env_override() {
                 account.oauth_client_name = Some("Environment OAuth client".to_string());
             }

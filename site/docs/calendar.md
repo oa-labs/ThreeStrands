@@ -10,7 +10,7 @@ reviewed: 0.213.0
 Calendar connects separately from mail. You can use it on its own or alongside Gmail or IMAP. The built-in Google sign-in asks for calendar access and the email address that identifies your Google account.
 
 1. Open **Settings → Calendar Accounts**.
-2. Click **Connect Calendar**. If the app asks you to pick a client, choose **Personal Google Calendar (built-in)** when available. Sign in to Google in your browser and allow calendar access.
+2. Click **Connect Calendar** and allow calendar access in your browser. The built-in sign-in supports both personal and work Google accounts.
 3. Under **Calendars shown in the sidebar**, choose which calendars to show and pick their colors.
 4. Under **Calendars used for availability**, choose which calendars count when ThreeStrands looks for free time. Primary calendars are used by default, and holiday calendars are always included when available. This doesn't change which calendars are shown.
 
@@ -18,7 +18,7 @@ With two or more calendar accounts, move them up or down with the arrows. The **
 
 ### Connect a Workspace calendar with your organization’s app {#connect-workspace-calendar}
 
-If your organization requires its own OAuth app, ask your administrator for a client with the Google Calendar API enabled. Choose **Use Workspace Setup…** when shown, or open the picker through **Connect Calendar**. Select an existing organization client or import the OAuth JSON or organization join code from your administrator. Click **Connect Calendar** and sign in with your Workspace account, even if you already use that account for mail. If your build has no built-in client, the picker opens from **Connect Calendar**. See [Google Workspace setup](google-workspace.html#enable-google-calendar).
+If your organization requires its own OAuth app, ask your administrator for a client with the Google Calendar API enabled. Choose **Use Workspace Setup…** to select an existing organization client or import the OAuth JSON or organization join code from your administrator. If your build lacks a built-in client, **Connect Calendar** opens the same setup picker. Sign in with your Workspace account, even if you already use it for mail. See [Google Workspace setup](google-workspace.html#enable-google-calendar).
 
 For an existing calendar, use **Change Google Sign-in Setup…** in **Settings → Calendar Accounts** and sign in again with the same Google account.
 

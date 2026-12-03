@@ -461,12 +461,12 @@ The site tests cover both hosting paths.
 
 ThreeStrands does **not** ship a bundled public Gmail OAuth client:
 
-- **Google Workspace Gmail (and Workspace Calendar):** Users or IT administrators
+- **Google Workspace Gmail (and administrator-managed Calendar):** Users or IT administrators
   import their own Internal **Desktop app** OAuth JSON file in **Settings → Mail
   Accounts** (or **Settings → Google Calendar**).
 - **Personal `@gmail.com` mail:** Users connect via **Gmail with an app password**
   (IMAP/SMTP).
-- **Personal `@gmail.com` Calendar (Option B):** Official builds may optionally
+- **Google Calendar for personal and work accounts:** Official builds may
   bundle a separate Calendar-only public **Desktop app** OAuth client via
   `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID` and
   `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET` (Sensitive Calendar scopes only,

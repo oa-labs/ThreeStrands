@@ -61,10 +61,10 @@ Apple Silicon command above for local Debian/RPM validation.
 This build includes all IMAP/SMTP features (including **Gmail with an app password**)
 and lets Google Workspace users import their organization's Desktop OAuth JSON in
 Settings. If `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID` and
-`THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET` are unset, personal Google Calendar
-users can still connect via an imported OAuth JSON.
+`THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET` are unset, users can connect Google
+Calendar via an imported OAuth JSON.
 
-To produce a signed release build with optional bundled personal Google Calendar
+To produce a signed release build with optional bundled Google Calendar
 support, provide the Tauri updater signing key (and optionally the Calendar-only
 Desktop OAuth client values) to the build process (`TAURI_SIGNING_PRIVATE_KEY` is
 required in release mode):
@@ -105,8 +105,7 @@ in the run summary if those platform jobs fail. Release-mode builds require this
 
 - `TAURI_SIGNING_PRIVATE_KEY` (plus optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
 
-And optionally accept these secrets for personal Google Calendar (Option B,
-Calendar scopes only):
+These optional secrets enable built-in Google Calendar sign-in:
 
 - `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID`
 - `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET`
