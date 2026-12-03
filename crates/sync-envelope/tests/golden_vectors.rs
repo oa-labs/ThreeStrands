@@ -10,22 +10,23 @@
 //! the event log with replica snapshots). They stay checked in so the
 //! refusal itself is pinned.
 //!
-//! The key rotation vectors pin protocol 4's rotation shape: a genesis
-//! rotation with its recovery anchor, a successor with its epoch link, and
-//! a protocol-3 rotation with neither, which still decodes (so its group is
-//! recognized as one from an earlier build) but proves nothing. Snapshots
-//! and heads did not change in protocol 4, so their v3 vectors stand.
+//! The key rotation vectors pin protocol 5's rotation shape: a genesis
+//! rotation with its recovery anchor, a successor with its epoch link,
+//! and the frozen protocol 3/4 rotations which are now refused (they lack
+//! the mandatory ML-KEM fields and fail decoding). Snapshots and heads
+//! did not change in protocol 5, so their v3 vectors stand.
 
 use ed25519_dalek::SigningKey;
 use serde_bytes::ByteBuf;
 use serde_json::json;
 use threestrands_sync_envelope::{
     decode_signed_head, decode_signed_key_rotation, encode_signed_head, encode_signed_key_rotation,
-    open_snapshot, seal_snapshot_with_nonces, sign_device_head, sign_key_rotation,
-    verify_device_head, verify_key_rotation, verify_rotation_anchor, verify_rotation_link,
-    DeviceHead, DeviceId, EntityType, EnvelopeError, KeyRotation, ObjectKind, OpenParams,
-    ReplicaSnapshot, RosterEntry, RotationProof, SealParams, SequenceEntry, SnapshotField,
-    SnapshotValue, PROTOCOL_MARKER, PROTOCOL_VERSION,
+    is_valid_mlkem_public_key, mlkem_encapsulation_key_from_seed, open_snapshot,
+    seal_snapshot_with_nonces, sign_device_head, sign_key_rotation, verify_device_head,
+    verify_key_rotation, verify_rotation_anchor, verify_rotation_link, DeviceHead, DeviceId,
+    EntityType, EnvelopeError, KeyRotation, ObjectKind, OpenParams, ReplicaSnapshot, RosterEntry,
+    RotationProof, SealParams, SequenceEntry, SnapshotField, SnapshotValue, PROTOCOL_MARKER,
+    PROTOCOL_VERSION,
 };
 
 const SYNC_SPACE_ID: &[u8] = b"golden-vector-sync-space";
@@ -48,9 +49,11 @@ const GOLDEN_SNAPSHOT_CID: &str = include_str!("vectors/snapshot_v3.cid");
 const GOLDEN_HEAD_HEX: &str = include_str!("vectors/device_head_v3.hex");
 const V1_HEAD_HEX: &str = include_str!("vectors/device_head_v1.hex");
 const V2_HEAD_HEX: &str = include_str!("vectors/device_head_v2.hex");
-const GENESIS_ROTATION_HEX: &str = include_str!("vectors/key_rotation_genesis_v4.hex");
-const SUCCESSOR_ROTATION_HEX: &str = include_str!("vectors/key_rotation_successor_v4.hex");
+const GENESIS_ROTATION_HEX: &str = include_str!("vectors/key_rotation_genesis_v5.hex");
+const SUCCESSOR_ROTATION_HEX: &str = include_str!("vectors/key_rotation_successor_v5.hex");
 const V3_ROTATION_HEX: &str = include_str!("vectors/key_rotation_v3.hex");
+const GENESIS_ROTATION_V4_HEX: &str = include_str!("vectors/key_rotation_genesis_v4.hex");
+const SUCCESSOR_ROTATION_V4_HEX: &str = include_str!("vectors/key_rotation_successor_v4.hex");
 const RECOVERY_SIGNING_SEED: [u8; 32] = [0x60; 32];
 
 const AUTHOR: [u8; 16] = [0x22; 16];
@@ -115,6 +118,13 @@ fn golden_head(state_cid: &str) -> DeviceHead {
 
 /// A rotation with fixed contents. Its stanzas are fixed bytes standing in
 /// for sealed boxes, which are randomized and so can't be frozen.
+fn valid_mlkem(seed_byte: u8) -> ByteBuf {
+    let seed = [seed_byte; 64];
+    let key = mlkem_encapsulation_key_from_seed(&seed);
+    debug_assert!(is_valid_mlkem_public_key(&key));
+    ByteBuf::from(key.to_vec())
+}
+
 fn golden_rotation(key_epoch: u32) -> KeyRotation {
     let signing_key = SigningKey::from_bytes(&SIGNING_SEED);
     let recovery = SigningKey::from_bytes(&RECOVERY_SIGNING_SEED);
@@ -125,11 +135,13 @@ fn golden_rotation(key_epoch: u32) -> KeyRotation {
             device_id: DeviceId::from_bytes(AUTHOR),
             ed25519_public: ByteBuf::from(signing_key.verifying_key().to_bytes().to_vec()),
             x25519_public: ByteBuf::from(vec![0x70; 32]),
+            mlkem_public: valid_mlkem(0x70),
             status: "active".to_string(),
         }],
         sealed_stanzas: vec![ByteBuf::from(vec![0x71; 88]), ByteBuf::from(vec![0x72; 88])],
         recovery_ed25519_public: ByteBuf::from(recovery.verifying_key().to_bytes().to_vec()),
         recovery_x25519_public: ByteBuf::from(vec![0x73; 32]),
+        recovery_mlkem_public: valid_mlkem(0x73),
         created_at_ms: 1_700_000_600_000 + i64::from(key_epoch),
     }
 }
@@ -150,7 +162,10 @@ fn golden_rotation_bytes(key_epoch: u32) -> Vec<u8> {
     encode_signed_key_rotation(&signed).unwrap()
 }
 
-/// A protocol-3 rotation: the protocol-4 genesis with both proofs removed.
+/// A protocol-5 rotation with both proofs removed (the shape a protocol-3
+/// rotation had before proofs existed, now including the mandatory ML-KEM
+/// fields).
+#[allow(dead_code)]
 fn v3_rotation_bytes() -> Vec<u8> {
     let mut signed = decode_signed_key_rotation(&golden_rotation_bytes(0)).unwrap();
     signed.recovery_anchor = None;
@@ -229,8 +244,8 @@ fn signed_head_encodes_to_the_frozen_bytes() {
 }
 
 #[test]
-fn the_protocol_marker_names_protocol_4() {
-    assert_eq!(PROTOCOL_MARKER, b"threestrands-sync protocol 4\n");
+fn the_protocol_marker_names_protocol_5() {
+    assert_eq!(PROTOCOL_MARKER, b"threestrands-sync protocol 5\n");
 }
 
 #[test]
@@ -254,14 +269,42 @@ fn key_rotations_encode_to_the_frozen_bytes_and_verify() {
 }
 
 #[test]
-fn a_protocol_3_rotation_decodes_but_carries_no_proof() {
-    let signing_key = SigningKey::from_bytes(&SIGNING_SEED);
-    let recovery = SigningKey::from_bytes(&RECOVERY_SIGNING_SEED);
+fn a_protocol_3_rotation_is_refused_under_protocol_5() {
+    // Protocol-5 rotations require the ML-KEM fields, so a protocol-3
+    // rotation (without them) fails decoding entirely. The frozen V3
+    // bytes are kept as a refusal test.
     let bytes = hex_decode(V3_ROTATION_HEX);
-    assert_eq!(bytes, v3_rotation_bytes());
-    let decoded = decode_signed_key_rotation(&bytes).unwrap();
-    assert_eq!(encode_signed_key_rotation(&decoded).unwrap(), bytes);
+    assert_eq!(
+        decode_signed_key_rotation(&bytes),
+        Err(EnvelopeError::DecodingFailed),
+        "a protocol-3 rotation must not decode under protocol 5"
+    );
+    // A protocol-4 rotation also lacks the ML-KEM fields and is refused.
+    let v4_genesis = hex_decode(GENESIS_ROTATION_V4_HEX);
+    assert_eq!(
+        decode_signed_key_rotation(&v4_genesis),
+        Err(EnvelopeError::DecodingFailed),
+        "a protocol-4 genesis rotation must not decode under protocol 5"
+    );
+    let v4_successor = hex_decode(SUCCESSOR_ROTATION_V4_HEX);
+    assert_eq!(
+        decode_signed_key_rotation(&v4_successor),
+        Err(EnvelopeError::DecodingFailed),
+        "a protocol-4 successor rotation must not decode under protocol 5"
+    );
+    // A protocol-5 rotation without proofs still decodes but proves nothing.
+    let mut signed = decode_signed_key_rotation(&golden_rotation_bytes(0)).unwrap();
+    signed.recovery_anchor = None;
+    signed.epoch_link = None;
+    let no_proof_bytes = encode_signed_key_rotation(&signed).unwrap();
+    let decoded = decode_signed_key_rotation(&no_proof_bytes).unwrap();
+    assert_eq!(
+        encode_signed_key_rotation(&decoded).unwrap(),
+        no_proof_bytes
+    );
+    let signing_key = SigningKey::from_bytes(&SIGNING_SEED);
     verify_key_rotation(&signing_key.verifying_key(), &decoded).unwrap();
+    let recovery = SigningKey::from_bytes(&RECOVERY_SIGNING_SEED);
     assert_eq!(
         verify_rotation_anchor(&recovery.verifying_key(), &decoded),
         Err(EnvelopeError::RotationProofMismatch)
@@ -295,13 +338,14 @@ fn a_snapshot_of_an_earlier_protocol_version_is_never_sealed() {
     ));
 }
 
-/// Regenerates the current format's snapshot, head, and protocol-4 rotation
+/// Regenerates the current format's snapshot, head, and protocol-5 rotation
 /// files. Run deliberately, only for an intentional format change:
 /// `cargo test -p threestrands-sync-envelope --test golden_vectors -- --ignored regenerate`.
 ///
-/// Historical vectors (`device_head_v1`, `device_head_v2`, `key_rotation_v3`)
-/// are frozen and deliberately not written here, so a format change can never
-/// silently rewrite them.
+/// Historical vectors (`device_head_v1`, `device_head_v2`, `key_rotation_v3`,
+/// `key_rotation_genesis_v4`, `key_rotation_successor_v4`) are frozen and
+/// deliberately not written here, so a format change can never silently
+/// rewrite them.
 #[test]
 #[ignore]
 fn regenerate() {
@@ -325,8 +369,8 @@ fn regenerate() {
     )
     .unwrap();
     for (name, bytes) in [
-        ("key_rotation_genesis_v4.hex", golden_rotation_bytes(0)),
-        ("key_rotation_successor_v4.hex", golden_rotation_bytes(1)),
+        ("key_rotation_genesis_v5.hex", golden_rotation_bytes(0)),
+        ("key_rotation_successor_v5.hex", golden_rotation_bytes(1)),
     ] {
         std::fs::write(dir.join(name), format!("{}\n", hex_encode(&bytes))).unwrap();
     }
