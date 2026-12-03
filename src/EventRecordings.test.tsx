@@ -155,6 +155,9 @@ describe("EventRecordings", () => {
     expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Show Transcript" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Retry Transcription" })).toHaveLength(1);
+    // DESIGN: 3 rows before Show more — initially 3 Delete buttons, then 5 after expanding.
+    expect(screen.getAllByRole("button", { name: "Delete Recording" })).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
     expect(screen.getAllByRole("button", { name: "Delete Recording" })).toHaveLength(5);
   });
 

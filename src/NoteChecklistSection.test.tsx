@@ -11,8 +11,9 @@ describe("note checklist preview", () => {
   it("previews unfinished items in note order and puts completed items behind their count", () => {
     const items = [item("Done first", true), item("First pending"), item("Done second", true, true), item("Second pending", false, true), item("Third pending"), item("Fourth pending"), item("Fifth pending"), item("Sixth pending"), item("Seventh pending")];
     const { rerender } = render(<NoteChecklistSection items={items} disabled={false} onChange={vi.fn()} />);
-    expect(screen.getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"))).toEqual(["Checklist: First pending", "Task: Second pending", "Checklist: Third pending", "Checklist: Fourth pending", "Checklist: Fifth pending"]);
-    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
+    // DESIGN: 3 rows before Show more.
+    expect(screen.getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"))).toEqual(["Checklist: First pending", "Task: Second pending", "Checklist: Third pending"]);
+    fireEvent.click(screen.getByRole("button", { name: "Show 4 more" }));
     expect(screen.getAllByRole("checkbox")).toHaveLength(7);
     const completed = screen.getByRole("button", { name: "Completed · 2" });
     expect(completed).toHaveAttribute("aria-expanded", "false");

@@ -230,7 +230,7 @@ export function AppearanceSettings({
           <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
         </button>
         {fontPickerOpen ? (
-          <div className="font-picker-popover" role="dialog" aria-label="Choose default font">
+          <div className="font-picker-popover" role="dialog" aria-label="Choose default font" data-shortcut-scope="modal">
             <label className="font-search">
               <Search size={ICON_SIZE.sm} aria-hidden="true" />
               <input

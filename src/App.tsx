@@ -1393,7 +1393,7 @@ export function App() {
         <div className="sidebar-nav">
           {!showSampleInbox ? (
           <div className="sidebar-compose">
-            <HoverTooltip title="New message (c)"><button className={`nav-button ${composeInView ? "active" : ""}`} aria-label="New Message (c)" onClick={() => executeById("draft.new")}><Pencil size={ICON_SIZE.lg} /></button></HoverTooltip>
+            <HoverTooltip label="New message" shortcut="c"><button className={`nav-button ${composeInView ? "active" : ""}`} aria-label={`New Message (${formatShortcut("c")})`} onClick={() => executeById("draft.new")}><Pencil size={ICON_SIZE.lg} /></button></HoverTooltip>
           </div>
           ) : null}
           <HoverTooltip label="Today" shortcut="0"><button className={`nav-button ${rightWorkspace === "today" ? "active" : ""}`} aria-label="Today (0)" onClick={() => navigateFromSidebar(context.openTodayView)}><LayoutDashboard size={ICON_SIZE.lg} /></button></HoverTooltip>
@@ -1525,10 +1525,10 @@ export function App() {
                     <Trash size={ICON_SIZE.md} />
                   </ActionButton>
                 </HoverTooltip>
-                <HoverTooltip label="Clear selection" placement="bottom">
+                <HoverTooltip label="Clear selection" placement="bottom" shortcut="Escape">
                   <button
                     className="btn-icon"
-                    aria-label="Clear Selection" title="Clear selection (Esc)" aria-keyshortcuts="Escape"
+                    aria-label={`Clear Selection (${formatShortcut("Escape")})`} title={`Clear selection (${formatShortcut("Escape")})`} aria-keyshortcuts="Escape"
                     onClick={draftSelection.clear}
                   >
                     <X size={ICON_SIZE.lg} />
@@ -1577,10 +1577,10 @@ export function App() {
                     <Trash size={ICON_SIZE.md} />
                   </ActionButton>
                 </HoverTooltip>
-                <HoverTooltip label="Clear selection" placement="bottom">
+                <HoverTooltip label="Clear selection" placement="bottom" shortcut="Escape">
                   <button
                     className="btn-icon"
-                    aria-label="Clear Selection" title="Clear selection (Esc)" aria-keyshortcuts="Escape"
+                    aria-label={`Clear Selection (${formatShortcut("Escape")})`} title={`Clear selection (${formatShortcut("Escape")})`} aria-keyshortcuts="Escape"
                     onClick={outboxChecks.clear}
                   >
                     <X size={ICON_SIZE.lg} />

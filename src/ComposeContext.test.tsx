@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { ComposeContext, ReplyChecks } from "./ComposeContext";
 import { AvailabilitySection, PersonSummary } from "./RecipientSections";
 import { mailClient } from "./data/client";
-import { ICON_SIZE } from "./iconSizes";
 import { offersFindTimes, searchedRange, SLOTS_PER_DAY } from "./scheduling";
 import { saveAiProvider } from "./aiSettings";
 import type { Draft } from "./correspondence";
@@ -201,7 +200,7 @@ describe("ComposeContext", () => {
     const section = screen.getByRole("region", { name: "Availability" });
     const glyph = within(section).getByRole("heading", { name: "Availability" }).querySelector(".context-row-glyph");
     expect(glyph).toHaveAttribute("aria-hidden", "true");
-    expect(glyph?.querySelector("svg.lucide-calendar-days")).toHaveAttribute("width", String(ICON_SIZE.xs));
+    expect(glyph?.querySelector("svg")).toBeNull();
     const findTimes = within(section).getByRole("button", { name: "Find Times" });
     expect(findTimes).toHaveClass("btn", "btn-sm");
     // Nothing is checked until asked.

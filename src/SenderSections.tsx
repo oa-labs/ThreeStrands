@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useEffectEvent, useId, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Eye, Globe, Link2, Mail, Paperclip, Reply, Shield, ShieldAlert, ShieldCheck, TriangleAlert, UserCheck, UserRound } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, Globe, Link2, Mail, Reply, Shield, ShieldAlert, ShieldCheck, TriangleAlert, UserCheck, UserRound } from "lucide-react";
 import type { Message, MessageTrust, SenderFamiliarity, SenderHistory, SenderRule, SplitInbox } from "./domain";
 import { parseAddress } from "./emailAddress";
 import { mailClient } from "./data/client";
@@ -105,7 +105,7 @@ const FINDING_ICONS: Record<TrustFinding["kind"], typeof Shield> = {
   impersonation: UserRound,
   lookalike: Globe,
   subject: Mail,
-  attachment: Paperclip,
+  attachment: Shield,
   history: UserRound,
   delivery: UserCheck,
 };

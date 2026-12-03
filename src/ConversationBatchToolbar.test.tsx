@@ -29,7 +29,7 @@ describe("ConversationBatchToolbar", () => {
     expect(within(toolbar).getAllByRole("button", { name: /star/i })).toHaveLength(1);
 
     for (const label of ["Archive", "Trash", "Mark spam", "Mark read", "Mark unread", "Star", "Labels", "Clear selection"]) {
-      expect(within(toolbar).getByRole("tooltip", { name: label })).toBeInTheDocument();
+      expect(within(toolbar).getByRole("tooltip", { name: new RegExp(label, "i") })).toBeInTheDocument();
     }
 
     fireEvent.click(within(toolbar).getByRole("button", { name: "Star" }));
@@ -66,7 +66,7 @@ describe("ConversationBatchToolbar", () => {
     expect(onSelectAll).toHaveBeenCalledTimes(1);
     fireEvent.click(within(toolbar).getByRole("button", { name: "Labels" }));
     expect(onLabels).toHaveBeenCalledTimes(1);
-    fireEvent.click(within(toolbar).getByRole("button", { name: "Clear Selection" }));
+    fireEvent.click(within(toolbar).getByRole("button", { name: /Clear Selection/ }));
     expect(onClearSelection).toHaveBeenCalledTimes(1);
   });
 

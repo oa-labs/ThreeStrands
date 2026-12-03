@@ -1,6 +1,7 @@
 import { AtSign, BookmarkPlus, Calendar, Clock, Folder, Inbox, Search, SlidersHorizontal, Tag, User, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ICON_SIZE } from "./iconSizes";
+import { formatShortcut } from "./shortcutLabels";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
 import { readRecentSearches, recordRecentSearch } from "./recentSearches";
 import { logBackgroundFailure } from "./errors";
@@ -246,8 +247,8 @@ export function SearchField({
             <button
               type="button"
               className="btn-icon btn-icon-sm search-close"
-              aria-label="Close Search"
-              title="Close Search (Esc)"
+              aria-label={`Close Search (${formatShortcut("Escape")})`}
+              title={`Close search (${formatShortcut("Escape")})`}
               // Keep focus so the field doesn't flash idle (the / hint) before closing.
               onMouseDown={(event) => event.preventDefault()}
               onClick={closeSearch}

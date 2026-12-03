@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { installTestShortcuts } from "./test/commandContext";
 import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CALENDAR_SCROLL_TOP_KEY, CalendarSidebar, EventViewer, eventCalendarLabel, scheduleRequestFor } from "./CalendarSidebar";
@@ -284,6 +285,7 @@ describe("calendar sidebar", () => {
 
   it("moves the schedule day with - and = shortcuts", async () => {
     const listEvents = vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    installTestShortcuts({ focusedPane: "mail" });
     render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} />);
     await screen.findByRole("complementary", { name: "Schedule" });
     await waitFor(() => expect(dayRequests(listEvents)).toHaveLength(1));

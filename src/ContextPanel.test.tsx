@@ -310,10 +310,11 @@ describe("ContextPanel",()=>{
     vi.mocked(mailClient.getContactProfile).mockResolvedValue(bob);
     vi.mocked(mailClient.contactTimeline).mockResolvedValue([]);
     const file=(index:number)=>({messageId:`m${index}`,threadId:"thread-9",subject:"Report",sentAt:`2026-0${index}-02T15:00:00Z`,attachment:{id:`a${index}`,filename:`Report ${index}.pdf`,mimeType:"application/pdf",size:2048}});
-    vi.mocked(mailClient.contactFiles).mockResolvedValue({files:[6,5,4,3,2,1].map(file),total:6});
+    // DESIGN: 3 rows before Show more; 4 total means 1 extra row, shown directly.
+    vi.mocked(mailClient.contactFiles).mockResolvedValue({files:[4,3,2,1].map(file),total:4});
     renderPanel();
     const files=await screen.findByRole("region",{name:"Files"});
-    expect(files.querySelectorAll(".context-row")).toHaveLength(6);
+    expect(files.querySelectorAll(".context-row")).toHaveLength(4);
     expect(within(files).queryByRole("button",{name:/^Show \d+ more$/})).not.toBeInTheDocument();
   });
 
@@ -383,24 +384,24 @@ describe("ContextPanel",()=>{
 
     const files=await screen.findByRole("region",{name:"Files"});
     expectContextRows(files);
-    // Show email, then the star at the end, both in the one action cell under the date, as on a message's attachments.
-    const reportActions=within(files).getByRole("button",{name:"Star Report 4.pdf"}).closest(".context-row-action")!;
-    expect([...reportActions.querySelectorAll("button")].map((button)=>button.getAttribute("aria-label"))).toEqual(["Show the email with Report 4.pdf","Star Report 4.pdf"]);
+    // DESIGN: 3 rows before Show more — first 3 (7,6,5) visible, 4 hidden. Use Report 5 which is visible.
+    const reportActions=within(files).getByRole("button",{name:"Star Report 5.pdf"}).closest(".context-row-action")!;
+    expect([...reportActions.querySelectorAll("button")].map((button)=>button.getAttribute("aria-label"))).toEqual(["Show the email with Report 5.pdf","Star Report 5.pdf"]);
     // Contact files carry no account; the star names none and the backend uses the message's own.
-    fireEvent.click(within(files).getByRole("button",{name:"Star Report 4.pdf"}));
-    await waitFor(()=>expect(mailClient.setFileStar).toHaveBeenCalledWith(undefined,"m4","a4",true));
-    expect(await within(files).findByRole("button",{name:"Unstar Report 4.pdf"})).toBeInTheDocument();
+    fireEvent.click(within(files).getByRole("button",{name:"Star Report 5.pdf"}));
+    await waitFor(()=>expect(mailClient.setFileStar).toHaveBeenCalledWith(undefined,"m5","a5",true));
+    expect(await within(files).findByRole("button",{name:"Unstar Report 5.pdf"})).toBeInTheDocument();
     // A PDF shows the document icon, not a generic file.
     expect(files.querySelector(".context-row-icon [data-attachment-kind]")).toHaveAttribute("data-attachment-kind","document");
     expect(mailClient.contactFiles).toHaveBeenCalledWith(bob.id,50);
     expect(files).toHaveTextContent("30");
     expect(files).toHaveTextContent("Newest 7 of 30");
     expect(within(files).queryByRole("button",{name:/^Report 1\.pdf/})).not.toBeInTheDocument();
-    fireEvent.click(within(files).getByRole("button",{name:"Show 2 more"}));
+    fireEvent.click(within(files).getByRole("button",{name:"Show 4 more"}));
     fireEvent.click(within(files).getByRole("button",{name:/^Report 1\.pdf/}));
     expect(mailClient.openAttachment).toHaveBeenCalledWith("m1","a1");
-    fireEvent.click(within(files).getByRole("button",{name:"Show the email with Report 4.pdf"}));
-    expect(onShowMessage).toHaveBeenCalledWith("thread-9","m4");
+    fireEvent.click(within(files).getByRole("button",{name:"Show the email with Report 5.pdf"}));
+    expect(onShowMessage).toHaveBeenCalledWith("thread-9","m5");
   });
 
   it("names a person's invitation files by their meeting",async()=>{
@@ -441,17 +442,19 @@ describe("ContextPanel",()=>{
     expect(within(outline).queryByRole("button",{name:/Your replies/})).not.toBeInTheDocument();
     for (const row of outline.querySelectorAll(".context-row")) expect(row.querySelector(".context-row-icon svg.lucide-mail")).not.toBeNull();
     const rows=()=>within(outline).getAllByRole("button",{name:/Message number/});
-    expect(rows().map((row)=>row.textContent)).toEqual([7,6,5,4,3].map(index=>expect.stringContaining(`Message number ${index}`)));
-    fireEvent.click(within(outline).getByRole("button",{name:"Show 3 more"}));
+    // DESIGN: 3 rows before Show more.
+    expect(rows().map((row)=>row.textContent)).toEqual([7,6,5].map(index=>expect.stringContaining(`Message number ${index}`)));
+    fireEvent.click(within(outline).getByRole("button",{name:"Show 5 more"}));
     expect(rows().map((row)=>row.textContent)).toEqual([7,6,5,4,3,2,1,0].map(index=>expect.stringContaining(`Message number ${index}`)));
     expect(rows()[2]).toHaveTextContent(/^You/);
     expect(rows()[3]).toHaveTextContent(/^Bob Lee/);
     expect(rows()[5]).toHaveTextContent(/^You/);
+    expect(rows()[7]).toHaveTextContent(/^Bob Lee/);
     expect(rows()[5]).toHaveTextContent(formatHistoryDate(longDetail.messages[2].sentAt));
     fireEvent.click(rows()[5]);
     expect(onShowMessage).toHaveBeenCalledWith("thread-1","m2");
     fireEvent.click(within(outline).getByRole("button",{name:"Show fewer"}));
-    expect(rows()).toHaveLength(5);
+    expect(rows()).toHaveLength(3);
     cleanup();
 
     renderPanel();

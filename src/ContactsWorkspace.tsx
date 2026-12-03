@@ -136,7 +136,6 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
   // Bulk selection exists only in All Contacts.
   useEffect(()=>{if(view!=="all"){setSelecting(false);setCheckedIds([]);}},[view]);
   const applyBulkFrequency=async(value:string)=>{if(!value||!checkedIds.length)return;const days=value==="off"?null:Number(value);setBusy(true);setError(null);setBulkNotice(null);try{const updated=await mailClient.setKeepInTouch(checkedIds,days);keepInTouchChanged(updated);setBulkNotice(days===null?`Keep in touch turned off for ${updated.length} ${updated.length===1?"contact":"contacts"}`:`${frequencyLabel(days)} for ${updated.length} ${updated.length===1?"contact":"contacts"}`);stopSelecting();if(selectedId&&!updated.some(item=>item.id===selectedId)){const replaced=updated.find(item=>profile?.addresses.some(address=>item.addresses.includes(address)));if(replaced)setSelectedId(replaced.id);}else if(selectedId){const current=updated.find(item=>item.id===selectedId);if(current)setProfile(current);}}catch(reason){setError(errorMessage(reason));}finally{setBusy(false);}};
-  useEffect(()=>{const onKey=(event:KeyboardEvent)=>{if(event.defaultPrevented||event.isComposing||event.key!=="/"||event.metaKey||event.ctrlKey||event.altKey)return;const target=event.target;if(target instanceof HTMLElement&&(target.closest("[data-shortcut-scope=modal], [data-shortcut-scope=palette]")||target.isContentEditable||["INPUT","TEXTAREA","SELECT"].includes(target.tagName)))return;event.preventDefault();searchRef.current?.focus();};window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);},[]);
   useEffect(()=>{if(!selectedId){setProfile(null);setTimeline([]);setTimelineHasMore(false);if(!addingRef.current)setDraft(empty());return;}const preserveSuggestions=preserveSuggestionsForId.current===selectedId;preserveSuggestionsForId.current=null;const preserveDraft=preserveDraftForId.current===selectedId;preserveDraftForId.current=null;let active=true;void Promise.all([mailClient.getContactProfile(selectedId),mailClient.contactTimeline(selectedId,0,20,accountId??undefined)]).then(([item,events])=>{if(!active)return;setProfile(item);setTimeline(events);setTimelineHasMore(events.length===20);if(!preserveDraft){setDraft(item?draftFrom(item):empty());setRevealedFields([]);}setAdding(false);if(!preserveSuggestions){setSuggestions([]);setMoreEmailsAvailable(false);setEmailsReviewed(0);setEnrichNotice(null);}}).catch(reason=>{if(active)setError(errorMessage(reason));});return()=>{active=false;};},[selectedId,accountId,profileRevision]);
   const setField=(field:keyof SaveContactRequest,value:unknown)=>setDraft(current=>({...current,[field]:value}));
   const save=async()=>{setBusy(true);setError(null);try{const saved=await mailClient.saveContactProfile({...draft,addresses:draft.addresses.map(value=>value.trim()).filter(Boolean),links:draft.links.map(value=>value.trim()).filter(Boolean),phone:draft.phone?.trim()||null,birthday:draft.birthday?.trim()||null});setProfile(saved);setDraft({...saved});setSelectedId(saved.id);setAdding(false);onSaved();await load(saved);void loadKeepInTouch();}catch(reason){setError(errorMessage(reason));}finally{setBusy(false);}};
@@ -178,13 +177,6 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
     const unlisten = "__TAURI_INTERNALS__" in window ? listen("system-contacts-changed", refresh) : null;
     return () => { window.removeEventListener("threestrands:system-contacts-changed", refresh); if (unlisten) void unlisten.then(stop => stop()).catch(() => {}); };
   }, [load, unsaved]);
-
-  useWorkspaceCommands({
-    "contacts.search": () => requestAnimationFrame(() => searchRef.current?.focus()),
-    "contacts.new": () => { if (!busy && !unsaved) startNew(); },
-    "contacts.newGroup": () => { if (!busy && !unsaved) startNewGroup(); },
-    "contacts.save": () => { if (!busy && unsaved && view !== "groups") void save(); },
-  });
   const showField=(field:OptionalField)=>adding||revealedFields.includes(field)||optionalFieldHasValue(draft,field)||(!!profile&&optionalFieldHasValue(draftFrom(profile),field));
   const hiddenFields=OPTIONAL_FIELDS.filter(item=>!showField(item.field));
   // Reference material and AI help sit in a rail beside the form, like the
@@ -208,20 +200,27 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
     if(view!=="keepInTouch"||!kitLoaded||adding)return;
     setKitSelectedId(current=>current&&kitProfiles.some(item=>item.id===current)?current:navigableProfiles[0]?.id??null);
   },[view,kitLoaded,kitProfiles,navigableProfiles,adding,setKitSelectedId]);
-  // Arrow-key navigation reads the live list and selection from refs rather
-  // than a captured closure: the listener lives on window, so re-subscribing it
-  // through a passive effect each time the selection settles raced the keydown
-  // under CI timing and moved from a stale (often empty) selection.
+  // Arrow-key navigation is centralized via workspace commands (contacts.next/previous),
+  // not window listeners (DESIGN: central command registry).
   const navigableProfilesRef=useRef(navigableProfiles);navigableProfilesRef.current=navigableProfiles;
   const selectedIdRef=useRef(selectedId);selectedIdRef.current=selectedId;
-  useEffect(()=>{const onKey=(event:KeyboardEvent)=>{if(event.key!=="ArrowDown"&&event.key!=="ArrowUp")return;if(event.metaKey||event.ctrlKey||event.altKey)return;const target=event.target;if(target instanceof HTMLElement&&(target.isContentEditable||["INPUT","TEXTAREA","SELECT"].includes(target.tagName)))return;const items=navigableProfilesRef.current;if(!items.length)return;event.preventDefault();const currentIndex=items.findIndex(item=>item.id===selectedIdRef.current);const nextIndex=event.key==="ArrowDown"?Math.min(items.length-1,currentIndex+1):Math.max(0,currentIndex===-1?0:currentIndex-1);const next=items[nextIndex];if(!next)return;setAdding(false);setSelectedId(next.id);};window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);},[setSelectedId]);
   const visibleGroups=useMemo(()=>filterGroups(groups,needle),[groups,needle]);
   const selectedGroup=groups.find(item=>item.id===selectedGroupId)??null;
   const profileGroups=profile?groupsForContact(groups,profile.id):[];
   const visibleGroupsRef=useRef(visibleGroups);visibleGroupsRef.current=visibleGroups;
   const selectedGroupIdRef=useRef(selectedGroupId);selectedGroupIdRef.current=selectedGroupId;
   const groupsNavActive=view==="groups";
-  useEffect(()=>{if(!groupsNavActive)return;const onKey=(event:KeyboardEvent)=>{if(event.key!=="ArrowDown"&&event.key!=="ArrowUp")return;if(event.metaKey||event.ctrlKey||event.altKey)return;const target=event.target;if(target instanceof HTMLElement&&(target.isContentEditable||["INPUT","TEXTAREA","SELECT"].includes(target.tagName)))return;const items=visibleGroupsRef.current;if(!items.length)return;event.preventDefault();const currentIndex=items.findIndex(item=>item.id===selectedGroupIdRef.current);const nextIndex=event.key==="ArrowDown"?Math.min(items.length-1,currentIndex+1):Math.max(0,currentIndex===-1?0:currentIndex-1);const next=items[nextIndex];if(next)setSelectedGroupId(next.id);};window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);},[groupsNavActive,setSelectedGroupId]);
+  // Helpers for the centralized workspace commands — kept after the memos so the registry sees live lists.
+  const contactsNext=()=>{ if(groupsNavActive){ const items=visibleGroupsRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedGroupIdRef.current); const next=items[Math.min(items.length-1, idx+1)]; if(next) setSelectedGroupId(next.id); } else { const items=navigableProfilesRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedIdRef.current); const next=items[Math.min(items.length-1, idx+1)]; if(next){ setAdding(false); setSelectedId(next.id);} } };
+  const contactsPrevious=()=>{ if(groupsNavActive){ const items=visibleGroupsRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedGroupIdRef.current); const next=items[Math.max(0, idx-1)]; if(next) setSelectedGroupId(next.id); } else { const items=navigableProfilesRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedIdRef.current); const next=items[Math.max(0, idx-1)]; if(next){ setAdding(false); setSelectedId(next.id);} } };
+  useWorkspaceCommands({
+    "contacts.search": () => requestAnimationFrame(() => searchRef.current?.focus()),
+    "contacts.new": () => { if (!busy && !unsaved) startNew(); },
+    "contacts.newGroup": () => { if (!busy && !unsaved) startNewGroup(); },
+    "contacts.save": () => { if (!busy && unsaved && view !== "groups") void save(); },
+    "contacts.next": () => contactsNext(),
+    "contacts.previous": () => contactsPrevious(),
+  });
   const openContact=(id:string)=>{changeView("all");setAdding(false);setAllSelectedId(id);};
   const openGroup=(id:string)=>{changeView("groups");setSelectedGroupId(id);};
   useEffect(()=>{selectedItemRef.current?.scrollIntoView?.({block:"nearest"});},[selectedId]);
@@ -304,7 +303,7 @@ function GrowingTextarea(props:TextareaHTMLAttributes<HTMLTextAreaElement>){
 function ContactEnrichmentCard({contactId,ready,onOpenSettings,suggestions,notice,enriching,emailsReviewed,moreAvailable,onEnrich,onApply,onOpenThread}:{contactId:string|null;ready:boolean;onOpenSettings?():void;suggestions:ContactFieldSuggestion[];notice:{text:string;failed:boolean}|null;enriching:boolean;emailsReviewed:number;moreAvailable:boolean;onEnrich(searchMore:boolean):void;onApply(item:ContactFieldSuggestion):void;onOpenThread(id:string):void}){
   const headingId=useId();
   return <section className="context-section contact-enrichment" aria-labelledby={headingId}>
-    <ContextSectionHeader title="Profile Suggestions" titleId={headingId} icon={<UserRound size={ICON_SIZE.xs}/>} actions={ready?<button type="button" className="btn btn-sm thread-assist-run" disabled={enriching} onClick={()=>onEnrich(false)}>{enriching?<LoaderCircle className="spin" size={ICON_SIZE.xs}/>:<Sparkles size={ICON_SIZE.xs}/>}Enhance With AI</button>:null}/>
+    <ContextSectionHeader title="Profile Suggestions" titleId={headingId} actions={ready?<button type="button" className="btn btn-sm thread-assist-run" disabled={enriching} onClick={()=>onEnrich(false)}>{enriching?<LoaderCircle className="spin" size={ICON_SIZE.xs}/>:<Sparkles size={ICON_SIZE.xs}/>}Enhance With AI</button>:null}/>
     {!ready?<><p className="context-status">Set up an AI provider and API key in AI settings to fill empty fields from your emails.</p>{onOpenSettings?<button type="button" className="btn-link context-link-button" onClick={onOpenSettings}>AI Settings</button>:null}</>:enriching?<p className="context-status">Reading emails…</p>:!notice&&!suggestions.length&&emailsReviewed===0?<p className="context-status">Fill empty fields from your emails with this person. Nothing changes until you use a suggestion.</p>:null}
     <AiCancelButton owner={contactId} command="ai_enrich_contact" />
     {notice?<p className={notice.failed?"context-status contacts-error":"context-status"} role={notice.failed?"alert":"status"}>{notice.text}</p>:null}

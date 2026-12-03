@@ -174,9 +174,11 @@ describe("ContactsWorkspace",()=>{
 
   it("searches sent-to and saved contacts, then saves edited details",async()=>{
     const onSaved=vi.fn();
+    installTestShortcuts({focusedPane:"contacts",focusSearch:()=>runWorkspaceCommand("contacts.search")});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={onSaved}/>);
     await screen.findByDisplayValue("Jane Doe");
     fireEvent.keyDown(window,{key:"/"});
+    await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("textbox",{name:"Search Contacts"})));
     const search=screen.getByRole("textbox",{name:"Search Contacts"});
     expect(document.activeElement).toBe(search);
     fireEvent.change(search,{target:{value:"jane"}});
@@ -517,12 +519,13 @@ describe("ContactsWorkspace",()=>{
     const profileHeading=within(suggestions).getByRole("heading",{name:"Profile Suggestions"});
     const profileGlyph=profileHeading.querySelector(".context-row-glyph");
     expect(profileGlyph).toHaveAttribute("aria-hidden","true");
-    expect(profileGlyph?.querySelector("svg.lucide-user-round")).toBeInTheDocument();
+    // DESIGN: section heading has no icon — glyph column stays empty for label alignment.
+    expect(profileGlyph?.querySelector("svg")).toBeNull();
     expect(within(suggestions).queryByRole("button",{name:"Profile Suggestions"})).not.toBeInTheDocument();
     expect(await within(rail).findByRole("button",{name:/Enhance With AI/})).toBeInTheDocument();
     const recent=await within(rail).findByRole("region",{name:"Recent emails"});
     const caret=within(recent).getByRole("button",{name:"Recent emails"}).querySelector(".context-row-glyph svg");
-    expect(profileGlyph?.querySelector("svg")).toHaveAttribute("width",caret?.getAttribute("width"));
+    expect(caret).not.toBeNull();
     expect(within(recent).getAllByRole("button",{name:/^Subject/})).toHaveLength(8);
     expect(within(recent).queryByRole("button",{name:"Load older emails"})).not.toBeInTheDocument();
     fireEvent.click(within(recent).getByRole("button",{name:"Show 12 more"}));
@@ -944,6 +947,7 @@ describe("ContactsWorkspace",()=>{
   it("moves the selection through the ordered contact list with arrow keys",async()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,favoriteContact,newerContact]);
     vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===favoriteContact.id?favoriteContact:id===newerContact.id?newerContact:jane);
+    installTestShortcuts({focusedPane:"contacts"});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
     await screen.findByDisplayValue("Jane Doe");
 
@@ -1457,6 +1461,7 @@ describe("ContactsWorkspace",()=>{
 
     it("moves between groups with arrow keys",async()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board,{...board,id:"group-family",name:"Family"}]);
+      installTestShortcuts({focusedPane:"contacts"});
       groupsView();
       await screen.findByRole("button",{name:/Board/,pressed:true});
       fireEvent.keyDown(window,{key:"ArrowDown"});

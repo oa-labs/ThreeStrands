@@ -7,7 +7,7 @@ import { changeNoteItem, useNoteChanges } from "./noteMutations";
 import { NoteBacklinks } from "./NoteEntityContext";
 import { readLocalStorage, useLocalStorageState } from "./useLocalStorageState";
 import type { CommandResult } from "./commands";
-import { Check, Circle, CircleCheck, CircleDot, CircleSlash, Clock3, Columns3, List, Mail, Plus, RotateCcw, SquareCheckBig, Target, X } from "lucide-react";
+import { Check, Circle, CircleCheck, CircleDot, CircleSlash, Clock3, Columns3, List, Mail, Plus, RotateCcw, Target, X } from "lucide-react";
 import { MoreActionsMenu } from "./MoreActionsMenu";
 import { useDrawerDismiss } from "./useDrawerDismiss";
 import { Fragment, forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
@@ -787,7 +787,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
           onLeave={() => { setGoalsOpen(false); (selectedTaskId ? taskCards.current.get(selectedTaskId)?.querySelector<HTMLElement>(".task-card-main") : null)?.focus(); }}
         /></div> : null}
         <WorkspaceContextRail label="Task context" onReturn={() => taskCards.current.get(selectedTaskId ?? "")?.querySelector<HTMLElement>(".task-card-main")?.focus()}>
-          <ContextSectionHeader title="Task Details" icon={<SquareCheckBig size={ICON_SIZE.xs} />} />
+          <ContextSectionHeader title="Task Details" />
           {detailTask ? <>
             {detailTask.noteSource ? <>
               <h3>{detailTask.title}</h3>

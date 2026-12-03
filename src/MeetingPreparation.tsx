@@ -1,4 +1,4 @@
-import { CheckSquare, ClipboardCheck, ClipboardList, Handshake, Mail, MessageSquareText, NotebookPen, NotebookText, X } from "lucide-react";
+import { CheckSquare, ClipboardCheck, Handshake, Mail, MessageSquareText, NotebookPen, NotebookText, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Modal } from "./AppChrome";
 import { aiAreaEnabled, readAiFeatures, readAiProvider } from "./aiSettings";
@@ -262,7 +262,6 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
   return <section className="meeting-preparation" aria-label={`Preparation for ${event.title}`} aria-busy={prep.loading}>
     <ContextSectionHeader
       title="Preparation"
-      icon={<ClipboardList size={ICON_SIZE.xs} />}
       actions={<button type="button" className="btn-icon btn-icon-sm" aria-label="Close Preparation" title="Close preparation" onClick={onClose}><X size={ICON_SIZE.sm} aria-hidden="true" /></button>}
     />
     <div className="meeting-prep-summary">

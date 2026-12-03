@@ -141,9 +141,9 @@ describe("CalendarWeekView", () => {
     fireEvent.click(await within(agenda).findByRole("button", { name: /Project review/ }));
     const details = await screen.findByRole("region", { name: "Project review details" });
     expect(details).toHaveFocus();
-    // The heading's glyph column holds an icon, so the label lines up with the rows below.
+    // DESIGN: section headings have no icon — glyph column stays empty for label alignment.
     const heading = screen.getByRole("heading", { name: "Event details" });
-    expect(heading.querySelector(".context-row-glyph svg")).not.toBeNull();
+    expect(heading.querySelector(".context-row-glyph svg")).toBeNull();
     expect(screen.queryByRole("region", { name: "Today's agenda" })).not.toBeInTheDocument();
     expect(container.querySelector(".calendar-week-scroll")?.scrollTop).toBeGreaterThan(0);
     fireEvent.click(within(details).getByRole("button", { name: "Close Event Details" }));
@@ -412,6 +412,7 @@ describe("CalendarWeekView", () => {
   });
 
   it("navigates weeks with - and = and returns with Today", async () => {
+    installTestShortcuts({ focusedPane: "calendar", calendarWeekActive: true });
     renderWeek();
     await screen.findByText("Sun 20");
 
@@ -438,6 +439,7 @@ describe("CalendarWeekView", () => {
   });
 
   it("navigates weeks with Tab and Shift+Tab unless a control has focus", async () => {
+    installTestShortcuts({ focusedPane: "calendar", calendarWeekActive: true });
     renderWeek();
     await screen.findByText("Sun 20");
 
@@ -477,6 +479,7 @@ describe("CalendarWeekView", () => {
   });
 
   it("ignores week navigation keys while typing in a field", async () => {
+    installTestShortcuts({ focusedPane: "calendar", calendarWeekActive: true });
     renderWeek();
     await screen.findByText("Sun 20");
     const input = document.createElement("input");
