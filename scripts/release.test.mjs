@@ -801,6 +801,20 @@ if (input.includes("ENCODED")) { fail("connect", 255); fail("job", 3); }`,
     // Only the macOS builds move; the other jobs stay on GitHub's runners.
     assert.equal(workflow.match(/vars\.MACOS_RELEASE_RUNNER/g)?.length, 2);
   });
+
+  it("sets up CMake before testing or packaging either macOS target", async () => {
+    const steps = jobSteps(job(await readWorkflow("release.yml"), "macos") ?? "");
+    const setup = findStep(steps, "Set up CMake for Whisper");
+    assert.ok(setup, "Whisper needs CMake on every macOS release runner");
+    assert.equal(value(setup, "if"), undefined);
+    for (const name of ["Run Rust tests", "Build, sign, and notarize macOS installer"]) {
+      const step = findStep(steps, name);
+      assert.ok(step, `Missing ${name} step`);
+      assert.ok(steps.indexOf(setup) < steps.indexOf(step));
+    }
+    assert.match(setup, /brew install cmake/);
+    assert.match(setup, />> "\$GITHUB_PATH"/);
+  });
 });
 
 describe("marketing site refresh", () => {
