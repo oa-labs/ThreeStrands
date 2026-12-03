@@ -12,19 +12,19 @@
 //!   the `regenerate` helper below rewrites them, and should be run only
 //!   for a deliberate, versioned change to the derivation (explained in the
 //!   same commit).
-//! - `sealed_box_v1.hex` is one `seal_to_x25519` output for
+//! - `sealed_box_v1.hex` is one version-1 `seal_to_x25519` output for
 //!   [`SEALED_PLAINTEXT`] addressed to [`RECIPIENT_SECRET`]'s public key.
-//!   Sealing is randomized (fresh ephemeral key and nonce per call), so this
-//!   file was generated once and frozen; it has no regenerate helper. The
-//!   test only opens the frozen bytes, which pins the wire layout
-//!   (`ephemeral_public(32) || nonce(24) || ciphertext_and_tag`), the HKDF
-//!   domain and key binding, and the AEAD construction: an epoch key sealed
-//!   by an older build must stay openable by every later build.
+//!   The version-1 box is retired: the hybrid box superseded it, so the
+//!   frozen bytes are now a refusal test. They must decode to `None` under
+//!   the version-2 `try_open_sealed_box` — per the protocol-5 reset, no
+//!   X25519-only box is ever opened. The file stays checked in so the
+//!   refusal itself is pinned.
 
 use threestrands_sync_envelope::{
-    check_recovery_phrase, recovery_ed25519_signing_key, recovery_phrase_from_seed,
-    recovery_seed_from_phrase, recovery_x25519_secret, seal_to_x25519, try_open_sealed_box,
-    X25519PublicKey, X25519StaticSecret, RECOVERY_PHRASE_WORDS, RECOVERY_SEED_LEN,
+    check_recovery_phrase, mlkem_encapsulation_key_from_seed, recovery_ed25519_signing_key,
+    recovery_mlkem_seed, recovery_phrase_from_seed, recovery_seed_from_phrase,
+    recovery_x25519_secret, seal_to_recipient, try_open_sealed_box, KemRecipient, X25519PublicKey,
+    X25519StaticSecret, RECOVERY_PHRASE_WORDS, RECOVERY_SEED_LEN,
 };
 
 const GOLDEN_PHRASE: &str = include_str!("vectors/recovery_phrase_v1.txt");
@@ -36,6 +36,9 @@ const RECOVERY_SEED: [u8; RECOVERY_SEED_LEN] = [
     0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f,
     0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f,
 ];
+
+/// Synthetic ML-KEM seed for the hybrid fresh-seal test above.
+const RECIPIENT_MLKEM_SEED: [u8; 64] = [0xa1; 64];
 
 /// Synthetic sealed-box recipient static secret: the bytes `0x80..=0x9f`.
 const RECIPIENT_SECRET: [u8; 32] = [
@@ -99,17 +102,25 @@ fn the_frozen_phrase_derives_the_frozen_recovery_public_keys() {
     );
 }
 
+/// The version-1 box is retired: under the hybrid box it must decode to
+/// `None`, never to the plaintext it once opened to. The frozen length
+/// still pins the retired wire layout (`epk || nonce || ct || tag`).
 #[test]
-fn the_frozen_sealed_box_opens_to_the_frozen_plaintext() {
+fn the_frozen_version_one_box_is_refused() {
     let sealed = hex_decode(GOLDEN_SEALED_BOX_HEX);
     assert_eq!(
         sealed.len(),
         SEALED_BOX_HEADER_LEN + SEALED_PLAINTEXT.len() + 16,
-        "layout: epk || nonce || ct || tag"
+        "retired layout: epk || nonce || ct || tag"
     );
     assert_eq!(
-        try_open_sealed_box(&RECIPIENT_SECRET, &sealed).as_deref(),
-        Some(SEALED_PLAINTEXT)
+        try_open_sealed_box(
+            &RECIPIENT_SECRET,
+            &recovery_mlkem_seed(&RECOVERY_SEED),
+            &sealed
+        ),
+        None,
+        "a version-1 box is refused under version 2, even by its recipient"
     );
 }
 
@@ -119,18 +130,20 @@ fn the_frozen_sealed_box_opens_to_the_frozen_plaintext() {
 #[test]
 fn the_frozen_sealed_box_refuses_tampering_and_the_wrong_recipient() {
     let sealed = hex_decode(GOLDEN_SEALED_BOX_HEX);
-    // One byte in each region: ephemeral public key, nonce, ciphertext, tag.
+    let mlkem_seed = recovery_mlkem_seed(&RECOVERY_SEED);
+    // One byte in each region of the retired layout: ephemeral public key,
+    // nonce, ciphertext, tag. Every variant is refused the same way.
     for index in [0, 32, SEALED_BOX_HEADER_LEN, sealed.len() - 1] {
         let mut tampered = sealed.clone();
         tampered[index] ^= 0x01;
         assert_eq!(
-            try_open_sealed_box(&RECIPIENT_SECRET, &tampered),
+            try_open_sealed_box(&RECIPIENT_SECRET, &mlkem_seed, &tampered),
             None,
             "byte {index} was tampered"
         );
     }
     assert_eq!(
-        try_open_sealed_box(&RECIPIENT_SECRET, &sealed[..sealed.len() - 1]),
+        try_open_sealed_box(&RECIPIENT_SECRET, &mlkem_seed, &sealed[..sealed.len() - 1]),
         None
     );
 
@@ -138,21 +151,26 @@ fn the_frozen_sealed_box_refuses_tampering_and_the_wrong_recipient() {
     // 0 there yields the same scalar.
     let mut wrong_secret = RECIPIENT_SECRET;
     wrong_secret[1] ^= 0x01;
-    assert_eq!(try_open_sealed_box(&wrong_secret, &sealed), None);
+    assert_eq!(
+        try_open_sealed_box(&wrong_secret, &mlkem_seed, &sealed),
+        None
+    );
 }
 
-/// A fresh seal to the same recipient still opens (so the frozen box is a
-/// real `seal_to_x25519` output shape, not a one-off), and differs from the
-/// frozen bytes because sealing is randomized.
+/// A fresh hybrid seal to the same arrangement of recipient keys still
+/// opens, and differs from the frozen bytes because sealing is randomized
+/// and the wire format changed.
 #[test]
-fn a_fresh_seal_opens_but_never_reproduces_the_frozen_bytes() {
-    let recipient_public =
-        X25519PublicKey::from(&X25519StaticSecret::from(RECIPIENT_SECRET)).to_bytes();
-    let fresh = seal_to_x25519(&recipient_public, SEALED_PLAINTEXT);
-    assert_eq!(fresh.len(), hex_decode(GOLDEN_SEALED_BOX_HEX).len());
+fn a_fresh_hybrid_seal_opens_but_never_reproduces_the_frozen_bytes() {
+    let recipient = KemRecipient::new(
+        X25519PublicKey::from(&X25519StaticSecret::from(RECIPIENT_SECRET)).to_bytes(),
+        mlkem_encapsulation_key_from_seed(&RECIPIENT_MLKEM_SEED),
+    );
+    let fresh = seal_to_recipient(&recipient, SEALED_PLAINTEXT);
+    assert_eq!(fresh[0], 0x02, "v2 boxes start with the version byte");
     assert_ne!(hex_encode(&fresh), GOLDEN_SEALED_BOX_HEX.trim());
     assert_eq!(
-        try_open_sealed_box(&RECIPIENT_SECRET, &fresh).as_deref(),
+        try_open_sealed_box(&RECIPIENT_SECRET, &RECIPIENT_MLKEM_SEED, &fresh).as_deref(),
         Some(SEALED_PLAINTEXT)
     );
 }

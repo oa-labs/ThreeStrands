@@ -3,8 +3,8 @@
 //! public — canonical DAG-CBOR, content-addressed, published and fetched
 //! through the same [`crate`]-external object store as everything else. No
 //! sync secret rides in cleartext: an epoch key only ever crosses this
-//! layer as an anonymous [`crate::crypto::seal_to_x25519`] stanza that only
-//! the intended recipient's static X25519 secret can open.
+//! layer as an anonymous [`crate::crypto::seal_to_recipient`] stanza that only
+//! the intended recipient's static X25519 secret and ML-KEM seed can open.
 
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
