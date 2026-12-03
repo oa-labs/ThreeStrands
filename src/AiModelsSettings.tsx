@@ -351,6 +351,16 @@ export function AiModelsSettings({
             ))}
           </div>
 
+          <h3>Commitment Verification</h3>
+          <div className="settings-toggle-list">
+            <SettingsToggle
+              label="Verify commitments with AI"
+              description="Uses your fast model to confirm potential commitments in recent sent mail before showing them in Today, and casts a wider net to catch promises phrased in more ways. Each candidate message is checked once."
+              checked={features.commitmentVerification}
+              onChange={(value) => updateFeatures((current) => ({ ...current, commitmentVerification: value }))}
+            />
+          </div>
+
           <p className="settings-hint">Test Connection also uses the daily spending limit. With a limit enabled, enter prices for the selected model below first.</p>
           <AiRequestControls showBudget={true} showActivity={false} />
           <AiUsageSummary

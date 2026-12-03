@@ -29,6 +29,7 @@ const FEATURE_LABELS: Record<string, string> = {
   meeting_prep: "Meeting Agenda",
   meeting_recap: "Meeting Recap",
   cloud_transcription: "Cloud Transcription",
+  commitment_verification: "Commitment Verification",
   connection: "Test Connection",
 };
 

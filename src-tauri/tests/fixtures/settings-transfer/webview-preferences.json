@@ -25,7 +25,8 @@
     "proactiveBriefs": true,
     "proactiveKnownSendersOnly": true,
     "threadChat": true,
-    "meetingAssistance": true
+    "meetingAssistance": true,
+    "commitmentVerification": true
   },
   "availabilityPreferences": {
     "timeZone": "America/New_York",

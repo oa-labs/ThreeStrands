@@ -10,6 +10,7 @@ import type { Notice } from "./useNotice";
 import { isWorkingLocation } from "./WorkingLocation";
 import { CalendarAgenda } from "./CalendarAgenda";
 import { ContextSection } from "./ContextSections";
+import { readAiFeatures, readAiProvider, readAiRequestConfig } from "./aiSettings";
 import { mailClient } from "./data/client";
 import type { Account, CalendarAccount, CalendarOption, CommitmentReply, ContactProfile, DailyPlanItem, OpenPromise, PlanCandidate as SourceCandidate, PlanSourceKind, ScheduleEvent, ThreadTask, TodayMail } from "./domain";
 import { agendaEventsFor, formatClockTime, isDeclined, isPastEvent } from "./agendaEvents";
@@ -214,6 +215,17 @@ function TodayLayout({
   const [dismissed, setDismissed] = useState(readDismissedPromises);
   const [inboxFilter, setInboxFilter] = useState(readInboxFilter);
   const [replyCandidates, setReplyCandidates] = useState<{ accountId: string | null; cachedAi: boolean; rows: CommitmentReply[]; error: string | null } | null>(null);
+  const loadOpenPromises = useCallback(async (targetAccountId: string | undefined): Promise<OpenPromise[]> => {
+    if (readAiFeatures().commitmentVerification && readAiProvider() !== "none") {
+      try {
+        const config = readAiRequestConfig("verifying commitments", "commitmentVerification");
+        return await mailClient.verifyOpenPromises(targetAccountId, config);
+      } catch (reason) {
+        logBackgroundFailure("Commitment verification")(reason);
+      }
+    }
+    return mailClient.listOpenPromises(targetAccountId);
+  }, []);
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
     setLoadingSources(true);
@@ -221,7 +233,7 @@ function TodayLayout({
       mailClient.listTodayMail(accountId ?? undefined),
       mailClient.listTasks(accountId ?? undefined),
       mailClient.listKeepInTouch(),
-      mailClient.listOpenPromises(accountId ?? undefined),
+      loadOpenPromises(accountId ?? undefined),
     ]);
     if (version !== loadVersion.current || accountRef.current !== accountId) return;
     setLoadingSources(false);
@@ -241,7 +253,7 @@ function TodayLayout({
     if (promiseResult.status === "fulfilled") setPromises(promiseResult.value);
     const failed = results.find((result) => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
-  }, [accountId]);
+  }, [accountId, loadOpenPromises]);
   const cancelLoads = useCallback(() => { loadVersion.current++; }, []);
   useEffect(() => {
     void load().catch(logBackgroundFailure("Today refresh"));

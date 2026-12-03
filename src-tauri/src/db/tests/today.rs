@@ -842,3 +842,108 @@ fn commitments_use_cached_ai_only_for_the_current_message_and_when_enabled() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn widened_candidates_cache_verdicts_by_prompt_version_and_filter_verified_promises() {
+    let database = database();
+    clear_seed_threads(&database);
+    database
+        .upsert_thread(
+            ME,
+            &[sent(
+                "zoom-msg",
+                "zoom",
+                "2026-10-22T10:00:00Z",
+                &["celia@example.org"],
+                "Celia, thanks for setting these up. While I seriously dislike Zoom, I will live with this set up.",
+            )],
+        )
+        .unwrap();
+    database
+        .upsert_thread(
+            ME,
+            &[sent(
+                "mig-msg",
+                "migration",
+                "2026-10-23T10:00:00Z",
+                &["bob@example.org"],
+                "I'll handle the migration tomorrow.",
+            )],
+        )
+        .unwrap();
+
+    // Narrow mode catches the Zoom false positive ("set") and misses "handle".
+    let narrow = database.list_open_promises(Some(ME), SINCE).unwrap();
+    assert_eq!(
+        narrow
+            .iter()
+            .map(|p| p.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["zoom-msg"]
+    );
+
+    // Widened unverified mode surfaces both candidates, newest first.
+    let unverified = database
+        .list_unverified_promise_candidates(Some(ME), SINCE, 1, 20)
+        .unwrap();
+    assert_eq!(
+        unverified
+            .iter()
+            .map(|c| c.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["mig-msg", "zoom-msg"]
+    );
+    assert!(database
+        .list_verified_open_promises(Some(ME), SINCE, 1)
+        .unwrap()
+        .is_empty());
+
+    // Saving verdicts hides both from unverified queue and exposes only confirmed commitments.
+    database
+        .save_promise_verifications(
+            &[("mig-msg".into(), true), ("zoom-msg".into(), false)],
+            1,
+            "fast-model",
+            "2026-10-23T10:05:00Z",
+        )
+        .unwrap();
+    assert!(database
+        .list_unverified_promise_candidates(Some(ME), SINCE, 1, 20)
+        .unwrap()
+        .is_empty());
+
+    let verified = database
+        .list_verified_open_promises(Some(ME), SINCE, 1)
+        .unwrap();
+    assert_eq!(
+        verified
+            .iter()
+            .map(|p| p.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["mig-msg"]
+    );
+    assert_eq!(verified[0].excerpt, "I'll handle the migration tomorrow");
+
+    // Bumping prompt_version re-queues candidates for verification.
+    assert_eq!(
+        database
+            .list_unverified_promise_candidates(Some(ME), SINCE, 2, 20)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(database
+        .list_verified_open_promises(Some(ME), SINCE, 2)
+        .unwrap()
+        .is_empty());
+
+    // Narrow heuristic mode remains unaffected by stored AI verdicts.
+    let narrow_after = database.list_open_promises(Some(ME), SINCE).unwrap();
+    assert_eq!(
+        narrow_after
+            .iter()
+            .map(|p| p.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["zoom-msg"]
+    );
+}

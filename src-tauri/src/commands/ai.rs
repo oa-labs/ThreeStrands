@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use crate::models::{
     ActionAnalysis, ActionProposal, AiActivity, AiUsageDay, ChatAttachmentRef,
-    ChatAttachmentSource, ChatSource, ReplyAssistContext, ReplyAssistResult, SummaryResult,
-    ThreadBriefResult, ThreadChatReply, ThreadChatRequest, ThreadDetail, ThreadTask,
+    ChatAttachmentSource, ChatSource, OpenPromise, ReplyAssistContext, ReplyAssistResult,
+    SummaryResult, ThreadBriefResult, ThreadChatReply, ThreadChatRequest, ThreadDetail, ThreadTask,
 };
 use chrono::Utc;
 use tauri::State;
@@ -1739,4 +1739,99 @@ pub(crate) fn cancel_ai_request(request_id: String) -> AppResult<()> {
 #[tauri::command(async)]
 pub(crate) fn recover_ai_requests() -> AppResult<()> {
     ai::requests::RUNTIME.recover().map_err(AppError::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub(crate) async fn ai_verify_commitments(
+    account_id: Option<String>,
+    provider: ai::AiProvider,
+    model: String,
+    endpoint: Option<String>,
+    custom_endpoint_id: Option<String>,
+    reasoning: Option<ai::Reasoning>,
+    state: State<'_, AppState>,
+    control: Option<ai::requests::RequestControl>,
+) -> AppResult<Vec<OpenPromise>> {
+    let since =
+        (Utc::now() - chrono::Duration::days(crate::db::PROMISE_LOOKBACK_DAYS)).to_rfc3339();
+    let prompt_version = ai::manifest::Feature::CommitmentVerification.prompt_version();
+
+    let database = state.database.clone();
+    let account_for_candidates = account_id.clone();
+    let since_for_candidates = since.clone();
+    let unverified = run_database_task(move || {
+        database.list_unverified_promise_candidates(
+            account_for_candidates.as_deref(),
+            &since_for_candidates,
+            prompt_version,
+            ai::commitment::MAX_BATCH_CANDIDATES,
+        )
+    })
+    .await?;
+
+    if !unverified.is_empty() {
+        let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
+            .ok_or_else(|| "No AI API key configured".to_string())?;
+        let mut account_ids: Vec<String> = Vec::new();
+        for candidate in &unverified {
+            if !account_ids.contains(&candidate.account_id) {
+                account_ids.push(candidate.account_id.clone());
+            }
+        }
+        let inputs: Vec<ai::commitment::CommitmentCandidateInput> = unverified
+            .iter()
+            .map(|candidate| ai::commitment::CommitmentCandidateInput {
+                message_id: candidate.message_id.clone(),
+                subject: candidate.subject.clone(),
+                candidate_sentence: candidate.candidate_sentence.clone(),
+                context: candidate.context.clone(),
+            })
+            .collect();
+        let mut purpose = ai::RequestPurpose::new("commitment_verification");
+        purpose.control = control;
+        purpose.scope = ai::manifest::SourceScope {
+            account_ids,
+            record_id: None,
+            revision: None,
+        };
+        purpose.message_count = Some(ai::sent_message_count(inputs.len()));
+        let verdicts = ai::with_purpose(
+            purpose,
+            ai::commitment::verify(
+                &inputs,
+                provider,
+                &model,
+                endpoint.as_deref(),
+                reasoning.unwrap_or_default(),
+                &api_key,
+            ),
+        )
+        .await
+        .map_err(AppError::from)?;
+        if !verdicts.is_empty() {
+            let pairs: Vec<(String, bool)> = verdicts
+                .into_iter()
+                .map(|verdict| (verdict.message_id, verdict.is_commitment))
+                .collect();
+            let verified_at = Utc::now().to_rfc3339();
+            let database = state.database.clone();
+            let model_name = model.clone();
+            run_database_task(move || {
+                database.save_promise_verifications(
+                    &pairs,
+                    prompt_version,
+                    &model_name,
+                    &verified_at,
+                )
+            })
+            .await?;
+        }
+    }
+
+    let database = state.database.clone();
+    run_database_task(move || {
+        database.list_verified_open_promises(account_id.as_deref(), &since, prompt_version)
+    })
+    .await
 }

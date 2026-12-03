@@ -92,6 +92,7 @@ const MIGRATIONS: &[Migration] = &[
     (143, to_v143),
     (144, to_v144),
     (145, to_v145),
+    (146, to_v146),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1637,6 +1638,21 @@ fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
     crate::db::notes::rebuild_search_index(tx).map_err(error)
 }
 
+/// Caches AI commitment-verification verdicts per sent message so each
+/// candidate is classified at most once per prompt version.
+fn to_v146(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS promise_verifications (
+             message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+             is_commitment INTEGER NOT NULL CHECK (is_commitment IN (0, 1)),
+             prompt_version INTEGER NOT NULL,
+             model TEXT NOT NULL,
+             verified_at TEXT NOT NULL
+         );",
+    )
+    .map_err(error)
+}
+
 fn to_v145(tx: &rusqlite::Transaction) -> Result<(), String> {
     // Replicated-sync protocol version 5: epoch keys are wrapped with a
     // hybrid X25519 + ML-KEM-768 sealed box, and every enrollment object
@@ -3018,6 +3034,7 @@ mod tests {
         "index:outbox_due",
         "index:outbox_scheduled",
         "index:messages_sender_email",
+        "table:promise_verifications",
     ];
 
     #[test]
@@ -5248,5 +5265,65 @@ mod tests {
             plan.contains("messages_sender_email"),
             "expected messages_sender_email index in query plan, got: {plan}"
         );
+    }
+
+    #[test]
+    fn v146_creates_promise_verifications_table() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(crate::schema::INITIAL_SCHEMA)
+            .unwrap();
+        {
+            let tx = connection.transaction().unwrap();
+            for &(version, step) in super::MIGRATIONS {
+                if version < 146 {
+                    step(&tx).unwrap();
+                }
+            }
+            tx.pragma_update(None, "user_version", 145).unwrap();
+            tx.commit().unwrap();
+        }
+
+        super::migrate(&mut connection).unwrap();
+
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'promise_verifications')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(exists);
+
+        connection
+            .execute(
+                "INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, account_id)
+                 VALUES ('t1', 'p1', 'Hello', '', '[]', '2026-10-01T00:00:00Z', 'you@example.com')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO messages(id, thread_id, sender, recipients_json, sent_at, body_html, body_text)
+                 VALUES ('m1', 't1', 'you@example.com', '[]', '2026-10-01T00:00:00Z', '', '')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO promise_verifications(message_id, is_commitment, prompt_version, model, verified_at)
+                 VALUES ('m1', 1, 1, 'gpt-4o-mini', '2026-10-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute("DELETE FROM messages WHERE id = 'm1'", [])
+            .unwrap();
+        let remaining: i64 = connection
+            .query_row("SELECT COUNT(*) FROM promise_verifications", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
     }
 }

@@ -399,6 +399,9 @@ async fn execute(case: &Case, provider: AiProvider, options: &Options) -> Result
         Feature::NoteCleanup => {
             Err("Note formatting does not use offline replay evaluations".into())
         }
+        Feature::CommitmentVerification => {
+            Err("Commitment verification does not use offline replay evaluations yet".into())
+        }
         Feature::MeetingRecap => Err("Meeting recaps do not use quality evaluations yet".into()),
         Feature::CloudTranscription => {
             Err("Cloud transcription does not use offline replay evaluations".into())

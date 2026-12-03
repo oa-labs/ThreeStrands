@@ -61,6 +61,8 @@ export type AiFeatureFlags = {
   threadChat: boolean;
   /** On-demand meeting preparation agenda synthesis in Notes and Calendar. */
   meetingAssistance: boolean;
+  /** Optional Stage 2 AI confirmation for sent-mail commitments in Today. */
+  commitmentVerification: boolean;
 };
 
 export const AI_PROVIDER_OPTIONS: { value: AiProvider; label: string }[] =
@@ -80,6 +82,7 @@ export const DEFAULT_AI_FEATURES: AiFeatureFlags = {
   proactiveKnownSendersOnly: false,
   threadChat: true,
   meetingAssistance: false,
+  commitmentVerification: false,
 };
 
 /**
@@ -166,7 +169,7 @@ export type AiRequestConfig = {
 export type AiReasoning = "default" | "off";
 
 /** The AI work the app sends to a provider, each served by one model tier. */
-export type AiModelUse = "summary" | "replyDraft" | "draftReview" | "contactEnrichment" | "actionExtraction" | "brief" | "threadChat" | "findTimes" | "meetingPrep" | "meetingRecap" | "noteCleanup" | "emailNoteDraft";
+export type AiModelUse = "summary" | "replyDraft" | "draftReview" | "contactEnrichment" | "actionExtraction" | "brief" | "threadChat" | "findTimes" | "meetingPrep" | "meetingRecap" | "noteCleanup" | "emailNoteDraft" | "commitmentVerification";
 
 /**
  * Which model serves each use. Reading and copying (summaries, reply drafts,
@@ -188,6 +191,7 @@ export const AI_MODEL_TIERS: Record<AiModelUse, "fast" | "reasoning"> = {
   meetingRecap: "reasoning",
   noteCleanup: "fast",
   emailNoteDraft: "fast",
+  commitmentVerification: "fast",
 };
 
 /**
@@ -410,6 +414,7 @@ export function readAiFeatures(): AiFeatureFlags {
         proactiveKnownSendersOnly: saved.proactiveKnownSendersOnly === true,
         threadChat: saved.threadChat === true,
         meetingAssistance: saved.meetingAssistance === true,
+        commitmentVerification: saved.commitmentVerification === true,
       };
     }
   } catch {

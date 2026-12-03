@@ -126,13 +126,14 @@ describe("AI provider preferences", () => {
       meetingRecap: "reasoning",
       noteCleanup: "fast",
       emailNoteDraft: "fast",
+      commitmentVerification: "fast",
     });
     saveAiProvider("fireworks");
     saveAiModel("example/reasoning");
     saveAiFastModel("  example/fast  ");
     const modelFor = (use: keyof typeof AI_MODEL_TIERS) => readAiRequestConfig("testing", use).model;
-    expect(["summary", "replyDraft", "contactEnrichment", "noteCleanup", "emailNoteDraft"].map((use) => modelFor(use as keyof typeof AI_MODEL_TIERS)))
-      .toEqual(Array(5).fill("example/fast"));
+    expect(["summary", "replyDraft", "contactEnrichment", "noteCleanup", "emailNoteDraft", "commitmentVerification"].map((use) => modelFor(use as keyof typeof AI_MODEL_TIERS)))
+      .toEqual(Array(6).fill("example/fast"));
     expect(["actionExtraction", "brief", "threadChat", "draftReview"].map((use) => modelFor(use as keyof typeof AI_MODEL_TIERS)))
       .toEqual(["example/reasoning", "example/reasoning", "example/reasoning", "example/reasoning"]);
   });
@@ -141,15 +142,15 @@ describe("AI provider preferences", () => {
     saveAiProvider("fireworks");
     saveAiModel("example/reasoning");
     const reasoningFor = (use: keyof typeof AI_MODEL_TIERS) => readAiRequestConfig("testing", use).reasoning;
-    const fastUses = ["summary", "replyDraft", "contactEnrichment", "noteCleanup", "emailNoteDraft"] as const;
+    const fastUses = ["summary", "replyDraft", "contactEnrichment", "noteCleanup", "emailNoteDraft", "commitmentVerification"] as const;
     const reasoningUses = ["actionExtraction", "brief", "threadChat", "draftReview"] as const;
 
-    expect([...fastUses, ...reasoningUses].map(reasoningFor)).toEqual(Array(9).fill("default"));
+    expect([...fastUses, ...reasoningUses].map(reasoningFor)).toEqual(Array(10).fill("default"));
     saveAiFastModel("example/fast");
-    expect(fastUses.map(reasoningFor)).toEqual(Array(5).fill("off"));
+    expect(fastUses.map(reasoningFor)).toEqual(Array(6).fill("off"));
     expect(reasoningUses.map(reasoningFor)).toEqual(["default", "default", "default", "default"]);
     saveAiFastModel("  ");
-    expect(fastUses.map(reasoningFor)).toEqual(Array(5).fill("default"));
+    expect(fastUses.map(reasoningFor)).toEqual(Array(6).fill("default"));
   });
 
   it("uses the main model for every feature while the fast model is blank", () => {
@@ -173,7 +174,7 @@ describe("AI provider preferences", () => {
     expect(readAiFeatures()).toEqual(DEFAULT_AI_FEATURES);
     expect(DEFAULT_AI_FEATURES).toMatchObject({
       draftAssist: true, summarize: true, actionExtraction: true, threadChat: true, contactEnrichment: true,
-      proactiveBriefs: false, proactiveKnownSendersOnly: false, meetingAssistance: false,
+      proactiveBriefs: false, proactiveKnownSendersOnly: false, meetingAssistance: false, commitmentVerification: false,
     });
   });
 
@@ -185,7 +186,7 @@ describe("AI provider preferences", () => {
     };
     localStorage.setItem("threestrands.settings.ai.features", JSON.stringify(legacy));
     const features = readAiFeatures();
-    expect(features).toEqual({ ...legacy, meetingAssistance: false });
+    expect(features).toEqual({ ...legacy, meetingAssistance: false, commitmentVerification: false });
     expect(aiAreaEnabled(features, "reading")).toBe(true);
     expect(aiAreaEnabled(features, "writing")).toBe(false);
     expect(aiAreaEnabled(features, "meetings")).toBe(false);

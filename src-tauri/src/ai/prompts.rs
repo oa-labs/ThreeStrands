@@ -264,6 +264,11 @@ mod tests {
                 crate::agents::analyzer::STALE_READS_DIGEST_SYSTEM_PROMPT.to_string(),
                 false,
             ),
+            (
+                "commitment_verification",
+                crate::ai::commitment::SYSTEM_PROMPT.to_string(),
+                false,
+            ),
         ];
 
         for (name, prompt, has_user_steering) in all_prompts {

@@ -3,6 +3,7 @@
 
 mod brief;
 mod chat;
+pub(crate) mod commitment;
 mod compose;
 mod contact;
 mod context;
@@ -181,6 +182,9 @@ mod tests {
             recap["properties"]["actions"]["items"]["properties"]["owner"]["enum"],
             json!(["you", "attendee", "unclear"])
         );
+
+        let commitment = crate::ai::commitment::output_schema().schema;
+        assert_strict(&commitment);
     }
 
     fn reply_context(subject: String, messages: Vec<ThreadMessageInput>) -> ReplyAssistContext {

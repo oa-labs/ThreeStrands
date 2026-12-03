@@ -9,6 +9,7 @@ import { refreshSyncedData } from "./refreshSyncedData";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearScheduleCache } from "./calendarScheduleCache";
+import { DEFAULT_AI_FEATURES, saveAiFastModel, saveAiFeatures, saveAiModel, saveAiProvider } from "./aiSettings";
 import { mailClient } from "./data/client";
 import type { PlanCandidate as SourceCandidate, PlanSourceKind, PlanSourcePage } from "./domain";
 import type { Account, CalendarAccount, CalendarOption, ContactProfile, DailyPlan, DailyPlanItem, Note, OpenPromise, ScheduleEvent, ThreadTask, TodayMail } from "./domain";
@@ -125,6 +126,7 @@ describe("TodayWorkspace", () => {
     vi.spyOn(mailClient, "listNoteTasks").mockResolvedValue([]);
     vi.spyOn(mailClient, "listKeepInTouch").mockResolvedValue([]);
     vi.spyOn(mailClient, "listOpenPromises").mockResolvedValue([]);
+    vi.spyOn(mailClient, "verifyOpenPromises").mockResolvedValue([]);
     vi.spyOn(mailClient, "listCommitmentReplies").mockResolvedValue([]);
     vi.spyOn(mailClient, "listSentBetween").mockResolvedValue([]);
     vi.spyOn(mailClient, "listNotesDoneBetween").mockResolvedValue([]);
@@ -759,7 +761,43 @@ describe("TodayWorkspace", () => {
       renderToday();
       chooseSource("You Said You Would");
       await waitFor(() => expect(mailClient.listOpenPromises).toHaveBeenCalled());
+      expect(mailClient.verifyOpenPromises).not.toHaveBeenCalled();
       expect(screen.queryByRole("region", { name: "You said you would" })).not.toBeInTheDocument();
+    });
+
+    it("uses verifyOpenPromises with the fast model when AI commitment verification is enabled", async () => {
+      saveAiProvider("openai");
+      saveAiModel("gpt-4o");
+      saveAiFastModel("gpt-4o-mini");
+      saveAiFeatures({ ...DEFAULT_AI_FEATURES, commitmentVerification: true });
+      vi.mocked(mailClient.verifyOpenPromises).mockResolvedValue([
+        promise("verified-1", { excerpt: "I'll handle the migration tomorrow" }),
+      ]);
+      renderToday();
+      chooseSource("You Said You Would");
+
+      expect(await screen.findByText("I'll handle the migration tomorrow")).toBeInTheDocument();
+      expect(mailClient.verifyOpenPromises).toHaveBeenCalledWith("you@example.com", {
+        provider: "openai",
+        model: "gpt-4o-mini",
+        endpoint: null,
+        reasoning: "off",
+      });
+      expect(mailClient.listOpenPromises).not.toHaveBeenCalled();
+    });
+
+    it("falls back to listOpenPromises when AI commitment verification fails", async () => {
+      saveAiProvider("openai");
+      saveAiModel("gpt-4o");
+      saveAiFeatures({ ...DEFAULT_AI_FEATURES, commitmentVerification: true });
+      vi.mocked(mailClient.verifyOpenPromises).mockRejectedValue(new Error("provider offline"));
+      vi.mocked(mailClient.listOpenPromises).mockResolvedValue([promise("fallback-1")]);
+      renderToday();
+      chooseSource("You Said You Would");
+
+      expect(await screen.findByText(/^I'll reconnect your server/)).toBeInTheDocument();
+      expect(mailClient.verifyOpenPromises).toHaveBeenCalledTimes(1);
+      expect(mailClient.listOpenPromises).toHaveBeenCalledWith("you@example.com");
     });
   });
 

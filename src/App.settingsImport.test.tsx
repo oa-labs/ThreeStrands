@@ -74,6 +74,7 @@ describe("settings import navigation", () => {
           proactiveKnownSendersOnly: false,
           threadChat: false,
           meetingAssistance: false,
+          commitmentVerification: false,
         },
         availabilityPreferences: {
           timeZone: "UTC",

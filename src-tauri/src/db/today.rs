@@ -12,7 +12,7 @@ use crate::models::{
 use crate::quoted_history::ThreadHistory;
 use rusqlite::{params, OptionalExtension};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use threestrands_mail_text::promise_text::promise_sentence;
+use threestrands_mail_text::promise_text::promise_sentence_with_mode;
 
 /// Most unread conversations the Today view lists; the rest are only counted.
 pub(crate) const MAX_TODAY_MAIL: usize = 200;
@@ -27,6 +27,17 @@ const COMMITMENT_STARRED_LIMIT: i64 = 32;
 const COMMITMENT_EXCERPT_LIMIT: usize = 160;
 
 const UNREAD_FILTER: &str = "archived = 0 AND trashed = 0 AND unread = 1 AND NOT EXISTS(SELECT 1 FROM conversation_snoozes s WHERE s.id=t.id AND json_extract(s.record_json, '$.state')='active')";
+
+/// A widened Stage 1 sent-mail promise candidate waiting for Stage 2 AI verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedPromiseCandidate {
+    pub message_id: String,
+    pub thread_id: String,
+    pub account_id: String,
+    pub subject: String,
+    pub candidate_sentence: String,
+    pub context: String,
+}
 
 impl Database {
     /// Conversations the user sent mail in between `start` (inclusive) and
@@ -229,6 +240,147 @@ impl Database {
     ) -> DbResult<Vec<OpenPromise>> {
         self.with_connection(|connection| list_open_promises_on(connection, account_id, since))
     }
+
+    /// Widened Stage 1 promise candidates in recent sent mail that have not yet
+    /// been classified under `prompt_version`, newest first, up to `limit`.
+    pub fn list_unverified_promise_candidates(
+        &self,
+        account_id: Option<&str>,
+        since: &str,
+        prompt_version: u32,
+        limit: usize,
+    ) -> DbResult<Vec<UnverifiedPromiseCandidate>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.with_connection(|connection| {
+            let mut already_verified = connection.prepare(
+                "SELECT EXISTS(SELECT 1 FROM promise_verifications WHERE message_id = ?1 AND prompt_version = ?2)",
+            )?;
+            let mut subject_query =
+                connection.prepare("SELECT subject FROM threads WHERE id = ?1")?;
+            let mut candidates = Vec::new();
+            scan_open_promise_candidates(connection, account_id, since, true, limit, |candidate| {
+                let verified: bool = already_verified
+                    .query_row(params![candidate.message_id, prompt_version], |row| {
+                        row.get(0)
+                    })?;
+                if verified {
+                    return Ok(false);
+                }
+                let Some(subject) = subject_query
+                    .query_row([&candidate.thread_id], |row| row.get::<_, String>(0))
+                    .optional()?
+                else {
+                    return Ok(false);
+                };
+                let context = candidate.own_text.trim().to_string();
+                candidates.push(UnverifiedPromiseCandidate {
+                    message_id: candidate.message_id,
+                    thread_id: candidate.thread_id,
+                    account_id: candidate.owner,
+                    subject,
+                    candidate_sentence: candidate.excerpt,
+                    context,
+                });
+                Ok(true)
+            })?;
+            Ok(candidates)
+        })
+    }
+
+    /// Stores Stage 2 AI commitment-verification verdicts for candidate messages.
+    pub fn save_promise_verifications(
+        &self,
+        verdicts: &[(String, bool)],
+        prompt_version: u32,
+        model: &str,
+        verified_at: &str,
+    ) -> DbResult<()> {
+        if verdicts.is_empty() {
+            return Ok(());
+        }
+        self.with_transaction(|transaction| {
+            let mut upsert = transaction.prepare(
+                "INSERT OR REPLACE INTO promise_verifications
+                 (message_id, is_commitment, prompt_version, model, verified_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (message_id, is_commitment) in verdicts {
+                upsert.execute(params![
+                    message_id,
+                    i64::from(*is_commitment),
+                    prompt_version,
+                    model,
+                    verified_at,
+                ])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Open promises from widened Stage 1 detection that were confirmed by
+    /// Stage 2 AI verification under `prompt_version`.
+    pub fn list_verified_open_promises(
+        &self,
+        account_id: Option<&str>,
+        since: &str,
+        prompt_version: u32,
+    ) -> DbResult<Vec<OpenPromise>> {
+        self.with_connection(|connection| {
+            let mut verified = connection.prepare(
+                "SELECT EXISTS(
+                    SELECT 1 FROM promise_verifications
+                    WHERE message_id = ?1 AND prompt_version = ?2 AND is_commitment = 1
+                )",
+            )?;
+            let mut thread = connection.prepare(&format!(
+                "SELECT {THREAD_COLUMNS} FROM threads AS t WHERE t.id = ?1"
+            ))?;
+            let mut promises = Vec::new();
+            scan_open_promise_candidates(
+                connection,
+                account_id,
+                since,
+                true,
+                MAX_OPEN_PROMISES,
+                |candidate| {
+                    let is_commitment: bool = verified
+                        .query_row(params![candidate.message_id, prompt_version], |row| {
+                            row.get(0)
+                        })?;
+                    if !is_commitment {
+                        return Ok(false);
+                    }
+                    let Some(thread) = thread
+                        .query_row([&candidate.thread_id], thread_from_row)
+                        .optional()?
+                    else {
+                        return Ok(false);
+                    };
+                    promises.push(OpenPromise {
+                        thread,
+                        message_id: candidate.message_id,
+                        sent_at: candidate.sent_at,
+                        recipients: candidate.recipients,
+                        excerpt: candidate.excerpt,
+                    });
+                    Ok(true)
+                },
+            )?;
+            Ok(promises)
+        })
+    }
+}
+
+struct EligiblePromiseCandidate {
+    message_id: String,
+    thread_id: String,
+    owner: String,
+    sent_at: String,
+    recipients: Vec<String>,
+    own_text: String,
+    excerpt: String,
 }
 
 /// Connection-level open promises query shared by Today and Meeting Preparation.
@@ -237,6 +389,44 @@ pub(super) fn list_open_promises_on(
     account_id: Option<&str>,
     since: &str,
 ) -> DbResult<Vec<OpenPromise>> {
+    let mut thread = connection.prepare(&format!(
+        "SELECT {THREAD_COLUMNS} FROM threads AS t WHERE t.id = ?1"
+    ))?;
+    let mut promises = Vec::new();
+    scan_open_promise_candidates(
+        connection,
+        account_id,
+        since,
+        false,
+        MAX_OPEN_PROMISES,
+        |candidate| {
+            let Some(thread) = thread
+                .query_row([&candidate.thread_id], thread_from_row)
+                .optional()?
+            else {
+                return Ok(false);
+            };
+            promises.push(OpenPromise {
+                thread,
+                message_id: candidate.message_id,
+                sent_at: candidate.sent_at,
+                recipients: candidate.recipients,
+                excerpt: candidate.excerpt,
+            });
+            Ok(true)
+        },
+    )?;
+    Ok(promises)
+}
+
+fn scan_open_promise_candidates(
+    connection: &rusqlite::Connection,
+    account_id: Option<&str>,
+    since: &str,
+    widened: bool,
+    limit: usize,
+    mut visit: impl FnMut(EligiblePromiseCandidate) -> DbResult<bool>,
+) -> DbResult<()> {
     let mut sent = connection.prepare(
         "SELECT m.id, m.thread_id, m.sender, m.recipients_json, m.sent_at, t.account_id
          FROM messages AS m JOIN threads AS t ON t.id = m.thread_id
@@ -252,16 +442,13 @@ pub(super) fn list_open_promises_on(
     let mut sent_later = connection.prepare(
         "SELECT EXISTS(SELECT 1 FROM contact_interactions WHERE direction = 'sent' AND email = ?1 AND sent_at > ?2)",
     )?;
-    let mut thread = connection.prepare(&format!(
-        "SELECT {THREAD_COLUMNS} FROM threads AS t WHERE t.id = ?1"
-    ))?;
 
     let mut identity_sets: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut seen_threads: HashSet<String> = HashSet::new();
-    let mut promises = Vec::new();
+    let mut accepted = 0usize;
     let mut rows = sent.query(params![since, account_id])?;
     while let Some(row) = rows.next()? {
-        if promises.len() >= MAX_OPEN_PROMISES {
+        if accepted >= limit {
             break;
         }
         let (message_id, thread_id, sender, recipients_json, sent_at, owner): (
@@ -323,21 +510,22 @@ pub(super) fn list_open_promises_on(
             .map(readable_body_text)
             .unwrap_or_default();
         let own_text = &text[..ThreadHistory::default().preview_text_len(&text)];
-        let Some(excerpt) = promise_sentence(own_text) else {
+        let Some(excerpt) = promise_sentence_with_mode(own_text, widened) else {
             continue;
         };
-        let Some(thread) = thread.query_row([&thread_id], thread_from_row).optional()? else {
-            continue;
-        };
-        promises.push(OpenPromise {
-            thread,
+        if visit(EligiblePromiseCandidate {
             message_id,
+            thread_id,
+            owner,
             sent_at,
             recipients,
+            own_text: own_text.to_string(),
             excerpt,
-        });
+        })? {
+            accepted += 1;
+        }
     }
-    Ok(promises)
+    Ok(())
 }
 
 fn explicit_reply_request(text: &str) -> Option<&str> {

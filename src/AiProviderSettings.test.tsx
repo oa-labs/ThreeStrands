@@ -415,6 +415,18 @@ describe("AI Settings & Models tab", () => {
     expect(screen.getByRole("radio", { name: "All Conversations" })).toBeDisabled();
     expect(readAiFeatures()).toMatchObject({ summarize: false, actionExtraction: false, threadChat: false, proactiveBriefs: false, proactiveKnownSendersOnly: false });
   });
+
+  it("toggles commitment verification off by default with an accessible description", () => {
+    render(<AiModelsSettings />);
+    const toggle = screen.getByRole("checkbox", { name: "Verify commitments with AI" });
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAccessibleDescription();
+    expect(readAiFeatures().commitmentVerification).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(readAiFeatures().commitmentVerification).toBe(true);
+  });
 });
 
 describe("AI Activity settings tab", () => {

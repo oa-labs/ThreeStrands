@@ -656,6 +656,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         return [{ thread: { ...thread }, messageId: message.id, sentAt: message.sentAt, recipients: [...message.recipients], excerpt }];
       });
     },
+    async verifyOpenPromises(accountId) {
+      return client.listOpenPromises(accountId);
+    },
     async mailboxUnreadCounts(accountId) {
       const splits: Record<string, number> = {};
       const splitTotals: Record<string, number> = {};

@@ -29,6 +29,7 @@ pub enum Feature {
     AgentResolvedSweeper,
     AgentAgingReplies,
     AgentStaleReadsDigest,
+    CommitmentVerification,
 }
 impl Feature {
     pub fn id(self) -> &'static str {
@@ -51,6 +52,7 @@ impl Feature {
             Self::AgentResolvedSweeper => "agent_resolved_sweeper",
             Self::AgentAgingReplies => "agent_aging_replies",
             Self::AgentStaleReadsDigest => "agent_stale_reads_digest",
+            Self::CommitmentVerification => "commitment_verification",
         }
     }
     /// Bump when instructions/interpretation change; hashes also detect drift.
@@ -69,6 +71,7 @@ impl Feature {
             Self::MeetingPrep => 4,
             Self::MeetingRecap => 3,
             Self::CloudTranscription => 1,
+            Self::CommitmentVerification => 1,
             Self::Connection => 1,
             Self::AgentResolvedSweeper | Self::AgentAgingReplies | Self::AgentStaleReadsDigest => 4,
             Self::AgentStaleReads => 3,

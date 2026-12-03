@@ -78,6 +78,7 @@ describe("exportable preferences", () => {
         proactiveKnownSendersOnly: false,
         threadChat: false,
         meetingAssistance: false,
+        commitmentVerification: false,
       },
       availabilityPreferences: {
         timeZone: "America/New_York",

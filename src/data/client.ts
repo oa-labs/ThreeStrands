@@ -1,5 +1,6 @@
 import type { MessageFilterKind } from "../messageFilters";
 import { invokeAi } from "../aiRequests";
+import type { AiRequestConfig } from "../aiSettings";
 import type { WritingProfile } from "../writingProfiles";
 import type { NoteDocument, NoteTaskRecord, NoteReference, NoteBacklink, AddToNoteRequest, NoteAddition, UndoAddToNote } from "../noteEntities";
 import type { MeetingCapture, MeetingEntry } from "../noteMeetings";
@@ -189,6 +190,8 @@ export interface MailClient extends CorrespondenceClient {
   listTodayMail(accountId?: string): Promise<TodayMailPage>;
   /** Promises in the user's sent mail from the last two weeks that nothing sent since appears to keep, newest first. */
   listOpenPromises(accountId?: string): Promise<OpenPromise[]>;
+  /** Widened sent-mail promise candidates verified via Stage 2 AI classification. */
+  verifyOpenPromises(accountId: string | undefined, config: AiRequestConfig): Promise<OpenPromise[]>;
   listCommitmentReplies(accountId: string | null, cachedAi: boolean): Promise<CommitmentReply[]>;
   getThread(id: string, options?: { headersOnly?: boolean }): Promise<ThreadDetail>;
   getReaderMessageBody(threadId: string, messageId: string): Promise<import("../domain").ReaderMessageBody>;
@@ -738,6 +741,13 @@ export const tauriClient: MailClient = {
   mailboxUnreadCounts: (accountId) => read("mailbox_unread_counts", { accountId }),
   listTodayMail: (accountId) => read("list_today_mail", { accountId }),
   listOpenPromises: (accountId) => read("list_open_promises", { accountId }),
+  verifyOpenPromises: (accountId, config) => invokeAi("ai_verify_commitments", {
+    accountId: accountId ?? null,
+    provider: config.provider,
+    model: config.model,
+    endpoint: config.endpoint,
+    reasoning: config.reasoning,
+  }),
   listCommitmentReplies: (accountId, cachedAi) => read("list_commitment_replies", { accountId, cachedAi }),
   getThread: (id, options) => complete("get_thread", { id, headersOnly: options?.headersOnly }),
   getReaderMessageBody: (threadId, messageId) => complete("get_reader_message_body", { threadId, messageId }),

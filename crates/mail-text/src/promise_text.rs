@@ -24,6 +24,17 @@ const OPENERS: &[&[&str]] = &[
     &["we're", "going", "to"],
 ];
 
+const WIDENED_OPENERS: &[&[&str]] = &[
+    &["we", "are", "going", "to"],
+    &["i", "promise"],
+    &["we", "promise"],
+    &["i", "plan", "to"],
+    &["we", "plan", "to"],
+    &["i'll", "make", "sure"],
+    &["i", "will", "make", "sure"],
+    &["will", "do"],
+];
+
 /// Verbs that name something the writer will hand over or do for the reader.
 const VERBS: &[&str] = &[
     "send",
@@ -73,8 +84,28 @@ const GET_OBJECTS: &[&str] = &[
 /// The first sentence in `text` that makes a promise, trimmed and capped at
 /// `MAX_PROMISE_EXCERPT_CHARS`, or None.
 pub fn promise_sentence(text: &str) -> Option<String> {
+    promise_sentence_with_mode(text, false)
+}
+
+/// A broader Stage 1 promise candidate detector used when AI verification is
+/// enabled to confirm candidates. Matches first-person promise openers without
+/// requiring a verb from `VERBS`.
+pub fn widened_promise_sentence(text: &str) -> Option<String> {
+    promise_sentence_with_mode(text, true)
+}
+
+/// Finds the first sentence in `text` matching either the narrow heuristic
+/// (`widened = false`) or the broader Stage 1 candidate filter (`widened = true`).
+pub fn promise_sentence_with_mode(text: &str, widened: bool) -> Option<String> {
     sentences(text)
-        .find(|sentence| !sentence.ends_with('?') && makes_promise(sentence))
+        .find(|sentence| {
+            !sentence.ends_with('?')
+                && if widened {
+                    makes_widened_promise(sentence)
+                } else {
+                    makes_promise(sentence)
+                }
+        })
         .map(excerpt)
 }
 
@@ -84,8 +115,8 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         .filter(|sentence| !sentence.is_empty())
 }
 
-fn makes_promise(sentence: &str) -> bool {
-    let words: Vec<String> = sentence
+fn normalized_words(sentence: &str) -> Vec<String> {
+    sentence
         .split_whitespace()
         .map(|word| {
             word.replace('\u{2019}', "'")
@@ -93,16 +124,48 @@ fn makes_promise(sentence: &str) -> bool {
                 .to_lowercase()
         })
         .filter(|word| !word.is_empty())
-        .collect();
+        .collect()
+}
+
+fn matches_opener(words: &[String], start: usize, opener: &[&str]) -> Option<usize> {
+    let end = start + opener.len();
+    if end <= words.len()
+        && words[start..end]
+            .iter()
+            .zip(opener.iter())
+            .all(|(word, expected)| word == expected)
+    {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn makes_promise(sentence: &str) -> bool {
+    let words = normalized_words(sentence);
     (0..words.len()).any(|start| {
         OPENERS.iter().any(|opener| {
-            let end = start + opener.len();
-            end <= words.len()
-                && words[start..end]
-                    .iter()
-                    .zip(opener.iter())
-                    .all(|(word, expected)| word == expected)
-                && names_deliverable(&words[end..])
+            matches_opener(&words, start, opener)
+                .is_some_and(|end| names_deliverable(&words[end..]))
+        })
+    })
+}
+
+fn makes_widened_promise(sentence: &str) -> bool {
+    let words = normalized_words(sentence);
+    (0..words.len()).any(|start| {
+        OPENERS.iter().chain(WIDENED_OPENERS.iter()).any(|opener| {
+            let Some(end) = matches_opener(&words, start, opener) else {
+                return false;
+            };
+            let after = &words[end..];
+            if *opener == ["let", "me"] && after.first().is_some_and(|word| word == "know") {
+                return false;
+            }
+            if *opener == ["will", "do"] {
+                return true;
+            }
+            !after.is_empty()
         })
     })
 }
@@ -187,5 +250,43 @@ mod tests {
         let quoted = promise_sentence(&above).unwrap();
         assert_eq!(quoted.chars().count(), MAX_PROMISE_EXCERPT_CHARS);
         assert!(quoted.ends_with('…'));
+    }
+
+    #[test]
+    fn widened_mode_catches_broader_promises_and_stage_two_candidates() {
+        for text in [
+            "I'll handle the migration tomorrow.",
+            "I will take care of the invoice.",
+            "I'm going to talk to Sarah about pricing.",
+            "I promise to bring the laptop.",
+            "We are going to migrate the accounts next week.",
+            "I plan to publish the release notes tonight.",
+            "I'll make sure the team gets access.",
+            "Will do.",
+            "Celia, thanks for setting these up. While I seriously dislike Zoom, I will live with this set up.",
+        ] {
+            assert!(widened_promise_sentence(text).is_some(), "{text}");
+        }
+        assert_eq!(
+            widened_promise_sentence(
+                "Celia, thanks for setting these up. While I seriously dislike Zoom, I will live with this set up."
+            )
+            .as_deref(),
+            Some("While I seriously dislike Zoom, I will live with this set up")
+        );
+    }
+
+    #[test]
+    fn widened_mode_skips_questions_let_me_know_and_non_promises() {
+        for text in [
+            "Should I handle it?",
+            "I'll bring what?",
+            "Let me know what you think.",
+            "I sent the report yesterday.",
+            "She will handle the migration tomorrow.",
+            "I will",
+        ] {
+            assert_eq!(widened_promise_sentence(text), None, "{text}");
+        }
     }
 }
