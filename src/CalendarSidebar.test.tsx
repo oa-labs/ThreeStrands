@@ -4,6 +4,7 @@ import { installTestShortcuts } from "./test/commandContext";
 import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CALENDAR_SCROLL_TOP_KEY, CalendarSidebar, EventViewer, eventCalendarLabel, scheduleRequestFor } from "./CalendarSidebar";
+import { HOUR_HEIGHT } from "./calendarTime";
 import { mailClient } from "./data/client";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { dayRequests } from "./test/scheduleRequests";
@@ -420,30 +421,30 @@ describe("calendar sidebar", () => {
           id: "standup",
           accountId: "calendar@example.com",
           title: "Standup",
-          start: "2026-09-18T09:00:00-07:00",
-          end: "2026-09-18T09:15:00-07:00",
+          start: new Date(2026, 8, 18, 9).toISOString(),
+          end: new Date(2026, 8, 18, 9, 15).toISOString(),
           allDay: false,
         },
         {
           id: "sync",
           accountId: "calendar@example.com",
           title: "Sync",
-          start: "2026-09-18T10:00:00-07:00",
-          end: "2026-09-18T10:30:00-07:00",
+          start: new Date(2026, 8, 18, 10).toISOString(),
+          end: new Date(2026, 8, 18, 10, 30).toISOString(),
           allDay: false,
         },
         {
           id: "review",
           accountId: "calendar@example.com",
           title: "Review",
-          start: "2026-09-18T11:00:00-07:00",
-          end: "2026-09-18T12:00:00-07:00",
+          start: new Date(2026, 8, 18, 11).toISOString(),
+          end: new Date(2026, 8, 18, 12).toISOString(),
           allDay: false,
         },
       ],
       errors: [],
     });
-    render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} />);
+    render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} initialDate={new Date(2026, 8, 18)} />);
     await screen.findByRole("complementary", { name: "Schedule" });
     await waitFor(() => expect(screen.getByText("Standup")).toBeInTheDocument());
 
@@ -469,8 +470,8 @@ describe("calendar sidebar", () => {
           id: "planning",
           accountId: "calendar@example.com",
           title: "Product planning",
-          start: "2026-09-18T10:00:00-07:00",
-          end: "2026-09-18T11:00:00-07:00",
+          start: new Date(2026, 8, 18, 10).toISOString(),
+          end: new Date(2026, 8, 18, 11).toISOString(),
           allDay: false,
           location: "Room 4B",
           attendees: ["jane@example.com"],
@@ -480,7 +481,7 @@ describe("calendar sidebar", () => {
       ],
       errors: [],
     });
-    render(<CalendarSidebar onClose={onClose} onOpenSettings={onOpenSettings} />);
+    render(<CalendarSidebar onClose={onClose} onOpenSettings={onOpenSettings} initialDate={new Date(2026, 8, 18)} />);
 
     fireEvent.click(await screen.findByRole("button", { name: /Product planning/ }));
     const viewer = await screen.findByRole("dialog", { name: "Product planning details" });
@@ -510,7 +511,7 @@ describe("calendar sidebar", () => {
 
     const firstRender = render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} />);
     const firstSidebar = await screen.findByRole("complementary", { name: "Schedule" });
-    const firstGrid = firstSidebar.querySelector<HTMLElement>(".calendar-grid-scroll");
+    const firstGrid = firstSidebar.querySelector<HTMLElement>(".calendar-week-scroll");
     expect(firstGrid).not.toBeNull();
     await waitFor(() => expect(firstGrid?.scrollTop).toBe(7 * 64));
 
@@ -523,7 +524,7 @@ describe("calendar sidebar", () => {
 
     render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} />);
     const restoredSidebar = await screen.findByRole("complementary", { name: "Schedule" });
-    const restoredGrid = restoredSidebar.querySelector<HTMLElement>(".calendar-grid-scroll");
+    const restoredGrid = restoredSidebar.querySelector<HTMLElement>(".calendar-week-scroll");
     await waitFor(() => expect(restoredGrid?.scrollTop).toBe(9 * 64));
   });
 
@@ -549,7 +550,7 @@ describe("calendar sidebar", () => {
       "Calendar schedule load failed:",
       expect.arrayContaining([expect.stringContaining("<html>")]),
     );
-    expect(alert.closest(".calendar-grid")).toBeNull();
+    expect(alert.closest(".calendar-week-grid")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Calendar Accounts" }));
     expect(onOpenSettings).toHaveBeenCalled();
   });
@@ -583,6 +584,159 @@ describe("calendar sidebar", () => {
     expect(end.getTime() - start.getTime()).toBeLessThanOrEqual(25 * 60 * 60 * 1000);
     expect(request.timeZone).toBeTruthy();
   });
+
+describe("calendar sidebar creating events", () => {
+  afterEach(() => {
+    cleanup();
+    clearScheduleCache();
+    vi.restoreAllMocks();
+    localStorage.removeItem(CALENDAR_SCROLL_TOP_KEY);
+  });
+
+  const createDay = new Date(2026, 9, 28); // Wednesday, October 28, 2026
+  const createScope = {
+    accounts: [{ email: "you@example.com", connectedAt: "2026-01-01T00:00:00Z", status: "connected" as const }],
+    calendars: [{ id: "primary", accountId: "you@example.com", name: "You", primary: true, selected: true, writable: true }],
+    onToggle: vi.fn(),
+  };
+
+  function renderCreatingScope() {
+    const listEvents = vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} calendarScope={createScope} initialDate={createDay} />);
+    const column = screen.getByRole("group", { name: /Wednesday/ });
+    return { listEvents, column };
+  }
+
+  const press = (column: HTMLElement, minutes: number, extra = {}) => fireEvent.pointerDown(column, { button: 0, pointerId: 1, clientY: minutes / 60 * HOUR_HEIGHT, ...extra });
+  const release = (column: HTMLElement, minutes: number, extra = {}) => fireEvent.pointerUp(column, { pointerId: 1, clientY: minutes / 60 * HOUR_HEIGHT, ...extra });
+
+  it("makes a one-hour range from a click on the shown day", async () => {
+    const { column } = renderCreatingScope();
+    await screen.findByText("No events scheduled.");
+    expect(screen.getByRole("complementary", { name: "Schedule" })).not.toHaveClass("calendar-sidebar-no-create");
+
+    press(column, 13 * 60 + 20);
+    release(column, 13 * 60 + 20);
+    const dialog = await screen.findByRole("dialog", { name: "New Event" });
+    expect(within(dialog).getByLabelText("Start date")).toHaveValue("2026-10-28");
+    expect(within(dialog).getByLabelText("Start time")).toHaveValue("1:15 PM");
+    expect(within(dialog).getByLabelText("End date")).toHaveValue("2026-10-28");
+    expect(within(dialog).getByLabelText("End time")).toHaveValue("2:15 PM");
+    expect(column.querySelector(".calendar-create-selection")).toBeNull();
+  });
+
+  it("makes a range from a drag and previews it while dragging", async () => {
+    const { column } = renderCreatingScope();
+    await screen.findByText("No events scheduled.");
+
+    press(column, 14 * 60);
+    fireEvent.pointerMove(column, { pointerId: 1, clientY: 15 * HOUR_HEIGHT + 20 });
+    expect(column.querySelector(".calendar-create-selection")).not.toBeNull();
+    release(column, 15 * 60 + 20);
+    const dialog = await screen.findByRole("dialog", { name: "New Event" });
+    expect(within(dialog).getByLabelText("Start time")).toHaveValue("2:00 PM");
+    expect(within(dialog).getByLabelText("End time")).toHaveValue("3:30 PM");
+    expect(column.querySelector(".calendar-create-selection")).toBeNull();
+  });
+
+  it("uses the next day after navigating to it", async () => {
+    const { listEvents, column } = renderCreatingScope();
+    await screen.findByText("No events scheduled.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Next Day (=)" }));
+    const nextColumn = await screen.findByRole("group", { name: /Thursday, October 29/ });
+    await waitFor(() => expect(listEvents).toHaveBeenCalledTimes(2));
+    expect(column).not.toBe(nextColumn);
+
+    press(nextColumn, 9 * 60);
+    release(nextColumn, 9 * 60);
+    const dialog = await screen.findByRole("dialog", { name: "New Event" });
+    expect(within(dialog).getByLabelText("Start date")).toHaveValue("2026-10-29");
+    expect(within(dialog).getByLabelText("Start time")).toHaveValue("9:00 AM");
+  });
+
+  it("offers no create gesture without scope or writable calendars", async () => {
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} initialDate={createDay} />);
+    const column = screen.getByRole("group", { name: /Wednesday/ });
+    expect(screen.getByRole("complementary", { name: "Schedule" })).toHaveClass("calendar-sidebar-no-create");
+    expect(declarations(".calendar-sidebar-no-create .calendar-week-column")).toMatchObject({ cursor: "default" });
+    press(column, 9 * 60);
+    release(column, 9 * 60);
+    expect(screen.queryByRole("dialog", { name: "New Event" })).not.toBeInTheDocument();
+    expect(column.querySelector(".calendar-create-selection")).toBeNull();
+    cleanup();
+
+    render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()}
+      calendarScope={{ ...createScope, calendars: [{ ...createScope.calendars[0], writable: false }] }}
+      initialDate={createDay} />);
+    const readOnlyColumn = screen.getByRole("group", { name: /Wednesday/ });
+    press(readOnlyColumn, 9 * 60);
+    release(readOnlyColumn, 9 * 60);
+    expect(screen.queryByRole("dialog", { name: "New Event" })).not.toBeInTheDocument();
+  });
+
+  it("opens the viewer, not the create dialog, when an event is clicked", async () => {
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({
+      events: [{
+        id: "sync", accountId: "you@example.com", calendarId: "primary", title: "Sync",
+        start: new Date(2026, 9, 28, 10).toISOString(), end: new Date(2026, 9, 28, 11).toISOString(), allDay: false,
+      }],
+      errors: [],
+    });
+    render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} calendarScope={createScope} initialDate={createDay} />);
+    const column = await screen.findByRole("group", { name: /Wednesday/ });
+    const event = await screen.findByRole("button", { name: /^Sync/ });
+
+    fireEvent.pointerDown(event, { button: 0, pointerId: 1, clientY: 10.5 * HOUR_HEIGHT });
+    fireEvent.pointerUp(column, { pointerId: 1, clientY: 10.5 * HOUR_HEIGHT });
+    expect(screen.queryByRole("dialog", { name: "New Event" })).not.toBeInTheDocument();
+
+    fireEvent.click(event);
+    expect(await screen.findByRole("dialog", { name: "Sync details" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "New Event" })).not.toBeInTheDocument();
+  });
+
+  it("creates the event and reloads the schedule", async () => {
+    const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({
+      id: "new", accountId: "you@example.com", calendarId: "primary", title: "Focus time",
+      start: new Date(2026, 9, 28, 13).toISOString(), end: new Date(2026, 9, 28, 14).toISOString(), allDay: false,
+    });
+    const { listEvents, column } = renderCreatingScope();
+    await screen.findByText("No events scheduled.");
+
+    press(column, 13 * 60);
+    release(column, 13 * 60);
+    const dialog = await screen.findByRole("dialog", { name: "New Event" });
+    fireEvent.change(within(dialog).getByLabelText("Title"), { target: { value: "Focus time" } });
+    const callsBefore = listEvents.mock.calls.length;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0][0]).toMatchObject({ title: "Focus time", accountId: "you@example.com", calendarId: "primary" });
+    expect(create.mock.calls[0][0].start).toBe(new Date(2026, 9, 28, 13).toISOString());
+    expect(create.mock.calls[0][0].end).toBe(new Date(2026, 9, 28, 14).toISOString());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New Event" })).not.toBeInTheDocument());
+    await waitFor(() => expect(listEvents.mock.calls.length).toBeGreaterThan(callsBefore));
+  });
+
+  it("moves the day on a horizontal touch swipe but not on a tap", async () => {
+    const { listEvents, column } = renderCreatingScope();
+    await screen.findByText("No events scheduled.");
+    const dayOf = (call: number) => new Date(listEvents.mock.calls[call][0]).getTime();
+
+    fireEvent.pointerDown(column, { button: 0, pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 100, clientY: 9 * HOUR_HEIGHT });
+    fireEvent.pointerUp(column, { pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 100, clientY: 9 * HOUR_HEIGHT });
+    expect(await screen.findByRole("dialog", { name: "New Event" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    fireEvent.pointerDown(column, { button: 0, pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 300, clientY: 9 * HOUR_HEIGHT });
+    fireEvent.pointerUp(column, { pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 100, clientY: 9 * HOUR_HEIGHT });
+    await waitFor(() => expect(listEvents.mock.calls.length).toBeGreaterThan(1));
+    expect(dayOf(1)).toBeGreaterThan(dayOf(0));
+    expect(screen.queryByRole("dialog", { name: "New Event" })).not.toBeInTheDocument();
+  });
+});
 
 describe("calendar sidebar opened on a day", () => {
   afterEach(cleanup);
