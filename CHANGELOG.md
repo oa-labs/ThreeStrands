@@ -4,6 +4,12 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.214.1 — 2026-12-02
+
+### Improved
+- In **Add to Note**, relevant email links appear directly in the editable AI draft. Drafting progress and save options are easier to find, and stopping a draft keeps your instructions.
+- Mail tabs now show how many conversations are in each view, including Main, Starred, Split Inboxes, and saved searches.
+
 ## 0.214.0 — 2026-12-02
 
 ### New
