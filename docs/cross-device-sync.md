@@ -136,13 +136,19 @@ versions. A code made by a newer version asks for this app to be updated.
 
 Versions 0.29.0 and 0.30.0 each changed the sync format, and so did the update
 that made recovery-phrase joins check every key change against the phrase
-(sync protocol 4). None of them can read or join a group made before it. When
+(sync protocol 4) and the one that protects the keys with a post-quantum
+method (sync protocol 5). None of them can read or join a group made before
+it. When
 it upgrades a device that belonged to such a group, the device leaves it:
 - Local data, connectors and the beta toggle stay.
 - Settings shows a one-time notice explaining the reset.
 
 To sync again, update every device first. Then, on each connector:
-1. Delete the old group's files (**Delete files and disconnect**).
+1. Delete the old group's files (**Delete files and disconnect**). This
+   matters most after the protocol 5 update: the old files are protected only
+   by the older key wrapping, so a copy someone kept could be opened by a
+   future quantum computer. Deleting them at the provider, including its
+   version history, is what removes that exposure.
 2. Add the connector again.
 3. Create a new group on one device and join it from the others. The new
    group has a new recovery phrase; write it down, because the old one no

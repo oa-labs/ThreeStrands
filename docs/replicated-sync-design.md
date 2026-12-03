@@ -2,7 +2,9 @@
 
 **Status:** Implemented in 0.30.0 (sync protocol version 3). Protocol 4
 anchors key rotations so a recovery-phrase join can trust them (see
-[Recovery-phrase joins](#recovery-phrase-joins)).
+[Recovery-phrase joins](#recovery-phrase-joins)). Protocol 5 wraps epoch
+keys with a hybrid post-quantum sealed box (see
+[Key wrapping](#key-wrapping-protocol-5)).
 **Date:** 2026-09-23
 **Scope:** `crates/sync-core`, `crates/sync-envelope`, `crates/sync-protocol`,
 `crates/sync-transport`, `src-tauri/src/db/sync_state.rs`,
@@ -98,6 +100,47 @@ are as protocol 3 left them, and keep their v3 names and vectors.
   `Legacy` and refused.
 - **Epoch keyring:** grants and invitations carry `earlier_epoch_keys`, which
   predates this design and is unchanged.
+
+### Key wrapping (protocol 5)
+
+Every epoch key that leaves a device (to a new device in a grant, to every
+roster member and the recovery key in a rotation, to an invitee in an
+invitation, and each `earlier_epoch_keys` entry) is wrapped in a sealed box.
+Providers keep these boxes, so a box that only X25519 protects could be copied
+now and opened once a quantum computer exists, taking every snapshot sealed
+under that epoch with it. Protocol 5 therefore makes the box hybrid: an
+attacker has to break both X25519 and ML-KEM-768 (FIPS 203).
+
+- **Box format:** `0x02 || ephemeral X25519 public key (32) || ML-KEM-768
+  ciphertext (1088) || nonce (24) || XChaCha20-Poly1305 ciphertext and tag`.
+  Anything that does not start with `0x02`, including every earlier box, is
+  refused. The envelope header's `CipherSuite` is unchanged: it names the
+  snapshot cipher, which did not change.
+- **Key:** HKDF-SHA256 over `ML-KEM secret || X25519 secret`, with `info` =
+  `…/sealed-box/v2`, the ephemeral public key, the recipient's X25519 public
+  key, the ML-KEM ciphertext and SHA-256 of the recipient's ML-KEM key. An
+  all-zero X25519 result is refused when sealing and opening.
+- **Keys:** each ML-KEM keypair is stored and derived as a 64-byte FIPS 203
+  seed and expanded when used. A device draws a random seed into the
+  keychain beside its X25519 secret. The recovery seed and the invite secret
+  each derive one under their own HKDF domain
+  (`…/recovery-mlkem768/v1`, `…/invite-mlkem768/v1`). The join code format
+  is unchanged.
+- **Public keys on the wire:** `RosterEntry`, `EnrollmentRequest` and
+  `InvitationRedemption` carry `mlkem_public`; `EnrollmentGrant`,
+  `KeyRotation` and `Invitation` carry `recovery_mlkem_public`, and
+  `Invitation` also `invite_mlkem_public`. Each must be 1184 bytes that pass
+  FIPS 203's key check, on signing and on decoding.
+- **Domains:** the signatures over the changed objects move to `/v2`, and the
+  enrollment fingerprint includes the ML-KEM key (`…/enrollment-fingerprint/v2`),
+  so the code people compare out loud covers it.
+- **No downgrade:** a recipient without a valid ML-KEM key is refused, never
+  sealed to with X25519 alone. A recovery join also checks the recovery ML-KEM
+  key against the phrase, and an invitee checks the invite ML-KEM key against
+  the code, the same way the X25519 keys are checked.
+- **Not covered:** signatures stay Ed25519. A forged signature needs a quantum
+  computer at the time of the attack, and is not retroactive the way opening
+  a stored box is. They are the next step.
 
 ## Engine
 
@@ -277,7 +320,12 @@ another operation needs the same transitions.
     rotation that decodes but proves nothing;
   - anchor and link signing and verification, domain separation between
     the device signature, anchor and link, a link bound to its epoch, and
-    missing or extra proofs refused.
+    missing or extra proofs refused;
+  - the hybrid sealed box: a golden v2 box, wrong X25519 secret or ML-KEM
+    seed, a flipped bit in each part, a v1 box, low-order and invalid keys;
+  - every new key field below, at and above its length, and each v2
+    signature failing under its v1 domain;
+  - protocol 3 and 4 rotations refused.
 - **`src-tauri`:**
   - sealing, delivery and heads, including a head waiting for its snapshot
     and old snapshots being deleted afterwards;
@@ -329,6 +377,17 @@ another operation needs the same transitions.
   with protocol 2 groups: schema migration v121 clears the membership,
   queues the old keys for removal from the keychain, and shows the reset
   notice once.
+- **Protocol 5:** epoch keys were wrapped with X25519 alone, which a stored
+  copy could break once quantum computers exist (see
+  [Key wrapping](#key-wrapping-protocol-5)). The new box is hybrid and every
+  enrollment object carries an ML-KEM key. Existing groups can't be upgraded
+  in place, since their old epoch keys were already sealed under X25519
+  alone, so updating leaves them as protocol 4 did: schema migration v145
+  clears the membership, queues the old keys for removal and shows the reset
+  notice once. Files the old group left at a provider stay readable with
+  the old keys until they are deleted, which is why the steps in
+  [cross-device-sync.md](cross-device-sync.md#groups-from-earlier-test-versions)
+  start by deleting them.
 
 ### What the event-log design needed that this one doesn't
 
