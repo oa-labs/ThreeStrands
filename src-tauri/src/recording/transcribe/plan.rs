@@ -412,11 +412,22 @@ mod tests {
             Track::Mic,
             &canonical.join("mic-0009.wav")
         ));
-        assert!(!is_segment_file(
-            dir.path(),
-            Track::Mic,
-            &canonical.join("x").join("..").join("mic-0001.wav")
-        ));
+        // Joining onto a Windows verbatim path normalizes away `..`.
+        // Append raw components to test the unnormalized path.
+        std::fs::create_dir(dir.path().join("subdir")).unwrap();
+        let mut raw = canonical.as_os_str().to_os_string();
+        for part in ["subdir", "..", "mic-0001.wav"] {
+            raw.push(std::path::MAIN_SEPARATOR_STR);
+            raw.push(part);
+        }
+        let traversal = PathBuf::from(raw);
+        assert!(
+            traversal
+                .components()
+                .any(|c| c == std::path::Component::ParentDir),
+            "the fixture must contain a ParentDir component"
+        );
+        assert!(!is_segment_file(dir.path(), Track::Mic, &traversal));
         assert!(!is_segment_file(
             dir.path(),
             Track::Mic,

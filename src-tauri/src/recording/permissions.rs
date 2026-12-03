@@ -149,7 +149,8 @@ mod tests {
             let value = plist[at..].split("<string>").nth(1).unwrap();
             assert!(value.split("</string>").next().unwrap().len() > 20, "{key}");
         }
-        let entitlements = include_str!("../../Entitlements.plist");
+        // A Windows checkout turns the newlines into CRLF.
+        let entitlements = include_str!("../../Entitlements.plist").replace("\r\n", "\n");
         assert!(
             entitlements.contains("<key>com.apple.security.device.audio-input</key>\n\t<true/>")
         );
