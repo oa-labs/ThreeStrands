@@ -1854,6 +1854,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::mail::get_reader_message_body,
         commands::mail::find_completed_message,
         commands::mail::search_threads,
+        commands::mail::count_search_threads,
         commands::mail::backfill_search_threads,
         // Images and attachments
         commands::attachments::fetch_remote_image,

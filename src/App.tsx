@@ -125,7 +125,8 @@ import { offersFindTimes, planChatAvailability, suggestedSearch } from "./schedu
 import { recordRecentSearch } from "./recentSearches";
 import { MailSearch } from "./MailSearch";
 import type { SavedSearch } from "./savedSearches";
-import { isSavedSearchView } from "./mailViews";
+import { isSavedSearchView, mailViewMatchesAccount } from "./mailViews";
+import { useSavedSearchCounts } from "./useSavedSearchCounts";
 import { readSelectedAccountId, readSelectedMailboxForAccount } from "./settings";
 import type { SettingsSection } from "./settingsPanelTypes";
 import { readSettingsSection, saveSettingsSection } from "./settingsNavigation";
@@ -252,6 +253,7 @@ export function App() {
     activeAccountId,
     setActiveAccountId,
     mailboxUnreadCounts,
+    mailboxCountsLoaded,
     refreshMailboxUnreadCounts,
     adjustMailboxUnreadCounts,
     reorderAccounts,
@@ -275,17 +277,27 @@ export function App() {
   const [activeSplitInboxId, setActiveSplitInboxId] = useState<string | null>(null);
   const [mailbox, setMailbox] = useState<MailboxKind>(() => readSelectedMailboxForAccount(readSelectedAccountId()) ?? "inbox");
   const splitInboxCatalog = useSplitInboxes();
-  const activeSavedSearch = useMemo(() => {
-    if (mailbox !== "split") return null;
-    const view = splitInboxCatalog.views.find((view) => view.id === activeSplitInboxId && view.accountId === activeAccountId);
-    return view && isSavedSearchView(view) ? view.savedSearch : null;
-  }, [mailbox, splitInboxCatalog.views, activeSplitInboxId, activeAccountId]);
+  const soleAccountId = accounts.length === 1 ? accounts[0]!.email : null;
+  const savedSearchViews = useMemo(
+    () => splitInboxCatalog.views.filter(isSavedSearchView)
+      .filter((view) => mailViewMatchesAccount(view, activeAccountId, soleAccountId)),
+    [splitInboxCatalog.views, activeAccountId, soleAccountId],
+  );
+  const activeSavedSearch = mailbox === "split"
+    ? savedSearchViews.find((view) => view.id === activeSplitInboxId)?.savedSearch ?? null
+    : null;
+  const { savedSearchCounts, refreshSavedSearchCounts } = useSavedSearchCounts(savedSearchViews);
+  const refreshMailboxCounts = useCallback(() => {
+    refreshMailboxUnreadCounts();
+    refreshSavedSearchCounts();
+  }, [refreshMailboxUnreadCounts, refreshSavedSearchCounts]);
+  useEffect(refreshMailboxUnreadCounts, [refreshMailboxUnreadCounts, splitInboxCatalog.splitInboxes]);
   const preserveMailSelection = useRef(false);
   const mailboxThreads = useMailboxThreads({
     preserveSelectionRef: preserveMailSelection,
     savedSearch: activeSavedSearch,
     activeAccountId, mailbox, activeSplitInboxId, setSelectedId, refreshUnreadCounts,
-    refreshMailboxUnreadCounts,
+    refreshMailboxUnreadCounts: refreshMailboxCounts,
   });
   const {
     threads, setThreads, query, setQuery, queryRef, searchOpen, setSearchOpen, includeArchived,
@@ -460,7 +472,7 @@ export function App() {
   const isTabbedMailbox = mailbox === "inbox" || mailbox === "split";
   const navigation = useMailNavigation({
     starredCount: mailboxUnreadCounts.starred ?? 0, showStarredInbox: preferences.showStarredInbox,
-    soleAccountId: accounts.length === 1 ? accounts[0]!.email : null,
+    soleAccountId,
     mailboxThreads, threadDetail, reader, workspaces, correspondence, splitInboxCatalog, mailbox,
     setMailbox, activeSplitInboxId, setActiveSplitInboxId, activeAccountId, setActiveAccountId,
     selectedId, setSelectedId, selectedThreadRowRef, setNotice,
@@ -570,7 +582,7 @@ export function App() {
     threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads,
     setCheckedIds, setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId,
     includeArchived, isThreadMailbox, autoReadDelaySeconds, markReadOnOpen, markReadOnArchive, markReadOnTrash, afterTriage, triageSessionRef, recordTriageEvent,
-    loadThreadsRef, queryRef, refreshMailboxUnreadCounts, refreshUnreadCounts, adjustUnreadCounts,
+    loadThreadsRef, queryRef, refreshMailboxUnreadCounts: refreshMailboxCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts,
     adjustMailboxUnreadCounts, topUpThreads,
   });
 
@@ -1654,30 +1666,42 @@ export function App() {
                         <button
                           type="button"
                           role="tab"
+                          aria-label="Main"
+                          aria-description={mailboxCountsLoaded ? plural(mailboxUnreadCounts.inboxTotal, "conversation") : undefined}
                           aria-selected={mailbox === "inbox"}
                           className={`mailbox-tab ${mailbox === "inbox" ? "active" : ""}`}
                           onClick={() => context.openInbox()}
                         >
-                          Main{mailboxUnreadCounts.inbox > 0 ? ` ${mailboxUnreadCounts.inbox}` : ""}
+                          Main{mailboxCountsLoaded && ` · ${mailboxUnreadCounts.inboxTotal}`}
                         </button>
-                        {accountSplitInboxes.map((splitInbox) => (
-                          <button
-                            key={splitInbox.id}
-                            type="button"
-                            role="tab"
-                            aria-label={"savedSearch" in splitInbox ? splitInbox.name : undefined}
-                            title={"savedSearch" in splitInbox ? "Saved Search — does not route mail out of Main" : undefined}
-                            aria-selected={mailbox === "split" && activeSplitInboxId === splitInbox.id}
-                            className={`mailbox-tab ${mailbox === "split" && activeSplitInboxId === splitInbox.id ? "active" : ""}`}
-                            onClick={() => {
-                              if ("savedSearch" in splitInbox) restoreSavedSearch(splitInbox.savedSearch);
-                              context.openSplitInbox(splitInbox.id);
-                            }}
-                          >
-                            {splitInbox.id === STARRED_INBOX_ID ? `★ Starred · ${mailboxUnreadCounts.starred ?? 0}` : splitInbox.name}
-                            {splitInbox.id !== STARRED_INBOX_ID && mailboxUnreadCounts.splits[splitInbox.id] ? ` ${mailboxUnreadCounts.splits[splitInbox.id]}` : ""}
-                          </button>
-                        ))}
+                        {accountSplitInboxes.map((splitInbox) => {
+                          const isStarred = splitInbox.id === STARRED_INBOX_ID;
+                          const isSavedSearch = "savedSearch" in splitInbox;
+                          const count = isSavedSearch
+                            ? savedSearchCounts?.[splitInbox.id]
+                            : mailboxCountsLoaded
+                              ? isStarred ? mailboxUnreadCounts.starred ?? 0 : mailboxUnreadCounts.splitTotals[splitInbox.id] ?? 0
+                              : undefined;
+                          const active = mailbox === "split" && activeSplitInboxId === splitInbox.id;
+                          return (
+                            <button
+                              key={splitInbox.id}
+                              type="button"
+                              role="tab"
+                              aria-label={splitInbox.name}
+                              aria-description={count === undefined ? undefined : plural(count, "conversation")}
+                              title={isSavedSearch ? "Saved Search — does not route mail out of Main" : undefined}
+                              aria-selected={active}
+                              className={`mailbox-tab ${active ? "active" : ""}`}
+                              onClick={() => {
+                                if (isSavedSearch) restoreSavedSearch(splitInbox.savedSearch);
+                                context.openSplitInbox(splitInbox.id);
+                              }}
+                            >
+                              {isStarred && "★ "}{splitInbox.name}{count !== undefined && ` · ${count}`}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   ) : null}

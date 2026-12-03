@@ -690,40 +690,48 @@ impl Database {
     pub fn mailbox_unread_counts(&self, account_id: Option<&str>) -> DbResult<MailboxUnreadCounts> {
         self.with_read_snapshot(|connection| {
             let rules = list_local_split_inboxes_on(connection)?;
-            let unread_inbox = format!(
-                "FROM threads AS t WHERE {INBOX_FILTER} AND t.unread = 1 AND (?1 IS NULL OR t.account_id = ?1)"
-            );
+            let inbox_scope =
+                format!("FROM threads AS t WHERE {INBOX_FILTER} AND (?1 IS NULL OR t.account_id = ?1)");
+            let rules = rules_by_account(&rules);
             let mut splits: HashMap<String, i64> = HashMap::new();
-            let inbox = if rules.is_empty() {
-                connection.query_row(&format!("SELECT COUNT(*) {unread_inbox}"), [account_id], |row| {
-                    row.get(0)
-                })?
+            let mut split_totals: HashMap<String, i64> = HashMap::new();
+            let (inbox, inbox_total) = if rules.is_empty()
+                || account_id.is_some_and(|id| !rules.contains_key(id))
+            {
+                connection.query_row(
+                    &format!("SELECT COUNT(*) FILTER (WHERE t.unread = 1), COUNT(*) {inbox_scope}"),
+                    [account_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?
             } else {
-                let rules = rules_by_account(&rules);
                 let mut statement = connection.prepare(&format!(
-                    "SELECT t.account_id, t.participants_json, t.labels_json {unread_inbox}"
+                    "SELECT t.account_id, t.participants_json, t.labels_json, t.unread {inbox_scope}"
                 ))?;
                 let mut rows = statement.query([account_id])?;
-                let mut inbox = 0i64;
+                let mut inbox = 0;
+                let mut inbox_total = 0;
                 while let Some(row) = rows.next()? {
+                    let unread = row.get::<_, bool>(3)?;
                     let fields = ThreadRuleFields::new(row, 0, 1, 2);
-                    let Some(rules) = rules.get(fields.account_id()?.as_str()) else {
-                        inbox += 1;
-                        continue;
-                    };
-                    let (participants, labels) = (fields.participants()?, fields.labels()?);
                     let mut matched_any = false;
-                    for rule in rules {
-                        if split_inbox_matches_fields(rule, &participants, &labels) {
-                            *splits.entry(rule.id.clone()).or_insert(0) += 1;
-                            matched_any = true;
+                    if let Some(rules) = rules.get(fields.account_id()?.as_str()) {
+                        let (participants, labels) = (fields.participants()?, fields.labels()?);
+                        for rule in rules {
+                            if split_inbox_matches_fields(rule, &participants, &labels) {
+                                *split_totals.entry(rule.id.clone()).or_insert(0) += 1;
+                                if unread {
+                                    *splits.entry(rule.id.clone()).or_insert(0) += 1;
+                                }
+                                matched_any = true;
+                            }
                         }
                     }
                     if !matched_any {
-                        inbox += 1;
+                        inbox_total += 1;
+                        inbox += i64::from(unread);
                     }
                 }
-                inbox
+                (inbox, inbox_total)
             };
             let starred = connection.query_row(
                 &format!("SELECT COUNT(*) FROM threads t WHERE {STARRED_FILTER} AND (?1 IS NULL OR t.account_id = ?1)"),
@@ -732,6 +740,8 @@ impl Database {
             Ok(MailboxUnreadCounts {
                 inbox,
                 splits,
+                inbox_total,
+                split_totals,
                 starred,
             })
         })

@@ -37,7 +37,7 @@ import type { useReaderState } from "./useReaderState";
 import type { useWorkspaces } from "./useWorkspaces";
 import type { useCorrespondence } from "./useCorrespondence";
 import type { useSplitInboxes } from "./useSplitInboxes";
-import type { MailView } from "./mailViews";
+import { mailViewMatchesAccount, type MailView } from "./mailViews";
 import type { Notice } from "./useNotice";
 
 type Options = {
@@ -80,7 +80,7 @@ export function useMailNavigation({
   // single account, "All accounts" is that account, so its splits show too.
   const accountSplitInboxes = useMemo(
     () => {
-      const custom = (views ?? splitInboxes).filter((splitInbox) => splitInbox.accountId === activeAccountId || (activeAccountId === null && splitInbox.accountId === soleAccountId));
+      const custom = (views ?? splitInboxes).filter((splitInbox) => mailViewMatchesAccount(splitInbox, activeAccountId, soleAccountId));
       const showStarred = showStarredInbox && (starredCount > 0 || (mailbox === "split" && activeSplitInboxId === STARRED_INBOX_ID));
       return showStarred ? [{ id: STARRED_INBOX_ID, name: "Starred" }, ...custom] : custom;
     },

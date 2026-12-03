@@ -1,14 +1,14 @@
 //! Full-text queries, preview encoding, and bounded search-index repair.
 
 use super::messages::{compress_body, resolve_body};
-use super::threads::THREAD_COLUMNS;
+use super::threads::{INBOX_FILTER, THREAD_COLUMNS};
 use super::{decode_json, Database, DbResult};
 use crate::db::DatabaseError;
 use crate::mime::{normalize, readable_body_text, RawMessage};
-use crate::models::{SearchThreadsRequest, Thread};
+use crate::models::{MailMessageFilter, SearchThreadsRequest, Thread};
 use crate::search_query::{
     check_local_search_limits, default_archived_trashed_filter, DateBound, DefaultFilter,
-    LocalSearchPlan, MessageState, QueryTerm, StructuredLocalSearch,
+    LocalSearchPlan, MessageState, QueryTerm,
 };
 use rusqlite::{params, types::Value, OptionalExtension};
 
@@ -34,117 +34,58 @@ fn match_order_by() -> String {
     format!(
         "CASE WHEN s.rowid IN (
              SELECT rowid FROM thread_search
-             WHERE thread_search MATCH 'participants : (' || :fts || ')'
+             WHERE thread_search MATCH 'participants : (' || ?1 || ')'
          ) THEN NULL
          ELSE rank / (1.0 + MAX(0.0, julianday('now') - COALESCE(julianday(t.last_received_at), 0.0)) / {RECENCY_HALF_WEIGHT_DAYS:?})
          END NULLS FIRST, julianday(t.last_message_at) DESC, t.id"
     )
 }
 
-impl Database {
-    /// `account_id` merges every account when `None` — the unified inbox —
-    /// or scopes to just that account when set, same as [`Self::list_threads`].
-    ///
-    /// Phase 5: a query that contains at least one recognised operator
-    /// (`from:`/`to:`/`subject:`/`before:`/`after:`/`is:`/`has:attachment`/
-    /// `label:`/`in:`) and no `Raw` term takes the OPERATOR-AWARE structured
-    /// path ([`Self::structured_search_threads`]); every other query — free
-    /// text only, and anything with unmodelled syntax (negation, `OR`,
-    /// parentheses, an empty `label:`/`in:`) — takes the legacy FTS
-    /// path below. [`LocalSearchPlan`] makes that decision.
-    pub fn search_threads(
-        &self,
-        request: &SearchThreadsRequest,
-        account_id: Option<&str>,
-    ) -> DbResult<Vec<Thread>> {
-        if request.query.trim().is_empty() {
-            return self.list_threads(account_id);
-        }
-        match LocalSearchPlan::parse(&request.query) {
-            LocalSearchPlan::Structured(plan) => {
-                self.structured_search_threads(&plan, request, account_id)
-            }
-            LocalSearchPlan::Legacy => self.legacy_search_threads(request, account_id),
+struct LocalThreadSearch {
+    predicates: Vec<String>,
+    binds: Vec<Value>,
+    uses_match: bool,
+}
+
+impl LocalThreadSearch {
+    fn from(&self) -> &'static str {
+        if self.uses_match {
+            "thread_search s JOIN threads t ON t.id = s.thread_id"
+        } else {
+            "threads t"
         }
     }
 
-    /// Hand the raw query string to `fts_query` and MATCH it against
-    /// `thread_search`.
-    fn legacy_search_threads(
-        &self,
-        request: &SearchThreadsRequest,
-        account_id: Option<&str>,
-    ) -> DbResult<Vec<Thread>> {
-        self.with_read_connection(|connection| {
-            let limit = request.limit.unwrap_or(50).min(200) as i64;
-            let offset = request.offset.unwrap_or(0) as i64;
-            let query = fts_query(&request.query);
-            if query.trim().is_empty() {
-                return Ok(Vec::new());
+    fn where_clause(&self) -> String {
+        self.predicates.join(" AND ")
+    }
+}
+
+fn local_thread_search(
+    request: &SearchThreadsRequest,
+    account_id: Option<&str>,
+) -> DbResult<Option<LocalThreadSearch>> {
+    let (mut predicates, mut binds, uses_match) = match LocalSearchPlan::parse(&request.query) {
+        LocalSearchPlan::Legacy => {
+            let fts = fts_query(&request.query);
+            if fts.trim().is_empty() {
+                return Ok(None);
             }
-            // The inbox-only scope hides archived and trashed threads. The
-            // all-mail scope (`include_archived`) reveals archived mail but,
-            // like Gmail's default search, still hides Trash and Spam; this
-            // free-text path has no `in:` term that could name them.
-            let archived_filter = if request.include_archived.unwrap_or(false) {
+            let scope = if request.include_archived.unwrap_or(false) {
                 ALL_MAIL_LEGACY_FILTER
             } else {
-                "AND t.archived = 0 AND t.trashed = 0 AND NOT EXISTS(SELECT 1 FROM conversation_snoozes s WHERE s.id=t.id AND json_extract(s.record_json, '$.state')='active')"
+                INBOX_FILTER
             };
-            let account_filter = if account_id.is_some() {
-                "AND t.account_id = ?4"
-            } else {
-                ""
-            };
-            // -1 asks FTS5 to excerpt whichever column has the most matches, so a
-            // hit on the body or a recipient still produces a relevant snippet.
-            // The match itself is wrapped in \u{1}/\u{2} rather than HTML markup
-            // so the frontend can highlight it without ever parsing untrusted HTML.
-            let order_by = match_order_by();
-            let sql = format!(
-                "SELECT {THREAD_COLUMNS},
-                        snippet(thread_search, -1, '\u{1}', '\u{2}', '…', 12) AS match_snippet
-                 FROM thread_search s
-                 JOIN threads t ON t.id = s.thread_id
-                 WHERE thread_search MATCH :fts {archived_filter} {account_filter}
-                 ORDER BY {order_by}
-                 LIMIT ?2 OFFSET ?3"
-            );
-            let mut statement = connection.prepare(&sql)?;
-            let rows = match account_id {
-                Some(id) => {
-                    statement.query_map(params![query, limit, offset, id], map_thread_row)?
-                }
-                None => statement.query_map(params![query, limit, offset], map_thread_row)?,
-            };
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })
-    }
-
-    /// Operator-aware local search. Builds a single query whose structured
-    /// terms become `WHERE` predicates — `threads` columns directly, `messages`
-    /// facts as `EXISTS` subqueries by `thread_id` (so a thread matching
-    /// through several messages is returned ONCE, never duplicated as a JOIN
-    /// would), and free text through the unchanged `fts_query`/`MATCH` only
-    /// when present. All user text goes in as bound PARAMETERS; nothing is
-    /// interpolated. Shares the legacy path's archived/trashed default
-    /// exclusion, account filter, limit/offset and recency ordering.
-    fn structured_search_threads(
-        &self,
-        plan: &StructuredLocalSearch,
-        request: &SearchThreadsRequest,
-        account_id: Option<&str>,
-    ) -> DbResult<Vec<Thread>> {
-        // Reject an over-limit query outright with a plain message — never
-        // truncate and never fall back to the legacy path.
-        if let Err(limit) = check_local_search_limits(plan) {
-            return Err(DatabaseError::invalid(limit.message()));
+            (
+                vec!["thread_search MATCH ?".to_string(), scope.to_string()],
+                vec![Value::Text(fts)],
+                true,
+            )
         }
-
-        self.with_read_connection(|connection| {
-            let limit = request.limit.unwrap_or(50).min(200) as i64;
-            let offset = request.offset.unwrap_or(0) as i64;
-
+        LocalSearchPlan::Structured(plan) => {
+            if let Err(limit) = check_local_search_limits(&plan) {
+                return Err(DatabaseError::invalid(limit.message()));
+            }
             // Bound parameters, in order of first appearance in the SQL.
             let mut binds: Vec<Value> = Vec::new();
             let mut predicates: Vec<String> = Vec::new();
@@ -158,10 +99,10 @@ impl Database {
             let uses_match = fts.as_deref().is_some_and(|q| !q.trim().is_empty());
             if let Some(fts) = &fts {
                 if !uses_match {
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
                 binds.push(Value::Text(fts.clone()));
-                predicates.push("thread_search MATCH :fts".to_string());
+                predicates.push("thread_search MATCH ?".to_string());
             }
 
             for term in &plan.terms {
@@ -190,46 +131,94 @@ impl Database {
             if exclude_spam {
                 predicates.push(format!("NOT {}", thread_has_system_id("SPAM")));
             }
-            if let Some(id) = account_id {
-                binds.push(Value::Text(id.to_string()));
-                predicates.push("t.account_id = ?".to_string());
-            }
+            (predicates, binds, uses_match)
+        }
+    };
+    if let Some(id) = account_id {
+        binds.push(Value::Text(id.to_string()));
+        predicates.push("t.account_id = ?".to_string());
+    }
+    Ok(Some(LocalThreadSearch {
+        predicates,
+        binds,
+        uses_match,
+    }))
+}
 
-            // When MATCH is used, read from the FTS table joined to `threads`
-            // exactly as the legacy path does: `snippet()` and `rank` only work
-            // inside the MATCH query itself, so a correlated subquery cannot
-            // supply them. With MATCH, use the legacy ranking. With no MATCH
-            // there is no rank and no snippet, so order on recency then
-            // `t.id`, and return NULL.
-            let (from_clause, snippet_select, order_by) = if uses_match {
-                (
-                    "thread_search s JOIN threads t ON t.id = s.thread_id",
-                    "snippet(thread_search, -1, '\u{1}', '\u{2}', '…', 12) AS match_snippet",
-                    format!("ORDER BY {}", match_order_by()),
-                )
-            } else {
-                (
-                    "threads t",
-                    "NULL AS match_snippet",
-                    "ORDER BY t.last_received_at DESC, t.id".to_string(),
-                )
-            };
-
-            let where_clause = predicates.join(" AND ");
-            let sql = format!(
-                "SELECT {THREAD_COLUMNS}, {snippet_select}
-                 FROM {from_clause}
-                 WHERE {where_clause}
-                 {order_by}
-                 LIMIT ? OFFSET ?"
-            );
-            binds.push(Value::Integer(limit));
-            binds.push(Value::Integer(offset));
-
+impl Database {
+    pub fn search_threads(
+        &self,
+        request: &SearchThreadsRequest,
+        account_id: Option<&str>,
+    ) -> DbResult<Vec<Thread>> {
+        if request.query.trim().is_empty() {
+            return self.list_threads(account_id);
+        }
+        let Some(mut search) = local_thread_search(request, account_id)? else {
+            return Ok(Vec::new());
+        };
+        let (snippet, order_by) = if search.uses_match {
+            (
+                "snippet(thread_search, -1, '\u{1}', '\u{2}', '…', 12) AS match_snippet",
+                match_order_by(),
+            )
+        } else {
+            (
+                "NULL AS match_snippet",
+                "t.last_received_at DESC, t.id".into(),
+            )
+        };
+        let sql = format!(
+            "SELECT {THREAD_COLUMNS}, {snippet}
+             FROM {} WHERE {} ORDER BY {order_by} LIMIT ? OFFSET ?",
+            search.from(),
+            search.where_clause()
+        );
+        search
+            .binds
+            .push(Value::Integer(request.limit.unwrap_or(50).min(200) as i64));
+        search
+            .binds
+            .push(Value::Integer(request.offset.unwrap_or(0) as i64));
+        self.with_read_connection(|connection| {
             let mut statement = connection.prepare(&sql)?;
-            let rows = statement
-                .query_map(rusqlite::params_from_iter(binds.iter()), map_thread_row)?;
+            let rows =
+                statement.query_map(rusqlite::params_from_iter(search.binds), map_thread_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Counts all locally available matches for a saved search, including its
+    /// stored message filters, without sorting or loading conversation rows.
+    pub fn count_search_threads(
+        &self,
+        request: &SearchThreadsRequest,
+        account_id: Option<&str>,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<i64> {
+        let Some(mut search) = local_thread_search(request, account_id)? else {
+            return Ok(0);
+        };
+        // Match the thread-level filters in src/messageFilters.ts.
+        search
+            .predicates
+            .extend(filters.iter().map(|filter| match filter {
+                MailMessageFilter::Unread => "t.unread = 1".into(),
+                MailMessageFilter::Starred => "t.starred = 1".into(),
+                MailMessageFilter::Important => thread_has_system_id("IMPORTANT"),
+                MailMessageFilter::NoReply => format!("NOT {}", thread_has_system_id("SENT")),
+            }));
+        self.with_read_connection(|connection| {
+            let sql = format!(
+                "SELECT COUNT(*) FROM {} WHERE {}",
+                search.from(),
+                search.where_clause()
+            );
+            Ok(
+                connection.query_row(&sql, rusqlite::params_from_iter(search.binds), |row| {
+                    row.get(0)
+                })?,
+            )
         })
     }
 
@@ -520,7 +509,7 @@ fn term_predicate(
 
 /// The legacy free-text path's all-mail scope: archived mail is searched,
 /// Trash and Spam are not.
-const ALL_MAIL_LEGACY_FILTER: &str = "AND t.trashed = 0 \
+const ALL_MAIL_LEGACY_FILTER: &str = "t.trashed = 0 \
     AND NOT EXISTS (SELECT 1 FROM json_each(t.labels_json) j WHERE j.value = 'SPAM')";
 
 /// Matches a thread whose `labels_json` holds the system label id `id`. `id`

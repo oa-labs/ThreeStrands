@@ -16,7 +16,7 @@ function conversation(id: string, unread: boolean, overrides: Partial<Thread> = 
   };
 }
 
-type ExtraOptions = Partial<Pick<Parameters<typeof useThreadMutations>[0], "markReadOnTrash" | "autoReadDelaySeconds" | "afterTriage" | "mailbox" | "includeArchived" | "setSelectedId" | "recordTriageEvent" | "loadThreadsRef" | "activeSplitInboxId" | "queryRef" | "topUpThreads" | "refreshUnreadCounts" | "refreshMailboxUnreadCounts" | "adjustUnreadCounts" | "adjustMailboxUnreadCounts">>;
+type ExtraOptions = Partial<Pick<Parameters<typeof useThreadMutations>[0], "markReadOnTrash" | "autoReadDelaySeconds" | "afterTriage" | "mailbox" | "includeArchived" | "setSelectedId" | "recordTriageEvent" | "loadThreadsRef" | "activeSplitInboxId" | "queryRef" | "topUpThreads" | "refreshUnreadCounts" | "refreshMailboxUnreadCounts" | "refreshSavedSearchCounts" | "adjustUnreadCounts" | "adjustMailboxUnreadCounts">>;
 
 function setup(markReadOnArchive: boolean, selectedId: string | null = null, markReadOnOpen?: boolean, extra: ExtraOptions = {}, initialThreads?: Thread[]) {
   const initial = initialThreads ?? [conversation("unread", true), conversation("read", false)];
@@ -31,7 +31,7 @@ function setup(markReadOnArchive: boolean, selectedId: string | null = null, mar
       threads, detail, visibleDetail: detail, selectedId,
       setThreads, setDetail, setSelectedId: vi.fn(), setCheckedIds: vi.fn(),
       setSyncStatus: vi.fn(), setNotice: vi.fn(), refreshMailboxUnreadCounts: vi.fn(), refreshUnreadCounts: vi.fn(),
-      adjustUnreadCounts: vi.fn(), adjustMailboxUnreadCounts: vi.fn(), topUpThreads: vi.fn().mockResolvedValue(undefined),
+      refreshSavedSearchCounts: vi.fn(), adjustUnreadCounts: vi.fn(), adjustMailboxUnreadCounts: vi.fn(), topUpThreads: vi.fn().mockResolvedValue(undefined),
       mailbox: "allMail", activeAccountId: null, activeSplitInboxId: null,
       includeArchived: true, isThreadMailbox: true, autoReadDelaySeconds: 60, markReadOnArchive, markReadOnOpen,
       triageSessionRef: { current: null }, recordTriageEvent: vi.fn(),
@@ -368,6 +368,7 @@ describe("triage without reloading the list", () => {
     topUpThreads: vi.fn().mockResolvedValue(undefined),
     refreshUnreadCounts: vi.fn(),
     refreshMailboxUnreadCounts: vi.fn(),
+    refreshSavedSearchCounts: vi.fn(),
     adjustUnreadCounts: vi.fn(),
     adjustMailboxUnreadCounts: vi.fn(),
   });
@@ -377,12 +378,14 @@ describe("triage without reloading the list", () => {
     expect(extra.refreshMailboxUnreadCounts).not.toHaveBeenCalled();
   };
 
-  it.each(["archive", "trash", "spam"] as const)("keeps the optimistic removal for %s and re-reads nothing", async (kind) => {
+  it.each(["archive", "trash", "spam"] as const)("keeps the optimistic removal for %s and refreshes only mailbox counts", async (kind) => {
     const extra = counters();
     const { result } = setup(false, null, undefined, { ...inbox, ...extra });
     await act(async () => { await result.current.mutate(["unread"], { kind, value: true }); });
     expect(result.current.threads.map((thread) => thread.id)).toEqual(["read"]);
-    noRefresh(extra);
+    expect(extra.loadThreadsRef.current).not.toHaveBeenCalled();
+    expect(extra.refreshUnreadCounts).not.toHaveBeenCalled();
+    expect(extra.refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
     expect(extra.topUpThreads).toHaveBeenCalledTimes(1);
   });
 
@@ -413,7 +416,9 @@ describe("triage without reloading the list", () => {
     const { result } = setup(false, null, undefined, { mailbox: "split", activeSplitInboxId: "work", includeArchived: false, ...extra });
     await act(async () => { await result.current.mutate(["unread"], { kind: "archive", value: true }); });
     expect(extra.adjustMailboxUnreadCounts).toHaveBeenCalledWith({ inbox: 0, starred: 0, splits: { work: -1 } });
-    noRefresh(extra);
+    expect(extra.loadThreadsRef.current).not.toHaveBeenCalled();
+    expect(extra.refreshUnreadCounts).not.toHaveBeenCalled();
+    expect(extra.refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
   });
 
   it("adjusts badges for read and star toggles without removing or topping up", async () => {
@@ -426,6 +431,7 @@ describe("triage without reloading the list", () => {
     await act(async () => { await result.current.mutate(["a"], { kind: "star", value: false }); });
     expect(extra.adjustMailboxUnreadCounts).toHaveBeenLastCalledWith({ inbox: 0, starred: -1, splits: {} });
     expect(result.current.threads).toHaveLength(2);
+    expect(extra.refreshSavedSearchCounts).toHaveBeenCalledTimes(2);
     expect(extra.topUpThreads).not.toHaveBeenCalled();
     noRefresh(extra);
   });

@@ -33,7 +33,7 @@ export function useAccounts(settingsOpen: boolean) {
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [activeAccountId, setActiveAccountId] = useState<string | null>(readSelectedAccountId);
   const [countSnapshot, setCountSnapshot] = useState<{ accountId: string | null; counts: MailboxUnreadCounts } | null>(null);
-  const mailboxUnreadCounts = countSnapshot?.accountId === activeAccountId ? countSnapshot.counts : { inbox: 0, splits: {}, starred: 0 };
+  const mailboxUnreadCounts = countSnapshot?.accountId === activeAccountId ? countSnapshot.counts : { inbox: 0, splits: {}, inboxTotal: 0, splitTotals: {}, starred: 0 };
   const countsRequest = useRef(0);
   const activeAccountRef = useRef(activeAccountId);
   activeAccountRef.current = activeAccountId;
@@ -213,6 +213,7 @@ export function useAccounts(settingsOpen: boolean) {
     activeAccountId,
     setActiveAccountId,
     mailboxUnreadCounts,
+    mailboxCountsLoaded: countSnapshot?.accountId === activeAccountId,
     refreshMailboxUnreadCounts,
     adjustMailboxUnreadCounts,
     refreshAccounts,

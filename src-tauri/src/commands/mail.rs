@@ -342,6 +342,20 @@ pub(crate) async fn search_threads(
 }
 
 #[tauri::command]
+pub(crate) async fn count_search_threads(
+    request: SearchThreadsRequest,
+    account_id: Option<String>,
+    filters: Vec<models::MailMessageFilter>,
+    state: State<'_, AppState>,
+) -> AppResult<i64> {
+    let database = state.database.clone();
+    run_database_task(move || {
+        database.count_search_threads(&request, account_id.as_deref(), &filters)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn backfill_search_threads(
     query: String,
     account_id: Option<String>,

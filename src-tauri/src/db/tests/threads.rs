@@ -1,4 +1,5 @@
 use crate::db::test_support::{clear_seed_threads, database, message};
+use crate::db::threads::local_thread_id;
 use crate::db::MailViewFlags;
 use crate::models::ThreadMutation;
 use chrono::Utc;
@@ -381,7 +382,7 @@ fn list_threads_page_with_split_rules_pages_through_unclaimed_threads_in_order()
 }
 
 #[test]
-fn mailbox_unread_counts_count_only_unread_inbox_threads_with_and_without_rules() {
+fn mailbox_counts_cover_read_and_unread_inbox_threads_with_and_without_rules() {
     let database = database();
     clear_seed_threads(&database);
     let claimed = "Team <team@product.example>";
@@ -397,7 +398,8 @@ fn mailbox_unread_counts_count_only_unread_inbox_threads_with_and_without_rules(
         ],
     );
     let plain = database.mailbox_unread_counts(None).unwrap();
-    assert_eq!(plain.inbox, 3, "read threads never count");
+    assert_eq!(plain.inbox, 3);
+    assert_eq!(plain.inbox_total, 5);
     assert!(plain.splits.is_empty());
     assert_eq!(
         database.mailbox_unread_counts(Some("home")).unwrap().inbox,
@@ -410,16 +412,53 @@ fn mailbox_unread_counts_count_only_unread_inbox_threads_with_and_without_rules(
     let all = database.mailbox_unread_counts(None).unwrap();
     assert_eq!(all.inbox, 2, "work:a and home:d, which no home rule claims");
     assert_eq!(
+        all.inbox_total,
+        database
+            .list_threads_page(None, 0, 50)
+            .unwrap()
+            .threads
+            .len() as i64
+    );
+    assert_eq!(all.split_totals.get(&split.id), Some(&2));
+    assert_eq!(
         all.splits.get(&split.id),
         Some(&1),
         "the read work:c is not counted"
     );
     let home = database.mailbox_unread_counts(Some("home")).unwrap();
+    assert_eq!(home.inbox_total, 2);
+    assert!(home.split_totals.is_empty());
     assert_eq!(home.inbox, 1);
     assert!(home.splits.is_empty());
     let work = database.mailbox_unread_counts(Some("work")).unwrap();
     assert_eq!(work.inbox, 1);
     assert_eq!(work.splits.get(&split.id), Some(&1));
+    assert_eq!(work.inbox_total, 1);
+    assert_eq!(work.split_totals.get(&split.id), Some(&2));
+
+    let overlapping = database
+        .create_split_inbox("Team", "pattern", "team@product.example", "work")
+        .unwrap();
+    let read = local_thread_id("work", "c");
+    database
+        .mutate_thread(&ThreadMutation::Archive {
+            thread_id: read,
+            value: true,
+        })
+        .unwrap();
+    let work = database.mailbox_unread_counts(Some("work")).unwrap();
+    assert_eq!(work.inbox_total, 1);
+    for id in [&split.id, &overlapping.id] {
+        assert_eq!(work.split_totals.get(id), Some(&1));
+        assert_eq!(
+            database
+                .list_split_inbox_page(id, 0, 50)
+                .unwrap()
+                .threads
+                .len(),
+            1
+        );
+    }
 }
 
 #[test]

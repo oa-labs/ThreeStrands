@@ -32,6 +32,7 @@ type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useM
   setSyncStatus: Dispatch<SetStateAction<SyncStatus | null>>;
   setNotice: (notice: Notice | null) => void;
   refreshMailboxUnreadCounts(): void;
+  refreshSavedSearchCounts(): void;
   /** Re-reads the per-account Inbox totals; only for changes that cannot be adjusted in place. */
   refreshUnreadCounts(): void;
   /** Moves the per-account Inbox totals by a change the list has already painted. */
@@ -58,7 +59,7 @@ export function useThreadMutations({
   threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads, setCheckedIds,
   setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId, includeArchived,
   isThreadMailbox, autoReadDelaySeconds, markReadOnOpen = true, markReadOnArchive, markReadOnTrash = false, afterTriage = "older", triageSessionRef, recordTriageEvent, loadThreadsRef,
-  queryRef, refreshMailboxUnreadCounts, refreshUnreadCounts, adjustUnreadCounts, adjustMailboxUnreadCounts, topUpThreads,
+  queryRef, refreshMailboxUnreadCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts, adjustMailboxUnreadCounts, topUpThreads,
 }: Options) {
   const autoReadSuppressedForId = useRef<string | null>(null);
   // Identifies the thread list on screen, so work that outlives a view switch
@@ -233,6 +234,12 @@ export function useThreadMutations({
       const undoneTabs = mailboxDelta(undone, bucket);
       adjustUnreadCounts(undone.accounts);
       if (undoneTabs && stillInView()) adjustMailboxUnreadCounts(undoneTabs);
+    } else if (template.kind === "read" || template.kind === "star") {
+      refreshSavedSearchCounts();
+    } else {
+      // Leaving the inbox may also change other rule-based splits that
+      // include the same conversation. Recount after the mutation commits.
+      refreshMailboxUnreadCounts();
     }
     const succeededIds = targetIds.filter((id) => !failedIds.includes(id));
 
@@ -345,7 +352,7 @@ export function useThreadMutations({
   }, [
     selectedId, mailbox, activeSplitInboxId, includeArchived, threads, detail, viewKey, setThreads, setDetail,
     triageSessionRef, setSelectedId, setCheckedIds, recordTriageEvent, loadThreadsRef, queryRef,
-    setSyncStatus, setNotice, refreshMailboxUnreadCounts, refreshUnreadCounts, adjustUnreadCounts,
+    setSyncStatus, setNotice, refreshMailboxUnreadCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts,
     adjustMailboxUnreadCounts, topUpThreads, markReadOnArchive, markReadOnTrash, afterTriage,
   ]);
 

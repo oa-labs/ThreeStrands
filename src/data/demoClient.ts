@@ -1,3 +1,4 @@
+import { filterThreadsByMessageFilters } from "../messageFilters";
 import { collapseQuotedHistoryText } from "../quotedHistory";
 import { createDemoInboxAgents } from "./demoInboxAgents";
 import { previewScheduleChoices } from "../scheduleTimes";
@@ -543,6 +544,17 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
 
   const connectedEvents = () => scheduleEvents.filter((event) => calendarAccounts.some((account) => account.email === event.accountId && account.status === "connected"));
   const demoNotes = createDemoNotes({ threads: () => threads, tasks: () => tasks, contacts: () => client.listContactProfiles("", 5000), events: connectedEvents }, seed.notes);
+  const searchMatches = (query: string, includeArchived: boolean, accountId?: string) => {
+    const pool = includeArchived
+      ? threads
+          .filter((thread) => !accountId || accountId === "all" || thread.accountId === accountId)
+          .filter((thread) => !thread.trashed && !thread.labels.includes("SPAM"))
+          .sort((a, b) => b.lastReceivedAt.localeCompare(a.lastReceivedAt))
+      : visible(accountId);
+    return pool.filter((thread) =>
+      matchesQuery([thread.subject, thread.snippet, ...thread.participants].join(" "), query),
+    );
+  };
   const client: MailClient = {
     ...demoCorrespondence(threadForMessage, () => accounts[0]?.email ?? DEMO_ACCOUNT_ID, (account) => seed.sendingIdentities?.[account] ?? [{ address: account }]),
     async listThreads(accountId) {
@@ -646,19 +658,24 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     },
     async mailboxUnreadCounts(accountId) {
       const splits: Record<string, number> = {};
+      const splitTotals: Record<string, number> = {};
       let inbox = 0;
+      let inboxTotal = 0;
       for (const thread of visible(accountId)) {
-        if (!thread.unread) continue;
         const matchingRules = splitInboxes.filter(
           (rule) => rule.accountId === thread.accountId && matchesSplitInbox(rule, thread),
         );
         for (const rule of matchingRules) {
-          splits[rule.id] = (splits[rule.id] ?? 0) + 1;
+          splitTotals[rule.id] = (splitTotals[rule.id] ?? 0) + 1;
+          if (thread.unread) splits[rule.id] = (splits[rule.id] ?? 0) + 1;
         }
-        if (matchingRules.length === 0) inbox += 1;
+        if (matchingRules.length === 0) {
+          inboxTotal += 1;
+          if (thread.unread) inbox += 1;
+        }
       }
       const starred = visibleWhere(accountId, (thread) => thread.starred && !thread.trashed && !thread.labels.includes("SPAM")).length;
-      return { inbox, splits, starred };
+      return { inbox, splits, inboxTotal, splitTotals, starred };
     },
     // No native backend to proxy through in demo mode, so this fetches
     // directly from the browser — fine for local dev/preview, where there's
@@ -864,19 +881,11 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     },
     async searchThreads({ query, limit = 50, offset = 0, includeArchived = false }, accountId) {
       if (!query.trim()) return this.listThreads(accountId);
-      const pool = includeArchived
-        ? [...threads]
-            .filter((thread) => !accountId || accountId === "all" || thread.accountId === accountId)
-            .filter((thread) => !thread.trashed && !thread.labels.includes("SPAM"))
-            .sort((a, b) => b.lastReceivedAt.localeCompare(a.lastReceivedAt))
-        : visible(accountId);
-      return structuredClone(
-        pool
-          .filter((thread) =>
-            matchesQuery([thread.subject, thread.snippet, ...thread.participants].join(" "), query),
-          )
-          .slice(offset, offset + limit),
-      );
+      return structuredClone(searchMatches(query, includeArchived, accountId).slice(offset, offset + limit));
+    },
+    async countSearchThreads({ query, includeArchived = false }, filters, accountId) {
+      if (!query.trim()) return 0;
+      return filterThreadsByMessageFilters(searchMatches(query, includeArchived, accountId), new Set(filters)).length;
     },
     async backfillSearchThreads(_query, _accountId) {
       return { status: { kind: "complete" }, unsyncedMailboxes: 0, skippedOverCap: 0, serverSearchedAccounts: 1 };

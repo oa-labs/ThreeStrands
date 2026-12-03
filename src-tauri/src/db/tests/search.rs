@@ -2,7 +2,7 @@ use super::*;
 use crate::db::test_support::{database, message};
 use crate::db::threads::local_thread_id;
 use crate::mime::NormalizedMessage;
-use crate::models::{SearchThreadsRequest, ThreadMutation};
+use crate::models::{MailMessageFilter, SearchThreadsRequest, ThreadMutation};
 use rusqlite::params;
 
 #[test]
@@ -20,6 +20,77 @@ fn searches_local_fts_index() {
         .unwrap();
     assert_eq!(result[0].id, "welcome");
     assert!(result[0].match_snippet.is_some());
+}
+
+#[test]
+fn saved_search_counts_matches_beyond_the_page_with_scope_and_filters() {
+    let database = database();
+    let cases: &[(&str, &[&str])] = &[
+        ("work", &["INBOX", "STARRED", "IMPORTANT", "UNREAD"]),
+        ("work", &["INBOX", "STARRED", "IMPORTANT"]),
+        ("work", &["SENT", "STARRED", "IMPORTANT"]),
+        ("work", &["STARRED", "IMPORTANT"]),
+        ("work", &["INBOX", "UNREAD"]),
+        ("home", &["INBOX", "STARRED", "IMPORTANT", "UNREAD"]),
+    ];
+    for (index, (account, labels)) in cases.iter().enumerate() {
+        let id = format!("pottery-{index}");
+        let mut thread = message(&id, &id, "2026-01-01T00:00:00Z", "pottery workshop");
+        thread.subject = "Pottery workshop".into();
+        thread.labels = labels.iter().map(|label| (*label).into()).collect();
+        database.upsert_thread(account, &[thread]).unwrap();
+    }
+    let filters = [
+        MailMessageFilter::Starred,
+        MailMessageFilter::Important,
+        MailMessageFilter::NoReply,
+    ];
+    for query in ["pottery", "subject:pottery", "pottery subject:workshop"] {
+        let mut request = SearchThreadsRequest {
+            query: query.into(),
+            limit: Some(1),
+            offset: None,
+            include_archived: Some(true),
+        };
+        assert_eq!(
+            database
+                .search_threads(&request, Some("work"))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            database
+                .count_search_threads(&request, Some("work"), &[])
+                .unwrap(),
+            5
+        );
+        assert_eq!(
+            database
+                .count_search_threads(&request, Some("work"), &filters)
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            database
+                .count_search_threads(&request, None, &filters)
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            database
+                .count_search_threads(&request, Some("work"), &[MailMessageFilter::Unread])
+                .unwrap(),
+            2
+        );
+        request.include_archived = Some(false);
+        assert_eq!(
+            database
+                .count_search_threads(&request, Some("work"), &filters)
+                .unwrap(),
+            2
+        );
+    }
 }
 
 #[test]
