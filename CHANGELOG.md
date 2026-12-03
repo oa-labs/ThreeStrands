@@ -4,6 +4,11 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.214.2 — 2026-12-03
+
+### Fixed
+- On Windows, attachment thumbnails and Files previews display when Windows provides a thumbnail.
+
 ## 0.214.1 — 2026-12-02
 
 ### Improved
