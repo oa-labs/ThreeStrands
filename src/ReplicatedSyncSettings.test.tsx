@@ -421,6 +421,15 @@ describe("enrolled overview", () => {
     expect(banner.compareDocumentPosition(screen.getByRole("status", { name: "Sync status" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("warns when a pending join code expired before the inviter finished admitting this device", async () => {
+    setUp({ status: { state: "enrolled", deviceCount: 2, awaitingAdmissionFrom: "Work laptop", awaitingAdmissionExpired: true } });
+    render(<ReplicatedSyncSettings />);
+
+    const banner = await screen.findByRole("status", { name: "Joining" });
+    expect(banner).toHaveTextContent("The join code from Work laptop expired before it finished adding this device");
+    expect(banner).toHaveTextContent("Leave this sync group");
+  });
+
   it("shows join-code notices, how each device joined, and opens the add-a-device panel", async () => {
     setUp({ status: enrolled });
     vi.mocked(sync.replicatedSyncDeviceRoster).mockResolvedValue([

@@ -202,7 +202,6 @@ from the current feature set when publishing a website.
 | Connected address books | Extend the existing read-only Mac connection where useful; direct CardDAV and Google Contacts connections remain future work. |
 | Smarter inbox rules | Explore inspectable, user-controlled classification beyond today's domain, label, and address rules. |
 | More mail providers | Harden IMAP/SMTP (design and progress in `docs/imap-design.md`; read, triage, server search, and sending work today), then Microsoft 365. |
-| Encrypted sync reliability | Keep hardening optional encrypted sync across devices and app versions, especially upgrades and interrupted joins. |
 | Shared and mobile workflows | Explore a mobile companion and shared conversations or drafts where demand justifies the additional architecture. |
 
 The roadmap should be revised as research and reliability work change

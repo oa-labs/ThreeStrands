@@ -92,7 +92,9 @@ mod today;
 mod triage;
 
 pub use drafts::DraftHandoff;
-pub(crate) use join_codes::{rfc3339_from_ms, RedemptionRecord};
+pub(crate) use join_codes::{
+    rfc3339_from_ms, JoinCodeEnrollmentCommit, JoinCodeRosterEntry, RedemptionRecord,
+};
 pub(crate) use labels::cache_label_listing;
 pub use mail_sync::SentBackfillProgress;
 pub use mutations::PendingMutation;

@@ -86,6 +86,7 @@ fn enrollment_status_serializes_all_variant_fields_in_camel_case() {
             EnrollmentStatus::Enrolled {
                 device_count: 2,
                 awaiting_admission_from: None,
+                awaiting_admission_expired: false,
                 history_handoff_warning: None,
             },
             serde_json::json!({ "state": "enrolled", "deviceCount": 2, "awaitingAdmissionFrom": null }),
@@ -94,6 +95,7 @@ fn enrollment_status_serializes_all_variant_fields_in_camel_case() {
             EnrollmentStatus::Enrolled {
                 device_count: 1,
                 awaiting_admission_from: Some("Work laptop".to_string()),
+                awaiting_admission_expired: false,
                 history_handoff_warning: None,
             },
             serde_json::json!({ "state": "enrolled", "deviceCount": 1, "awaitingAdmissionFrom": "Work laptop" }),
@@ -101,7 +103,22 @@ fn enrollment_status_serializes_all_variant_fields_in_camel_case() {
         (
             EnrollmentStatus::Enrolled {
                 device_count: 1,
+                awaiting_admission_from: Some("Work laptop".to_string()),
+                awaiting_admission_expired: true,
+                history_handoff_warning: None,
+            },
+            serde_json::json!({
+                "state": "enrolled",
+                "deviceCount": 1,
+                "awaitingAdmissionFrom": "Work laptop",
+                "awaitingAdmissionExpired": true,
+            }),
+        ),
+        (
+            EnrollmentStatus::Enrolled {
+                device_count: 1,
                 awaiting_admission_from: None,
+                awaiting_admission_expired: false,
                 history_handoff_warning: Some(HistoryHandoffWarning {
                     used: 820,
                     limit: MAX_EARLIER_EPOCH_KEYS,
@@ -5395,6 +5412,94 @@ mod join_code_flows {
             matches!(error, EnrollmentError::InvitationNotFound),
             "{error}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn join_with_code_saves_no_connectors_when_redemption_publish_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = crate::test_util::TempDir::named("join-code-publish-fail");
+        let (a, _c) = group(&folder).await;
+        let now = now_ms();
+        let code = create(&a, now).await;
+
+        let objects_dir = folder.path().join("threestrands-sync").join("objects");
+        let mut locked_dirs = vec![objects_dir.clone()];
+        for entry in std::fs::read_dir(&objects_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                locked_dirs.push(path);
+            }
+        }
+        for dir in &locked_dirs {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+
+        let b = Device::new();
+        let result = join(&b, &code, &folder, now + 1_000).await;
+
+        for dir in locked_dirs.iter().rev() {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        assert!(
+            matches!(result, Err(EnrollmentError::PublishFailed(_))),
+            "{result:?}"
+        );
+        assert!(b.database.configured_transports().unwrap().is_empty());
+        assert!(b.epoch_keys.get(0).is_none());
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::NotStarted
+        ));
+    }
+
+    #[tokio::test]
+    async fn awaiting_admission_reports_expired_join_code_until_admitted() {
+        let folder = crate::test_util::TempDir::named("join-code-expired-awaiting");
+        let (a, _c) = group(&folder).await;
+        let wall_now = now_ms();
+        let created_at = wall_now - 2 * 3_600_000;
+        let code = create_join_code(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &a.transports().await,
+            &[choice("folder-a", true)],
+            MIN_JOIN_CODE_HOURS,
+            created_at,
+        )
+        .await
+        .unwrap();
+
+        // Still valid at `created_at + 1_000`, so B joins, but already expired
+        // by current wall-clock time while waiting for A to sync.
+        let b = Device::new();
+        join(&b, &code, &folder, created_at + 1_000).await.unwrap();
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::Enrolled {
+                awaiting_admission_from: Some(_),
+                awaiting_admission_expired: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            b.database.awaiting_admission(created_at + 1_000).unwrap().1,
+            false
+        );
+
+        // Once admitted, both awaiting fields clear.
+        b.database.mark_incoming_invitations_admitted().unwrap();
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::Enrolled {
+                awaiting_admission_from: None,
+                awaiting_admission_expired: false,
+                ..
+            }
+        ));
     }
 }
 
