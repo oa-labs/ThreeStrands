@@ -1489,9 +1489,7 @@ pub struct SplitInbox {
     pub account_id: String,
 }
 
-/// Unread totals for the tab bar: `inbox` counts unarchived/untrashed
-/// threads that don't match any split inbox rule, and `splits` counts
-/// unread threads matching each split inbox's rule, keyed by split id.
+/// Account-scoped unread and total conversation counts for Mail views.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailboxUnreadCounts {
@@ -1499,6 +1497,8 @@ pub struct MailboxUnreadCounts {
     pub starred: i64,
     pub inbox: i64,
     pub splits: std::collections::HashMap<String, i64>,
+    pub inbox_total: i64,
+    pub split_totals: std::collections::HashMap<String, i64>,
 }
 
 #[derive(Debug, Deserialize)]
