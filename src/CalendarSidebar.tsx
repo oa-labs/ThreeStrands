@@ -1,22 +1,20 @@
 import { readLocalStorage, writeLocalStorage } from "./useLocalStorageState";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { TextAlignStart, CalendarDays, ChevronLeft, ChevronRight, Clock3, Link as LinkIcon, MapPin, Pencil, RefreshCw, Trash, Users, Video, X } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type PointerEvent as ReactPointerEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HoverTooltip } from "./AppChrome";
 import { formatShortcut } from "./shortcutLabels";
 import {
   HOUR_HEIGHT,
-  HOURS,
   formatEventDate,
   formatEventTime,
-  hourLabel,
   safeWebUrl,
   startOfLocalDay,
   timeZoneLabel,
 } from "./calendarTime";
 import { EventLocation } from "./EventLocation";
 import { calendarDescriptionText } from "./calendarDescription";
-import { attendeeResponseLabel, attendeeResponseSummary, responseLabel } from "./calendarResponse";
+import { attendeeResponseLabel, attendeeResponseSummary } from "./calendarResponse";
 import { calendarColorStyle, useCalendarColors } from "./calendarColors";
 import { removeFromScheduleCache, revalidateScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
@@ -28,7 +26,9 @@ import { errorMessage } from "./errors";
 import { useCalendarSchedule } from "./useCalendarSchedule";
 import { ICON_SIZE } from "./iconSizes";
 import { InlineConfirm } from "./InlineConfirm";
-import { EditCalendarEventDialog } from "./CreateCalendarEventDialog";
+import { CreateCalendarEventDialog, EditCalendarEventDialog } from "./CreateCalendarEventDialog";
+import { DayTimeGrid, eventRangeFromSlots, sameEvent, slotAt, type DayGridPreview } from "./DayTimeGrid";
+import { writableCalendars } from "./taskBooking";
 import { CalendarResponseControls } from "./CalendarResponseControls";
 import { distinctWorkingLocations, isWorkingLocation, WorkingLocationChip } from "./WorkingLocation";
 
@@ -52,6 +52,7 @@ const WHEEL_SWIPE_THRESHOLD = 60;
 const WHEEL_SWIPE_IDLE_MS = 250;
 const WHEEL_LINE_HEIGHT = 16;
 const TOUCH_SWIPE_THRESHOLD = 50;
+const NOW_TICK_MS = 60_000;
 
 // Trackpad swipes arrive as horizontal wheel events, touch screens as touch pointers.
 // Swiping content left advances a day, swiping right goes back. A trackpad gesture
@@ -277,6 +278,10 @@ export function CalendarSidebar({
 }) {
   const [date, setDate] = useState(() => startOfLocalDay(initialDate ?? new Date()));
   const [selectedEvent, setSelectedEvent] = useState<ScheduleEvent | null>(null);
+  const [newEventRange, setNewEventRange] = useState<{ start: Date; end: Date } | null>(null);
+  const [selection, setSelection] = useState<DayGridPreview | null>(null);
+  const [now, setNow] = useState(() => new Date());
+  const selecting = useRef<{ anchor: number; pointerId: number; startX: number; startY: number; pointerType: string } | null>(null);
   const calendarColors = useCalendarColors();
   const gridRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
@@ -288,6 +293,11 @@ export function CalendarSidebar({
 
   useEffect(() => {
     if (gridRef.current) gridRef.current.scrollTop = readCalendarScrollTop();
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), NOW_TICK_MS);
+    return () => window.clearInterval(timer);
   }, []);
 
   // Working locations, even one set for part of the day, head the all-day
@@ -311,8 +321,42 @@ export function CalendarSidebar({
 
   useDaySwipe(sidebarRef, moveDay);
 
+  // One stable array per day, so the grid's layouts aren't recomputed every minute.
+  const days = useMemo(() => [date], [date]);
+  // Creation is only offered when a connected writable calendar exists.
+  const canCreate = calendarScope !== undefined && writableCalendars(calendarScope.accounts, calendarScope.calendars).length > 0;
+  const columnProps = canCreate ? (columnDay: Date) => ({
+    onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => {
+      // Events keep their own pointer handling.
+      if (event.button !== 0 || (event.target as HTMLElement).closest("[data-calendar-event-trigger], .calendar-event-action")) return;
+      const anchor = slotAt(event.clientY, event.currentTarget);
+      selecting.current = { anchor, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, pointerType: event.pointerType };
+      setSelection({ dayIndex: 0, startMinutes: anchor, endMinutes: anchor + 60 });
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    },
+    onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = selecting.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const current = slotAt(event.clientY, event.currentTarget);
+      const range = eventRangeFromSlots(columnDay, drag.anchor, current, current !== drag.anchor);
+      setSelection({ dayIndex: 0, startMinutes: range.startMinutes, endMinutes: range.endMinutes });
+    },
+    onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = selecting.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      selecting.current = null;
+      setSelection(null);
+      // A horizontal touch swipe moves the day (useDaySwipe); it must not open the dialog.
+      if (drag.pointerType === "touch" && Math.abs(event.clientX - drag.startX) >= TOUCH_SWIPE_THRESHOLD && Math.abs(event.clientX - drag.startX) > Math.abs(event.clientY - drag.startY) * 2) return;
+      const current = slotAt(event.clientY, event.currentTarget);
+      const range = eventRangeFromSlots(columnDay, drag.anchor, current, current !== drag.anchor);
+      setNewEventRange({ start: range.start, end: range.end });
+    },
+    onPointerCancel: () => { selecting.current = null; setSelection(null); },
+  }) : undefined;
+
   return (
-    <aside id="mail-side-panel" className="calendar-sidebar" aria-label="Schedule" ref={sidebarRef}>
+    <aside id="mail-side-panel" className={`calendar-sidebar${canCreate ? "" : " calendar-sidebar-no-create"}`} aria-label="Schedule" ref={sidebarRef}>
       <header className="calendar-sidebar-header">
         <div className="calendar-sidebar-heading">
           {visibility ? (
@@ -389,74 +433,33 @@ export function CalendarSidebar({
           </div>
         </div>
       ) : null}
-      <div
-        className="calendar-grid-scroll"
-        ref={gridRef}
+      <DayTimeGrid
+        days={days}
+        events={timedEvents}
+        now={now}
+        loading={loading}
+        selectedEvent={selectedEvent}
+        onToggleEvent={(event) => setSelectedEvent((current) => sameEvent(current, event) ? null : event)}
+        preview={selection}
+        scrollRef={gridRef}
         onScroll={(event) => saveCalendarScrollTop(event.currentTarget.scrollTop)}
-      >
-        <div className="calendar-grid">
-          <div className="calendar-hour-labels" aria-hidden="true">
-            {HOURS.map((hour) => (
-              <span key={hour} style={{ top: hour * HOUR_HEIGHT }}>{hourLabel(hour)}</span>
-            ))}
-          </div>
-          <div className="calendar-day-column">
-            {HOURS.map((hour) => <div className="calendar-hour-line" key={hour} />)}
-            {timedEvents.map((event) => {
-              const eventStart = new Date(event.start);
-              const eventEnd = new Date(event.end);
-              const dayStart = startOfLocalDay(date);
-              const dayEnd = new Date(dayStart);
-              dayEnd.setDate(dayEnd.getDate() + 1);
-              const start = eventStart <= dayStart
-                ? 0
-                : eventStart >= dayEnd
-                  ? 24 * 60
-                  : eventStart.getHours() * 60 + eventStart.getMinutes();
-              const end = eventEnd >= dayEnd
-                ? 24 * 60
-                : eventEnd <= dayStart
-                  ? 0
-                  : eventEnd.getHours() * 60 + eventEnd.getMinutes();
-              const duration = Math.max(24, ((Math.max(start, end) - start) / 60) * HOUR_HEIGHT);
-              const durationMinutes = (eventEnd.getTime() - eventStart.getTime()) / 60000;
-              const compact = !event.allDay && durationMinutes <= 30;
-              const tight = !event.allDay && durationMinutes <= 15;
-              const className = [
-                "calendar-schedule-event",
-                compact && "calendar-schedule-event-compact",
-                tight && "calendar-schedule-event-tight",
-              ].filter(Boolean).join(" ");
-              return (
-                <button
-                  type="button"
-                  className={className}
-                  key={`${event.accountId}:${event.id}`}
-                  data-calendar-event-trigger
-                  data-response-status={event.responseStatus ?? undefined}
-                  aria-expanded={selectedEvent === event}
-                  aria-controls={selectedEvent === event ? "calendar-event-viewer" : undefined}
-                  onClick={() => setSelectedEvent((current) => current === event ? null : event)}
-                  style={{
-                    ...calendarColorStyle(calendarColors, event.accountId, event.calendarId),
-                    top: (start / 60) * HOUR_HEIGHT,
-                    height: duration,
-                  }}
-                  title={`${event.title}, ${formatEventTime(event)}${responseLabel(event) ? `, ${responseLabel(event)}` : ""}`}
-                >
-                  <strong>{event.title}</strong>
-                  <span>{formatEventTime(event)}</span>
-                </button>
-              );
-            })}
-          </div>
-          {loading ? <p className="calendar-grid-status">Loading schedule…</p> : null}
-          {!loading && !error && events.length === 0 ? (
-            <p className="calendar-grid-status">No events scheduled.</p>
-          ) : null}
-        </div>
-      </div>
+        columnProps={columnProps}
+        shortTimes
+        showDayLabels={false}
+        showTimeZone={false}
+        scrollOverlay={!loading && !error && events.length === 0
+          ? { top: <p className="calendar-grid-status">No events scheduled.</p> }
+          : undefined}
+      />
       {selectedEvent ? <EventViewer event={selectedEvent} onDismiss={() => setSelectedEvent(null)} onUpdated={setSelectedEvent} /> : null}
+      {newEventRange && calendarScope ? <CreateCalendarEventDialog
+        start={newEventRange.start}
+        end={newEventRange.end}
+        accounts={calendarScope.accounts}
+        calendars={calendarScope.calendars}
+        onClose={() => setNewEventRange(null)}
+        onCreated={() => { setNewEventRange(null); revalidateScheduleCache(); reload(); }}
+      /> : null}
     </aside>
   );
 }

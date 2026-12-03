@@ -1618,14 +1618,6 @@ div.message-body-plain { color: var(--body-text); font-size: var(--text-reading)
 .settings-field-fixed { flex-wrap: nowrap; justify-content: flex-start; }
 .settings-field-fixed > span { flex: 0 0 150px; white-space: nowrap; }
 .settings-field-fixed.settings-field-inline select { flex: 0 0 auto; width: 200px; }
-.calendar-grid-scroll { min-height: 0; flex: 1; overflow-y: auto; }
-.calendar-grid {
-  position: relative;
-  display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
-  min-height: 1536px;
-  margin-right: var(--space-3);
-}
 .calendar-hour-labels { position: relative; border-right: 1px solid var(--border); }
 .calendar-hour-labels span {
   position: absolute;
@@ -1635,7 +1627,6 @@ div.message-body-plain { color: var(--body-text); font-size: var(--text-reading)
   font-size: var(--text-meta);
   white-space: nowrap;
 }
-.calendar-day-column { position: relative; min-width: 0; }
 .calendar-hour-line { height: 64px; border-top: 1px solid var(--border); }
 .calendar-schedule-event {
   position: absolute;
@@ -1775,6 +1766,11 @@ div.message-body-plain { color: var(--body-text); font-size: var(--text-reading)
 .calendar-week-grid { position: relative; min-height: 1536px; }
 .calendar-week-column { position: relative; min-width: 0; border-left: 1px solid var(--border); }
 .calendar-week-column { cursor: crosshair; touch-action: pan-y; }
+/* The sidebar keeps the old grid's right gap and its own timezone rule above
+   the scroll area; without a writable calendar there is no create gesture. */
+.calendar-sidebar .calendar-week-grid { margin-right: var(--space-3); }
+.calendar-sidebar .calendar-week-scroll { border-top: 0; }
+.calendar-sidebar-no-create .calendar-week-column { cursor: default; }
 .calendar-create-selection {
   position: absolute;
   z-index: var(--z-local-front);
