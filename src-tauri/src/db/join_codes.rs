@@ -2,12 +2,15 @@
 //! observed, and the redemptions of them. Code generation, signing, and
 //! publishing stay in `enrollment/join_codes.rs`.
 
+use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
+use threestrands_sync_envelope::limits::MLKEM_PUBLIC_KEY_LEN;
+use threestrands_sync_envelope::VerifyingKey;
 
 use super::enrollment::default_device_name;
 use super::{Database, DbResult};
 use crate::enrollment::{JoinCodeNotice, OutstandingJoinCode, MAX_DEVICE_LABEL_CHARS};
-use crate::replicated_sync::{encode_id, DeviceIdentity};
+use crate::replicated_sync::{encode_id, DeviceIdentity, SPACE_ID};
 
 /// A pending redemption of one of this device's codes: redemption cid,
 /// invitation cid, device id, Ed25519, X25519, and ML-KEM public keys,
@@ -35,6 +38,35 @@ pub(crate) struct RedemptionRecord<'a> {
     pub(crate) created_at_ms: i64,
     pub(crate) state: &'a str,
     pub(crate) received_at_ms: i64,
+}
+
+/// A validated roster entry ready to be persisted during join-code enrollment.
+pub(crate) struct JoinCodeRosterEntry<'a> {
+    pub(crate) device_id: &'a [u8; 16],
+    pub(crate) verifying_key: &'a VerifyingKey,
+    pub(crate) x25519_public: &'a [u8; 32],
+    pub(crate) mlkem_public: &'a [u8; MLKEM_PUBLIC_KEY_LEN],
+    pub(crate) revoked: bool,
+}
+
+/// Everything persisted atomically in SQLite when finishing a join-code join.
+pub(crate) struct JoinCodeEnrollmentCommit<'a> {
+    pub(crate) self_device_id: &'a [u8; 16],
+    pub(crate) self_verifying_key: &'a VerifyingKey,
+    pub(crate) self_x25519_public: &'a [u8; 32],
+    pub(crate) self_mlkem_public: &'a [u8; MLKEM_PUBLIC_KEY_LEN],
+    pub(crate) roster: &'a [JoinCodeRosterEntry<'a>],
+    pub(crate) recovery_ed25519: &'a [u8; 32],
+    pub(crate) recovery_x25519: &'a [u8; 32],
+    pub(crate) recovery_mlkem: &'a [u8; MLKEM_PUBLIC_KEY_LEN],
+    pub(crate) active_epoch: u32,
+    pub(crate) activated_epochs: &'a [u32],
+    pub(crate) invitation_cid: &'a str,
+    pub(crate) inviter_device_id: &'a str,
+    pub(crate) inviter_name: &'a str,
+    pub(crate) now_ms: i64,
+    pub(crate) expires_at_ms: i64,
+    pub(crate) redemption_cid: &'a str,
 }
 
 impl Database {
@@ -135,21 +167,113 @@ impl Database {
     }
 
     /// The inviter's name while this device waits for its join-code
-    /// admission; `None` once admitted or when it didn't join by code.
-    pub(crate) fn awaiting_admission_from(&self) -> DbResult<Option<String>> {
-        let name: Option<Option<String>> = self
+    /// admission, and whether that join code has expired. Returns
+    /// `(None, false)` once admitted or when it didn't join by code.
+    pub(crate) fn awaiting_admission(&self, now_ms: i64) -> DbResult<(Option<String>, bool)> {
+        let row: Option<(Option<String>, i64)> = self
             .connection()?
             .query_row(
-                "SELECT inviter_name FROM replicated_sync_invitations WHERE direction='incoming' AND status='pending' LIMIT 1",
+                "SELECT inviter_name, expires_at_ms FROM replicated_sync_invitations WHERE direction='incoming' AND status='pending' LIMIT 1",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .optional()
-            ?;
-        Ok(name.map(|name| {
-            name.filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| "another device".to_string())
-        }))
+            .optional()?;
+        Ok(match row {
+            Some((name, expires_at_ms)) => {
+                let display_name = name
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "another device".to_string());
+                (Some(display_name), expires_at_ms < now_ms)
+            }
+            None => (None, false),
+        })
+    }
+
+    /// Commits all SQLite state for a redeemed join code in one transaction so
+    /// an interruption cannot leave a half-joined device.
+    pub(crate) fn commit_join_code_enrollment(
+        &self,
+        commit: JoinCodeEnrollmentCommit<'_>,
+    ) -> DbResult<()> {
+        let mut connection = self.connection()?;
+        let tx = connection.transaction()?;
+        tx.execute(
+            "INSERT INTO sync_spaces(id, active_epoch, lamport, enabled, recovery_public_key, recovery_x25519_public, recovery_mlkem_public)
+             VALUES (?1, ?2, 0, 1, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                 enabled=1,
+                 active_epoch=excluded.active_epoch,
+                 recovery_public_key=excluded.recovery_public_key,
+                 recovery_x25519_public=excluded.recovery_x25519_public,
+                 recovery_mlkem_public=excluded.recovery_mlkem_public",
+            params![
+                SPACE_ID,
+                commit.active_epoch,
+                commit.recovery_ed25519.as_slice(),
+                commit.recovery_x25519.as_slice(),
+                commit.recovery_mlkem.as_slice(),
+            ],
+        )?;
+        for entry in commit.roster {
+            let device_id_hex = encode_id(entry.device_id);
+            tx.execute(
+                "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, status) VALUES (?1,?2,?3,?4,'active')
+                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, status='active'
+                 WHERE sync_devices.status <> 'revoked'",
+                params![
+                    device_id_hex,
+                    entry.verifying_key.to_bytes().as_slice(),
+                    entry.x25519_public.as_slice(),
+                    entry.mlkem_public.as_slice(),
+                ],
+            )?;
+            if entry.revoked {
+                tx.execute(
+                    "UPDATE sync_devices SET status='revoked' WHERE device_id=?1",
+                    params![device_id_hex],
+                )?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, status) VALUES (?1,?2,?3,?4,'active')
+             ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, status='active'",
+            params![
+                encode_id(commit.self_device_id),
+                commit.self_verifying_key.to_bytes().as_slice(),
+                commit.self_x25519_public.as_slice(),
+                commit.self_mlkem_public.as_slice(),
+            ],
+        )?;
+        let activated_at = Utc::now().to_rfc3339();
+        for key_epoch in commit.activated_epochs {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_epoch_history(key_epoch, activated_at, source_cid) VALUES (?1,?2,?3)",
+                params![key_epoch, activated_at, commit.invitation_cid],
+            )?;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_control_objects_seen(cid, object_kind) VALUES (?1,'invitation')",
+            params![commit.invitation_cid],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_control_objects_seen(cid, object_kind) VALUES (?1,'invitation_redemption')",
+            params![commit.redemption_cid],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO replicated_sync_invitations(invitation_cid, direction, status, inviter_device_id,
+                 inviter_name, created_at, expires_at_ms, redemption_cid)
+             VALUES (?1,'incoming','pending',?2,?3,?4,?5,?6)",
+            params![
+                commit.invitation_cid,
+                commit.inviter_device_id,
+                commit.inviter_name,
+                rfc3339_from_ms(commit.now_ms),
+                commit.expires_at_ms,
+                commit.redemption_cid,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     // ---- Invitations ----
@@ -168,26 +292,6 @@ impl Database {
                  invite_ed25519_public, created_at, expires_at_ms)
              VALUES (?1,'outgoing','open',?2,?3,?4,?5,?6)",
             params![invitation_cid, inviter_device_id, inviter_name, invite_ed25519_public, rfc3339_from_ms(created_at_ms), expires_at_ms],
-        )?;
-        Ok(())
-    }
-
-    /// Records the code this device is joining with, replacing any earlier
-    /// attempt with the same code.
-    pub(crate) fn record_incoming_invitation(
-        &self,
-        invitation_cid: &str,
-        inviter_device_id: &str,
-        inviter_name: &str,
-        created_at_ms: i64,
-        expires_at_ms: i64,
-        redemption_cid: &str,
-    ) -> DbResult<()> {
-        self.connection()?.execute(
-            "INSERT OR REPLACE INTO replicated_sync_invitations(invitation_cid, direction, status, inviter_device_id,
-                 inviter_name, created_at, expires_at_ms, redemption_cid)
-             VALUES (?1,'incoming','pending',?2,?3,?4,?5,?6)",
-            params![invitation_cid, inviter_device_id, inviter_name, rfc3339_from_ms(created_at_ms), expires_at_ms, redemption_cid],
         )?;
         Ok(())
     }

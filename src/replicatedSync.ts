@@ -151,6 +151,8 @@ export type EnrollmentStatus =
       /** The inviter's name while this device, having joined with a join
        * code, waits for that device to finish admitting it. */
       awaitingAdmissionFrom?: string | null;
+      /** True when that join code expired before the inviter admitted this device. */
+      awaitingAdmissionExpired?: boolean;
       /** Present when the group is nearing its historical-key handoff limit. */
       historyHandoffWarning?: { used: number; limit: number } | null;
     };

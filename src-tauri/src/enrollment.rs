@@ -79,6 +79,10 @@ pub enum EnrollmentStatus {
         /// The inviter's name while this device, having joined with a join
         /// code, waits for the inviter to finish admitting it.
         awaiting_admission_from: Option<String>,
+        /// True when that pending join code has passed its expiry before the
+        /// inviter finished admitting this device.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        awaiting_admission_expired: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         history_handoff_warning: Option<HistoryHandoffWarning>,
     },

@@ -41,12 +41,14 @@ use threestrands_sync_envelope::{
 use threestrands_sync_transport::{Cid as TransportCid, SyncTransport, TransportError};
 
 use super::crypto::{
-    open_earlier_epoch_keys, roster_entry_verifying_key, seal_earlier_epoch_keys, seal_to,
-    store_earlier_epoch_keys, EpochKeyStore,
+    adopt_epoch_key, open_earlier_epoch_keys, roster_entry_recipient, roster_entry_verifying_key,
+    seal_earlier_epoch_keys, seal_to, EpochKeyStore,
 };
 use super::service::{protocol_marker_missing, require_not_started};
 use super::{EnrollmentError, EnrollmentResult};
-use crate::db::{rfc3339_from_ms, Database, DatabaseError};
+use crate::db::{
+    rfc3339_from_ms, Database, DatabaseError, JoinCodeEnrollmentCommit, JoinCodeRosterEntry,
+};
 use crate::replicated_sync::{
     decode_id, encode_id, x25519_public_bytes, DeviceIdentity, LocalKeys,
 };
@@ -567,19 +569,67 @@ pub(crate) async fn find_invitation(
     }))
 }
 
-/// Joins with an already verified invitation: publishes the redemption
-/// first (so a failure leaves nothing half-joined), then adopts the roster
-/// and epoch key and records the pending admission.
-pub(crate) async fn commit_redemption(
+struct ValidatedRosterEntry {
+    device_id: [u8; 16],
+    verifying_key: VerifyingKey,
+    x25519_public: [u8; 32],
+    mlkem_public: [u8; MLKEM_PUBLIC_KEY_LEN],
+    revoked: bool,
+}
+
+struct ValidatedInvitationKeys {
+    roster: Vec<ValidatedRosterEntry>,
+    recovery_ed25519: [u8; 32],
+    recovery_x25519: [u8; 32],
+    recovery_mlkem: [u8; MLKEM_PUBLIC_KEY_LEN],
+}
+
+fn validate_invitation_keys(invitation: &Invitation) -> EnrollmentResult<ValidatedInvitationKeys> {
+    let mut roster = Vec::with_capacity(invitation.roster.len());
+    for entry in &invitation.roster {
+        let verifying_key = roster_entry_verifying_key(entry)?;
+        let recipient = roster_entry_recipient(entry)?;
+        roster.push(ValidatedRosterEntry {
+            device_id: *entry.device_id.as_bytes(),
+            verifying_key,
+            x25519_public: recipient.x25519_public,
+            mlkem_public: recipient.mlkem_public,
+            revoked: entry.status == "revoked",
+        });
+    }
+    let recovery_ed25519: [u8; 32] = invitation
+        .recovery_ed25519_public
+        .as_slice()
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?;
+    let recovery_x25519: [u8; 32] = invitation
+        .recovery_x25519_public
+        .as_slice()
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?;
+    let recovery_mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = invitation
+        .recovery_mlkem_public
+        .as_slice()
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?;
+    if !is_valid_mlkem_public_key(&recovery_mlkem) {
+        return Err(EnrollmentError::MalformedKey("Invalid recovery key"));
+    }
+    Ok(ValidatedInvitationKeys {
+        roster,
+        recovery_ed25519,
+        recovery_x25519,
+        recovery_mlkem,
+    })
+}
+
+async fn publish_redemption(
     database: &Database,
     identity: &DeviceIdentity,
-    epoch_keys: &dyn EpochKeyStore,
     code: &JoinCode,
-    opened: OpenedInvitation,
     transports: &[Arc<dyn SyncTransport>],
     now_ms: i64,
-) -> EnrollmentResult<()> {
-    let invitation = &opened.signed.invitation;
+) -> EnrollmentResult<String> {
     let self_x25519_public = x25519_public_bytes(&identity.x25519_secret);
     let redemption = InvitationRedemption {
         invitation_cid: code.invitation_cid.clone(),
@@ -605,58 +655,65 @@ pub(crate) async fn commit_redemption(
             "Couldn't reach any of this join code's connectors to finish joining. Try again.",
         ));
     }
+    Ok(redemption_cid)
+}
 
-    database.set_beta_features_enabled(true)?;
-    database.adopt_roster(&invitation.roster)?;
-    let recovery_mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = invitation
-        .recovery_mlkem_public
-        .as_slice()
-        .try_into()
-        .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?;
-    database.set_recovery_public_keys(
-        invitation
-            .recovery_ed25519_public
-            .as_slice()
-            .try_into()
-            .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?,
-        invitation
-            .recovery_x25519_public
-            .as_slice()
-            .try_into()
-            .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?,
-        &recovery_mlkem,
-    )?;
-    database.trust_device_keys(
-        identity.device_id.as_bytes(),
-        &identity.verifying_key,
-        &self_x25519_public,
-        &identity.mlkem_public,
-    )?;
+#[allow(clippy::too_many_arguments)]
+fn persist_redemption_local(
+    database: &Database,
+    identity: &DeviceIdentity,
+    epoch_keys: &dyn EpochKeyStore,
+    code: &JoinCode,
+    opened: &OpenedInvitation,
+    validated: &ValidatedInvitationKeys,
+    redemption_cid: &str,
+    now_ms: i64,
+) -> EnrollmentResult<()> {
+    let invitation = &opened.signed.invitation;
+    let self_x25519_public = x25519_public_bytes(&identity.x25519_secret);
     epoch_keys.store(invitation.key_epoch, &opened.k_epoch)?;
-    database.set_active_epoch(invitation.key_epoch)?;
-    database.record_epoch_activation(invitation.key_epoch, &code.invitation_cid)?;
-    store_earlier_epoch_keys(
-        database,
-        epoch_keys,
-        &opened.earlier_epoch_keys,
-        &code.invitation_cid,
-    )?;
-    database.mark_control_object_seen(&code.invitation_cid, "invitation")?;
-    database.mark_control_object_seen(&redemption_cid, "invitation_redemption")?;
-    database.record_incoming_invitation(
-        &code.invitation_cid,
-        &encode_id(invitation.inviter_device_id.as_bytes()),
-        &code.inviter_name,
+    let mut activated_epochs = vec![invitation.key_epoch];
+    for (key_epoch, key) in &opened.earlier_epoch_keys {
+        if adopt_epoch_key(epoch_keys, *key_epoch, key)? {
+            activated_epochs.push(*key_epoch);
+        }
+    }
+    let roster: Vec<JoinCodeRosterEntry<'_>> = validated
+        .roster
+        .iter()
+        .map(|entry| JoinCodeRosterEntry {
+            device_id: &entry.device_id,
+            verifying_key: &entry.verifying_key,
+            x25519_public: &entry.x25519_public,
+            mlkem_public: &entry.mlkem_public,
+            revoked: entry.revoked,
+        })
+        .collect();
+    database.commit_join_code_enrollment(JoinCodeEnrollmentCommit {
+        self_device_id: identity.device_id.as_bytes(),
+        self_verifying_key: &identity.verifying_key,
+        self_x25519_public: &self_x25519_public,
+        self_mlkem_public: &identity.mlkem_public,
+        roster: &roster,
+        recovery_ed25519: &validated.recovery_ed25519,
+        recovery_x25519: &validated.recovery_x25519,
+        recovery_mlkem: &validated.recovery_mlkem,
+        active_epoch: invitation.key_epoch,
+        activated_epochs: &activated_epochs,
+        invitation_cid: &code.invitation_cid,
+        inviter_device_id: &encode_id(invitation.inviter_device_id.as_bytes()),
+        inviter_name: &code.inviter_name,
         now_ms,
-        code.expires_at_ms,
-        &redemption_cid,
-    )?;
+        expires_at_ms: code.expires_at_ms,
+        redemption_cid,
+    })?;
     Ok(())
 }
 
 /// The whole join: parse, check, open the code's connectors, verify the
-/// invitation, save the connectors, then join. Nothing is saved unless the
-/// invitation verifies.
+/// invitation, publish the redemption, then atomically persist connectors,
+/// keys, and enrollment state. Nothing is saved unless the redemption
+/// publishes, and any later persistence failure rolls back added connectors.
 pub(crate) async fn join_with_code(
     database: &Database,
     identity: &DeviceIdentity,
@@ -696,21 +753,35 @@ pub(crate) async fn join_with_code(
     if protocol_marker_missing(&transports).await {
         return Err(EnrollmentError::LegacySpace);
     }
+    let validated = validate_invitation_keys(&opened.signed.invitation)?;
+    let redemption_cid = publish_redemption(database, identity, &code, &transports, now_ms).await?;
+
+    let mut added_instance_ids: Vec<&str> = Vec::with_capacity(opened_connectors.len());
     for (instance_id, config, secrets) in &opened_connectors {
-        database
-            .add_transport(instance_id, config, secrets.as_ref())
-            .map_err(EnrollmentError::Connector)?;
+        if let Err(error) = database.add_transport(instance_id, config, secrets.as_ref()) {
+            for added_id in added_instance_ids {
+                let _ = database.remove_transport(added_id);
+            }
+            return Err(EnrollmentError::Connector(error));
+        }
+        added_instance_ids.push(instance_id);
     }
-    commit_redemption(
+    if let Err(error) = persist_redemption_local(
         database,
         identity,
         epoch_keys,
         &code,
-        opened,
-        &transports,
+        &opened,
+        &validated,
+        &redemption_cid,
         now_ms,
-    )
-    .await
+    ) {
+        for added_id in added_instance_ids {
+            let _ = database.remove_transport(added_id);
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 // =============================== Sweep hooks =================================

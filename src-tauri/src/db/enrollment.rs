@@ -86,9 +86,12 @@ impl Database {
                     limit: MAX_EARLIER_EPOCH_KEYS,
                 });
             drop(connection);
+            let (awaiting_admission_from, awaiting_admission_expired) =
+                self.awaiting_admission(crate::sync_policy::now_ms())?;
             return Ok(EnrollmentStatus::Enrolled {
                 device_count: device_count as usize,
-                awaiting_admission_from: self.awaiting_admission_from()?,
+                awaiting_admission_from,
+                awaiting_admission_expired,
                 history_handoff_warning,
             });
         }

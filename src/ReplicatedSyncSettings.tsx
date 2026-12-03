@@ -341,6 +341,7 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
           <EnrolledOverview
             deviceCount={enrolled.deviceCount}
             awaitingAdmissionFrom={enrolled.awaitingAdmissionFrom ?? null}
+            awaitingAdmissionExpired={Boolean(enrolled.awaitingAdmissionExpired)}
             transports={transports}
             pendingRequests={pendingRequests}
             deviceRoster={deviceRoster}
@@ -844,6 +845,7 @@ function DeviceCard({ device, operation }: { device: DeviceRosterEntry; operatio
 function EnrolledOverview({
   deviceCount,
   awaitingAdmissionFrom,
+  awaitingAdmissionExpired,
   transports,
   pendingRequests,
   deviceRoster,
@@ -856,6 +858,7 @@ function EnrolledOverview({
 }: {
   deviceCount: number;
   awaitingAdmissionFrom: string | null;
+  awaitingAdmissionExpired: boolean;
   transports: ReplicatedSyncTransportStatus[];
   pendingRequests: IncomingEnrollmentRequest[];
   deviceRoster: DeviceRosterEntry[];
@@ -875,8 +878,9 @@ function EnrolledOverview({
       {awaitingAdmissionFrom ? (
         <div className="sync-overview notice--warning" role="status" aria-label="Joining">
           <span>
-            Waiting for {awaitingAdmissionFrom} to finish adding this device. This happens automatically the next time
-            it syncs. Until then, your changes here reach your other devices only after it does.
+            {awaitingAdmissionExpired
+              ? `The join code from ${awaitingAdmissionFrom} expired before it finished adding this device. Your changes here won’t reach other devices. Open Advanced → Leave this sync group…, then rejoin with a new join code, the recovery phrase, or device approval.`
+              : `Waiting for ${awaitingAdmissionFrom} to finish adding this device. This happens automatically the next time it syncs. Until then, your changes here reach your other devices only after it does.`}
           </span>
         </div>
       ) : null}
