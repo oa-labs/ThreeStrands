@@ -1,4 +1,5 @@
 use crate::db::test_support::{clear_seed_threads, database, message};
+use crate::db::threads::local_thread_id;
 use crate::db::MailViewFlags;
 use crate::models::ThreadMutation;
 use chrono::Utc;
@@ -434,6 +435,30 @@ fn mailbox_counts_cover_read_and_unread_inbox_threads_with_and_without_rules() {
     assert_eq!(work.splits.get(&split.id), Some(&1));
     assert_eq!(work.inbox_total, 1);
     assert_eq!(work.split_totals.get(&split.id), Some(&2));
+
+    let overlapping = database
+        .create_split_inbox("Team", "pattern", "team@product.example", "work")
+        .unwrap();
+    let read = local_thread_id("work", "c");
+    database
+        .mutate_thread(&ThreadMutation::Archive {
+            thread_id: read,
+            value: true,
+        })
+        .unwrap();
+    let work = database.mailbox_unread_counts(Some("work")).unwrap();
+    assert_eq!(work.inbox_total, 1);
+    for id in [&split.id, &overlapping.id] {
+        assert_eq!(work.split_totals.get(id), Some(&1));
+        assert_eq!(
+            database
+                .list_split_inbox_page(id, 0, 50)
+                .unwrap()
+                .threads
+                .len(),
+            1
+        );
+    }
 }
 
 #[test]

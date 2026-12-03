@@ -869,11 +869,14 @@ test("Reading & Triage can mark archives read before the timer and Undo restores
 test("archived and trashed threads move between Inbox, All Mail, and Trash", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "3 conversations" })).toBeVisible();
+  const main = page.getByRole("tab", { name: "Main", exact: true });
+  await expect(main).toHaveText("Main · 3");
   const roadmap = /Phase 1: read and triage/;
 
   await page.getByRole("listbox").getByRole("option", { name: roadmap }).click();
   await page.keyboard.press("e");
   await expect(page.getByRole("heading", { name: "2 conversations" })).toBeVisible();
+  await expect(main).toHaveText("Main · 2");
 
   // Archived, so it's gone from Inbox but still shows in All Mail.
   await page.keyboard.press("g");
@@ -897,6 +900,7 @@ test("archived and trashed threads move between Inbox, All Mail, and Trash", asy
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page.getByRole("heading", { name: "3 conversations" })).toBeVisible();
+  await expect(main).toHaveText("Main · 3");
   await expect(page.getByRole("listbox").getByRole("option", { name: roadmap })).toBeVisible();
 });
 

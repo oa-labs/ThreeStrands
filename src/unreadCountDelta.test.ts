@@ -68,10 +68,10 @@ describe("mailboxDelta", () => {
 
 describe("applying deltas", () => {
   it("never drops a badge below zero and keeps an unknown Starred total unknown", () => {
-    expect(applyMailboxDelta({ inbox: 1, splits: { work: 2 } }, { inbox: -3, starred: 0, splits: { work: -1, other: -1 } }))
-      .toEqual({ inbox: 0, splits: { work: 1, other: 0 } });
-    expect(applyMailboxDelta({ inbox: 1, splits: {}, starred: 4 }, { inbox: 0, starred: -1, splits: {} }))
-      .toEqual({ inbox: 1, splits: {}, starred: 3 });
+    expect(applyMailboxDelta({ inbox: 1, splits: { work: 2 }, inboxTotal: 4, splitTotals: { work: 5 } }, { inbox: -3, starred: 0, splits: { work: -1, other: -1 } }))
+      .toEqual({ inbox: 0, splits: { work: 1, other: 0 }, inboxTotal: 4, splitTotals: { work: 5 } });
+    expect(applyMailboxDelta({ inbox: 1, splits: {}, starred: 4, inboxTotal: 4, splitTotals: { work: 5 } }, { inbox: 0, starred: -1, splits: {} }))
+      .toEqual({ inbox: 1, splits: {}, starred: 3, inboxTotal: 4, splitTotals: { work: 5 } });
     expect(applyAccountDelta(
       { "a@example.com": { total: 1, unread: 1 } },
       { "a@example.com": { total: -2, unread: -2 }, "b@example.com": { total: 1, unread: 1 } },

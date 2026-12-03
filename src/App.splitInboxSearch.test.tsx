@@ -42,6 +42,30 @@ describe("split inbox search shortcuts", () => {
     expect(await screen.findByRole("tab", { name: "Work" })).toBeInTheDocument();
   });
 
+  it("shows conversation totals for Main, Starred, a routed split, and a saved search", async () => {
+    saveSearch({
+      name: "Invoices", query: "invoice", accountId: "demo@example.com", inboxOnly: false,
+      messageFilters: ["starred"],
+    });
+    vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([{
+      id: "work-split", name: "Work", matchKind: "label", matchValue: "work", sortOrder: 0,
+      createdAt: "2026-03-01T00:00:00Z", accountId: "demo@example.com",
+    }]);
+    vi.spyOn(mailClient, "mailboxUnreadCounts").mockResolvedValue({
+      inbox: 1, splits: {}, inboxTotal: 17, splitTotals: { "work-split": 4 }, starred: 2,
+    });
+    const countSearch = vi.spyOn(mailClient, "countSearchThreads").mockResolvedValue(84);
+    render(<App />);
+    const tabs = await screen.findByRole("tablist", { name: "Mailbox views" });
+    await waitFor(() => expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(
+      ["Main · 17", "★ Starred · 2", "Work · 4", "Invoices · 84"],
+    ));
+    expect(countSearch).toHaveBeenCalledWith(
+      { query: "invoice", includeArchived: true }, ["starred"], "demo@example.com",
+    );
+    expect(within(tabs).getByRole("tab", { name: "Invoices" })).toHaveAttribute("aria-description", "84 conversations");
+  });
+
   it("parks a reply all in a split, shows it on return, and opens Drafts with g then d", async () => {
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
     const threads = await mailClient.listThreads();
@@ -83,7 +107,7 @@ describe("split inbox search shortcuts", () => {
     vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([]);
     vi.spyOn(mailClient, "listThreadsPage").mockImplementation(async () => ({ threads: [followUp], hasMore: false }));
     vi.spyOn(mailClient, "listStarredPage").mockImplementation(async () => ({ threads: followUp.starred ? [followUp] : [], hasMore: false }));
-    vi.spyOn(mailClient, "mailboxUnreadCounts").mockImplementation(async () => ({ inbox: 1, splits: {}, starred: followUp.starred ? 1 : 0 }));
+    vi.spyOn(mailClient, "mailboxUnreadCounts").mockImplementation(async () => ({ inbox: 1, splits: {}, inboxTotal: 1, splitTotals: {}, starred: followUp.starred ? 1 : 0 }));
     vi.spyOn(mailClient, "mutateThreads").mockImplementation(async (mutations) => {
       for (const mutation of mutations) {
         if (mutation.kind === "star") followUp = { ...followUp, starred: mutation.value };
@@ -92,12 +116,13 @@ describe("split inbox search shortcuts", () => {
     });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Star (s)" }));
-    const starred = await screen.findByRole("tab", { name: "★ Starred · 1" });
+    const starred = await screen.findByRole("tab", { name: "Starred" });
+    expect(starred).toHaveTextContent("★ Starred · 1");
     expect(starred).toHaveAttribute("aria-selected", "false");
     // Staying in the tab once emptied, and hiding it after leaving, are useMailNavigation.test.ts's.
     fireEvent.click(starred);
     expect(await screen.findByRole("listbox", { name: "Starred" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "★ Starred · 1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Starred" })).toHaveAttribute("aria-selected", "true");
   });
 
   // Each folder's page source and offsets are useMailboxThreads.test.ts's; one row
@@ -195,7 +220,7 @@ describe("split inbox search shortcuts", () => {
 
   it("hides the lone Main tab until a split exists, keeping Add Split and Filters on the title row", async () => {
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
-    vi.spyOn(mailClient, "mailboxUnreadCounts").mockResolvedValue({ inbox: 0, splits: {}, starred: 0 });
+    vi.spyOn(mailClient, "mailboxUnreadCounts").mockResolvedValue({ inbox: 0, splits: {}, inboxTotal: 0, splitTotals: {}, starred: 0 });
     const listSplits = vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([]);
     const first = render(<App />);
     const addSplit = await screen.findByRole("button", { name: "Add Split Inbox" });
@@ -211,7 +236,7 @@ describe("split inbox search shortcuts", () => {
     }]);
     render(<App />);
     const tabs = await screen.findByRole("tablist", { name: "Mailbox views" });
-    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([expect.stringMatching(/^Main/), "Work"]);
+    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Main · 0", "Work · 0"]);
     expect(within(tabs).queryByRole("button", { name: "Add Split Inbox" })).not.toBeInTheDocument();
   });
 

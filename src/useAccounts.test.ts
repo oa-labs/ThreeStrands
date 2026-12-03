@@ -207,10 +207,10 @@ it("announces an account from another device once, across launches", async () =>
 it("clears another account's Starred count immediately and ignores its late response", async () => {
   const [account] = await mailClient.listAccounts();
   vi.spyOn(mailClient, "listAccounts").mockResolvedValue([account!, { ...account!, email: "other@example.com" }]);
-  let resolveOld!: (value: { inbox: number; splits: Record<string, number>; starred: number }) => void;
-  const oldCounts = new Promise<{ inbox: number; splits: Record<string, number>; starred: number }>((resolve) => { resolveOld = resolve; });
+  let resolveOld!: (value: { inbox: number; splits: Record<string, number>; inboxTotal: number; splitTotals: Record<string, number>; starred: number }) => void;
+  const oldCounts = new Promise<{ inbox: number; splits: Record<string, number>; inboxTotal: number; splitTotals: Record<string, number>; starred: number }>((resolve) => { resolveOld = resolve; });
   const counts = vi.spyOn(mailClient, "mailboxUnreadCounts").mockImplementation(async (accountId) =>
-    accountId === "other@example.com" ? oldCounts : { inbox: 0, splits: {}, starred: 2 });
+    accountId === "other@example.com" ? oldCounts : { inbox: 0, splits: {}, inboxTotal: 5, splitTotals: {}, starred: 2 });
   const { result } = renderHook(() => useAccounts(false));
   await waitFor(() => expect(result.current.accounts).toHaveLength(2));
   await waitFor(() => expect(result.current.mailboxUnreadCounts.starred).toBe(2));
@@ -219,7 +219,7 @@ it("clears another account's Starred count immediately and ignores its late resp
   await waitFor(() => expect(counts).toHaveBeenCalledWith("other@example.com"));
   act(() => result.current.setActiveAccountId(account!.email));
   await waitFor(() => expect(result.current.mailboxUnreadCounts.starred).toBe(2));
-  await act(async () => resolveOld({ inbox: 0, splits: {}, starred: 99 }));
+  await act(async () => resolveOld({ inbox: 0, splits: {}, inboxTotal: 5, splitTotals: {}, starred: 99 }));
   expect(result.current.mailboxUnreadCounts.starred).toBe(2);
 });
 

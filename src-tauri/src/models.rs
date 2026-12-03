@@ -1351,6 +1351,15 @@ pub struct SearchThreadsRequest {
     pub include_archived: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MailMessageFilter {
+    Unread,
+    Starred,
+    Important,
+    NoReply,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(
     tag = "kind",

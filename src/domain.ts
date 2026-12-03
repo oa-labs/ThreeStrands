@@ -1872,13 +1872,14 @@ export type InboxCount = { total: number; unread: number };
 export type AccountInboxCounts = Record<string, InboxCount>;
 
 /**
- * Unread totals for the mailbox tab bar, scoped to one account (or merged
- * across all accounts). `inbox` excludes threads claimed by any split
- * inbox rule; `splits` is keyed by split inbox id.
+ * Conversation counts scoped to one account or merged across all accounts.
+ * Main excludes conversations claimed by a rule-based split.
  */
 export type MailboxUnreadCounts = {
   inbox: number;
   splits: Record<string, number>;
+  inboxTotal: number;
+  splitTotals: Record<string, number>;
   /** Total starred conversations, including read and archived mail. */
   starred?: number;
 };

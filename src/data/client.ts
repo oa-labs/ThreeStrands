@@ -1,3 +1,4 @@
+import type { MessageFilterKind } from "../messageFilters";
 import { invokeAi } from "../aiRequests";
 import type { WritingProfile } from "../writingProfiles";
 import type { NoteDocument, NoteTaskRecord, NoteReference, NoteBacklink, AddToNoteRequest, NoteAddition, UndoAddToNote } from "../noteEntities";
@@ -255,6 +256,7 @@ export interface MailClient extends CorrespondenceClient {
     owner?: string,
   ): Promise<ReplyAssistResult>;
   searchThreads(request: SearchThreadsRequest, accountId?: string): Promise<Thread[]>;
+  countSearchThreads(request: SearchThreadsRequest, filters: MessageFilterKind[], accountId?: string): Promise<number>;
   /** Fetches Gmail search hits missing from the local cache so a subsequent local search can include historical archived mail. Returns a report of what the server search could do, for the UI to word. */
   backfillSearchThreads(query: string, accountId?: string): Promise<SearchReport>;
   mutateThread(mutation: ThreadMutation): Promise<ThreadMutationsResult | void>;
@@ -768,6 +770,7 @@ export const tauriClient: MailClient = {
   generateReply: (context, instruction, provider, model, endpoint, reasoning = "default", profile, owner) =>
     invokeAi("ai_generate_reply", { context, instruction, provider, model, endpoint, reasoning, ...(profile ? { profile } : {}) }, owner),
   searchThreads: (request, accountId) => read("search_threads", { request, accountId }),
+  countSearchThreads: (request, filters, accountId) => read("count_search_threads", { request, filters, accountId }),
   backfillSearchThreads: (query, accountId) => complete("backfill_search_threads", { query, accountId }),
   snoozeThreads: (ids, until) => complete("snooze_threads", { ids, until }),
   returnSnoozedThreads: (ids) => complete("return_snoozed_threads", { ids }),
