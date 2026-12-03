@@ -22,7 +22,8 @@ use crate::os_rng;
 /// One hybrid sealed-box recipient: the two public halves a sealer needs to
 /// address a box to a device. Both are wire-sized byte arrays; the ML-KEM
 /// half may be malformed on its face (wrong key material), in which case
-/// sealing refuses (panics) rather than emitting an undecryptable box.
+/// sealing refuses (returns `None`) rather than emitting an undecryptable
+/// box. Use [`is_valid_mlkem_public_key`] to reject such a key up front.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KemRecipient {
     pub x25519_public: [u8; 32],
@@ -36,6 +37,15 @@ impl KemRecipient {
             mlkem_public,
         }
     }
+}
+
+/// Whether `bytes` is a valid ML-KEM-768 encapsulation key: exactly
+/// [`MLKEM_PUBLIC_KEY_LEN`] bytes whose coefficients pass FIPS 203's key
+/// check. Wire decoding uses this so a malformed key is refused where it
+/// enters, not discovered when something is sealed to it.
+pub fn is_valid_mlkem_public_key(bytes: &[u8]) -> bool {
+    <[u8; MLKEM_PUBLIC_KEY_LEN]>::try_from(bytes)
+        .is_ok_and(|key| mlkem_encapsulate(&key, &[0u8; 32]).is_some())
 }
 
 /// A fresh, random 64-byte ML-KEM seed for a device. Stored beside the
@@ -126,6 +136,20 @@ mod tests {
             shared_secret,
             "a different seed must not decapsulate to the same secret"
         );
+    }
+
+    #[test]
+    fn public_key_validity_checks_length_and_coefficients() {
+        let valid = mlkem_encapsulation_key_from_seed(&test_seed(0x31));
+        assert!(is_valid_mlkem_public_key(&valid));
+        assert!(!is_valid_mlkem_public_key(
+            &valid[..MLKEM_PUBLIC_KEY_LEN - 1]
+        ));
+        let mut long = valid.to_vec();
+        long.push(0);
+        assert!(!is_valid_mlkem_public_key(&long));
+        assert!(!is_valid_mlkem_public_key(&[0xffu8; MLKEM_PUBLIC_KEY_LEN]));
+        assert!(!is_valid_mlkem_public_key(&[]));
     }
 
     #[test]

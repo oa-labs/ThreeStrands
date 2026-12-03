@@ -78,7 +78,7 @@ fn the_frozen_v1_box_is_refused() {
 
 #[test]
 fn a_fresh_seal_opens_but_never_reproduces_the_frozen_bytes() {
-    let fresh = seal_to_recipient(&test_recipient(), SEALED_PLAINTEXT);
+    let fresh = seal_to_recipient(&test_recipient(), SEALED_PLAINTEXT).unwrap();
     assert_eq!(fresh.len(), hex_decode(GOLDEN_SEALED_BOX_HEX).len());
     assert_ne!(fresh, hex_decode(GOLDEN_SEALED_BOX_HEX));
     assert_eq!(
@@ -89,7 +89,7 @@ fn a_fresh_seal_opens_but_never_reproduces_the_frozen_bytes() {
 
 #[test]
 fn the_v2_box_round_trips_an_empty_plaintext() {
-    let sealed = seal_to_recipient(&test_recipient(), b"");
+    let sealed = seal_to_recipient(&test_recipient(), b"").unwrap();
     assert_eq!(sealed.len(), V2_HEADER_LEN + 16, "header + tag only");
     assert_eq!(
         try_open_sealed_box(&RECIPIENT_SECRET, &RECIPIENT_MLKEM_SEED, &sealed),

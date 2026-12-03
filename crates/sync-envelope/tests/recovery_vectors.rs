@@ -166,7 +166,7 @@ fn a_fresh_hybrid_seal_opens_but_never_reproduces_the_frozen_bytes() {
         X25519PublicKey::from(&X25519StaticSecret::from(RECIPIENT_SECRET)).to_bytes(),
         mlkem_encapsulation_key_from_seed(&RECIPIENT_MLKEM_SEED),
     );
-    let fresh = seal_to_recipient(&recipient, SEALED_PLAINTEXT);
+    let fresh = seal_to_recipient(&recipient, SEALED_PLAINTEXT).unwrap();
     assert_eq!(fresh[0], 0x02, "v2 boxes start with the version byte");
     assert_ne!(hex_encode(&fresh), GOLDEN_SEALED_BOX_HEX.trim());
     assert_eq!(

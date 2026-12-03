@@ -189,11 +189,12 @@ pub fn verify_bytes(
 /// a candidate secret must call [`try_open_sealed_box`] and see whether it
 /// opens.
 ///
-/// Panics if the recipient's public halves cannot establish a box: a
-/// non-contributory X25519 shared secret (a low-order recipient key) or an
-/// invalid ML-KEM encapsulation key. Sealing must never emit an
-/// undecryptable box, so callers must validate roster keys before sealing.
-pub fn seal_to_recipient(recipient: &KemRecipient, plaintext: &[u8]) -> Vec<u8> {
+/// Returns `None` if the recipient's public halves cannot establish a box:
+/// a non-contributory X25519 shared secret (a low-order recipient key) or
+/// an invalid ML-KEM encapsulation key. Those keys can arrive from a device
+/// that is not yet trusted (an enrollment request), so refusing must never
+/// panic, and sealing must never emit a box nobody can open.
+pub fn seal_to_recipient(recipient: &KemRecipient, plaintext: &[u8]) -> Option<Vec<u8>> {
     let mut ephemeral_seed = [0u8; 32];
     os_rng().fill_bytes(&mut ephemeral_seed);
     let mut kem_randomness = [0u8; 32];
@@ -213,7 +214,7 @@ pub(crate) fn seal_to_recipient_with(
     ephemeral_seed: [u8; 32],
     kem_randomness: [u8; 32],
     nonce: [u8; NONCE_LEN],
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
     // A StaticSecret is the same clamped scalar an EphemeralSecret would
     // hold, so this is wire-identical while allowing fixed seeds.
     let ephemeral_secret = X25519StaticSecret::from(ephemeral_seed);
@@ -221,14 +222,12 @@ pub(crate) fn seal_to_recipient_with(
     let recipient_key = X25519PublicKey::from(recipient.x25519_public);
     let shared = ephemeral_secret.diffie_hellman(&recipient_key);
     let x25519_shared_secret = *shared.as_bytes();
-    assert_ne!(
-        x25519_shared_secret, [0u8; 32],
-        "seal_to_recipient: recipient X25519 public key is non-contributory"
-    );
+    if x25519_shared_secret == [0u8; 32] {
+        return None;
+    }
 
     let (mlkem_ciphertext, mlkem_shared_secret) =
-        mlkem_encapsulate(&recipient.mlkem_public, &kem_randomness)
-            .expect("seal_to_recipient: recipient ML-KEM public key is invalid");
+        mlkem_encapsulate(&recipient.mlkem_public, &kem_randomness)?;
     let key = derive_hybrid_sealed_box_key(
         &mlkem_shared_secret,
         &x25519_shared_secret,
@@ -245,7 +244,7 @@ pub(crate) fn seal_to_recipient_with(
     out.extend_from_slice(&mlkem_ciphertext);
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&ciphertext);
-    out
+    Some(out)
 }
 
 /// Tries to open a hybrid sealed box with the recipient's X25519 static
@@ -411,7 +410,7 @@ mod tests {
     #[test]
     fn sealed_box_round_trips_and_is_anonymous_to_the_wrong_key() {
         let (recipient, recipient_secret, mlkem_seed) = test_recipient(4, 40);
-        let sealed = seal_to_recipient(&recipient, b"epoch key bytes");
+        let sealed = seal_to_recipient(&recipient, b"epoch key bytes").unwrap();
         assert_eq!(sealed[0], SEALED_BOX_V2_VERSION);
         assert_eq!(
             try_open_sealed_box(&recipient_secret, &mlkem_seed, &sealed),
@@ -433,8 +432,8 @@ mod tests {
     #[test]
     fn sealed_box_is_freshly_randomized_per_call() {
         let (recipient, recipient_secret, mlkem_seed) = test_recipient(6, 60);
-        let a = seal_to_recipient(&recipient, b"same plaintext");
-        let b = seal_to_recipient(&recipient, b"same plaintext");
+        let a = seal_to_recipient(&recipient, b"same plaintext").unwrap();
+        let b = seal_to_recipient(&recipient, b"same plaintext").unwrap();
         assert_ne!(a, b);
         assert_eq!(
             try_open_sealed_box(&recipient_secret, &mlkem_seed, &a),
@@ -449,7 +448,7 @@ mod tests {
     #[test]
     fn sealed_box_rejects_truncated_and_tampered_input() {
         let (recipient, recipient_secret, mlkem_seed) = test_recipient(7, 70);
-        let sealed = seal_to_recipient(&recipient, b"payload");
+        let sealed = seal_to_recipient(&recipient, b"payload").unwrap();
         let header_len = SEALED_BOX_V2_HEADER_LEN;
 
         assert_eq!(
@@ -496,7 +495,7 @@ mod tests {
     #[test]
     fn sealed_box_refuses_a_non_v2_first_byte() {
         let (recipient, recipient_secret, mlkem_seed) = test_recipient(8, 80);
-        let sealed = seal_to_recipient(&recipient, b"payload");
+        let sealed = seal_to_recipient(&recipient, b"payload").unwrap();
         for byte in [0x01u8, 0x03, 0xff, 0x00] {
             let mut other = sealed.clone();
             other[0] = byte;
@@ -514,8 +513,20 @@ mod tests {
         // scalar yields an all-zero shared secret.
         let recipient =
             KemRecipient::new([0u8; 32], mlkem_encapsulation_key_from_seed(&[90u8; 64]));
-        let result = std::panic::catch_unwind(|| seal_to_recipient(&recipient, b"payload"));
-        assert!(result.is_err(), "sealing must refuse a low-order key");
+        assert_eq!(
+            seal_to_recipient(&recipient, b"payload"),
+            None,
+            "sealing must refuse a low-order key"
+        );
+    }
+
+    #[test]
+    fn sealing_to_an_invalid_mlkem_key_refuses_without_panicking() {
+        let recipient = KemRecipient::new(
+            X25519PublicKey::from(&X25519StaticSecret::from([3u8; 32])).to_bytes(),
+            [0xffu8; MLKEM_PUBLIC_KEY_LEN],
+        );
+        assert_eq!(seal_to_recipient(&recipient, b"payload"), None);
     }
 
     #[test]
@@ -558,7 +569,8 @@ mod tests {
             GOLDEN_EPHEMERAL_SEED,
             GOLDEN_KEM_RANDOMNESS,
             GOLDEN_NONCE,
-        );
+        )
+        .unwrap();
         assert_eq!(
             hex_encode(&sealed),
             GOLDEN_HEX.trim(),
@@ -589,7 +601,8 @@ mod tests {
             GOLDEN_EPHEMERAL_SEED,
             GOLDEN_KEM_RANDOMNESS,
             GOLDEN_NONCE,
-        );
+        )
+        .unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
         std::fs::write(
             dir.join("sealed_box_v2.hex"),

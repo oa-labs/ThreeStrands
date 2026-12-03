@@ -69,7 +69,9 @@ pub use join_code::{
     Invitation, InvitationRedemption, JoinCode, JoinCodeError, JoinConnector, SignedInvitation,
     SignedInvitationRedemption, INVITE_SECRET_LEN, JOIN_CODE_PREFIX, JOIN_CODE_VERSION,
 };
-pub use kem::{generate_mlkem_seed, mlkem_encapsulation_key_from_seed, KemRecipient};
+pub use kem::{
+    generate_mlkem_seed, is_valid_mlkem_public_key, mlkem_encapsulation_key_from_seed, KemRecipient,
+};
 pub use org_code::{
     decode_org_code, encode_org_code, generate_org_id, OrgChannel, OrgCodeError, OrgGoogleOAuth,
     OrgJoinCode, OrgSource, ORG_CODE_PREFIX, ORG_CODE_VERSION, ORG_ID_LEN, ORG_READ_KEY_LEN,
