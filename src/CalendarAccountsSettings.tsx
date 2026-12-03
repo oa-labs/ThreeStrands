@@ -49,7 +49,7 @@ export function CalendarAccountsSettings({
   const hasImportedClients = (oauthClients?.clients.length ?? 0) > 0;
   const hasDefaultClient = Boolean(authStatus?.bundledCalendar || authStatus?.envOverride);
   const defaultClientLabel = authStatus?.bundledCalendar
-    ? "Personal Google Calendar (built-in)"
+    ? "Google Calendar (built-in)"
     : "Custom Google sign-in";
 
   const move = (index: number, direction: -1 | 1) => {
@@ -75,7 +75,8 @@ export function CalendarAccountsSettings({
             disabled={busyEmail !== null}
             aria-expanded={oauthClients && (!hasDefaultClient || hasImportedClients) ? addingWithPicker : undefined}
             onClick={() => {
-              if (!oauthClients || (hasDefaultClient && !hasImportedClients)) {
+              if (!oauthClients || hasDefaultClient) {
+                setAddingWithPicker(false);
                 void runFor("__add__", () => onAdd());
               } else {
                 setAddingWithPicker((current) => !current);
@@ -85,7 +86,7 @@ export function CalendarAccountsSettings({
             <Plus size={ICON_SIZE.md} />
             {busyEmail === "__add__" ? "Waiting for Google…" : "Connect Calendar"}
           </button>
-          {oauthClients && hasDefaultClient && !hasImportedClients ? (
+          {oauthClients && hasDefaultClient ? (
             <button
               type="button"
               className="btn"
@@ -104,8 +105,6 @@ export function CalendarAccountsSettings({
             clients={oauthClients.clients}
             authStatus={authStatus}
             mode="calendar"
-            allowDefaultOption={hasDefaultClient}
-            defaultOptionLabel={defaultClientLabel}
             submitLabel={busyEmail === "__add__" ? "Waiting for Google…" : "Connect Calendar"}
             busy={busyEmail !== null}
             onPickFile={oauthClients.pickFile}

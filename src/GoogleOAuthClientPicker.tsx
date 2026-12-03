@@ -310,7 +310,7 @@ export function GoogleOAuthClientPicker({
                 {authStatus?.envOverride && !authStatus?.bundledCalendar ? (
                   <small>Configured from runtime environment</small>
                 ) : (
-                  <small>Personal @gmail.com Calendar access</small>
+                  <small>For personal and work Google accounts</small>
                 )}
               </span>
             </label>

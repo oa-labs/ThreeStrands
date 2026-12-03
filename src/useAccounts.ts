@@ -189,11 +189,11 @@ export function useAccounts(settingsOpen: boolean) {
   }, [settingsOpen, refreshAccounts]);
 
   useEffect(() => {
-    Promise.all([mailClient.syncStatus(), mailClient.googleAuthStatus()])
-      .then(([status, auth]) => {
-        setSyncStatus(status);
-        setAuthStatus(auth);
-      })
+    void mailClient.googleAuthStatus()
+      .then(setAuthStatus)
+      .catch(logBackgroundFailure("Google sign-in status"));
+    void mailClient.syncStatus()
+      .then(setSyncStatus)
       .catch(() => {
         setSyncStatus((current) => current ? { ...current, state: "error" } : current);
       });

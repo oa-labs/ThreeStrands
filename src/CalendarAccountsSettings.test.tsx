@@ -234,7 +234,7 @@ describe("calendar account order", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("database locked");
   });
 
-  it("connects Personal Google Calendar in one click when bundled and offers Workspace OAuth JSON", async () => {
+  it("defaults to bundled Calendar sign-in and lets users explicitly choose workspace setup", async () => {
     const onAdd = vi.fn().mockResolvedValue(undefined);
     const onReconnect = vi.fn().mockResolvedValue(undefined);
     const orgClient = {
@@ -290,8 +290,6 @@ describe("calendar account order", () => {
     expect(onAdd).toHaveBeenCalledWith();
     expect(screen.getByRole("button", { name: "Use Workspace Setup…" })).toBeVisible();
 
-    // When an imported client exists, Connect Calendar opens the picker with Personal + Org options,
-    // and Change Google Sign-in Setup… switches an existing calendar account to another client.
     rerender(
       <CalendarAccountsSettings
         authStatus={authStatus}
@@ -310,7 +308,23 @@ describe("calendar account order", () => {
       />,
     );
 
+    onAdd.mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Connect Calendar" }));
+    });
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith();
+    expect(screen.queryByRole("group", { name: "Choose a Google Sign-in Setup" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use Workspace Setup…" }));
+    expect(screen.getByRole("radio", { name: /Acme Org/ })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: /Google Calendar \(built-in\)/ })).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Connect Calendar" })[1]!);
+    });
+    expect(onAdd).toHaveBeenLastCalledWith(orgClient.clientId);
+
     fireEvent.click(screen.getByRole("button", { name: "Change Google Sign-in Setup…" }));
+    expect(screen.getByRole("radio", { name: /Google Calendar \(built-in\)/ })).toBeChecked();
     fireEvent.click(screen.getByRole("radio", { name: /Acme Org/ }));
     await act(async () => {
       const buttons = screen.getAllByRole("button", { name: "Connect Calendar" });

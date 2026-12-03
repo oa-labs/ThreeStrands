@@ -9,6 +9,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("reports bundled Calendar sign-in when mail sync status fails", async () => {
+  const authStatus = { configured: true, connected: false, bundledCalendar: true };
+  vi.spyOn(mailClient, "googleAuthStatus").mockResolvedValue(authStatus);
+  vi.spyOn(mailClient, "syncStatus").mockRejectedValue(new Error("Mail sync status unavailable"));
+
+  const { result } = renderHook(() => useAccounts(false));
+  await waitFor(() => expect(result.current.authStatus).toEqual(authStatus));
+});
+
 it("refreshes nickname changes for the account switcher", async () => {
   const [account] = await mailClient.listAccounts();
   vi.spyOn(mailClient, "listAccounts").mockResolvedValue([{ ...account!, nickname: null }]);
