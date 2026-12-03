@@ -622,9 +622,12 @@ fn the_volume_probe_reads_free_space() {
     let dir = super::test_support::TempDir::new();
     let free = VolumeProbe(dir.path().to_path_buf()).free_bytes().unwrap();
     assert!(free > 0);
-    assert!(VolumeProbe(PathBuf::from("/no/such/folder/here"))
-        .free_bytes()
-        .is_err());
+    let missing = VolumeProbe(dir.path().join("missing")).free_bytes();
+    #[cfg(unix)]
+    assert!(missing.is_err());
+    // Off Unix the probe intentionally reports no limit.
+    #[cfg(not(unix))]
+    assert_eq!((free, missing.unwrap()), (u64::MAX, u64::MAX));
 }
 
 #[test]
