@@ -6,6 +6,7 @@ import { emailNoteLinks, emailNoteMarkdown, MAX_DRAFT_LINKS_FOR_AI, MAX_EMAIL_NO
 import { ICON_SIZE } from "./iconSizes";
 import { extractNoteEntityLinks, type NoteCaptureDraft } from "./noteEntities";
 import { Modal } from "./AppChrome";
+import { NoteEditor } from "./NoteEditor";
 import { addDays, eventDate, formatUpcomingDate, startOfLocalDay } from "./calendarTime";
 import { formatClockTime, isDeclined } from "./agendaEvents";
 import { upcomingMeetingsWith } from "./ContactMeetings";
@@ -100,7 +101,6 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
   const [draftMode, setDraftMode] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [draft, setDraft] = useState<{ title: string; body: string } | null>(null);
-  const [draftLinks, setDraftLinks] = useState<readonly number[]>([]);
   const [includeSource, setIncludeSource] = useState(false);
   const [existingDestination, setExistingDestination] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -113,12 +113,16 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
     setError(null);
     try {
       const { provider, model, endpoint, reasoning } = readAiRequestConfig("drafting a note from email", "emailNoteDraft");
+      const candidates = links.slice(0, MAX_DRAFT_LINKS_FOR_AI);
       const result = await mailClient.draftEmailNote({
         threadId: thread.id, messageId: message.id, instruction: instruction.trim(),
-        linkLabels: links.slice(0, MAX_DRAFT_LINKS_FOR_AI).map(({ label, host }) => label === host ? host : `${label} (${host})`),
+        linkLabels: candidates.map(({ label, host }) => label === host ? host : `${label} (${host})`),
       }, provider, model, endpoint, reasoning);
-      setDraft({ title: result.title, body: result.body });
-      setDraftLinks(result.linkIndexes.filter((index) => Number.isInteger(index) && index >= 0 && index < Math.min(links.length, MAX_DRAFT_LINKS_FOR_AI)));
+      const selectedLinks = new Set(result.linkIndexes);
+      setDraft({
+        title: result.title,
+        body: emailNoteMarkdown(result.body, candidates.filter((_, index) => selectedLinks.has(index))),
+      });
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -213,7 +217,7 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
   const source = messageSource(message, accounts, now);
   const text = wholeMessageText(message);
   const quote = draftMode ? null : selected ?? (includeText && text ? text : null);
-  const draftBody = draft ? emailNoteMarkdown(draft.body, links.filter((_, index) => draftLinks.includes(index))) : "";
+  const draftBody = draft?.body.trim() ?? "";
   const newDraft = draftMode && !existingDestination;
   const draftTitle = draft?.title.trim() ?? "";
   const titleProblem = newDraft ? newTitleProblem(draftTitle) : null;
@@ -280,17 +284,11 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
           {!existingDestination ? <label>Title
             <input ref={draftTitleRef} value={draft.title} disabled={saving} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
           </label> : null}
-          <label>Note text
-            <textarea rows={5} value={draft.body} disabled={saving} onChange={(event) => setDraft({ ...draft, body: event.target.value })} />
-          </label>
-          {links.length ? <details open={draftLinks.length > 0 || undefined}>
-            <summary>Links from this message{draftLinks.length ? ` (${draftLinks.length} selected)` : ""}</summary>
-            {links.map(({ href, label, host }, index) => <label key={href} className="modal-form-check">
-              <input type="checkbox" checked={draftLinks.includes(index)} disabled={saving}
-                onChange={(event) => setDraftLinks(event.target.checked ? [...draftLinks, index] : draftLinks.filter((item) => item !== index))} />
-              <span title={href}>{label}{label === host ? "" : ` (${host})`}</span>
-            </label>)}
-          </details> : null}
+          <div className="add-to-note-draft-field">
+            <span className="add-to-note-field-label">Note text</span>
+            <NoteEditor noteKey={listId} label="Note text" mode="hide" value={draft.body} readOnly={saving}
+              onChange={(body) => setDraft({ ...draft, body })} onLeave={saving ? () => {} : onClose} />
+          </div>
           <label className="modal-form-check"><input type="checkbox" checked={includeSource} disabled={saving} onChange={(event) => setIncludeSource(event.target.checked)} />Include conversation link</label>
           <label className="modal-form-check"><input type="checkbox" checked={existingDestination} disabled={saving} onChange={(event) => {
             setExistingDestination(event.target.checked);

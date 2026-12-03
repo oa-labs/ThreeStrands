@@ -50,6 +50,6 @@ function markdownDestination(href: string): string {
 }
 
 export function emailNoteMarkdown(body: string, links: readonly EmailNoteLink[]): string {
-  const list = links.map(({ label, href }) => `- [${escapeMarkdownText(label)}](${markdownDestination(href)})`);
-  return [body.trim(), list.join("\n")].filter(Boolean).join("\n\n");
+  const references = links.map(({ label, href }) => `[${escapeMarkdownText(label)}](${markdownDestination(href)})`);
+  return [body.trim(), ...references].filter(Boolean).join("\n\n");
 }

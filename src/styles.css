@@ -4562,6 +4562,18 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .add-to-note-option[aria-selected="true"] > span { font-weight: var(--weight-semibold); }
 .add-to-note-option[aria-disabled="true"] { cursor: default; opacity: var(--opacity-disabled); }
 .add-to-note-adding { display: grid; gap: var(--space-2); }
+.add-to-note-draft-field { display: grid; gap: var(--space-1); min-width: 0; }
+.add-to-note-field-label { color: var(--muted); font-size: var(--text-meta); }
+.add-to-note-draft-field .note-editor-body {
+  min-height: 10rem;
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--input);
+}
+.add-to-note-draft-field .note-editor-body:focus-within { outline: none; box-shadow: var(--focus-ring); }
+.add-to-note-draft-field .note-editor-surface { --meowdown-gutter: var(--space-5); }
+.add-to-note-draft-field .ProseMirror { overflow-wrap: anywhere; font-size: var(--text-body); }
 .add-to-note-adding h3, .add-to-note-files legend { margin: 0; padding: 0; color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
 .add-to-note-quote { max-height: 120px; margin: 0; padding: var(--space-2) var(--space-2-5); overflow: auto; border-left: 2px solid var(--border-strong); background: var(--input); color: var(--text); font-size: var(--text-body); white-space: pre-wrap; overflow-wrap: anywhere; }
 .add-to-note-files { display: grid; gap: var(--space-1-5); min-width: 0; margin: 0; padding: 0; border: 0; }

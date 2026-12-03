@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveAiProvider } from "./aiSettings";
 import { AddToNoteDialog } from "./AddToNoteDialog";
@@ -57,15 +57,23 @@ describe("AddToNoteDialog", () => {
       threadId: "thread-1", messageId: "m1", instruction: "Save the status and access link",
       linkLabels: ["Open reservation (tickets.example.com)", "Help (tickets.example.com)"],
     }, "openai", expect.any(String), null, expect.any(String));
-    expect(dialog.getByRole("checkbox", { name: "Open reservation (tickets.example.com)" })).toBeChecked();
-    expect(dialog.getByRole("checkbox", { name: "Help (tickets.example.com)" })).not.toBeChecked();
+    const noteText = await dialog.findByRole("textbox", { name: "Note text" });
+    expect(within(noteText).getByRole("link", { name: /Open reservation/ })).toHaveAttribute(
+      "href", "https://tickets.example.com/access?token=abc&mode=full",
+    );
+    expect(dialog.queryByText("Links from this message", { exact: false })).not.toBeInTheDocument();
+    expect(within(noteText).queryByRole("link", { name: "Help" })).not.toBeInTheDocument();
     fireEvent.change(title, { target: { value: "Equipment reservation" } });
-    fireEvent.change(dialog.getByRole("textbox", { name: "Note text" }), { target: { value: "The reservation is pending." } });
+    const paragraph = noteText.querySelector("p")?.firstChild;
+    if (!(paragraph instanceof Text)) throw new Error("Expected editable draft prose");
+    await act(async () => {
+      paragraph.data = "The reservation is pending.";
+    });
     fireEvent.click(dialog.getByRole("checkbox", { name: /reservation.pdf/ }));
     fireEvent.click(dialog.getByRole("button", { name: "Save Note" }));
     expect(onSubmit).toHaveBeenCalledWith({
       choice: { kind: "new", title: "Equipment reservation" }, quote: null, dateLabel: expect.any(String), files: ["pdf"],
-      draft: { body: "The reservation is pending.\n\n- [Open reservation](https://tickets.example.com/access?token=abc&mode=full)", includeSource: false },
+      draft: { body: "The reservation is pending.\n\n[Open reservation](https://tickets.example.com/access?token=abc&mode=full)", includeSource: false },
     });
   });
 
