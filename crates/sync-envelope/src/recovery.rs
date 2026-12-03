@@ -6,6 +6,7 @@
 //! "the seed exists in the recovery phrase... normal device operation does
 //! not require or persist it."
 
+use crate::limits::MLKEM_SEED_LEN;
 use crate::os_rng;
 use bip39::Mnemonic;
 use ed25519_dalek::SigningKey;
@@ -18,6 +19,7 @@ pub const RECOVERY_SEED_LEN: usize = 32;
 
 const RECOVERY_X25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/recovery-x25519/v1";
 const RECOVERY_ED25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/recovery-ed25519/v1";
+const RECOVERY_MLKEM768_DOMAIN: &[u8] = b"threestrands/sync-envelope/recovery-mlkem768/v1";
 
 /// A fresh, random 32-byte recovery seed — 256 bits of entropy, encoded as a
 /// 24-word BIP-39 mnemonic.
@@ -95,6 +97,14 @@ fn hkdf_derive(seed: &[u8; RECOVERY_SEED_LEN], domain: &[u8]) -> [u8; 32] {
     out
 }
 
+fn hkdf_derive_len(seed: &[u8; RECOVERY_SEED_LEN], domain: &[u8], out_len: usize) -> Vec<u8> {
+    let hkdf = Hkdf::<Sha256>::new(None, seed);
+    let mut out = vec![0u8; out_len];
+    hkdf.expand(domain, &mut out)
+        .expect("a 64-byte output is within HKDF-SHA256's expand limit");
+    out
+}
+
 /// The recovery X25519 static secret: an always-eligible sealed-epoch-key
 /// recipient, so a device that only has the recovery phrase (no online peer)
 /// can still recover the current epoch key from a rotation/genesis object.
@@ -107,6 +117,16 @@ pub fn recovery_x25519_secret(seed: &[u8; RECOVERY_SEED_LEN]) -> X25519StaticSec
 /// device authorization is signed by the recovery authorization key."
 pub fn recovery_ed25519_signing_key(seed: &[u8; RECOVERY_SEED_LEN]) -> SigningKey {
     SigningKey::from_bytes(&hkdf_derive(seed, RECOVERY_ED25519_DOMAIN))
+}
+
+/// The recovery ML-KEM-768 seed: the 64-byte FIPS 203 seed the hybrid
+/// sealed box encapsulates to, derived from the recovery seed under its
+/// own domain. Same treatment as [`recovery_x25519_secret`]: the seed
+/// expands to the encapsulation key on use and is never persisted.
+pub fn recovery_mlkem_seed(seed: &[u8; RECOVERY_SEED_LEN]) -> [u8; MLKEM_SEED_LEN] {
+    hkdf_derive_len(seed, RECOVERY_MLKEM768_DOMAIN, MLKEM_SEED_LEN)
+        .try_into()
+        .expect("hkdf_derive_len sized its output to MLKEM_SEED_LEN")
 }
 
 #[cfg(test)]

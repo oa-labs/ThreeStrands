@@ -24,6 +24,7 @@ mod error;
 pub mod header;
 mod ids;
 mod join_code;
+mod kem;
 pub mod limits;
 mod org_code;
 mod org_manifest;
@@ -40,7 +41,7 @@ pub use attachment::{
     message_id_for_attachment_part, open_attachment_part, seal_attachment_part, AttachmentPart,
 };
 pub use cid::compute_cid;
-pub use crypto::{os_rng, seal_to_x25519, try_open_sealed_box};
+pub use crypto::{os_rng, seal_to_recipient, try_open_sealed_box};
 pub use device_head::{
     decode_signed_head, encode_signed_head, sign_device_head, verify_device_head, DeviceHead,
     SignedDeviceHead,
@@ -63,10 +64,13 @@ pub use ids::{DeviceId, RequestId, Signature};
 pub use join_code::{
     decode_join_code, decode_signed_invitation, decode_signed_invitation_redemption,
     encode_join_code, encode_signed_invitation, encode_signed_invitation_redemption,
-    generate_invite_secret, invite_ed25519_signing_key, invite_x25519_secret, sign_invitation,
-    sign_invitation_redemption, verify_invitation, verify_invitation_redemption, Invitation,
-    InvitationRedemption, JoinCode, JoinCodeError, JoinConnector, SignedInvitation,
+    generate_invite_secret, invite_ed25519_signing_key, invite_mlkem_seed, invite_x25519_secret,
+    sign_invitation, sign_invitation_redemption, verify_invitation, verify_invitation_redemption,
+    Invitation, InvitationRedemption, JoinCode, JoinCodeError, JoinConnector, SignedInvitation,
     SignedInvitationRedemption, INVITE_SECRET_LEN, JOIN_CODE_PREFIX, JOIN_CODE_VERSION,
+};
+pub use kem::{
+    generate_mlkem_seed, is_valid_mlkem_public_key, mlkem_encapsulation_key_from_seed, KemRecipient,
 };
 pub use org_code::{
     decode_org_code, encode_org_code, generate_org_id, OrgChannel, OrgCodeError, OrgGoogleOAuth,
@@ -80,8 +84,8 @@ pub use org_manifest::{
 };
 pub use recovery::{
     check_recovery_phrase, generate_recovery_seed, recovery_ed25519_signing_key,
-    recovery_phrase_from_seed, recovery_seed_from_phrase, recovery_x25519_secret,
-    RecoveryPhraseCheck, RECOVERY_PHRASE_WORDS, RECOVERY_SEED_LEN,
+    recovery_mlkem_seed, recovery_phrase_from_seed, recovery_seed_from_phrase,
+    recovery_x25519_secret, RecoveryPhraseCheck, RECOVERY_PHRASE_WORDS, RECOVERY_SEED_LEN,
 };
 pub use snapshot::{
     message_id_for_snapshot, open_snapshot, seal_snapshot, seal_snapshot_with_nonces,

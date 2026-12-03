@@ -128,3 +128,21 @@ pub const MAX_ORG_MANIFEST_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_ORG_MANIFEST_OAUTH_CLIENTS: usize = 8;
 /// Maximum size of an optional PNG logo in an organization update.
 pub const MAX_ORG_LOGO_PNG_BYTES: usize = 128 * 1024;
+
+/// ML-KEM-768 seed length in bytes (FIPS 203 `d || z`): the only persisted
+/// form of an ML-KEM private key in this crate. The expanded decapsulation
+/// key is always re-derived from the seed on use and never stored.
+pub const MLKEM_SEED_LEN: usize = 64;
+
+/// ML-KEM-768 encapsulation key length in bytes.
+pub const MLKEM_PUBLIC_KEY_LEN: usize = 1_184;
+
+/// ML-KEM-768 ciphertext length in bytes.
+pub const MLKEM_CIPHERTEXT_LEN: usize = 1_088;
+
+/// ML-KEM-768 shared secret length in bytes.
+pub const MLKEM_SHARED_SECRET_LEN: usize = 32;
+
+/// Leading format byte of a hybrid sealed box (wire version 2).
+/// A box whose first byte is not this is refused.
+pub const SEALED_BOX_V2_VERSION: u8 = 0x02;

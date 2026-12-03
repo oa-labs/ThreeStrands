@@ -31,6 +31,7 @@ use crate::ids::{DeviceId, Signature};
 use crate::limits::{
     MAX_JOIN_CODE_CHARS, MAX_JOIN_CONNECTORS, MAX_JOIN_CONNECTOR_CONFIG_BYTES,
     MAX_JOIN_CONNECTOR_KIND_BYTES, MAX_JOIN_CONNECTOR_SECRETS_BYTES, MAX_JOIN_NAME_CHARS,
+    MLKEM_SEED_LEN,
 };
 use crate::{
     canonical_dag_cbor, decode_canonical_dag_cbor, validate_cid_reference, SigningKey, VerifyingKey,
@@ -47,6 +48,7 @@ const CHECKSUM_LEN: usize = 4;
 
 const INVITE_ED25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-ed25519/v1";
 const INVITE_X25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-x25519/v1";
+const INVITE_MLKEM768_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-mlkem768/v1";
 const INVITATION_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/invitation-signature/v1";
 const REDEMPTION_INVITE_SIGNATURE_DOMAIN: &[u8] =
     b"threestrands/sync-envelope/invitation-redemption-invite-signature/v1";
@@ -69,6 +71,14 @@ fn hkdf_derive(secret: &[u8; INVITE_SECRET_LEN], domain: &[u8]) -> [u8; 32] {
     out
 }
 
+fn hkdf_derive_len(secret: &[u8; INVITE_SECRET_LEN], domain: &[u8], out_len: usize) -> Vec<u8> {
+    let hkdf = Hkdf::<Sha256>::new(None, secret);
+    let mut out = vec![0u8; out_len];
+    hkdf.expand(domain, &mut out)
+        .expect("a 64-byte output is within HKDF-SHA256's expand limit");
+    out
+}
+
 /// Signs the joining device's redemption: proof it holds the code.
 pub fn invite_ed25519_signing_key(secret: &[u8; INVITE_SECRET_LEN]) -> SigningKey {
     SigningKey::from_bytes(&hkdf_derive(secret, INVITE_ED25519_DOMAIN))
@@ -77,6 +87,17 @@ pub fn invite_ed25519_signing_key(secret: &[u8; INVITE_SECRET_LEN]) -> SigningKe
 /// Opens the epoch key sealed inside the invitation.
 pub fn invite_x25519_secret(secret: &[u8; INVITE_SECRET_LEN]) -> X25519StaticSecret {
     X25519StaticSecret::from(hkdf_derive(secret, INVITE_X25519_DOMAIN))
+}
+
+/// Opens the epoch key sealed inside the invitation via the hybrid box:
+/// the 64-byte FIPS 203 ML-KEM-768 seed, derived from the invite secret
+/// under its own domain. Same treatment as [`invite_x25519_secret`]: the
+/// seed expands to the encapsulation key on use and is never persisted.
+/// The JoinCode format itself is unchanged.
+pub fn invite_mlkem_seed(secret: &[u8; INVITE_SECRET_LEN]) -> [u8; MLKEM_SEED_LEN] {
+    hkdf_derive_len(secret, INVITE_MLKEM768_DOMAIN, MLKEM_SEED_LEN)
+        .try_into()
+        .expect("hkdf_derive_len sized its output to MLKEM_SEED_LEN")
 }
 
 // ================================= Join code =================================
