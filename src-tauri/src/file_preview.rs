@@ -279,8 +279,8 @@ mod windows_shell {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
-        DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::{
@@ -362,11 +362,44 @@ mod windows_shell {
     /// them as an RGBA PNG that fits within `edge`. Returns `None` if the
     /// bitmap has no pixels or GDI refuses the read.
     fn encode_bitmap_as_png(bitmap: HBITMAP, edge: u32) -> Option<Vec<u8>> {
-        // A bottom-up DIB would arrive upside down; a negative height asks GDI
-        // for top-down rows so row 0 is the top of the image.
+        // Read the bitmap dimensions before requesting a converted pixel format.
+        let mut attributes = BITMAP::default();
+        if unsafe {
+            GetObjectW(
+                HGDIOBJ(bitmap.0),
+                std::mem::size_of::<BITMAP>() as i32,
+                Some((&mut attributes as *mut BITMAP).cast()),
+            )
+        } == 0
+        {
+            return None;
+        }
+        let width = attributes.bmWidth;
+        let height = attributes.bmHeight.checked_abs()?;
+        // Bound the allocation using the raster validator's dimension ceiling.
+        if !(1..=8_192).contains(&width) || !(1..=8_192).contains(&height) {
+            return None;
+        }
+
+        // Read pixels through a memory device context, with top-down rows.
+        let dc = unsafe { CreateCompatibleDC(None) };
+        if dc.is_invalid() {
+            return None;
+        }
+        struct MemoryDc(HDC);
+        impl Drop for MemoryDc {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DeleteDC(self.0);
+                }
+            }
+        }
+        let dc = MemoryDc(dc);
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -374,37 +407,6 @@ mod windows_shell {
             },
             ..Default::default()
         };
-
-        let screen = unsafe { GetDC(None) };
-        if screen.is_invalid() {
-            return None;
-        }
-        // Restore the device context no matter which branch returns.
-        struct Dc(windows::Win32::Graphics::Gdi::HDC);
-        impl Drop for Dc {
-            fn drop(&mut self) {
-                unsafe { ReleaseDC(None, self.0) };
-            }
-        }
-        let dc = Dc(screen);
-
-        // First pass with a null buffer fills in the real width/height.
-        if unsafe { GetDIBits(dc.0, bitmap, 0, 0, None, &mut info, DIB_RGB_COLORS) } == 0 {
-            return None;
-        }
-
-        let width = info.bmiHeader.biWidth;
-        let height = info.bmiHeader.biHeight.abs();
-        if width <= 0 || height == 0 {
-            return None;
-        }
-        // Clamp to the raster validator's dimension ceiling; a Shell thumbnail
-        // never approaches it, but never trust a size blindly.
-        if width > 8_192 || height > 8_192 {
-            return None;
-        }
-        info.bmiHeader.biHeight = -height; // top-down
-        info.bmiHeader.biCompression = BI_RGB.0;
 
         let pixel_count = (width as usize) * (height as usize);
         let mut buffer = vec![0u8; pixel_count * 4];
@@ -418,7 +420,7 @@ mod windows_shell {
                 &mut info,
                 DIB_RGB_COLORS,
             )
-        } == 0
+        } != height
         {
             return None;
         }
