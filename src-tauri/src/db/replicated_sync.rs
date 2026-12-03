@@ -8,6 +8,7 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::Value;
 use threestrands_sync_core::EntityType;
+use threestrands_sync_envelope::limits::MLKEM_PUBLIC_KEY_LEN;
 use threestrands_sync_envelope::{
     compute_cid, protocol_marker_cid, DeviceHead, DeviceId as EnvelopeDeviceId, VerifyingKey,
     PROTOCOL_MARKER,
@@ -100,7 +101,7 @@ impl Database {
         })
     }
 
-    /// Records both of a device's public keys as trusted and active. Used
+    /// Records all of a device's public keys as trusted and active. Used
     /// for self-trust and by enrollment/rotation import to adopt a roster
     /// snapshot.
     pub(crate) fn trust_device_keys(
@@ -108,12 +109,13 @@ impl Database {
         device_id: &[u8; 16],
         verifying_key: &VerifyingKey,
         x25519_public: &[u8; 32],
+        mlkem_public: &[u8; MLKEM_PUBLIC_KEY_LEN],
     ) -> DbResult<()> {
         self.with_connection(|connection| {
             connection.execute(
-                "INSERT INTO sync_devices(device_id, public_key, x25519_public, status) VALUES (?1,?2,?3,'active')
-                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, status='active'",
-                params![encode_id(device_id), verifying_key.to_bytes().to_vec(), x25519_public.to_vec()],
+                "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, status) VALUES (?1,?2,?3,?4,'active')
+                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, status='active'",
+                params![encode_id(device_id), verifying_key.to_bytes().to_vec(), x25519_public.to_vec(), mlkem_public.to_vec()],
             )?;
             Ok(())
         })
@@ -131,13 +133,14 @@ impl Database {
         device_id: &[u8; 16],
         verifying_key: &VerifyingKey,
         x25519_public: &[u8; 32],
+        mlkem_public: &[u8; MLKEM_PUBLIC_KEY_LEN],
     ) -> DbResult<()> {
         self.with_connection(|connection| {
             connection.execute(
-                "INSERT INTO sync_devices(device_id, public_key, x25519_public, status) VALUES (?1,?2,?3,'active')
-                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, status='active'
+                "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, status) VALUES (?1,?2,?3,?4,'active')
+                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, status='active'
                  WHERE sync_devices.status <> 'revoked'",
-                params![encode_id(device_id), verifying_key.to_bytes().to_vec(), x25519_public.to_vec()],
+                params![encode_id(device_id), verifying_key.to_bytes().to_vec(), x25519_public.to_vec(), mlkem_public.to_vec()],
             )?;
             Ok(())
         })

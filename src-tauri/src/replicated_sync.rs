@@ -30,11 +30,13 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use threestrands_sync_core::{EntityType, ENTITY_EXISTENCE_FIELD};
+use threestrands_sync_envelope::limits::{MLKEM_PUBLIC_KEY_LEN, MLKEM_SEED_LEN};
 use threestrands_sync_envelope::os_rng;
 use threestrands_sync_envelope::{
-    compute_cid, message_key_epoch, open_snapshot, seal_snapshot, sign_device_head,
-    verify_device_head, DeviceHead, DeviceId as EnvelopeDeviceId, ObjectKind, OpenParams,
-    SealParams, SignedDeviceHead, SigningKey, VerifyingKey,
+    compute_cid, generate_mlkem_seed, message_key_epoch, mlkem_encapsulation_key_from_seed,
+    open_snapshot, seal_snapshot, sign_device_head, verify_device_head, DeviceHead,
+    DeviceId as EnvelopeDeviceId, ObjectKind, OpenParams, SealParams, SignedDeviceHead, SigningKey,
+    VerifyingKey,
 };
 use threestrands_sync_transport::{
     Cid as TransportCid, HeadLocator, SyncTransport, TransportError, TransportHealth,
@@ -455,6 +457,7 @@ pub(crate) fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
 pub(crate) const KEYCHAIN_SERVICE: &str = "app.threestrands.replicated-sync";
 const SIGNING_KEY_ENTRY: &str = "device-signing-key";
 const X25519_KEY_ENTRY: &str = "device-x25519-key";
+const MLKEM_KEY_ENTRY: &str = "device-mlkem-seed";
 
 fn epoch_key_entry(key_epoch: u32) -> String {
     format!("epoch-key-{key_epoch}")
@@ -465,8 +468,8 @@ fn epoch_key_entry(key_epoch: u32) -> String {
 /// symmetric key, and every earlier epoch's key this device holds, all kept
 /// in the OS keychain. Snapshots are sealed only under the active epoch;
 /// earlier keys exist to open history sealed before a rotation. The X25519
-/// device key stays on [`DeviceIdentity`] — only enrollment/rotation
-/// sealed-box handling needs it, not ordinary push/pull.
+/// and ML-KEM device keys stay on [`DeviceIdentity`] — only
+/// enrollment/rotation sealed-box handling needs them, not ordinary push/pull.
 pub struct LocalKeys {
     pub signing_key: SigningKey,
     pub k_epoch: [u8; 32],
@@ -497,26 +500,32 @@ pub struct DeviceIdentity {
     pub signing_key: SigningKey,
     pub verifying_key: VerifyingKey,
     pub x25519_secret: [u8; 32],
+    pub mlkem_seed: [u8; MLKEM_SEED_LEN],
+    pub mlkem_public: [u8; MLKEM_PUBLIC_KEY_LEN],
     pub device_id: EnvelopeDeviceId,
     pub sync_space_id: Vec<u8>,
 }
 
 impl Database {
-    /// Loads (provisioning on first use) this device's signing and X25519
-    /// keypairs and trusts them for itself. Touches the OS keychain — never
-    /// call this from a test.
+    /// Loads (provisioning on first use) this device's signing, X25519, and
+    /// ML-KEM keys and trusts them for itself. Touches the OS keychain —
+    /// never call this from a test.
     pub fn local_device_identity(&self) -> Result<DeviceIdentity, String> {
         let device_id = self.local_sync_device_id()?;
         let signing_key = load_or_create_signing_key()?;
         let x25519_secret = load_or_create_device_x25519_secret()?;
+        let mlkem_seed = load_or_create_device_mlkem_seed()?;
         let verifying_key = signing_key.verifying_key();
         let x25519_public = x25519_public_bytes(&x25519_secret);
-        self.trust_device_keys(&device_id, &verifying_key, &x25519_public)?;
+        let mlkem_public = mlkem_public_bytes(&mlkem_seed);
+        self.trust_device_keys(&device_id, &verifying_key, &x25519_public, &mlkem_public)?;
         self.ensure_self_device_name(&encode_id(&device_id))?;
         Ok(DeviceIdentity {
             verifying_key,
             signing_key,
             x25519_secret,
+            mlkem_seed,
+            mlkem_public,
             device_id: EnvelopeDeviceId::from_bytes(device_id),
             sync_space_id: SPACE_ID.as_bytes().to_vec(),
         })
@@ -524,7 +533,7 @@ impl Database {
 
     #[cfg(target_os = "android")]
     pub(crate) fn require_mobile_sync_keys(&self) -> Result<(), String> {
-        for name in [SIGNING_KEY_ENTRY, X25519_KEY_ENTRY] {
+        for name in [SIGNING_KEY_ENTRY, X25519_KEY_ENTRY, MLKEM_KEY_ENTRY] {
             if sync_key_store::get(KEYCHAIN_SERVICE, name)?.is_none() {
                 return Err("Device key is missing".into());
             }
@@ -601,6 +610,23 @@ fn load_or_create_device_x25519_secret() -> Result<[u8; 32], String> {
     }
 }
 
+pub(crate) fn mlkem_public_bytes(seed: &[u8; MLKEM_SEED_LEN]) -> [u8; MLKEM_PUBLIC_KEY_LEN] {
+    mlkem_encapsulation_key_from_seed(seed)
+}
+
+fn load_or_create_device_mlkem_seed() -> Result<[u8; MLKEM_SEED_LEN], String> {
+    match sync_key_store::get(KEYCHAIN_SERVICE, MLKEM_KEY_ENTRY)? {
+        Some(hex) => hex_decode(&hex)?
+            .try_into()
+            .map_err(|_| "Stored device ML-KEM seed is invalid".to_string()),
+        None => {
+            let seed = generate_mlkem_seed();
+            sync_key_store::set(KEYCHAIN_SERVICE, MLKEM_KEY_ENTRY, &hex_encode(&seed))?;
+            Ok(seed)
+        }
+    }
+}
+
 /// Reads a previously stored epoch key from the keychain, or `None` if this
 /// device has never received (or generated, at genesis) that epoch.
 pub(crate) fn load_epoch_key(key_epoch: u32) -> Result<Option<[u8; 32]>, String> {
@@ -618,14 +644,16 @@ fn delete_keychain_entry(name: &str) -> Result<(), String> {
 }
 
 /// Removes every epoch key up to `highest_epoch` and this device's own
-/// signing and X25519 keys, so the next identity load provisions a fresh
-/// device. Keeps going past a failure so one stuck entry does not leave
-/// the rest behind, then reports the first failure.
+/// signing, X25519, and ML-KEM keys, so the next identity load provisions a
+/// fresh device. Keeps going past a failure so one stuck entry does not
+/// leave the rest behind, then reports the first failure.
 pub(crate) fn forget_sync_space_keys(highest_epoch: u32) -> Result<(), String> {
     let mut first_error = None;
-    let entries = (0..=highest_epoch)
-        .map(epoch_key_entry)
-        .chain([SIGNING_KEY_ENTRY.to_string(), X25519_KEY_ENTRY.to_string()]);
+    let entries = (0..=highest_epoch).map(epoch_key_entry).chain([
+        SIGNING_KEY_ENTRY.to_string(),
+        X25519_KEY_ENTRY.to_string(),
+        MLKEM_KEY_ENTRY.to_string(),
+    ]);
     for name in entries {
         if let Err(error) = delete_keychain_entry(&name) {
             first_error.get_or_insert(error);
@@ -4569,8 +4597,9 @@ mod replicator_tests {
         let keys = test_keys(&database);
         let peer = random_id();
         let peer_key = SigningKey::generate(&mut os_rng()).verifying_key();
+        let peer_mlkem = mlkem_public_bytes(&[9u8; 64]);
         database
-            .trust_device_keys(&peer, &peer_key, &[9u8; 32])
+            .trust_device_keys(&peer, &peer_key, &[9u8; 32], &peer_mlkem)
             .unwrap();
 
         let roster = database.known_device_roster().unwrap();

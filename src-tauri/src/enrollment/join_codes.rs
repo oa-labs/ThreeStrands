@@ -28,18 +28,20 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
+use threestrands_sync_envelope::limits::MLKEM_PUBLIC_KEY_LEN;
 use threestrands_sync_envelope::{
     compute_cid, decode_join_code, decode_signed_invitation, encode_join_code,
     encode_signed_invitation, encode_signed_invitation_redemption, generate_invite_secret,
-    invite_ed25519_signing_key, invite_x25519_secret, seal_to_x25519, sign_invitation,
-    sign_invitation_redemption, try_open_sealed_box, verify_invitation,
-    verify_invitation_redemption, Invitation, InvitationRedemption, JoinCode, JoinConnector,
-    SignedInvitation, SignedInvitationRedemption, VerifyingKey, X25519PublicKey, JOIN_CODE_VERSION,
+    invite_ed25519_signing_key, invite_mlkem_seed, invite_x25519_secret, is_valid_mlkem_public_key,
+    mlkem_encapsulation_key_from_seed, sign_invitation, sign_invitation_redemption,
+    try_open_sealed_box, verify_invitation, verify_invitation_redemption, Invitation,
+    InvitationRedemption, JoinCode, JoinConnector, SignedInvitation, SignedInvitationRedemption,
+    VerifyingKey, X25519PublicKey, JOIN_CODE_VERSION,
 };
 use threestrands_sync_transport::{Cid as TransportCid, SyncTransport, TransportError};
 
 use super::crypto::{
-    open_earlier_epoch_keys, roster_entry_verifying_key, seal_earlier_epoch_keys,
+    open_earlier_epoch_keys, roster_entry_verifying_key, seal_earlier_epoch_keys, seal_to,
     store_earlier_epoch_keys, EpochKeyStore,
 };
 use super::service::{protocol_marker_missing, require_not_started};
@@ -288,25 +290,30 @@ pub(crate) async fn create_join_code(
     };
     encode_join_code(&code)?;
 
-    let (recovery_ed25519, recovery_x25519) = database
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem) = database
         .recovery_public_keys()?
         .ok_or(EnrollmentError::MissingRecoveryKeys)?;
     let invite_signing_key = invite_ed25519_signing_key(&secret);
     let invite_x25519_public = X25519PublicKey::from(&invite_x25519_secret(&secret)).to_bytes();
+    let invite_mlkem_public = mlkem_encapsulation_key_from_seed(&invite_mlkem_seed(&secret));
+    let invite_recipient =
+        threestrands_sync_envelope::KemRecipient::new(invite_x25519_public, invite_mlkem_public);
     let invitation = Invitation {
         inviter_device_id: identity.device_id,
         invite_ed25519_public: ByteBuf::from(
             invite_signing_key.verifying_key().to_bytes().to_vec(),
         ),
         invite_x25519_public: ByteBuf::from(invite_x25519_public.to_vec()),
+        invite_mlkem_public: ByteBuf::from(invite_mlkem_public.to_vec()),
         key_epoch: keys.key_epoch,
-        sealed_epoch_key: ByteBuf::from(seal_to_x25519(&invite_x25519_public, &keys.k_epoch)),
+        sealed_epoch_key: ByteBuf::from(seal_to(&invite_recipient, &keys.k_epoch)?),
         roster: database.full_roster_snapshot()?,
         recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
         recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+        recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
         created_at_ms: now_ms,
         expires_at_ms,
-        earlier_epoch_keys: seal_earlier_epoch_keys(keys, &invite_x25519_public)?,
+        earlier_epoch_keys: seal_earlier_epoch_keys(keys, &invite_recipient)?,
     };
     let signed = sign_invitation(&identity.signing_key, invitation)?;
     let bytes = encode_signed_invitation(&signed)?;
@@ -485,19 +492,28 @@ pub(crate) fn verify_fetched_invitation(
         .verifying_key()
         .to_bytes();
     let x25519_secret = invite_x25519_secret(&secret);
+    let mlkem_seed = invite_mlkem_seed(&secret);
     let expected_x25519 = X25519PublicKey::from(&x25519_secret).to_bytes();
+    let expected_mlkem = mlkem_encapsulation_key_from_seed(&mlkem_seed);
     if invitation.invite_ed25519_public.as_slice() != expected_ed25519
         || invitation.invite_x25519_public.as_slice() != expected_x25519
+        || invitation.invite_mlkem_public.as_slice() != expected_mlkem
     {
         return Err(damaged());
     }
-    let k_epoch: [u8; 32] =
-        try_open_sealed_box(&x25519_secret.to_bytes(), &invitation.sealed_epoch_key)
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(damaged)?;
-    let earlier_epoch_keys =
-        open_earlier_epoch_keys(&x25519_secret.to_bytes(), &invitation.earlier_epoch_keys)
-            .ok_or_else(damaged)?;
+    let k_epoch: [u8; 32] = try_open_sealed_box(
+        &x25519_secret.to_bytes(),
+        &mlkem_seed,
+        &invitation.sealed_epoch_key,
+    )
+    .and_then(|bytes| bytes.try_into().ok())
+    .ok_or_else(damaged)?;
+    let earlier_epoch_keys = open_earlier_epoch_keys(
+        &x25519_secret.to_bytes(),
+        &mlkem_seed,
+        &invitation.earlier_epoch_keys,
+    )
+    .ok_or_else(damaged)?;
     Ok(OpenedInvitation {
         signed,
         k_epoch,
@@ -570,6 +586,7 @@ pub(crate) async fn commit_redemption(
         device_id: identity.device_id,
         ed25519_public: ByteBuf::from(identity.verifying_key.to_bytes().to_vec()),
         x25519_public: ByteBuf::from(self_x25519_public.to_vec()),
+        mlkem_public: ByteBuf::from(identity.mlkem_public.to_vec()),
         device_name: database.self_device_name(identity)?,
         created_at_ms: now_ms,
     };
@@ -591,6 +608,11 @@ pub(crate) async fn commit_redemption(
 
     database.set_beta_features_enabled(true)?;
     database.adopt_roster(&invitation.roster)?;
+    let recovery_mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = invitation
+        .recovery_mlkem_public
+        .as_slice()
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?;
     database.set_recovery_public_keys(
         invitation
             .recovery_ed25519_public
@@ -602,11 +624,13 @@ pub(crate) async fn commit_redemption(
             .as_slice()
             .try_into()
             .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?,
+        &recovery_mlkem,
     )?;
     database.trust_device_keys(
         identity.device_id.as_bytes(),
         &identity.verifying_key,
         &self_x25519_public,
+        &identity.mlkem_public,
     )?;
     epoch_keys.store(invitation.key_epoch, &opened.k_epoch)?;
     database.set_active_epoch(invitation.key_epoch)?;
@@ -786,6 +810,7 @@ pub(super) fn apply_incoming_redemption(
         device_id: &encode_id(redemption.device_id.as_bytes()),
         ed25519_public: &redemption.ed25519_public,
         x25519_public: &redemption.x25519_public,
+        mlkem_public: &redemption.mlkem_public,
         device_name: &redemption.device_name,
         created_at_ms: redemption.created_at_ms,
         state,
@@ -834,6 +859,7 @@ pub(crate) async fn process_join_codes(
         device_id_hex,
         ed25519_public,
         x25519_public,
+        mlkem_public,
         device_name,
     ) in pending
     {
@@ -842,14 +868,18 @@ pub(crate) async fn process_join_codes(
         let keys_valid = <[u8; 32]>::try_from(ed25519_public.as_slice())
             .ok()
             .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
-            .zip(<[u8; 32]>::try_from(x25519_public.as_slice()).ok());
+            .zip(<[u8; 32]>::try_from(x25519_public.as_slice()).ok())
+            .and_then(|(verifying_key, x25519)| {
+                let mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = mlkem_public.as_slice().try_into().ok()?;
+                is_valid_mlkem_public_key(&mlkem).then_some((verifying_key, x25519, mlkem))
+            });
         // A redemption may never take over an existing device id: that
         // would replace a trusted device's keys.
         let admit = status == "open" && now_ms <= expires_at_ms && !already_known;
         match (admit, keys_valid) {
-            (true, Some((verifying_key, x25519))) => {
+            (true, Some((verifying_key, x25519, mlkem))) => {
                 let device_id = decode_id(&device_id_hex).map_err(DatabaseError::Corrupt)?;
-                database.trust_device_keys(&device_id, &verifying_key, &x25519)?;
+                database.trust_device_keys(&device_id, &verifying_key, &x25519, &mlkem)?;
                 if !device_name.trim().is_empty() {
                     database.materialize_device_name(&device_id_hex, Some(device_name.trim()))?;
                 }

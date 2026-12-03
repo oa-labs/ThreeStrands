@@ -9,7 +9,9 @@ use threestrands_sync_envelope::SigningKey;
 use super::crypto::EpochKeyStore;
 use super::EnrollmentResult;
 use crate::db::Database;
-use crate::replicated_sync::{x25519_public_bytes, DeviceIdentity, LocalKeys, SPACE_ID};
+use crate::replicated_sync::{
+    mlkem_public_bytes, x25519_public_bytes, DeviceIdentity, LocalKeys, SPACE_ID,
+};
 
 /// Builds a synthetic device identity directly, exactly as `test_keys`
 /// does in `replicated_sync.rs` — never touches the OS keychain.
@@ -25,14 +27,18 @@ pub(crate) fn test_identity(database: &Database) -> DeviceIdentity {
     let verifying_key = signing_key.verifying_key();
     let mut x25519_secret = [0u8; 32];
     threestrands_sync_envelope::os_rng().fill_bytes(&mut x25519_secret);
+    let mlkem_seed = threestrands_sync_envelope::generate_mlkem_seed();
     let x25519_public = x25519_public_bytes(&x25519_secret);
+    let mlkem_public = mlkem_public_bytes(&mlkem_seed);
     database
-        .trust_device_keys(&device_id, &verifying_key, &x25519_public)
+        .trust_device_keys(&device_id, &verifying_key, &x25519_public, &mlkem_public)
         .unwrap();
     DeviceIdentity {
         signing_key,
         verifying_key,
         x25519_secret,
+        mlkem_seed,
+        mlkem_public,
         device_id: EnvelopeDeviceId::from_bytes(device_id),
         sync_space_id: b"test-space".to_vec(),
     }

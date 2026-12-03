@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use serde_bytes::ByteBuf;
-use threestrands_sync_envelope::limits::MAX_EARLIER_EPOCH_KEYS;
+use threestrands_sync_envelope::limits::{MAX_EARLIER_EPOCH_KEYS, MLKEM_PUBLIC_KEY_LEN};
 use threestrands_sync_envelope::{
     decode_signed_enrollment_grant, enrollment_fingerprint, DeviceId as EnvelopeDeviceId,
     RosterEntry,
@@ -21,9 +21,9 @@ use crate::enrollment::{
 };
 use crate::replicated_sync::{decode_id, SPACE_ID};
 
-pub(crate) type RecoveryPublicKeys = ([u8; 32], [u8; 32]);
-type RawRecoveryPublicKeyRow = (Option<Vec<u8>>, Option<Vec<u8>>);
-type UnresolvedRequest = (String, Vec<u8>, Vec<u8>);
+pub(crate) type RecoveryPublicKeys = ([u8; 32], [u8; 32], [u8; MLKEM_PUBLIC_KEY_LEN]);
+type RawRecoveryPublicKeyRow = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
+type UnresolvedRequest = (String, Vec<u8>, Vec<u8>, Vec<u8>);
 
 pub(crate) fn default_device_name() -> String {
     let hostname = gethostname::gethostname()
@@ -117,6 +117,7 @@ impl Database {
                     Some(enrollment_fingerprint(
                         &entry.ed25519_public,
                         roster_entry_x25519(&entry).ok()?.as_slice(),
+                        &entry.mlkem_public,
                     ))
                 })
                 .unwrap_or_else(|| "(unavailable)".to_string());
@@ -382,7 +383,7 @@ impl Database {
                  fetch_attempts=0, fetch_after=NULL, fetch_error=NULL;",
         )?;
         tx.execute(
-            "UPDATE sync_spaces SET active_epoch=0, lamport=0, recovery_public_key=NULL, recovery_x25519_public=NULL, last_error=NULL WHERE id=?1",
+            "UPDATE sync_spaces SET active_epoch=0, lamport=0, recovery_public_key=NULL, recovery_x25519_public=NULL, recovery_mlkem_public=NULL, last_error=NULL WHERE id=?1",
             params![SPACE_ID],
         )
         ?;
@@ -410,14 +411,15 @@ impl Database {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let connection = self.connection()?;
         let mut devices = connection.prepare(
-            "SELECT device_id, public_key, x25519_public, status FROM sync_devices ORDER BY device_id",
+            "SELECT device_id, public_key, x25519_public, mlkem_public, status FROM sync_devices ORDER BY device_id",
         )?;
         let rows = devices.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<Vec<u8>>>(1)?,
                 row.get::<_, Option<Vec<u8>>>(2)?,
-                row.get::<_, String>(3)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })?;
         for row in rows {
@@ -495,10 +497,11 @@ impl Database {
         &self,
         ed25519_public: &[u8; 32],
         x25519_public: &[u8; 32],
+        mlkem_public: &[u8; MLKEM_PUBLIC_KEY_LEN],
     ) -> DbResult<()> {
         self.connection()?.execute(
-            "UPDATE sync_spaces SET recovery_public_key=?2, recovery_x25519_public=?3 WHERE id=?1",
-            params![SPACE_ID, ed25519_public.to_vec(), x25519_public.to_vec()],
+            "UPDATE sync_spaces SET recovery_public_key=?2, recovery_x25519_public=?3, recovery_mlkem_public=?4 WHERE id=?1",
+            params![SPACE_ID, ed25519_public.to_vec(), x25519_public.to_vec(), mlkem_public.to_vec()],
         )?;
         Ok(())
     }
@@ -507,15 +510,15 @@ impl Database {
         let row: Option<RawRecoveryPublicKeyRow> = self
             .connection()?
             .query_row(
-                "SELECT recovery_public_key, recovery_x25519_public FROM sync_spaces WHERE id=?1",
+                "SELECT recovery_public_key, recovery_x25519_public, recovery_mlkem_public FROM sync_spaces WHERE id=?1",
                 params![SPACE_ID],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((ed25519, x25519)) = row else {
+        let Some((ed25519, x25519, mlkem)) = row else {
             return Ok(None);
         };
-        let (Some(ed25519), Some(x25519)) = (ed25519, x25519) else {
+        let (Some(ed25519), Some(x25519), Some(mlkem)) = (ed25519, x25519, mlkem) else {
             return Ok(None);
         };
         let ed25519: [u8; 32] = ed25519
@@ -524,7 +527,10 @@ impl Database {
         let x25519: [u8; 32] = x25519
             .try_into()
             .map_err(|_| DatabaseError::corrupt("Invalid stored recovery X25519 key"))?;
-        Ok(Some((ed25519, x25519)))
+        let mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = mlkem
+            .try_into()
+            .map_err(|_| DatabaseError::corrupt("Invalid stored recovery ML-KEM key"))?;
+        Ok(Some((ed25519, x25519, mlkem)))
     }
 
     /// Every device this local database knows about, active *or* revoked —
@@ -535,21 +541,28 @@ impl Database {
     pub(crate) fn full_roster_snapshot(&self) -> DbResult<Vec<RosterEntry>> {
         let connection = self.connection()?;
         let mut statement = connection
-            .prepare("SELECT device_id, public_key, x25519_public, status FROM sync_devices WHERE public_key IS NOT NULL AND x25519_public IS NOT NULL")
+            .prepare("SELECT device_id, public_key, x25519_public, mlkem_public, status FROM sync_devices WHERE public_key IS NOT NULL AND x25519_public IS NOT NULL AND mlkem_public IS NOT NULL")
             ?;
-        let rows: Vec<(String, Vec<u8>, Vec<u8>, String)> = statement
+        let rows: Vec<(String, Vec<u8>, Vec<u8>, Vec<u8>, String)> = statement
             .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
-            .map(|(device_id_hex, ed25519, x25519, status)| {
+            .map(|(device_id_hex, ed25519, x25519, mlkem, status)| {
                 Ok(RosterEntry {
                     device_id: EnvelopeDeviceId::from_bytes(
                         decode_id(&device_id_hex).map_err(DatabaseError::Corrupt)?,
                     ),
                     ed25519_public: ByteBuf::from(ed25519),
                     x25519_public: ByteBuf::from(x25519),
+                    mlkem_public: ByteBuf::from(mlkem),
                     status,
                 })
             })
@@ -567,13 +580,14 @@ impl Database {
         device_id: &str,
         ed25519_public: &[u8],
         x25519_public: &[u8],
+        mlkem_public: &[u8],
         fingerprint: &str,
     ) -> DbResult<()> {
         self.connection()?.execute(
-            "INSERT INTO replicated_sync_enrollment_requests(request_id, direction, device_id, ed25519_public, x25519_public, fingerprint, status, created_at)
-             VALUES (?1,?7,?2,?3,?4,?5,'pending',?6)
+            "INSERT INTO replicated_sync_enrollment_requests(request_id, direction, device_id, ed25519_public, x25519_public, mlkem_public, fingerprint, status, created_at)
+             VALUES (?1,?8,?2,?3,?4,?5,?6,'pending',?7)
              ON CONFLICT(request_id) DO NOTHING",
-            params![request_id, device_id, ed25519_public, x25519_public, fingerprint, Utc::now().to_rfc3339(), direction],
+            params![request_id, device_id, ed25519_public, x25519_public, mlkem_public, fingerprint, Utc::now().to_rfc3339(), direction],
         )?;
         Ok(())
     }
@@ -586,10 +600,17 @@ impl Database {
         Ok(self
             .connection()?
             .query_row(
-                "SELECT device_id, ed25519_public, x25519_public FROM replicated_sync_enrollment_requests
+                "SELECT device_id, ed25519_public, x25519_public, mlkem_public FROM replicated_sync_enrollment_requests
                  WHERE request_id=?1 AND direction='incoming' AND status IN ('pending','rejected')",
                 params![request_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
+                    ))
+                },
             )
             .optional()?)
     }
@@ -598,11 +619,18 @@ impl Database {
     pub(crate) fn pending_incoming_request(
         &self,
         request_id: &str,
-    ) -> DbResult<(String, Vec<u8>, Vec<u8>)> {
+    ) -> DbResult<(String, Vec<u8>, Vec<u8>, Vec<u8>)> {
         Ok(self.connection()?.query_row(
-            "SELECT device_id, ed25519_public, x25519_public FROM replicated_sync_enrollment_requests WHERE request_id=?1 AND direction='incoming' AND status='pending'",
+            "SELECT device_id, ed25519_public, x25519_public, mlkem_public FROM replicated_sync_enrollment_requests WHERE request_id=?1 AND direction='incoming' AND status='pending'",
             params![request_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
+                ))
+            },
         )?)
     }
 
@@ -622,12 +650,13 @@ impl Database {
         device_id: &str,
         ed25519_public: &[u8],
         x25519_public: &[u8],
+        mlkem_public: &[u8],
         fingerprint: &str,
     ) -> DbResult<()> {
         self.connection()?.execute(
-            "INSERT OR IGNORE INTO replicated_sync_enrollment_requests(request_id, direction, device_id, ed25519_public, x25519_public, fingerprint, status, created_at)
-             VALUES (?1,'incoming',?2,?3,?4,?5,'approved',?6)",
-            params![request_id, device_id, ed25519_public, x25519_public, fingerprint, Utc::now().to_rfc3339()],
+            "INSERT OR IGNORE INTO replicated_sync_enrollment_requests(request_id, direction, device_id, ed25519_public, x25519_public, mlkem_public, fingerprint, status, created_at)
+             VALUES (?1,'incoming',?2,?3,?4,?5,?6,'approved',?7)",
+            params![request_id, device_id, ed25519_public, x25519_public, mlkem_public, fingerprint, Utc::now().to_rfc3339()],
         )?;
         Ok(())
     }
@@ -791,17 +820,22 @@ impl Database {
     }
 
     /// Active peers whose latest head is on an epoch older than `key_epoch`
-    /// and that have not been sent its keys yet, with their X25519 keys.
-    pub(crate) fn peers_behind_epoch(&self, key_epoch: u32) -> DbResult<Vec<(String, Vec<u8>)>> {
+    /// and that have not been sent its keys yet, with their hybrid keys.
+    pub(crate) fn peers_behind_epoch(
+        &self,
+        key_epoch: u32,
+    ) -> DbResult<Vec<(String, Vec<u8>, Vec<u8>)>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT d.device_id, d.x25519_public FROM sync_remote_states r
+            "SELECT d.device_id, d.x25519_public, d.mlkem_public FROM sync_remote_states r
              JOIN sync_devices d ON d.device_id = r.device_id
-             WHERE d.status = 'active' AND d.is_self = 0 AND d.x25519_public IS NOT NULL
+             WHERE d.status = 'active' AND d.is_self = 0 AND d.x25519_public IS NOT NULL AND d.mlkem_public IS NOT NULL
                AND r.last_head_epoch < ?1 AND (r.keys_shared_epoch IS NULL OR r.keys_shared_epoch < ?1)",
         )?;
         let rows = statement
-            .query_map(params![key_epoch], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map(params![key_epoch], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
