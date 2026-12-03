@@ -4,6 +4,21 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.214.0 — 2026-12-02
+
+### New
+- Use **Add to Note…** directly from an email to draft a short, editable note with AI. You can keep links and files from the email in the note for later.
+
+### Improved
+- Context panel lists now show three items before **Show more**, and section headings omit decorative icons for cleaner alignment.
+- Move between contacts and groups with <kbd>j</kbd> and <kbd>k</kbd> in **Contacts**, and see platform-native shortcut labels in tooltips and button hints across the app.
+- In **Settings → Reading & Triage**, choose to show total Inbox conversations on the account icons. The badge is gray when everything is read and uses your accent color when there’s unread mail.
+- In Notes, **Cleanup formatting** can remove extra blank lines from simple lists.
+- When you’re up to date on keep-in-touch goals, the **Contacts** tab in **Planning Inbox** shows a tinted status card aligned with the other inbox cards.
+
+### Fixed
+- Check off a starred email in Today’s **Planning Inbox** to move it directly to **Done Today** without opening the Add Task dialog.
+
 ## 0.213.0 — 2026-12-02
 
 ### New
