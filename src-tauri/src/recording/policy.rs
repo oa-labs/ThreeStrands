@@ -112,6 +112,11 @@ pub const STILL_RECORDING_PAST_END_SILENCE: Duration = Duration::from_secs(30);
 pub const STILL_RECORDING_SYSTEM_SILENCE: Duration = Duration::from_secs(90);
 /// System-audio silence past a meeting's scheduled end even if the call app/tab stayed open.
 pub const STILL_RECORDING_PAST_END_OVERDUE_SYSTEM_SILENCE: Duration = Duration::from_secs(2 * 60);
+/// Consecutive active system-audio reports (each spanning `FLUSH_INTERVAL`)
+/// required to treat system audio as sustained speech/call activity rather than
+/// a brief UI chime or notification ping, resetting the system-silence timer
+/// and clearing a "Still recording?" nudge.
+pub const SYSTEM_AUDIO_SUSTAINED_REPORTS: u32 = 3;
 /// Snooze duration after the user chooses Keep Recording on a stop offer.
 pub const STILL_RECORDING_DISMISS_SNOOZE: Duration = Duration::from_secs(10 * 60);
 /// Window after a scheduled meeting's start during which a proactive start notification fires.
@@ -270,6 +275,10 @@ pub fn still_recording_system_silence_reached(
         (false, true) => system_silent_for >= STILL_RECORDING_PAST_END_OVERDUE_SYSTEM_SILENCE,
         (false, false) => false,
     }
+}
+
+pub fn system_audio_sustained(consecutive_active_reports: u32) -> bool {
+    consecutive_active_reports >= SYSTEM_AUDIO_SUSTAINED_REPORTS
 }
 
 pub fn stop_nudge_snoozed(since_dismiss: Duration) -> bool {
@@ -983,6 +992,11 @@ mod tests {
             true,
             false
         ));
+
+        assert!(!system_audio_sustained(0));
+        assert!(!system_audio_sustained(SYSTEM_AUDIO_SUSTAINED_REPORTS - 1));
+        assert!(system_audio_sustained(SYSTEM_AUDIO_SUSTAINED_REPORTS));
+        assert!(system_audio_sustained(SYSTEM_AUDIO_SUSTAINED_REPORTS + 1));
 
         // Start notification grace window and stop-nudge snooze.
         let start = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);

@@ -751,7 +751,17 @@ fn system_track_silence_tracks_independently_of_mic_noise_and_requires_nonzero_a
     assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(45));
     assert_eq!(h.service.both_tracks_silent_for(), Duration::ZERO);
 
-    // Pause clears system silence timer; system audio signal clears nudge & timer.
+    // An isolated brief chime (< SYSTEM_AUDIO_SUSTAINED_REPORTS) does not reset
+    // the ongoing system-silence timer.
+    h.backend.emit_frames_with_peak(Track::System, 16_000, 0.05);
+    h.service.tick();
+    assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(45));
+    h.backend
+        .emit_frames_with_peak(Track::System, 16_000, 0.001);
+    h.service.tick();
+    assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(45));
+
+    // Pause clears system silence timer; sustained system audio clears nudge & timer.
     h.service.set_still_recording_nudge(true);
     h.service.pause().unwrap();
     assert_eq!(h.service.system_track_silent_for(), Duration::ZERO);
@@ -767,7 +777,7 @@ fn system_track_silence_tracks_independently_of_mic_noise_and_requires_nonzero_a
     assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(90));
     h.service.set_still_recording_nudge(true);
 
-    // Mic noise alone does not clear nudge or system silence; system speech clears both.
+    // Mic noise alone does not clear nudge or system silence.
     h.backend
         .emit_frames_with_peak(Track::System, 16_000, 0.001);
     h.backend.emit_frames_with_peak(Track::Mic, 16_000, 0.05);
@@ -775,8 +785,35 @@ fn system_track_silence_tracks_independently_of_mic_noise_and_requires_nonzero_a
     assert!(h.service.status().still_recording_nudge);
     assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(90));
 
+    // Brief system-audio spikes (such as dictation start/stop chimes or notification pings)
+    // followed by silence do not clear the nudge or reset the silence timer.
+    for _ in 0..(policy::SYSTEM_AUDIO_SUSTAINED_REPORTS - 1) {
+        h.backend.emit_frames_with_peak(Track::System, 16_000, 0.05);
+        h.service.tick();
+        assert!(h.service.status().still_recording_nudge);
+        assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(90));
+    }
+    h.backend
+        .emit_frames_with_peak(Track::System, 16_000, 0.001);
+    h.service.tick();
+    assert!(h.service.status().still_recording_nudge);
+    assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(90));
+
+    // A subsequent isolated chime also does not clear it because the quiet report reset the streak.
     h.backend.emit_frames_with_peak(Track::System, 16_000, 0.05);
     h.service.tick();
+    assert!(h.service.status().still_recording_nudge);
+    assert_eq!(h.service.system_track_silent_for(), Duration::from_secs(90));
+    h.backend
+        .emit_frames_with_peak(Track::System, 16_000, 0.001);
+    h.service.tick();
+
+    // Sustained system audio (>= SYSTEM_AUDIO_SUSTAINED_REPORTS consecutive active reports)
+    // clears both the nudge and the system silence timer.
+    for _ in 0..policy::SYSTEM_AUDIO_SUSTAINED_REPORTS {
+        h.backend.emit_frames_with_peak(Track::System, 16_000, 0.05);
+        h.service.tick();
+    }
     assert!(!h.service.status().still_recording_nudge);
     assert_eq!(h.service.system_track_silent_for(), Duration::ZERO);
 }

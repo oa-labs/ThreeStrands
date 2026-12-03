@@ -163,6 +163,7 @@ struct Active {
     system_audio_silent_warning: bool,
     both_tracks_silent_since: Option<SystemTime>,
     system_track_silent_since: Option<SystemTime>,
+    system_active_streak: u32,
     still_recording_nudge: bool,
 }
 
@@ -325,6 +326,7 @@ impl RecordingService {
             system_audio_silent_warning: false,
             both_tracks_silent_since: None,
             system_track_silent_since: None,
+            system_active_streak: 0,
             still_recording_nudge: false,
         });
         Ok(self.status())
@@ -347,6 +349,7 @@ impl RecordingService {
         active.paused_since = Some(now);
         active.both_tracks_silent_since = None;
         active.system_track_silent_since = None;
+        active.system_active_streak = 0;
         active.still_recording_nudge = false;
         for run in active.tracks.values_mut() {
             run.signal_active = false;
@@ -370,6 +373,7 @@ impl RecordingService {
         active.paused_total += now.duration_since(since).unwrap_or_default();
         active.both_tracks_silent_since = None;
         active.system_track_silent_since = None;
+        active.system_active_streak = 0;
         active.still_recording_nudge = false;
         for run in active.tracks.values_mut() {
             // Silence while paused is not a stall.
@@ -476,9 +480,17 @@ impl RecordingService {
                     run.signal_active = peak >= policy::SIGNAL_ACTIVE_PEAK;
                     if run.signal_active {
                         active.both_tracks_silent_since = None;
-                        if track == Track::System {
-                            active.system_track_silent_since = None;
-                            active.still_recording_nudge = false;
+                    }
+                    if track == Track::System {
+                        if run.signal_active {
+                            active.system_active_streak =
+                                active.system_active_streak.saturating_add(1);
+                            if policy::system_audio_sustained(active.system_active_streak) {
+                                active.system_track_silent_since = None;
+                                active.still_recording_nudge = false;
+                            }
+                        } else {
+                            active.system_active_streak = 0;
                         }
                     }
                     if peak > 0.0 {
@@ -589,6 +601,7 @@ impl RecordingService {
             if active.paused_since.is_some() {
                 active.both_tracks_silent_since = None;
                 active.system_track_silent_since = None;
+                active.system_active_streak = 0;
                 active.still_recording_nudge = false;
             } else {
                 let any_signal = active
@@ -600,15 +613,17 @@ impl RecordingService {
                 } else {
                     active.both_tracks_silent_since.get_or_insert(now);
                 }
-                let system_silent = active.tracks.get(&Track::System).is_some_and(|run| {
-                    matches!(run.state, RunState::Active)
-                        && run.ever_nonzero_audio
-                        && !run.signal_active
+                let system_track = active.tracks.get(&Track::System);
+                let system_track_ready = system_track.is_some_and(|run| {
+                    matches!(run.state, RunState::Active) && run.ever_nonzero_audio
                 });
-                if system_silent {
-                    active.system_track_silent_since.get_or_insert(now);
-                } else {
+                if !system_track_ready {
                     active.system_track_silent_since = None;
+                    active.system_active_streak = 0;
+                } else if policy::system_audio_sustained(active.system_active_streak) {
+                    active.system_track_silent_since = None;
+                } else if !system_track.is_some_and(|run| run.signal_active) {
+                    active.system_track_silent_since.get_or_insert(now);
                 }
             }
         }
