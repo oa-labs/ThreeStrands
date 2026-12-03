@@ -12,20 +12,32 @@ use serde_bytes::ByteBuf;
 use crate::crypto;
 use crate::error::EnvelopeError;
 use crate::ids::{DeviceId, RequestId, Signature};
-use crate::limits::MAX_EARLIER_EPOCH_KEYS;
+use crate::kem::is_valid_mlkem_public_key;
+use crate::limits::{MAX_EARLIER_EPOCH_KEYS, MLKEM_PUBLIC_KEY_LEN};
 use crate::{canonical_dag_cbor, decode_canonical_dag_cbor, SigningKey, VerifyingKey};
 
 const REQUEST_SIGNATURE_DOMAIN: &[u8] =
-    b"threestrands/sync-envelope/enrollment-request-signature/v1";
-const GRANT_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/enrollment-grant-signature/v1";
+    b"threestrands/sync-envelope/enrollment-request-signature/v2";
+const GRANT_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/enrollment-grant-signature/v2";
 const REJECTION_SIGNATURE_DOMAIN: &[u8] =
     b"threestrands/sync-envelope/enrollment-rejection-signature/v1";
-const ROTATION_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/key-rotation-signature/v1";
+const ROTATION_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/key-rotation-signature/v2";
 const ROTATION_ANCHOR_SIGNATURE_DOMAIN: &[u8] =
-    b"threestrands/sync-envelope/key-rotation-recovery-anchor/v1";
+    b"threestrands/sync-envelope/key-rotation-recovery-anchor/v2";
 const ROTATION_LINK_SIGNATURE_DOMAIN: &[u8] =
-    b"threestrands/sync-envelope/key-rotation-epoch-link/v1";
-const FINGERPRINT_DOMAIN: &[u8] = b"threestrands/sync-envelope/enrollment-fingerprint/v1";
+    b"threestrands/sync-envelope/key-rotation-epoch-link/v2";
+const FINGERPRINT_DOMAIN: &[u8] = b"threestrands/sync-envelope/enrollment-fingerprint/v2";
+
+/// Fails closed unless `bytes` is exactly [`MLKEM_PUBLIC_KEY_LEN`] bytes and
+/// passes FIPS 203's key check. Every new ML-KEM field is validated through
+/// this on both sign and decode, so a malformed key is refused where it
+/// enters rather than discovered when something is sealed to it.
+pub(crate) fn validate_mlkem_public_key(bytes: &ByteBuf) -> Result<(), EnvelopeError> {
+    if bytes.len() != MLKEM_PUBLIC_KEY_LEN || !is_valid_mlkem_public_key(bytes) {
+        return Err(EnvelopeError::Malformed);
+    }
+    Ok(())
+}
 
 /// A snapshot of one device's roster entry, carried inside a grant or
 /// rotation object so a newly enrolling or recovering device can bootstrap
@@ -36,7 +48,19 @@ pub struct RosterEntry {
     pub device_id: DeviceId,
     pub ed25519_public: ByteBuf,
     pub x25519_public: ByteBuf,
+    pub mlkem_public: ByteBuf,
     pub status: String,
+}
+
+pub(crate) fn validate_roster_entry(entry: &RosterEntry) -> Result<(), EnvelopeError> {
+    validate_mlkem_public_key(&entry.mlkem_public)
+}
+
+pub(crate) fn validate_roster(roster: &[RosterEntry]) -> Result<(), EnvelopeError> {
+    for entry in roster {
+        validate_roster_entry(entry)?;
+    }
+    Ok(())
 }
 
 /// One earlier epoch's `K_epoch`, sealed to the same recipient as the
@@ -81,6 +105,7 @@ pub struct EnrollmentRequest {
     pub device_id: DeviceId,
     pub ed25519_public: ByteBuf,
     pub x25519_public: ByteBuf,
+    pub mlkem_public: ByteBuf,
     pub created_at_ms: i64,
 }
 
@@ -90,10 +115,17 @@ pub struct SignedEnrollmentRequest {
     pub signature: Signature,
 }
 
+pub(crate) fn validate_enrollment_request_body(
+    request: &EnrollmentRequest,
+) -> Result<(), EnvelopeError> {
+    validate_mlkem_public_key(&request.mlkem_public)
+}
+
 pub fn sign_enrollment_request(
     signing_key: &SigningKey,
     request: EnrollmentRequest,
 ) -> Result<SignedEnrollmentRequest, EnvelopeError> {
+    validate_enrollment_request_body(&request)?;
     let canonical = canonical_dag_cbor(&request)?;
     let signature = Signature(crypto::sign_bytes(
         signing_key,
@@ -130,12 +162,14 @@ pub fn encode_signed_enrollment_request(
 pub fn decode_signed_enrollment_request(
     bytes: &[u8],
 ) -> Result<SignedEnrollmentRequest, EnvelopeError> {
-    decode_canonical_dag_cbor(bytes)
+    let signed: SignedEnrollmentRequest = decode_canonical_dag_cbor(bytes)?;
+    validate_enrollment_request_body(&signed.request)?;
+    Ok(signed)
 }
 
 /// An existing device's (or the recovery authority's) response to a
 /// specific request: membership for the whole current roster, plus the
-/// active epoch key sealed to the requester's X25519 public key alone.
+/// active epoch key sealed to the requester's hybrid public keys.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnrollmentGrant {
     pub request_id: RequestId,
@@ -151,12 +185,19 @@ pub struct EnrollmentGrant {
     /// separate distribution step.
     pub recovery_ed25519_public: ByteBuf,
     pub recovery_x25519_public: ByteBuf,
+    pub recovery_mlkem_public: ByteBuf,
     pub created_at_ms: i64,
     /// Every earlier epoch the approver holds, sealed to the requester like
     /// `sealed_epoch_key`. Omitted from the encoding when empty, so a grant
     /// with none is byte-identical to one made before this field existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_epoch_keys: Vec<SealedEpochKey>,
+}
+
+pub(crate) fn validate_enrollment_grant_body(grant: &EnrollmentGrant) -> Result<(), EnvelopeError> {
+    validate_roster(&grant.roster)?;
+    validate_mlkem_public_key(&grant.recovery_mlkem_public)?;
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,6 +211,7 @@ pub fn sign_enrollment_grant(
     grant: EnrollmentGrant,
 ) -> Result<SignedEnrollmentGrant, EnvelopeError> {
     validate_earlier_epoch_keys(&grant.earlier_epoch_keys, grant.key_epoch)?;
+    validate_enrollment_grant_body(&grant)?;
     let canonical = canonical_dag_cbor(&grant)?;
     let signature = Signature(crypto::sign_bytes(
         signing_key,
@@ -209,6 +251,7 @@ pub fn decode_signed_enrollment_grant(
 ) -> Result<SignedEnrollmentGrant, EnvelopeError> {
     let signed: SignedEnrollmentGrant = decode_canonical_dag_cbor(bytes)?;
     validate_earlier_epoch_keys(&signed.grant.earlier_epoch_keys, signed.grant.key_epoch)?;
+    validate_enrollment_grant_body(&signed.grant)?;
     Ok(signed)
 }
 
@@ -271,7 +314,7 @@ pub fn decode_signed_enrollment_rejection(
 }
 
 /// A new epoch: the fresh `K_epoch` sealed independently to every active
-/// device's X25519 key and the recovery X25519 key (never as a cleartext
+/// device's hybrid public keys and the recovery hybrid public keys (never as a cleartext
 /// value), plus the roster snapshot that becomes active once this object is
 /// accepted. Omitting a device from both `roster` and the sealed
 /// recipients is how revocation happens — see the key hierarchy's
@@ -284,7 +327,14 @@ pub struct KeyRotation {
     pub sealed_stanzas: Vec<ByteBuf>,
     pub recovery_ed25519_public: ByteBuf,
     pub recovery_x25519_public: ByteBuf,
+    pub recovery_mlkem_public: ByteBuf,
     pub created_at_ms: i64,
+}
+
+pub(crate) fn validate_key_rotation_body(rotation: &KeyRotation) -> Result<(), EnvelopeError> {
+    validate_roster(&rotation.roster)?;
+    validate_mlkem_public_key(&rotation.recovery_mlkem_public)?;
+    Ok(())
 }
 
 /// A signed [`KeyRotation`] and the proofs that place it in its group's
@@ -347,6 +397,7 @@ pub fn sign_key_rotation(
     rotation: KeyRotation,
     proof: RotationProof<'_>,
 ) -> Result<SignedKeyRotation, EnvelopeError> {
+    validate_key_rotation_body(&rotation)?;
     let canonical = canonical_dag_cbor(&rotation)?;
     let signature = Signature(crypto::sign_bytes(
         signing_key,
@@ -462,24 +513,33 @@ pub fn encode_signed_key_rotation(signed: &SignedKeyRotation) -> Result<Vec<u8>,
 }
 
 /// Decodes a rotation of either shape, so a connector holding a protocol-3
-/// group is still recognized as holding one. Whether it carries the proof
+/// group is still recognized as holding one. Protocol-5 rotations carry
+/// ML-KEM keys and are validated here. Whether it carries the proof
 /// its epoch requires is checked by [`verify_rotation_anchor`] and
 /// [`verify_rotation_link`].
 pub fn decode_signed_key_rotation(bytes: &[u8]) -> Result<SignedKeyRotation, EnvelopeError> {
-    decode_canonical_dag_cbor(bytes)
+    let signed: SignedKeyRotation = decode_canonical_dag_cbor(bytes)?;
+    validate_key_rotation_body(&signed.rotation)?;
+    Ok(signed)
 }
 
-/// A short, human-comparable fingerprint of a device's public key pair —
+/// A short, human-comparable fingerprint of a device's public keys —
 /// the "four-word code" the plan calls for, rendered here as four hex
 /// groups instead of a word list. Never a substitute for the underlying
 /// signature check; it is what a human compares between two screens before
-/// either side trusts the other's embedded public key.
-pub fn enrollment_fingerprint(ed25519_public: &[u8], x25519_public: &[u8]) -> String {
+/// either side trusts the other's embedded public keys, now including the
+/// ML-KEM public key so the human-compared value authenticates it.
+pub fn enrollment_fingerprint(
+    ed25519_public: &[u8],
+    x25519_public: &[u8],
+    mlkem_public: &[u8],
+) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(FINGERPRINT_DOMAIN);
     hasher.update(ed25519_public);
     hasher.update(x25519_public);
+    hasher.update(mlkem_public);
     let digest = hasher.finalize();
     digest[..8]
         .chunks(2)
@@ -491,7 +551,12 @@ pub fn enrollment_fingerprint(ed25519_public: &[u8], x25519_public: &[u8]) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kem::mlkem_encapsulation_key_from_seed;
     use crate::os_rng;
+
+    fn valid_mlkem(byte: u8) -> ByteBuf {
+        ByteBuf::from(mlkem_encapsulation_key_from_seed(&[byte; 64]).to_vec())
+    }
 
     fn sample_request(signing_key: &SigningKey, x25519_public: [u8; 32]) -> EnrollmentRequest {
         EnrollmentRequest {
@@ -499,6 +564,7 @@ mod tests {
             device_id: DeviceId::from_bytes([2u8; 16]),
             ed25519_public: ByteBuf::from(signing_key.verifying_key().to_bytes().to_vec()),
             x25519_public: ByteBuf::from(x25519_public.to_vec()),
+            mlkem_public: valid_mlkem(0x11),
             created_at_ms: 1000,
         }
     }
@@ -561,10 +627,12 @@ mod tests {
                 device_id: DeviceId::from_bytes([3u8; 16]),
                 ed25519_public: ByteBuf::from(approver.verifying_key().to_bytes().to_vec()),
                 x25519_public: ByteBuf::from(vec![1u8; 32]),
+                mlkem_public: valid_mlkem(0x22),
                 status: "active".to_string(),
             }],
             recovery_ed25519_public: ByteBuf::from(vec![5u8; 32]),
             recovery_x25519_public: ByteBuf::from(vec![6u8; 32]),
+            recovery_mlkem_public: valid_mlkem(0x23),
             created_at_ms: 2000,
             earlier_epoch_keys: vec![],
         };
@@ -593,10 +661,12 @@ mod tests {
                 device_id: DeviceId::from_bytes([3u8; 16]),
                 ed25519_public: ByteBuf::from(approver.verifying_key().to_bytes().to_vec()),
                 x25519_public: ByteBuf::from(vec![1u8; 32]),
+                mlkem_public: valid_mlkem(0x24),
                 status: "active".to_string(),
             }],
             recovery_ed25519_public: ByteBuf::from(vec![5u8; 32]),
             recovery_x25519_public: ByteBuf::from(vec![6u8; 32]),
+            recovery_mlkem_public: valid_mlkem(0x25),
             created_at_ms: 2000,
             earlier_epoch_keys,
         }
@@ -632,6 +702,8 @@ mod tests {
     }
 
     /// The shape `EnrollmentGrant` had before `earlier_epoch_keys` existed.
+    /// Protocol-5 shape including the mandatory ML-KEM fields, without the
+    /// optionally-omitted earlier-epoch list.
     #[derive(Serialize)]
     struct PreKeyringGrant {
         request_id: RequestId,
@@ -642,6 +714,7 @@ mod tests {
         roster: Vec<RosterEntry>,
         recovery_ed25519_public: ByteBuf,
         recovery_x25519_public: ByteBuf,
+        recovery_mlkem_public: ByteBuf,
         created_at_ms: i64,
     }
 
@@ -664,6 +737,7 @@ mod tests {
             roster: current.roster.clone(),
             recovery_ed25519_public: current.recovery_ed25519_public.clone(),
             recovery_x25519_public: current.recovery_x25519_public.clone(),
+            recovery_mlkem_public: current.recovery_mlkem_public.clone(),
             created_at_ms: current.created_at_ms,
         };
         let legacy_canonical = canonical_dag_cbor(&legacy).unwrap();
@@ -759,6 +833,7 @@ mod tests {
             sealed_stanzas: vec![ByteBuf::from(vec![1u8; 40]), ByteBuf::from(vec![2u8; 40])],
             recovery_ed25519_public: ByteBuf::from(vec![5u8; 32]),
             recovery_x25519_public: ByteBuf::from(vec![6u8; 32]),
+            recovery_mlkem_public: valid_mlkem(0x31),
             created_at_ms: 3000,
         }
     }
@@ -837,6 +912,7 @@ mod tests {
             device_id: DeviceId::from_bytes([9u8; 16]),
             ed25519_public: ByteBuf::from(vec![9u8; 32]),
             x25519_public: ByteBuf::from(vec![9u8; 32]),
+            mlkem_public: valid_mlkem(0x32),
             status: "active".to_string(),
         });
         assert_eq!(
@@ -1090,13 +1166,358 @@ mod tests {
 
     #[test]
     fn fingerprint_is_deterministic_and_sensitive_to_either_key() {
-        let a = enrollment_fingerprint(&[1u8; 32], &[2u8; 32]);
-        let again = enrollment_fingerprint(&[1u8; 32], &[2u8; 32]);
+        let mlkem = valid_mlkem(0x41).into_vec();
+        let a = enrollment_fingerprint(&[1u8; 32], &[2u8; 32], &mlkem);
+        let again = enrollment_fingerprint(&[1u8; 32], &[2u8; 32], &mlkem);
         assert_eq!(a, again);
 
-        let different_ed25519 = enrollment_fingerprint(&[9u8; 32], &[2u8; 32]);
+        let different_ed25519 = enrollment_fingerprint(&[9u8; 32], &[2u8; 32], &mlkem);
         assert_ne!(a, different_ed25519);
-        let different_x25519 = enrollment_fingerprint(&[1u8; 32], &[9u8; 32]);
+        let different_x25519 = enrollment_fingerprint(&[1u8; 32], &[9u8; 32], &mlkem);
         assert_ne!(a, different_x25519);
+        let different_mlkem = valid_mlkem(0x42).into_vec();
+        let with_other_mlkem = enrollment_fingerprint(&[1u8; 32], &[2u8; 32], &different_mlkem);
+        assert_ne!(a, with_other_mlkem);
+    }
+
+    #[test]
+    fn fingerprint_is_bound_to_the_v2_domain() {
+        let mlkem = valid_mlkem(0x41).into_vec();
+        let v2 = enrollment_fingerprint(&[1u8; 32], &[2u8; 32], &mlkem);
+        // Manually compute with the retired v1 domain to prove the domain moved.
+        use sha2::{Digest, Sha256};
+        const V1_DOMAIN: &[u8] = b"threestrands/sync-envelope/enrollment-fingerprint/v1";
+        let mut hasher = Sha256::new();
+        hasher.update(V1_DOMAIN);
+        hasher.update([1u8; 32]);
+        hasher.update([2u8; 32]);
+        hasher.update(&mlkem);
+        let digest = hasher.finalize();
+        let v1: String = digest[..8]
+            .chunks(2)
+            .map(|pair| format!("{:02X}{:02X}", pair[0], pair[1]))
+            .collect::<Vec<_>>()
+            .join("-");
+        assert_ne!(v2, v1, "the fingerprint must use the v2 domain");
+    }
+
+    #[test]
+    fn mlkem_public_key_length_is_validated_below_exact_and_above() {
+        // Below / exact / above, and invalid coefficients.
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let valid = valid_mlkem(0x51);
+
+        // Exactly-valid key signs and decodes.
+        let req = EnrollmentRequest {
+            request_id: RequestId::from_bytes([1u8; 16]),
+            device_id: DeviceId::from_bytes([2u8; 16]),
+            ed25519_public: ByteBuf::from(signing_key.verifying_key().to_bytes().to_vec()),
+            x25519_public: ByteBuf::from(vec![9u8; 32]),
+            mlkem_public: valid.clone(),
+            created_at_ms: 1000,
+        };
+        assert!(sign_enrollment_request(&signing_key, req.clone()).is_ok());
+
+        // Below (truncate one byte) and above (push one byte) refuse on sign.
+        for (label, bad) in [
+            ("below", {
+                let mut v = valid.to_vec();
+                v.pop();
+                ByteBuf::from(v)
+            }),
+            ("above", {
+                let mut v = valid.to_vec();
+                v.push(0);
+                ByteBuf::from(v)
+            }),
+            (
+                "coefficients",
+                ByteBuf::from(vec![0xffu8; crate::limits::MLKEM_PUBLIC_KEY_LEN]),
+            ),
+            ("empty", ByteBuf::from(vec![])),
+        ] {
+            let mut bad_req = req.clone();
+            bad_req.mlkem_public = bad;
+            assert_eq!(
+                sign_enrollment_request(&signing_key, bad_req.clone()).err(),
+                Some(EnvelopeError::Malformed),
+                "{label} must fail signing"
+            );
+            let unchecked = SignedEnrollmentRequest {
+                request: bad_req,
+                signature: Signature([0u8; 64]),
+            };
+            let bytes = canonical_dag_cbor(&unchecked).unwrap();
+            assert_eq!(
+                decode_signed_enrollment_request(&bytes),
+                Err(EnvelopeError::Malformed),
+                "{label} must fail decoding"
+            );
+        }
+    }
+
+    #[test]
+    fn mlkem_fields_are_validated_on_every_enrollment_object() {
+        use crate::limits::MLKEM_PUBLIC_KEY_LEN;
+
+        // RosterEntry inside a grant and rotation.
+        let approver = SigningKey::generate(&mut os_rng());
+        let bad_mlkem = ByteBuf::from(vec![0xffu8; MLKEM_PUBLIC_KEY_LEN]);
+        let good_mlkem = valid_mlkem(0x52);
+        let good_roster = vec![RosterEntry {
+            device_id: DeviceId::from_bytes([3u8; 16]),
+            ed25519_public: ByteBuf::from(approver.verifying_key().to_bytes().to_vec()),
+            x25519_public: ByteBuf::from(vec![1u8; 32]),
+            mlkem_public: good_mlkem.clone(),
+            status: "active".to_string(),
+        }];
+        let bad_roster = vec![RosterEntry {
+            device_id: DeviceId::from_bytes([3u8; 16]),
+            ed25519_public: ByteBuf::from(approver.verifying_key().to_bytes().to_vec()),
+            x25519_public: ByteBuf::from(vec![1u8; 32]),
+            mlkem_public: bad_mlkem.clone(),
+            status: "active".to_string(),
+        }];
+
+        // Grant: roster and recovery_mlkem_public.
+        for (label, mut grant) in [
+            ("grant roster", sample_grant(&approver, 4, vec![])),
+            ("grant recovery", sample_grant(&approver, 4, vec![])),
+        ] {
+            match label {
+                "grant roster" => grant.roster = bad_roster.clone(),
+                "grant recovery" => grant.recovery_mlkem_public = bad_mlkem.clone(),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                sign_enrollment_grant(&approver, grant.clone()).err(),
+                Some(EnvelopeError::Malformed),
+                "{label} must fail signing"
+            );
+            let bytes = canonical_dag_cbor(&SignedEnrollmentGrant {
+                grant,
+                signature: Signature([0u8; 64]),
+            })
+            .unwrap();
+            assert_eq!(
+                decode_signed_enrollment_grant(&bytes),
+                Err(EnvelopeError::Malformed),
+                "{label} must fail decoding"
+            );
+        }
+
+        // Valid grant also accepts below/above on recovery_mlkem_public.
+        for (label, bad) in [
+            ("below", {
+                let mut v = good_mlkem.to_vec();
+                v.pop();
+                ByteBuf::from(v)
+            }),
+            ("above", {
+                let mut v = good_mlkem.to_vec();
+                v.push(0);
+                ByteBuf::from(v)
+            }),
+        ] {
+            let mut grant = sample_grant(&approver, 4, vec![]);
+            grant.recovery_mlkem_public = bad;
+            assert_eq!(
+                sign_enrollment_grant(&approver, grant.clone()).err(),
+                Some(EnvelopeError::Malformed),
+                "{label} recovery must fail signing"
+            );
+            let bytes = canonical_dag_cbor(&SignedEnrollmentGrant {
+                grant,
+                signature: Signature([0u8; 64]),
+            })
+            .unwrap();
+            assert_eq!(
+                decode_signed_enrollment_grant(&bytes),
+                Err(EnvelopeError::Malformed),
+                "{label} recovery must fail decoding"
+            );
+        }
+
+        // Rotation: roster and recovery_mlkem_public.
+        for (label, mut rotation) in [
+            ("rotation roster", sample_rotation(0)),
+            ("rotation recovery", sample_rotation(0)),
+        ] {
+            match label {
+                "rotation roster" => rotation.roster = bad_roster.clone(),
+                "rotation recovery" => rotation.recovery_mlkem_public = bad_mlkem.clone(),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                sign_key_rotation(
+                    &approver,
+                    rotation.clone(),
+                    RotationProof::Genesis {
+                        recovery_signing_key: &approver
+                    }
+                )
+                .err(),
+                Some(EnvelopeError::Malformed),
+                "{label} must fail signing"
+            );
+            // Unchecked signing path for decode: build a SignedKeyRotation directly.
+            let unchecked = SignedKeyRotation {
+                rotation,
+                signature: Signature([0u8; 64]),
+                recovery_anchor: Some(Signature([0u8; 64])),
+                epoch_link: None,
+            };
+            let bytes = canonical_dag_cbor(&unchecked).unwrap();
+            assert_eq!(
+                decode_signed_key_rotation(&bytes),
+                Err(EnvelopeError::Malformed),
+                "{label} must fail decoding"
+            );
+        }
+
+        // Valid rotation roster key with below/above on recovery.
+        for (label, bad) in [
+            ("below", {
+                let mut v = valid_mlkem(0x31).into_vec();
+                v.pop();
+                ByteBuf::from(v)
+            }),
+            ("above", {
+                let mut v = valid_mlkem(0x31).into_vec();
+                v.push(0);
+                ByteBuf::from(v)
+            }),
+        ] {
+            let mut rotation = sample_rotation(0);
+            rotation.recovery_mlkem_public = bad;
+            assert_eq!(
+                sign_key_rotation(
+                    &approver,
+                    rotation.clone(),
+                    RotationProof::Genesis {
+                        recovery_signing_key: &approver
+                    }
+                )
+                .err(),
+                Some(EnvelopeError::Malformed),
+                "{label} rotation recovery must fail signing"
+            );
+        }
+
+        // Grant and rotation with good keys succeed.
+        let good_grant = sample_grant(&approver, 4, vec![]);
+        let good_rotation = sample_rotation(0);
+        assert!(sign_enrollment_grant(&approver, good_grant.clone()).is_ok());
+        assert!(sign_key_rotation(
+            &approver,
+            good_rotation,
+            RotationProof::Genesis {
+                recovery_signing_key: &approver
+            }
+        )
+        .is_ok());
+        assert!(validate_roster(&good_roster).is_ok());
+    }
+
+    #[test]
+    fn v2_signatures_fail_under_the_v1_domain() {
+        // Each v2 signature must not verify when the old v1 domain is used,
+        // proving the domain bump prevents cross-version validation.
+        let signing_key = SigningKey::generate(&mut os_rng());
+
+        // Request (v2 vs v1)
+        let req = sample_request(&signing_key, [9u8; 32]);
+        let signed_req = sign_enrollment_request(&signing_key, req.clone()).unwrap();
+        verify_enrollment_request(&signing_key.verifying_key(), &signed_req).unwrap();
+        let canon = canonical_dag_cbor(&req).unwrap();
+        let old_domain_req: &[u8] = b"threestrands/sync-envelope/enrollment-request-signature/v1";
+        assert!(
+            crate::crypto::verify_bytes(
+                &signing_key.verifying_key(),
+                old_domain_req,
+                &canon,
+                signed_req.signature.as_bytes()
+            )
+            .is_err(),
+            "a v2 request signature must not verify under v1"
+        );
+
+        // Grant (v2 vs v1)
+        let grant = sample_grant(&signing_key, 4, vec![]);
+        let signed_grant = sign_enrollment_grant(&signing_key, grant.clone()).unwrap();
+        verify_enrollment_grant(&signing_key.verifying_key(), &signed_grant).unwrap();
+        let canon_g = canonical_dag_cbor(&grant).unwrap();
+        let old_grant: &[u8] = b"threestrands/sync-envelope/enrollment-grant-signature/v1";
+        assert!(crate::crypto::verify_bytes(
+            &signing_key.verifying_key(),
+            old_grant,
+            &canon_g,
+            signed_grant.signature.as_bytes()
+        )
+        .is_err());
+
+        // Rotation (v2 vs v1)
+        let rot = sample_rotation(0);
+        let signed_rot = sign_key_rotation(
+            &signing_key,
+            rot.clone(),
+            RotationProof::Genesis {
+                recovery_signing_key: &signing_key,
+            },
+        )
+        .unwrap();
+        verify_key_rotation(&signing_key.verifying_key(), &signed_rot).unwrap();
+        let canon_r = canonical_dag_cbor(&rot).unwrap();
+        let old_rot: &[u8] = b"threestrands/sync-envelope/key-rotation-signature/v1";
+        assert!(
+            crate::crypto::verify_bytes(
+                &signing_key.verifying_key(),
+                old_rot,
+                &canon_r,
+                signed_rot.signature.as_bytes()
+            )
+            .is_err(),
+            "a v2 rotation signature must not verify under v1"
+        );
+
+        // Rotation anchor (v2 vs v1)
+        let anchor = signed_rot.recovery_anchor.unwrap();
+        let old_anchor: &[u8] = b"threestrands/sync-envelope/key-rotation-recovery-anchor/v1";
+        assert!(
+            crate::crypto::verify_bytes(
+                &signing_key.verifying_key(),
+                old_anchor,
+                &canon_r,
+                anchor.as_bytes()
+            )
+            .is_err(),
+            "a v2 anchor must not verify under v1"
+        );
+
+        // Rotation link (v2 vs v1)
+        let k_prev = [7u8; 32];
+        let rot2 = sample_rotation(2);
+        let signed_rot2 = sign_key_rotation(
+            &signing_key,
+            rot2.clone(),
+            RotationProof::Successor {
+                previous_k_epoch: &k_prev,
+            },
+        )
+        .unwrap();
+        let link = signed_rot2.epoch_link.unwrap();
+        let canon_r2 = canonical_dag_cbor(&rot2).unwrap();
+        let old_link: &[u8] = b"threestrands/sync-envelope/key-rotation-epoch-link/v1";
+        let link_key = crate::crypto::derive_epoch_link_signing_key(&k_prev, 1);
+        assert!(
+            crate::crypto::verify_bytes(
+                &link_key.verifying_key(),
+                old_link,
+                &canon_r2,
+                link.as_bytes()
+            )
+            .is_err(),
+            "a v2 link must not verify under v1"
+        );
     }
 }

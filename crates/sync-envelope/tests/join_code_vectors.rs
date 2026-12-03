@@ -7,10 +7,11 @@ use serde_bytes::ByteBuf;
 use threestrands_sync_envelope::{
     decode_join_code, decode_signed_invitation, decode_signed_invitation_redemption,
     encode_join_code, encode_signed_invitation, encode_signed_invitation_redemption,
-    invite_ed25519_signing_key, invite_x25519_secret, sign_invitation, sign_invitation_redemption,
-    verify_invitation, verify_invitation_redemption, DeviceId, Invitation, InvitationRedemption,
-    JoinCode, JoinConnector, RosterEntry, SealedEpochKey, SigningKey, X25519PublicKey,
-    JOIN_CODE_VERSION,
+    invite_ed25519_signing_key, invite_mlkem_seed, invite_x25519_secret, is_valid_mlkem_public_key,
+    mlkem_encapsulation_key_from_seed, recovery_mlkem_seed, sign_invitation,
+    sign_invitation_redemption, verify_invitation, verify_invitation_redemption, DeviceId,
+    Invitation, InvitationRedemption, JoinCode, JoinConnector, RosterEntry, SealedEpochKey,
+    SigningKey, X25519PublicKey, JOIN_CODE_VERSION, RECOVERY_SEED_LEN,
 };
 
 const INVITE_SECRET: [u8; 32] = [0x5a; 32];
@@ -56,14 +57,24 @@ fn golden_code() -> JoinCode {
     }
 }
 
+fn valid_mlkem(seed_byte: u8) -> ByteBuf {
+    ByteBuf::from(mlkem_encapsulation_key_from_seed(&[seed_byte; 64]).to_vec())
+}
+
 fn golden_invitation() -> Invitation {
     let invite_signing = invite_ed25519_signing_key(&INVITE_SECRET);
     let invite_x25519 = X25519PublicKey::from(&invite_x25519_secret(&INVITE_SECRET));
+    let invite_mlkem = mlkem_encapsulation_key_from_seed(&invite_mlkem_seed(&INVITE_SECRET));
+    debug_assert!(is_valid_mlkem_public_key(&invite_mlkem));
+    let recovery_seed: [u8; RECOVERY_SEED_LEN] = [0x60; RECOVERY_SEED_LEN];
+    let recovery_mlkem = mlkem_encapsulation_key_from_seed(&recovery_mlkem_seed(&recovery_seed));
+    debug_assert!(is_valid_mlkem_public_key(&recovery_mlkem));
     let inviter = SigningKey::from_bytes(&INVITER_SEED);
     Invitation {
         inviter_device_id: DeviceId::from_bytes([0x11; 16]),
         invite_ed25519_public: ByteBuf::from(invite_signing.verifying_key().to_bytes().to_vec()),
         invite_x25519_public: ByteBuf::from(invite_x25519.to_bytes().to_vec()),
+        invite_mlkem_public: ByteBuf::from(invite_mlkem.to_vec()),
         key_epoch: 3,
         // Fixed bytes: a real sealed box is randomized, and this vector
         // pins the encoding, not the sealing.
@@ -72,10 +83,12 @@ fn golden_invitation() -> Invitation {
             device_id: DeviceId::from_bytes([0x11; 16]),
             ed25519_public: ByteBuf::from(inviter.verifying_key().to_bytes().to_vec()),
             x25519_public: ByteBuf::from(vec![0x33; 32]),
+            mlkem_public: valid_mlkem(0x33),
             status: "active".to_string(),
         }],
         recovery_ed25519_public: ByteBuf::from(vec![0x44; 32]),
         recovery_x25519_public: ByteBuf::from(vec![0x55; 32]),
+        recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
         created_at_ms: 1_700_000_000_000,
         expires_at_ms: 1_700_086_400_000,
         earlier_epoch_keys: vec![],
@@ -157,6 +170,7 @@ fn the_signed_redemption_encodes_to_the_frozen_bytes() {
         device_id: DeviceId::from_bytes([0x22; 16]),
         ed25519_public: ByteBuf::from(joiner.verifying_key().to_bytes().to_vec()),
         x25519_public: ByteBuf::from(vec![0x66; 32]),
+        mlkem_public: valid_mlkem(0x66),
         device_name: "Golden phone".to_string(),
         created_at_ms: 1_700_000_100_000,
     };
@@ -203,6 +217,7 @@ fn regenerate() {
         device_id: DeviceId::from_bytes([0x22; 16]),
         ed25519_public: ByteBuf::from(joiner.verifying_key().to_bytes().to_vec()),
         x25519_public: ByteBuf::from(vec![0x66; 32]),
+        mlkem_public: valid_mlkem(0x66),
         device_name: "Golden phone".to_string(),
         created_at_ms: 1_700_000_100_000,
     };
