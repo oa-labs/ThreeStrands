@@ -10,8 +10,9 @@ use crate::enrollment::{JoinCodeNotice, OutstandingJoinCode, MAX_DEVICE_LABEL_CH
 use crate::replicated_sync::{encode_id, DeviceIdentity};
 
 /// A pending redemption of one of this device's codes: redemption cid,
-/// invitation cid, device id, Ed25519 and X25519 public keys, device name.
-pub(crate) type PendingRedemption = (String, String, String, Vec<u8>, Vec<u8>, String);
+/// invitation cid, device id, Ed25519, X25519, and ML-KEM public keys,
+/// device name.
+pub(crate) type PendingRedemption = (String, String, String, Vec<u8>, Vec<u8>, Vec<u8>, String);
 type RedemptionInvitation = (String, Option<Vec<u8>>, String);
 
 pub(crate) fn rfc3339_from_ms(ms: i64) -> String {
@@ -21,7 +22,7 @@ pub(crate) fn rfc3339_from_ms(ms: i64) -> String {
 }
 
 /// One redemption of a join code, as stored. Named fields keep the IDs and
-/// the two public keys from trading places unnoticed.
+/// the three public keys from trading places unnoticed.
 pub(crate) struct RedemptionRecord<'a> {
     pub(crate) redemption_cid: &'a str,
     pub(crate) invitation_cid: &'a str,
@@ -29,6 +30,7 @@ pub(crate) struct RedemptionRecord<'a> {
     pub(crate) device_id: &'a str,
     pub(crate) ed25519_public: &'a [u8],
     pub(crate) x25519_public: &'a [u8],
+    pub(crate) mlkem_public: &'a [u8],
     pub(crate) device_name: &'a str,
     pub(crate) created_at_ms: i64,
     pub(crate) state: &'a str,
@@ -306,6 +308,7 @@ impl Database {
             device_id,
             ed25519_public,
             x25519_public,
+            mlkem_public,
             device_name,
             created_at_ms,
             state,
@@ -313,8 +316,8 @@ impl Database {
         } = redemption;
         self.connection()?.execute(
             "INSERT OR IGNORE INTO replicated_sync_invitation_redemptions(redemption_cid, invitation_cid, inviter_device_id,
-                 device_id, ed25519_public, x25519_public, device_name, created_at_ms, state, received_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                 device_id, ed25519_public, x25519_public, mlkem_public, device_name, created_at_ms, state, received_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 redemption_cid,
                 invitation_cid,
@@ -322,6 +325,7 @@ impl Database {
                 device_id,
                 ed25519_public,
                 x25519_public,
+                mlkem_public,
                 device_name,
                 created_at_ms,
                 state,
@@ -335,7 +339,7 @@ impl Database {
     pub(crate) fn pending_redemptions(&self) -> DbResult<Vec<PendingRedemption>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT r.redemption_cid, r.invitation_cid, r.device_id, r.ed25519_public, r.x25519_public, r.device_name
+            "SELECT r.redemption_cid, r.invitation_cid, r.device_id, r.ed25519_public, r.x25519_public, r.mlkem_public, r.device_name
              FROM replicated_sync_invitation_redemptions r
              JOIN replicated_sync_invitations i ON i.invitation_cid = r.invitation_cid
              WHERE r.state='pending' AND i.direction='outgoing'
@@ -349,7 +353,11 @@ impl Database {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                    row.get(5)?,
+                    // Rows from before the protocol-5 columns have no
+                    // ML-KEM key: empty here, so the admission check
+                    // below refuses them (never downgraded).
+                    row.get::<_, Option<Vec<u8>>>(5)?.unwrap_or_default(),
+                    row.get(6)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;

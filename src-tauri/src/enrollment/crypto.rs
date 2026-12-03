@@ -2,10 +2,12 @@
 //! on: no transport access and no protocol decisions.
 
 use serde_bytes::ByteBuf;
-use threestrands_sync_envelope::limits::MAX_EARLIER_EPOCH_KEYS;
+use threestrands_sync_envelope::limits::{
+    MAX_EARLIER_EPOCH_KEYS, MLKEM_PUBLIC_KEY_LEN, MLKEM_SEED_LEN,
+};
 use threestrands_sync_envelope::{
-    decode_signed_key_rotation, seal_to_x25519, try_open_sealed_box, verify_key_rotation,
-    RosterEntry, SealedEpochKey, VerifyingKey,
+    decode_signed_key_rotation, is_valid_mlkem_public_key, seal_to_recipient, try_open_sealed_box,
+    verify_key_rotation, KemRecipient, RosterEntry, SealedEpochKey, VerifyingKey,
 };
 
 use super::{EnrollmentError, EnrollmentResult};
@@ -75,39 +77,91 @@ pub(crate) fn roster_entry_x25519(entry: &RosterEntry) -> EnrollmentResult<[u8; 
         .map_err(|_| EnrollmentError::MalformedKey("Invalid roster X25519 key"))
 }
 
-/// Seals every earlier epoch key this device holds to `recipient_x25519`,
-/// for a grant or invitation, so the new device can open history sealed
-/// before the current epoch.
+pub(crate) fn roster_entry_mlkem(
+    entry: &RosterEntry,
+) -> EnrollmentResult<[u8; MLKEM_PUBLIC_KEY_LEN]> {
+    let bytes: [u8; MLKEM_PUBLIC_KEY_LEN] = entry
+        .mlkem_public
+        .as_slice()
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid roster ML-KEM key"))?;
+    if !is_valid_mlkem_public_key(&bytes) {
+        return Err(EnrollmentError::MalformedKey("Invalid roster ML-KEM key"));
+    }
+    Ok(bytes)
+}
+
+/// The hybrid recipient for one roster entry. Fails closed: a roster entry
+/// without a valid ML-KEM key is refused here, never sealed to X25519
+/// alone.
+pub(crate) fn roster_entry_recipient(entry: &RosterEntry) -> EnrollmentResult<KemRecipient> {
+    Ok(KemRecipient::new(
+        roster_entry_x25519(entry)?,
+        roster_entry_mlkem(entry)?,
+    ))
+}
+
+/// The hybrid recipient from raw public halves, as stored in the database.
+/// Fails closed on an absent or invalid ML-KEM key.
+pub(crate) fn kem_recipient_from_bytes(
+    x25519_public: &[u8],
+    mlkem_public: &[u8],
+) -> EnrollmentResult<KemRecipient> {
+    let x25519: [u8; 32] = x25519_public
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid X25519 key"))?;
+    let mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = mlkem_public
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid ML-KEM key"))?;
+    if !is_valid_mlkem_public_key(&mlkem) {
+        return Err(EnrollmentError::MalformedKey("Invalid ML-KEM key"));
+    }
+    Ok(KemRecipient::new(x25519, mlkem))
+}
+
+/// Seals `plaintext` to `recipient`, or fails: an invalid recipient is
+/// refused, never downgraded to an X25519-only box.
+pub(crate) fn seal_to(recipient: &KemRecipient, plaintext: &[u8]) -> EnrollmentResult<Vec<u8>> {
+    seal_to_recipient(recipient, plaintext)
+        .ok_or(EnrollmentError::MalformedKey("Invalid hybrid recipient"))
+}
+
+/// Seals every earlier epoch key this device holds to `recipient`, for a
+/// grant or invitation, so the new device can open history sealed before
+/// the current epoch.
 pub(crate) fn seal_earlier_epoch_keys(
     keys: &LocalKeys,
-    recipient_x25519: &[u8; 32],
+    recipient: &KemRecipient,
 ) -> EnrollmentResult<Vec<SealedEpochKey>> {
     if keys.earlier_epoch_keys.len() > MAX_EARLIER_EPOCH_KEYS {
         return Err(EnrollmentError::HistoryLimitReached);
     }
-    Ok(keys
-        .earlier_epoch_keys
+    keys.earlier_epoch_keys
         .iter()
-        .map(|(key_epoch, key)| SealedEpochKey {
-            key_epoch: *key_epoch,
-            sealed_key: ByteBuf::from(seal_to_x25519(recipient_x25519, key)),
+        .map(|(key_epoch, key)| {
+            Ok(SealedEpochKey {
+                key_epoch: *key_epoch,
+                sealed_key: ByteBuf::from(seal_to(recipient, key)?),
+            })
         })
-        .collect())
+        .collect()
 }
 
-/// Opens every earlier epoch key in a grant or invitation with
-/// `recipient_secret`. `None` if any entry fails to open: a partial
-/// history is never adopted silently.
+/// Opens every earlier epoch key in a grant or invitation with the
+/// recipient's X25519 secret and ML-KEM seed. `None` if any entry fails to
+/// open: a partial history is never adopted silently.
 pub(crate) fn open_earlier_epoch_keys(
     recipient_secret: &[u8; 32],
+    mlkem_seed: &[u8; MLKEM_SEED_LEN],
     entries: &[SealedEpochKey],
 ) -> Option<Vec<(u32, [u8; 32])>> {
     entries
         .iter()
         .map(|entry| {
-            let key: [u8; 32] = try_open_sealed_box(recipient_secret, &entry.sealed_key)?
-                .try_into()
-                .ok()?;
+            let key: [u8; 32] =
+                try_open_sealed_box(recipient_secret, mlkem_seed, &entry.sealed_key)?
+                    .try_into()
+                    .ok()?;
             Some((entry.key_epoch, key))
         })
         .collect()

@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use rusqlite::{params, OptionalExtension};
 use serde_bytes::ByteBuf;
-use threestrands_sync_envelope::limits::MAX_EARLIER_EPOCH_KEYS;
+use threestrands_sync_envelope::limits::{MAX_EARLIER_EPOCH_KEYS, MLKEM_PUBLIC_KEY_LEN};
 use threestrands_sync_envelope::{
     compute_cid, decode_signed_enrollment_grant, decode_signed_key_rotation,
-    encode_signed_enrollment_grant, encode_signed_key_rotation, generate_recovery_seed,
-    protocol_marker_cid, seal_to_x25519, sign_device_head, sign_enrollment_grant,
+    encode_signed_enrollment_grant, encode_signed_key_rotation, generate_mlkem_seed,
+    generate_recovery_seed, invite_mlkem_seed, mlkem_encapsulation_key_from_seed,
+    protocol_marker_cid, seal_to_recipient, sign_device_head, sign_enrollment_grant,
     sign_key_rotation, try_open_sealed_box, verify_enrollment_grant, DeviceHead,
     DeviceId as EnvelopeDeviceId, EnrollmentGrant, KeyRotation, RequestId, RosterEntry,
     RotationProof, SignedEnrollmentGrant, SignedKeyRotation, SigningKey, X25519PublicKey,
@@ -33,6 +34,12 @@ use crate::replicated_sync::{
 fn fake_transports(name: &str) -> Vec<Arc<dyn SyncTransport>> {
     let transport: Arc<dyn SyncTransport> = Arc::new(FakeTransport::new(name));
     vec![transport]
+}
+
+/// A valid ML-KEM public key for tests that need a stand-in key that
+/// signing accepts: the encapsulation key expanded from a fixed seed.
+fn valid_mlkem_public(byte: u8) -> Vec<u8> {
+    mlkem_encapsulation_key_from_seed(&[byte; 64]).to_vec()
 }
 
 #[test]
@@ -991,7 +998,16 @@ async fn a_grant_whose_earlier_keys_are_not_sealed_to_this_device_is_refused() {
         )
         .unwrap();
     let mut grant = decode_signed_enrollment_grant(&grant_cbor).unwrap().grant;
-    grant.earlier_epoch_keys[0].sealed_key = ByteBuf::from(seal_to_x25519(&[9u8; 32], &[1u8; 32]));
+    grant.earlier_epoch_keys[0].sealed_key = ByteBuf::from(
+        seal_to_recipient(
+            &threestrands_sync_envelope::KemRecipient::new(
+                [9u8; 32],
+                mlkem_encapsulation_key_from_seed(&[9u8; 64]),
+            ),
+            &[1u8; 32],
+        )
+        .expect("stranger recipient is valid"),
+    );
     let resigned = encode_signed_enrollment_grant(
         &sign_enrollment_grant(&a.identity.signing_key, grant).unwrap(),
     )
@@ -1562,8 +1578,12 @@ async fn a_stale_roster_cannot_reactivate_a_revoked_device() {
     // A lagging key share from A, still carrying the pre-revocation
     // roster, reaches C after the revocation.
     let keys = a.keys();
-    let c_x25519 = x25519_public_bytes(&c.identity.x25519_secret);
-    let (recovery_ed25519, recovery_x25519) = a.database.recovery_public_keys().unwrap().unwrap();
+    let c_recipient = threestrands_sync_envelope::KemRecipient::new(
+        x25519_public_bytes(&c.identity.x25519_secret),
+        c.identity.mlkem_public,
+    );
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem) =
+        a.database.recovery_public_keys().unwrap().unwrap();
     let lagging = sign_enrollment_grant(
         &a.identity.signing_key,
         EnrollmentGrant {
@@ -1571,15 +1591,16 @@ async fn a_stale_roster_cannot_reactivate_a_revoked_device() {
             approver_device_id: a.identity.device_id,
             signed_by_recovery: false,
             key_epoch: a.active_epoch(),
-            sealed_epoch_key: ByteBuf::from(seal_to_x25519(
-                &c_x25519,
-                &a.epoch_keys.get(a.active_epoch()).unwrap(),
-            )),
+            sealed_epoch_key: ByteBuf::from(
+                seal_to_recipient(&c_recipient, &a.epoch_keys.get(a.active_epoch()).unwrap())
+                    .expect("C's hybrid recipient is valid"),
+            ),
             roster: stale_roster,
             recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
             recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+            recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
             created_at_ms: now_ms(),
-            earlier_epoch_keys: seal_earlier_epoch_keys(&keys, &c_x25519).unwrap(),
+            earlier_epoch_keys: seal_earlier_epoch_keys(&keys, &c_recipient).unwrap(),
         },
     )
     .unwrap();
@@ -1625,8 +1646,12 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
     // A share signed by a stranger, sealed to C, carrying a made-up key.
     let stranger =
         threestrands_sync_envelope::SigningKey::generate(&mut threestrands_sync_envelope::os_rng());
-    let c_x25519 = x25519_public_bytes(&c.identity.x25519_secret);
-    let (recovery_ed25519, recovery_x25519) = a.database.recovery_public_keys().unwrap().unwrap();
+    let c_recipient = threestrands_sync_envelope::KemRecipient::new(
+        x25519_public_bytes(&c.identity.x25519_secret),
+        c.identity.mlkem_public,
+    );
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem) =
+        a.database.recovery_public_keys().unwrap().unwrap();
     let forged = sign_enrollment_grant(
         &stranger,
         EnrollmentGrant {
@@ -1634,10 +1659,13 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
             approver_device_id: threestrands_sync_envelope::DeviceId::from_bytes([0x5a; 16]),
             signed_by_recovery: false,
             key_epoch: 7,
-            sealed_epoch_key: ByteBuf::from(seal_to_x25519(&c_x25519, &[0x42; 32])),
+            sealed_epoch_key: ByteBuf::from(
+                seal_to_recipient(&c_recipient, &[0x42; 32]).expect("C's recipient is valid"),
+            ),
             roster: vec![],
             recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
             recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+            recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
             created_at_ms: now_ms(),
             earlier_epoch_keys: vec![],
         },
@@ -1684,10 +1712,13 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
             approver_device_id: a.identity.device_id,
             signed_by_recovery: false,
             key_epoch: 8,
-            sealed_epoch_key: ByteBuf::from(seal_to_x25519(&c_x25519, &[0x44; 32])),
+            sealed_epoch_key: ByteBuf::from(
+                seal_to_recipient(&c_recipient, &[0x44; 32]).expect("C's recipient is valid"),
+            ),
             roster: vec![],
             recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
             recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+            recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
             created_at_ms: now_ms(),
             earlier_epoch_keys: vec![],
         },
@@ -1721,7 +1752,7 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
     // A share from a member C has since revoked is ignored too.
     let shared_before_revocation = {
         let keys = a.keys();
-        let recipient = c_x25519;
+        let recipient = c_recipient;
         sign_enrollment_grant(
             &a.identity.signing_key,
             EnrollmentGrant {
@@ -1729,10 +1760,13 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
                 approver_device_id: a.identity.device_id,
                 signed_by_recovery: false,
                 key_epoch: 9,
-                sealed_epoch_key: ByteBuf::from(seal_to_x25519(&recipient, &[0x43; 32])),
+                sealed_epoch_key: ByteBuf::from(
+                    seal_to_recipient(&recipient, &[0x43; 32]).expect("C's recipient is valid"),
+                ),
                 roster: vec![],
                 recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
                 recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+                recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
                 created_at_ms: now_ms(),
                 earlier_epoch_keys: seal_earlier_epoch_keys(&keys, &recipient).unwrap(),
             },
@@ -1838,6 +1872,7 @@ async fn rotation_at(
 struct Intruder {
     signing_key: SigningKey,
     x25519_secret: [u8; 32],
+    mlkem_seed: [u8; 64],
     device_id: EnvelopeDeviceId,
 }
 
@@ -1851,6 +1886,7 @@ impl Intruder {
         Self {
             signing_key: SigningKey::generate(&mut threestrands_sync_envelope::os_rng()),
             x25519_secret,
+            mlkem_seed: generate_mlkem_seed(),
             device_id: EnvelopeDeviceId::from_bytes(random_id()),
         }
     }
@@ -1860,6 +1896,9 @@ impl Intruder {
             device_id: self.device_id,
             ed25519_public: ByteBuf::from(self.signing_key.verifying_key().to_bytes().to_vec()),
             x25519_public: ByteBuf::from(x25519_public_bytes(&self.x25519_secret).to_vec()),
+            mlkem_public: ByteBuf::from(
+                mlkem_encapsulation_key_from_seed(&self.mlkem_seed).to_vec(),
+            ),
             status: "active".to_string(),
         }
     }
@@ -1869,19 +1908,24 @@ impl Intruder {
     }
 
     /// A rotation it signs as initiator, adding itself to `roster`, sealing
-    /// a key of its choosing to `recovery_x25519` and itself, and carrying
-    /// `recovery_*` as its recovery keys.
+    /// a key of its choosing to the recovery hybrid keys and itself, and
+    /// carrying `recovery_*` as its recovery keys.
     fn forge(
         &self,
         key_epoch: u32,
         mut roster: Vec<RosterEntry>,
-        recovery: ([u8; 32], [u8; 32]),
-        seal_to_recovery: [u8; 32],
+        recovery: ([u8; 32], [u8; 32], [u8; MLKEM_PUBLIC_KEY_LEN]),
         created_at_ms: i64,
         proof: RotationProof<'_>,
     ) -> SignedKeyRotation {
         roster.push(self.roster_entry());
         let chosen_key = [0x66u8; 32];
+        let self_recipient = threestrands_sync_envelope::KemRecipient::new(
+            x25519_public_bytes(&self.x25519_secret),
+            mlkem_encapsulation_key_from_seed(&self.mlkem_seed),
+        );
+        let recovery_recipient =
+            threestrands_sync_envelope::KemRecipient::new(recovery.1, recovery.2);
         sign_key_rotation(
             &self.signing_key,
             KeyRotation {
@@ -1889,14 +1933,18 @@ impl Intruder {
                 initiator_device_id: self.device_id,
                 roster,
                 sealed_stanzas: vec![
-                    ByteBuf::from(seal_to_x25519(
-                        &x25519_public_bytes(&self.x25519_secret),
-                        &chosen_key,
-                    )),
-                    ByteBuf::from(seal_to_x25519(&seal_to_recovery, &chosen_key)),
+                    ByteBuf::from(
+                        seal_to_recipient(&self_recipient, &chosen_key)
+                            .expect("intruder self recipient is valid"),
+                    ),
+                    ByteBuf::from(
+                        seal_to_recipient(&recovery_recipient, &chosen_key)
+                            .expect("recovery recipient is valid"),
+                    ),
                 ],
                 recovery_ed25519_public: ByteBuf::from(recovery.0.to_vec()),
                 recovery_x25519_public: ByteBuf::from(recovery.1.to_vec()),
+                recovery_mlkem_public: ByteBuf::from(recovery.2.to_vec()),
                 created_at_ms,
             },
             proof,
@@ -1905,20 +1953,19 @@ impl Intruder {
     }
 
     /// A rotation it can make for `key_epoch` without any group secret:
-    /// the real recovery keys, a stanza sealed to the real recovery key, and
+    /// the real recovery keys, a stanza sealed to the real recovery keys, and
     /// a link made with a key it guessed.
     fn forge_successor(
         &self,
         key_epoch: u32,
         roster: Vec<RosterEntry>,
-        recovery: ([u8; 32], [u8; 32]),
+        recovery: ([u8; 32], [u8; 32], [u8; MLKEM_PUBLIC_KEY_LEN]),
         created_at_ms: i64,
     ) -> SignedKeyRotation {
         self.forge(
             key_epoch,
             roster,
             recovery,
-            recovery.1,
             created_at_ms,
             RotationProof::Successor {
                 previous_k_epoch: &[0x55u8; 32],
@@ -1946,14 +1993,18 @@ impl Intruder {
         }
     }
 
-    /// Whether any grant or rotation on the transport opens with its key.
+    /// Whether any grant or rotation on the transport opens with its keys.
     async fn received_any_key(&self, transport: &Arc<dyn SyncTransport>) -> bool {
         let page = transport.scan(None).await.unwrap().unwrap();
         for locator in page.objects {
             let bytes = transport.get_object(&locator.cid).await.unwrap();
             if let Ok(signed) = decode_signed_enrollment_grant(&bytes) {
-                if try_open_sealed_box(&self.x25519_secret, &signed.grant.sealed_epoch_key)
-                    .is_some()
+                if try_open_sealed_box(
+                    &self.x25519_secret,
+                    &self.mlkem_seed,
+                    &signed.grant.sealed_epoch_key,
+                )
+                .is_some()
                 {
                     return true;
                 }
@@ -1961,11 +2012,9 @@ impl Intruder {
             if let Ok(signed) = decode_signed_key_rotation(&bytes) {
                 // Its own forgeries open, of course; only members' count.
                 if signed.rotation.initiator_device_id != self.device_id
-                    && signed
-                        .rotation
-                        .sealed_stanzas
-                        .iter()
-                        .any(|stanza| try_open_sealed_box(&self.x25519_secret, stanza).is_some())
+                    && signed.rotation.sealed_stanzas.iter().any(|stanza| {
+                        try_open_sealed_box(&self.x25519_secret, &self.mlkem_seed, stanza).is_some()
+                    })
                 {
                     return true;
                 }
@@ -2010,7 +2059,7 @@ async fn founder_at_epoch_two(transports: &[Arc<dyn SyncTransport>]) -> (Member,
     (a, phrase)
 }
 
-fn recovery_keys_of(member: &Member) -> ([u8; 32], [u8; 32]) {
+fn recovery_keys_of(member: &Member) -> ([u8; 32], [u8; 32], [u8; MLKEM_PUBLIC_KEY_LEN]) {
     member.database.recovery_public_keys().unwrap().unwrap()
 }
 
@@ -2148,7 +2197,6 @@ async fn a_recovery_join_needs_a_genesis_anchored_by_the_phrase() {
         0,
         vec![],
         recovery,
-        recovery.1,
         now_ms(),
         RotationProof::Genesis {
             recovery_signing_key: &intruder.signing_key,
@@ -2175,7 +2223,6 @@ async fn a_recovery_join_needs_a_genesis_anchored_by_the_phrase() {
         0,
         vec![],
         recovery_keys_of(&a),
-        recovery_keys_of(&a).1,
         now_ms(),
         RotationProof::Genesis {
             recovery_signing_key: &intruder.signing_key,
@@ -2214,7 +2261,6 @@ async fn a_recovery_join_refuses_two_genesis_rotations_anchored_by_the_phrase() 
         0,
         vec![],
         recovery_keys_of(&a),
-        recovery_keys_of(&a).1,
         now_ms(),
         RotationProof::Genesis {
             recovery_signing_key: &recovery_signing_key,
@@ -2246,6 +2292,9 @@ async fn a_recovery_join_ignores_a_rotation_with_substituted_recovery_keys() {
             &intruder_seed,
         ))
         .to_bytes(),
+        mlkem_encapsulation_key_from_seed(&threestrands_sync_envelope::recovery_mlkem_seed(
+            &intruder_seed,
+        )),
     );
     let (_, latest) = rotation_at(&transports[0], 2).await;
     // Linked with the real K_2, as if a member had made it, so only the
@@ -2254,7 +2303,6 @@ async fn a_recovery_join_ignores_a_rotation_with_substituted_recovery_keys() {
         3,
         latest.rotation.roster.clone(),
         intruder_recovery,
-        recovery_keys_of(&a).1,
         now_ms(),
         RotationProof::Successor {
             previous_k_epoch: &a.epoch_keys.get(2).unwrap(),
@@ -2417,6 +2465,7 @@ fn a_recovery_chain_prefers_the_rotation_it_continues_from() {
         sealed_stanzas: vec![],
         recovery_ed25519_public: ByteBuf::from(recovery.verifying_key().to_bytes().to_vec()),
         recovery_x25519_public: ByteBuf::from(vec![2u8; 32]),
+        recovery_mlkem_public: ByteBuf::from(valid_mlkem_public(2)),
         created_at_ms,
     };
     let (k0, k1_continued, k1_dead_end, k2) = ([10u8; 32], [11u8; 32], [12u8; 32], [13u8; 32]);
@@ -3285,10 +3334,466 @@ fn wrong_recovery_phrase_never_opens_the_genesis_rotation() {
     let seed_a = generate_recovery_seed();
     let seed_b = generate_recovery_seed();
     let secret_a = threestrands_sync_envelope::recovery_x25519_secret(&seed_a);
+    let mlkem_a = threestrands_sync_envelope::recovery_mlkem_seed(&seed_a);
+    let secret_b = threestrands_sync_envelope::recovery_x25519_secret(&seed_b);
+    let mlkem_b = threestrands_sync_envelope::recovery_mlkem_seed(&seed_b);
     let public_a = X25519PublicKey::from(&secret_a).to_bytes();
-    let sealed = seal_to_x25519(&public_a, b"epoch key");
-    assert!(try_open_sealed_box(&seed_b, &sealed).is_none());
-    assert_eq!(try_open_sealed_box(&seed_a, &sealed), None); // seed bytes alone are not the derived secret
+    let mlkem_public_a = mlkem_encapsulation_key_from_seed(&mlkem_a);
+    let recipient = threestrands_sync_envelope::KemRecipient::new(public_a, mlkem_public_a);
+    let sealed = seal_to_recipient(&recipient, b"epoch key").expect("recovery recipient is valid");
+    assert_eq!(
+        try_open_sealed_box(&secret_b.to_bytes(), &mlkem_b, &sealed),
+        None
+    );
+    assert_eq!(
+        try_open_sealed_box(&secret_a.to_bytes(), &mlkem_b, &sealed),
+        None,
+        "a wrong ML-KEM seed must not open the box"
+    );
+    assert_eq!(
+        try_open_sealed_box(&secret_b.to_bytes(), &mlkem_a, &sealed),
+        None,
+        "a wrong X25519 secret must not open the box"
+    );
+    assert_eq!(
+        try_open_sealed_box(&secret_a.to_bytes(), &mlkem_a, &sealed),
+        Some(b"epoch key".to_vec())
+    );
+}
+
+/// A stanza in the pre-protocol-5 (v1) wire format: `eph_pub(32) ||
+/// nonce(24) || ciphertext_and_tag`, with no leading `0x02` version byte.
+/// For a 32-byte epoch key that is 104 bytes, shorter than a v2 header, so
+/// `try_open_sealed_box` refuses it on length before any key math — the same
+/// refusal a v1 box produced by an older build meets today. The leading
+/// byte is forced to `0x01` so the "no `0x02`" condition the format check
+/// looks for is always exercised, independent of random ephemeral bytes.
+fn v1_format_box() -> Vec<u8> {
+    let mut box_bytes = vec![0x01u8];
+    let mut filler = [0u8; 103];
+    rand::Rng::fill_bytes(&mut threestrands_sync_envelope::os_rng(), &mut filler);
+    box_bytes.extend_from_slice(&filler);
+    box_bytes
+}
+
+/// A founding device and a peer that joined it by recovery phrase, with the
+/// founder already aware of the peer.
+async fn founder_with_peer(transports: &[Arc<dyn SyncTransport>]) -> (Member, Member, String) {
+    let a = Member::new();
+    let phrase = begin_genesis(&a.database, &a.identity, &a.epoch_keys, transports, false)
+        .await
+        .unwrap();
+    let b = Member::new();
+    join_with_recovery_phrase(&b.database, &b.identity, &b.epoch_keys, &phrase, transports)
+        .await
+        .unwrap();
+    a.sweep(transports).await;
+    (a, b, phrase)
+}
+
+/// T4 (protocol 5): a rotation must never be published over a roster whose
+/// ML-KEM key is unusable — the seal to that entry fails closed instead of
+/// sealing X25519-only or dropping the device.
+#[tokio::test]
+async fn a_rotation_over_a_roster_with_an_invalid_mlkem_key_fails_closed() {
+    for (name, bad) in [
+        ("empty", Vec::new()),
+        ("wrong length", vec![0u8; 100]),
+        (
+            "coefficients out of range",
+            vec![0xffu8; MLKEM_PUBLIC_KEY_LEN],
+        ),
+    ] {
+        let transports = fake_transports("shared");
+        let (a, b, _phrase) = founder_with_peer(&transports).await;
+        let peer = encode_id(b.identity.device_id.as_bytes());
+        a.database
+            .test_connection()
+            .unwrap()
+            .execute(
+                "UPDATE sync_devices SET mlkem_public=?1 WHERE device_id=?2",
+                params![bad, peer],
+            )
+            .unwrap();
+        let rotations_before = rotations_on(&transports[0]).await.len();
+        let epoch_before = a.active_epoch();
+        let error = rotate_epoch(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &a.epoch_keys,
+            &transports,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, EnrollmentError::MalformedKey(_)),
+            "{name}: {error}"
+        );
+        assert_eq!(a.active_epoch(), epoch_before, "{name}");
+        assert!(a.epoch_keys.get(epoch_before + 1).is_none(), "{name}");
+        assert_eq!(
+            rotations_on(&transports[0]).await.len(),
+            rotations_before,
+            "{name}: nothing published"
+        );
+    }
+}
+
+/// T4 (protocol 5): a recovery-phrase join names recovery keys by value, all
+/// three of them — a planted rotation matching the phrase's Ed25519 and
+/// X25519 recovery keys but naming a different ML-KEM key is ignored.
+#[tokio::test]
+async fn a_recovery_join_ignores_a_planted_rotation_naming_only_different_mlkem_recovery_keys() {
+    let transports = fake_transports("shared");
+    let (a, phrase) = founder_at_epoch_two(&transports).await;
+    let intruder = Intruder::new();
+    let recovery = recovery_keys_of(&a);
+    let (_, latest) = rotation_at(&transports[0], 2).await;
+    // A successor that links with the real epoch-2 key and seals to the real
+    // recovery hybrid — the only thing wrong with it is the ML-KEM key it
+    // names in cleartext.
+    let mut forged = intruder.forge(
+        3,
+        latest.rotation.roster.clone(),
+        recovery,
+        now_ms(),
+        RotationProof::Successor {
+            previous_k_epoch: &a.epoch_keys.get(2).unwrap(),
+        },
+    );
+    forged.rotation.recovery_mlkem_public = ByteBuf::from(valid_mlkem_public(0x77));
+    forged = sign_key_rotation(
+        &intruder.signing_key,
+        forged.rotation.clone(),
+        RotationProof::Successor {
+            previous_k_epoch: &a.epoch_keys.get(2).unwrap(),
+        },
+    )
+    .unwrap();
+    // The stanza still opens with the phrase, so only the cleartext ML-KEM
+    // mismatch stands in its way.
+    let seed = threestrands_sync_envelope::recovery_seed_from_phrase(&phrase).unwrap();
+    let x_secret = threestrands_sync_envelope::recovery_x25519_secret(&seed);
+    let mlkem_seed = threestrands_sync_envelope::recovery_mlkem_seed(&seed);
+    assert!(
+        forged
+            .rotation
+            .sealed_stanzas
+            .iter()
+            .any(|stanza| try_open_sealed_box(&x_secret.to_bytes(), &mlkem_seed, stanza).is_some()),
+        "the planted stanza opens with the phrase"
+    );
+    publish_to_all(&transports, &encode_signed_key_rotation(&forged).unwrap()).await;
+
+    let c = Member::new();
+    recover(&c, &phrase, &transports).await.unwrap();
+    assert_recovered_the_real_chain(&a, &c, &intruder, &transports).await;
+    assert!(c.epoch_keys.get(3).is_none());
+}
+
+/// T4 (protocol 5): approving a request whose requester ML-KEM key is
+/// invalid is a typed error, never a panic and never a grant.
+#[tokio::test]
+async fn approving_a_request_with_an_invalid_mlkem_key_errors_without_panicking() {
+    for (name, bad) in [
+        (
+            "coefficients out of range",
+            vec![0xffu8; MLKEM_PUBLIC_KEY_LEN],
+        ),
+        ("wrong length", vec![0u8; 100]),
+        ("missing", Vec::new()),
+    ] {
+        let transports = fake_transports("shared");
+        let a = Member::new();
+        begin_genesis(&a.database, &a.identity, &a.epoch_keys, &transports, false)
+            .await
+            .unwrap();
+        let b = Member::new();
+        publish_enrollment_request(&b.database, &b.identity, &transports)
+            .await
+            .unwrap();
+        a.sweep(&transports).await;
+        let pending = a.database.pending_incoming_enrollment_requests().unwrap();
+        assert_eq!(pending.len(), 1, "{name}");
+        let request_id = pending[0].request_id.clone();
+        a.database
+            .test_connection()
+            .unwrap()
+            .execute(
+                "UPDATE replicated_sync_enrollment_requests SET mlkem_public=?1 WHERE request_id=?2 AND direction='incoming'",
+                params![bad, request_id],
+            )
+            .unwrap();
+        let error = approve_enrollment_request(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &request_id,
+            &transports,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, EnrollmentError::MalformedKey(_)),
+            "{name}: {error}"
+        );
+        // The request is still pending, the requester is still untrusted,
+        // and no grant was published.
+        assert_eq!(
+            a.database
+                .pending_incoming_enrollment_requests()
+                .unwrap()
+                .len(),
+            1,
+            "{name}"
+        );
+        assert!(!a
+            .database
+            .device_known(&encode_id(b.identity.device_id.as_bytes()))
+            .unwrap());
+        let mut grants = 0;
+        let page = transports[0].scan(None).await.unwrap().unwrap();
+        for locator in page.objects {
+            let bytes = transports[0].get_object(&locator.cid).await.unwrap();
+            if decode_signed_enrollment_grant(&bytes).is_ok() {
+                grants += 1;
+            }
+        }
+        assert_eq!(grants, 0, "{name}");
+    }
+}
+
+/// T4 (protocol 5): earlier keys in a grant are hybrid boxes — `0x02`
+/// prefixed, and they open only with both the recipient's halves.
+#[tokio::test]
+async fn earlier_epoch_keys_in_a_grant_are_hybrid_boxes_that_open_only_with_both_halves() {
+    let transports = fake_transports("shared");
+    let a = founder_with_history_across_rotations(&transports).await;
+    let b = Member::new();
+    publish_enrollment_request(&b.database, &b.identity, &transports)
+        .await
+        .unwrap();
+    a.sweep(&transports).await;
+    let pending = a.database.pending_incoming_enrollment_requests().unwrap();
+    approve_enrollment_request(
+        &a.database,
+        &a.identity,
+        &a.keys(),
+        &pending[0].request_id,
+        &transports,
+    )
+    .await
+    .unwrap();
+    b.sweep(&transports).await;
+    let grant_cbor: Vec<u8> = b
+        .database
+        .test_connection()
+        .unwrap()
+        .query_row(
+            "SELECT pending_grant_cbor FROM replicated_sync_enrollment_requests WHERE direction='outgoing'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let grant = decode_signed_enrollment_grant(&grant_cbor).unwrap().grant;
+    assert_eq!(grant.sealed_epoch_key[0], 0x02);
+    assert_eq!(grant.earlier_epoch_keys.len(), 2);
+    let wrong_seed = generate_mlkem_seed();
+    for entry in &grant.earlier_epoch_keys {
+        assert_eq!(entry.sealed_key[0], 0x02, "epoch {}", entry.key_epoch);
+        let opened = try_open_sealed_box(
+            &b.identity.x25519_secret,
+            &b.identity.mlkem_seed,
+            &entry.sealed_key,
+        );
+        assert_eq!(
+            opened,
+            Some(a.epoch_keys.get(entry.key_epoch).unwrap().to_vec()),
+            "epoch {}",
+            entry.key_epoch
+        );
+        assert_eq!(
+            try_open_sealed_box(&b.identity.x25519_secret, &wrong_seed, &entry.sealed_key),
+            None,
+            "a wrong ML-KEM seed must not open the box, epoch {}",
+            entry.key_epoch
+        );
+        assert_eq!(
+            try_open_sealed_box(&[9u8; 32], &b.identity.mlkem_seed, &entry.sealed_key),
+            None,
+            "a wrong X25519 secret must not open the box, epoch {}",
+            entry.key_epoch
+        );
+    }
+}
+
+/// T4 (protocol 5): a rotation carrying only a v1-format stanza is never
+/// opened — the epoch it names is not adopted.
+#[tokio::test]
+async fn a_v1_format_stanza_is_never_opened_by_a_rotation() {
+    let transports = fake_transports("shared");
+    let (a, b, _phrase) = founder_with_peer(&transports).await;
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem) =
+        a.database.recovery_public_keys().unwrap().unwrap();
+    let planted = sign_key_rotation(
+        &a.identity.signing_key,
+        KeyRotation {
+            key_epoch: 1,
+            initiator_device_id: a.identity.device_id,
+            roster: a.database.full_roster_snapshot().unwrap(),
+            sealed_stanzas: vec![ByteBuf::from(v1_format_box())],
+            recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
+            recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+            recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
+            created_at_ms: now_ms(),
+        },
+        RotationProof::Successor {
+            previous_k_epoch: &a.epoch_keys.get(0).unwrap(),
+        },
+    )
+    .unwrap();
+    publish_to_all(&transports, &encode_signed_key_rotation(&planted).unwrap()).await;
+
+    b.sweep(&transports).await;
+    assert_eq!(b.active_epoch(), 0);
+    assert!(b.epoch_keys.get(1).is_none());
+}
+
+/// T4 (protocol 5): a grant carrying a v1-format stanza is never staged as
+/// importable, whether the stanza is the current key or one earlier key.
+#[tokio::test]
+async fn a_v1_format_stanza_is_never_opened_by_a_grant() {
+    for tamper_current in [true, false] {
+        let transports = fake_transports("shared");
+        let a = founder_with_history_across_rotations(&transports).await;
+        let b = Member::new();
+        publish_enrollment_request(&b.database, &b.identity, &transports)
+            .await
+            .unwrap();
+        a.sweep(&transports).await;
+        let pending = a.database.pending_incoming_enrollment_requests().unwrap();
+        approve_enrollment_request(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &pending[0].request_id,
+            &transports,
+        )
+        .await
+        .unwrap();
+        b.sweep(&transports).await;
+        let (request_id, grant_cbor): (String, Vec<u8>) = b
+            .database
+            .test_connection()
+            .unwrap()
+            .query_row(
+                "SELECT request_id, pending_grant_cbor FROM replicated_sync_enrollment_requests WHERE direction='outgoing'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let mut grant = decode_signed_enrollment_grant(&grant_cbor).unwrap().grant;
+        if tamper_current {
+            grant.sealed_epoch_key = ByteBuf::from(v1_format_box());
+        } else {
+            grant.earlier_epoch_keys[0].sealed_key = ByteBuf::from(v1_format_box());
+        }
+        let resigned = encode_signed_enrollment_grant(
+            &sign_enrollment_grant(&a.identity.signing_key, grant).unwrap(),
+        )
+        .unwrap();
+        b.database
+            .test_connection()
+            .unwrap()
+            .execute(
+                "UPDATE replicated_sync_enrollment_requests SET pending_grant_cbor=?1 WHERE request_id=?2",
+                params![resigned, request_id],
+            )
+            .unwrap();
+        let error = confirm_and_import_grant(&b.database, &b.identity, &b.epoch_keys, &request_id)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, EnrollmentError::NotSealedToThisDevice(_)),
+            "{error}"
+        );
+        assert!(
+            (0..=a.active_epoch()).all(|epoch| b.epoch_keys.get(epoch).is_none()),
+            "a refused grant stores no keys"
+        );
+        assert!(!matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::Enrolled { .. }
+        ));
+    }
+}
+
+/// T4 (protocol 5): a `sync_devices` row with a NULL ML-KEM key is skipped
+/// by the roster snapshot and by key catch-up, and rotating over it never
+/// produces an X25519-only box.
+#[tokio::test]
+async fn a_null_mlkem_row_is_skipped_by_the_roster_and_never_sealed_to() {
+    let transports = fake_transports("shared");
+    let (a, b, _phrase) = founder_with_peer(&transports).await;
+    let peer = encode_id(b.identity.device_id.as_bytes());
+    // A lagging head for the peer, so key catch-up would otherwise list it.
+    a.database
+        .test_connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO sync_remote_states(device_id, last_head_epoch) VALUES (?1, 0)",
+            params![peer],
+        )
+        .unwrap();
+    assert_eq!(a.database.full_roster_snapshot().unwrap().len(), 2);
+    assert!(a
+        .database
+        .peers_behind_epoch(1)
+        .unwrap()
+        .iter()
+        .any(|(id, _, _)| id == &peer));
+
+    a.database
+        .test_connection()
+        .unwrap()
+        .execute(
+            "UPDATE sync_devices SET mlkem_public=NULL WHERE device_id=?1",
+            params![peer],
+        )
+        .unwrap();
+    let roster = a.database.full_roster_snapshot().unwrap();
+    assert_eq!(roster.len(), 1);
+    assert!(roster
+        .iter()
+        .all(|entry| encode_id(entry.device_id.as_bytes()) != peer));
+    assert!(a
+        .database
+        .peers_behind_epoch(1)
+        .unwrap()
+        .iter()
+        .all(|(id, _, _)| id != &peer));
+
+    a.rotate(&transports).await;
+    let (_, rotation) = rotation_at(&transports[0], 1).await;
+    assert!(rotation
+        .rotation
+        .roster
+        .iter()
+        .all(|entry| encode_id(entry.device_id.as_bytes()) != peer));
+    // The rotator itself plus the recovery stanza, and every stanza is a
+    // hybrid v2 box.
+    assert_eq!(rotation.rotation.sealed_stanzas.len(), 2);
+    for stanza in &rotation.rotation.sealed_stanzas {
+        assert_eq!(stanza[0], 0x02);
+    }
+    assert!(try_open_sealed_box(
+        &a.identity.x25519_secret,
+        &a.identity.mlkem_seed,
+        &rotation.rotation.sealed_stanzas[0]
+    )
+    .is_some());
 }
 
 fn fields(names: &[&str]) -> std::collections::BTreeSet<String> {
@@ -3310,7 +3815,7 @@ mod join_code_flows {
     use super::*;
     use crate::replicated_sync::build_configured_transports;
     use threestrands_sync_envelope::{
-        decode_join_code, encode_join_code, encode_signed_invitation,
+        decode_join_code, decode_signed_invitation, encode_join_code, encode_signed_invitation,
         encode_signed_invitation_redemption, invite_ed25519_signing_key, invite_x25519_secret,
         sign_invitation, sign_invitation_redemption, Invitation, InvitationRedemption, SigningKey,
     };
@@ -3814,6 +4319,7 @@ mod join_code_flows {
             .await
             .is_err());
         let invite_secret = invite_x25519_secret(&parsed.invite_secret()).to_bytes();
+        let invite_mlkem = invite_mlkem_seed(&parsed.invite_secret());
         let mut rotations_checked = 0;
         let page = transports[0].scan(None).await.unwrap().unwrap();
         for locator in page.objects {
@@ -3829,7 +4335,10 @@ mod join_code_flows {
                     .rotation
                     .sealed_stanzas
                     .iter()
-                    .all(|stanza| try_open_sealed_box(&invite_secret, stanza).is_none()));
+                    .all(
+                        |stanza| try_open_sealed_box(&invite_secret, &invite_mlkem, stanza)
+                            .is_none()
+                    ));
             }
         }
         assert_eq!(rotations_checked, 1);
@@ -3989,6 +4498,11 @@ mod join_code_flows {
         let mallory_key = SigningKey::generate(&mut threestrands_sync_envelope::os_rng());
         let mallory_id = EnvelopeDeviceId::from_bytes([0xee; 16]);
         let invite_x25519_public = X25519PublicKey::from(&invite_x25519_secret(&secret)).to_bytes();
+        let invite_mlkem_public = mlkem_encapsulation_key_from_seed(&invite_mlkem_seed(&secret));
+        let invite_recipient = threestrands_sync_envelope::KemRecipient::new(
+            invite_x25519_public,
+            invite_mlkem_public,
+        );
         let planted = sign_invitation(
             &mallory_key,
             Invitation {
@@ -4000,16 +4514,22 @@ mod join_code_flows {
                         .to_vec(),
                 ),
                 invite_x25519_public: ByteBuf::from(invite_x25519_public.to_vec()),
+                invite_mlkem_public: ByteBuf::from(invite_mlkem_public.to_vec()),
                 key_epoch: 0,
-                sealed_epoch_key: ByteBuf::from(seal_to_x25519(&invite_x25519_public, &[0x42; 32])),
+                sealed_epoch_key: ByteBuf::from(
+                    seal_to_recipient(&invite_recipient, &[0x42; 32])
+                        .expect("invite recipient is valid"),
+                ),
                 roster: vec![RosterEntry {
                     device_id: mallory_id,
                     ed25519_public: ByteBuf::from(mallory_key.verifying_key().to_bytes().to_vec()),
                     x25519_public: ByteBuf::from(vec![1u8; 32]),
+                    mlkem_public: ByteBuf::from(valid_mlkem_public(1)),
                     status: "active".to_string(),
                 }],
                 recovery_ed25519_public: ByteBuf::from(vec![2u8; 32]),
                 recovery_x25519_public: ByteBuf::from(vec![3u8; 32]),
+                recovery_mlkem_public: ByteBuf::from(valid_mlkem_public(3)),
                 created_at_ms: now,
                 expires_at_ms: now + 3_600_000,
                 earlier_epoch_keys: vec![],
@@ -4051,6 +4571,7 @@ mod join_code_flows {
                 device_id: EnvelopeDeviceId::from_bytes([0xab; 16]),
                 ed25519_public: ByteBuf::from(intruder.verifying_key().to_bytes().to_vec()),
                 x25519_public: ByteBuf::from(vec![4u8; 32]),
+                mlkem_public: ByteBuf::from(valid_mlkem_public(4)),
                 device_name: "Intruder".to_string(),
                 created_at_ms: now,
             },
@@ -4071,6 +4592,7 @@ mod join_code_flows {
                 device_id: c.identity.device_id,
                 ed25519_public: ByteBuf::from(intruder.verifying_key().to_bytes().to_vec()),
                 x25519_public: ByteBuf::from(vec![5u8; 32]),
+                mlkem_public: ByteBuf::from(valid_mlkem_public(5)),
                 device_name: "Not C".to_string(),
                 created_at_ms: now + 1,
             },
@@ -4112,16 +4634,19 @@ mod join_code_flows {
                 inviter_device_id: id,
                 invite_ed25519_public: ByteBuf::from(vec![1u8; 32]),
                 invite_x25519_public: ByteBuf::from(vec![2u8; 32]),
+                invite_mlkem_public: ByteBuf::from(valid_mlkem_public(2)),
                 key_epoch: 0,
                 sealed_epoch_key: ByteBuf::from(vec![3u8; 72]),
                 roster: vec![RosterEntry {
                     device_id: id,
                     ed25519_public: ByteBuf::from(key.verifying_key().to_bytes().to_vec()),
                     x25519_public: ByteBuf::from(vec![4u8; 32]),
+                    mlkem_public: ByteBuf::from(valid_mlkem_public(4)),
                     status: "active".to_string(),
                 }],
                 recovery_ed25519_public: ByteBuf::from(vec![5u8; 32]),
                 recovery_x25519_public: ByteBuf::from(vec![6u8; 32]),
+                recovery_mlkem_public: ByteBuf::from(valid_mlkem_public(6)),
                 created_at_ms: 1,
                 expires_at_ms: 2,
                 earlier_epoch_keys: vec![],
@@ -4666,6 +5191,192 @@ mod join_code_flows {
         ));
     }
 
+    /// T4 (protocol 5): an invitation that names an invite ML-KEM key other
+    /// than the one the join-code secret derives is refused before anything
+    /// is saved, even when its signature and CID are consistent.
+    #[tokio::test]
+    async fn an_invitation_whose_invite_mlkem_public_mismatches_the_secret_is_refused() {
+        let folder = crate::test_util::TempDir::named("join-code");
+        let (a, _c) = group(&folder).await;
+        let now = now_ms();
+        let code = decode_join_code(&create(&a, now).await).unwrap();
+        let transports = a.transports().await;
+        let bytes = transports[0]
+            .get_object(&TransportCid(code.invitation_cid.clone()))
+            .await
+            .unwrap();
+        assert!(verify_fetched_invitation(&bytes, &code).is_ok());
+
+        let mut signed = decode_signed_invitation(&bytes).unwrap();
+        signed.invitation.invite_mlkem_public = ByteBuf::from(valid_mlkem_public(9));
+        let tampered = encode_signed_invitation(
+            &sign_invitation(&a.identity.signing_key, signed.invitation.clone()).unwrap(),
+        )
+        .unwrap();
+        // A malicious or buggy inviter would publish both the invitation and
+        // the code, so the code names the tampered invitation's CID and only
+        // the key mismatch stands in the way.
+        let mut tampered_code = code.clone();
+        tampered_code.invitation_cid = compute_cid(&tampered);
+        publish_to_all(&transports, &tampered).await;
+
+        let verify_error = verify_fetched_invitation(&tampered, &tampered_code)
+            .err()
+            .unwrap();
+        assert!(matches!(verify_error, EnrollmentError::InvitationDamaged));
+        let b = Device::new();
+        let error = join(
+            &b,
+            &encode_join_code(&tampered_code).unwrap(),
+            &folder,
+            now + 1_000,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, EnrollmentError::InvitationDamaged),
+            "{error}"
+        );
+        assert!(b.database.configured_transports().unwrap().is_empty());
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::NotStarted
+        ));
+    }
+
+    /// T4 (protocol 5): earlier keys in an invitation are hybrid boxes, and
+    /// an invitation with one earlier key sealed to someone else is refused
+    /// rather than joined with a partial history.
+    #[tokio::test]
+    async fn an_invitation_with_a_partially_sealed_history_is_refused() {
+        let folder = crate::test_util::TempDir::named("join-code");
+        let (a, _c) = group(&folder).await;
+        rotate_epoch(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &a.epoch_keys,
+            &a.transports().await,
+            None,
+        )
+        .await
+        .unwrap();
+        rotate_epoch(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &a.epoch_keys,
+            &a.transports().await,
+            None,
+        )
+        .await
+        .unwrap();
+        let now = now_ms();
+        let code = decode_join_code(&create(&a, now).await).unwrap();
+        let transports = a.transports().await;
+        let bytes = transports[0]
+            .get_object(&TransportCid(code.invitation_cid.clone()))
+            .await
+            .unwrap();
+        let secret = code.invite_secret();
+        let x_secret = invite_x25519_secret(&secret);
+        let mlkem_seed = invite_mlkem_seed(&secret);
+        let signed = decode_signed_invitation(&bytes).unwrap();
+        assert_eq!(signed.invitation.earlier_epoch_keys.len(), 2);
+        assert_eq!(signed.invitation.sealed_epoch_key[0], 0x02);
+        for entry in &signed.invitation.earlier_epoch_keys {
+            assert_eq!(entry.sealed_key[0], 0x02, "epoch {}", entry.key_epoch);
+            assert!(
+                try_open_sealed_box(&x_secret.to_bytes(), &mlkem_seed, &entry.sealed_key).is_some(),
+                "epoch {}",
+                entry.key_epoch
+            );
+        }
+
+        let mut tampered = signed;
+        tampered.invitation.earlier_epoch_keys[0].sealed_key = ByteBuf::from(
+            seal_to_recipient(
+                &threestrands_sync_envelope::KemRecipient::new(
+                    [9u8; 32],
+                    mlkem_encapsulation_key_from_seed(&[9u8; 64]),
+                ),
+                &[1u8; 32],
+            )
+            .expect("stranger recipient is valid"),
+        );
+        let tampered_bytes = encode_signed_invitation(
+            &sign_invitation(&a.identity.signing_key, tampered.invitation.clone()).unwrap(),
+        )
+        .unwrap();
+        let mut tampered_code = code.clone();
+        tampered_code.invitation_cid = compute_cid(&tampered_bytes);
+        publish_to_all(&transports, &tampered_bytes).await;
+
+        let b = Device::new();
+        let error = join(
+            &b,
+            &encode_join_code(&tampered_code).unwrap(),
+            &folder,
+            now + 1_000,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, EnrollmentError::InvitationDamaged),
+            "{error}"
+        );
+        assert!(b.epoch_keys.get(0).is_none());
+        assert!(b.epoch_keys.get(1).is_none());
+        assert!(b.epoch_keys.get(2).is_none());
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::NotStarted
+        ));
+    }
+
+    /// T4 (protocol 5): an invitation carrying only a v1-format stanza is
+    /// refused and saves nothing.
+    #[tokio::test]
+    async fn a_v1_format_stanza_in_an_invitation_is_refused() {
+        let folder = crate::test_util::TempDir::named("join-code");
+        let (a, _c) = group(&folder).await;
+        let now = now_ms();
+        let code = decode_join_code(&create(&a, now).await).unwrap();
+        let transports = a.transports().await;
+        let bytes = transports[0]
+            .get_object(&TransportCid(code.invitation_cid.clone()))
+            .await
+            .unwrap();
+        let mut signed = decode_signed_invitation(&bytes).unwrap();
+        signed.invitation.sealed_epoch_key = ByteBuf::from(v1_format_box());
+        let tampered = encode_signed_invitation(
+            &sign_invitation(&a.identity.signing_key, signed.invitation.clone()).unwrap(),
+        )
+        .unwrap();
+        let mut tampered_code = code.clone();
+        tampered_code.invitation_cid = compute_cid(&tampered);
+        publish_to_all(&transports, &tampered).await;
+
+        let b = Device::new();
+        let error = join(
+            &b,
+            &encode_join_code(&tampered_code).unwrap(),
+            &folder,
+            now + 1_000,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, EnrollmentError::InvitationDamaged),
+            "{error}"
+        );
+        assert!(b.database.configured_transports().unwrap().is_empty());
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::NotStarted
+        ));
+    }
+
     #[tokio::test]
     async fn find_invitation_reports_a_missing_object() {
         let code = threestrands_sync_envelope::JoinCode {
@@ -4811,7 +5522,7 @@ mod unverifiable_control_objects {
     /// A fresh random sender or invitation each call keeps CIDs distinct.
     fn forged(kind: Kind, victim: &Member, created_at_ms: i64) -> Vec<u8> {
         let stranger = Intruder::new();
-        let (recovery_ed25519, recovery_x25519) =
+        let (recovery_ed25519, recovery_x25519, recovery_mlkem) =
             victim.database.recovery_public_keys().unwrap().unwrap();
         match kind {
             Kind::Redemption => encode_signed_invitation_redemption(
@@ -4825,6 +5536,7 @@ mod unverifiable_control_objects {
                             stranger.signing_key.verifying_key().to_bytes().to_vec(),
                         ),
                         x25519_public: ByteBuf::from(vec![4u8; 32]),
+                        mlkem_public: ByteBuf::from(valid_mlkem_public(4)),
                         device_name: "Planted".to_string(),
                         created_at_ms,
                     },
@@ -4835,7 +5547,7 @@ mod unverifiable_control_objects {
             Kind::Rotation => encode_signed_key_rotation(&stranger.forge_successor(
                 1,
                 vec![],
-                (recovery_ed25519, recovery_x25519),
+                (recovery_ed25519, recovery_x25519, recovery_mlkem),
                 created_at_ms,
             ))
             .unwrap(),
@@ -4847,13 +5559,20 @@ mod unverifiable_control_objects {
                         approver_device_id: stranger.device_id,
                         signed_by_recovery: false,
                         key_epoch: 7,
-                        sealed_epoch_key: ByteBuf::from(seal_to_x25519(
-                            &x25519_public_bytes(&victim.identity.x25519_secret),
-                            &[0x42; 32],
-                        )),
+                        sealed_epoch_key: ByteBuf::from(
+                            seal_to_recipient(
+                                &threestrands_sync_envelope::KemRecipient::new(
+                                    x25519_public_bytes(&victim.identity.x25519_secret),
+                                    victim.identity.mlkem_public,
+                                ),
+                                &[0x42; 32],
+                            )
+                            .expect("victim recipient is valid"),
+                        ),
                         roster: vec![],
                         recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
                         recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
+                        recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
                         created_at_ms,
                         earlier_epoch_keys: vec![],
                     },
@@ -5306,6 +6025,7 @@ mod unverifiable_control_objects {
                 device.as_bytes(),
                 &key,
                 &x25519_public_bytes(&victim.identity.x25519_secret),
+                &victim.identity.mlkem_public,
             )
             .unwrap();
         assert_eq!(victim.database.trust_state_digest().unwrap(), digest);
