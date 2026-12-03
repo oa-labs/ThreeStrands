@@ -248,7 +248,7 @@ export function SearchField({
               type="button"
               className="btn-icon btn-icon-sm search-close"
               aria-label={`Close Search (${formatShortcut("Escape")})`}
-              title={`Close Search (${formatShortcut("Escape")})`}
+              title={`Close search (${formatShortcut("Escape")})`}
               // Keep focus so the field doesn't flash idle (the / hint) before closing.
               onMouseDown={(event) => event.preventDefault()}
               onClick={closeSearch}

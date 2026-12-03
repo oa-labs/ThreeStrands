@@ -641,7 +641,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
                 title={includeTrash ? "Searching notes and Trash. Click to exclude Trash." : "Searching notes only. Click to include Trash."}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setIncludeTrash((current) => !current)}><Trash2 size={ICON_SIZE.sm} aria-hidden="true" /></button> : null}
-              <button type="button" className="btn-icon btn-icon-sm search-close" aria-label={`Close Search (${formatShortcut("Escape")})`} title={`Close Search (${formatShortcut("Escape")})`}
+              <button type="button" className="btn-icon btn-icon-sm search-close" aria-label={`Close Search (${formatShortcut("Escape")})`} title={`Close search (${formatShortcut("Escape")})`}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={closeSearch}><X size={ICON_SIZE.sm} /></button>
             </span>

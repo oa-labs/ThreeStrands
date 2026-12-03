@@ -304,8 +304,8 @@ describe("command registry", () => {
       }
     }
     expect(Object.fromEntries([...owners].filter(([, ids]) => ids.length > 1))).toEqual({
-      "-": ["calendar.previousWeek", "today.previousDay", "notes.previousDay"],
-      "=": ["calendar.nextWeek", "today.nextDay", "notes.nextDay"],
+      "-": ["calendar.previousWeek", "calendarSidebar.previousDay", "today.previousDay", "notes.previousDay"],
+      "=": ["calendar.nextWeek", "calendarSidebar.nextDay", "today.nextDay", "notes.nextDay"],
       j: ["contacts.next", "today.nextItem", "notes.next", "thread.next", "tasks.next"],
       // Meeting preparation moves between meetings only on Today, while preparing.
       arrowdown: ["contacts.next", "today.nextItem", "notes.next", "meetings.next", "thread.next", "tasks.next"],

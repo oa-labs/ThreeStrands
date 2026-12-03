@@ -303,11 +303,10 @@ export function CalendarSidebar({
     });
   }, []);
 
-  // Calendar sidebar day navigation is centralized via workspace commands.
-  // Reuses nextWeek/previousWeek (Tab/=, Shift+Tab/-) as the day-step pair for the sidebar.
+  // Calendar sidebar day navigation is centralized via workspace commands while Mail is focused.
   useWorkspaceCommands({
-    "calendar.nextWeek": () => moveDay(1),
-    "calendar.previousWeek": () => moveDay(-1),
+    "calendarSidebar.nextDay": () => moveDay(1),
+    "calendarSidebar.previousDay": () => moveDay(-1),
   });
 
   useDaySwipe(sidebarRef, moveDay);
@@ -329,10 +328,10 @@ export function CalendarSidebar({
           }).format(date)}</h2>
         </div>
         <div className="calendar-sidebar-actions">
-          <HoverTooltip title={`Previous day (${formatShortcut("-")})`} placement="bottom" shortcut="-"><button type="button" className="btn-icon" aria-label={`Previous Day (${formatShortcut("-")})`} onClick={() => moveDay(-1)}>
+          <HoverTooltip label="Previous day" placement="bottom" shortcut="-"><button type="button" className="btn-icon" aria-label={`Previous Day (${formatShortcut("-")})`} onClick={() => moveDay(-1)}>
             <ChevronLeft size={ICON_SIZE.lg} />
           </button></HoverTooltip>
-          <HoverTooltip title={`Next day (${formatShortcut("=")})`} placement="bottom" shortcut="="><button type="button" className="btn-icon" aria-label={`Next Day (${formatShortcut("=")})`} onClick={() => moveDay(1)}>
+          <HoverTooltip label="Next day" placement="bottom" shortcut="="><button type="button" className="btn-icon" aria-label={`Next Day (${formatShortcut("=")})`} onClick={() => moveDay(1)}>
             <ChevronRight size={ICON_SIZE.lg} />
           </button></HoverTooltip>
           {!embedded ? (

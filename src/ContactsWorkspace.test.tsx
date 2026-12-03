@@ -174,9 +174,10 @@ describe("ContactsWorkspace",()=>{
 
   it("searches sent-to and saved contacts, then saves edited details",async()=>{
     const onSaved=vi.fn();
+    installTestShortcuts({focusedPane:"contacts",focusSearch:()=>runWorkspaceCommand("contacts.search")});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={onSaved}/>);
     await screen.findByDisplayValue("Jane Doe");
-    await act(async()=>{ runWorkspaceCommand("contacts.search"); });
+    fireEvent.keyDown(window,{key:"/"});
     await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("textbox",{name:"Search Contacts"})));
     const search=screen.getByRole("textbox",{name:"Search Contacts"});
     expect(document.activeElement).toBe(search);
@@ -946,6 +947,7 @@ describe("ContactsWorkspace",()=>{
   it("moves the selection through the ordered contact list with arrow keys",async()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,favoriteContact,newerContact]);
     vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===favoriteContact.id?favoriteContact:id===newerContact.id?newerContact:jane);
+    installTestShortcuts({focusedPane:"contacts"});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
     await screen.findByDisplayValue("Jane Doe");
 
@@ -954,22 +956,20 @@ describe("ContactsWorkspace",()=>{
     pressed(/Jane Doe/);
 
     // The list selection must move synchronously with each keypress, before
-    // the selected profile finishes loading into the editor. Navigation is now
-    // via the central command registry (contacts.next/previous),
-    // not window listeners (DESIGN: central command registry).
-    await act(async()=>{ runWorkspaceCommand("contacts.previous"); });
+    // the selected profile finishes loading into the editor.
+    fireEvent.keyDown(window,{key:"ArrowUp"});
     pressed(/Newer Person/);notPressed(/Jane Doe/);
     await screen.findByDisplayValue("Newer Person");
 
-    await act(async()=>{ runWorkspaceCommand("contacts.previous"); });
+    fireEvent.keyDown(window,{key:"ArrowUp"});
     pressed(/Favorite Person/);notPressed(/Newer Person/);
     await screen.findByDisplayValue("Favorite Person");
 
-    await act(async()=>{ runWorkspaceCommand("contacts.previous"); });
+    fireEvent.keyDown(window,{key:"ArrowUp"});
     pressed(/Favorite Person/);
     expect(screen.getByDisplayValue("Favorite Person")).toBeInTheDocument();
 
-    await act(async()=>{ runWorkspaceCommand("contacts.next"); });
+    fireEvent.keyDown(window,{key:"ArrowDown"});
     pressed(/Newer Person/);notPressed(/Favorite Person/);
     await screen.findByDisplayValue("Newer Person");
 
@@ -1461,12 +1461,13 @@ describe("ContactsWorkspace",()=>{
 
     it("moves between groups with arrow keys",async()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board,{...board,id:"group-family",name:"Family"}]);
+      installTestShortcuts({focusedPane:"contacts"});
       groupsView();
       await screen.findByRole("button",{name:/Board/,pressed:true});
-      await act(async()=>{ runWorkspaceCommand("contacts.next"); });
+      fireEvent.keyDown(window,{key:"ArrowDown"});
       expect(screen.getByRole("button",{name:/Family/})).toHaveAttribute("aria-pressed","true");
       expect(screen.getByRole("textbox",{name:"Group Name"})).toHaveValue("Family");
-      await act(async()=>{ runWorkspaceCommand("contacts.previous"); });
+      fireEvent.keyDown(window,{key:"ArrowUp"});
       expect(screen.getByRole("button",{name:/Board/})).toHaveAttribute("aria-pressed","true");
     });
 

@@ -240,6 +240,8 @@ export const commands: Command[] = [
   },
   { ...workspaceCommand("calendar.nextWeek", "Next Calendar Week", ["Tab", "="], "calendar"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "calendar" && workspaceCommandAvailable("calendar.nextWeek") },
   { ...workspaceCommand("calendar.previousWeek", "Previous Calendar Week", ["Shift+Tab", "-"], "calendar"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "calendar" && workspaceCommandAvailable("calendar.previousWeek") },
+  { ...workspaceCommand("calendarSidebar.nextDay", "Next Day in Schedule", ["="], "mail"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "mail" && workspaceCommandAvailable("calendarSidebar.nextDay") },
+  { ...workspaceCommand("calendarSidebar.previousDay", "Previous Day in Schedule", ["-"], "mail"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "mail" && workspaceCommandAvailable("calendarSidebar.previousDay") },
   workspaceCommand("contacts.new", "New Contact", ["Shift+n"], "contacts"),
   workspaceCommand("contacts.newGroup", "New Group", ["Shift+g"], "contacts"),
   workspaceCommand("contacts.save", "Save Contact", ["Mod+Enter"], "contacts", true),

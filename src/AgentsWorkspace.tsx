@@ -452,7 +452,7 @@ export function AgentsWorkspace({
                     type="button"
                     className="btn-icon btn-icon-sm assistant-rail-collapse"
                     aria-label={`Hide Assistants (${formatShortcut("\\")})`}
-                    title={`Hide Assistants (${formatShortcut("\\")})`}
+                    title={`Hide assistants (${formatShortcut("\\")})`}
                     onClick={collapse}
                   >
                     <PanelRightClose size={ICON_SIZE.sm} aria-hidden="true" />

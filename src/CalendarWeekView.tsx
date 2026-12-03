@@ -428,7 +428,7 @@ export function CalendarWeekView({
   useWorkspaceCommands({
     "calendar.nextWeek": () => { if (active) moveWeek(1); },
     "calendar.previousWeek": () => { if (active) moveWeek(-1); },
-  }, active && Boolean(active));
+  }, active);
 
   const snapshot=useRef<CalendarWorkspaceSnapshot | null>(null);
   snapshot.current={selected:selectedEvent,initialEvent,mode,navigationOpen};
@@ -444,8 +444,8 @@ export function CalendarWeekView({
             <button ref={navigationToggle} type="button" className="btn" aria-expanded={navigationOpen} aria-label={showsHiddenCount ? `Calendars, ${visibility.shown} of ${visibility.total} accounts shown` : undefined} onClick={() => setNavigationOpen((value) => !value)}><CalendarDays size={ICON_SIZE.sm} />Calendars{showsHiddenCount ? <span className="calendar-shown-count" aria-hidden="true">{visibility.shown}/{visibility.total}</span> : null}</button>
             <button type="button" className="btn" title={`Today (${formatShortcut("t")})`} aria-keyshortcuts="t" onClick={goToToday}>Today</button>
             <div className="calendar-week-nav">
-              <HoverTooltip title={`Previous ${mode === "week" || mode === "workweek" ? "week" : "range"} (${formatShortcut("-")})`} shortcut="-"><button type="button" className="btn-icon" aria-label={`Previous ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("-")})`} onClick={() => moveWeek(-1)}><ChevronLeft size={ICON_SIZE.lg} /></button></HoverTooltip>
-              <HoverTooltip title={`Next ${mode === "week" || mode === "workweek" ? "week" : "range"} (${formatShortcut("=")})`} shortcut="="><button type="button" className="btn-icon" aria-label={`Next ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("=")})`} onClick={() => moveWeek(1)}><ChevronRight size={ICON_SIZE.lg} /></button></HoverTooltip>
+              <HoverTooltip label={`Previous ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="-"><button type="button" className="btn-icon" aria-label={`Previous ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("-")})`} onClick={() => moveWeek(-1)}><ChevronLeft size={ICON_SIZE.lg} /></button></HoverTooltip>
+              <HoverTooltip label={`Next ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="="><button type="button" className="btn-icon" aria-label={`Next ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("=")})`} onClick={() => moveWeek(1)}><ChevronRight size={ICON_SIZE.lg} /></button></HoverTooltip>
             </div>
             <button type="button" className="btn" title={`New event (${formatShortcut("b")}, ${formatShortcut("Shift+n")})`} aria-keyshortcuts="b Shift+N" onClick={newEventAtAnchor}><Plus size={ICON_SIZE.md} />New Event…</button>
           </div>
@@ -522,7 +522,6 @@ export function CalendarWeekView({
         {selectedEvent ? <>
           <ContextSectionHeader title="Event details"
             actions={<>
-
               {preparation && isPreparable(selectedEvent) ? <button ref={prepareButton} type="button" className="btn-icon btn-icon-sm" aria-label="Prepare" title="Prepare" aria-pressed={preparingSelected}
                 onClick={() => preparation.onChange(preparingSelected ? null : preparationKey(selectedEvent))}><ClipboardList size={ICON_SIZE.sm} aria-hidden="true" /></button> : null}
               {sourceThreadId ? <button type="button" className="btn-icon btn-icon-sm" aria-label="Open Source Email" title="Open Source Email" onClick={() => onOpenThread(sourceThreadId)}><Mail size={ICON_SIZE.sm} aria-hidden="true" /></button> : null}

@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { ComposeContext, ReplyChecks } from "./ComposeContext";
 import { AvailabilitySection, PersonSummary } from "./RecipientSections";
 import { mailClient } from "./data/client";
-import { ICON_SIZE } from "./iconSizes";
 import { offersFindTimes, searchedRange, SLOTS_PER_DAY } from "./scheduling";
 import { saveAiProvider } from "./aiSettings";
 import type { Draft } from "./correspondence";

@@ -1,6 +1,5 @@
 import { changeEventDateTime, expectEventDateTime } from "./test/calendarEventFields";
 import { installTestShortcuts } from "./test/commandContext";
-import { runWorkspaceCommand } from "./workspaceCommands";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -413,13 +412,13 @@ describe("CalendarWeekView", () => {
   });
 
   it("navigates weeks with - and = and returns with Today", async () => {
+    installTestShortcuts({ focusedPane: "calendar", calendarWeekActive: true });
     renderWeek();
     await screen.findByText("Sun 20");
 
-    // Navigation is centralized via workspace commands (DESIGN: central command registry).
-    await act(async()=>{ runWorkspaceCommand("calendar.nextWeek"); });
+    fireEvent.keyDown(window, { key: "=" });
     await screen.findByText("Sun 27");
-    await act(async()=>{ runWorkspaceCommand("calendar.nextWeek"); });
+    fireEvent.keyDown(window, { key: "=" });
     await screen.findByText("Sun 4");
 
     fireEvent.click(screen.getByRole("button", { name: "Today" }));
@@ -440,15 +439,15 @@ describe("CalendarWeekView", () => {
   });
 
   it("navigates weeks with Tab and Shift+Tab unless a control has focus", async () => {
+    installTestShortcuts({ focusedPane: "calendar", calendarWeekActive: true });
     renderWeek();
     await screen.findByText("Sun 20");
 
-    // Centralized Tab navigation via workspace commands; focused controls keep native Tab (checked via central registry).
-    await act(async()=>{ runWorkspaceCommand("calendar.nextWeek"); });
+    fireEvent.keyDown(window, { key: "Tab" });
     await screen.findByText("Sun 27");
-    await act(async()=>{ runWorkspaceCommand("calendar.previousWeek"); });
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
     await screen.findByText("Sun 20");
-    await act(async()=>{ runWorkspaceCommand("calendar.previousWeek"); });
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
     await screen.findByText("Sun 13");
 
     const today = screen.getByRole("button", { name: "Today" });
@@ -480,6 +479,7 @@ describe("CalendarWeekView", () => {
   });
 
   it("ignores week navigation keys while typing in a field", async () => {
+    installTestShortcuts({ focusedPane: "calendar", calendarWeekActive: true });
     renderWeek();
     await screen.findByText("Sun 20");
     const input = document.createElement("input");

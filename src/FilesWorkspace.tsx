@@ -216,7 +216,7 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
               }} onDoubleClick={() => action(openFile(item))}>
               <span className="file-list-name"><AttachmentIcon filename={item.attachment.filename} mimeType={item.attachment.mimeType} size="sm" />{attachmentMeetingTitle(item) ? <><strong>{attachmentMeetingTitle(item)}</strong><span className="file-list-filename">({item.attachment.filename})</span></> : <strong>{item.attachment.filename}</strong>}</span>
               {item.note ? <span className="file-list-sender file-list-note"><NotebookText size={ICON_SIZE.xs} aria-label="In note" />{noteName(item)}</span>
-                : <span className="file-list-sender">{senderName(item)}{showAccount ? <small className="file-list-account">{item.accountId}</small> : null}</span>}
+                : <span className="file-list-sender" title={item.sender !== senderName(item) ? item.sender : undefined}>{senderName(item)}{showAccount ? <small className="file-list-account">{item.accountId}</small> : null}</span>}
               <time className="file-list-date" dateTime={item.sentAt}>{formatHistoryDate(item.sentAt)}</time>
               <span className="file-list-size">{formatAttachmentSize(item.attachment.size)}</span>
             </button>
