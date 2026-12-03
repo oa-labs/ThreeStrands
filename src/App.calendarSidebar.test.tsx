@@ -38,14 +38,15 @@ describe("the schedule sidebar in the app", () => {
         status: "connected",
       },
     ]);
+    const today = new Date();
     const listEvents = vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({
       events: [
         {
           id: "planning",
           accountId: "calendar@example.com",
           title: "Product planning",
-          start: "2026-09-18T10:00:00-07:00",
-          end: "2026-09-18T10:30:00-07:00",
+          start: new Date(today.getFullYear(), today.getMonth(), today.getDate(), 10).toISOString(),
+          end: new Date(today.getFullYear(), today.getMonth(), today.getDate(), 10, 30).toISOString(),
           allDay: false,
         },
       ],
