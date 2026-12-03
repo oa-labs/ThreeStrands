@@ -61,6 +61,7 @@ export function useGoogleOAuthClients(settingsOpen = true) {
   }, [settingsOpen, refresh]);
 
   useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
     let listening = true;
     let stop: (() => void) | undefined;
     void listen("google-oauth-clients-changed", () => {
