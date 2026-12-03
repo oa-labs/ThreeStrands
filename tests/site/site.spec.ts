@@ -398,6 +398,49 @@ test.describe("interactions", () => {
       await expect(page.locator(`.tour-step[data-step="${scene}"]`)).toHaveAttribute("data-active", "");
     }
   });
+
+  for (const { height, from, to } of [
+    { height: 620, from: "goals", to: "today" },
+    { height: 900, from: "find-times", to: "calendar-week" },
+  ]) {
+    test(`Space and Shift+Space land feature titles below the fixed navigation at ${height}px`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height });
+      await page.goto("./");
+      const start = page.locator(`[data-step="${from}"] .step-count`);
+      const next = page.locator(`[data-step="${to}"] .step-count`);
+      const top = (step: typeof start) => step.evaluate((element) => element.getBoundingClientRect().top);
+      await start.evaluate((element) => element.scrollIntoView({ block: "start", behavior: "instant" }));
+      const anchor = await top(start);
+      const nav = await page.locator("[data-nav]").boundingBox();
+      expect(anchor).toBeGreaterThan(nav!.y + nav!.height);
+
+      await page.keyboard.press("Space");
+      await expect.poll(async () => Math.abs(await top(next) - anchor)).toBeLessThanOrEqual(1);
+      await expect(page.locator(`[data-tour-frames] picture[data-scene="${to}"]`)).toHaveAttribute("data-active", "");
+
+      await page.keyboard.press("Shift+Space");
+      await expect.poll(async () => Math.abs(await top(start) - anchor)).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("Space pages through a tall feature before moving to the next one", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 620 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("./");
+    const feature = page.locator('[data-step="reply"] .step-count');
+    const next = page.locator('[data-step="tasks"] .step-count');
+    await feature.evaluate((element) => element.scrollIntoView({ block: "start" }));
+    const start = await page.evaluate(() => window.scrollY);
+
+    await page.keyboard.press("Space");
+    const after = await page.evaluate(() => window.scrollY);
+    expect(after).toBeGreaterThan(start);
+    expect(after - start).toBeLessThan(620 - 88);
+    expect((await next.boundingBox())!.y).toBeGreaterThan(88);
+
+    await page.keyboard.press("Shift+Space");
+    expect(await page.evaluate(() => window.scrollY)).toBe(start);
+  });
 });
 
 test.describe("without JavaScript", () => {

@@ -1,6 +1,42 @@
+/** Page through feature starts, with overlapping stops inside long features. */
+function initTourPaging(list: HTMLElement, tour: HTMLElement) {
+  const starts = [...list.querySelectorAll<HTMLElement>(".step-count")];
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== " " || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target instanceof Element && event.target.closest("button, input, select, textarea, summary, [contenteditable], [role='button']")) return;
+
+    const top = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
+    const pageDistance = window.innerHeight - top - 32;
+    if (pageDistance <= 0 || tour.getBoundingClientRect().top > top + 1 || list.getBoundingClientRect().bottom <= top) return;
+
+    const anchors = starts.map((start) => ({ start, offset: start.getBoundingClientRect().top - top }));
+    const previous = anchors.filter(({ offset }) => offset <= 1);
+    const next = anchors[previous.length];
+    let distance: number;
+    if (event.shiftKey) {
+      const target = previous.filter(({ offset }) => offset < -1).at(-1);
+      if (!target) return;
+      distance = Math.max(target.offset, -pageDistance);
+    } else {
+      const current = previous.at(-1)?.start.parentElement;
+      // The desktop layout adds empty space around each step. Page within a
+      // step only while it still has content below the viewport.
+      const lastVisible = current && [...current.children].reverse().find((child) => child.getClientRects().length > 0);
+      const atEnd = lastVisible && lastVisible.getBoundingClientRect().bottom <= window.innerHeight;
+      if (!next && atEnd) return;
+      distance = next && atEnd ? next.offset : Math.min(next?.offset ?? pageDistance, pageDistance);
+    }
+
+    event.preventDefault();
+    window.scrollBy({ top: distance });
+  });
+}
+
 /** Crossfades the sticky tour window to whichever step sits in the middle of the viewport. */
 export function initTour() {
   const list = document.querySelector<HTMLElement>("[data-tour-steps]");
+  const tour = list?.closest<HTMLElement>("#features");
+  if (list && tour) initTourPaging(list, tour);
   const frames = document.querySelector<HTMLElement>("[data-tour-frames]");
   const progress = document.querySelector<HTMLElement>("[data-tour-progress]");
   if (!list || !frames || !("IntersectionObserver" in window)) return;
