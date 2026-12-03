@@ -234,6 +234,7 @@ function ShortcutKeys({ shortcut }: { shortcut: string }) {
 
 export function Modal({
   backdropClassName,
+  beforeHeading,
   className,
   children,
   dismissible = true,
@@ -243,6 +244,7 @@ export function Modal({
   title,
 }: {
   backdropClassName?: string;
+  beforeHeading?: ReactNode;
   className?: string;
   children: ReactNode;
   /** When false, Escape, a backdrop click, and the header close button do
@@ -332,6 +334,7 @@ export function Modal({
         onKeyDown={trapFocus}
         onMouseDown={(event) => event.stopPropagation()}
       >
+        {beforeHeading}
         <header><h2>{title}</h2>{dismissible ? <button className="btn-icon" aria-label="Close" onClick={onClose}><X size={ICON_SIZE.lg} /></button> : null}</header>
         {children}
       </div>

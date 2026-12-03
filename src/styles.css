@@ -4562,6 +4562,31 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .add-to-note-option[aria-selected="true"] > span { font-weight: var(--weight-semibold); }
 .add-to-note-option[aria-disabled="true"] { cursor: default; opacity: var(--opacity-disabled); }
 .add-to-note-adding { display: grid; gap: var(--space-2); }
+.add-to-note-back { padding: var(--space-3) var(--dialog-inset) 0; }
+.add-to-note-back > .btn-link { display: inline-flex; align-items: center; gap: var(--space-1); }
+.add-to-note-draft-modal > header { padding-top: var(--space-1); }
+.add-to-note-draft-modal .modal-form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-local-front);
+  flex-wrap: wrap;
+  margin: 0 calc(var(--dialog-inset) * -1) calc(var(--space-4) * -1);
+  padding: var(--space-3) var(--dialog-inset);
+  border-top: 1px solid var(--border);
+  background: var(--raised);
+}
+.add-to-note-draft-status { display: inline-flex; align-items: center; gap: var(--space-2); margin-inline-end: auto; color: var(--muted); font-size: var(--text-secondary); }
+.add-to-note-draft-status:empty { position: absolute; }
+.add-to-note-save-options {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.add-to-note-save-options legend { padding: 0 var(--space-1); color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
 .add-to-note-draft-field { display: grid; gap: var(--space-1); min-width: 0; }
 .add-to-note-field-label { color: var(--muted); font-size: var(--text-meta); }
 .add-to-note-draft-field .note-editor-body {

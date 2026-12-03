@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Sparkles } from "lucide-react";
+import { ChevronLeft, LoaderCircle, Sparkles } from "lucide-react";
 import { AiCancelButton } from "./AiRequestControls";
 import { aiProviderLabel, readAiCustomEndpointId, readAiProvider, readAiRequestConfig } from "./aiSettings";
 import { emailNoteLinks, emailNoteMarkdown, MAX_DRAFT_LINKS_FOR_AI, MAX_EMAIL_NOTE_INSTRUCTION } from "./emailNoteDraft";
@@ -104,12 +104,15 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
   const [includeSource, setIncludeSource] = useState(false);
   const [existingDestination, setExistingDestination] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [draftCancelled, setDraftCancelled] = useState(false);
+  const progressRef = useRef<HTMLSpanElement>(null);
   const instructionRef = useRef<HTMLTextAreaElement>(null);
   const draftTitleRef = useRef<HTMLInputElement>(null);
   const links = useMemo(() => draftAi ? emailNoteLinks(message) : [], [draftAi, message]);
   const generate = async () => {
     if (!draftAi || !instruction.trim() || generating) return;
     setGenerating(true);
+    setDraftCancelled(false);
     setError(null);
     try {
       const { provider, model, endpoint, reasoning } = readAiRequestConfig("drafting a note from email", "emailNoteDraft");
@@ -124,7 +127,9 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
         body: emailNoteMarkdown(result.body, candidates.filter((_, index) => selectedLinks.has(index))),
       });
     } catch (reason) {
-      setError(errorMessage(reason));
+      const message = errorMessage(reason);
+      if (message === "AI request cancelled") setDraftCancelled(true);
+      else setError(message);
     } finally {
       setGenerating(false);
     }
@@ -132,8 +137,9 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
 
   const hasDraft = draft !== null;
   useEffect(() => {
-    if (!draftMode || generating) return;
-    if (hasDraft) draftTitleRef.current?.focus();
+    if (!draftMode) return;
+    if (generating) progressRef.current?.focus();
+    else if (hasDraft) draftTitleRef.current?.focus();
     else instructionRef.current?.focus();
   }, [draftMode, generating, hasDraft]);
 
@@ -258,28 +264,40 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
   const otherFiles = files.length - imageCount;
   const summary = [imageCount ? countText(imageCount, "image", "images") : "", otherFiles ? countText(otherFiles, "other file", "other files") : ""].filter(Boolean).join(" and ");
 
-  return <Modal title="Add to Note" className="add-to-note-modal" initialFocusRef={inputRef} dismissible={!generating && !saving} onClose={onClose}>
-    <form className="modal-form" onSubmit={(change) => { change.preventDefault(); void submit(); }}
-      onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); } }}>
-      {draftAi ? <div>
-        <button type="button" className="btn" disabled={saving || generating} onClick={() => {
-          setDraftMode(!draftMode);
+  const formAction = () => draftMode && !hasDraft ? generate() : submit();
+  const backToQuickCapture = () => {
+    setDraftMode(false);
+    setDraftCancelled(false);
+    setError(null);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  return <Modal title="Add to Note" className={draftMode ? "add-to-note-modal add-to-note-draft-modal" : "add-to-note-modal"}
+    initialFocusRef={inputRef} dismissible={!generating && !saving} onClose={onClose}
+    beforeHeading={draftMode ? <div className="add-to-note-back">
+      <button type="button" className="btn-link" aria-label="Back to Quick Capture" disabled={generating || saving} onClick={backToQuickCapture}>
+        <ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" />Quick Capture
+      </button>
+    </div> : null}>
+    <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void formAction(); }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          void formAction();
+        }
+      }}>
+      {draftAi && !draftMode ? <div>
+        <button type="button" className="btn" disabled={saving} onClick={() => {
+          setDraftMode(true);
           setError(null);
-          if (draftMode) requestAnimationFrame(() => inputRef.current?.focus());
-        }}>
-          {draftMode ? "Back to Quick Capture" : <><Sparkles size={ICON_SIZE.sm} aria-hidden="true" />Draft with AI</>}
-        </button>
+        }}><Sparkles size={ICON_SIZE.sm} aria-hidden="true" />Draft with AI</button>
       </div> : null}
       {draftMode ? <section className="add-to-note-adding" aria-label="Note draft">
         {!draft ? <>
-          <label htmlFor={`${listId}-instruction`}>What would you like to save?</label>
+          <label htmlFor={`${listId}-instruction`}>What should the draft include?</label>
           <textarea id={`${listId}-instruction`} ref={instructionRef} rows={3} maxLength={MAX_EMAIL_NOTE_INSTRUCTION}
             value={instruction} disabled={generating} onChange={(event) => setInstruction(event.target.value)} />
           <p id={`${listId}-disclosure`} className="modal-form-hint">Sends this message’s text, link labels, and your instruction to {aiProviderLabel(readAiProvider(), readAiCustomEndpointId())}.</p>
-          <button type="button" className="btn" aria-describedby={`${listId}-disclosure`} disabled={generating || !instruction.trim()} onClick={() => void generate()}>
-            {generating ? "Drafting…" : "Generate Draft"}
-          </button>
-          {generating ? <AiCancelButton command="ai_draft_email_note" owner={message.id} /> : null}
         </> : <>
           {!existingDestination ? <label>Title
             <input ref={draftTitleRef} value={draft.title} disabled={saving} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
@@ -287,18 +305,23 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
           <div className="add-to-note-draft-field">
             <span className="add-to-note-field-label">Note text</span>
             <NoteEditor noteKey={listId} label="Note text" mode="hide" value={draft.body} readOnly={saving}
-              onChange={(body) => setDraft({ ...draft, body })} onLeave={saving ? () => {} : onClose} />
+              onChange={(body) => setDraft((current) => current && { ...current, body })}
+              onLeave={() => { if (!saving) onClose(); }} />
           </div>
-          <label className="modal-form-check"><input type="checkbox" checked={includeSource} disabled={saving} onChange={(event) => setIncludeSource(event.target.checked)} />Include conversation link</label>
-          <label className="modal-form-check"><input type="checkbox" checked={existingDestination} disabled={saving} onChange={(event) => {
-            setExistingDestination(event.target.checked);
-            setUserPick(null);
-            setQuery("");
-            setHighlighted(0);
-          }} />Add to an existing note</label>
           {problem ? <p className="form-error" role="alert">{problem}</p> : null}
         </>}
       </section> : null}
+      {draftMode && draft ? <fieldset className="add-to-note-save-options">
+        <legend>Save options</legend>
+        <label className="modal-form-check"><input type="checkbox" checked={includeSource} disabled={saving}
+          onChange={(event) => setIncludeSource(event.target.checked)} />Include conversation link</label>
+        <label className="modal-form-check"><input type="checkbox" checked={existingDestination} disabled={saving} onChange={(event) => {
+          setExistingDestination(event.target.checked);
+          setUserPick(null);
+          setQuery("");
+          setHighlighted(0);
+        }} />Add to an existing note</label>
+      </fieldset> : null}
       {(!draftMode || (draft && existingDestination)) ? <div className="add-to-note-picker">
         <label htmlFor={`${listId}-input`}>Note</label>
         <input {...SEARCH_INPUT_ATTRIBUTES} id={`${listId}-input`} ref={inputRef} role="combobox" aria-expanded="true" aria-controls={listId} aria-autocomplete="list"
@@ -331,7 +354,10 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
         {problem ? <p className="form-error" role="alert">{problem}</p> : null}
       </section> : null}
 
-      {(!draftMode || draft) && (files.length || webImages) ? <fieldset className="add-to-note-files">
+      {(!draftMode || draft) && webImages > 0 && files.length === 0
+        ? <p className="modal-form-hint">{countText(webImages, "Web image", "Web images")} left out.</p>
+        : null}
+      {(!draftMode || draft) && files.length > 0 ? <fieldset className="add-to-note-files">
         <legend>Files</legend>
         {summary ? <p className="modal-form-hint">{summary} from this message</p> : null}
         {files.map((file) => <label key={file.id} className="modal-form-check">
@@ -345,8 +371,17 @@ export function AddToNoteDialog({ draftAi = false, thread, message, quote: selec
 
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       <div className="modal-form-actions">
-        <button type="button" className="btn" onClick={onClose} disabled={saving || generating}>Cancel</button>
-        <button type="submit" className="btn btn-primary" disabled={!canSubmit}>{draftMode ? (saving ? "Saving…" : "Save Note") : (saving ? "Adding…" : "Add to Note")}</button>
+        {draftMode && !hasDraft ? <span ref={progressRef} role="status" tabIndex={-1} className="add-to-note-draft-status">
+          {generating ? <><LoaderCircle className="spin" size={ICON_SIZE.sm} aria-hidden="true" />Drafting your note…</>
+            : draftCancelled ? "Drafting stopped." : null}
+        </span> : null}
+        {generating ? <AiCancelButton command="ai_draft_email_note" owner={message.id} label="Stop Drafting" />
+          : <>
+            <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
+            {draftMode && !hasDraft
+              ? <button type="submit" className="btn btn-primary" aria-describedby={`${listId}-disclosure`} disabled={!instruction.trim()}>Generate Draft</button>
+              : <button type="submit" className="btn btn-primary" disabled={!canSubmit}>{draftMode ? (saving ? "Saving…" : "Save Note") : (saving ? "Adding…" : "Add to Note")}</button>}
+          </>}
       </div>
     </form>
   </Modal>;
