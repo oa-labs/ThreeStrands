@@ -983,7 +983,7 @@ impl RecordingRuntime {
     }
 
     fn refuse_unsupported(&self) -> Result<(), String> {
-        if self.supported && cfg!(target_os = "macos") {
+        if self.supported {
             Ok(())
         } else {
             Err(UNSUPPORTED_TRANSCRIPTION.into())
@@ -1619,7 +1619,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_platform_refuses_to_record_and_never_hides_the_window() {
+    fn an_unsupported_platform_refuses_recording_and_transcription_and_keeps_the_window() {
         let database = Arc::new(Database::open_memory());
         database
             .set_recording_settings(&RecordingSettings {
@@ -1648,6 +1648,14 @@ mod tests {
         assert_eq!(
             runtime.start(None, "Sync").unwrap_err(),
             "Recording meetings isn't available on this platform yet."
+        );
+        assert_eq!(
+            runtime.transcribe_recording("missing").unwrap_err(),
+            UNSUPPORTED_TRANSCRIPTION
+        );
+        assert_eq!(
+            runtime.transcription_models().unwrap_err(),
+            UNSUPPORTED_TRANSCRIPTION
         );
         assert!(!runtime.hide_on_close());
     }
