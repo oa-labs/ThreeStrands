@@ -31,6 +31,7 @@ fn a_slow_hold_is_logged_with_the_callers_location() {
         .iter()
         .find(|line| line.contains("writer connection held for"))
         .unwrap_or_else(|| panic!("no hold warning in {lines:?}"));
+    let line = line.replace('\\', "/");
     assert!(line.contains("db/tests/lock_diagnostics.rs"), "{line}");
     assert!(!line.contains("src/db.rs"), "{line}");
 }
@@ -71,6 +72,7 @@ fn a_slow_wait_is_logged_for_the_waiting_caller() {
         .iter()
         .find(|line| line.contains("writer lock wait of"))
         .unwrap_or_else(|| panic!("no wait warning in {lines:?}"));
+    let line = line.replace('\\', "/");
     assert!(line.contains("db/tests/lock_diagnostics.rs"), "{line}");
 }
 
