@@ -16,7 +16,8 @@ this section.
   feature's changelog entry.
 - **Worker (`muse`):** Implements one bead (feature code, boilerplate,
   migrations, unit tests) in the worktree it was started in. A worker does not
-  create worktrees, merge branches, or write changelog entries.
+  create worktrees, merge branches, write changelog entries, or update Beads
+  (see **Muse workers run sandboxed**).
 
 ### Task Tracking (`bd` / Beads)
 - Track all multi-step features in Beads (`bd`). Never use interactive commands like `bd edit`.
@@ -24,14 +25,33 @@ this section.
   1. Create an epic for the feature: `bd create "<Feature title>" -t epic -p 1 --json`
   2. Create atomic subtasks (1–3 files each) with acceptance criteria: `bd create "<Subtask>" --parent <epic-id> --json`
   3. Wire dependencies so blocked tasks stay out of the queue: `bd dep add <blocked-id> <blocker-id>`
+  4. Put the design contract in the epic's description: the goal, decisions the
+     developer has made, data and wire formats, names, dependencies, test
+     expectations, and workflow constraints. Each subtask names the files it
+     owns and its acceptance check, and tells the worker to read the epic with
+     `bd show <epic-id>`. Record corrections as bead notes
+     (`bd update <id> --append-notes`), not by re-briefing in the prompt.
+  5. State anything that changes (the next migration number, a protocol or
+     schema version, a count) as an instruction to look it up, such as "use the
+     next free migration number", never as a literal. A worker that finds a
+     literal in a bead that doesn't match the code follows the code and says so.
+  6. Each subtask branch must leave the workspace building with its tests
+     passing. If a subtask removes or changes an API, keep the old one until the
+     subtask that moves its callers lands. Otherwise the bead names which crate
+     stays broken and which later bead owns the fix, and a green run elsewhere
+     is not evidence for the broken crate.
+  7. If a subtask adds a crate or package, follow **Dependencies** before
+     dispatching it.
 - **Execute (Worker or Orchestrator):**
   1. Check unblocked tasks: `bd ready --json`
-  2. Claim a task before touching files: `bd update <id> --claim`
+  2. Claim a task before touching files: `bd update <id> --claim`. A Muse
+     worker can't write Beads, so the orchestrator claims for it.
   3. If a blocker or side-bug is discovered, log it instead of expanding scope: `bd create "<Issue>" -t bug --deps discovered-from:<id> --json`
   4. Commit the work on the task's branch, then record a concise summary of
      changes and test results: `bd update <id> --append-notes "<summary>"`.
      A worker leaves the bead open; the orchestrator closes it after review
-     with `bd close <id> --reason "<summary>"`.
+     with `bd close <id> --reason "<summary>"`. A Muse worker puts that summary
+     in its final message instead, and the orchestrator records it.
 
 ### Delegation & Review Loop (Orchestrator)
 - **Skip delegation** for changes under ~50 lines or tightly coupled core refactors—implement directly.
@@ -42,15 +62,42 @@ this section.
   2. For each subtask, create a worktree on a branch from the feature branch:
      `git worktree add ../dispatch-worktrees/<id> -b <id> <feature-branch>`.
      Branch names contain no `/`, since changelog files are named after them.
-  3. Invoke Muse headless inside that worktree:
-     `muse exec --trust-workspace --disable-approval "Claim bead <id>, implement it in this worktree, run the relevant tests, commit, and add a summary note to the bead."`
+     Use absolute paths in later commands: `../dispatch-worktrees/...` resolves
+     differently from the primary checkout and from a worktree.
+  3. Claim the bead for the worker (`bd update <id> --claim`), then invoke Muse
+     headless inside that worktree:
+     `muse exec --trust-workspace --disable-approval "Implement bead <id> in this worktree: read the design with bd show <epic-id> and bd show <id>, run the relevant tests, commit, and put your summary in your final message."`
   4. Review `git -C ../dispatch-worktrees/<id> diff <feature-branch>` and run
-     the relevant tests yourself.
+     the relevant tests yourself. Run the full suites in the VM before you
+     accept the branch (see **Muse workers run sandboxed**), and record the
+     worker's summary as a bead note.
   5. Fix any architectural or edge-case issues, merge `<id>` into the feature
-     branch from the feature's worktree, close the bead, and remove the
-     subtask worktree and branch.
+     branch from the feature's worktree, and close the bead. Subtask
+     worktrees and branches are never landed: check
+     `git merge-base --is-ancestor <id> <feature-branch>`, then
+     `git worktree remove` the worktree and `git branch -D <id>` (`-d`
+     refuses, because the merge is not in `master`). A worker must not report
+     a subtask branch as waiting to land.
   6. Add the feature's single changelog entry, then hand over the feature
      branch as **Working tree** and **In the tart VM** describe.
+
+### Muse workers run sandboxed
+
+Muse runs inside an OS sandbox that can write only its worktree, `/tmp`, and
+`$TMPDIR`, and has no loopback sockets. So:
+- A worker builds with `CARGO_TARGET_DIR=/tmp/cargo-target` (one shared
+  directory, not one per worktree) and `CARGO_INCREMENTAL=0`. This replaces the
+  shared-target rule in **In the tart VM** for workers only. The VM's hourly
+  cargo-target trim job clears this directory past its size limit.
+- A worker can't write the Beads database, which lives in the primary checkout.
+  It puts its summary in its final message and the orchestrator records it.
+- A worker's test failure that is `PermissionDenied` at a socket bind is a
+  sandbox artifact, not a regression. The orchestrator runs the full suites in
+  the VM before accepting a branch.
+- Don't widen the sandbox to get around this. `--workspace` on a parent
+  directory or `--disable-sandbox` would expose the primary checkout and
+  `~/Source/.host`, the VM's origin, and `--sandbox-network enabled` opens all
+  network access, not just loopback.
 
 ## Working tree
 
@@ -94,7 +141,9 @@ the VM. So, in the VM, these rules replace the merge and cleanup rules above:
   `tart-vm mac land <branch>` on the host. Pushing is disabled in the VM, so
   don't try it.
 - Leave the worktree and branch in place once the work is ready; `land` removes
-  them. Remove them yourself only when the developer drops the work.
+  them. Remove them yourself only when the developer drops the work. This is
+  about the feature branch: a subtask branch is merged into it and removed, as
+  **Delegation & Review Loop** describes.
 - Don't rebase or merge just because the branch is behind `origin/master`;
   `land` merges branches that don't conflict.
 - Run cargo from a worktree with
@@ -102,7 +151,8 @@ the VM. So, in the VM, these rules replace the merge and cleanup rules above:
   `CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=env` for `cargo test` in
   `src-tauri`. A per-worktree target dir or incremental cache fills the VM's
   disk, and the repository's signing runner can't sign in the VM. Set these on
-  the command line only; don't change `.cargo/config.toml`.
+  the command line only; don't change `.cargo/config.toml`. Sandboxed Muse
+  workers are the exception; see **Muse workers run sandboxed**.
 - `land` refuses a branch with untracked files. If you symlinked `node_modules`
   into a worktree to run tests, remove the symlink before handing the branch
   over (`git status --short` should be clean).
@@ -205,6 +255,11 @@ an agent. The same goes for a crate that is too new: never add an exclusion to
 `supply-chain-release-age.json` or downgrade the crate. Report the crate and
 version and let the developer decide.
 
+When a decomposition adds a crate or package, the orchestrator adds it in the
+feature worktree and runs `pnpm supply-chain` before dispatching the subtask,
+and asks the developer about any unvetted crate then, not at handoff. Workers
+still never add exemptions.
+
 ## Settings transfer compatibility
 
 Treat the encrypted settings export as a persistent, cross-version format. Do not remove a field, add a required field, or change a field's meaning under the existing format version without a backward-compatible default or migration. If compatibility cannot be preserved, bump the format version intentionally and keep support for importing earlier versions. Every transfer schema change must include regression coverage for exports produced by the preceding schema.
@@ -221,6 +276,15 @@ ThreeStrands renders untrusted sender HTML inside a sandboxed, CSP-scoped iframe
 - Quote folding must use semantic, conservative evidence. Provider-specific selectors are prohibited in production quote detection; uncertain quoted content stays visible.
 - Any remote image or background URL must remain behind the existing native proxy and blocked-source flow. Do not admit CSS URLs through a new path.
 - Rendering changes require security-negative tests and visual or fixture-based regression coverage. If a provider-specific exception appears unavoidable, stop and document the invariant and review need instead of adding it silently.
+
+## Handling outside data
+
+Never `panic!`, `unwrap`, `expect`, `assert!`, or index unchecked on data that
+came from the wire, a connector, another device, an enrollment request, a file
+the user opened, or any source this device doesn't control. Return an error, or
+`None` when callers can't tell the reasons apart, and test the refusal at the
+boundary. Reject an invalid key, length, or format where it enters, not where
+it is first used.
 
 ## Application versioning
 
