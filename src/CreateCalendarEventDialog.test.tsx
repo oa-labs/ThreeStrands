@@ -36,7 +36,11 @@ describe("EditCalendarEventDialog", () => {
     fireEvent.change(zone, { target: { value: "America/Los_Angeles" } });
     expectEventDateTime(screen, "Starts", "2026-11-11T17:00");
     expectEventDateTime(screen, "Ends", "2026-11-11T18:30");
-    fireEvent.change(zone, { target: { value: "Asia/Calcutta" } });
+    // Intl may expose either IANA spelling, depending on the runtime's time zone data.
+    const indiaZone = within(zone).getAllByRole<HTMLOptionElement>("option")
+      .find((option) => option.value === "Asia/Kolkata" || option.value === "Asia/Calcutta");
+    expect(indiaZone).toBeDefined();
+    fireEvent.change(zone, { target: { value: indiaZone!.value } });
     expectEventDateTime(screen, "Starts", "2026-11-12T06:30");
     fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "8:50am" } });
     expectEventDateTime(screen, "Ends", "2026-11-12T10:20");

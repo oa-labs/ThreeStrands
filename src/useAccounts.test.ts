@@ -240,10 +240,13 @@ it("asks the app to prioritize the visible account at launch and whenever it cha
 });
 
 it("keeps working when prioritizing the account fails", async () => {
-  vi.spyOn(mailClient, "prioritizeAccount").mockRejectedValue(new Error("not connected"));
-  saveSelectedAccountId("work@example.com");
+  const [account] = await mailClient.listAccounts();
+  const email = "work@example.com";
+  vi.spyOn(mailClient, "listAccounts").mockResolvedValue([{ ...account!, email, onThisDevice: true }]);
+  const prioritize = vi.spyOn(mailClient, "prioritizeAccount").mockRejectedValue(new Error("not connected"));
+  saveSelectedAccountId(email);
   const { result } = renderHook(() => useAccounts(false));
-  await waitFor(() => expect(mailClient.prioritizeAccount).toHaveBeenCalled());
-  expect(result.current.activeAccountId).toBe("work@example.com");
-  saveSelectedAccountId(null);
+  await waitFor(() => expect(result.current.accountsLoaded).toBe(true));
+  expect(prioritize).toHaveBeenCalledWith(email);
+  expect(result.current.activeAccountId).toBe(email);
 });

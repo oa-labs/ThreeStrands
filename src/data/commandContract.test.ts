@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -53,7 +53,7 @@ function invokedCommands(files: string[], extra: Record<string, string> = {}) {
   const names = new Map<string, string>();
   const dynamic: string[] = [];
   for (const file of files) {
-    const rel = file.slice(root.length + 1);
+    const rel = relative(root, file).split(sep).join("/");
     const text = stripComments(readFileSync(file, "utf8"));
     const pattern = invokers(["invoke", "invokeWithPolicy", "invokeAi", extra[rel] ?? ""].filter(Boolean).join("|"));
     for (const match of text.matchAll(pattern)) {
