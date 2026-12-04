@@ -2,12 +2,12 @@
 title: AI Assistance
 nav: AI Assistance
 summary: Optional summaries, suggestions, thread chat, reply drafts, draft review, meeting agendas, and Inbox Assistants, using your own provider and API key. Requests need your action unless you opt into Automatic Briefs or scheduled assistants.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## How It Works {#how-it-works}
 
-AI is off until you choose a provider. After that, ThreeStrands sends content only when you click a button marked with the sparkle icon (or run an assistant), unless you turn on **Automatic Briefs** or schedule an **Inbox Assistant**. It sends directly from your computer to the provider you choose, using your own API key. There is no ThreeStrands server in between.
+ThreeStrands’ built-in AI features use the provider you configure. ThreeStrands sends content when you click a button marked with the sparkle icon or run an Inbox Assistant. If you turn on **Automatic Briefs** or schedule an **Inbox Assistant**, those requests can run automatically. Requests go directly from your computer to the provider you choose, using your own API key.
 
 ## Set Up a Provider {#set-up-a-provider}
 
@@ -91,3 +91,9 @@ Requests go directly to the provider you choose. Its API billing, model access, 
 ## Inbox Assistants {#inbox-assistants}
 
 Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause **Stale Reads Summarizer**, **Expired & Already-Handled Sweeper**, **Aging Reply Drafter**, **Sender Hygiene Advisor**, and **Stale Reads Digest**. Assistants use the provider configured in **Settings → AI Provider** (completed-task checks in the sweeper, all of Sender Hygiene, and the digest's preview-text mode run locally without AI) and prepare proposals for your review without archiving or sending automatically. See [Inbox Assistants](inbox-assistants.html) for full controls and actions.
+
+## Connected Assistants {#connected-assistants}
+
+Connect an assistant on this computer, such as Claude Desktop, Claude Code, Cursor, or VS Code, in **Settings → Connected Assistants**. Turn on **Allow AI assistants on this computer to use ThreeStrands**. The setting is off by default. Under **Set Up a Client**, choose **Add to Claude Desktop** if available, or copy the configuration for your assistant. When the assistant first connects, review its request in ThreeStrands before granting access.
+
+Use **Access Level** to choose what assistants can do, **Mail Accounts** to choose which accounts they can see, and **What Assistants Can See** to control access to Calendar, Tasks, Notes, and Contacts. Notes marked **Exclude from AI** stay hidden. ThreeStrands asks you to approve each email or invitation an assistant wants to send. In **Connected Clients**, use **Disconnect** to close an assistant’s current sessions or **Forget** to require a fresh approval the next time it connects.
