@@ -1515,6 +1515,7 @@ div.message-body-plain { color: var(--body-text); font-size: var(--text-reading)
 .slot-day-event-interactive { padding: 0; }
 .slot-day-event-button { display: grid; gap: var(--space-0-5); min-width: 0; width: 100%; padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-xs); color: inherit; background: transparent; font: inherit; text-align: start; cursor: pointer; }
 .slot-day-event-button:hover { background: var(--hover); }
+.slot-day-event-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-2) var(--space-1); }
 .slot-day-title { font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .slot-day-meta { overflow: hidden; color: var(--secondary); font-size: var(--text-meta); text-overflow: ellipsis; white-space: nowrap; }
 .slot-day-meta-with-response { display: flex; }

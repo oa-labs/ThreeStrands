@@ -68,6 +68,58 @@ describe("InvitationDay", () => {
     expect(listScheduleEvents).toHaveBeenCalledTimes(1);
   });
 
+  const location = "https://meet.example.com/rooms/quartz";
+  const workshopInvitation = invitation({ title: "Coastal Mapping with Avery Kim", location });
+  const workshop = scheduled("workshop", at(14), at(15), {
+    uid: "workshop-copy@example.com", title: "Coastal Mapping Workshop", location,
+  });
+
+  it("lets the user confirm or reject an invitation match while keeping other conflicts visible", async () => {
+    const { onOpenEvent } = renderDay([workshop,
+      scheduled("other", at(14, 30), at(15, 30), { location }),
+    ], workshopInvitation);
+    const section = within(await screen.findByRole("region", { name: "Your calendar that day" }));
+    const card = section.getByRole("button", { name: /Coastal Mapping Workshop/ });
+    expect(card).toHaveTextContent("Same meeting?");
+    expect(section.getByText("Overlaps 1 event")).toBeInTheDocument();
+    expect(section.getByRole("button", { name: /Event other/ })).toHaveTextContent("Conflicts with this time");
+    fireEvent.click(card);
+    expect(onOpenEvent).toHaveBeenCalledWith(workshop);
+
+    fireEvent.click(section.getByRole("button", { name: "Same Meeting" }));
+    expect(card).toHaveTextContent("Already on your calendar");
+    expect(section.queryByText("This time")).not.toBeInTheDocument();
+    expect(section.getByText("Overlaps 1 event")).toBeInTheDocument();
+
+    fireEvent.click(section.getByRole("button", { name: "Undo" }));
+    expect(card).toHaveTextContent("Same meeting?");
+    fireEvent.click(section.getByRole("button", { name: "Different Meeting" }));
+    expect(card).toHaveTextContent("Conflicts with this time");
+    expect(section.getByText("Overlaps 2 events")).toBeInTheDocument();
+    expect(section.getByRole("button", { name: "Undo" })).toHaveFocus();
+  });
+
+  it("shows a possible match without calling the time free, and still shows the event after confirmation", async () => {
+    renderDay([workshop], workshopInvitation);
+    const section = within(await screen.findByRole("region", { name: "Your calendar that day" }));
+    expect(section.getByText("Possible match")).toBeInTheDocument();
+    expect(section.queryByText(/^Free /)).not.toBeInTheDocument();
+
+    fireEvent.click(section.getByRole("button", { name: "Same Meeting" }));
+    expect(section.getByRole("button", { name: /Coastal Mapping Workshop/ })).toHaveTextContent("Already on your calendar");
+    expect(section.queryByText("Nothing else on your calendar that day.")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [scheduled("briefing", at(14), at(15), { title: "Coastal Mapping Briefing", location })],
+    [{ ...workshop, id: "own-copy", uid: workshopInvitation.uid }],
+  ])("preserves a conflict when there are multiple plausible events or a known UID match", async (other) => {
+    renderDay([workshop, other], workshopInvitation);
+    const section = within(await screen.findByRole("region", { name: "Your calendar that day" }));
+    expect(section.getByRole("button", { name: /Coastal Mapping Workshop/ })).toHaveTextContent("Conflicts with this time");
+    expect(section.queryByRole("button", { name: "Same Meeting" })).not.toBeInTheDocument();
+  });
+
   it("uses calendar colors and keeps locations and response status on the event cards", async () => {
     saveCalendarColors({ "you@example.com": { work: "sky", home: "green" } });
     const location = "Room 210 Wexford, a long location that stays available in full on hover";

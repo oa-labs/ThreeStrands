@@ -298,12 +298,15 @@ it("shows what else is on an invitation's day in the context, and opens the sche
   mockConnectedCalendar("calendar@example.com", "2026-10-01T00:00:00Z")
   const day = new Date(2030, 0, 8);
   const at = (hour: number) => new Date(2030, 0, 8, hour).toISOString();
+  const location = "https://meet.example.com/rooms/quartz";
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [
     { id: "board", accountId: "calendar@example.com", title: "Board meeting", allDay: false, start: at(14), end: at(15) },
+    { id: "workshop", uid: "brief-workshop@example.com", accountId: "calendar@example.com", title: "Coastal Mapping Workshop",
+      sourceMessageId: "earlier-announcement", allDay: false, location, start: at(14), end: at(16) },
   ], errors: [] });
-  vi.spyOn(mailClient, "previewCalendarAttachment").mockResolvedValue({ events: [{ uid: "summit@example.com", title: "Summit",
+  vi.spyOn(mailClient, "previewCalendarAttachment").mockResolvedValue({ events: [{ uid: "registration@example.com", title: "Coastal Mapping with Avery Kim",
     start: at(14), end: at(16), allDay: false, timeZone: null,
-    location: null, description: null, organizer: "Taylor", attendeeCount: 3, recurring: false, status: "CONFIRMED" }], truncated: false });
+    location, description: null, organizer: "Taylor", attendeeCount: 3, recurring: false, status: "CONFIRMED" }], truncated: false });
   vi.spyOn(mailClient, "findCalendarInvitation").mockResolvedValue(null);
   render(<App />);
   await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
@@ -311,6 +314,9 @@ it("shows what else is on an invitation's day in the context, and opens the sche
 
   const thatDay = await within(panel).findByRole("region", { name: "Your calendar that day" });
   expect(await within(thatDay).findByRole("button", { name: /Board meeting/ })).toHaveTextContent("Conflicts with this time");
+  expect(within(thatDay).getByRole("button", { name: /Coastal Mapping Workshop/ })).toHaveTextContent("Same meeting?");
+  fireEvent.click(within(thatDay).getByRole("button", { name: "Same Meeting" }));
+  expect(within(thatDay).getByRole("button", { name: /Coastal Mapping Workshop/ })).toHaveTextContent("Already on your calendar");
 
   fireEvent.keyDown(window, { key: "t" });
   const schedule = await screen.findByRole("complementary", { name: "Schedule" });

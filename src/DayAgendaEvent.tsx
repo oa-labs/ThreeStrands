@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { calendarColorStyle, useCalendarColors } from "./calendarColors";
 import { responseLabel } from "./calendarResponse";
 import type { ScheduleEvent } from "./domain";
@@ -7,13 +8,14 @@ export function formatAgendaSpan(start: string, end: string, timeZone: string): 
 }
 
 /** The same calendar-colored event card in a slot preview or a whole day's agenda. */
-export function DayAgendaEvent({ event, timeZone, detail, conflict = false, showResponse = false, onOpenEvent }: {
+export function DayAgendaEvent({ event, timeZone, detail, conflict = false, showResponse = false, onOpenEvent, actions }: {
   event: ScheduleEvent;
   timeZone: string;
   detail?: string;
   conflict?: boolean;
   showResponse?: boolean;
   onOpenEvent?(event: ScheduleEvent): void;
+  actions?: ReactNode;
 }) {
   const colors = useCalendarColors();
   const response = showResponse ? responseLabel(event) : null;
@@ -27,5 +29,6 @@ export function DayAgendaEvent({ event, timeZone, detail, conflict = false, show
   </>;
   return <li className={`slot-day-row slot-day-event${onOpenEvent ? " slot-day-event-interactive" : ""}`} style={calendarColorStyle(colors, event.accountId, event.calendarId)}>
     {onOpenEvent ? <button type="button" className="slot-day-event-button" onClick={() => onOpenEvent(event)}>{content}</button> : content}
+    {actions ? <div className="slot-day-event-actions">{actions}</div> : null}
   </li>;
 }

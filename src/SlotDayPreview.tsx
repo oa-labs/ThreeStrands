@@ -1,7 +1,7 @@
 // The day around an offered time, so the user can judge the breaks and
 // places on either side before offering it.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { mailClient } from "./data/client";
 import type { AvailabilityCandidate, ScheduleEvent } from "./domain";
 import { isDeclined, mergeCalendarCopies } from "./agendaEvents";
@@ -13,6 +13,7 @@ import { errorMessage } from "./errors";
 import { TIGHT_BREAK_MINUTES } from "./scheduling";
 
 type Slot = Pick<AvailabilityCandidate, "start" | "end">;
+export type InvitationMatchDecision = "same" | "different" | null;
 
 /**
  * What a calendar check already knows about a slot. `conflicts` are the busy
@@ -23,7 +24,8 @@ type Slot = Pick<AvailabilityCandidate, "start" | "end">;
  */
 export type SlotContext = {
   conflicts?: readonly Slot[];
-  matched?: { kind: "same" | "maybe"; event: ScheduleEvent } | null;
+  matched?: { kind: "same" | "maybe"; event: ScheduleEvent }
+    | { kind: "invitation"; event: ScheduleEvent; decision: InvitationMatchDecision } | null;
 };
 
 const spans = (left: Slot, right: Slot) => Date.parse(left.start) < Date.parse(right.end) && Date.parse(left.end) > Date.parse(right.start);
@@ -83,7 +85,7 @@ function breakText(minutes: number, other: string, side: "before" | "after"): st
 }
 
 /** How an event shown beside a slot overlaps it, if it does. */
-type Overlap = "none" | "conflict" | "maybe" | "free";
+type Overlap = "none" | "conflict" | "maybe" | "free" | "invitation" | "confirmed";
 
 type Row =
   | { kind: "event"; event: ScheduleEvent; overlap: Overlap }
@@ -111,7 +113,11 @@ export function slotNeighborhood(events: readonly ScheduleEvent[], slot: Slot, f
   const after = timed.find((event) => Date.parse(event.start) >= end) ?? null;
   const overlap = (event: ScheduleEvent): Overlap => {
     if (!overlapping.includes(event)) return "none";
-    if (matched && sameEvent(event, matched.event)) return "maybe";
+    if (matched?.kind === "invitation") {
+      if (event === matched.event && matched.decision !== "different") {
+        return matched.decision === "same" ? "confirmed" : "invitation";
+      }
+    } else if (matched && sameEvent(event, matched.event)) return "maybe";
     return conflicts.some((busy) => spans(event, busy) && spans(busy, slot)) ? "conflict" : "free";
   };
   const near = new Set([before, ...overlapping, after].filter(Boolean));
@@ -125,7 +131,7 @@ export function slotNeighborhood(events: readonly ScheduleEvent[], slot: Slot, f
     const minutes = Math.round((start - Date.parse(before.end)) / 60_000);
     rows.push({ kind: "break", minutes, text: breakText(minutes, before.title, "before") });
   }
-  rows.push({ kind: "proposed" });
+  if (matched?.kind !== "invitation" || matched.decision !== "same") rows.push({ kind: "proposed" });
   if (after) {
     const minutes = Math.round((Date.parse(after.start) - end) / 60_000);
     rows.push({ kind: "break", minutes, text: breakText(minutes, after.title, "after") });
@@ -139,6 +145,8 @@ type LoadState = { phase: "loading" } | { phase: "ready"; events: readonly Sched
 const OVERLAP_TEXT: Record<Exclude<Overlap, "none">, string> = {
   conflict: "Conflicts with this time",
   maybe: "May already be this meeting",
+  invitation: "Same meeting?",
+  confirmed: "Already on your calendar",
   free: "Overlaps, but doesn’t block this time",
 };
 
@@ -148,13 +156,14 @@ const OVERLAP_TEXT: Record<Exclude<Overlap, "none">, string> = {
  * AI provider never sees it. A caller that has just read the day passes
  * `events` so it is not read twice.
  */
-export function SlotDayPreview({ id, slot, timeZone, events: given, context, onOpenEvent, showResponses = false }: {
+export function SlotDayPreview({ id, slot, timeZone, events: given, context, onOpenEvent, onInvitationMatchDecision, showResponses = false }: {
   id: string;
   slot: Slot;
   timeZone: string;
   events?: readonly ScheduleEvent[] | null;
   context?: SlotContext;
   onOpenEvent?(event: ScheduleEvent): void;
+  onInvitationMatchDecision?(decision: InvitationMatchDecision): void;
   showResponses?: boolean;
 }) {
   const [loaded, setState] = useState<LoadState>(() => {
@@ -162,6 +171,7 @@ export function SlotDayPreview({ id, slot, timeZone, events: given, context, onO
     return cached ? { phase: "ready", events: cached } : { phase: "loading" };
   });
   const state: LoadState = given ? { phase: "ready", events: given } : loaded;
+  const matchAction = useRef<HTMLButtonElement>(null);
   const [full, setFull] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const preloaded = Boolean(given);
@@ -179,7 +189,8 @@ export function SlotDayPreview({ id, slot, timeZone, events: given, context, onO
 
   const dayName = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", timeZone }).format(new Date(slot.start));
   const view = state.phase === "ready" ? slotNeighborhood(state.events, slot, full, context) : null;
-  const alone = view !== null && view.rows.length === 1 && view.hidden === 0;
+  const alone = view?.rows.length === 1 && view.rows[0]?.kind === "proposed" && view.hidden === 0;
+  const invitationMatch = context?.matched?.kind === "invitation" ? context.matched : null;
   return <section id={id} className="slot-day-preview" aria-label={dayName}>
     {state.phase === "loading" ? <p className="context-status" role="status">Loading {dayName}…</p> : null}
     {state.phase === "error" ? <p className="context-status" role="alert">
@@ -200,7 +211,18 @@ export function SlotDayPreview({ id, slot, timeZone, events: given, context, onO
           const { event } = row;
           return <DayAgendaEvent key={`${event.accountId}:${event.calendarId ?? ""}:${event.id}`}
             event={event} timeZone={timeZone} onOpenEvent={onOpenEvent} showResponse={showResponses}
-            detail={row.overlap !== "none" ? OVERLAP_TEXT[row.overlap] : undefined} conflict={row.overlap === "conflict"} />;
+            detail={row.overlap !== "none" ? OVERLAP_TEXT[row.overlap] : undefined} conflict={row.overlap === "conflict"}
+            actions={invitationMatch?.event === event && onInvitationMatchDecision ? <>
+              <button type="button" className="btn-link" ref={matchAction}
+                onClick={() => onInvitationMatchDecision(invitationMatch.decision ? null : "same")}>
+                {invitationMatch.decision ? "Undo" : "Same Meeting"}
+              </button>
+              {invitationMatch.decision === null ? <button type="button" className="btn-link"
+                onClick={() => {
+                  matchAction.current?.focus();
+                  onInvitationMatchDecision("different");
+                }}>Different Meeting</button> : null}
+            </> : undefined} />;
         })}
       </ol>
       {alone ? <p className="context-status">Nothing else on your calendar that day.</p> : null}
