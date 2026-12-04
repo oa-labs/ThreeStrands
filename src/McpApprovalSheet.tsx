@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Modal } from "./AppChrome";
 import { errorMessage } from "./errors";
+import { parseAddress, splitAddressList } from "./emailAddress";
 import {
   accessLevelLabel,
   type McpAccessLevel,
@@ -43,6 +44,55 @@ function metadataVisibleAccounts(metadata: Record<string, unknown> | null): stri
   return value.filter((item): item is string => typeof item === "string");
 }
 
+function metadataStringList(metadata: Record<string, unknown> | null, key: string): string[] {
+  if (metadata === null) return [];
+  const value = metadata[key];
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string");
+}
+
+/** The draft's recipients outside the conversation's participants, parsed with the composer's address parser. */
+function RecipientRow({
+  label,
+  value,
+  fresh,
+}: {
+  label: string;
+  value: string | null;
+  fresh: Set<string>;
+}) {
+  const segments = splitAddressList(value ?? "");
+  if (segments.length === 0) return null;
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd>
+        {segments.map((segment, index) => {
+          const parsed = parseAddress(segment);
+          const email = parsed.email.trim().toLocaleLowerCase();
+          const display =
+            parsed.name && parsed.name !== parsed.email
+              ? `${parsed.name} <${parsed.email}>`
+              : parsed.email || segment.trim();
+          const chip = fresh.has(email) ? (
+            <span key={`${index}-${email}`} className="mcp-approval-new-recipient">
+              {display} (new)
+            </span>
+          ) : (
+            <span key={`${index}-${email}`}>{display}</span>
+          );
+          return (
+            <span key={`wrap-${index}`}>
+              {index > 0 ? ", " : null}
+              {chip}
+            </span>
+          );
+        })}
+      </dd>
+    </div>
+  );
+}
+
 function isAccessLevel(value: string): value is McpAccessLevel {
   return value === "read_only" || value === "read_organize" || value === "read_organize_send";
 }
@@ -52,10 +102,12 @@ function isAccessLevel(value: string): value is McpAccessLevel {
  * and `calendar_invitation` (see `src-tauri/src/mcp/approval.rs`): the
  * host raises the window and emits the request, this sheet shows it,
  * and the decision answers every waiting tool call. There is no way
- * out except the two decisions, so Escape and backdrop clicks do
+ * out except the decisions, so Escape and backdrop clicks do
  * nothing and a failed save keeps the sheet open. Nothing approves by
  * keyboard default: focus starts on the declining button, Enter does not
- * submit, and the approving button arms after a short delay.
+ * submit, and the approving button arms after a short delay. A `send`
+ * sheet adds Edit in Composer as a third decision, which opens the draft
+ * in the composer instead of sending it.
  */
 export function McpApprovalSheet({
   request,
@@ -99,6 +151,15 @@ export function McpApprovalSheet({
   const clientDisplay = request.clientVersion
     ? `${request.clientName} ${request.clientVersion}`
     : request.clientName;
+  const fresh = new Set(
+    metadataStringList(request.metadata, "newRecipients").map((email) => email.toLocaleLowerCase()),
+  );
+  const subject = metadataString(request.metadata, "subject");
+  const bodyText = metadataString(request.metadata, "bodyText");
+  const bodyTruncated = request.metadata?.["bodyTruncated"] === true;
+  const attachments = metadataStringList(request.metadata, "attachmentNames");
+  const scheduleSummary = metadataString(request.metadata, "scheduleSummary");
+  const archiveOnSend = request.metadata?.["archiveOnSend"] === true;
 
   return (
     <Modal
@@ -135,6 +196,63 @@ export function McpApprovalSheet({
             </p>
           </>
         ) : null}
+        {request.kind === "send" ? (
+          <>
+            <dl className="mcp-approval-details">
+              <div>
+                <dt>Requested by</dt>
+                <dd>{clientDisplay}</dd>
+              </div>
+              <div>
+                <dt>From</dt>
+                <dd>{metadataString(request.metadata, "from") ?? "(unknown)"}</dd>
+              </div>
+              <RecipientRow label="To" value={metadataString(request.metadata, "to")} fresh={fresh} />
+              <RecipientRow label="Cc" value={metadataString(request.metadata, "cc")} fresh={fresh} />
+              <RecipientRow label="Bcc" value={metadataString(request.metadata, "bcc")} fresh={fresh} />
+              {subject ? (
+                <div>
+                  <dt>Subject</dt>
+                  <dd>{subject}</dd>
+                </div>
+              ) : null}
+              {scheduleSummary ? (
+                <div>
+                  <dt>Delivery</dt>
+                  <dd>
+                    {scheduleSummary}
+                    {archiveOnSend ? " · Archive on send" : ""}
+                  </dd>
+                </div>
+              ) : archiveOnSend ? (
+                <div>
+                  <dt>Delivery</dt>
+                  <dd>Archive on send</dd>
+                </div>
+              ) : null}
+              {attachments.length > 0 ? (
+                <div>
+                  <dt>Attachments</dt>
+                  <dd>{attachments.join(", ")}</dd>
+                </div>
+              ) : null}
+            </dl>
+            {bodyText ? (
+              <div className="mcp-approval-body">
+                <pre>{bodyText}{bodyTruncated ? "…" : ""}</pre>
+                {bodyTruncated ? <p className="settings-hint">Long message: the rest is hidden.</p> : null}
+              </div>
+            ) : null}
+            {fresh.size > 0 ? (
+              <p className="settings-hint">
+                Recipients marked (new) aren't in this conversation yet.
+              </p>
+            ) : null}
+            <p className="settings-hint">
+              Edit in Composer opens this draft so you can change it by hand instead of sending it.
+            </p>
+          </>
+        ) : null}
         {error ? (
           <p className="form-error" role="alert">
             {error}
@@ -149,6 +267,16 @@ export function McpApprovalSheet({
           >
             {busy ? "Working…" : labels.approve}
           </button>
+          {request.kind === "send" ? (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || !armed}
+              onClick={() => void decide("edit_in_composer")}
+            >
+              Edit in Composer
+            </button>
+          ) : null}
           <button
             ref={declineRef}
             type="button"

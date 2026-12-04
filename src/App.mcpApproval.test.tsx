@@ -106,4 +106,45 @@ describe("MCP client approval sheet", () => {
       ).not.toBeInTheDocument(),
     );
   });
+
+  it("raises the approval sheet when a send is requested", async () => {
+    const bridge = setupEventBridge();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+
+    await bridge.fire("mcp-approval-requested", {
+      id: "approval-send",
+      kind: "send",
+      clientName: "Claude Desktop",
+      clientVersion: "1.0",
+      sessionId: "session-1",
+      toolName: "send_draft",
+      title: "Send approval",
+      description: "From you@example.com to ops@example.com.",
+      createdAt: "2026-12-04T12:00:00Z",
+      metadata: {
+        draftId: "draft-1",
+        revision: 1,
+        from: "you@example.com",
+        to: "ops@example.com",
+        cc: "",
+        bcc: "",
+        subject: "Launch",
+        bodyText: "See you there.",
+        bodyTruncated: false,
+        attachmentNames: [],
+        scheduleSummary: null,
+        archiveOnSend: false,
+        newRecipients: ["ops@example.com"],
+        threadId: null,
+        schedule: null,
+      },
+    });
+
+    const dialog = await screen.findByRole("dialog", { name: "Send approval" });
+    expect(within(dialog).getByRole("button", { name: "Send" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Don't Send" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Edit in Composer" })).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Send approval");
+  });
 });

@@ -258,7 +258,11 @@ pub(crate) async fn mcp_list_pending_approvals(
 /// Records the sheet's decision and answers every waiter. For a
 /// `new_client` approval the stored client answer is persisted here too,
 /// so a decision that arrives after its tool call timed out still
-/// records Allow or Don't Allow. Returns `false` when nothing matches.
+/// records Allow or Don't Allow. For a `send` approval, **Send**
+/// queues the message here (re-checking the draft revision, so an
+/// edited draft voids the approval instead of sending), which keeps a
+/// late decision working after the tool call already timed out.
+/// Returns `false` when nothing matches.
 #[tauri::command]
 pub(crate) async fn mcp_resolve_approval(
     id: String,
@@ -270,14 +274,29 @@ pub(crate) async fn mcp_resolve_approval(
     if id.trim().is_empty() || id.chars().count() > crate::mcp::policy::MAX_APPROVAL_ID_CHARS {
         return Err(crate::AppError::from("invalid approval id"));
     }
-    let Some(request) = slot.resolve_approval(&id, decision) else {
+    let Some(taken) = slot.take_approval(&id) else {
         return Ok(false);
     };
-    if request.kind == ApprovalKind::NewClient {
-        let database = state.database.clone();
-        let name = request.client_name;
-        let client_decision = crate::mcp::approval::client_decision_for(decision);
-        run_database_task(move || database.set_mcp_client_decision(&name, client_decision)).await?;
+    match taken.request.kind {
+        ApprovalKind::Send => {
+            crate::mcp::tools::send::resolve_send_decision(
+                &state.correspondence,
+                slot.approvals(),
+                taken,
+                decision,
+            )
+            .await
+            .map_err(crate::AppError::message)?;
+        }
+        ApprovalKind::NewClient => {
+            let name = taken.request.client_name.clone();
+            taken.answer(decision);
+            let database = state.database.clone();
+            let client_decision = crate::mcp::approval::client_decision_for(decision);
+            run_database_task(move || database.set_mcp_client_decision(&name, client_decision))
+                .await?;
+        }
+        ApprovalKind::CalendarInvitation => taken.answer(decision),
     }
     Ok(true)
 }

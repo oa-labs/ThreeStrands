@@ -588,6 +588,448 @@ pub struct DiscardDraftOut {
     pub discarded_id: String,
 }
 
+// ---- send_draft / get_send_status / cancel_send ----------------------------
+
+/// The schedule the client asks for, mirroring
+/// `correspondence::Request::Schedule`'s `Selection`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSelection {
+    /// Local wall-clock time, `YYYY-MM-DDTHH:MM`.
+    pub local_time: String,
+    /// IANA timezone, e.g. `Europe/London`.
+    pub time_zone: String,
+    /// UTC offset for ambiguous local times; omitted otherwise.
+    pub offset_seconds: Option<i32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendDraftIn {
+    pub draft_id: String,
+    /// The revision the assistant last saw. A stale value is refused.
+    pub expected_revision: i64,
+    pub archive_on_send: Option<bool>,
+    pub schedule: Option<ScheduleSelection>,
+}
+
+impl Default for SendDraftIn {
+    fn default() -> Self {
+        Self {
+            draft_id: String::new(),
+            expected_revision: 0,
+            archive_on_send: None,
+            schedule: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendDraftOut {
+    /// `undo_pending`, `scheduled`, `declined`, `edited_by_user`, or
+    /// `awaiting_approval` (the sheet is still open; poll with
+    /// `get_send_status`).
+    pub status: String,
+    pub approval_id: Option<String>,
+    pub outbox_id: Option<String>,
+    pub draft_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetSendStatusIn {
+    /// The approval id `send_draft` returned when it timed out.
+    pub approval_id: Option<String>,
+    /// The outbox id `send_draft` returned after approval.
+    pub outbox_id: Option<String>,
+}
+
+impl Default for GetSendStatusIn {
+    fn default() -> Self {
+        Self {
+            approval_id: None,
+            outbox_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetSendStatusOut {
+    /// `awaiting_approval`, `declined`, `edited_by_user`, `voided`,
+    /// `undo_pending`, `scheduled`, `sent`, `uncertain`, `failed`, or
+    /// `canceled`.
+    pub status: String,
+    pub approval_id: Option<String>,
+    pub outbox_id: Option<String>,
+    pub draft_id: Option<String>,
+    /// The outbox error, for `failed` and `uncertain`.
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelSendIn {
+    /// Cancels a still-pending approval (no outbox row yet).
+    pub approval_id: Option<String>,
+    /// Cancels a queued or scheduled send during the undo window.
+    pub outbox_id: Option<String>,
+}
+
+impl Default for CancelSendIn {
+    fn default() -> Self {
+        Self {
+            approval_id: None,
+            outbox_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelSendOut {
+    pub status: String,
+    pub outbox_id: Option<String>,
+    pub draft_id: Option<String>,
+}
+
+// ---- list_tasks / create_task / update_task --------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSummary {
+    pub id: String,
+    pub account_id: String,
+    pub title: String,
+    pub notes: Option<String>,
+    pub kind: String,
+    pub due_kind: String,
+    pub due_value: Option<String>,
+    pub time_zone: Option<String>,
+    pub repeat_interval_days: Option<i64>,
+    pub status: String,
+    pub thread_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+    pub goal_id: Option<String>,
+}
+
+impl From<crate::models::ThreadTask> for TaskSummary {
+    fn from(task: crate::models::ThreadTask) -> Self {
+        Self {
+            id: task.id,
+            account_id: task.account_id,
+            title: task.title,
+            notes: task.notes,
+            kind: task.kind,
+            due_kind: task.due_kind,
+            due_value: task.due_value,
+            time_zone: task.time_zone,
+            repeat_interval_days: task.repeat_interval_days,
+            status: task.status,
+            thread_id: task.thread_id,
+            created_at: task.created_at,
+            updated_at: task.updated_at,
+            completed_at: task.completed_at,
+            goal_id: task.goal_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTasksIn {
+    pub account_id: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+impl Default for ListTasksIn {
+    fn default() -> Self {
+        Self {
+            account_id: None,
+            status: None,
+            limit: None,
+            offset: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTasksOut {
+    pub tasks: Vec<TaskSummary>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTaskIn {
+    /// Defaults to the single visible account when only one is visible.
+    pub account_id: Option<String>,
+    pub title: String,
+    pub notes: Option<String>,
+    /// `action`, `follow_up`, or `waiting_for`. Defaults to `action`.
+    pub kind: Option<String>,
+    /// `none`, `date`, or `datetime`. Defaults to `none`.
+    pub due_kind: Option<String>,
+    pub due_value: Option<String>,
+    pub time_zone: Option<String>,
+    pub repeat_interval_days: Option<i64>,
+    /// Links the task to this thread (`"{account}:{provider_thread_id}"`).
+    pub thread_id: Option<String>,
+    pub goal_id: Option<String>,
+}
+
+impl Default for CreateTaskIn {
+    fn default() -> Self {
+        Self {
+            account_id: None,
+            title: String::new(),
+            notes: None,
+            kind: None,
+            due_kind: None,
+            due_value: None,
+            time_zone: None,
+            repeat_interval_days: None,
+            thread_id: None,
+            goal_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTaskOut {
+    pub task: TaskSummary,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTaskIn {
+    pub task_id: String,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub kind: Option<String>,
+    pub due_kind: Option<String>,
+    pub due_value: Option<String>,
+    pub time_zone: Option<String>,
+    pub repeat_interval_days: Option<i64>,
+    pub goal_id: Option<String>,
+    /// `open`, `in_progress`, `completed`, or `cancelled`.
+    pub status: Option<String>,
+}
+
+impl Default for UpdateTaskIn {
+    fn default() -> Self {
+        Self {
+            task_id: String::new(),
+            title: None,
+            notes: None,
+            kind: None,
+            due_kind: None,
+            due_value: None,
+            time_zone: None,
+            repeat_interval_days: None,
+            goal_id: None,
+            status: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTaskOut {
+    pub task: TaskSummary,
+}
+
+// ---- list_open_promises / get_today ----------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromiseSummary {
+    pub thread: ThreadSummary,
+    pub message_id: String,
+    pub sent_at: String,
+    pub recipients: Vec<String>,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListOpenPromisesIn {
+    pub account_id: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+impl Default for ListOpenPromisesIn {
+    fn default() -> Self {
+        Self {
+            account_id: None,
+            limit: None,
+            offset: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListOpenPromisesOut {
+    pub promises: Vec<PromiseSummary>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetTodayIn {
+    pub account_id: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+impl Default for GetTodayIn {
+    fn default() -> Self {
+        Self {
+            account_id: None,
+            limit: None,
+            offset: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetTodayOut {
+    /// The local date, `YYYY-MM-DD`.
+    pub date: String,
+    /// Unread mail the Today view groups as needing attention.
+    pub today: Vec<ThreadSummary>,
+    pub today_total: i64,
+    pub open_promises: Vec<PromiseSummary>,
+    /// Open or in-progress tasks due today or earlier.
+    pub due_tasks: Vec<TaskSummary>,
+    pub has_more: bool,
+}
+
+// ---- search_notes / get_note ------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteHit {
+    pub id: String,
+    pub title: String,
+    pub daily_date: Option<String>,
+    pub match_snippet: String,
+    pub starred: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchNotesIn {
+    pub query: String,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+impl Default for SearchNotesIn {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            limit: None,
+            offset: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchNotesOut {
+    pub notes: Vec<NoteHit>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetNoteIn {
+    pub note_id: String,
+}
+
+impl Default for GetNoteIn {
+    fn default() -> Self {
+        Self {
+            note_id: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteDetail {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub truncated: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    pub starred: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetNoteOut {
+    pub note: NoteDetail,
+}
+
+// ---- search_contacts ---------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactSummary {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub addresses: Vec<String>,
+    pub company: Option<String>,
+    pub role: Option<String>,
+    pub favorite: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactGroupSummary {
+    pub id: String,
+    pub name: String,
+    pub member_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchContactsIn {
+    pub query: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+impl Default for SearchContactsIn {
+    fn default() -> Self {
+        Self {
+            query: None,
+            limit: None,
+            offset: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchContactsOut {
+    pub contacts: Vec<ContactSummary>,
+    pub groups: Vec<ContactGroupSummary>,
+}
+
 // ---- list_snippets --------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

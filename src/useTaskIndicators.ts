@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { mailClient } from "./data/client";
 import { isActiveTaskStatus } from "./taskViews";
 import { logBackgroundFailure } from "./errors";
+import { useWorkspaceDataChanged } from "./useWorkspaceDataChanged";
 
 const TASK_RECONCILE_INTERVAL_MS = 60_000;
 
@@ -20,6 +21,11 @@ export function useTaskIndicators(activeAccountId: string | null) {
     }
   }, [activeAccountId]);
   useEffect(() => { void refreshTaskIndicators(); }, [refreshTaskIndicators]);
+  const refreshOnWorkspaceChange = useCallback(() => {
+    setTaskRevision((current) => current + 1);
+    void refreshTaskIndicators();
+  }, [refreshTaskIndicators]);
+  useWorkspaceDataChanged("tasks", refreshOnWorkspaceChange);
   useEffect(() => {
     const timer = window.setInterval(() => {
       void mailClient.reconcileTasks().then(() => refreshTaskIndicators()).catch(logBackgroundFailure("Task reconciliation"));

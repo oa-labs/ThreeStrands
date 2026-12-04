@@ -6,6 +6,8 @@
 pub mod drafts;
 pub mod mail_read;
 pub mod organize;
+pub mod send;
+pub mod workspace;
 
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
 use serde::de::DeserializeOwned;
@@ -124,12 +126,18 @@ pub fn tool_definitions() -> Vec<Tool> {
     let mut tools = mail_read::tool_definitions();
     tools.extend(organize::tool_definitions());
     tools.extend(drafts::tool_definitions());
+    tools.extend(send::tool_definitions());
+    tools.extend(workspace::tool_definitions());
     tools
 }
 
 /// Whether a tool name routes.
 pub fn is_known_tool(name: &str) -> bool {
-    mail_read::is_known_tool(name) || organize::is_known_tool(name) || drafts::is_known_tool(name)
+    mail_read::is_known_tool(name)
+        || organize::is_known_tool(name)
+        || drafts::is_known_tool(name)
+        || send::is_known_tool(name)
+        || workspace::is_known_tool(name)
 }
 
 /// Runs one tool call and returns its result plus audit fields.
@@ -144,6 +152,10 @@ pub async fn dispatch(
         organize::dispatch(context, name, arguments).await
     } else if drafts::is_known_tool(name) {
         drafts::dispatch(context, name, arguments).await
+    } else if send::is_known_tool(name) {
+        send::dispatch(context, name, arguments).await
+    } else if workspace::is_known_tool(name) {
+        workspace::dispatch(context, name, arguments).await
     } else {
         fail(
             format!("unknown tool: {name}"),
@@ -348,6 +360,44 @@ pub(crate) fn emit_mail_changed(
     }
 }
 
+/// Whether a sending tool may run.
+pub(crate) fn send_access_ok(context: &crate::mcp::host::ToolContext) -> Result<(), ToolReturn> {
+    context
+        .require_access(crate::db::mcp::McpAccessLevel::ReadOrganizeSend)
+        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
+}
+
+/// Which workspace data a write tool changed, for the
+/// `workspace-data-changed` event the task and note views refresh from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceKind {
+    Tasks,
+    Notes,
+}
+
+impl WorkspaceKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            WorkspaceKind::Tasks => "tasks",
+            WorkspaceKind::Notes => "notes",
+        }
+    }
+}
+
+/// Pure mapping from the changed workspace to the event payload the
+/// frontend listeners match on.
+pub(crate) fn workspace_changed_payload(kind: WorkspaceKind) -> serde_json::Value {
+    serde_json::json!({ "kind": kind.as_str() })
+}
+
+/// Emits `workspace-data-changed`. No-op without an app handle (tests).
+pub(crate) fn emit_workspace_changed(app_handle: &Option<tauri::AppHandle>, kind: WorkspaceKind) {
+    if let Some(handle) = app_handle {
+        use tauri::Emitter;
+        let _ = handle.emit("workspace-data-changed", workspace_changed_payload(kind));
+    }
+}
+
 /// Annotations for an organizing tool. `destructive` is true only for
 /// `trash_threads`; `idempotent` is true unless a call always creates
 /// (draft creation).
@@ -361,7 +411,7 @@ pub(crate) fn organize_annotations(destructive: bool, idempotent: bool) -> ToolA
 
 #[cfg(test)]
 mod tests {
-    use super::{mail_changed_for, OrganizeKind};
+    use super::{mail_changed_for, workspace_changed_payload, OrganizeKind, WorkspaceKind};
 
     #[test]
     fn mail_changed_flags_follow_the_tool_kind() {
@@ -391,5 +441,17 @@ mod tests {
         assert!(mail_changed_for(&[], OrganizeKind::Update).is_empty());
         assert_eq!(update[0].account_id, "a@example.com");
         assert_eq!(update[1].account_id, "b@example.com");
+    }
+
+    #[test]
+    fn workspace_payload_names_the_changed_kind() {
+        assert_eq!(
+            workspace_changed_payload(WorkspaceKind::Tasks),
+            serde_json::json!({ "kind": "tasks" })
+        );
+        assert_eq!(
+            workspace_changed_payload(WorkspaceKind::Notes),
+            serde_json::json!({ "kind": "notes" })
+        );
     }
 }

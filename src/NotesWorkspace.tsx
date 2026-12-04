@@ -36,6 +36,7 @@ import { formatNoteDate } from "./noteDates";
 import { NoteMatchSnippet, noteLabel } from "./NoteMatchSnippet";
 import { useNoteSyntaxMode } from "./noteSyntaxMode";
 import { useNoteEditor } from "./useNoteEditor";
+import { useWorkspaceDataChanged } from "./useWorkspaceDataChanged";
 import { replicatedSyncConflicts, replicatedSyncDeviceRoster, type DeviceRosterEntry, type FrontierConflict } from "./replicatedSync";
 import type { NotesRequest } from "./useWorkspaces";
 import { formatShortcut } from "./shortcutLabels";
@@ -296,6 +297,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   }, [linkTitles, contactReferences]);
 
   useEffect(() => { reloadAll(); }, [reloadAll, refreshKey]);
+  useWorkspaceDataChanged("notes", reloadAll);
   // Another device's changes arrive with replicated sync.
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;

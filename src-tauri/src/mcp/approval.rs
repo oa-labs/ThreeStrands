@@ -37,6 +37,10 @@ pub enum ApprovalKind {
 pub enum ApprovalDecision {
     Approved,
     Declined,
+    /// Only meaningful for `send`: the user opened the draft in the
+    /// composer to edit it by hand. The send is not queued; the tool
+    /// answers `edited_by_user`.
+    EditInComposer,
 }
 
 /// How one wait ended. `TimedOut` keeps the sheet open: the entry stays
@@ -46,6 +50,8 @@ pub enum ApprovalDecision {
 pub enum ApprovalOutcome {
     Approved,
     Declined,
+    /// The user chose to edit the draft in the composer (`send` only).
+    Edited,
     TimedOut,
 }
 
@@ -180,11 +186,13 @@ pub fn new_client_request(
 }
 
 /// Maps a `new_client` decision to the stored client answer. Other kinds
-/// have no stored answer; the command only persists `new_client`.
+/// have no stored answer; the command only persists `new_client`. Edit
+/// is only shown for `send`, but maps to `Denied` here so a stray edit
+/// on a client sheet can never allow.
 pub fn client_decision_for(decision: ApprovalDecision) -> McpClientDecision {
     match decision {
         ApprovalDecision::Approved => McpClientDecision::Allowed,
-        ApprovalDecision::Declined => McpClientDecision::Denied,
+        ApprovalDecision::Declined | ApprovalDecision::EditInComposer => McpClientDecision::Denied,
     }
 }
 
@@ -196,6 +204,38 @@ struct Pending {
     waiters: Vec<oneshot::Sender<ApprovalDecision>>,
 }
 
+/// How one send approval ended, kept so `get_send_status` can report
+/// the result after its entry left the pending set. `status` uses the
+/// tool's vocabulary (`declined`, `edited_by_user`, `voided`, or an
+/// outbox state); `outbox_id` is set when the send was queued.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendCompletion {
+    pub draft_id: String,
+    pub revision: i64,
+    pub outbox_id: Option<String>,
+    pub status: String,
+}
+
+/// An approval taken out of the pending set by [`ApprovalRegistry::take`],
+/// whose waiters have not been answered yet. Dropping it unanswered
+/// reads as declined to every waiter (see [`ApprovalRegistry::wait`]).
+pub struct TakenApproval {
+    pub request: ApprovalRequest,
+    waiters: Vec<oneshot::Sender<ApprovalDecision>>,
+}
+
+impl TakenApproval {
+    /// Answers every waiting tool call with `decision`.
+    pub fn answer(self, decision: ApprovalDecision) {
+        for waiter in self.waiters {
+            // A timed-out waiter dropped its receiver; answering it is
+            // a no-op and never a panic.
+            let _ = waiter.send(decision);
+        }
+    }
+}
+
 /// Pending approvals shared by every session (owned by the host slot).
 /// Entries are removed only by [`ApprovalRegistry::resolve`]: a waiter
 /// that times out leaves its entry in place, so the sheet stays open
@@ -205,6 +245,15 @@ struct Pending {
 pub struct ApprovalRegistry {
     inner: Mutex<HashMap<String, Pending>>,
     timeout: Duration,
+    completed: Mutex<SendCompletions>,
+}
+
+/// Finished send approvals, oldest first, bounded by
+/// `policy::MAX_SEND_COMPLETIONS` so a long session can't grow it.
+#[derive(Default)]
+struct SendCompletions {
+    order: std::collections::VecDeque<String>,
+    by_id: HashMap<String, SendCompletion>,
 }
 
 impl ApprovalRegistry {
@@ -225,6 +274,7 @@ impl ApprovalRegistry {
         Self {
             inner: Mutex::new(HashMap::new()),
             timeout,
+            completed: Mutex::new(SendCompletions::default()),
         }
     }
 
@@ -304,6 +354,17 @@ impl ApprovalRegistry {
     /// pending (already resolved, or never existed). An id that is empty
     /// or over-long is likewise `None`, never a panic.
     pub fn resolve(&self, id: &str, decision: ApprovalDecision) -> Option<ApprovalRequest> {
+        let taken = self.take(id)?;
+        let request = taken.request.clone();
+        taken.answer(decision);
+        Some(request)
+    }
+
+    /// Removes the approval for `id` without answering its waiters yet,
+    /// so the caller can act on the decision first and answer after. A
+    /// second `take` or `resolve` for the same id finds nothing, so one
+    /// decision is carried out once. `None` for junk or unknown ids.
+    pub fn take(&self, id: &str) -> Option<TakenApproval> {
         if id.trim().is_empty() || id.chars().count() > policy::MAX_APPROVAL_ID_CHARS {
             return None;
         }
@@ -313,12 +374,53 @@ impl ApprovalRegistry {
             .find(|(_, pending)| pending.request.id == id)
             .map(|(key, _)| key.clone())?;
         let pending = guard.remove(&key)?;
-        for waiter in pending.waiters {
-            // A timed-out waiter dropped its receiver; answering it is
-            // a no-op and never a panic.
-            let _ = waiter.send(decision);
+        Some(TakenApproval {
+            request: pending.request,
+            waiters: pending.waiters,
+        })
+    }
+
+    /// Records how a send approval ended. Junk ids are ignored, never a
+    /// panic. Overwrites any earlier record for the same approval, so
+    /// the waiting tool and the resolve command may both report.
+    pub fn record_send_completion(&self, approval_id: &str, completion: SendCompletion) {
+        if approval_id.trim().is_empty()
+            || approval_id.chars().count() > policy::MAX_APPROVAL_ID_CHARS
+        {
+            return;
         }
-        Some(pending.request)
+        let mut guard = self
+            .completed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard
+            .by_id
+            .insert(approval_id.to_string(), completion)
+            .is_none()
+        {
+            guard.order.push_back(approval_id.to_string());
+        }
+        while guard.order.len() > policy::MAX_SEND_COMPLETIONS {
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.by_id.remove(&oldest);
+            }
+        }
+    }
+
+    /// How a send approval ended, or `None` when it is still pending or
+    /// was never a send approval.
+    pub fn send_completion(&self, approval_id: &str) -> Option<SendCompletion> {
+        if approval_id.trim().is_empty()
+            || approval_id.chars().count() > policy::MAX_APPROVAL_ID_CHARS
+        {
+            return None;
+        }
+        self.completed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .by_id
+            .get(approval_id)
+            .cloned()
     }
 
     /// Every pending approval, oldest first, for the frontend drain.
@@ -341,6 +443,7 @@ impl ApprovalRegistry {
         match tokio::time::timeout(self.timeout, receiver).await {
             Ok(Ok(ApprovalDecision::Approved)) => ApprovalOutcome::Approved,
             Ok(Ok(ApprovalDecision::Declined)) => ApprovalOutcome::Declined,
+            Ok(Ok(ApprovalDecision::EditInComposer)) => ApprovalOutcome::Edited,
             Ok(Err(_)) => ApprovalOutcome::Declined,
             Err(_) => ApprovalOutcome::TimedOut,
         }
@@ -508,6 +611,84 @@ mod tests {
             serde_json::Value::Null,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn take_holds_waiters_until_answered_and_only_once() {
+        let registry = ApprovalRegistry::new();
+        let (shown, mut rx) = registry
+            .enroll(request(ApprovalKind::Send, "Cursor"))
+            .unwrap();
+        let taken = registry.take(&shown.id).unwrap();
+        assert!(registry.pending().is_empty());
+        assert!(
+            rx.try_recv().is_err(),
+            "not answered before the caller acts"
+        );
+        assert!(registry.take(&shown.id).is_none(), "taken once");
+        assert!(registry
+            .resolve(&shown.id, ApprovalDecision::Approved)
+            .is_none());
+        taken.answer(ApprovalDecision::Approved);
+        assert_eq!(rx.try_recv(), Ok(ApprovalDecision::Approved));
+    }
+
+    #[test]
+    fn send_completions_keep_the_newest_up_to_the_limit() {
+        let registry = ApprovalRegistry::new();
+        let record = |n: usize| SendCompletion {
+            draft_id: format!("d{n}"),
+            revision: 1,
+            outbox_id: None,
+            status: "declined".into(),
+        };
+        for n in 0..policy::MAX_SEND_COMPLETIONS {
+            registry.record_send_completion(&format!("a{n}"), record(n));
+        }
+        // At the limit every record is kept.
+        assert!(registry.send_completion("a0").is_some());
+        // Rewriting one adds no entry.
+        registry.record_send_completion("a0", record(0));
+        assert!(registry.send_completion("a1").is_some());
+        // Above the limit the oldest goes.
+        registry.record_send_completion("new", record(999));
+        assert!(registry.send_completion("a0").is_none());
+        assert!(registry.send_completion("a1").is_some());
+        assert!(registry.send_completion("new").is_some());
+    }
+
+    #[test]
+    fn edit_decision_serializes_and_never_allows() {
+        assert_eq!(
+            serde_json::to_value(ApprovalDecision::EditInComposer).unwrap(),
+            serde_json::json!("edit_in_composer")
+        );
+        assert_eq!(
+            client_decision_for(ApprovalDecision::EditInComposer),
+            McpClientDecision::Denied
+        );
+        let decoded: ApprovalDecision =
+            serde_json::from_value(serde_json::json!("edit_in_composer")).unwrap();
+        assert_eq!(decoded, ApprovalDecision::EditInComposer);
+    }
+
+    #[test]
+    fn send_completions_record_and_read_without_panic() {
+        let registry = ApprovalRegistry::new();
+        assert!(registry.send_completion("missing").is_none());
+        let record = SendCompletion {
+            draft_id: "d1".into(),
+            revision: 3,
+            outbox_id: Some("o1".into()),
+            status: "undo_pending".into(),
+        };
+        registry.record_send_completion("a1", record.clone());
+        assert_eq!(registry.send_completion("a1"), Some(record.clone()));
+        // Junk ids read as missing and record as nothing.
+        assert!(registry.send_completion("").is_none());
+        registry.record_send_completion("", record.clone());
+        registry.record_send_completion(&"x".repeat(200), record);
+        assert!(registry.send_completion(&"x".repeat(200)).is_none());
     }
 
     #[test]

@@ -48,6 +48,9 @@ pub const MAX_APPROVAL_TEXT_CHARS: usize = 4_000;
 /// decides, so without a bound a client could pile up sheets by
 /// reconnecting under new names or by requesting many sends.
 pub const MAX_PENDING_APPROVALS: usize = 16;
+/// Finished send approvals kept for `get_send_status`; the oldest is
+/// dropped past this.
+pub const MAX_SEND_COMPLETIONS: usize = 256;
 /// Most subject bytes a draft tool call accepts; above this the call is
 /// refused without writing. Matches the save guard in
 /// `correspondence::Database::save_draft`.
@@ -57,6 +60,10 @@ pub const MAX_DRAFT_SUBJECT_BYTES: usize = 998;
 pub const MAX_DRAFT_RECIPIENTS_BYTES: usize = 32_000;
 /// Most body bytes a draft tool call accepts, for the same reason.
 pub const MAX_DRAFT_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// Longest workspace search query (notes, contacts); longer queries are
+/// refused without searching. Keeps a client from sending an unbounded
+/// FTS phrase through `search_notes` or `search_contacts`.
+pub const MAX_WORKSPACE_QUERY_CHARS: usize = 500;
 
 /// The page size for a search or list call: the default when the client
 /// asks for none, clamped between one and the maximum.
@@ -116,6 +123,20 @@ pub fn approval_timed_out(elapsed: Duration) -> bool {
 /// Whether the `--launch` wait has run out.
 pub fn launch_timed_out(elapsed: Duration) -> bool {
     elapsed >= LAUNCH_TIMEOUT
+}
+
+/// A workspace search query is client input; blank and over-long queries
+/// are refused without searching.
+pub fn check_workspace_query(query: &str) -> Result<(), String> {
+    if query.trim().is_empty() {
+        return Err("query must not be empty".to_string());
+    }
+    if query.chars().count() > MAX_WORKSPACE_QUERY_CHARS {
+        return Err(format!(
+            "query is over {MAX_WORKSPACE_QUERY_CHARS} characters"
+        ));
+    }
+    Ok(())
 }
 
 /// A client name is visible in Settings and the audit log, so it must be
@@ -239,10 +260,22 @@ mod tests {
     }
 
     #[test]
+    fn workspace_queries_refuse_blank_and_over_the_bound() {
+        assert!(check_workspace_query("invoicing").is_ok());
+        assert!(check_workspace_query(&"q".repeat(MAX_WORKSPACE_QUERY_CHARS - 1)).is_ok());
+        assert!(check_workspace_query(&"q".repeat(MAX_WORKSPACE_QUERY_CHARS)).is_ok());
+        assert!(check_workspace_query(&"q".repeat(MAX_WORKSPACE_QUERY_CHARS + 1)).is_err());
+        assert!(check_workspace_query("").is_err());
+        assert!(check_workspace_query("   ").is_err());
+        assert_eq!(MAX_WORKSPACE_QUERY_CHARS, 500);
+    }
+
+    #[test]
     fn approval_ids_and_text_stay_bounded() {
         assert_eq!(MAX_APPROVAL_ID_CHARS, 128);
         assert_eq!(MAX_APPROVAL_TEXT_CHARS, 4_000);
         assert_eq!(MAX_PENDING_APPROVALS, 16);
+        assert_eq!(MAX_SEND_COMPLETIONS, 256);
     }
 
     #[test]

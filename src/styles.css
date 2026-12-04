@@ -2645,6 +2645,13 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .modal-form .modal-form-check input[type="checkbox"] { width: auto; flex: 0 0 auto; margin: 0; padding: 0; }
 .modal-form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
 .modal-form-hint { margin: 0; color: var(--muted); font-size: var(--text-secondary); line-height: var(--leading-normal); }
+.mcp-approval-details { margin: var(--space-3) 0; display: grid; gap: var(--space-2); }
+.mcp-approval-details > div { display: grid; grid-template-columns: minmax(0, 8rem) minmax(0, 1fr); gap: var(--space-2); }
+.mcp-approval-details dt { color: var(--muted); font-size: var(--text-secondary); }
+.mcp-approval-details dd { margin: 0; overflow-wrap: anywhere; }
+.mcp-approval-new-recipient { border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warning) 22%, transparent); padding: 0 var(--space-1); }
+.mcp-approval-body { max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--input); padding: var(--space-2) var(--space-3); }
+.mcp-approval-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-secondary); }
 .imap-editing-device-modal { overflow-y: auto; overflow-wrap: anywhere; }
 .imap-editing-device-modal .modal-form { grid-template-columns: minmax(0, 1fr); }
 .modal-backdrop.follow-through-backdrop { place-items: center; padding: var(--space-5); }
