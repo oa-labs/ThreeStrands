@@ -39,10 +39,11 @@ mod launch_args;
 mod limits;
 mod mail_links;
 mod mail_work;
-// The MCP host and tools land in later beads; until then the policy below
-// is consumed only by its tests.
+// Tool, Settings, and approval code that uses the rest of this module
+// lands in later beads of the MCP epic; remove this allow when it does.
+#[cfg(desktop)]
 #[allow(dead_code)]
-mod mcp;
+pub(crate) mod mcp;
 mod meeting_excerpt;
 mod meeting_follow_through;
 mod meeting_policy;
@@ -1108,6 +1109,15 @@ pub fn run_transcription_worker_if_requested() {
     recording::transcribe::worker::run_worker_if_requested();
 }
 
+/// Becomes the MCP helper and exits when the process was started as
+/// `threestrands mcp [--launch]`. `main` calls this before Tauri, like
+/// the PDF worker; the helper starts no Tauri, plugins, or database.
+/// A no-op without the desktop build, where MCP does not run.
+pub fn run_mcp_bridge_if_requested() {
+    #[cfg(desktop)]
+    mcp::bridge::run_bridge_if_requested();
+}
+
 pub fn run() {
     let builder = tauri::Builder::default();
     // Registered first so a second launch forwards its link or file and exits
@@ -1320,6 +1330,41 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(recording::policy::TRAY_CALENDAR_REFRESH_INTERVAL).await;
         }
     });
+    // MCP host: the listener runs only while Connected Assistants is on.
+    // A start failure logs without blocking startup; the settings toggle
+    // starts and stops the slot later, dropping live sessions on stop.
+    #[cfg(desktop)]
+    {
+        let mcp_settings = match database.mcp_settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                log::warn!(target: "mcp", "could not read mcp settings: {error}");
+                crate::db::mcp::McpSettings::default()
+            }
+        };
+        let slot = std::sync::Arc::new(crate::mcp::host::McpHostSlot::new(
+            data_dir.clone(),
+            mcp_settings.clone(),
+        ));
+        if mcp_settings.enabled {
+            let base = crate::mcp::host::BaseContext {
+                database: database.clone(),
+                correspondence: correspondence.clone(),
+                accounts: accounts.clone(),
+                app_handle: Some(app.handle().clone()),
+                settings: std::sync::Arc::new(std::sync::RwLock::new(mcp_settings.clone())),
+            };
+            // `setup_app` is synchronous; the start itself is quick
+            // (one bind), so hand it to the runtime and keep setup moving.
+            let slot_for_start = slot.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = slot_for_start.set_enabled(true, base).await {
+                    log::warn!(target: "mcp", "could not start MCP listener: {error}");
+                }
+            });
+        }
+        app.manage(slot);
+    }
     app.manage(AppState {
         agent_runner,
         database,

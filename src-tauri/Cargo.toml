@@ -182,7 +182,7 @@ whisper-rs = { version = "0.16", default-features = false, features = ["metal"] 
 # Default Apps reads the installer's registration and the current associations
 # through the Registry and Shell APIs of the same crate.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # Count SQLite VM operations in the token-seeding scalability regression;
