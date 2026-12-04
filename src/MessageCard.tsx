@@ -38,6 +38,8 @@ type MessageCardProps = {
   index: number;
   isLatest: boolean;
   isExpanded: boolean;
+  quoteExpanded?: boolean;
+  onQuoteExpandedChange?: (messageId: string, expanded: boolean) => void;
   isActive: boolean;
   accounts: Account[];
   /** Set when this card shows a reply still in the outbox. */
@@ -90,6 +92,8 @@ export const MessageCard = memo(function MessageCard({
   index,
   isLatest,
   isExpanded,
+  quoteExpanded,
+  onQuoteExpandedChange,
   isActive,
   accounts,
   queuedItem,
@@ -341,6 +345,10 @@ export const MessageCard = memo(function MessageCard({
           emailTextColors={emailTextColors}
           tone={isLatest ? "current" : message.unread ? "default" : "muted"}
           priorThreadText={priorThreadText}
+          quoteExpanded={quoteExpanded}
+          onQuoteExpandedChange={onQuoteExpandedChange
+            ? (expanded) => onQuoteExpandedChange(messageId, expanded)
+            : undefined}
           revealLink={revealLink}
         />
         {downloadableAttachments.length > 0 ? (

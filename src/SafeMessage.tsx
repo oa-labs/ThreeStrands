@@ -67,6 +67,8 @@ type SafeMessageProps = {
   priorThreadText?: PriorThreadText;
   /** A forward preview shows the complete content that will be sent. */
   foldQuotes?: boolean;
+  quoteExpanded?: boolean;
+  onQuoteExpandedChange?: (expanded: boolean) => void;
   /** Called with an image's resolved `src` when the reader clicks it in the message body. */
   onImageClick?: (src: string) => void;
   /** A link to scroll to, focus, and briefly outline, such as one the Trust section warns about; a new `key` shows it again. */
@@ -672,6 +674,8 @@ export function SafeMessage({
   tone = "default",
   priorThreadText,
   foldQuotes = true,
+  quoteExpanded,
+  onQuoteExpandedChange,
   onImageClick,
   onEnterKey,
   revealLink = null,
@@ -699,7 +703,8 @@ export function SafeMessage({
   const onEnterKeyRef = useRef(onEnterKey);
   onEnterKeyRef.current = onEnterKey;
   const [imagesAllowedForMessage, setImagesAllowedForMessage] = useState(false);
-  const [quotedHistoryExpanded, setQuotedHistoryExpanded] = useState(false);
+  const [localQuoteExpanded, setLocalQuoteExpanded] = useState(false);
+  const quotedHistoryExpanded = quoteExpanded ?? localQuoteExpanded;
   const imagesAllowed = loadImages || imagesAllowedForMessage;
   const sanitized = useMemo(() => sanitizeMessageHtml(html), [html]);
   const htmlFold = useMemo(() => foldQuotes ? foldQuotedHistoryHtml(sanitized, priorThreadText) : null, [foldQuotes, sanitized, priorThreadText]);
@@ -976,7 +981,7 @@ export function SafeMessage({
   }, [resolvedImages]);
 
   useEffect(() => {
-    setQuotedHistoryExpanded(false);
+    setLocalQuoteExpanded(false);
   }, [html, text]);
 
   const quotedHistoryLabel = quotedHistoryExpanded ? "Hide quoted content" : "Show quoted content";
@@ -988,7 +993,11 @@ export function SafeMessage({
       aria-expanded={quotedHistoryExpanded}
       title={quotedHistoryLabel}
       style={top === null ? undefined : { position: "absolute", top }}
-      onClick={() => setQuotedHistoryExpanded((expanded) => !expanded)}
+      onClick={() => {
+        const expanded = !quotedHistoryExpanded;
+        if (onQuoteExpandedChange) onQuoteExpandedChange(expanded);
+        else setLocalQuoteExpanded(expanded);
+      }}
     >
       <svg viewBox="0 0 16 4" width="16" height="4" aria-hidden="true" focusable="false">
         <circle cx="2" cy="2" r="1.6" />

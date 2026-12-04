@@ -358,6 +358,36 @@ describe("message cards", () => {
     }
   });
 
+  it("restores the quoted text after collapsing a message or reopening Mail", async () => {
+    await withMessages((template) => [{
+      ...template,
+      bodyHtml: "",
+      bodyText: "The room is booked.\n\n------ Original Message ------\nFrom A. Sender\nCan we reserve Cedar Room?",
+    }]);
+
+    const quote = "Can we reserve Cedar Room?";
+    const first = render(<App />);
+    const show = await screen.findByRole("button", { name: "Show quoted content" });
+    expect(screen.getByTestId("message-body")).not.toHaveTextContent(quote);
+    fireEvent.click(show);
+    expect(screen.getByTestId("message-body")).toHaveTextContent(quote);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Collapse message from/ }));
+    expect(screen.queryByTestId("message-body")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /The room is booked/ }));
+    expect(screen.getByTestId("message-body")).toHaveTextContent(quote);
+    first.unmount();
+
+    const reopened = render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Hide quoted content" }));
+    expect(screen.getByTestId("message-body")).not.toHaveTextContent(quote);
+    reopened.unmount();
+
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Show quoted content" })).toBeInTheDocument();
+    expect(screen.getByTestId("message-body")).not.toHaveTextContent(quote);
+  });
+
   it("toggles only the prior message card whose header was clicked", async () => {
     const { getThread, latest } = await withMessages((template) => [
       {

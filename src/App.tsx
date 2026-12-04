@@ -1975,6 +1975,8 @@ export function App() {
                     index={index}
                     isLatest={isLatest}
                     isExpanded={messageExpansionOverrides.get(message.id) ?? (isLatest || message.unread)}
+                    quoteExpanded={reader.presentationReady && reader.expandedQuoteMessageIds.has(message.id)}
+                    onQuoteExpandedChange={reader.setQuoteExpanded}
                     isActive={(activeMessageId ?? latestDisplayedMessageId) === message.id}
                     accounts={accounts}
                     queuedItem={message.id.startsWith("outbox-")
