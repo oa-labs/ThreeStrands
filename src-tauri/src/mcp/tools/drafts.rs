@@ -4,7 +4,7 @@
 //! handling as composer edits. All tools require `ReadOrganize`.
 
 use super::{check_id, fail, map_db_error, ok, organize_access_ok, parse, ToolReturn};
-use crate::correspondence::{Draft, Request};
+use crate::correspondence::{plain_text_html, Draft, Request};
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
 use crate::mcp::policy;
@@ -12,6 +12,7 @@ use crate::mcp::schema::{
     CreateDraftIn, CreateDraftOut, DiscardDraftIn, DiscardDraftOut, DraftDetail, ListSnippetsOut,
     SnippetSummary, UpdateDraftIn, UpdateDraftOut,
 };
+use crate::signatures::utf16_byte_offset;
 use rmcp::model::{JsonObject, Tool};
 
 // ---- definitions ----------------------------------------------------------
@@ -39,7 +40,7 @@ pub fn is_known_tool(name: &str) -> bool {
 fn define_create() -> Tool {
     Tool::new(
         "create_draft",
-        "Create a draft for a new message (mode `new`) or a reply, reply-all, or forward of a message. Omitting `body` keeps the quoted reply or forward text that Create builds; providing `body` replaces the body. `bodyFormat: \"markdown\"` renders Markdown to HTML.",
+        "Create a draft for a new message (mode `new`) or a reply, reply-all, or forward of a message. Omitting `body` keeps the quoted reply or forward text that Create builds; `body` is what you write above the quoted message. `bodyFormat: \"markdown\"` renders Markdown to HTML.",
         std::sync::Arc::new(obj_schema(
             serde_json::json!({
                 "mode": { "type": "string" },
@@ -67,7 +68,7 @@ fn define_create() -> Tool {
 fn define_update() -> Tool {
     Tool::new(
         "update_draft",
-        "Replace a draft's recipients, subject, or body. Takes the revision the assistant last saw and refuses a stale one without writing.",
+        "Replace a draft's recipients, subject, or body. `body` replaces what was written above the signature and quoted message, or the whole body when the draft has no signature. Takes the revision the assistant last saw and refuses a stale one without writing.",
         std::sync::Arc::new(obj_schema(
             serde_json::json!({
                 "draftId": { "type": "string" },
@@ -280,13 +281,7 @@ async fn correspondence_draft(
         }),
         Err(message) => {
             let (message, outcome) = corr_error(message);
-            Err(fail(
-                message,
-                outcome,
-                account,
-                draft_id.map(|_| draft_id.unwrap_or("")),
-                thread_id,
-            ))
+            Err(fail(message, outcome, account, thread_id, draft_id))
         }
     }
 }
@@ -299,7 +294,7 @@ fn validate_draft_lengths(
     body: &Option<String>,
 ) -> Result<(), ToolReturn> {
     if let Some(subject) = subject {
-        if subject.len() > 998 {
+        if subject.len() > policy::MAX_DRAFT_SUBJECT_BYTES {
             return Err(fail(
                 "subject is too long",
                 McpActivityOutcome::Refused,
@@ -312,7 +307,7 @@ fn validate_draft_lengths(
     let recipients: usize = to.as_ref().map_or(0, |s| s.len())
         + cc.as_ref().map_or(0, |s| s.len())
         + bcc.as_ref().map_or(0, |s| s.len());
-    if recipients > 32_000 {
+    if recipients > policy::MAX_DRAFT_RECIPIENTS_BYTES {
         return Err(fail(
             "recipients are too long",
             McpActivityOutcome::Refused,
@@ -322,7 +317,7 @@ fn validate_draft_lengths(
         ));
     }
     if let Some(body) = body {
-        if body.len() > 2 * 1024 * 1024 {
+        if body.len() > policy::MAX_DRAFT_BODY_BYTES {
             return Err(fail(
                 "body is too large",
                 McpActivityOutcome::Refused,
@@ -347,10 +342,6 @@ fn body_format_of(value: &Option<String>) -> Result<String, ToolReturn> {
             None,
         )),
     }
-}
-
-fn plain_html(text: &str) -> String {
-    escape_html(text).replace('\n', "<br>")
 }
 
 fn escape_html(text: &str) -> String {
@@ -426,113 +417,121 @@ fn markdown_to_html(markdown: &str) -> String {
 }
 
 fn inline_markdown(text: &str) -> String {
-    // Order matters: code spans first so their contents stay literal until
-    // the final escape, then bold, italic, and links.
+    // One left-to-right pass: at each position try a code span, then
+    // `**strong**`, then `*em*`, then a `[label](url)` link, and otherwise
+    // emit one escaped char. Escaping happens as text is emitted, so a
+    // URL's `&` is escaped once and its `*` never becomes emphasis.
     let mut out = String::new();
     let mut rest = text;
-    while let Some(start) = rest.find('`') {
-        out.push_str(&escape_html(&rest[..start]));
-        let after = &rest[start + 1..];
-        match after.find('`') {
-            Some(end) => {
-                out.push_str(&format!("<code>{}</code>", escape_html(&after[..end])));
-                rest = &after[end + 1..];
-            }
-            None => {
-                out.push_str(&escape_html(&rest[start..]));
-                rest = "";
-                break;
+    // A search that found no closing delimiter disables that delimiter
+    // for the rest of this call, so input with thousands of unmatched
+    // delimiters stays linear instead of quadratic.
+    let mut no_code = false;
+    let mut no_strong = false;
+    let mut no_em = false;
+    let mut no_link = false;
+    while !rest.is_empty() {
+        if !no_code && rest.starts_with('`') {
+            match rest[1..].find('`') {
+                Some(end) if end > 0 => {
+                    out.push_str("<code>");
+                    out.push_str(&escape_html(&rest[1..1 + end]));
+                    out.push_str("</code>");
+                    rest = &rest[end + 2..];
+                    continue;
+                }
+                Some(_) => {}
+                None => no_code = true,
             }
         }
-    }
-    out.push_str(&escape_html(rest));
-    let out = replace_bold(&out);
-    let out = replace_italic(&out);
-    replace_links(&out)
-}
-
-fn replace_bold(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("**") {
-        let after = &rest[start + 2..];
-        match after.find("**") {
-            Some(end) if end > 0 => {
-                out.push_str(&rest[..start]);
-                out.push_str("<strong>");
-                out.push_str(&after[..end]);
-                out.push_str("</strong>");
-                rest = &after[end + 2..];
-            }
-            _ => {
-                out.push_str(&rest[..start]);
-                out.push_str("**");
-                rest = after;
+        if !no_strong && rest.starts_with("**") {
+            match rest[2..].find("**") {
+                Some(end) if end > 0 => {
+                    out.push_str("<strong>");
+                    out.push_str(&inline_markdown(&rest[2..2 + end]));
+                    out.push_str("</strong>");
+                    rest = &rest[end + 4..];
+                    continue;
+                }
+                Some(_) => {}
+                None => no_strong = true,
             }
         }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn replace_italic(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find('*') {
-        let after = &rest[start + 1..];
-        match after.find('*') {
-            Some(end) if end > 0 => {
-                out.push_str(&rest[..start]);
-                out.push_str("<em>");
-                out.push_str(&after[..end]);
-                out.push_str("</em>");
-                rest = &after[end + 1..];
-            }
-            _ => {
-                out.push_str(&rest[..start]);
-                out.push_str("*");
-                rest = after;
+        if !no_em && rest.starts_with('*') {
+            match rest[1..].find('*') {
+                Some(end) if end > 0 => {
+                    out.push_str("<em>");
+                    out.push_str(&inline_markdown(&rest[1..1 + end]));
+                    out.push_str("</em>");
+                    rest = &rest[end + 2..];
+                    continue;
+                }
+                Some(_) => {}
+                None => no_em = true,
             }
         }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn replace_links(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find('[') {
-        let after = &rest[start + 1..];
-        let Some(mid) = after.find("](") else {
-            out.push_str(&rest[..start]);
-            out.push('[');
-            rest = after;
-            continue;
+        if !no_link && rest.starts_with('[') {
+            if let Some(remaining) = try_inline_link(rest, &mut out, &mut no_link) {
+                rest = remaining;
+                continue;
+            }
+        }
+        // Nothing matched here: one escaped char and advance.
+        let Some(ch) = rest.chars().next() else {
+            break;
         };
-        let label = &after[..mid];
-        let url_and_rest = &after[mid + 2..];
-        let Some(close) = url_and_rest.find(')') else {
-            out.push_str(&rest[..start]);
-            out.push('[');
-            rest = after;
-            continue;
-        };
-        let url = &url_and_rest[..close];
-        if (url.starts_with("http://") || url.starts_with("https://"))
-            && !url.chars().any(|c| c.is_whitespace())
-        {
-            out.push_str(&rest[..start]);
-            out.push_str(&format!("<a href=\"{}\">{}</a>", escape_href(url), label));
-            rest = &url_and_rest[close + 1..];
-        } else {
-            out.push_str(&rest[..start]);
-            out.push('[');
-            rest = after;
-        }
+        push_escaped_char(&mut out, ch);
+        rest = &rest[ch.len_utf8()..];
     }
-    out.push_str(rest);
     out
+}
+
+fn push_escaped_char(out: &mut String, ch: char) {
+    match ch {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        '"' => out.push_str("&quot;"),
+        _ => out.push(ch),
+    }
+}
+
+/// Tries to read a `[label](url)` link at the start of `rest`. On a
+/// match pushes the anchor (the label rendered inline, the href escaped
+/// exactly once) and returns the remainder after `)`. Returns `None`
+/// when this position is not a link; when no `](` or `)` remains at all,
+/// disables links for this call.
+fn try_inline_link<'a>(rest: &'a str, out: &mut String, no_link: &mut bool) -> Option<&'a str> {
+    let after = &rest[1..];
+    let mid = match after.find("](") {
+        Some(mid) => mid,
+        None => {
+            *no_link = true;
+            return None;
+        }
+    };
+    let label = &after[..mid];
+    let url_and_rest = &after[mid + 2..];
+    let close = match url_and_rest.find(')') {
+        Some(close) => close,
+        None => {
+            *no_link = true;
+            return None;
+        }
+    };
+    let url = &url_and_rest[..close];
+    let qualifies = (url.starts_with("http://") || url.starts_with("https://"))
+        && !url.chars().any(|c| c.is_whitespace())
+        && !url.contains(['<', '>', '"', '`']);
+    if !qualifies {
+        return None;
+    }
+    out.push_str("<a href=\"");
+    out.push_str(&escape_href(url));
+    out.push_str("\">");
+    out.push_str(&inline_markdown(label));
+    out.push_str("</a>");
+    Some(&url_and_rest[close + 1..])
 }
 
 fn escape_href(url: &str) -> String {
@@ -542,15 +541,53 @@ fn escape_href(url: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// Clamps signature offsets that a body replacement may have invalidated so
-/// `Save` keeps validating. Offsets are UTF-16 units without the signature.
-fn clamp_signature(draft: &mut Draft) {
+/// Places the assistant's authored text above the draft's quoted history
+/// and signature, modeled on `HandoffSeed::apply`: the authored text goes
+/// first, the signature stays after it, and the quoted history is kept.
+/// `replace_authored` is false on create, where the tail is the whole
+/// existing body, and true on update, where the tail starts at the
+/// signature boundary (or is empty when the draft has no signature).
+/// A bad stored offset returns an error for the caller to refuse with;
+/// it never panics.
+fn apply_authored_body(
+    draft: &mut Draft,
+    authored_text: &str,
+    authored_html: &str,
+    replace_authored: bool,
+) -> Result<(), String> {
+    let offsets = draft
+        .signature
+        .as_ref()
+        .map(|signature| (signature.text_offset, signature.html_offset));
+    let (tail_text, tail_html) = if replace_authored {
+        match offsets {
+            Some((text_offset, html_offset)) => {
+                let text_byte = utf16_byte_offset(&draft.body, text_offset)?;
+                let html_byte = utf16_byte_offset(&draft.body_html, html_offset)?;
+                (
+                    draft.body[text_byte..].to_string(),
+                    draft.body_html[html_byte..].to_string(),
+                )
+            }
+            None => (String::new(), String::new()),
+        }
+    } else {
+        (draft.body.clone(), draft.body_html.clone())
+    };
+    let tail_html = if !tail_html.trim().is_empty() {
+        tail_html
+    } else if !tail_text.is_empty() {
+        plain_text_html(&tail_text)
+    } else {
+        String::new()
+    };
+    draft.body = format!("{authored_text}{tail_text}");
+    draft.body_html = format!("{authored_html}{tail_html}");
     if let Some(signature) = &mut draft.signature {
-        let text_units = draft.body.encode_utf16().count();
-        let html_units = draft.body_html.encode_utf16().count();
-        signature.text_offset = signature.text_offset.min(text_units);
-        signature.html_offset = signature.html_offset.min(html_units);
+        signature.text_offset = authored_text.encode_utf16().count();
+        signature.html_offset = authored_html.encode_utf16().count();
     }
+    Ok(())
 }
 
 // ---- create_draft ---------------------------------------------------------
@@ -822,13 +859,20 @@ async fn create_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
             draft.subject = subject.clone();
         }
         if let Some(body) = &input.body {
-            draft.body = body.clone();
-            draft.body_html = if format == "markdown" {
+            let authored_html = if format == "markdown" {
                 markdown_to_html(body)
             } else {
-                plain_html(body)
+                plain_text_html(body)
             };
-            clamp_signature(&mut draft);
+            if let Err(error) = apply_authored_body(&mut draft, body, &authored_html, false) {
+                return fail(
+                    error,
+                    McpActivityOutcome::Refused,
+                    Some(&draft.account),
+                    draft.thread_id.as_deref(),
+                    Some(&draft.id),
+                );
+            }
         }
         draft = match correspondence_draft(
             context,
@@ -944,13 +988,20 @@ async fn update_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
         draft.subject = subject.clone();
     }
     if let Some(body) = &input.body {
-        draft.body = body.clone();
-        draft.body_html = if format == "markdown" {
+        let authored_html = if format == "markdown" {
             markdown_to_html(body)
         } else {
-            plain_html(body)
+            plain_text_html(body)
         };
-        clamp_signature(&mut draft);
+        if let Err(error) = apply_authored_body(&mut draft, body, &authored_html, true) {
+            return fail(
+                error,
+                McpActivityOutcome::Refused,
+                Some(&draft.account),
+                draft.thread_id.as_deref(),
+                Some(&input.draft_id),
+            );
+        }
     }
     draft = match correspondence_draft(
         context,
@@ -1081,12 +1132,109 @@ async fn list_snippets(context: &ToolContext) -> ToolReturn {
 
 #[cfg(test)]
 mod tests {
-    use super::{markdown_to_html, plain_html};
+    use super::{apply_authored_body, markdown_to_html, validate_draft_lengths};
+    use crate::correspondence::{plain_text_html, Draft};
 
     #[test]
-    fn plain_html_escapes_and_breaks_lines() {
-        assert_eq!(plain_html("a\nb"), "a<br>b");
-        assert_eq!(plain_html("<b>&"), "&lt;b&gt;&amp;");
+    fn plain_text_html_escapes_and_breaks_lines() {
+        assert_eq!(plain_text_html("a\nb"), "a<br>b");
+        assert_eq!(plain_text_html("<b>&"), "&lt;b&gt;&amp;");
+    }
+
+    fn reply_draft_with_signature(body: &str, body_html: &str) -> Draft {
+        serde_json::from_value(serde_json::json!({
+            "id": "d1", "revision": 3, "account": "me@example.com", "mode": "reply",
+            "sourceId": "m1", "threadId": "me@example.com:t1", "replyId": "r1", "references": [],
+            "to": "other@example.com", "cc": "", "bcc": "", "subject": "Re: Hi",
+            "body": body, "bodyHtml": body_html, "attachments": [], "updatedAt": 0,
+            "signature": {"id": "s", "name": "S", "html": "<p>S</p>", "text": "S",
+                "automatic": true, "htmlOffset": 0, "textOffset": 0}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn create_prepends_authored_and_keeps_quoted_history() {
+        let mut draft = reply_draft_with_signature("\n\nOn Mon, Other wrote:\n> hello", "");
+        let authored = "Thanks!";
+        let authored_html = plain_text_html(authored);
+        apply_authored_body(&mut draft, authored, &authored_html, false).unwrap();
+        assert!(
+            draft.body.starts_with("Thanks!"),
+            "authored text comes first: {:?}",
+            draft.body
+        );
+        assert!(draft.body.contains("wrote:"));
+        assert!(draft.body.contains("> hello"));
+        assert!(draft.body_html.contains("wrote:"), "{}", draft.body_html);
+        assert!(
+            draft.body_html.contains("&gt; hello"),
+            "{}",
+            draft.body_html
+        );
+        let signature = draft.signature.unwrap();
+        assert_eq!(signature.text_offset, authored.encode_utf16().count());
+        assert_eq!(signature.html_offset, authored_html.encode_utf16().count());
+        assert_eq!(signature.text_offset, "Thanks!".encode_utf16().count());
+    }
+
+    #[test]
+    fn update_replaces_only_the_authored_part_and_keeps_history() {
+        let mut draft = reply_draft_with_signature(
+            "First\n\nOn Mon, Other wrote:\n> hello",
+            "First<br><br>On Mon, Other wrote:<br>&gt; hello",
+        );
+        {
+            let signature = draft.signature.as_mut().unwrap();
+            signature.text_offset = "First".encode_utf16().count();
+            signature.html_offset = "First".encode_utf16().count();
+        }
+        apply_authored_body(&mut draft, "Second", &plain_text_html("Second"), true).unwrap();
+        assert_eq!(draft.body, "Second\n\nOn Mon, Other wrote:\n> hello");
+        assert!(draft.body.contains("wrote:"));
+        assert!(draft.body_html.contains("wrote:"), "{}", draft.body_html);
+        let signature = draft.signature.unwrap();
+        assert_eq!(signature.text_offset, "Second".encode_utf16().count());
+        assert_eq!(signature.html_offset, "Second".encode_utf16().count());
+    }
+
+    #[test]
+    fn update_without_signature_replaces_the_whole_body() {
+        let mut draft = reply_draft_with_signature("old body", "old body");
+        draft.signature = None;
+        apply_authored_body(&mut draft, "new", "new", true).unwrap();
+        assert_eq!(draft.body, "new");
+        assert_eq!(draft.body_html, "new");
+    }
+
+    #[test]
+    fn bad_signature_offset_errors_instead_of_panicking() {
+        let mut draft = reply_draft_with_signature("short", "short");
+        draft.signature.as_mut().unwrap().text_offset = 1_000;
+        assert!(apply_authored_body(&mut draft, "x", "x", true).is_err());
+    }
+
+    #[test]
+    fn draft_lengths_hold_below_at_and_above_the_limits() {
+        use crate::mcp::policy;
+        assert_eq!(policy::MAX_DRAFT_SUBJECT_BYTES, 998);
+        assert_eq!(policy::MAX_DRAFT_RECIPIENTS_BYTES, 32_000);
+        assert_eq!(policy::MAX_DRAFT_BODY_BYTES, 2 * 1024 * 1024);
+
+        let subject = |len: usize| Some("s".repeat(len));
+        assert!(validate_draft_lengths(&None, &None, &None, &subject(997), &None).is_ok());
+        assert!(validate_draft_lengths(&None, &None, &None, &subject(998), &None).is_ok());
+        assert!(validate_draft_lengths(&None, &None, &None, &subject(999), &None).is_err());
+
+        let to = |len: usize| Some("t".repeat(len));
+        assert!(validate_draft_lengths(&to(31_999), &None, &None, &None, &None).is_ok());
+        assert!(validate_draft_lengths(&to(32_000), &None, &None, &None, &None).is_ok());
+        assert!(validate_draft_lengths(&to(32_001), &None, &None, &None, &None).is_err());
+
+        let body = |len: usize| Some("b".repeat(len));
+        assert!(validate_draft_lengths(&None, &None, &None, &None, &body(2_097_151)).is_ok());
+        assert!(validate_draft_lengths(&None, &None, &None, &None, &body(2_097_152)).is_ok());
+        assert!(validate_draft_lengths(&None, &None, &None, &None, &body(2_097_153)).is_err());
     }
 
     #[test]
@@ -1110,5 +1258,53 @@ mod tests {
             markdown_to_html("Use `x < y`"),
             "<p>Use <code>x &lt; y</code></p>"
         );
+    }
+
+    #[test]
+    fn markdown_single_pass_escapes_once_and_keeps_code_literal() {
+        // `&` in a URL is escaped exactly once.
+        assert_eq!(
+            markdown_to_html("[x](https://example.com/?a=1&b=2)"),
+            "<p><a href=\"https://example.com/?a=1&amp;b=2\">x</a></p>"
+        );
+        // Code span bodies stay literal.
+        assert_eq!(markdown_to_html("`a*b*c`"), "<p><code>a*b*c</code></p>");
+        // A `*` in a URL stays in the href.
+        let html = markdown_to_html("[x](https://example.com/a*b)");
+        assert!(html.contains("href=\"https://example.com/a*b\""), "{html}");
+        assert!(!html.contains("<em>"), "{html}");
+        // javascript: and data: stay literal text.
+        for input in [
+            "Click [here](javascript:alert(1))",
+            "Click [here](data:text/html;base64,AAA)",
+        ] {
+            let html = markdown_to_html(input);
+            assert!(!html.contains("href="), "{input}: {html}");
+            assert!(!html.contains("<a "), "{input}: {html}");
+        }
+        // `<script>` is escaped in every position.
+        for input in [
+            "<script>alert(1)</script>",
+            "a <script> b",
+            "`<script>`",
+            "**<script>**",
+            "[<script>](https://example.com)",
+            "[x](https://example.com/<script>)",
+        ] {
+            let html = markdown_to_html(input);
+            assert!(!html.contains("<script>"), "{input}: {html}");
+            assert!(html.contains("&lt;script&gt;"), "{input}: {html}");
+        }
+    }
+
+    #[test]
+    fn markdown_unmatched_delimiters_render_without_going_quadratic() {
+        for delimiter in ["[", "*", "`"] {
+            let input = delimiter.repeat(200_000);
+            let html = markdown_to_html(&input);
+            assert!(html.starts_with("<p>"), "{delimiter} opens a paragraph");
+            assert!(html.ends_with("</p>"), "{delimiter} closes the paragraph");
+            assert!(html.contains(delimiter), "{delimiter} stays literal");
+        }
     }
 }

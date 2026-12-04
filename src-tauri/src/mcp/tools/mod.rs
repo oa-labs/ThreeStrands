@@ -260,11 +260,14 @@ pub(crate) fn map_db_error(error: crate::AppError) -> (String, McpActivityOutcom
 }
 
 /// Refuses a batch whose first hidden or malformed thread would otherwise
-/// mutate visible threads while silently skipping hidden ones.
+/// mutate visible threads while silently skipping hidden ones. On success
+/// returns the distinct accounts the batch touches, in first-seen order,
+/// so callers reuse this lookup instead of resolving accounts again.
 pub(crate) async fn check_threads_visible(
     context: &crate::mcp::host::ToolContext,
     thread_ids: &[String],
 ) -> Result<Vec<String>, ToolReturn> {
+    let mut affected: Vec<String> = Vec::new();
     for thread_id in thread_ids {
         check_id("threadId", thread_id)?;
         let Some((account, _)) = thread_id.split_once(':') else {
@@ -285,8 +288,64 @@ pub(crate) async fn check_threads_visible(
                 None,
             ));
         }
+        if !affected.iter().any(|seen| seen == account) {
+            affected.push(account.to_string());
+        }
     }
-    Ok(thread_ids.to_vec())
+    Ok(affected)
+}
+
+/// Which organize tool produced a change, for the mailbox flags the
+/// emitted `MailChanged` carries. `Update` covers archive, read, star,
+/// and label writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OrganizeKind {
+    Update,
+    Trash,
+    Snooze,
+    Unsnooze,
+}
+
+/// Pure mapping from the threads one organize tool touched to the events
+/// the app refreshes from: one `MailChanged` per distinct account, with
+/// the mailbox flags for the tool kind. The account of each thread is
+/// resolved by [`check_threads_visible`]; this derives no new query.
+pub(crate) fn mail_changed_for(
+    accounts: &[String],
+    kind: OrganizeKind,
+) -> Vec<crate::sync::MailChanged> {
+    let (inbox, sent, trash, all_mail, snoozed) = match kind {
+        OrganizeKind::Update => (true, false, false, true, false),
+        OrganizeKind::Trash => (true, false, true, true, false),
+        OrganizeKind::Snooze | OrganizeKind::Unsnooze => (true, false, false, false, true),
+    };
+    accounts
+        .iter()
+        .map(|account| {
+            crate::sync::MailChanged::mailbox_change(
+                account.clone(),
+                inbox,
+                sent,
+                trash,
+                all_mail,
+                snoozed,
+            )
+        })
+        .collect()
+}
+
+/// Emits each change as `unread-counts-changed`, the event the frontend's
+/// mailbox refresh listens for. No-op without an app handle (tests).
+pub(crate) fn emit_mail_changed(
+    app_handle: &Option<tauri::AppHandle>,
+    changes: &[crate::sync::MailChanged],
+) {
+    if let Some(handle) = app_handle {
+        use tauri::Emitter;
+        for change in changes {
+            let _ = handle.emit("unread-counts-changed", change);
+        }
+    }
 }
 
 /// Annotations for an organizing tool. `destructive` is true only for
@@ -298,4 +357,39 @@ pub(crate) fn organize_annotations(destructive: bool, idempotent: bool) -> ToolA
         .destructive(destructive)
         .idempotent(idempotent)
         .open_world(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mail_changed_for, OrganizeKind};
+
+    #[test]
+    fn mail_changed_flags_follow_the_tool_kind() {
+        let accounts = vec!["a@example.com".to_string(), "b@example.com".to_string()];
+        let update = mail_changed_for(&accounts, OrganizeKind::Update);
+        assert_eq!(update.len(), 2, "one change per distinct account");
+        assert!(update
+            .iter()
+            .all(|c| c.inbox && c.all_mail && !c.trash && !c.snoozed && !c.sent));
+
+        let trash = mail_changed_for(&accounts, OrganizeKind::Trash);
+        assert_eq!(trash.len(), 2);
+        assert!(trash
+            .iter()
+            .all(|c| c.inbox && c.trash && c.all_mail && !c.snoozed));
+
+        let snooze = mail_changed_for(&accounts, OrganizeKind::Snooze);
+        assert_eq!(snooze.len(), 2);
+        assert!(snooze
+            .iter()
+            .all(|c| c.inbox && c.snoozed && !c.trash && !c.all_mail));
+
+        let unsnooze = mail_changed_for(&accounts, OrganizeKind::Unsnooze);
+        assert_eq!(unsnooze.len(), 2);
+        assert!(unsnooze.iter().all(|c| c.inbox && c.snoozed));
+
+        assert!(mail_changed_for(&[], OrganizeKind::Update).is_empty());
+        assert_eq!(update[0].account_id, "a@example.com");
+        assert_eq!(update[1].account_id, "b@example.com");
+    }
 }

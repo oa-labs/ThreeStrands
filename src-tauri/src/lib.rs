@@ -1352,6 +1352,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 correspondence: correspondence.clone(),
                 accounts: accounts.clone(),
                 app_handle: Some(app.handle().clone()),
+                replicated_sync: Some(replicated_sync.clone()),
                 settings: std::sync::Arc::new(std::sync::RwLock::new(mcp_settings.clone())),
                 // The slot adopts its shared registry over this placeholder.
                 approvals: std::sync::Arc::new(crate::mcp::approval::ApprovalRegistry::new()),

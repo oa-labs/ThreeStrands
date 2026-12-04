@@ -4,8 +4,10 @@
 //! replicated-sync kick behave exactly as for UI writes. Spam is not
 //! offered. All tools require `ReadOrganize`.
 
+use super::OrganizeKind;
 use super::{
-    check_id, check_threads_visible, fail, map_db_error, ok, organize_access_ok, parse, ToolReturn,
+    check_id, check_threads_visible, emit_mail_changed, fail, mail_changed_for, map_db_error, ok,
+    organize_access_ok, parse, ToolReturn,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -175,9 +177,10 @@ async fn update_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
     if let Err(message) = policy::check_thread_batch(input.thread_ids.len()) {
         return fail(message, McpActivityOutcome::Refused, None, None, None);
     }
-    if let Err(ret) = check_threads_visible(context, &input.thread_ids).await {
-        return ret;
-    }
+    let affected = match check_threads_visible(context, &input.thread_ids).await {
+        Ok(accounts) => accounts,
+        Err(ret) => return ret,
+    };
     if let Some(label) = &input.add_label_id {
         if let Err(ret) = check_id("add_label_id", label) {
             return ret;
@@ -235,11 +238,14 @@ async fn update_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
         );
     }
     let database = context.database.clone();
-    let result = crate::services::mutate_threads(database, None, mutations, None, None).await;
+    let replicated = context.replicated_sync.clone();
+    let result = crate::services::mutate_threads(database, replicated, mutations, None, None).await;
     if let Err(error) = result {
         let (message, outcome) = map_db_error(error);
         return fail(message, outcome, None, None, None);
     }
+    let changes = mail_changed_for(&affected, OrganizeKind::Update);
+    emit_mail_changed(&context.app_handle, &changes);
     let count = input.thread_ids.len() as i64;
     ok(
         UpdateThreadsOut {
@@ -265,9 +271,10 @@ async fn trash_threads(context: &ToolContext, arguments: Option<JsonObject>) -> 
     if let Err(message) = policy::check_thread_batch(input.thread_ids.len()) {
         return fail(message, McpActivityOutcome::Refused, None, None, None);
     }
-    if let Err(ret) = check_threads_visible(context, &input.thread_ids).await {
-        return ret;
-    }
+    let affected = match check_threads_visible(context, &input.thread_ids).await {
+        Ok(accounts) => accounts,
+        Err(ret) => return ret,
+    };
     let trashed = input.trashed.unwrap_or(true);
     let mutations: Vec<ThreadMutation> = input
         .thread_ids
@@ -278,11 +285,14 @@ async fn trash_threads(context: &ToolContext, arguments: Option<JsonObject>) -> 
         })
         .collect();
     let database = context.database.clone();
-    let result = crate::services::mutate_threads(database, None, mutations, None, None).await;
+    let replicated = context.replicated_sync.clone();
+    let result = crate::services::mutate_threads(database, replicated, mutations, None, None).await;
     if let Err(error) = result {
         let (message, outcome) = map_db_error(error);
         return fail(message, outcome, None, None, None);
     }
+    let changes = mail_changed_for(&affected, OrganizeKind::Trash);
+    emit_mail_changed(&context.app_handle, &changes);
     let count = input.thread_ids.len() as i64;
     ok(
         TrashThreadsOut {
@@ -308,9 +318,10 @@ async fn snooze_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
     if let Err(message) = policy::check_thread_batch(input.thread_ids.len()) {
         return fail(message, McpActivityOutcome::Refused, None, None, None);
     }
-    if let Err(ret) = check_threads_visible(context, &input.thread_ids).await {
-        return ret;
-    }
+    let affected = match check_threads_visible(context, &input.thread_ids).await {
+        Ok(accounts) => accounts,
+        Err(ret) => return ret,
+    };
     if input.until.trim().is_empty() {
         return fail(
             "until must not be empty",
@@ -328,6 +339,8 @@ async fn snooze_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
         let (message, outcome) = map_db_error(error);
         return fail(message, outcome, None, None, None);
     }
+    let changes = mail_changed_for(&affected, OrganizeKind::Snooze);
+    emit_mail_changed(&context.app_handle, &changes);
     let count = input.thread_ids.len() as i64;
     ok(
         SnoozeThreadsOut {
@@ -353,9 +366,10 @@ async fn unsnooze_threads(context: &ToolContext, arguments: Option<JsonObject>) 
     if let Err(message) = policy::check_thread_batch(input.thread_ids.len()) {
         return fail(message, McpActivityOutcome::Refused, None, None, None);
     }
-    if let Err(ret) = check_threads_visible(context, &input.thread_ids).await {
-        return ret;
-    }
+    let affected = match check_threads_visible(context, &input.thread_ids).await {
+        Ok(accounts) => accounts,
+        Err(ret) => return ret,
+    };
     let database = context.database.clone();
     let ids = input.thread_ids.clone();
     let result = crate::services::return_snoozed_threads(database, ids).await;
@@ -363,6 +377,8 @@ async fn unsnooze_threads(context: &ToolContext, arguments: Option<JsonObject>) 
         let (message, outcome) = map_db_error(error);
         return fail(message, outcome, None, None, None);
     }
+    let changes = mail_changed_for(&affected, OrganizeKind::Unsnooze);
+    emit_mail_changed(&context.app_handle, &changes);
     let count = input.thread_ids.len() as i64;
     ok(
         UnsnoozeThreadsOut {

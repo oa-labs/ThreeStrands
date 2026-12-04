@@ -87,6 +87,10 @@ pub struct ToolContext {
     /// `None` only in tests that run without a Tauri app; production
     /// always sets `Some`. Tools that need to emit events require it.
     pub app_handle: Option<tauri::AppHandle>,
+    /// `Some` in the running app, so organize tools kick replicated sync
+    /// exactly like UI writes; `None` in tests. Passed to
+    /// [`crate::services::mutate_threads`], never `None` in production.
+    pub replicated_sync: Option<crate::replicated_sync::ReplicatedSync>,
     pub settings: Arc<RwLock<McpSettings>>,
     pub client_name: Arc<RwLock<String>>,
     pub client_version: Arc<RwLock<String>>,
@@ -181,6 +185,7 @@ impl ToolContext {
             correspondence: base.correspondence.clone(),
             accounts: base.accounts.clone(),
             app_handle: base.app_handle.clone(),
+            replicated_sync: base.replicated_sync.clone(),
             settings: base.settings.clone(),
             client_name: Arc::new(RwLock::new("unknown".to_string())),
             client_version: Arc::new(RwLock::new("unknown".to_string())),
@@ -203,6 +208,9 @@ pub struct BaseContext {
     pub correspondence: crate::correspondence::Correspondence,
     pub accounts: crate::AccountRegistry,
     pub app_handle: Option<tauri::AppHandle>,
+    /// The replicated-sync engine the running app owns; `None` in tests.
+    /// Copied into each session's `ToolContext`.
+    pub replicated_sync: Option<crate::replicated_sync::ReplicatedSync>,
     pub settings: Arc<RwLock<McpSettings>>,
     /// Pending approvals shared by every session. `McpHostSlot` owns
     /// the live registry and adopts it into the base on `set_enabled`,
@@ -1190,6 +1198,7 @@ mod tests {
             correspondence,
             accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             app_handle: None,
+            replicated_sync: None,
             settings: Arc::new(RwLock::new(McpSettings::default())),
             approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
         }
@@ -1604,6 +1613,7 @@ mod duplex_tests {
             correspondence,
             accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             app_handle: None,
+            replicated_sync: None,
             settings: Arc::new(RwLock::new(settings)),
             client_name: Arc::new(RwLock::new("DuplexTest".to_string())),
             client_version: Arc::new(RwLock::new("test".to_string())),
@@ -3166,6 +3176,8 @@ mod duplex_tests {
         );
 
         // A reply names the thread; the source falls back to its newest message.
+        // The supplied body is what is written above the quoted message, so
+        // the quoted history stays.
         let reply: crate::mcp::schema::CreateDraftOut = structured(
             &call_json(
                 &client,
@@ -3175,7 +3187,16 @@ mod duplex_tests {
             .await,
         );
         assert_eq!(reply.draft.mode, "reply");
-        assert_eq!(reply.draft.body_text, "Thanks");
+        assert!(
+            reply.draft.body_text.starts_with("Thanks"),
+            "{}",
+            reply.draft.body_text
+        );
+        assert!(
+            reply.draft.body_text.contains("wrote:"),
+            "{}",
+            reply.draft.body_text
+        );
 
         let hidden = call_json(
             &client,
@@ -3187,6 +3208,123 @@ mod duplex_tests {
         assert!(text_of(&hidden).contains("not visible"));
 
         shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mcp_edit_conflicts_with_composer_save() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let created: crate::mcp::schema::CreateDraftOut = structured(
+            &call_json(
+                &client,
+                "create_draft",
+                serde_json::json!({
+                    "mode": "new",
+                    "accountId": VISIBLE,
+                    "to": "friend@example.com",
+                    "subject": "Hello",
+                    "body": "Hi there",
+                }),
+            )
+            .await,
+        );
+        let draft_id = created.draft.id.clone();
+        // The composer opens the draft at revision r.
+        let composer = fixture.database.draft(&draft_id).unwrap();
+        let revision = composer.revision;
+
+        // The assistant edits it through MCP at that same revision.
+        let updated: crate::mcp::schema::UpdateDraftOut = structured(
+            &call_json(
+                &client,
+                "update_draft",
+                serde_json::json!({"draftId": draft_id, "expectedRevision": revision, "body": "MCP edit"}),
+            )
+            .await,
+        );
+        assert_eq!(updated.draft.body_text, "MCP edit");
+        assert_eq!(updated.draft.revision, revision + 1);
+        shutdown(client, handle).await;
+
+        // The composer then saves with its stale revision r: Save refuses
+        // with the existing "changed elsewhere" conflict error, and the
+        // MCP edit stays.
+        let refused = fixture
+            .context
+            .correspondence
+            .request(crate::correspondence::Request::Save {
+                draft: Box::new(composer),
+            })
+            .await;
+        let error = refused.unwrap_err();
+        assert!(
+            error.contains("changed elsewhere"),
+            "stale composer save must conflict, got: {error}"
+        );
+        let stored = fixture.database.draft(&draft_id).unwrap();
+        assert_eq!(stored.revision, revision + 1);
+        assert_eq!(stored.body, "MCP edit");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mcp_created_draft_reaches_the_provider_fake() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let created: crate::mcp::schema::CreateDraftOut = structured(
+            &call_json(
+                &client,
+                "create_draft",
+                serde_json::json!({
+                    "mode": "new",
+                    "accountId": VISIBLE,
+                    "to": "friend@example.com",
+                    "subject": "Hello",
+                    "body": "Push me",
+                }),
+            )
+            .await,
+        );
+        shutdown(client, handle).await;
+        let draft_id = created.draft.id.clone();
+
+        let server = crate::draft_push::tests::FakeDrafts::new();
+        let providers: std::collections::HashMap<String, Arc<dyn crate::provider::MailProvider>> =
+            std::collections::HashMap::from([(
+                VISIBLE.to_string(),
+                server.clone() as Arc<dyn crate::provider::MailProvider>,
+            )]);
+        let at = crate::clock::unix_millis() + crate::draft_push::DRAFT_PUSH_DELAY_MS + 1_000;
+        fixture
+            .context
+            .correspondence
+            .push_due_drafts_with(at, &providers)
+            .await
+            .unwrap();
+        assert_eq!(
+            server.drafts().len(),
+            1,
+            "the MCP draft reached the fake's server drafts"
+        );
+        assert!(
+            server
+                .drafts()
+                .values()
+                .next()
+                .unwrap()
+                .0
+                .contains("Push me"),
+            "the pushed copy carries the MCP body"
+        );
+        let stored = fixture.database.draft(&draft_id).unwrap();
+        let status = fixture
+            .database
+            .server_draft_status(&stored)
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.state, "saved");
     }
 
     #[tokio::test(flavor = "multi_thread")]

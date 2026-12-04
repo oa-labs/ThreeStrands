@@ -70,6 +70,7 @@ pub(crate) async fn mcp_set_enabled(
         correspondence: state.correspondence.clone(),
         accounts: state.accounts.clone(),
         app_handle: Some(app.clone()),
+        replicated_sync: Some(state.replicated_sync.clone()),
         settings: Arc::new(std::sync::RwLock::new(updated.clone())),
         // The slot adopts its shared registry over this placeholder.
         approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
