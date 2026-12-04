@@ -39,6 +39,10 @@ mod launch_args;
 mod limits;
 mod mail_links;
 mod mail_work;
+// The MCP host and tools land in later beads; until then the policy below
+// is consumed only by its tests.
+#[allow(dead_code)]
+mod mcp;
 mod meeting_excerpt;
 mod meeting_follow_through;
 mod meeting_policy;

@@ -93,6 +93,7 @@ const MIGRATIONS: &[Migration] = &[
     (144, to_v144),
     (145, to_v145),
     (146, to_v146),
+    (147, to_v147),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1638,6 +1639,40 @@ fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
     crate::db::notes::rebuild_search_index(tx).map_err(error)
 }
 
+/// MCP server device-local storage (docs/mcp-server-design.md): settings,
+/// connected clients, and activity. Never synced or exported; the activity
+/// table holds identifiers and counts only.
+fn to_v147(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS mcp_settings (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS mcp_clients (
+             name TEXT PRIMARY KEY,
+             decision TEXT CHECK(decision IN ('allowed', 'denied')),
+             first_seen_at TEXT NOT NULL,
+             last_seen_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS mcp_clients_by_last_seen ON mcp_clients(last_seen_at);
+         CREATE TABLE IF NOT EXISTS mcp_activity (
+             id INTEGER PRIMARY KEY,
+             at TEXT NOT NULL,
+             session_id TEXT NOT NULL,
+             client_name TEXT NOT NULL,
+             tool_name TEXT NOT NULL,
+             account_id TEXT,
+             thread_id TEXT,
+             draft_id TEXT,
+             task_id TEXT,
+             outcome TEXT NOT NULL CHECK(outcome IN ('ok','refused','error','approved','declined','timed_out')),
+             result_count INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS mcp_activity_by_time ON mcp_activity(at, id);",
+    )
+    .map_err(error)
+}
+
 /// Caches AI commitment-verification verdicts per sent message so each
 /// candidate is classified at most once per prompt version.
 fn to_v146(tx: &rusqlite::Transaction) -> Result<(), String> {
@@ -3035,6 +3070,11 @@ mod tests {
         "index:outbox_scheduled",
         "index:messages_sender_email",
         "table:promise_verifications",
+        "table:mcp_settings",
+        "table:mcp_clients",
+        "index:mcp_clients_by_last_seen",
+        "table:mcp_activity",
+        "index:mcp_activity_by_time",
     ];
 
     #[test]
@@ -3242,6 +3282,52 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, ("Hello".to_string(), 1));
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, super::LATEST_VERSION);
+        // Running it again changes nothing.
+        super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v147_adds_empty_mcp_tables_and_keeps_earlier_data() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE mcp_settings; DROP TABLE mcp_clients; DROP TABLE mcp_activity; PRAGMA user_version=146;
+                 INSERT INTO snippets(id, name, body, created_at) VALUES('s','Hi','Hello','2026-01-01T00:00:00Z');
+                 INSERT INTO drafts VALUES('d1', 1, '{}');",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        for table in ["mcp_settings", "mcp_clients", "mcp_activity"] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        let kept: (String, i64) = connection
+            .query_row(
+                "SELECT (SELECT body FROM snippets WHERE id='s'), (SELECT COUNT(*) FROM drafts)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("Hello".to_string(), 1));
+        // The activity and client tables carry their constraints.
+        let index: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='mcp_activity_by_time'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();

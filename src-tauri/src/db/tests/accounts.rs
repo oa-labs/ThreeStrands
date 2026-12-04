@@ -693,6 +693,7 @@ fn every_table_keyed_by_account_is_purged_on_removal_or_deliberately_kept() {
         "imap_threads",
         "inbox_agent_proposals",
         "inbox_agent_runs",
+        "mcp_activity",
         "mutations",
         "offered_time_holds",
         "outbox_messages",

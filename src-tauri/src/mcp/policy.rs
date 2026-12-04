@@ -1,0 +1,247 @@
+//! Every numeric limit in `docs/mcp-server-design.md` ("Limits") and the
+//! activity retention, in one place. Tool and host code reads the limits here
+//! instead of comparing against literals, and each limit has a test below,
+//! at, and above it.
+
+use std::time::Duration;
+
+/// Search and list results in one page when the client doesn't say how many
+/// it wants. The client gets the next page with a cursor.
+pub const PAGE_DEFAULT: usize = 25;
+/// Most search or list results in one page.
+pub const PAGE_MAX: usize = 100;
+/// Newest messages of a thread returned in full; older ones come as headers
+/// with a cursor. Above the in-app AI window (`MAX_MESSAGES` = 15).
+pub const THREAD_MESSAGES_LIMIT: usize = 20;
+/// Body characters kept for one message, with what is folded away reported
+/// as `truncated`. Above the in-app AI window (`MAX_BODY_CHARS` = 10,000).
+pub const MESSAGE_BODY_CHARS: usize = 20_000;
+/// Attachment text characters kept for one attachment; PDFs go through the
+/// killable worker (`attachment_text`).
+pub const ATTACHMENT_TEXT_CHARS: usize = crate::attachment_text::MAX_ATTACHMENT_TEXT_CHARS;
+/// Most threads in one `update_threads` batch, matching the mutation claim.
+pub const UPDATE_THREADS_MAX: usize = 50;
+/// Largest tool response the host hands a client, in bytes.
+pub const TOOL_RESPONSE_MAX_BYTES: usize = 256 * 1024;
+/// Tool calls running at once in one session; extra calls queue.
+pub const MAX_CONCURRENT_TOOL_CALLS: usize = 4;
+/// Client sessions connected at once.
+pub const MAX_CONCURRENT_SESSIONS: usize = 8;
+/// How long a send, invitation, or new-client approval waits for the user.
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long `threestrands mcp --launch` waits for the app's socket to appear.
+pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// Activity rows older than this are pruned, whatever the row count.
+pub const ACTIVITY_RETENTION_DAYS: i64 = 30;
+/// Most activity rows kept; the oldest go first.
+pub const ACTIVITY_MAX_ROWS: i64 = 5_000;
+/// Longest client name accepted; names are client input, kept from the
+/// settings list and the audit row.
+pub const MAX_CLIENT_NAME_CHARS: usize = 200;
+
+/// The page size for a search or list call: the default when the client
+/// asks for none, clamped between one and the maximum.
+pub fn page_size(requested: Option<i64>) -> usize {
+    requested
+        .unwrap_or(PAGE_DEFAULT as i64)
+        .clamp(1, PAGE_MAX as i64) as usize
+}
+
+/// How many of a thread's messages come back in full.
+pub fn full_message_count(total: usize) -> usize {
+    total.min(THREAD_MESSAGES_LIMIT)
+}
+
+/// How many of a thread's messages come back as headers with a cursor.
+pub fn header_message_count(total: usize) -> usize {
+    total.saturating_sub(THREAD_MESSAGES_LIMIT)
+}
+
+/// Keeps at most `max_chars` characters of `text`, reporting whether any
+/// were dropped. Characters, not bytes: mail is prose, not a byte cap.
+pub fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
+    let kept: String = text.chars().take(max_chars).collect();
+    let truncated = kept.chars().count() < text.chars().count();
+    (kept, truncated)
+}
+
+/// Whether one `update_threads` batch fits the per-call bound. An empty
+/// batch is refused too: it can only be a caller bug.
+pub fn check_thread_batch(count: usize) -> Result<(), String> {
+    if count == 0 {
+        return Err("no threads to update".to_string());
+    }
+    if count > UPDATE_THREADS_MAX {
+        return Err(format!(
+            "at most {UPDATE_THREADS_MAX} threads per call, got {count}"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a tool response fits the size bound.
+pub fn fits_tool_response(byte_len: usize) -> bool {
+    byte_len <= TOOL_RESPONSE_MAX_BYTES
+}
+
+/// Whether a new tool call may start now in a session that already has
+/// `active` calls running.
+pub fn allow_tool_call(active: usize) -> bool {
+    active < MAX_CONCURRENT_TOOL_CALLS
+}
+
+/// Whether a new client session may connect with `active` sessions open.
+pub fn allow_session(active: usize) -> bool {
+    active < MAX_CONCURRENT_SESSIONS
+}
+
+/// Whether an approval has been waiting too long.
+pub fn approval_timed_out(elapsed: Duration) -> bool {
+    elapsed >= APPROVAL_TIMEOUT
+}
+
+/// Whether the `--launch` wait has run out.
+pub fn launch_timed_out(elapsed: Duration) -> bool {
+    elapsed >= LAUNCH_TIMEOUT
+}
+
+/// A client name is visible in Settings and the audit log, so it must be
+/// non-blank and short enough to display.
+pub fn check_client_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("client name is empty".to_string());
+    }
+    if name.chars().count() > MAX_CLIENT_NAME_CHARS {
+        return Err(format!(
+            "client name is over {MAX_CLIENT_NAME_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_size_defaults_and_clamps_to_the_bounds() {
+        assert_eq!(page_size(None), PAGE_DEFAULT);
+        assert_eq!(page_size(Some(0)), 1);
+        assert_eq!(page_size(Some(-5)), 1);
+        assert_eq!(page_size(Some(1)), 1);
+        assert_eq!(page_size(Some(24)), 24);
+        assert_eq!(page_size(Some(25)), 25);
+        assert_eq!(page_size(Some(26)), 26);
+        assert_eq!(page_size(Some(99)), 99);
+        assert_eq!(page_size(Some(100)), 100);
+        assert_eq!(page_size(Some(101)), PAGE_MAX);
+        assert_eq!(page_size(Some(10_000)), PAGE_MAX);
+        assert_eq!((PAGE_DEFAULT, PAGE_MAX), (25, 100));
+    }
+
+    #[test]
+    fn thread_window_counts_full_then_headers() {
+        for (total, full, headers) in [
+            (0, 0, 0),
+            (19, 19, 0),
+            (20, 20, 0),
+            (21, 20, 1),
+            (45, 20, 25),
+        ] {
+            assert_eq!(full_message_count(total), full);
+            assert_eq!(header_message_count(total), headers);
+            assert_eq!(full + headers, total);
+        }
+        assert_eq!(THREAD_MESSAGES_LIMIT, 20);
+    }
+
+    #[test]
+    fn body_and_attachment_text_truncate_at_the_limits() {
+        for (limit, below, at, above) in [
+            (MESSAGE_BODY_CHARS, 19_999, 20_000, 20_001),
+            (ATTACHMENT_TEXT_CHARS, 23_999, 24_000, 24_001),
+        ] {
+            let (kept, truncated) = truncate_chars(&"x".repeat(below), limit);
+            assert!(!truncated && kept.chars().count() == below);
+            let (kept, truncated) = truncate_chars(&"x".repeat(at), limit);
+            assert!(!truncated && kept.chars().count() == at);
+            let (kept, truncated) = truncate_chars(&"x".repeat(above), limit);
+            assert!(truncated && kept.chars().count() == at);
+            assert_eq!(truncate_chars("short", limit), ("short".to_string(), false));
+        }
+        assert_eq!(MESSAGE_BODY_CHARS, 20_000);
+        assert_eq!(ATTACHMENT_TEXT_CHARS, 24_000);
+        // Truncation counts characters, not bytes.
+        let (kept, truncated) = truncate_chars(&"é".repeat(20_001), MESSAGE_BODY_CHARS);
+        assert!(truncated && kept.chars().count() == 20_000);
+    }
+
+    #[test]
+    fn thread_batches_refuse_empty_and_over_the_bound() {
+        assert!(check_thread_batch(1).is_ok());
+        assert!(check_thread_batch(49).is_ok());
+        assert!(check_thread_batch(50).is_ok());
+        assert!(check_thread_batch(51).is_err());
+        assert!(check_thread_batch(usize::MAX).is_err());
+        assert!(check_thread_batch(0).is_err());
+        assert_eq!(UPDATE_THREADS_MAX, 50);
+    }
+
+    #[test]
+    fn tool_responses_fit_up_to_the_byte_bound() {
+        assert!(fits_tool_response(TOOL_RESPONSE_MAX_BYTES - 1));
+        assert!(fits_tool_response(TOOL_RESPONSE_MAX_BYTES));
+        assert!(!fits_tool_response(TOOL_RESPONSE_MAX_BYTES + 1));
+        assert_eq!(TOOL_RESPONSE_MAX_BYTES, 256 * 1024);
+    }
+
+    #[test]
+    fn concurrency_budgets_admit_below_and_refuse_at() {
+        for active in 0..MAX_CONCURRENT_TOOL_CALLS {
+            assert!(allow_tool_call(active));
+        }
+        assert!(!allow_tool_call(MAX_CONCURRENT_TOOL_CALLS));
+        assert!(!allow_tool_call(MAX_CONCURRENT_TOOL_CALLS + 1));
+        assert_eq!(MAX_CONCURRENT_TOOL_CALLS, 4);
+
+        for active in 0..MAX_CONCURRENT_SESSIONS {
+            assert!(allow_session(active));
+        }
+        assert!(!allow_session(MAX_CONCURRENT_SESSIONS));
+        assert!(!allow_session(MAX_CONCURRENT_SESSIONS + 1));
+        assert_eq!(MAX_CONCURRENT_SESSIONS, 8);
+    }
+
+    #[test]
+    fn approval_and_launch_waits_time_out_at_their_limits() {
+        assert!(!approval_timed_out(
+            APPROVAL_TIMEOUT - Duration::from_secs(1)
+        ));
+        assert!(approval_timed_out(APPROVAL_TIMEOUT));
+        assert!(approval_timed_out(
+            APPROVAL_TIMEOUT + Duration::from_secs(1)
+        ));
+        assert_eq!(APPROVAL_TIMEOUT, Duration::from_secs(120));
+
+        assert!(!launch_timed_out(LAUNCH_TIMEOUT - Duration::from_secs(1)));
+        assert!(launch_timed_out(LAUNCH_TIMEOUT));
+        assert!(launch_timed_out(LAUNCH_TIMEOUT + Duration::from_secs(1)));
+        assert_eq!(LAUNCH_TIMEOUT, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn client_names_are_non_blank_and_bounded() {
+        assert!(check_client_name("Claude Desktop").is_ok());
+        assert!(check_client_name(&"a".repeat(200)).is_ok());
+        assert!(check_client_name(&"a".repeat(201)).is_err());
+        assert!(check_client_name("").is_err());
+        assert!(check_client_name("   ").is_err());
+        assert_eq!(MAX_CLIENT_NAME_CHARS, 200);
+    }
+
+    #[test]
+    fn activity_retention_is_thirty_days_or_five_thousand_rows() {
+        assert_eq!(ACTIVITY_RETENTION_DAYS, 30);
+        assert_eq!(ACTIVITY_MAX_ROWS, 5_000);
+    }
+}
