@@ -430,6 +430,10 @@ fn inline_markdown(text: &str) -> String {
     let mut no_strong = false;
     let mut no_em = false;
     let mut no_link = false;
+    // A `[` that reached a `](…)` whose URL doesn't qualify fails for
+    // every earlier `[` too, since they all find the same `](`. Links stay
+    // off while `rest` is longer than this.
+    let mut link_blocked_above = usize::MAX;
     while !rest.is_empty() {
         if !no_code && rest.starts_with('`') {
             match rest[1..].find('`') {
@@ -470,8 +474,10 @@ fn inline_markdown(text: &str) -> String {
                 None => no_em = true,
             }
         }
-        if !no_link && rest.starts_with('[') {
-            if let Some(remaining) = try_inline_link(rest, &mut out, &mut no_link) {
+        if !no_link && rest.len() <= link_blocked_above && rest.starts_with('[') {
+            if let Some(remaining) =
+                try_inline_link(rest, &mut out, &mut no_link, &mut link_blocked_above)
+            {
                 rest = remaining;
                 continue;
             }
@@ -500,8 +506,14 @@ fn push_escaped_char(out: &mut String, ch: char) {
 /// match pushes the anchor (the label rendered inline, the href escaped
 /// exactly once) and returns the remainder after `)`. Returns `None`
 /// when this position is not a link; when no `](` or `)` remains at all,
-/// disables links for this call.
-fn try_inline_link<'a>(rest: &'a str, out: &mut String, no_link: &mut bool) -> Option<&'a str> {
+/// disables links for this call, and when the URL doesn't qualify,
+/// disables them until past its `](`.
+fn try_inline_link<'a>(
+    rest: &'a str,
+    out: &mut String,
+    no_link: &mut bool,
+    blocked_above: &mut usize,
+) -> Option<&'a str> {
     let after = &rest[1..];
     let mid = match after.find("](") {
         Some(mid) => mid,
@@ -524,6 +536,8 @@ fn try_inline_link<'a>(rest: &'a str, out: &mut String, no_link: &mut bool) -> O
         && !url.chars().any(|c| c.is_whitespace())
         && !url.contains(['<', '>', '"', '`']);
     if !qualifies {
+        // Every `[` before this `](` would reach the same URL.
+        *blocked_above = url_and_rest.len() + 1;
         return None;
     }
     out.push_str("<a href=\"");
@@ -1295,6 +1309,22 @@ mod tests {
             assert!(!html.contains("<script>"), "{input}: {html}");
             assert!(html.contains("&lt;script&gt;"), "{input}: {html}");
         }
+    }
+
+    #[test]
+    fn markdown_refused_link_blocks_only_brackets_before_it() {
+        // Many `[` before one refused URL all reach the same `](`; the
+        // renderer gives up on them at once and stays linear.
+        let input = format!("{}](javascript:x)", "[".repeat(200_000));
+        let html = markdown_to_html(&input);
+        assert!(!html.contains("href="));
+        // A good link after a refused one still renders.
+        let html = markdown_to_html("[bad](javascript:x) and [good](https://example.com)");
+        assert!(html.contains("[bad](javascript:x)"), "{html}");
+        assert!(
+            html.contains("<a href=\"https://example.com\">good</a>"),
+            "{html}"
+        );
     }
 
     #[test]
