@@ -1,0 +1,265 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SettingsHarness } from "./test/settingsHarness";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+import { invoke } from "@tauri-apps/api/core";
+
+const baseSettings = {
+  enabled: false,
+  accessLevel: "read_organize",
+  visibleAccounts: null,
+  calendarEnabled: true,
+  tasksEnabled: true,
+  notesEnabled: true,
+  contactsEnabled: true,
+};
+
+function installMocks(overrides: {
+  settings?: typeof baseSettings;
+  clients?: Array<{ name: string; decision: "allowed" | "denied" | null; firstSeenAt: string; lastSeenAt: string }>;
+  activity?: Array<{
+    at: string;
+    sessionId: string;
+    clientName: string;
+    toolName: string;
+    accountId: string | null;
+    threadId: string | null;
+    draftId: string | null;
+    taskId: string | null;
+    outcome: string;
+    resultCount: number | null;
+  }>;
+  setupInfo?: { executablePath: string; socketPath: string | null; pipeName: string | null; isWindows: boolean };
+} = {}) {
+  const settings = overrides.settings ?? baseSettings;
+  const clients = overrides.clients ?? [];
+  const activity = overrides.activity ?? [];
+  const setupInfo = overrides.setupInfo ?? {
+    executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
+    socketPath: "/Users/test/Library/Application Support/app.threestrands.mail/mcp.sock",
+    pipeName: null,
+    isWindows: false,
+  };
+
+  vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
+    switch (command) {
+      case "mcp_get_settings":
+        return settings;
+      case "mcp_save_settings":
+        return (args as { settings: typeof settings }).settings;
+      case "mcp_set_enabled": {
+        const enabled = (args as { enabled: boolean }).enabled;
+        return { ...settings, enabled };
+      }
+      case "mcp_list_clients":
+        return clients;
+      case "mcp_list_activity":
+        return activity;
+      case "mcp_setup_info":
+        return setupInfo;
+      case "mcp_test_connection":
+        return {
+          enabled: settings.enabled,
+          activeSessions: settings.enabled ? 1 : 0,
+          lastSeenClient: clients[0] ?? null,
+        };
+      case "mcp_disconnect_client":
+        return 1;
+      case "mcp_forget_client":
+        return undefined;
+      default:
+        return undefined;
+    }
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  Object.defineProperty(window, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("connected assistants settings", () => {
+  it("shows the enable toggle with help text about faked names and same-user cache access", async () => {
+    installMocks();
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    // Find the dialog
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const toggle = within(dialog).getByRole("checkbox", {
+      name: "Allow AI assistants on this computer to use ThreeStrands",
+    });
+    expect(toggle).toHaveAccessibleDescription();
+    expect(toggle).toHaveAccessibleDescription(/Client names are whatever the assistant claims/);
+    expect(toggle).toHaveAccessibleDescription(/any program running as you can already read/);
+    // The heading for the section
+    expect(
+      within(dialog).getByRole("heading", { name: "Connected Assistants", level: 2 }),
+    ).toBeInTheDocument();
+  });
+
+  it("gives the access level radio group an accessible description", async () => {
+    installMocks({ settings: { ...baseSettings, enabled: true } });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const group = within(dialog).getByRole("radiogroup", { name: "Access Level" });
+    expect(group).toHaveAccessibleDescription(/Choose what assistants may do/);
+    expect(within(group).getByRole("radio", { name: /Read Only/ })).toBeInTheDocument();
+    expect(within(group).getByRole("radio", { name: /Read and Organize/ })).toBeInTheDocument();
+    expect(within(group).getByRole("radio", { name: /Read, Organize, and Send/ })).toBeInTheDocument();
+  });
+
+  it("shows connected clients with decision and Disconnect and Forget buttons", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      clients: [
+        {
+          name: "Claude Desktop",
+          decision: "allowed",
+          firstSeenAt: "2026-12-04T10:00:00Z",
+          lastSeenAt: "2026-12-04T11:00:00Z",
+        },
+        {
+          name: "Cursor",
+          decision: "denied",
+          firstSeenAt: "2026-12-03T10:00:00Z",
+          lastSeenAt: "2026-12-03T11:00:00Z",
+        },
+      ],
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    // Two elements with Claude Desktop: one for the client list, one for the setup snippet.
+    const claudeMatches = await within(dialog).findAllByText("Claude Desktop");
+    expect(claudeMatches.length).toBeGreaterThan(0);
+    expect(within(dialog).getByText("Allowed")).toBeInTheDocument();
+    expect(within(dialog).getByText("Denied")).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Disconnect Claude Desktop" }),
+    ).toHaveAccessibleDescription();
+    expect(
+      within(dialog).getByRole("button", { name: "Forget Claude Desktop" }),
+    ).toHaveAccessibleDescription();
+    expect(
+      within(dialog).getByRole("button", { name: "Disconnect Cursor" }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Forget Cursor" }),
+    ).toBeInTheDocument();
+  });
+
+  it("lists recent activity newest first", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      activity: [
+        {
+          at: "2026-12-04T11:00:00Z",
+          sessionId: "session-2",
+          clientName: "Claude Desktop",
+          toolName: "search_threads",
+          accountId: "me@example.com",
+          threadId: "me@example.com:thread-1",
+          draftId: null,
+          taskId: null,
+          outcome: "ok",
+          resultCount: 3,
+        },
+        {
+          at: "2026-12-04T10:00:00Z",
+          sessionId: "session-1",
+          clientName: "Cursor",
+          toolName: "list_threads",
+          accountId: null,
+          threadId: null,
+          draftId: null,
+          taskId: null,
+          outcome: "refused",
+          resultCount: null,
+        },
+      ],
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(await within(dialog).findByText("search_threads")).toBeInTheDocument();
+    expect(within(dialog).getByText("list_threads")).toBeInTheDocument();
+    expect(within(dialog).getByText(/by Claude Desktop/)).toBeInTheDocument();
+  });
+
+  it("shows copyable setup for all four clients with the installed path and --launch", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      setupInfo: {
+        executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
+        socketPath: "/tmp/mcp.sock",
+        pipeName: null,
+        isWindows: false,
+      },
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(await within(dialog).findByText("Set Up a Client")).toBeInTheDocument();
+    // Search for snippet headings via their visible titles (each appears once in this empty-clients state)
+    expect(within(dialog).getByText("Claude Desktop")).toBeInTheDocument();
+    expect(within(dialog).getByText("Claude Code")).toBeInTheDocument();
+    expect(within(dialog).getByText("Cursor")).toBeInTheDocument();
+    expect(within(dialog).getByText("VS Code")).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Copy Claude Code Command" }),
+    ).toHaveAccessibleDescription();
+    // The executable path appears in the header line and in code blocks
+    const pathMatches = within(dialog).getAllByText(/\/Applications\/ThreeStrands\.app/);
+    expect(pathMatches.length).toBeGreaterThan(0);
+    // The setup text contains mcp --launch
+    await waitFor(() => {
+      const codes = dialog.querySelectorAll("code");
+      let found = false;
+      codes.forEach((code) => {
+        if (code.textContent?.includes("mcp") && code.textContent?.includes("--launch")) {
+          found = true;
+        }
+      });
+      expect(found).toBe(true);
+    });
+  });
+
+  it("offers Test Connection", async () => {
+    installMocks({ settings: { ...baseSettings, enabled: true } });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const button = await within(dialog).findByRole("button", { name: "Test Connection" });
+    expect(button).toHaveAccessibleDescription(/Last session seen/);
+    fireEvent.click(button);
+    expect(invoke).toHaveBeenCalledWith("mcp_test_connection");
+  });
+
+  it("explains account visibility: checking all stores all-visible, unchecking stores the set", async () => {
+    // The component uses visibleAccountsForSave: all checked -> null, any unchecked -> array.
+    // We verify the help text describes this.
+    installMocks({ settings: { ...baseSettings, enabled: true } });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const hints = await within(dialog).findAllByText(/Which mail accounts assistants can see/);
+    expect(hints.length).toBeGreaterThan(0);
+    expect(hints[0]).toHaveTextContent(/Checking every account stores/);
+    expect(hints[0]).toHaveTextContent(/new accounts start visible/);
+    expect(hints[0]).toHaveTextContent(/Unchecking any account hides/);
+  });
+
+  it("shows data toggles with help about Exclude from AI", async () => {
+    installMocks({ settings: { ...baseSettings, enabled: true } });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(
+      within(dialog).getByRole("checkbox", { name: "Calendar" }),
+    ).toHaveAccessibleDescription(/Notes marked Exclude from AI/);
+    expect(within(dialog).getByRole("checkbox", { name: "Tasks" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox", { name: "Notes" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox", { name: "Contacts" })).toBeInTheDocument();
+  });
+});

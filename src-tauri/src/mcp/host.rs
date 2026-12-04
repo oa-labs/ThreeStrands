@@ -295,10 +295,11 @@ pub struct McpHost {
     /// The `mcp.sock` path on unix; `None` on Windows (a named pipe).
     unix_path: Option<PathBuf>,
     shutdown: CancellationToken,
-    /// Live session tasks. Shutdown aborts them, which drops their
-    /// running service and closes each client connection. The
-    /// session future itself only awaits the rmcp service.
-    session_tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// Live session tasks keyed by session id. Shutdown aborts them,
+    /// which drops their running service and closes each client
+    /// connection. The session future itself only awaits the rmcp
+    /// service.
+    session_tasks: Arc<std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     task: Option<tokio::task::JoinHandle<()>>,
     sessions: Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
     active_sessions: Arc<std::sync::atomic::AtomicUsize>,
@@ -366,8 +367,8 @@ impl McpHost {
         let sessions = Arc::new(AsyncMutex::new(HashMap::new()));
         let active_sessions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let shutdown = CancellationToken::new();
-        let session_tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let session_tasks: Arc<std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
 
         let sessions_clone = sessions.clone();
         let active_clone = active_sessions.clone();
@@ -392,16 +393,28 @@ impl McpHost {
                                 let sessions_task = sessions_clone.clone();
                                 let active_task = active_clone.clone();
                                 let base_task = base.clone();
+                                // We need a session id before the task runs so the
+                                // handle can be keyed by it for `disconnect_client`.
+                                // `handle_connection` generates its own id internally,
+                                // so we pre-generate one and pass it through.
+                                let session_id = uuid::Uuid::new_v4().to_string();
+                                let session_id_task = session_id.clone();
                                 let handle = tokio::spawn(async move {
-                                    handle_connection(stream, base_task, sessions_task).await;
+                                    handle_connection_with_id(
+                                        stream,
+                                        base_task,
+                                        sessions_task,
+                                        session_id_task,
+                                    )
+                                    .await;
                                     active_task.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                                 });
-                                // Track live sessions so shutdown can
-                                // drop them (closing their sockets);
-                                // finished handles are pruned here.
+                                // Track live sessions so shutdown and disconnect
+                                // can drop them (closing their sockets); finished
+                                // handles are pruned here.
                                 if let Ok(mut tasks) = session_tasks_clone.lock() {
-                                    tasks.retain(|handle| !handle.is_finished());
-                                    tasks.push(handle);
+                                    tasks.retain(|_, handle| !handle.is_finished());
+                                    tasks.insert(session_id, handle);
                                 } else {
                                     handle.abort();
                                 }
@@ -455,6 +468,42 @@ impl McpHost {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Closes every live session for `client_name`, returning how many
+    /// were closed. Used by Settings → Connected Assistants' Disconnect.
+    /// Aborting a session task drops its running service, which closes
+    /// the client connection.
+    pub async fn disconnect_client(&self, client_name: &str) -> usize {
+        let target_ids: Vec<String> = {
+            let guard = self.sessions.lock().await;
+            guard
+                .iter()
+                .filter(|(_, info)| info._client_name == client_name)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        if target_ids.is_empty() {
+            return 0;
+        }
+        let mut closed = 0;
+        if let Ok(tasks) = self.session_tasks.lock() {
+            // `tasks` is a `MutexGuard`; iterate by key.
+            let mut tasks = tasks;
+            for id in &target_ids {
+                if let Some(task) = tasks.remove(id) {
+                    task.abort();
+                    closed += 1;
+                }
+            }
+        }
+        if closed > 0 {
+            let mut guard = self.sessions.lock().await;
+            for id in &target_ids {
+                guard.remove(id);
+            }
+        }
+        closed
+    }
+
     /// Closes the listener and drops every live session so the
     /// client sees each connection end. Aborting a session task
     /// drops its running service, whose drop guard cancels the
@@ -462,7 +511,7 @@ impl McpHost {
     pub async fn shutdown(mut self) {
         self.shutdown.cancel();
         if let Ok(tasks) = self.session_tasks.lock() {
-            for task in tasks.iter() {
+            for (_, task) in tasks.iter() {
                 task.abort();
             }
         }
@@ -479,7 +528,7 @@ impl Drop for McpHost {
     fn drop(&mut self) {
         self.shutdown.cancel();
         if let Ok(tasks) = self.session_tasks.lock() {
-            for task in tasks.iter() {
+            for (_, task) in tasks.iter() {
                 task.abort();
             }
         }
@@ -555,6 +604,25 @@ impl McpHostSlot {
             Err(poisoned) => *poisoned.into_inner() = settings,
         }
     }
+
+    /// Closes every live session for `client_name`. Returns how many
+    /// were closed. No-op when the listener is off.
+    pub async fn disconnect_client(&self, client_name: &str) -> usize {
+        let guard = self.inner.lock().await;
+        match guard.as_ref() {
+            Some(host) => host.disconnect_client(client_name).await,
+            None => 0,
+        }
+    }
+
+    /// Number of live sessions, or 0 when the listener is off.
+    pub async fn active_session_count(&self) -> usize {
+        let guard = self.inner.lock().await;
+        match guard.as_ref() {
+            Some(host) => host.active_session_count(),
+            None => 0,
+        }
+    }
 }
 
 async fn read_preamble(
@@ -588,10 +656,11 @@ fn set_identity_slot(slot: &RwLock<String>, value: String) {
     }
 }
 
-async fn handle_connection(
+async fn handle_connection_with_id(
     stream: SessionStream,
     base: Arc<BaseContext>,
     sessions: Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
+    session_id: String,
 ) {
     // If the setting was turned off after the host started, refuse
     // before doing anything else.
@@ -610,8 +679,6 @@ async fn handle_connection(
         Ok(p) => p,
         Err(()) => return, // malformed preamble: refused without panic
     };
-
-    let session_id = uuid::Uuid::new_v4().to_string();
     let placeholder = ToolContext::for_session(&base, session_id.clone(), preamble.clone());
     let client_name_slot = placeholder.client_name.clone();
     let client_version_slot = placeholder.client_version.clone();
@@ -907,7 +974,7 @@ mod tests {
         // Connect raw, send preamble, then speak MCP `ping` the way rmcp does.
         let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
         let (read_half, mut write_half) = tokio::io::split(stream);
-        use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         // Send preamble first (the helper does exactly this).
         let preamble = serde_json::json!({
             "protocol_version": "2025-11-25",

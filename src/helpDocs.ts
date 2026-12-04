@@ -27,6 +27,7 @@ export const SETTINGS_HELP: Record<SettingsSection, { slug: string; section?: st
   ai: { slug: "ai" },
   aiSettings: { slug: "ai" },
   aiActivity: { slug: "ai" },
+  connectedAssistants: { slug: "ai", section: "connected-assistants" },
   privacy: { slug: "privacy" },
   diagnostics: { slug: "troubleshooting" },
   data: { slug: "settings-and-sync" },

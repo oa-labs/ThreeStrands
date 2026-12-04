@@ -2233,6 +2233,16 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::notes::note_attachment_save,
         commands::notes::note_attachment_preview,
         commands::notes::set_note_attachment_star,
+        // Connected Assistants
+        commands::mcp::mcp_get_settings,
+        commands::mcp::mcp_save_settings,
+        commands::mcp::mcp_set_enabled,
+        commands::mcp::mcp_list_clients,
+        commands::mcp::mcp_disconnect_client,
+        commands::mcp::mcp_forget_client,
+        commands::mcp::mcp_list_activity,
+        commands::mcp::mcp_setup_info,
+        commands::mcp::mcp_test_connection,
         // System
         system_fonts::list_system_font_families,
         app_update::check_for_app_update,

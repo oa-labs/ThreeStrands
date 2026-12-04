@@ -24,6 +24,7 @@ const sections: Record<SettingsSection, true> = {
   ai: true,
   aiSettings: true,
   aiActivity: true,
+  connectedAssistants: true,
   replicatedSync: true,
   privacy: true,
   diagnostics: true,
