@@ -1,14 +1,17 @@
 package app.threestrands.mail
 
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.net.Uri
+import android.view.View
 import android.widget.RemoteViews
-import android.os.Build
+import androidx.core.content.ContextCompat
 
 class TaskWidgetProvider : AppWidgetProvider() {
 
@@ -24,13 +27,6 @@ class TaskWidgetProvider : AppWidgetProvider() {
             )
             for (id in ids) {
                 updateWidget(context, manager, id)
-            }
-            // Notify data set changed for ListView
-            for (id in ids) {
-                val intent = Intent(context, TaskWidgetService::class.java).apply {
-                    putExtra(EXTRA_WIDGET_ID, id)
-                    data = Uri.parse(toString() + id)
-                }
                 manager.notifyAppWidgetViewDataChanged(id, R.id.widget_list)
             }
         }
@@ -42,6 +38,27 @@ class TaskWidgetProvider : AppWidgetProvider() {
             manager.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_list)
         }
 
+        private fun activityPendingIntent(
+            context: Context,
+            requestCode: Int,
+            actionName: String,
+            widgetId: Int
+        ): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("widget_action", actionName)
+                putExtra("widget_id", widgetId)
+            }
+            return PendingIntent.getActivity(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
         private fun updateWidget(
             context: Context,
             manager: AppWidgetManager,
@@ -49,30 +66,54 @@ class TaskWidgetProvider : AppWidgetProvider() {
         ) {
             val prefs = WidgetPrefs.get(context)
             val filter = prefs.getFilter(widgetId)
-            val themeMode = prefs.getAppearance(widgetId) // 0 auto, 1 light, 2 dark
+            val isNight = prefs.isNight(context, widgetId)
             val showIcon = prefs.getShowIcon(widgetId)
-            val compact = prefs.getCompact(widgetId)
-            val showCompleted = prefs.getShowCompleted(widgetId)
-            val opacity = prefs.getOpacity(widgetId)
-            val fontSmall = prefs.getFontSmall(widgetId)
+            val opacity = prefs.getOpacity(widgetId).coerceIn(10, 100)
 
-            // Determine night mode
-            val isNight: Boolean = when (themeMode) {
-                1 -> false
-                2 -> true
-                else -> (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                        android.content.res.Configuration.UI_MODE_NIGHT_YES
-            }
-
-            // Choose layout with theme
-            // We set same layout but apply opacity and theme via RemoteViews
             val views = RemoteViews(context.packageName, R.layout.widget_tasks_layout)
 
-            // Background: light vs dark
+            // Appearance: light/dark background & explicit palette (safe across launcher processes)
             val bgRes = if (isNight) R.drawable.widget_background_dark else R.drawable.widget_background
-            views.setViewVisibility(R.id.widget_icon, if (showIcon) android.view.View.VISIBLE else android.view.View.GONE)
+            views.setImageViewResource(R.id.widget_bg_image, bgRes)
+            views.setInt(R.id.widget_bg_image, "setImageAlpha", (opacity * 255) / 100)
 
-            // Subtitle reflects filter
+            val titleColor = ContextCompat.getColor(
+                context,
+                if (isNight) R.color.widget_dark_title else R.color.widget_light_title
+            )
+            val subtitleColor = ContextCompat.getColor(
+                context,
+                if (isNight) R.color.widget_dark_subtitle else R.color.widget_light_subtitle
+            )
+            val iconTint = ContextCompat.getColor(
+                context,
+                if (isNight) R.color.widget_dark_icon_tint else R.color.widget_light_icon_tint
+            )
+            val dividerColor = ContextCompat.getColor(
+                context,
+                if (isNight) R.color.widget_dark_divider else R.color.widget_light_divider
+            )
+            val emptyColor = ContextCompat.getColor(
+                context,
+                if (isNight) R.color.widget_dark_empty else R.color.widget_light_empty
+            )
+            val footerColor = ContextCompat.getColor(
+                context,
+                if (isNight) R.color.widget_dark_footer else R.color.widget_light_footer
+            )
+
+            views.setTextColor(R.id.widget_title, titleColor)
+            views.setTextColor(R.id.widget_subtitle, subtitleColor)
+            views.setTextColor(R.id.widget_empty, emptyColor)
+            views.setTextColor(R.id.widget_footer, footerColor)
+            views.setInt(R.id.widget_divider, "setBackgroundColor", dividerColor)
+            views.setInt(R.id.widget_filter_button, "setColorFilter", iconTint)
+            views.setInt(R.id.widget_refresh_button, "setColorFilter", iconTint)
+            views.setInt(R.id.widget_add_button, "setColorFilter", iconTint)
+
+            views.setViewVisibility(R.id.widget_icon, if (showIcon) View.VISIBLE else View.GONE)
+
+            // Subtitle reflects active filter
             val subtitleRes = when (filter) {
                 WidgetPrefs.FILTER_TODAY -> R.string.widget_subtitle_today
                 WidgetPrefs.FILTER_OVERDUE -> R.string.widget_subtitle_overdue
@@ -80,125 +121,77 @@ class TaskWidgetProvider : AppWidgetProvider() {
             }
             views.setTextViewText(R.id.widget_subtitle, context.getString(subtitleRes))
 
-            // Opacity: set alpha on root
-            // RemoteViews alpha not directly, we simulate by setting background alpha via image? For MVP, store and apply to a wrapper view if needed.
-            // We apply to the list and header using setInt on background?
-            // Simple: setAlpha via reflection not available; we ignore for v1 except persisting.
-
-            // Set up ListView with RemoteViewsService
+            // Bind ListView to RemoteViewsService with unique URI per widget
             val serviceIntent = Intent(context, TaskWidgetService::class.java).apply {
                 putExtra(EXTRA_WIDGET_ID, widgetId)
-                // Unique URI per widget so data updates are per-widget
-                data = Uri.parse(toString() + widgetId)
+                data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
             }
             views.setRemoteAdapter(R.id.widget_list, serviceIntent)
-
-            // PendingIntent templates for list items
-            // Item click (open task)
-            val openTaskIntent = Intent(
-                context,
-                TaskWidgetActionsReceiver::class.java
-            ).apply {
-                action = "app.threestrands.mail.action.WIDGET_OPEN_TASK"
-                putExtra(EXTRA_WIDGET_ID, widgetId)
-            }
-            val openPending = android.app.PendingIntent.getBroadcast(
-                context,
-                0,
-                openTaskIntent,
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0
-            )
-            views.setPendingIntentTemplate(R.id.widget_list, openPending)
             views.setEmptyView(R.id.widget_list, R.id.widget_empty)
 
-            // Header buttons PendingIntents
-            // Add task
-            val addIntent = Intent(context, TaskWidgetActionsReceiver::class.java).apply {
-                action = "app.threestrands.mail.action.WIDGET_ADD_TASK"
-                putExtra(EXTRA_WIDGET_ID, widgetId)
+            // Collection PendingIntent template MUST be FLAG_MUTABLE so fill-in extras survive
+            val itemTemplateIntent = Intent(context, TaskWidgetTrampolineActivity::class.java).apply {
+                putExtra(TaskWidgetActionsReceiver.EXTRA_WIDGET_ID, widgetId)
             }
+            val itemTemplatePending = PendingIntent.getActivity(
+                context,
+                widgetId * 10 + 6,
+                itemTemplateIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+            views.setPendingIntentTemplate(R.id.widget_list, itemTemplatePending)
+
+            // Direct Activity PendingIntents for opening the app / creating a task
             views.setOnClickPendingIntent(
                 R.id.widget_add_button,
-                android.app.PendingIntent.getBroadcast(
-                    context,
-                    widgetId * 10 + 1,
-                    addIntent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0
-                )
+                activityPendingIntent(context, widgetId * 10 + 1, "new_task", widgetId)
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget_icon,
+                activityPendingIntent(context, widgetId * 10 + 4, "open_app", widgetId)
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget_footer,
+                activityPendingIntent(context, widgetId * 10 + 5, "open_app", widgetId)
             )
 
-            // Refresh
+            // Broadcast PendingIntents for in-place widget controls (refresh & cycle filter)
             val refreshIntent = Intent(context, TaskWidgetActionsReceiver::class.java).apply {
                 action = ACTION_REFRESH
                 putExtra(EXTRA_WIDGET_ID, widgetId)
             }
             views.setOnClickPendingIntent(
                 R.id.widget_refresh_button,
-                android.app.PendingIntent.getBroadcast(
+                PendingIntent.getBroadcast(
                     context,
                     widgetId * 10 + 2,
                     refreshIntent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             )
 
-            // Filter switch
             val filterIntent = Intent(context, TaskWidgetActionsReceiver::class.java).apply {
                 action = "app.threestrands.mail.action.WIDGET_SWITCH_FILTER"
                 putExtra(EXTRA_WIDGET_ID, widgetId)
             }
             views.setOnClickPendingIntent(
                 R.id.widget_filter_button,
-                android.app.PendingIntent.getBroadcast(
+                PendingIntent.getBroadcast(
                     context,
                     widgetId * 10 + 3,
                     filterIntent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             )
-
-            // Open app (icon and footer)
-            val openAppIntent = Intent(context, TaskWidgetActionsReceiver::class.java).apply {
-                action = "app.threestrands.mail.action.WIDGET_OPEN_APP"
-                putExtra(EXTRA_WIDGET_ID, widgetId)
-            }
-            views.setOnClickPendingIntent(
-                R.id.widget_icon,
-                android.app.PendingIntent.getBroadcast(
-                    context,
-                    widgetId * 10 + 4,
-                    openAppIntent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0
-                )
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_footer,
-                android.app.PendingIntent.getBroadcast(
-                    context,
-                    widgetId * 10 + 5,
-                    openAppIntent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0
-                )
-            )
-
-            // Apply compact mode and font size hints via extra in service intent
-            // Service reads prefs directly, so no need to pass, but we store for clarity.
 
             manager.updateAppWidget(widgetId, views)
         }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        // Handle internal refresh broadcast from Rust/plugin
         if (intent.action == ACTION_REFRESH) {
-            val id = intent.getIntExtra(EXTRA_WIDGET_ID, android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID)
-            if (id != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+            val id = intent.getIntExtra(EXTRA_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            if (id != AppWidgetManager.INVALID_APPWIDGET_ID) {
                 refreshWidget(context, id)
             } else {
                 refreshAll(context)
@@ -210,7 +203,6 @@ class TaskWidgetProvider : AppWidgetProvider() {
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        // Trigger initial refresh
         refreshAll(context)
     }
 
@@ -221,6 +213,7 @@ class TaskWidgetProvider : AppWidgetProvider() {
     ) {
         for (id in appWidgetIds) {
             updateWidget(context, appWidgetManager, id)
+            appWidgetManager.notifyAppWidgetViewDataChanged(id, R.id.widget_list)
         }
     }
 
@@ -238,12 +231,17 @@ class WidgetPrefs(private val context: Context) {
         const val FILTER_TODAY = 1
         const val FILTER_OVERDUE = 2
 
+        const val APPEARANCE_AUTO = 0
+        const val APPEARANCE_LIGHT = 1
+        const val APPEARANCE_DARK = 2
+
         private const val FILE = "threestrands_widget_prefs"
 
         fun get(context: Context): WidgetPrefs {
             return WidgetPrefs(context.applicationContext)
         }
     }
+
     private fun prefs(): SharedPreferences {
         return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
     }
@@ -251,8 +249,17 @@ class WidgetPrefs(private val context: Context) {
     fun getFilter(widgetId: Int): Int = prefs().getInt("filter_$widgetId", FILTER_ALL)
     fun setFilter(widgetId: Int, filter: Int) = prefs().edit().putInt("filter_$widgetId", filter).commit()
 
-    fun getAppearance(widgetId: Int): Int = prefs().getInt("appearance_$widgetId", 0)
+    fun getAppearance(widgetId: Int): Int = prefs().getInt("appearance_$widgetId", APPEARANCE_AUTO)
     fun setAppearance(widgetId: Int, mode: Int) = prefs().edit().putInt("appearance_$widgetId", mode).commit()
+
+    fun isNight(context: Context, widgetId: Int): Boolean {
+        return when (getAppearance(widgetId)) {
+            APPEARANCE_LIGHT -> false
+            APPEARANCE_DARK -> true
+            else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+    }
 
     fun getShowIcon(widgetId: Int): Boolean = prefs().getBoolean("showIcon_$widgetId", true)
     fun setShowIcon(widgetId: Int, show: Boolean) = prefs().edit().putBoolean("showIcon_$widgetId", show).commit()
@@ -264,7 +271,7 @@ class WidgetPrefs(private val context: Context) {
     fun setShowCompleted(widgetId: Int, show: Boolean) = prefs().edit().putBoolean("showCompleted_$widgetId", show).commit()
 
     fun getOpacity(widgetId: Int): Int = prefs().getInt("opacity_$widgetId", 100)
-    fun setOpacity(widgetId: Int, opacity: Int) = prefs().edit().putInt("opacity_$widgetId", opacity).commit()
+    fun setOpacity(widgetId: Int, opacity: Int) = prefs().edit().putInt("opacity_$widgetId", opacity.coerceIn(10, 100)).commit()
 
     fun getFontSmall(widgetId: Int): Boolean = prefs().getBoolean("fontSmall_$widgetId", false)
     fun setFontSmall(widgetId: Int, small: Boolean) = prefs().edit().putBoolean("fontSmall_$widgetId", small).commit()

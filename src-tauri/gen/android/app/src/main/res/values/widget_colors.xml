@@ -1,32 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Light -->
-    <style name="WidgetTheme.Light">
-        <item name="titleTextColor">#FF111113</item>
-        <item name="subtitleTextColor">#FF666A73</item>
-        <item name="headerButtonTint">#FF111113</item>
-        <item name="dividerColor">#FFE5E6E8</item>
-        <item name="emptyTextColor">#FF666A73</item>
-        <item name="footerLinkColor">#FF3B5BFF</item>
-        <item name="checkboxTint">#FF3B5BFF</item>
-        <item name="taskTitleColor">#FF111113</item>
-        <item name="taskContextColor">#FF666A73</item>
-        <item name="taskDueColor">#FFF97316</item>
-        <item name="badgeTextColor">#FF666A73</item>
-    </style>
+    <!-- Explicit light palette -->
+    <color name="widget_light_title">#FF111113</color>
+    <color name="widget_light_subtitle">#FF666A73</color>
+    <color name="widget_light_icon_tint">#FF111113</color>
+    <color name="widget_light_divider">#FFE5E6E8</color>
+    <color name="widget_light_empty">#FF666A73</color>
+    <color name="widget_light_footer">#FF3B5BFF</color>
+    <color name="widget_light_checkbox">#FF3B5BFF</color>
+    <color name="widget_light_task_title">#FF111113</color>
+    <color name="widget_light_task_context">#FF666A73</color>
+    <color name="widget_light_task_due">#FFF97316</color>
+    <color name="widget_light_badge_text">#FF666A73</color>
+    <color name="widget_light_badge_bg">#1A111113</color>
+    <color name="widget_light_completed">#FF9CA3AF</color>
 
-    <!-- Dark -->
-    <style name="WidgetTheme.Dark" parent="WidgetTheme.Light">
-        <item name="titleTextColor">#FFFFFFFF</item>
-        <item name="subtitleTextColor">#FFB0B3BA</item>
-        <item name="headerButtonTint">#FFFFFFFF</item>
-        <item name="dividerColor">#FF2C2C30</item>
-        <item name="emptyTextColor">#FFB0B3BA</item>
-        <item name="footerLinkColor">#FF8AB4FF</item>
-        <item name="checkboxTint">#FF8AB4FF</item>
-        <item name="taskTitleColor">#FFFFFFFF</item>
-        <item name="taskContextColor">#FFB0B3BA</item>
-        <item name="taskDueColor">#FFF1A23B</item>
-        <item name="badgeTextColor">#FFB0B3BA</item>
-    </style>
+    <!-- Explicit dark palette -->
+    <color name="widget_dark_title">#FFFFFFFF</color>
+    <color name="widget_dark_subtitle">#FFB0B3BA</color>
+    <color name="widget_dark_icon_tint">#FFFFFFFF</color>
+    <color name="widget_dark_divider">#FF2C2C30</color>
+    <color name="widget_dark_empty">#FFB0B3BA</color>
+    <color name="widget_dark_footer">#FF8AB4FF</color>
+    <color name="widget_dark_checkbox">#FF8AB4FF</color>
+    <color name="widget_dark_task_title">#FFFFFFFF</color>
+    <color name="widget_dark_task_context">#FFB0B3BA</color>
+    <color name="widget_dark_task_due">#FFF1A23B</color>
+    <color name="widget_dark_badge_text">#FFB0B3BA</color>
+    <color name="widget_dark_badge_bg">#26FFFFFF</color>
+    <color name="widget_dark_completed">#FF6B7280</color>
+
+    <!-- Default auto-themed aliases (overridden in values-night/) -->
+    <color name="widget_title">@color/widget_light_title</color>
+    <color name="widget_subtitle">@color/widget_light_subtitle</color>
+    <color name="widget_icon_tint">@color/widget_light_icon_tint</color>
+    <color name="widget_divider">@color/widget_light_divider</color>
+    <color name="widget_empty">@color/widget_light_empty</color>
+    <color name="widget_footer">@color/widget_light_footer</color>
+    <color name="widget_checkbox">@color/widget_light_checkbox</color>
+    <color name="widget_task_title">@color/widget_light_task_title</color>
+    <color name="widget_task_context">@color/widget_light_task_context</color>
+    <color name="widget_task_due">@color/widget_light_task_due</color>
+    <color name="widget_badge_text">@color/widget_light_badge_text</color>
+    <color name="widget_badge_bg">@color/widget_light_badge_bg</color>
+    <color name="widget_completed">@color/widget_light_completed</color>
 </resources>

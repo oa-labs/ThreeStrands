@@ -16,4 +16,5 @@
     android:resizeMode="horizontal|vertical"
     android:description="@string/widget_description"
     android:widgetCategory="keyguard|home_screen"
-    android:configurationActivity="app.threestrands.mail.TaskWidgetConfigActivity" />
+    android:widgetFeatures="reconfigurable"
+    android:configure="app.threestrands.mail.TaskWidgetConfigActivity" />

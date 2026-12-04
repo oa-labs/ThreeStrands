@@ -1,38 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Widget task list item - inspired by Todoist task row -->
+<!-- Widget task list item -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:orientation="horizontal"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:paddingStart="2dp"
-    android:paddingEnd="2dp"
-    android:paddingTop="6dp"
-    android:paddingBottom="6dp"
+    android:background="@android:color/transparent"
     android:gravity="center_vertical"
-    android:background="?attr/selectableItemBackgroundBorderless">
+    android:orientation="horizontal"
+    android:paddingStart="2dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="2dp"
+    android:paddingBottom="6dp">
 
-    <!-- Left priority/color bar (Todoist compact style indicator) -->
     <View
         android:id="@+id/task_priority_bar"
         android:layout_width="3dp"
         android:layout_height="32dp"
-        android:background="#FFE0E0E0"
         android:layout_marginEnd="8dp"
+        android:background="#FFE57373"
         android:visibility="gone" />
 
-    <!-- Checkbox (circle) - tap to complete -->
     <ImageButton
         android:id="@+id/task_checkbox"
         android:layout_width="28dp"
         android:layout_height="28dp"
-        android:src="@android:drawable/btn_check_button"
-        android:background="@null"
+        android:layout_marginEnd="8dp"
+        android:background="@android:color/transparent"
         android:contentDescription="@string/widget_task_complete"
+        android:padding="2dp"
         android:scaleType="fitCenter"
-        android:tint="?attr/checkboxTint"
-        android:layout_marginEnd="8dp" />
+        android:src="@drawable/ic_widget_circle"
+        android:tint="@color/widget_checkbox" />
 
-    <!-- Task text content - tap to open -->
     <LinearLayout
         android:id="@+id/task_content"
         android:layout_width="0dp"
@@ -44,48 +42,46 @@
             android:id="@+id/task_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="14sp"
-            android:textColor="?attr/taskTitleColor"
-            android:maxLines="2"
             android:ellipsize="end"
-            android:lineSpacingExtra="1dp" />
+            android:lineSpacingExtra="1dp"
+            android:maxLines="2"
+            android:textColor="@color/widget_task_title"
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/task_context"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="12sp"
-            android:textColor="?attr/taskContextColor"
-            android:maxLines="1"
-            android:ellipsize="end"
             android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/widget_task_context"
+            android:textSize="12sp"
             android:visibility="gone" />
 
         <TextView
             android:id="@+id/task_due"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:maxLines="1"
+            android:textColor="@color/widget_task_due"
             android:textSize="11sp"
             android:textStyle="bold"
-            android:textColor="?attr/taskDueColor"
-            android:maxLines="1"
-            android:layout_marginTop="1dp"
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- Due badge / sync indicator -->
     <TextView
         android:id="@+id/task_note_badge"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:textSize="10sp"
-        android:textColor="?attr/badgeTextColor"
+        android:layout_marginStart="6dp"
         android:background="@drawable/widget_badge_background"
         android:paddingStart="6dp"
-        android:paddingEnd="6dp"
         android:paddingTop="2dp"
+        android:paddingEnd="6dp"
         android:paddingBottom="2dp"
-        android:visibility="gone"
-        android:layout_marginStart="6dp" />
-
+        android:textColor="@color/widget_badge_text"
+        android:textSize="10sp"
+        android:visibility="gone" />
 </LinearLayout>

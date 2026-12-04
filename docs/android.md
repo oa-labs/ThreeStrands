@@ -17,7 +17,7 @@ widget for your open tasks. Long-press an empty area on your launcher, tap
 first add the widget opens **Widget settings** — pick **Choose view** (**All
 open tasks**, **Due today**, or **Overdue**), **Appearance** (Automatic/Light/
 Dark), **Compact mode** to see more tasks at once, **Show app icon**, **Show
-completed tasks**, **Opacity**, and **Font size**. Tap the checkmark to save;
+completed tasks**, **Opacity**, and **Font size**. Tap **OK** to save;
 the same settings can be reopened by long-pressing the widget and dragging it
 to **Widget settings** (or the gear on Android 11 or earlier).
 

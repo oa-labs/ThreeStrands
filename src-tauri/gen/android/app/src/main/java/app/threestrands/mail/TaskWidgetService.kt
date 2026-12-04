@@ -1,13 +1,25 @@
 package app.threestrands.mail
 
+import android.appwidget.AppWidgetManager
+import android.content.Context
 import android.content.Intent
-import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StrikethroughSpan
+import android.util.Log
+import android.util.TypedValue
+import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import androidx.core.content.ContextCompat
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 class TaskWidgetService : RemoteViewsService() {
@@ -15,9 +27,9 @@ class TaskWidgetService : RemoteViewsService() {
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory {
         val widgetId = intent.getIntExtra(
             TaskWidgetProvider.EXTRA_WIDGET_ID,
-            android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID
+            AppWidgetManager.INVALID_APPWIDGET_ID
         )
-        return TaskWidgetDataProvider(this, intent, widgetId)
+        return TaskWidgetDataProvider(this, widgetId)
     }
 }
 
@@ -26,33 +38,35 @@ data class WidgetTask(
     val title: String,
     val context: String?,
     val dueText: String?,
-    val dueKind: String?,
-    val dueValue: String?,
+    val dueDate: LocalDate?,
+    val sortKey: String,
     val status: String, // open/in_progress/completed
     val isNoteTask: Boolean,
     val noteId: String? = null,
     val markerId: String? = null,
-    val completed: Boolean = false,
-    val priority: Int = 0
+    val completed: Boolean = false
 )
 
 class TaskWidgetDataProvider(
-    private val context: android.content.Context,
-    private val intent: Intent,
+    private val context: Context,
     private val appWidgetId: Int
 ) : RemoteViewsService.RemoteViewsFactory {
+
+    companion object {
+        private const val TAG = "TaskWidget"
+    }
 
     private var tasks: List<WidgetTask> = emptyList()
     private var compact: Boolean = false
     private var fontSmall: Boolean = false
+    private var isNight: Boolean = false
 
     override fun onCreate() {
-        val prefs = WidgetPrefs.get(context)
-        compact = if (appWidgetId != -1) prefs.getCompact(appWidgetId) else false
-        fontSmall = if (appWidgetId != -1) prefs.getFontSmall(appWidgetId) else false
+        readPrefs()
     }
 
     override fun onDataSetChanged() {
+        readPrefs()
         loadTasks()
     }
 
@@ -64,217 +78,240 @@ class TaskWidgetDataProvider(
 
     override fun getViewAt(position: Int): RemoteViews {
         val task = tasks[position]
-        val views = RemoteViews(context.packageName, R.layout.widget_task_item)
+        val layoutRes = if (compact) R.layout.widget_task_item_compact else R.layout.widget_task_item
+        val views = RemoteViews(context.packageName, layoutRes)
 
-        // Title
-        views.setTextViewText(R.id.task_title, task.title)
+        val titleColor = ContextCompat.getColor(
+            context,
+            when {
+                task.completed -> if (isNight) R.color.widget_dark_completed else R.color.widget_light_completed
+                isNight -> R.color.widget_dark_task_title
+                else -> R.color.widget_light_task_title
+            }
+        )
+        val contextColor = ContextCompat.getColor(
+            context,
+            if (isNight) R.color.widget_dark_task_context else R.color.widget_light_task_context
+        )
+        val dueColor = ContextCompat.getColor(
+            context,
+            if (isNight) R.color.widget_dark_task_due else R.color.widget_light_task_due
+        )
+        val checkboxColor = ContextCompat.getColor(
+            context,
+            when {
+                task.completed -> if (isNight) R.color.widget_dark_completed else R.color.widget_light_completed
+                isNight -> R.color.widget_dark_checkbox
+                else -> R.color.widget_light_checkbox
+            }
+        )
+        val badgeTextColor = ContextCompat.getColor(
+            context,
+            if (isNight) R.color.widget_dark_badge_text else R.color.widget_light_badge_text
+        )
 
-        // Adjust font size for compact/small
-        // RemoteViews doesn't support dynamic textSize via set? We can set via setTextViewTextSize if API available
-        if (compact || fontSmall) {
-            try {
-                views.setTextViewTextSize(R.id.task_title, android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
-            } catch (_: Exception) {}
+        // Title with strikethrough for completed tasks
+        val titleText: CharSequence = if (task.completed) {
+            SpannableString(task.title).apply {
+                setSpan(StrikethroughSpan(), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        } else {
+            task.title
         }
+        views.setTextViewText(R.id.task_title, titleText)
+        views.setTextColor(R.id.task_title, titleColor)
 
-        // Context (note title or subject)
+        val titleSp = when {
+            fontSmall && compact -> 11.5f
+            fontSmall -> 12f
+            compact -> 13f
+            else -> 14f
+        }
+        val contextSp = when {
+            fontSmall -> 10.5f
+            compact -> 11f
+            else -> 12f
+        }
+        val dueSp = if (fontSmall || compact) 10f else 11f
+        views.setTextViewTextSize(R.id.task_title, TypedValue.COMPLEX_UNIT_SP, titleSp)
+        views.setTextViewTextSize(R.id.task_context, TypedValue.COMPLEX_UNIT_SP, contextSp)
+        views.setTextViewTextSize(R.id.task_due, TypedValue.COMPLEX_UNIT_SP, dueSp)
+
+        // Context (note title or email subject)
         if (!task.context.isNullOrEmpty()) {
             views.setTextViewText(R.id.task_context, task.context)
-            views.setViewVisibility(R.id.task_context, android.view.View.VISIBLE)
+            views.setTextColor(R.id.task_context, contextColor)
+            views.setViewVisibility(R.id.task_context, View.VISIBLE)
         } else {
-            views.setViewVisibility(R.id.task_context, android.view.View.GONE)
+            views.setViewVisibility(R.id.task_context, View.GONE)
         }
 
-        // Due
+        // Due date
         if (!task.dueText.isNullOrEmpty()) {
             views.setTextViewText(R.id.task_due, task.dueText)
-            views.setViewVisibility(R.id.task_due, android.view.View.VISIBLE)
+            views.setTextColor(R.id.task_due, dueColor)
+            views.setViewVisibility(R.id.task_due, View.VISIBLE)
         } else {
-            views.setViewVisibility(R.id.task_due, android.view.View.GONE)
+            views.setViewVisibility(R.id.task_due, View.GONE)
         }
 
-        // Priority bar visibility (Todoist compact feature)
-        // For now show bar as small indicator for overdue tasks
-        if (task.dueValue != null && isOverdue(task.dueValue)) {
-            views.setViewVisibility(R.id.task_priority_bar, android.view.View.VISIBLE)
-            // Color red for overdue
-            views.setInt(R.id.task_priority_bar, "setBackgroundColor", 0xFFE57373.toInt())
-        } else if (compact) {
-            // In compact mode, we still show a thin bar for priority but no circle
-            // Keep bar visible as subtle indicator
-            views.setViewVisibility(R.id.task_priority_bar, android.view.View.GONE)
-        } else {
-            views.setViewVisibility(R.id.task_priority_bar, android.view.View.GONE)
+        // Left bar: red for overdue open tasks, subtle accent for in_progress tasks
+        val today = LocalDate.now()
+        when {
+            !task.completed && task.dueDate != null && task.dueDate.isBefore(today) -> {
+                views.setViewVisibility(R.id.task_priority_bar, View.VISIBLE)
+                views.setInt(R.id.task_priority_bar, "setBackgroundColor", 0xFFE57373.toInt())
+            }
+            !task.completed && task.status == "in_progress" -> {
+                views.setViewVisibility(R.id.task_priority_bar, View.VISIBLE)
+                views.setInt(R.id.task_priority_bar, "setBackgroundColor", checkboxColor)
+            }
+            else -> {
+                views.setViewVisibility(R.id.task_priority_bar, View.GONE)
+            }
         }
 
-        // Checkbox visual: completed shows check, else empty circle
-        // We use btn_check_button which toggles; for RemoteViews, set image based on completed
-        // Using same drawable, but tint would indicate checked via check state is hard.
-        // We set contentDescription accordingly.
-        if (task.completed) {
-            views.setImageViewResource(R.id.task_checkbox, android.R.drawable.btn_check_button) // checked
-            // Add strikethrough not possible in RemoteViews easily; use italic
-        } else {
-            views.setImageViewResource(R.id.task_checkbox, android.R.drawable.btn_check_button)
-        }
+        // Checkbox visual: distinct open vs completed vector drawables
+        views.setImageViewResource(
+            R.id.task_checkbox,
+            if (task.completed) R.drawable.ic_widget_check_circle else R.drawable.ic_widget_circle
+        )
+        views.setInt(R.id.task_checkbox, "setColorFilter", checkboxColor)
 
-        // Note badge: show "Note" for note tasks
+        // Note badge
         if (task.isNoteTask) {
             views.setTextViewText(R.id.task_note_badge, "Note")
-            views.setViewVisibility(R.id.task_note_badge, android.view.View.VISIBLE)
+            views.setTextColor(R.id.task_note_badge, badgeTextColor)
+            views.setViewVisibility(R.id.task_note_badge, View.VISIBLE)
         } else {
-            views.setViewVisibility(R.id.task_note_badge, android.view.View.GONE)
+            views.setViewVisibility(R.id.task_note_badge, View.GONE)
         }
 
-        // Fill-in intent for tap-to-open (whole row)
-        val fillIntent = Intent().apply {
+        // Collection items MUST use setOnClickFillInIntent with the PendingIntent template
+        val openFillIntent = Intent().apply {
+            putExtra(TaskWidgetTrampolineActivity.EXTRA_ITEM_ACTION, TaskWidgetTrampolineActivity.ACTION_OPEN)
             putExtra(TaskWidgetActionsReceiver.EXTRA_TASK_ID, task.id)
             if (task.noteId != null) putExtra(TaskWidgetActionsReceiver.EXTRA_NOTE_ID, task.noteId)
             if (task.markerId != null) putExtra(TaskWidgetActionsReceiver.EXTRA_MARKER_ID, task.markerId)
             putExtra(TaskWidgetActionsReceiver.EXTRA_IS_NOTE_TASK, task.isNoteTask)
             putExtra(TaskWidgetActionsReceiver.EXTRA_WIDGET_ID, appWidgetId)
         }
-        views.setOnClickFillInIntent(R.id.task_content, fillIntent)
+        views.setOnClickFillInIntent(R.id.task_content, openFillIntent)
 
-        // Also set fill for whole linear layout via content
-        views.setOnClickFillInIntent(R.id.task_title, fillIntent)
-
-        // Checkbox PendingIntent for toggle (direct for standalone)
-        // Create a separate PendingIntent for checkbox that toggles without opening app for standalone
-        // For now we route checkbox to same open-task flow; direct toggle via RECEIVER also available.
-        // To allow direct complete, we set a PendingIntent on checkbox to toggle action
-        val toggleIntent = Intent(context, TaskWidgetActionsReceiver::class.java).apply {
-            action = "app.threestrands.mail.action.WIDGET_TOGGLE_TASK"
+        val toggleFillIntent = Intent().apply {
+            putExtra(
+                TaskWidgetTrampolineActivity.EXTRA_ITEM_ACTION,
+                if (task.completed || task.isNoteTask) {
+                    TaskWidgetTrampolineActivity.ACTION_OPEN
+                } else {
+                    TaskWidgetTrampolineActivity.ACTION_TOGGLE
+                }
+            )
             putExtra(TaskWidgetActionsReceiver.EXTRA_TASK_ID, task.id)
-            putExtra(TaskWidgetActionsReceiver.EXTRA_NOTE_ID, task.noteId)
-            putExtra(TaskWidgetActionsReceiver.EXTRA_MARKER_ID, task.markerId)
+            if (task.noteId != null) putExtra(TaskWidgetActionsReceiver.EXTRA_NOTE_ID, task.noteId)
+            if (task.markerId != null) putExtra(TaskWidgetActionsReceiver.EXTRA_MARKER_ID, task.markerId)
             putExtra(TaskWidgetActionsReceiver.EXTRA_IS_NOTE_TASK, task.isNoteTask)
             putExtra(TaskWidgetActionsReceiver.EXTRA_WIDGET_ID, appWidgetId)
         }
-        val togglePending = android.app.PendingIntent.getBroadcast(
-            context,
-            (task.id.hashCode() and 0xFFFFFF) + position,
-            toggleIntent,
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M)
-                    android.app.PendingIntent.FLAG_IMMUTABLE else 0
-        )
-        views.setOnClickPendingIntent(R.id.task_checkbox, togglePending)
+        views.setOnClickFillInIntent(R.id.task_checkbox, toggleFillIntent)
 
         return views
     }
 
     override fun getLoadingView(): RemoteViews? = null
 
-    override fun getViewTypeCount(): Int = 1
+    override fun getViewTypeCount(): Int = 2
 
     override fun getItemId(position: Int): Long = tasks[position].id.hashCode().toLong()
 
     override fun hasStableIds(): Boolean = true
 
+    private fun readPrefs() {
+        val prefs = WidgetPrefs.get(context)
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            compact = prefs.getCompact(appWidgetId)
+            fontSmall = prefs.getFontSmall(appWidgetId)
+            isNight = prefs.isNight(context, appWidgetId)
+        } else {
+            compact = false
+            fontSmall = false
+            isNight = false
+        }
+    }
+
     private fun loadTasks() {
         val prefs = WidgetPrefs.get(context)
-        val filter = if (appWidgetId != -1) prefs.getFilter(appWidgetId) else WidgetPrefs.FILTER_ALL
-        val showCompleted = if (appWidgetId != -1) prefs.getShowCompleted(appWidgetId) else false
-
-        // First try to read widget snapshot JSON file if present (written by Rust app)
-        // Otherwise fallback to SQLite direct.
-        val snapshotTasks = loadFromSnapshot()
-        if (snapshotTasks != null) {
-            tasks = filterAndSort(snapshotTasks, filter, showCompleted)
-            return
+        val filter = if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            prefs.getFilter(appWidgetId)
+        } else {
+            WidgetPrefs.FILTER_ALL
+        }
+        val showCompleted = if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            prefs.getShowCompleted(appWidgetId)
+        } else {
+            false
         }
 
-        // Fallback to SQLite direct read
-        val dbTasks = loadFromSQLite(filter, showCompleted)
-        if (dbTasks != null) {
-            tasks = dbTasks
-            return
-        }
-
-        // If DB not available, show empty (widget will show empty view)
-        tasks = emptyList()
-    }
-
-    private fun filterAndSort(list: List<WidgetTask>, filter: Int, showCompleted: Boolean): List<WidgetTask> {
-        val filtered = list.filter { task ->
-            if (showCompleted) true else !task.completed
-        }.filter { task ->
-            when (filter) {
-                WidgetPrefs.FILTER_TODAY -> isDueToday(task.dueValue)
-                WidgetPrefs.FILTER_OVERDUE -> task.dueValue != null && isOverdue(task.dueValue)
-                else -> true // all open
-            }
-        }
-        // Sort by dueValue ASC (nulls last), then title
-        return filtered.sortedWith(compareBy(
-            { it.dueValue == null },
-            { it.dueValue ?: "" },
-            { it.title.lowercase(Locale.ROOT) }
-        ))
-    }
-
-    private fun loadFromSnapshot(): List<WidgetTask>? {
-        // Placeholder: Rust could write widget_tasks.json in same dir as DB
-        // Format: array of tasks with same fields as WidgetTask JSON
-        // For now, try to read file; if not exists return null to fallback to SQLite
-        return null
+        tasks = loadFromSQLite(filter, showCompleted) ?: emptyList()
     }
 
     private fun loadFromSQLite(filter: Int, showCompleted: Boolean): List<WidgetTask>? {
         val dbFile = File(context.dataDir, "threestrands.sqlite")
         if (!dbFile.exists()) return null
-        val walFile = File(context.dataDir, "threestrands.sqlite-wal")
-        // On some devices, WAL may be large; we still open read-only
 
         var db: SQLiteDatabase? = null
-        try {
+        return try {
             db = SQLiteDatabase.openDatabase(
                 dbFile.absolutePath,
                 null,
                 SQLiteDatabase.OPEN_READONLY
             )
-            // Set busy timeout for concurrent access with Rust writer
             db.rawQuery("PRAGMA busy_timeout = 5000", null).close()
 
             val result = mutableListOf<WidgetTask>()
+            val today = LocalDate.now()
 
             // Query standalone tasks
             try {
-                val statusClause = if (showCompleted) "IN ('open','in_progress','completed')" else "IN ('open','in_progress')"
+                val statusClause = if (showCompleted) {
+                    "IN ('open','in_progress','completed')"
+                } else {
+                    "IN ('open','in_progress')"
+                }
                 val sql = """
                     SELECT id, title, subject_snapshot, status, due_kind, due_value
                     FROM tasks
                     WHERE status $statusClause
                     ORDER BY
+                      CASE WHEN status = 'completed' THEN 1 ELSE 0 END,
                       CASE WHEN due_value IS NULL THEN 1 ELSE 0 END,
                       due_value ASC,
                       created_at DESC
                     LIMIT 100
                 """.trimIndent()
-                val cursor = db.rawQuery(sql, null)
-                cursor.use {
-                    while (it.moveToNext()) {
-                        val id = it.getString(0) ?: continue
-                        val title = it.getString(1) ?: ""
-                        val subject = it.getString(2)
-                        val status = it.getString(3) ?: "open"
-                        val dueKind = it.getString(4)
-                        val dueValue = it.getString(5)
-                        val dueText = formatDue(dueKind, dueValue)
+                db.rawQuery(sql, null).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(0) ?: continue
+                        val title = cursor.getString(1) ?: ""
+                        val subject = cursor.getString(2)
+                        val status = cursor.getString(3) ?: "open"
+                        val dueKind = cursor.getString(4)
+                        val dueValue = cursor.getString(5)
                         val completed = status == "completed"
-                        // Apply filter later combined
                         if (!showCompleted && completed) continue
-                        // Filter check
-                        if (!passesFilter(filter, dueValue)) continue
+
+                        val parsedDue = parseDue(dueKind, dueValue)
+                        val dueDate = parsedDue?.first
+                        if (!passesFilter(filter, dueDate, today)) continue
+
                         result.add(
                             WidgetTask(
                                 id = id,
                                 title = title,
                                 context = subject,
-                                dueText = dueText,
-                                dueKind = dueKind,
-                                dueValue = dueValue,
+                                dueText = formatDue(parsedDue, today, dueValue),
+                                dueDate = dueDate,
+                                sortKey = dueDate?.toString() ?: "",
                                 status = status,
                                 isNoteTask = false,
                                 completed = completed
@@ -283,46 +320,37 @@ class TaskWidgetDataProvider(
                     }
                 }
             } catch (e: Exception) {
-                // Table may not exist on fresh DB
+                Log.w(TAG, "Failed querying standalone tasks", e)
             }
 
-            // Query note tasks (round tasks)
-            if (filter != WidgetPrefs.FILTER_TODAY || true) { // include always, filter applied below
+            // Query note tasks (only in All view since note tasks do not carry due dates)
+            if (filter == WidgetPrefs.FILTER_ALL) {
                 try {
-                    // note_tasks has checked column; join notes for title and trashed check
                     val sql = """
-                        SELECT t.marker_id, t.note_id, n.title, t.title, t.checked, n.updated_at
+                        SELECT t.marker_id, t.note_id, n.title, t.title, t.checked
                         FROM note_tasks t
                         JOIN notes n ON n.id = t.note_id
                         WHERE n.trashed = 0
                         ORDER BY t.checked ASC, t.note_id, t.marker_id
                         LIMIT 100
                     """.trimIndent()
-                    val cursor = db.rawQuery(sql, null)
-                    cursor.use {
-                        while (it.moveToNext()) {
-                            val markerId = it.getString(0) ?: continue
-                            val noteId = it.getString(1) ?: continue
-                            val noteTitle = it.getString(2)
-                            val title = it.getString(3) ?: ""
-                            val checked = it.getInt(4) != 0
+                    db.rawQuery(sql, null).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val markerId = cursor.getString(0) ?: continue
+                            val noteId = cursor.getString(1) ?: continue
+                            val noteTitle = cursor.getString(2)
+                            val title = cursor.getString(3) ?: ""
+                            val checked = cursor.getInt(4) != 0
                             if (!showCompleted && checked) continue
-                            // Note tasks have no due date; they pass FILTER_ALL and FILTER_OVERDUE rarely?
-                            // For TODO: treat note tasks as not due today unless they have no date => only show in ALL
-                            // For today/overdue filters, exclude note tasks (no due)
-                            if (filter == WidgetPrefs.FILTER_TODAY || filter == WidgetPrefs.FILTER_OVERDUE) {
-                                // Note tasks don't have due; skip for those filters
-                                continue
-                            }
-                            val synId = "note:$noteId:$markerId"
+
                             result.add(
                                 WidgetTask(
-                                    id = synId,
+                                    id = "note:$noteId:$markerId",
                                     title = title,
                                     context = noteTitle,
                                     dueText = null,
-                                    dueKind = null,
-                                    dueValue = null,
+                                    dueDate = null,
+                                    sortKey = "",
                                     status = if (checked) "completed" else "open",
                                     isNoteTask = true,
                                     noteId = noteId,
@@ -333,79 +361,81 @@ class TaskWidgetDataProvider(
                         }
                     }
                 } catch (e: Exception) {
-                    // note_tasks table may not exist yet
+                    Log.w(TAG, "Failed querying note tasks", e)
                 }
             }
 
-            // Sort combined: due date first (nulls last), then title
-            val sorted = result.sortedWith(compareBy(
-                { it.dueValue == null },
-                { it.dueValue ?: "" },
-                { it.title.lowercase(Locale.ROOT) }
-            )).take(50) // Limit for widget performance
-
-            return sorted
+            result.sortedWith(
+                compareBy(
+                    { it.completed },
+                    { it.dueDate == null },
+                    { it.sortKey },
+                    { it.title.lowercase(Locale.ROOT) }
+                )
+            ).take(50)
         } catch (e: Exception) {
-            return null
+            Log.w(TAG, "Failed loading widget tasks from SQLite", e)
+            null
         } finally {
-            try { db?.close() } catch (_: Exception) {}
+            try {
+                db?.close()
+            } catch (_: Exception) {
+            }
         }
     }
 
-    private fun passesFilter(filter: Int, dueValue: String?): Boolean {
+    private fun passesFilter(filter: Int, dueDate: LocalDate?, today: LocalDate): Boolean {
         return when (filter) {
-            WidgetPrefs.FILTER_ALL -> true
-            WidgetPrefs.FILTER_TODAY -> dueValue != null && isDueToday(dueValue)
-            WidgetPrefs.FILTER_OVERDUE -> dueValue != null && isOverdue(dueValue)
+            WidgetPrefs.FILTER_TODAY -> dueDate != null && dueDate == today
+            WidgetPrefs.FILTER_OVERDUE -> dueDate != null && dueDate.isBefore(today)
             else -> true
         }
     }
 
-    private fun formatDue(kind: String?, value: String?): String? {
-        if (value.isNullOrEmpty()) return null
+    private fun parseDue(dueKind: String?, value: String?): Pair<LocalDate, ZonedDateTime?>? {
+        if (value.isNullOrBlank() || dueKind == "none") return null
+        val zone = ZoneId.systemDefault()
+        if (dueKind == "datetime" || value.contains('T')) {
+            try {
+                val zdt = OffsetDateTime.parse(value).atZoneSameInstant(zone)
+                return zdt.toLocalDate() to zdt
+            } catch (_: Exception) {
+            }
+            try {
+                val zdt = LocalDateTime.parse(value).atZone(zone)
+                return zdt.toLocalDate() to zdt
+            } catch (_: Exception) {
+            }
+        }
         return try {
-            // dueValue is ISO date "YYYY-MM-DD" or datetime
-            // Use SimpleDateFormat to render nicely? Keep raw for v1 but attempt localized short.
-            val inputFmt = if (value.contains("T")) {
-                SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
-            } else {
-                SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            }
-            val date = inputFmt.parse(value) ?: return null
-            val now = Date()
-            val todaySdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            val today = todaySdf.format(now)
-            val dueDay = todaySdf.format(date)
-            when {
-                dueDay == today -> "Today"
-                dueDay == todaySdf.format(Date(now.time - 86400000)) -> "Yesterday"
-                value.contains("T") -> SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(date)
-                else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(date)
-            }
+            LocalDate.parse(value.take(10)) to null
         } catch (e: Exception) {
-            value
+            Log.w(TAG, "Could not parse due date '$value'", e)
+            null
         }
     }
 
-    private fun isDueToday(dueValue: String?): Boolean {
-        if (dueValue.isNullOrEmpty()) return false
-        return try {
-            val day = dueValue.substring(0, 10)
-            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-            day == today
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun isOverdue(dueValue: String?): Boolean {
-        if (dueValue.isNullOrEmpty()) return false
-        return try {
-            val day = dueValue.substring(0, 10)
-            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-            day < today
-        } catch (_: Exception) {
-            false
+    private fun formatDue(
+        parsed: Pair<LocalDate, ZonedDateTime?>?,
+        today: LocalDate,
+        rawValue: String?
+    ): String? {
+        if (parsed == null) return rawValue?.takeIf { it.isNotBlank() }
+        val (dueDate, zonedDateTime) = parsed
+        val locale = Locale.getDefault()
+        return when (dueDate) {
+            today -> if (zonedDateTime != null) {
+                "Today, ${zonedDateTime.format(DateTimeFormatter.ofPattern("h:mm a", locale))}"
+            } else {
+                "Today"
+            }
+            today.minusDays(1) -> "Yesterday"
+            today.plusDays(1) -> "Tomorrow"
+            else -> if (zonedDateTime != null) {
+                zonedDateTime.format(DateTimeFormatter.ofPattern("MMM d, h:mm a", locale))
+            } else {
+                dueDate.format(DateTimeFormatter.ofPattern("MMM d", locale))
+            }
         }
     }
 }

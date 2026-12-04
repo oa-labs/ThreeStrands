@@ -111,6 +111,20 @@ class NativeServices(private val activity: Activity) : Plugin(activity) {
             invoke.reject(e.message ?: "Could not refresh widget")
         }
     }
+
+    @Command
+    fun takePendingWidgetAction(invoke: Invoke) {
+        val pending = MainActivity.takePendingWidgetAction()
+        val result = JSObject()
+        if (pending != null) {
+            val keys = pending.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                result.put(key, pending.optString(key))
+            }
+        }
+        invoke.resolve(result)
+    }
 }
 
 internal class SyncSecretStore(context: Context) {

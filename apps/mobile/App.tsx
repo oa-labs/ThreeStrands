@@ -4,7 +4,7 @@ import { ACCENTS, readAccent, saveAccent, type Accent } from "../../src/accent";
 import { TODAY_BACKDROP_KEY, writeTodayBackdrop } from "../../src/backdropPreference";
 import { noteTargetKey, parseNoteTargetKey, todayTarget, type NoteTarget } from "../../src/noteDrafts";
 import { readLocalStorage } from "../../src/useLocalStorageState";
-import type { NoteView } from "./api";
+import { mobile, type NoteView, type WidgetAction } from "./api";
 import { NotesList } from "./NotesList";
 import { DailyNavigation, NewNote, NoteScreen, formatDailyHeading } from "./NoteScreen";
 import { SyncScreen } from "./SyncScreen";
@@ -48,48 +48,46 @@ export function App() {
     };
   }, []);
 
+  const handleWidgetAction = useCallback((detail: WidgetAction | null | undefined) => {
+    if (!detail?.action) return;
+    switch (detail.action) {
+      case "new_task":
+        navigate({ screen: "newTask" });
+        break;
+      case "open_task":
+        if (detail.noteId && detail.markerId) {
+          // Note task: open its note at marker
+          navigate({ screen: "note", target: parseNoteTargetKey(detail.noteId), marker: detail.markerId });
+        } else if (detail.taskId) {
+          navigate({ screen: "task", id: detail.taskId });
+        } else {
+          switchWorkspace("tasks");
+        }
+        break;
+      case "open_app":
+      default:
+        // Already in app, refresh widget and stay
+        void mobile.widgetRefresh().catch(() => {});
+        break;
+    }
+    changed();
+  }, [navigate, switchWorkspace, changed]);
+
   useEffect(() => {
     function onWidget(event: Event) {
-      const detail = (event as CustomEvent).detail as {
-        action?: string;
-        taskId?: string;
-        noteId?: string;
-        markerId?: string;
-      } | undefined;
-      if (!detail?.action) return;
-      switch (detail.action) {
-        case "new_task":
-          navigate({ screen: "newTask" });
-          break;
-        case "open_task":
-          if (detail.noteId && detail.markerId) {
-            // Note task: open its note at marker
-            navigate({ screen: "note", target: parseNoteTargetKey(detail.noteId), marker: detail.markerId });
-          } else if (detail.taskId) {
-            navigate({ screen: "task", id: detail.taskId });
-          } else {
-            switchWorkspace("tasks");
-          }
-          break;
-        case "open_app":
-        default:
-          // Already in app, refresh widget and stay
-          void (async () => {
-            try {
-              const { mobile } = await import("./api");
-              await mobile.widgetRefresh();
-            } catch {
-              // Widget refresh is best-effort
-            }
-          })();
-          break;
-      }
-      // Ensure widget snapshot is fresh after handling
-      changed();
+      handleWidgetAction((event as CustomEvent<WidgetAction>).detail);
     }
     window.addEventListener("threestrands-widget", onWidget as EventListener);
     return () => window.removeEventListener("threestrands-widget", onWidget as EventListener);
-  }, [navigate, switchWorkspace, changed]);
+  }, [handleWidgetAction]);
+
+  useEffect(() => {
+    let active = true;
+    void mobile.takeWidgetAction().then(detail => {
+      if (active && detail) handleWidgetAction(detail);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [handleWidgetAction]);
 
   function openNote(target: NoteTarget) {
     navigate(target.kind === "daily" ? { screen: "daily", date: target.date } : { screen: "note", target });

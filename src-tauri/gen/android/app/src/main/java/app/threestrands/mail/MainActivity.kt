@@ -1,5 +1,6 @@
 package app.threestrands.mail
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
@@ -9,29 +10,66 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONObject
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 
 class MainActivity : TauriActivity() {
     override val handleBackNavigation = true
     private var page = WeakReference<WebView>(null)
-    private var pendingWidgetAction: android.content.Intent? = null
+
+    companion object {
+        private val allowedActions = setOf("new_task", "open_task", "open_app")
+        private var pendingAction: JSONObject? = null
+
+        @Synchronized
+        fun setPendingWidgetAction(payload: JSONObject) {
+            pendingAction = payload
+        }
+
+        @Synchronized
+        fun takePendingWidgetAction(): JSONObject? {
+            val current = pendingAction
+            pendingAction = null
+            return current
+        }
+
+        fun extractWidgetAction(intent: Intent?): JSONObject? {
+            val action = intent?.getStringExtra("widget_action") ?: return null
+            if (action !in allowedActions) return null
+            val payload = JSONObject().put("action", action)
+            if (action == "open_task") {
+                val noteId = intent.getStringExtra("widget_note_id")?.takeIf { it.isNotBlank() }
+                val markerId = intent.getStringExtra("widget_marker_id")?.takeIf { it.isNotBlank() }
+                val taskId = intent.getStringExtra("widget_task_id")?.takeIf { it.isNotBlank() }
+                if (noteId != null && markerId != null) {
+                    payload.put("noteId", noteId)
+                    payload.put("markerId", markerId)
+                } else if (taskId != null) {
+                    payload.put("taskId", taskId)
+                } else {
+                    payload.put("action", "open_app")
+                }
+            }
+            return payload
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // Capture widget deep link if launched via widget
-        if (intent != null && intent.hasExtra("widget_action")) {
-            pendingWidgetAction = intent
-        }
+        extractWidgetAction(intent)?.let { setPendingWidgetAction(it) }
     }
 
-    override fun onNewIntent(intent: android.content.Intent) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.hasExtra("widget_action")) {
-            pendingWidgetAction = intent
-            // If webview is already ready, dispatch immediately
-            dispatchWidgetIntent(intent)
+        setIntent(intent)
+        val payload = extractWidgetAction(intent) ?: return
+        val webView = page.get()
+        if (webView != null) {
+            dispatchWidgetPayload(webView, payload)
+        } else {
+            setPendingWidgetAction(payload)
         }
     }
 
@@ -50,14 +88,6 @@ class MainActivity : TauriActivity() {
     override fun onWebViewCreate(webView: WebView) {
         page = WeakReference(webView)
         webView.settings.textZoom = (resources.configuration.fontScale * 100).roundToInt()
-        // If we were launched from widget, dispatch after page loads
-        pendingWidgetAction?.let { intent ->
-            // Small delay to let JS load
-            webView.postDelayed({
-                dispatchWidgetIntent(intent)
-            }, 500)
-            pendingWidgetAction = null
-        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -72,28 +102,14 @@ class MainActivity : TauriActivity() {
         TaskWidgetProvider.refreshAll(this)
     }
 
-    private fun dispatchWidgetIntent(intent: android.content.Intent) {
-        val action = intent.getStringExtra("widget_action") ?: return
-        val taskId = intent.getStringExtra("widget_task_id")
-        val noteId = intent.getStringExtra("widget_note_id")
-        val markerId = intent.getStringExtra("widget_marker_id")
-
-        // Build JS payload
-        val js = when (action) {
-            "new_task" -> "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'new_task'}}))"
-            "open_app" -> "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_app'}}))"
-            "open_task" -> {
-                if (noteId != null && markerId != null) {
-                    "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_task', noteId:'$noteId', markerId:'$markerId'}}))"
-                } else if (taskId != null) {
-                    "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_task', taskId:'$taskId'}}))"
-                } else {
-                    "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_app'}}))"
-                }
-            }
-            else -> "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_app'}}))"
-        }
-        page.get()?.evaluateJavascript(js, null)
+    private fun dispatchWidgetPayload(webView: WebView, payload: JSONObject) {
+        val quoted = JSONObject.quote(payload.toString())
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        webView.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('threestrands-widget', { detail: JSON.parse($quoted) }))",
+            null
+        )
     }
 }
 
