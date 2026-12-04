@@ -7,7 +7,7 @@
 // shared place at the same time is only a possibility; anything less stays an
 // ordinary conflict.
 
-import type { ScheduleEvent } from "./domain";
+import type { CalendarEventPreview, ScheduleEvent } from "./domain";
 
 /** How far apart two starts can be and still be the same event, for calendars entered by hand. */
 export const SAME_EVENT_START_TOLERANCE_MINUTES = 15;
@@ -15,6 +15,10 @@ export const SAME_EVENT_START_TOLERANCE_MINUTES = 15;
 export const TITLE_SHORTER_COVERAGE = 0.8;
 /** The share of the longer title's words the shorter one must account for. */
 export const TITLE_LONGER_COVERAGE = 0.5;
+// A possible invitation match has exact times and location, so its title
+// can have a different qualifier. Require at least two shared title words.
+const INVITATION_TITLE_SHORTER_COVERAGE = 2 / 3;
+const INVITATION_TITLE_MIN_SHARED_WORDS = 2;
 /** Words two locations must share. */
 export const LOCATION_MIN_SHARED_WORDS = 3;
 /** The share of each location's words the other must contain, so a shared city and state are not enough. */
@@ -75,14 +79,30 @@ function shared(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
 
 /** Whether two titles name the same event, allowing wrapper words and an added year or qualifier. */
 export function titlesMatch(left: string, right: string): boolean {
+  return hasTitleOverlap(left, right, TITLE_SHORTER_COVERAGE, 1);
+}
+
+function hasTitleOverlap(left: string, right: string, shorterCoverage: number, minShared: number): boolean {
   const a = words(left, TITLE_NOISE);
   const b = words(right, TITLE_NOISE);
   const [shorter, longer] = a.size <= b.size ? [a, b] : [b, a];
   if (shorter.size === 0) return false;
   const overlap = shared(shorter, longer);
+  if (overlap < minShared) return false;
   // One word ("Meeting", "Lunch") is too generic to match on anything less than the whole title.
   if (shorter.size === 1) return longer.size === 1 && overlap === 1;
-  return overlap / shorter.size >= TITLE_SHORTER_COVERAGE && overlap / longer.size >= TITLE_LONGER_COVERAGE;
+  return overlap / shorter.size >= shorterCoverage && overlap / longer.size >= TITLE_LONGER_COVERAGE;
+}
+
+/** A possible match for a timed invitation with explicit bounds. */
+export function matchesInvitationDetails(invitation: CalendarEventPreview, event: ScheduleEvent): boolean {
+  if (invitation.allDay || event.allDay || invitation.timeZone || !invitation.start || !invitation.end) return false;
+  const start = Date.parse(invitation.start);
+  const end = Date.parse(invitation.end);
+  const location = invitation.location?.trim();
+  return end > start && Date.parse(event.start) === start && Date.parse(event.end) === end
+    && Boolean(location) && location === event.location?.trim()
+    && hasTitleOverlap(invitation.title, event.title, INVITATION_TITLE_SHORTER_COVERAGE, INVITATION_TITLE_MIN_SHARED_WORDS);
 }
 
 /**

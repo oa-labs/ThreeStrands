@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ScheduleEvent } from "./domain";
-import { findCalendarMatch, findDayMatch, locationsMatch, SAME_EVENT_START_TOLERANCE_MINUTES, titlesMatch } from "./eventMatching";
+import type { CalendarEventPreview, ScheduleEvent } from "./domain";
+import { findCalendarMatch, findDayMatch, locationsMatch, matchesInvitationDetails, SAME_EVENT_START_TOLERANCE_MINUTES, titlesMatch } from "./eventMatching";
 
 const START = "2026-11-17T21:00:00.000Z";
 const minutes = (iso: string, count: number) => new Date(Date.parse(iso) + count * 60_000).toISOString();
@@ -46,6 +46,38 @@ describe("locationsMatch", () => {
     expect(locationsMatch("Carnegie Music Hall", "Carnegie Music Hall Oakland")).toBe(false);
     expect(locationsMatch(null, "1435 Bedford Ave")).toBe(false);
     expect(locationsMatch("  ", "1435 Bedford Ave")).toBe(false);
+  });
+});
+
+describe("matchesInvitationDetails", () => {
+  const location = "https://meet.example.com/rooms/quartz";
+  const invitation: CalendarEventPreview = {
+    ...slot, uid: "training@example.com", title: "Coastal Mapping with Avery Kim", allDay: false,
+    timeZone: null, location, description: null, organizer: null, attendeeCount: 0, recurring: false, status: null,
+  };
+  const candidate = event({
+    title: "Coastal Mapping Workshop", location: ` ${location} `,
+    start: "2026-11-17T16:00:00-05:00", end: "2026-11-17T18:00:00-05:00",
+  });
+
+  it("matches title variants with the same full location and exact instants", () => {
+    expect(matchesInvitationDetails(invitation, candidate)).toBe(true);
+  });
+
+  it.each([
+    { title: "Coastal Cleanup Orientation" },
+    { start: minutes(START, 1) },
+    { end: minutes(slot.end, 1) },
+    { allDay: true },
+    { location: null },
+    { location: "https://meet.example.com/rooms/Quartz" },
+  ])("keeps a candidate with %j separate", (overrides) => {
+    expect(matchesInvitationDetails(invitation, { ...candidate, ...overrides })).toBe(false);
+  });
+
+  it("requires an explicit end and a resolved time zone", () => {
+    expect(matchesInvitationDetails({ ...invitation, end: null }, candidate)).toBe(false);
+    expect(matchesInvitationDetails({ ...invitation, timeZone: "Unknown Time" }, candidate)).toBe(false);
   });
 });
 
