@@ -165,9 +165,9 @@ pub(crate) struct McpClaudeDesktopInstall {
     pub opened: bool,
 }
 
-/// Builds the `.mcpb` bundle for this installation, opens it with
-/// Claude Desktop so it shows its install dialog, and removes the
-/// temporary file. Returns `installed: false` when Claude Desktop is
+/// Builds the `.mcpb` bundle for this installation and opens it with
+/// Claude Desktop so it shows its install dialog. The previous bundle,
+/// if any, is removed first. Returns `installed: false` when Claude Desktop is
 /// not found; the bundle is not built in that case.
 #[tauri::command(async)]
 pub(crate) fn mcp_add_to_claude_desktop(app: AppHandle) -> AppResult<McpClaudeDesktopInstall> {
@@ -181,12 +181,12 @@ pub(crate) fn mcp_add_to_claude_desktop(app: AppHandle) -> AppResult<McpClaudeDe
     };
     let executable_path = std::env::current_exe()
         .map_err(|error| crate::AppError::from(format!("could not find app path: {error}")))?;
-    let bundle_path = bundle::build_bundle(
-        &std::env::temp_dir(),
-        &executable_path,
-        env!("CARGO_PKG_VERSION"),
-    )
-    .map_err(|error| crate::AppError::from(format!("could not build bundle: {error}")))?;
+    let dir = bundle::bundle_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| crate::AppError::from(format!("could not build bundle: {error}")))?;
+    bundle::clear_previous_bundles(&dir);
+    let bundle_path = bundle::build_bundle(&dir, &executable_path, env!("CARGO_PKG_VERSION"))
+        .map_err(|error| crate::AppError::from(format!("could not build bundle: {error}")))?;
     // On macOS, name Claude Desktop explicitly so the install dialog
     // appears even if another app claims the extension; elsewhere the
     // OS default handler opens the file.
@@ -202,9 +202,8 @@ pub(crate) fn mcp_add_to_claude_desktop(app: AppHandle) -> AppResult<McpClaudeDe
             .open_path(bundle_path.to_string_lossy().into_owned(), None::<&str>);
         result
     };
-    // The bundle is a temporary hand-off; remove it whether or not
-    // the open succeeded.
-    let _ = std::fs::remove_file(&bundle_path);
+    // Claude Desktop reads the bundle after this returns, so it stays in
+    // the bundle folder until the next one replaces it.
     opened.map_err(|error| crate::AppError::from(format!("could not open bundle: {error}")))?;
     Ok(McpClaudeDesktopInstall {
         installed: true,

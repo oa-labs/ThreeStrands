@@ -155,10 +155,49 @@ pub fn build_bundle(dir: &Path, executable_path: &Path, version: &str) -> std::i
     Ok(path)
 }
 
+/// Where bundles are written. Claude Desktop reads the file some time
+/// after the open request returns, so a bundle stays here until the next
+/// one is built rather than being removed straight away.
+pub fn bundle_dir() -> PathBuf {
+    std::env::temp_dir().join("threestrands-mcpb")
+}
+
+/// Removes bundles an earlier "Add to Claude Desktop" left in `dir`,
+/// touching only files this module names (`threestrands-*.mcpb`).
+pub fn clear_previous_bundles(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("threestrands-") && name.ends_with(".mcpb") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn clearing_previous_bundles_removes_only_ours() {
+        let dir = std::env::temp_dir().join(format!(
+            "mcpb-clear-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ours = build_bundle(&dir, &absolute_exe(), "1.0.0").unwrap();
+        let other = dir.join("notes.mcpb");
+        std::fs::write(&other, b"keep").unwrap();
+        clear_previous_bundles(&dir);
+        assert!(!ours.exists(), "earlier bundle removed");
+        assert!(other.exists(), "files this module didn't write are kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn absolute_exe() -> PathBuf {
         PathBuf::from("/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands")
