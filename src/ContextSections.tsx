@@ -52,16 +52,18 @@ export function useRememberedCollapse(id: string, defaultCollapsed = false): [bo
  * label (optionally a collapse toggle) on the left, then the item count and
  * any section actions on the right.
  */
-export function ContextSectionHeader({ title, titleId, count, toggle, actions }: {
+export function ContextSectionHeader({ title, titleId, count, icon, toggle, actions }: {
   title: ReactNode;
   /** Id on the label, for a section labelled by its heading. */
   titleId?: string;
   count?: number;
+  /** Decorative glyph for a heading without a collapse toggle. */
+  icon?: ReactNode;
   /** Makes the label a collapse toggle for the element with id `controls`. */
   toggle?: { collapsed: boolean; controls: string; onToggle(): void };
   actions?: ReactNode;
 }) {
-  // The chevron or empty slot sits in the rows' glyph column, so every
+  // The chevron or decorative icon sits in the rows' glyph column, so every
   // section label starts at the same edge as its rows' text.
   return (
     <header className="context-section-header">
@@ -71,7 +73,7 @@ export function ContextSectionHeader({ title, titleId, count, toggle, actions }:
             <span className="context-row-glyph" aria-hidden="true">{toggle.collapsed ? <ChevronRight size={ICON_SIZE.xs} /> : <ChevronDown size={ICON_SIZE.xs} />}</span>
             <span id={titleId}>{title}</span>
           </button>
-        ) : <><span className="context-row-glyph" aria-hidden="true" /><span id={titleId}>{title}</span></>}
+        ) : <><span className="context-row-glyph" aria-hidden="true">{icon}</span><span id={titleId}>{title}</span></>}
       </h3>
       {(count !== undefined && count > 0) || actions ? (
         <div className="context-section-header-actions">

@@ -4,7 +4,7 @@ import { AiCancelButton } from "./AiRequestControls";
 import { useEffect, useRef, useState } from "react";
 import { draftRecipients } from "./composeChecks";
 import { isPersonalMailDomain } from "./contactContext";
-import { ContactRound, Sparkles } from "lucide-react";
+import { CalendarClock, ContactRound, Sparkles } from "lucide-react";
 import type { Draft } from "./correspondence";
 import type { AvailabilityCandidate, AvailabilityPreferences, ContactProfile, OfferedTimes } from "./domain";
 import { ContextSectionHeader } from "./ContextSections";
@@ -190,6 +190,7 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
     <section id={AVAILABILITY_SECTION_ID} className="context-section compose-availability" aria-label="Availability">
       <ContextSectionHeader
         title="Availability"
+        icon={<CalendarClock size={ICON_SIZE.sm} />}
         actions={button}
       />
       {!search && !reading && (readError ?? offeredTimesError) ? <p className="context-status" role="alert">{readError ?? offeredTimesError}</p> : null}
