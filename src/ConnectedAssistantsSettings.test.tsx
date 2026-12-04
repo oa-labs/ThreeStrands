@@ -30,7 +30,7 @@ function installMocks(overrides: {
     outcome: string;
     resultCount: number | null;
   }>;
-  setupInfo?: { executablePath: string; socketPath: string | null; pipeName: string | null; isWindows: boolean };
+  setupInfo?: { executablePath: string; socketPath: string | null; pipeName: string | null; isWindows: boolean; claudeDesktopInstalled: boolean };
 } = {}) {
   const settings = overrides.settings ?? baseSettings;
   const clients = overrides.clients ?? [];
@@ -40,6 +40,7 @@ function installMocks(overrides: {
     socketPath: "/Users/test/Library/Application Support/app.threestrands.mail/mcp.sock",
     pipeName: null,
     isWindows: false,
+    claudeDesktopInstalled: false,
   };
 
   vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
@@ -68,6 +69,8 @@ function installMocks(overrides: {
         return 1;
       case "mcp_forget_client":
         return undefined;
+      case "mcp_add_to_claude_desktop":
+        return { installed: setupInfo.claudeDesktopInstalled, opened: setupInfo.claudeDesktopInstalled };
       default:
         return undefined;
     }
@@ -199,6 +202,7 @@ describe("connected assistants settings", () => {
         socketPath: "/tmp/mcp.sock",
         pipeName: null,
         isWindows: false,
+        claudeDesktopInstalled: false,
       },
     });
     render(<SettingsHarness initialSection="connectedAssistants" />);
@@ -261,5 +265,46 @@ describe("connected assistants settings", () => {
     expect(within(dialog).getByRole("checkbox", { name: "Tasks" })).toBeInTheDocument();
     expect(within(dialog).getByRole("checkbox", { name: "Notes" })).toBeInTheDocument();
     expect(within(dialog).getByRole("checkbox", { name: "Contacts" })).toBeInTheDocument();
+  });
+
+  it("offers Add to Claude Desktop when installed and calls the command", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      setupInfo: {
+        executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
+        socketPath: "/tmp/mcp.sock",
+        pipeName: null,
+        isWindows: false,
+        claudeDesktopInstalled: true,
+      },
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const button = await within(dialog).findByRole("button", { name: "Add to Claude Desktop" });
+    expect(button).toHaveAccessibleDescription(/Builds a three-strands\.mcpb bundle/);
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("mcp_add_to_claude_desktop");
+    });
+    expect(await within(dialog).findByText(/Opened in Claude Desktop/)).toBeInTheDocument();
+  });
+
+  it("falls back to the copyable configuration when Claude Desktop isn't installed", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      setupInfo: {
+        executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
+        socketPath: "/tmp/mcp.sock",
+        pipeName: null,
+        isWindows: false,
+        claudeDesktopInstalled: false,
+      },
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(await within(dialog).findByText(/Claude Desktop isn't installed on this computer/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Add to Claude Desktop" })).toBeNull();
+    // The copyable configuration is still there as the fallback.
+    expect(within(dialog).getByRole("button", { name: "Copy Claude Desktop Config" })).toBeInTheDocument();
   });
 });

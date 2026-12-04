@@ -2243,6 +2243,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::mcp::mcp_list_activity,
         commands::mcp::mcp_setup_info,
         commands::mcp::mcp_test_connection,
+        commands::mcp::mcp_add_to_claude_desktop,
         // System
         system_fonts::list_system_font_families,
         app_update::check_for_app_update,

@@ -7,6 +7,7 @@
 //! handles every tool family needs.
 
 pub mod bridge;
+pub mod bundle;
 pub mod host;
 pub mod launch;
 pub mod policy;
