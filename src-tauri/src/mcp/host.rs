@@ -1364,7 +1364,7 @@ mod tests {
         // Connect raw, send preamble, then speak MCP `ping` the way rmcp does.
         let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
         let (read_half, mut write_half) = tokio::io::split(stream);
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         // Send preamble first (the helper does exactly this).
         let preamble = serde_json::json!({
             "protocol_version": "2025-11-25",

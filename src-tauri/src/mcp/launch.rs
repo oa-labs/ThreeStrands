@@ -182,7 +182,6 @@ pub async fn launch_and_wait_for_socket<L: Launcher>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn temp_socket_path(prefix: &str) -> PathBuf {
