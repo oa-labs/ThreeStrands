@@ -76,6 +76,15 @@ describe("spacing", () => {
     expect(spacePx("--list-gutter")).toBeLessThan(spacePx("--pane-inset"));
   });
 
+  it("keeps the Mail row gutter compact while reserving the selection column", () => {
+    const leadingInset = value(".thread-row", "padding-inline-start");
+    const rowGap = value(".thread-row", "gap");
+    expect(leadingInset).toBe("var(--space-2)");
+    expect(rowGap).toBe("var(--space-1)");
+    expect(value(".thread-row", "padding")).toBe("var(--space-3) var(--list-row-inset)");
+    expect(value(".row-leading", "flex")).toBe("0 0 var(--check-size)");
+  });
+
   it("aligns the Notes tabs with the note titles", () => {
     const rowInset = value(".notes-list-select", "padding")!.split(" ")[1];
     expect(value(".notes-tabs", "padding-inline-start")).toBe(rowInset);
