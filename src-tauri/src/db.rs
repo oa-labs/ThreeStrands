@@ -44,9 +44,6 @@ mod labels;
 mod lock_diagnostics;
 mod mail_sync;
 mod maintenance;
-// The MCP host and Settings commands land in later beads; until then the
-// storage below is consumed only by its tests.
-#[allow(dead_code)]
 pub(crate) mod mcp;
 pub(crate) mod meeting_agenda;
 pub(crate) mod meeting_follow_through;

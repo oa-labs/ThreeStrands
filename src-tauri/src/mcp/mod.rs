@@ -2,7 +2,14 @@
 //!
 //! Local AI assistants reach the app through a helper over a user-only
 //! socket; tool code calls the same `Database` methods as the Tauri
-//! commands. Only the policy and the native storage land here; the helper,
-//! host, approval sheet, and tools come later.
+//! commands. The helper pipes stdio to the socket, the host serves one
+//! `rmcp` session per connection, and `ToolContext` carries the shared
+//! handles every tool family needs.
 
+pub mod bridge;
+pub mod host;
+pub mod launch;
 pub mod policy;
+
+pub use host::Preamble;
+pub use host::ToolContext;

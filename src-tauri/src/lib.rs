@@ -39,10 +39,7 @@ mod launch_args;
 mod limits;
 mod mail_links;
 mod mail_work;
-// The MCP host and tools land in later beads; until then the policy below
-// is consumed only by its tests.
-#[allow(dead_code)]
-mod mcp;
+pub(crate) mod mcp;
 mod meeting_excerpt;
 mod meeting_follow_through;
 mod meeting_policy;
@@ -1108,6 +1105,13 @@ pub fn run_transcription_worker_if_requested() {
     recording::transcribe::worker::run_worker_if_requested();
 }
 
+/// Becomes the MCP helper and exits when the process was started as
+/// `threestrands mcp [--launch]`. `main` calls this before Tauri, like
+/// the PDF worker; the helper starts no Tauri, plugins, or database.
+pub fn run_mcp_bridge_if_requested() {
+    mcp::bridge::run_bridge_if_requested();
+}
+
 pub fn run() {
     let builder = tauri::Builder::default();
     // Registered first so a second launch forwards its link or file and exits
@@ -1320,6 +1324,36 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(recording::policy::TRAY_CALENDAR_REFRESH_INTERVAL).await;
         }
     });
+    // MCP host: the listener runs only while Connected Assistants is on.
+    // A start failure logs without blocking startup; the settings toggle
+    // later stops it and drops sessions.
+    {
+        let mcp_settings = match database.mcp_settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                log::warn!(target: "mcp", "could not read mcp settings: {error}");
+                crate::db::mcp::McpSettings::default()
+            }
+        };
+        if mcp_settings.enabled {
+            let base = crate::mcp::host::BaseContext {
+                database: database.clone(),
+                correspondence: correspondence.clone(),
+                accounts: accounts.clone(),
+                app_handle: Some(app.handle().clone()),
+                settings: mcp_settings.clone(),
+            };
+            match crate::mcp::host::McpHost::start(data_dir.clone(), base) {
+                Ok(host) => {
+                    log::info!(target: "mcp", "listening on {}", host.socket_path().display());
+                    app.manage(host);
+                }
+                Err(error) => {
+                    log::warn!(target: "mcp", "could not start MCP listener: {error}");
+                }
+            }
+        }
+    }
     app.manage(AppState {
         agent_runner,
         database,
