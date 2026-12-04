@@ -8,14 +8,20 @@
 //! has the server turned off.
 
 use std::io::{BufRead, Write};
+#[cfg(test)]
 use std::path::PathBuf;
 
+#[cfg(unix)]
 use crate::mcp::host::resolve_socket_path;
-use crate::mcp::launch::{default_launcher, launch_and_wait_for_socket};
+use crate::mcp::launch::{default_launcher, launch_and_wait_for_socket, LaunchOutcome};
 use crate::mcp::policy::LAUNCH_TIMEOUT;
+use crate::mcp::transport::{self, Stream};
 
 /// Exact phrases the design requires in the `initialize` error.
-pub const MSG_NOT_RUNNING: &str = "ThreeStrands isn't running";
+/// The no-launch answer never distinguishes "not running" from
+/// "turned off": a missing socket covers both.
+pub const MSG_NOT_RUNNING: &str =
+    "ThreeStrands isn't running, or Connected Assistants is turned off in its Settings";
 pub const MSG_DID_NOT_START: &str = "ThreeStrands didn't start";
 pub const MSG_TURNED_OFF: &str = "the MCP server is turned off in Settings → Connected Assistants";
 
@@ -116,14 +122,22 @@ pub fn run_bridge_if_requested() -> bool {
 
 async fn async_main() -> i32 {
     let launch = wants_launch();
-    let socket_path = resolve_socket_path();
+    #[cfg(unix)]
+    let endpoint = resolve_socket_path();
+    #[cfg(windows)]
+    let endpoint = match transport::pipe_name() {
+        Ok(name) => name,
+        Err(_) => {
+            answer_initialize_sync(UnavailableKind::DidNotStart);
+            return 0;
+        }
+    };
 
-    // Fast path: socket is already there.
-    if let Ok(stream) = tokio::net::UnixStream::connect(&socket_path).await {
+    // Fast path: the host is already listening.
+    if let Ok(stream) = transport::connect(&endpoint).await {
         return pipe_helper(stream).await;
     }
 
-    // Socket missing.
     if !launch {
         // Without `--launch` the design says to answer straight away.
         answer_initialize_sync(UnavailableKind::NotRunning);
@@ -132,41 +146,23 @@ async fn async_main() -> i32 {
 
     // `--launch`: start at most once, then wait to the limit.
     let launcher = default_launcher();
-    if launch_and_wait_for_socket(&socket_path, &launcher, LAUNCH_TIMEOUT).await {
-        if let Ok(stream) = tokio::net::UnixStream::connect(&socket_path).await {
-            return pipe_helper(stream).await;
+    match launch_and_wait_for_socket(&endpoint, &launcher, LAUNCH_TIMEOUT).await {
+        LaunchOutcome::Connected => match transport::connect(&endpoint).await {
+            Ok(stream) => pipe_helper(stream).await,
+            Err(_) => {
+                answer_initialize_sync(UnavailableKind::TurnedOff);
+                0
+            }
+        },
+        LaunchOutcome::LaunchFailed => {
+            answer_initialize_sync(UnavailableKind::DidNotStart);
+            0
+        }
+        LaunchOutcome::TimedOut => {
+            answer_initialize_sync(UnavailableKind::TurnedOff);
+            0
         }
     }
-    // Decide why the wait ended. `launch_and_wait` already enforced the
-    // limit; a launcher that failed is `DidNotStart`, otherwise the app
-    // started but the server is off (or still not ready) — the design
-    // requires a distinct `TurnedOff` phrase when the app reports the
-    // server off. We surface `TurnedOff` when the launch itself succeeded
-    // but the socket never appeared, and `DidNotStart` when it failed.
-    // The launcher's error is not captured here (the trait discards it
-    // after `launch_and_wait`), so we treat a missing socket after a
-    // real `--launch` as `DidNotStart`; `TurnedOff` is available via
-    // `answer_initialize_sync` for the host-disabled case and via
-    // `message_for` for tests. To keep the three answers distinct in
-    // production we re-check whether the socket parent suggests an app
-    // that is running but disabled: if the data dir exists, report
-    // `TurnedOff`, else `DidNotStart`.
-    let kind = if data_dir_suggests_running_app() {
-        UnavailableKind::TurnedOff
-    } else {
-        UnavailableKind::DidNotStart
-    };
-    answer_initialize_sync(kind);
-    0
-}
-
-fn data_dir_suggests_running_app() -> bool {
-    // The DB file existing is a cheap, non-panicking hint that the app
-    // has run on this data dir. This distinguishes "didn't start" from
-    // "started but server off": the latter leaves the DB behind. The
-    // hint is only used for the error message, never for access control.
-    let data_dir = crate::mcp::host::default_data_dir();
-    data_dir.join("threestrands.sqlite").exists()
 }
 
 fn answer_initialize_sync(kind: UnavailableKind) {
@@ -182,50 +178,89 @@ fn answer_initialize_sync(kind: UnavailableKind) {
     let _ = stdout.flush();
 }
 
-async fn pipe_helper(stream: tokio::net::UnixStream) -> i32 {
-    use std::io::Write as StdWrite;
-    // One-line preamble (protocol version, helper exe path) — the only
-    // line the helper parses; everything after is MCP bytes verbatim.
-    // Handled via a blocking std stream: `tokio::io::stdin/stdout` needs
-    // the `io-std` feature, so the helper uses `std::io` on threads.
-    // The async connect above already succeeded; now we block on pipes.
-    let mut std_stream = match stream.into_std() {
-        Ok(s) => s,
-        Err(_) => return 0,
-    };
-    // Send the preamble synchronously before piping.
-    {
-        let mut preamble_writer = match std_stream.try_clone() {
-            Ok(s) => s,
-            Err(_) => return 0,
-        };
-        if preamble_writer
-            .write_all(preamble_line().as_bytes())
-            .is_err()
-        {
-            return 0;
-        }
-        let _ = preamble_writer.flush();
-    }
-    // Clone for the stdin → socket direction.
-    let mut write_end = match std_stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return 0,
-    };
-    let mut read_end = std_stream;
+/// Pipes the client's stdio to the host stream until either
+/// direction ends. The helper then exits as soon as the first side
+/// finishes, so an app quit (socket EOF) cannot leave the helper
+/// blocked on stdin, and a client disconnect (stdin EOF) cannot
+/// leave it blocked on the socket. `main` process-exits on return;
+/// the helper threads are detached and die with it.
+async fn pipe_helper(stream: Stream) -> i32 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let stdin_thread = std::thread::spawn(move || {
-        let mut from = std::io::stdin();
-        let _ = std::io::copy(&mut from, &mut write_end);
-        let _ = write_end.flush();
+    let (mut read_half, mut write_half) = tokio::io::split(stream);
+    // One-line preamble (protocol version, helper exe path) — the only
+    // line the helper writes; everything after is MCP bytes verbatim.
+    if write_half
+        .write_all(preamble_line().as_bytes())
+        .await
+        .is_err()
+    {
+        return 0;
+    }
+    let _ = write_half.flush().await;
+
+    // Socket → stdout: an async reader feeding a blocking writer
+    // thread (via a bounded channel) that owns std::io::stdout.
+    let (stdout_tx, stdout_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        use std::io::Write as StdWrite;
+
+        let mut out = std::io::stdout();
+        let mut rx = stdout_rx;
+        while let Some(chunk) = rx.blocking_recv() {
+            let _ = out.write_all(&chunk);
+            let _ = out.flush();
+        }
     });
-    let stdout_thread = std::thread::spawn(move || {
-        let mut to = std::io::stdout();
-        let _ = std::io::copy(&mut read_end, &mut to);
-        let _ = to.flush();
+    let sock_to_stdout = tokio::spawn(async move {
+        let mut buf = vec![0u8; 8192];
+        loop {
+            match read_half.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if stdout_tx.send(buf[..n].to_vec()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
     });
-    // Either direction ending closes the helper.
-    let _ = stdin_thread.join().or_else(|_| stdout_thread.join());
+
+    // Stdin → socket: a blocking reader thread owning std::io::stdin
+    // feeding the async writer. Stdin EOF shuts down the socket's
+    // write half before we exit, so the host sees the end of the
+    // client's byte stream.
+    let (stdin_tx, stdin_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        use std::io::Read as StdRead;
+
+        let mut inp = std::io::stdin();
+        let mut buf = vec![0u8; 8192];
+        loop {
+            match inp.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if stdin_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let stdin_to_sock = tokio::spawn(async move {
+        let mut rx = stdin_rx;
+        while let Some(chunk) = rx.recv().await {
+            if write_half.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+        let _ = write_half.shutdown().await;
+    });
+
+    tokio::select! {
+        _ = stdin_to_sock => {}
+        _ = sock_to_stdout => {}
+    }
     0
 }
 
@@ -255,7 +290,10 @@ mod tests {
         let not_running = message_for(UnavailableKind::NotRunning);
         let did_not_start = message_for(UnavailableKind::DidNotStart);
         let turned_off = message_for(UnavailableKind::TurnedOff);
-        assert_eq!(not_running, "ThreeStrands isn't running");
+        assert_eq!(
+            not_running,
+            "ThreeStrands isn't running, or Connected Assistants is turned off in its Settings"
+        );
         assert_eq!(did_not_start, "ThreeStrands didn't start");
         assert_eq!(
             turned_off,
@@ -370,6 +408,7 @@ mod tests {
 
     // A pure test that `Can't assume socket exists`: `resolve_socket_path`
     // never panics and returns a `mcp.sock` path.
+    #[cfg(unix)]
     #[test]
     fn resolve_socket_path_ends_with_mcp_sock() {
         let path: PathBuf = resolve_socket_path();

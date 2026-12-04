@@ -115,41 +115,61 @@ impl Launcher for FakeLauncher {
     }
 }
 
-/// Waits for the socket to appear, polling by trying to connect.
+/// How a `--launch` attempt ended, so the helper can answer the
+/// client's `initialize` with the right phrase: the host is
+/// listening, the launcher failed, or the wait ran out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchOutcome {
+    Connected,
+    LaunchFailed,
+    TimedOut,
+}
+
+/// Starts the app at most once, then waits for the host to listen.
 ///
-/// The `launcher` is called at most once, before polling starts. The
-/// poll keeps trying until `timeout` elapses; it never returns early
-/// on failure, so `launch_timed_out` governs the give-up moment.
+/// A launcher error is a `LaunchFailed` immediately — there is
+/// nothing to wait for. Otherwise the poll keeps trying until
+/// `timeout` elapses; it never returns early on failure, so
+/// `launch_timed_out` governs the give-up moment. The probe is a
+/// plain connect: on success the helper connects again for the pipe.
 pub async fn launch_and_wait_for_socket<L: Launcher>(
-    socket_path: &std::path::Path,
+    endpoint: impl AsRef<std::ffi::OsStr>,
     launcher: &L,
     timeout: std::time::Duration,
-) -> bool {
+) -> LaunchOutcome {
     // At most once per run.
-    let _ = launcher.launch().await;
+    if launcher.launch().await.is_err() {
+        return LaunchOutcome::LaunchFailed;
+    }
     let start = std::time::Instant::now();
     loop {
-        if tokio::net::UnixStream::connect(socket_path).await.is_ok() {
-            return true;
+        if crate::mcp::transport::connect(endpoint.as_ref())
+            .await
+            .is_ok()
+        {
+            return LaunchOutcome::Connected;
         }
         let elapsed = start.elapsed();
         if crate::mcp::policy::launch_timed_out(elapsed) {
-            return false;
+            return LaunchOutcome::TimedOut;
         }
         // Poll interval; the final sleep is capped to the remaining time
         // so we give up at the limit, not after it by a whole interval.
         let remaining = timeout.saturating_sub(elapsed);
         let sleep_ms = remaining.min(std::time::Duration::from_millis(50));
         if sleep_ms.is_zero() {
-            return false;
+            return LaunchOutcome::TimedOut;
         }
         tokio::time::sleep(sleep_ms).await;
-        // Re-check after sleep so a socket that raced in still counts.
-        if tokio::net::UnixStream::connect(socket_path).await.is_ok() {
-            return true;
+        // Re-check after sleep so a host that raced in still counts.
+        if crate::mcp::transport::connect(endpoint.as_ref())
+            .await
+            .is_ok()
+        {
+            return LaunchOutcome::Connected;
         }
         if crate::mcp::policy::launch_timed_out(start.elapsed()) {
-            return false;
+            return LaunchOutcome::TimedOut;
         }
     }
 }
@@ -179,9 +199,10 @@ mod tests {
         let count = launcher.count.clone();
         // No socket is created; wait must still time out at the limit.
         let start = Instant::now();
-        let ok = launch_and_wait_for_socket(&path, &launcher, Duration::from_millis(200)).await;
+        let outcome =
+            launch_and_wait_for_socket(&path, &launcher, Duration::from_millis(200)).await;
         let elapsed = start.elapsed();
-        assert!(!ok);
+        assert_eq!(outcome, LaunchOutcome::TimedOut);
         assert_eq!(*count.lock().unwrap(), 1, "launched once");
         assert!(
             elapsed >= Duration::from_millis(200),
@@ -213,8 +234,9 @@ mod tests {
         // FakeLauncher will try to write the file again (now a socket),
         // which is fine; its write creates a regular file alongside.
         // The wait should succeed because the listener is already there.
-        let ok = launch_and_wait_for_socket(&socket_path, &launcher, Duration::from_secs(2)).await;
-        assert!(ok);
+        let outcome =
+            launch_and_wait_for_socket(&socket_path, &launcher, Duration::from_secs(2)).await;
+        assert_eq!(outcome, LaunchOutcome::Connected);
         assert!(start.elapsed() < Duration::from_secs(1));
         assert_eq!(launcher.call_count(), 1);
         drop(listener);
@@ -223,14 +245,18 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn failing_launcher_still_waits_to_the_limit() {
+    async fn failing_launcher_reports_launch_failed_without_waiting() {
         let path = temp_socket_path("fake-fail");
         let _ = std::fs::remove_file(&path);
         let launcher = FakeLauncher::with_failure(io::ErrorKind::PermissionDenied);
         let start = Instant::now();
-        let ok = launch_and_wait_for_socket(&path, &launcher, Duration::from_millis(150)).await;
-        assert!(!ok);
+        let outcome =
+            launch_and_wait_for_socket(&path, &launcher, Duration::from_millis(150)).await;
+        assert_eq!(outcome, LaunchOutcome::LaunchFailed);
         assert_eq!(launcher.call_count(), 1);
-        assert!(start.elapsed() >= Duration::from_millis(150));
+        assert!(
+            start.elapsed() < Duration::from_millis(150),
+            "a failed launch has nothing to wait for"
+        );
     }
 }

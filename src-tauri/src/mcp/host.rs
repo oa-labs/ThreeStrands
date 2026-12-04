@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use rmcp::{
@@ -19,12 +19,13 @@ use rmcp::{
     ServerHandler,
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::AsyncBufReadExt;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::db::mcp::McpSettings;
-use crate::mcp::policy::{allow_session, MAX_CLIENT_NAME_CHARS};
+use crate::mcp::policy::allow_session;
+use crate::mcp::transport::{self, SessionStream};
 
 /// Sun_path limit checked against `mcp.sock`'s byte length (104 including
 /// the NUL on macOS). Longer paths fall back away from `app_data_dir`.
@@ -67,8 +68,11 @@ impl Preamble {
 
 /// Everything a tool needs for one client session. Tool files build on
 /// this: the same `Database`/`Correspondence` the Tauri commands use,
-/// the account registry, the app handle for events, a settings
-/// snapshot, and the per-session client identity and preamble.
+/// the account registry, the app handle for events, the settings the
+/// Settings toggle keeps up to date, and the per-session client
+/// identity and preamble. The client name and version start as
+/// `"unknown"` and are filled in from `initialize` once known; tools
+/// read them with `client_name.read()`.
 #[derive(Clone)]
 pub struct ToolContext {
     pub database: Arc<crate::db::Database>,
@@ -77,9 +81,9 @@ pub struct ToolContext {
     /// `None` only in tests that run without a Tauri app; production
     /// always sets `Some`. Tools that need to emit events require it.
     pub app_handle: Option<tauri::AppHandle>,
-    pub settings: McpSettings,
-    pub client_name: String,
-    pub client_version: String,
+    pub settings: Arc<RwLock<McpSettings>>,
+    pub client_name: Arc<RwLock<String>>,
+    pub client_version: Arc<RwLock<String>>,
     pub session_id: String,
     pub preamble: Preamble,
     /// In-flight tool calls for this session, for `MAX_CONCURRENT_TOOL_CALLS`.
@@ -87,22 +91,15 @@ pub struct ToolContext {
 }
 
 impl ToolContext {
-    fn for_session(
-        base: &BaseContext,
-        session_id: String,
-        client_name: String,
-        client_version: String,
-        preamble: Preamble,
-        settings: McpSettings,
-    ) -> Self {
+    fn for_session(base: &BaseContext, session_id: String, preamble: Preamble) -> Self {
         Self {
             database: base.database.clone(),
             correspondence: base.correspondence.clone(),
             accounts: base.accounts.clone(),
             app_handle: base.app_handle.clone(),
-            settings,
-            client_name,
-            client_version,
+            settings: base.settings.clone(),
+            client_name: Arc::new(RwLock::new("unknown".to_string())),
+            client_version: Arc::new(RwLock::new("unknown".to_string())),
             session_id,
             preamble,
             active_tool_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -111,19 +108,15 @@ impl ToolContext {
 }
 
 /// Host-wide handles shared by every session before a client is known.
+/// `settings` is the shared copy the Settings toggle keeps in sync,
+/// so a change reaches new and existing sessions without a restart.
 #[derive(Clone)]
 pub struct BaseContext {
     pub database: Arc<crate::db::Database>,
     pub correspondence: crate::correspondence::Correspondence,
     pub accounts: crate::AccountRegistry,
     pub app_handle: Option<tauri::AppHandle>,
-    pub settings: McpSettings,
-}
-
-impl BaseContext {
-    fn snapshot_settings(&self) -> Option<McpSettings> {
-        self.database.mcp_settings().ok()
-    }
+    pub settings: Arc<RwLock<McpSettings>>,
 }
 
 /// Returns the data directory the host uses for `mcp.sock`.
@@ -201,8 +194,53 @@ fn fallback_dir() -> PathBuf {
             return PathBuf::from(xdg);
         }
     }
-    let uid = std::env::var("UID").unwrap_or_else(|_| std::process::id().to_string());
+    // `UID` is not exported in most environments; the real uid is.
+    #[cfg(unix)]
+    let uid = unsafe { libc::getuid() }.to_string();
+    #[cfg(not(unix))]
+    let uid = String::new();
     PathBuf::from(format!("/tmp/threestrands-{uid}"))
+}
+
+/// True when `socket_path` lives in the fallback directory rather
+/// than the app data directory.
+fn socket_path_is_fallback(socket_path: &Path) -> bool {
+    socket_path.parent() == Some(fallback_dir().as_path())
+}
+
+/// Validates (or creates) the fallback directory. An existing
+/// directory is refused unless it is owned by the current uid and is
+/// not accessible to group or other. A missing one is created `0700`.
+#[cfg(unix)]
+fn check_fallback_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    if dir.exists() {
+        let metadata = std::fs::metadata(dir)?;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "fallback directory is group or other accessible",
+            ));
+        }
+        // SAFETY: `getuid` always succeeds.
+        if metadata.uid() != unsafe { libc::getuid() } {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "fallback directory is owned by another user",
+            ));
+        }
+        return Ok(());
+    }
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .recursive(true)
+        .create(dir)
+}
+
+/// Validates (or creates) the fallback directory for the socket.
+#[cfg(unix)]
+fn ensure_fallback_dir() -> std::io::Result<()> {
+    check_fallback_dir(&fallback_dir())
 }
 
 /// Resolves the socket path for a data dir, honouring the `sun_path`
@@ -254,8 +292,13 @@ fn ensure_parent_dir(socket_path: &Path) -> std::io::Result<()> {
 /// Live host handle. Dropping it (or calling `shutdown`) closes the
 /// listener and drops all sessions.
 pub struct McpHost {
-    socket_path: PathBuf,
+    /// The `mcp.sock` path on unix; `None` on Windows (a named pipe).
+    unix_path: Option<PathBuf>,
     shutdown: CancellationToken,
+    /// Live session tasks. Shutdown aborts them, which drops their
+    /// running service and closes each client connection. The
+    /// session future itself only awaits the rmcp service.
+    session_tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     task: Option<tokio::task::JoinHandle<()>>,
     sessions: Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
     active_sessions: Arc<std::sync::atomic::AtomicUsize>,
@@ -268,52 +311,79 @@ struct SessionInfo {
 }
 
 impl McpHost {
-    /// Starts the Unix listener (Windows: named pipe stub).
+    /// Starts the host listener for a data directory.
     ///
-    /// Removes a stale `mcp.sock` first and creates the new one `0600`.
+    /// On unix, removes a stale `mcp.sock` first and creates the new
+    /// one `0600`. On Windows, binds the user-only named pipe.
     /// Returns `Err` only when the listener cannot be created; the
     /// caller logs it without failing app startup.
     pub fn start(data_dir: PathBuf, base: BaseContext) -> std::io::Result<Self> {
-        let socket_path = socket_path_from_data_dir(&data_dir);
-        Self::start_at(socket_path, base)
+        #[cfg(unix)]
+        {
+            let socket_path = socket_path_from_data_dir(&data_dir);
+            if socket_path_is_fallback(&socket_path) {
+                ensure_fallback_dir()?;
+            }
+            Self::start_at(socket_path, base)
+        }
+        #[cfg(windows)]
+        {
+            let _ = data_dir;
+            let listener = transport::Listener::bind()?;
+            Ok(Self::spawn(listener, base, None))
+        }
     }
 
     /// Starts at an explicit socket path. Tests use a temp dir here.
+    #[cfg(unix)]
     pub fn start_at(socket_path: PathBuf, base: BaseContext) -> std::io::Result<Self> {
         ensure_parent_dir(&socket_path)?;
-        // Stale socket: remove before bind so `bind` never sees `EADDRINUSE`.
+        // Stale socket: an existing file is only stale when nothing
+        // accepts connections on it. A connectable socket means a
+        // live host is listening; removing it would steal the name.
         if socket_path.exists() {
-            let _ = std::fs::remove_file(&socket_path);
+            match std::os::unix::net::UnixStream::connect(&socket_path) {
+                Ok(_) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AddrInUse,
+                        "mcp socket is already in use by a running host",
+                    ));
+                }
+                Err(_) => {
+                    let _ = std::fs::remove_file(&socket_path);
+                }
+            }
         }
-        #[cfg(unix)]
-        let listener = tokio::net::UnixListener::bind(&socket_path)?;
-        #[cfg(not(unix))]
-        let listener: Option<tokio::net::UnixListener> = None;
-
-        #[cfg(unix)]
+        let listener = transport::Listener::bind(&socket_path)?;
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600));
         }
+        Ok(Self::spawn(listener, base, Some(socket_path)))
+    }
 
+    fn spawn(listener: transport::Listener, base: BaseContext, unix_path: Option<PathBuf>) -> Self {
         let sessions = Arc::new(AsyncMutex::new(HashMap::new()));
         let active_sessions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let shutdown = CancellationToken::new();
+        let session_tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
 
         let sessions_clone = sessions.clone();
         let active_clone = active_sessions.clone();
         let shutdown_clone = shutdown.clone();
-        let socket_path_task = socket_path.clone();
+        let session_tasks_clone = session_tasks.clone();
+        let unix_path_task = unix_path.clone();
 
-        #[cfg(unix)]
         let task = Some(tokio::spawn(async move {
+            let mut listener = listener;
             let base = Arc::new(base);
             loop {
                 tokio::select! {
                     _ = shutdown_clone.cancelled() => break,
                     accepted = listener.accept() => {
                         match accepted {
-                            Ok((stream, _)) => {
+                            Ok(stream) => {
                                 if !allow_session(active_clone.load(std::sync::atomic::Ordering::SeqCst)) {
                                     drop(stream);
                                     continue;
@@ -322,42 +392,61 @@ impl McpHost {
                                 let sessions_task = sessions_clone.clone();
                                 let active_task = active_clone.clone();
                                 let base_task = base.clone();
-                                tokio::spawn(async move {
+                                let handle = tokio::spawn(async move {
                                     handle_connection(stream, base_task, sessions_task).await;
                                     active_task.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                                 });
+                                // Track live sessions so shutdown can
+                                // drop them (closing their sockets);
+                                // finished handles are pruned here.
+                                if let Ok(mut tasks) = session_tasks_clone.lock() {
+                                    tasks.retain(|handle| !handle.is_finished());
+                                    tasks.push(handle);
+                                } else {
+                                    handle.abort();
+                                }
                             }
                             Err(error) => {
                                 if shutdown_clone.is_cancelled() { break; }
                                 // A transient accept failure must not kill the loop.
                                 log::warn!(target: "mcp", "accept failed: {error}");
+                                tokio::time::sleep(Duration::from_millis(50)).await;
                             }
                         }
                     }
                 }
             }
             // Listener dropped; remove the socket file.
-            let _ = std::fs::remove_file(&socket_path_task);
+            if let Some(path) = unix_path_task {
+                let _ = std::fs::remove_file(&path);
+            }
         }));
 
-        #[cfg(not(unix))]
-        let task = Some(tokio::spawn(async move {
-            // Windows named-pipe path is exercised only on Windows;
-            // keep the host type present without a listener task.
-            let _ = (sessions_clone, active_clone, shutdown_clone, base);
-        }));
-
-        Ok(Self {
-            socket_path,
+        Self {
+            unix_path,
             shutdown,
+            session_tasks,
             task,
             sessions,
             active_sessions,
-        })
+        }
     }
 
-    pub fn socket_path(&self) -> &Path {
-        &self.socket_path
+    /// Human-readable endpoint for logs (socket path or pipe name).
+    pub fn endpoint_label(&self) -> String {
+        #[cfg(unix)]
+        {
+            if let Some(path) = &self.unix_path {
+                return path.display().to_string();
+            }
+        }
+        #[cfg(windows)]
+        {
+            if let Ok(name) = transport::pipe_name() {
+                return name;
+            }
+        }
+        "mcp endpoint".to_string()
     }
 
     /// Number of live sessions, for the `MAX_CONCURRENT_SESSIONS` bound.
@@ -366,10 +455,17 @@ impl McpHost {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Closes the listener and drops every live session. This is the
-    /// settings-toggle stop path.
+    /// Closes the listener and drops every live session so the
+    /// client sees each connection end. Aborting a session task
+    /// drops its running service, whose drop guard cancels the
+    /// transport. This is the settings-toggle stop path.
     pub async fn shutdown(mut self) {
         self.shutdown.cancel();
+        if let Ok(tasks) = self.session_tasks.lock() {
+            for task in tasks.iter() {
+                task.abort();
+            }
+        }
         if let Some(task) = self.task.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
         }
@@ -382,15 +478,87 @@ impl McpHost {
 impl Drop for McpHost {
     fn drop(&mut self) {
         self.shutdown.cancel();
+        if let Ok(tasks) = self.session_tasks.lock() {
+            for task in tasks.iter() {
+                task.abort();
+            }
+        }
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        let _ = std::fs::remove_file(&self.socket_path);
+        #[cfg(unix)]
+        if let Some(path) = &self.unix_path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Settings-toggle handle for the host. The Settings pane (bead .5)
+/// starts and stops the listener through this without managing the
+/// `McpHost` value itself.
+pub struct McpHostSlot {
+    inner: AsyncMutex<Option<McpHost>>,
+    data_dir: PathBuf,
+    settings: Arc<RwLock<McpSettings>>,
+}
+
+impl McpHostSlot {
+    pub fn new(data_dir: PathBuf, settings: McpSettings) -> Self {
+        Self {
+            inner: AsyncMutex::new(None),
+            data_dir,
+            settings: Arc::new(RwLock::new(settings)),
+        }
+    }
+
+    fn adopt_settings(&self, base: &mut BaseContext) -> std::io::Result<()> {
+        // Keep the shared copy in sync with what the caller holds,
+        // then hand the shared copy to the host so later
+        // `update_settings` calls reach new and existing sessions.
+        let incoming = base
+            .settings
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::Other, "settings lock poisoned")
+            })?;
+        {
+            let mut shared = self.settings.write().map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::Other, "settings lock poisoned")
+            })?;
+            *shared = incoming;
+        }
+        base.settings = self.settings.clone();
+        Ok(())
+    }
+
+    /// Starts the listener when `enabled`, or shuts it down (closing
+    /// live sessions) when not. Idempotent in both directions.
+    pub async fn set_enabled(&self, enabled: bool, mut base: BaseContext) -> std::io::Result<()> {
+        self.adopt_settings(&mut base)?;
+        let mut guard = self.inner.lock().await;
+        if enabled {
+            if guard.is_none() {
+                *guard = Some(McpHost::start(self.data_dir.clone(), base)?);
+            }
+        } else if let Some(host) = guard.take() {
+            host.shutdown().await;
+        }
+        Ok(())
+    }
+
+    /// Replaces the shared settings so later changes reach new and
+    /// existing sessions without a restart.
+    pub fn update_settings(&self, settings: McpSettings) {
+        match self.settings.write() {
+            Ok(mut shared) => *shared = settings,
+            Err(poisoned) => *poisoned.into_inner() = settings,
+        }
     }
 }
 
 async fn read_preamble(
-    reader: &mut tokio::io::BufReader<tokio::io::ReadHalf<tokio::net::UnixStream>>,
+    reader: &mut tokio::io::BufReader<tokio::io::ReadHalf<SessionStream>>,
 ) -> Result<Preamble, ()> {
     let mut buf = Vec::new();
     let read = tokio::time::timeout(PREAMBLE_TIMEOUT, async {
@@ -413,20 +581,30 @@ async fn read_preamble(
     Preamble::parse_line(text.trim()).ok_or(())
 }
 
+fn set_identity_slot(slot: &RwLock<String>, value: String) {
+    match slot.write() {
+        Ok(mut guard) => *guard = value,
+        Err(poisoned) => *poisoned.into_inner() = value,
+    }
+}
+
 async fn handle_connection(
-    stream: tokio::net::UnixStream,
+    stream: SessionStream,
     base: Arc<BaseContext>,
     sessions: Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
 ) {
     // If the setting was turned off after the host started, refuse
     // before doing anything else.
-    if let Some(settings) = base.snapshot_settings() {
-        if !settings.enabled {
-            drop(stream);
-            return;
-        }
+    let enabled = base
+        .settings
+        .read()
+        .map(|guard| guard.enabled)
+        .unwrap_or(false);
+    if !enabled {
+        drop(stream);
+        return;
     }
-    let (read_half, mut write_half) = tokio::io::split(stream);
+    let (read_half, write_half) = tokio::io::split(stream);
     let mut reader = tokio::io::BufReader::new(read_half);
     let preamble = match read_preamble(&mut reader).await {
         Ok(p) => p,
@@ -434,15 +612,9 @@ async fn handle_connection(
     };
 
     let session_id = uuid::Uuid::new_v4().to_string();
-    let settings = base.snapshot_settings().unwrap_or_default();
-    let placeholder = ToolContext::for_session(
-        &base,
-        session_id.clone(),
-        "unknown".to_string(),
-        "unknown".to_string(),
-        preamble.clone(),
-        settings,
-    );
+    let placeholder = ToolContext::for_session(&base, session_id.clone(), preamble.clone());
+    let client_name_slot = placeholder.client_name.clone();
+    let client_version_slot = placeholder.client_version.clone();
     let server = McpPingServer {
         context: placeholder,
     };
@@ -453,7 +625,7 @@ async fn handle_connection(
     // `serve_server` performs the `initialize` handshake internally.
     // A failure (including a client that never sends `initialize`)
     // just ends the session.
-    let running = match rmcp::serve_server(server, transport).await {
+    let mut running = match rmcp::serve_server(server, transport).await {
         Ok(r) => r,
         Err(error) => {
             log::debug!(target: "mcp", "session {session_id} ended during init: {error}");
@@ -463,15 +635,27 @@ async fn handle_connection(
     // Record what the client told us; the request context already
     // validated the name, but re-check with policy without panicking.
     let peer_info = running.peer().peer_info();
-    let (client_name, client_version) = match peer_info {
+    let (client_name, client_version): (String, String) = match peer_info {
         Some(info) => (
             info.client_info.name.clone(),
             info.client_info.version.clone(),
         ),
         None => ("unknown".to_string(), "0".to_string()),
     };
-    let _ = crate::mcp::policy::check_client_name(&client_name);
-    // Best-effort bookkeeping; never blocks the session.
+    // A name the Settings list cannot show ends the session.
+    if crate::mcp::policy::check_client_name(&client_name).is_err() {
+        let _ = running.close().await;
+        return;
+    }
+    set_identity_slot(&client_name_slot, client_name.clone());
+    set_identity_slot(&client_version_slot, client_version);
+    // Best-effort bookkeeping so Settings can list the client; never
+    // blocks or fails the session.
+    {
+        let database = base.database.clone();
+        let seen_name = client_name.clone();
+        let _ = crate::run_database_task(move || database.record_mcp_client_seen(&seen_name)).await;
+    }
     {
         let mut guard = sessions.lock().await;
         guard.insert(
@@ -482,11 +666,12 @@ async fn handle_connection(
             },
         );
     }
-    // The session lives until the client closes it.
+    // The session lives until the client closes it or the host
+    // is shut down; shutdown drops this task from the host side,
+    // which drops the running service and closes the connection.
     let _ = running.waiting().await;
     let mut guard = sessions.lock().await;
     guard.remove(&session_id);
-    let _ = client_version;
 }
 
 /// Ping-only server. Later beads extend `list_tools`/`call_tool` through
@@ -521,10 +706,6 @@ impl ServerHandler for McpPingServer {
     // `ping` is the default `Ok(())`; this bead adds no other RPCs.
 }
 
-/// Keeps `MAX_CLIENT_NAME_CHARS` visible to tests that bound names.
-#[allow(dead_code)]
-const _NAME_BOUND: usize = MAX_CLIENT_NAME_CHARS;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,7 +734,7 @@ mod tests {
             correspondence,
             accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             app_handle: None,
-            settings: McpSettings::default(),
+            settings: Arc::new(RwLock::new(McpSettings::default())),
         }
     }
 
@@ -647,6 +828,10 @@ mod tests {
         let dir = temp_dir("host-disable");
         let socket_path = dir.join(SOCKET_NAME);
         let base = test_base(&dir);
+        *base.settings.write().unwrap() = McpSettings {
+            enabled: true,
+            ..Default::default()
+        };
         let host = McpHost::start_at(socket_path.clone(), base).unwrap();
         // Open a raw connection and send a valid preamble, then keep it open.
         let mut stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
@@ -665,10 +850,16 @@ mod tests {
         // close the stream, but shutdown must.
         tokio::time::sleep(Duration::from_millis(100)).await;
         host.shutdown().await;
-        // The live session's socket is now closed: a read returns EOF/error.
+        // The client must observe the close: EOF (Ok(0)) or a reset,
+        // not a hang. Bookkeeping alone would leave the socket open.
         let mut buf = [0u8; 1];
         let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await;
-        assert!(read.is_ok(), "session socket should close on shutdown");
+        match read {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => panic!("expected EOF after shutdown, read {n} bytes"),
+            Ok(Err(_)) => {}
+            Err(_) => panic!("shutdown did not close the live session"),
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -705,13 +896,10 @@ mod tests {
         let socket_path = dir.join(SOCKET_NAME);
         let base = test_base(&dir);
         // Enable the server for this base so `handle_connection` admits it.
-        // `test_base` uses defaults (disabled); override by writing to DB.
-        base.database
-            .set_mcp_settings(&McpSettings {
-                enabled: true,
-                ..Default::default()
-            })
-            .unwrap();
+        *base.settings.write().unwrap() = McpSettings {
+            enabled: true,
+            ..Default::default()
+        };
         let host = McpHost::start_at(socket_path.clone(), base.clone()).unwrap();
         // Connect raw, send preamble, then speak MCP `ping` the way rmcp does.
         let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
@@ -762,5 +950,114 @@ mod tests {
         let path = socket_path_from_data_dir(&long_data_dir);
         let fallback = fallback_dir();
         assert_eq!(path, fallback.join(SOCKET_NAME));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_host_socket_is_not_stolen_by_a_second_start() {
+        let dir = temp_dir("host-addrinuse");
+        let socket_path = dir.join(SOCKET_NAME);
+        let base = test_base(&dir);
+        let host = McpHost::start_at(socket_path.clone(), base.clone()).unwrap();
+        // A second start at the same path sees the live listener and
+        // refuses instead of removing its socket.
+        let second = McpHost::start_at(socket_path.clone(), base);
+        assert_eq!(second.err().unwrap().kind(), std::io::ErrorKind::AddrInUse);
+        // The first host still accepts connections.
+        assert!(tokio::net::UnixStream::connect(&socket_path).await.is_ok());
+        host.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_dir_with_group_or_other_access_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 0755: group and other can read and traverse; refused.
+        let refused = temp_dir("fallback-permissive");
+        std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            check_fallback_dir(&refused).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        // 0700: owner-only; accepted.
+        let accepted = temp_dir("fallback-private");
+        std::fs::set_permissions(&accepted, std::fs::Permissions::from_mode(0o700)).unwrap();
+        check_fallback_dir(&accepted).unwrap();
+        // Missing: created 0700.
+        let missing = temp_dir("fallback-created").join("sub");
+        check_fallback_dir(&missing).unwrap();
+        let mode = std::fs::metadata(&missing).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let _ = std::fs::remove_dir_all(&refused);
+        let _ = std::fs::remove_dir_all(&accepted);
+        let _ = std::fs::remove_dir_all(missing.parent().unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn slot_starts_and_stops_the_listener() {
+        let dir = temp_dir("host-slot");
+        let base = test_base(&dir);
+        let slot = McpHostSlot::new(dir.clone(), McpSettings::default());
+        // Stopping a slot that never started is a no-op.
+        slot.set_enabled(false, base.clone()).await.unwrap();
+        slot.set_enabled(true, base.clone()).await.unwrap();
+        assert!(tokio::net::UnixStream::connect(&dir.join(SOCKET_NAME))
+            .await
+            .is_ok());
+        // Starting again is idempotent: one listener, no error.
+        slot.set_enabled(true, base.clone()).await.unwrap();
+        slot.set_enabled(false, base).await.unwrap();
+        assert!(tokio::net::UnixStream::connect(&dir.join(SOCKET_NAME))
+            .await
+            .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn updated_settings_reach_new_sessions_without_restart() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = temp_dir("host-update");
+        let socket_path = dir.join(SOCKET_NAME);
+        let base = test_base(&dir);
+        let slot = McpHostSlot::new(dir.clone(), McpSettings::default());
+        // Start with the server disabled: the enabled check drops
+        // connections before the preamble is read.
+        slot.set_enabled(true, base.clone()).await.unwrap();
+        let mut stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        let preamble = serde_json::json!({
+            "protocol_version": "2025-11-25",
+            "helper_exe": "/bin/test"
+        })
+        .to_string();
+        stream
+            .write_all((preamble.clone() + "\n").as_bytes())
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        let mut buf = [0u8; 1];
+        let dropped = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await;
+        assert!(
+            matches!(dropped, Ok(Ok(0)) | Ok(Err(_))),
+            "disabled setting must drop the connection"
+        );
+        // Enable without a restart; the next connection is admitted
+        // and stays open past the preamble (no EOF within the wait).
+        slot.update_settings(McpSettings {
+            enabled: true,
+            ..Default::default()
+        });
+        let mut stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        stream
+            .write_all((preamble.clone() + "\n").as_bytes())
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        let mut buf = [0u8; 1];
+        let held = tokio::time::timeout(Duration::from_millis(300), stream.read(&mut buf)).await;
+        assert!(held.is_err(), "enabled setting must keep the session open");
+        slot.set_enabled(false, base).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
