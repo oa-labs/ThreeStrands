@@ -71,6 +71,7 @@ mod recording;
 mod replicated_sync;
 mod s3_transport;
 mod schema;
+mod services;
 mod sync;
 mod sync_connectors;
 mod sync_folder;
@@ -1068,7 +1069,7 @@ fn reconcile_account_registry(handle: &tauri::AppHandle) {
     });
 }
 
-fn kick_replicated_sync(state: &State<'_, AppState>) {
+pub(crate) fn kick_replicated_sync_for(state: &AppState) {
     if !state.database.replicated_sync_active().unwrap_or(false) {
         return;
     }
@@ -1076,6 +1077,10 @@ fn kick_replicated_sync(state: &State<'_, AppState>) {
     tauri::async_runtime::spawn(async move {
         log_failure("replicated sync", engine.sync_once().await);
     });
+}
+
+fn kick_replicated_sync(state: &State<'_, AppState>) {
+    kick_replicated_sync_for(state.inner());
 }
 
 fn record_synced_value<T: serde::Serialize>(

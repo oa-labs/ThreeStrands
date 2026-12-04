@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::db::{AccountInboxCount, Database};
+use crate::db::AccountInboxCount;
 use crate::models::{
     CommitmentReply, CreateLabelRequest, Label, MailboxUnreadCounts, OpenPromise,
     SearchThreadsRequest, SentInRange, Thread, ThreadDetail, ThreadMutation, ThreadPage,
@@ -94,8 +94,7 @@ pub(crate) async fn snooze_threads(
     until: String,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<crate::db::snoozes::ConversationSnooze>> {
-    let database = state.database.clone();
-    run_database_task(move || database.snooze_threads(&ids, &until)).await
+    crate::services::snooze_threads(state.database.clone(), ids, until).await
 }
 
 #[tauri::command]
@@ -103,8 +102,7 @@ pub(crate) async fn return_snoozed_threads(
     ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let database = state.database.clone();
-    run_database_task(move || database.return_snoozed_threads(&ids)).await
+    crate::services::return_snoozed_threads(state.database.clone(), ids).await
 }
 
 #[tauri::command]
@@ -295,28 +293,14 @@ pub(crate) async fn get_thread(
     state: State<'_, AppState>,
     activity: State<'_, sync::SyncActivity>,
 ) -> AppResult<ThreadDetail> {
-    let _user = activity.user_work();
-    let read = if headers_only.unwrap_or(false) {
-        Database::get_reader_thread
-    } else {
-        Database::get_thread
-    };
-    let database = state.database.clone();
-    let lookup_id = id.clone();
-    match run_database_task(move || read(&database, &lookup_id)).await {
-        Err(AppError::Database(crate::db::DatabaseError::NotFound("Thread"))) => {}
-        result => return result,
-    }
-    let database = state.database.clone();
-    let lookup_id = id.clone();
-    let converted = run_database_task(move || database.converted_gmail_thread(&lookup_id)).await?;
-    let Some((email, provider_id)) = converted else {
-        return Err(crate::db::DatabaseError::NotFound("Thread").into());
-    };
-    let service = resolve_account(&state, Some(&email), |account| account.sync.clone()).await?;
-    service.recover_converted_gmail_thread(&provider_id).await?;
-    let database = state.database.clone();
-    run_database_task(move || read(&database, &id)).await
+    crate::services::get_thread(
+        state.database.clone(),
+        &state.accounts,
+        activity.inner(),
+        id,
+        headers_only,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -422,7 +406,14 @@ pub(crate) async fn mutate_thread(
     mutation: ThreadMutation,
     state: State<'_, AppState>,
 ) -> AppResult<models::ThreadMutationsResult> {
-    apply_user_mutations(vec![mutation], None, None, state).await
+    crate::services::mutate_threads(
+        state.database.clone(),
+        Some(state.replicated_sync.clone()),
+        vec![mutation],
+        None,
+        None,
+    )
+    .await
 }
 
 /// Applies the user's conversation changes. Mark Spam also blocks each
@@ -436,35 +427,14 @@ pub(crate) async fn mutate_threads(
     restore_blocks: Option<Vec<models::SenderRule>>,
     state: State<'_, AppState>,
 ) -> AppResult<models::ThreadMutationsResult> {
-    apply_user_mutations(mutations, undo_blocks, restore_blocks, state).await
-}
-
-async fn apply_user_mutations(
-    mutations: Vec<ThreadMutation>,
-    undo_blocks: Option<Vec<String>>,
-    restore_blocks: Option<Vec<models::SenderRule>>,
-    state: State<'_, AppState>,
-) -> AppResult<models::ThreadMutationsResult> {
-    let database = state.database.clone();
-    let changes = run_database_task(move || {
-        let undo = match (&undo_blocks, &restore_blocks) {
-            (Some(ids), _) => crate::db::sender_rules::BlockUndo::MarkSpam(ids),
-            (None, Some(rules)) => crate::db::sender_rules::BlockUndo::NotSpam(rules),
-            (None, None) => crate::db::sender_rules::BlockUndo::None,
-        };
-        let changes = database.apply_user_mutations_with(&mutations, undo)?;
-        database.record_sender_block_changes(&changes)?;
-        Ok::<_, crate::db::DatabaseError>(changes)
-    })
-    .await?;
-    if !changes.is_empty() {
-        crate::kick_replicated_sync(&state);
-    }
-    Ok(models::ThreadMutationsResult {
-        blocks_changed: !changes.is_empty(),
-        created_block_ids: changes.created_ids,
-        removed_blocks: changes.unblocked,
-    })
+    crate::services::mutate_threads(
+        state.database.clone(),
+        Some(state.replicated_sync.clone()),
+        mutations,
+        undo_blocks,
+        restore_blocks,
+    )
+    .await
 }
 
 #[tauri::command]
