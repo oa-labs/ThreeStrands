@@ -184,6 +184,51 @@ describe("McpApprovalSheet", () => {
     expect(within(dialog).getByRole("button", { name: "Edit in Composer" })).toBeInTheDocument();
   });
 
+  it("shows the invitation review with Send Invitation and no composer edit", async () => {
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    render(
+      <McpApprovalSheet
+        request={request({
+          id: "approval-invite",
+          kind: "calendar_invitation",
+          title: "Send invitation: Roadmap review",
+          description: "create an event for guest(s) jane@example.com.",
+          metadata: {
+            tool: "create_event",
+            accountId: "you@example.com",
+            calendarId: "primary",
+            title: "Roadmap review",
+            start: "2026-09-21T14:00:00Z",
+            end: "2026-09-21T15:00:00Z",
+            allDay: false,
+            location: "Room 4B",
+            descriptionText: "Bring the deck.",
+            descriptionTruncated: false,
+            attendees: ["jane@example.com", "ops@example.com"],
+          },
+        })}
+        onDecide={onDecide}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Send invitation: Roadmap review" });
+    // Decline-first focus, no keyboard approve, no composer edit.
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Don't Send" })).toHaveFocus());
+    expect(within(dialog).getByRole("button", { name: "Send Invitation" })).toBeDisabled();
+    expect(within(dialog).queryByRole("button", { name: "Edit in Composer" })).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Roadmap review");
+    expect(dialog).toHaveTextContent("Room 4B");
+    expect(dialog).toHaveTextContent("jane@example.com, ops@example.com");
+    expect(dialog).toHaveTextContent("Bring the deck.");
+    expect(dialog).toHaveTextContent("Claude Desktop 1.0");
+    // The arming delay still holds the approve button.
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "Send Invitation" })).toBeEnabled(),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Don't Send" }));
+    await waitFor(() => expect(onDecide).toHaveBeenCalledWith("declined" as McpApprovalDecision));
+    expect(onDecide).not.toHaveBeenCalledWith("approved");
+  });
+
   it("decides Edit in Composer once armed", async () => {
     vi.useFakeTimers();
     const onDecide = vi.fn().mockResolvedValue(undefined);

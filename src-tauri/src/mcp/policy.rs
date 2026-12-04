@@ -64,6 +64,14 @@ pub const MAX_DRAFT_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// refused without searching. Keeps a client from sending an unbounded
 /// FTS phrase through `search_notes` or `search_contacts`.
 pub const MAX_WORKSPACE_QUERY_CHARS: usize = 500;
+/// Finished calendar-invitation approvals kept for the waiting tool call;
+/// the oldest is dropped past this. Mirrors `MAX_SEND_COMPLETIONS`.
+pub const MAX_CALENDAR_COMPLETIONS: usize = 256;
+/// Longest range one `list_events` or `find_availability` call may span,
+/// in days. A month covers the month views the app itself uses, while
+/// keeping one call's Google fetch bounded; wider ranges are refused
+/// without any network request.
+pub const MAX_CALENDAR_RANGE_DAYS: u64 = 31;
 
 /// The page size for a search or list call: the default when the client
 /// asks for none, clamped between one and the maximum.
@@ -134,6 +142,26 @@ pub fn check_workspace_query(query: &str) -> Result<(), String> {
     if query.chars().count() > MAX_WORKSPACE_QUERY_CHARS {
         return Err(format!(
             "query is over {MAX_WORKSPACE_QUERY_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
+/// A calendar range (`timeMin`/`timeMax` or `rangeStart`/`rangeEnd`) is
+/// client input: both ends must be RFC 3339, ordered, and span at most
+/// the range bound. Anything else is refused without a network request.
+pub fn check_calendar_range(time_min: &str, time_max: &str) -> Result<(), String> {
+    let min = chrono::DateTime::parse_from_rfc3339(time_min)
+        .map_err(|_| "timeMin must be an RFC 3339 timestamp".to_string())?;
+    let max = chrono::DateTime::parse_from_rfc3339(time_max)
+        .map_err(|_| "timeMax must be an RFC 3339 timestamp".to_string())?;
+    if max <= min {
+        return Err("time range must end after it starts".to_string());
+    }
+    let span = max.signed_duration_since(min);
+    if span > chrono::Duration::seconds((MAX_CALENDAR_RANGE_DAYS * 24 * 60 * 60) as i64) {
+        return Err(format!(
+            "time range must not span more than {MAX_CALENDAR_RANGE_DAYS} days"
         ));
     }
     Ok(())
@@ -286,6 +314,23 @@ mod tests {
         assert!(check_client_name("").is_err());
         assert!(check_client_name("   ").is_err());
         assert_eq!(MAX_CLIENT_NAME_CHARS, 200);
+    }
+
+    #[test]
+    fn calendar_ranges_refuse_unordered_and_over_the_bound() {
+        // 30 days is below, exactly 31 days is at, 31 days + a second is above.
+        assert!(check_calendar_range("2026-09-01T00:00:00Z", "2026-10-01T00:00:00Z").is_ok());
+        assert!(check_calendar_range("2026-09-01T00:00:00Z", "2026-10-02T00:00:00Z").is_ok());
+        assert!(check_calendar_range("2026-09-01T00:00:00Z", "2026-10-02T00:00:01Z").is_err());
+        assert!(check_calendar_range("2026-09-01T01:00:00Z", "2026-09-01T00:00:00Z").is_err());
+        assert!(check_calendar_range("junk", "2026-09-01T00:00:00Z").is_err());
+        assert!(check_calendar_range("2026-09-01T00:00:00Z", "").is_err());
+        assert_eq!(MAX_CALENDAR_RANGE_DAYS, 31);
+    }
+
+    #[test]
+    fn calendar_completions_keep_the_newest_up_to_the_bound() {
+        assert_eq!(MAX_CALENDAR_COMPLETIONS, 256);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! [`tool_definitions`] and [`dispatch`] so every later stage plugs in the
 //! same way.
 
+pub mod calendar;
 pub mod drafts;
 pub mod mail_read;
 pub mod organize;
@@ -128,6 +129,7 @@ pub fn tool_definitions() -> Vec<Tool> {
     tools.extend(drafts::tool_definitions());
     tools.extend(send::tool_definitions());
     tools.extend(workspace::tool_definitions());
+    tools.extend(calendar::tool_definitions());
     tools
 }
 
@@ -138,6 +140,7 @@ pub fn is_known_tool(name: &str) -> bool {
         || drafts::is_known_tool(name)
         || send::is_known_tool(name)
         || workspace::is_known_tool(name)
+        || calendar::is_known_tool(name)
 }
 
 /// Runs one tool call and returns its result plus audit fields.
@@ -156,6 +159,8 @@ pub async fn dispatch(
         send::dispatch(context, name, arguments).await
     } else if workspace::is_known_tool(name) {
         workspace::dispatch(context, name, arguments).await
+    } else if calendar::is_known_tool(name) {
+        calendar::dispatch(context, name, arguments).await
     } else {
         fail(
             format!("unknown tool: {name}"),
@@ -395,6 +400,22 @@ pub(crate) fn emit_workspace_changed(app_handle: &Option<tauri::AppHandle>, kind
     if let Some(handle) = app_handle {
         use tauri::Emitter;
         let _ = handle.emit("workspace-data-changed", workspace_changed_payload(kind));
+    }
+}
+
+/// Tauri event carrying a calendar write to the schedule views, so an
+/// event an assistant creates appears without switching windows.
+pub const CALENDAR_SCHEDULE_CHANGED_EVENT: &str = "calendar-schedule-changed";
+
+/// Emits `calendar-schedule-changed`. No-op without an app handle
+/// (tests).
+pub(crate) fn emit_calendar_changed(app_handle: &Option<tauri::AppHandle>) {
+    if let Some(handle) = app_handle {
+        use tauri::Emitter;
+        let _ = handle.emit(
+            CALENDAR_SCHEDULE_CHANGED_EVENT,
+            serde_json::json!({ "kind": "calendar" }),
+        );
     }
 }
 

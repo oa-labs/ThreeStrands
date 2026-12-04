@@ -1636,6 +1636,35 @@ fn update_patch(
     })
 }
 
+/// Reads one event, so the MCP update flow can snapshot it before an
+/// approval and re-check it at decision time. `writable` is true because
+/// the caller checks writability separately through the calendar list.
+pub async fn fetch_event(
+    auth: OAuthCredential,
+    account_id: &str,
+    calendar_id: &str,
+    schedule_id: &str,
+) -> Result<ScheduleEvent, String> {
+    let url = event_url(calendar_id, google_event_id(calendar_id, schedule_id)?)?;
+    let token = auth
+        .access_token()
+        .await
+        .map_err(|error| error.to_string())?;
+    let event: GoogleEvent = checked_json(
+        calendar_client()?
+            .get(url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|error| error.to_string())?,
+    )
+    .await?;
+    normalize_events(vec![event], account_id, calendar_id, true)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Google returned an event without a start or end.".to_string())
+}
+
 pub async fn update_event(
     auth: OAuthCredential,
     request: &UpdateCalendarEventRequest,

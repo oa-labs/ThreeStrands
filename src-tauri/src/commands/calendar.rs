@@ -17,7 +17,7 @@ use crate::{
     authorize_interactively, database_result, record_synced_value, AppError, AppResult, AppState,
 };
 
-fn resolve_calendar_credential(
+pub(crate) fn resolve_calendar_credential(
     auth_config: &auth::AuthConfig,
     database: &Database,
     email: &str,
@@ -171,7 +171,7 @@ pub(crate) async fn reconnect_calendar_account(
 /// Reads that span every account skip those rows rather than letting one
 /// account this device never authorized fail the rest; Settings lists them
 /// with Reconnect.
-fn connected_calendar_accounts(
+pub(crate) fn connected_calendar_accounts(
     auth_config: &auth::AuthConfig,
     database: &Database,
 ) -> AppResult<Vec<CalendarAccount>> {
@@ -280,7 +280,7 @@ fn include_optional_holidays(
         .extend(results.into_iter().filter_map(Result::ok).flatten());
 }
 
-struct FreeBusyCoverage {
+pub(crate) struct FreeBusyCoverage {
     busy: Vec<BusyInterval>,
     checked: usize,
     total: usize,
@@ -323,12 +323,13 @@ fn calendar_labels(options: &[CalendarOption], email: &str, ids: &[String]) -> V
         .collect()
 }
 
-async fn freebusy_coverage(
+pub(crate) async fn freebusy_coverage(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
     time_min: &str,
     time_max: &str,
     time_zone: &str,
     drive_time_buffer_minutes: u32,
-    state: &AppState,
 ) -> AppResult<FreeBusyCoverage> {
     let mut coverage = FreeBusyCoverage {
         busy: Vec::new(),
@@ -337,15 +338,11 @@ async fn freebusy_coverage(
         unchecked: Vec::new(),
         errors: Vec::new(),
     };
-    if !state.auth_config.has_calendar_oauth() {
+    if !auth_config.has_calendar_oauth() {
         return Ok(coverage);
     }
-    for account in connected_calendar_accounts(&state.auth_config, &state.database)? {
-        let credential = match resolve_calendar_credential(
-            &state.auth_config,
-            &state.database,
-            &account.email,
-        ) {
+    for account in connected_calendar_accounts(auth_config, database)? {
+        let credential = match resolve_calendar_credential(auth_config, database, &account.email) {
             Ok(credential) => credential,
             Err(error) => {
                 coverage.unchecked.push(account.email.clone());
@@ -353,7 +350,7 @@ async fn freebusy_coverage(
                 continue;
             }
         };
-        let calendar_ids = match availability_calendar_ids(&state.database, &account.email) {
+        let calendar_ids = match availability_calendar_ids(database, &account.email) {
             Ok(ids) => ids,
             Err(error) => {
                 coverage.unchecked.push(account.email.clone());
@@ -372,8 +369,8 @@ async fn freebusy_coverage(
                 drive_time_buffer_minutes
             ),
             optional_holiday_busy(
-                &state.auth_config,
-                &state.database,
+                auth_config,
+                database,
                 &account.email,
                 time_min,
                 time_max,
@@ -386,8 +383,8 @@ async fn freebusy_coverage(
                 coverage.checked += result.checked_calendar_count;
                 coverage.busy.extend(result.busy);
                 let names = calendar_names(
-                    &state.auth_config,
-                    &state.database,
+                    auth_config,
+                    database,
                     &account.email,
                     &result.unchecked_calendar_ids,
                 )
@@ -408,13 +405,8 @@ async fn freebusy_coverage(
                 coverage.unchecked.extend(names);
             }
             Err(error) => {
-                let names = calendar_names(
-                    &state.auth_config,
-                    &state.database,
-                    &account.email,
-                    &calendar_ids,
-                )
-                .await;
+                let names =
+                    calendar_names(auth_config, database, &account.email, &calendar_ids).await;
                 coverage
                     .errors
                     .extend(names.iter().map(|name| format!("{name}: {error}")));
@@ -444,7 +436,9 @@ pub(crate) async fn list_calendar_options(
     Ok(options)
 }
 
-fn validate_calendar_event_request(request: &CreateCalendarEventRequest) -> AppResult<()> {
+pub(crate) fn validate_calendar_event_request(
+    request: &CreateCalendarEventRequest,
+) -> AppResult<()> {
     if request.location.len() > 4096 {
         return Err("Event location is too long".into());
     }
@@ -458,7 +452,9 @@ fn validate_calendar_event_request(request: &CreateCalendarEventRequest) -> AppR
     )
 }
 
-fn validate_calendar_event_update(request: &UpdateCalendarEventRequest) -> AppResult<()> {
+pub(crate) fn validate_calendar_event_update(
+    request: &UpdateCalendarEventRequest,
+) -> AppResult<()> {
     if request.location.len() > 4096 {
         return Err("Event location is too long".into());
     }
@@ -473,7 +469,7 @@ fn validate_calendar_event_update(request: &UpdateCalendarEventRequest) -> AppRe
 }
 
 /// All-day events use `YYYY-MM-DD` dates with an exclusive end; timed events use RFC 3339.
-fn validate_calendar_event_fields(
+pub(crate) fn validate_calendar_event_fields(
     title: &str,
     description: &str,
     start: &str,
@@ -653,15 +649,31 @@ pub(crate) async fn create_calendar_event(
     request: CreateCalendarEventRequest,
     state: State<'_, AppState>,
 ) -> AppResult<ScheduleEvent> {
+    create_calendar_event_with(
+        &state.auth_config,
+        &state.database,
+        Some(&*state.recording),
+        request,
+    )
+    .await
+}
+
+/// Shared create: the Tauri command and the MCP calendar tools call this
+/// same function, so account resolution, writability, and caching cannot
+/// drift between the UI and the assistant paths.
+pub(crate) async fn create_calendar_event_with(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
+    recording: Option<&crate::recording::runtime::RecordingRuntime>,
+    request: CreateCalendarEventRequest,
+) -> AppResult<ScheduleEvent> {
     validate_calendar_event_request(&request)?;
-    let account = state
-        .database
+    let account = database
         .list_calendar_accounts()?
         .into_iter()
         .find(|account| account.email == request.account_id && account.status == "connected")
         .ok_or_else(|| "Connect this calendar account in Settings first".to_string())?;
-    let credential =
-        resolve_calendar_credential(&state.auth_config, &state.database, &account.email)?;
+    let credential = resolve_calendar_credential(auth_config, database, &account.email)?;
     let options = calendar::list_calendar_options(credential.clone(), &account.email).await?;
     if !options
         .iter()
@@ -682,39 +694,33 @@ pub(crate) async fn create_calendar_event(
             start: event.start.clone(),
             end: event.end.clone(),
         });
-        if let Err(error) = state
-            .database
-            .release_offered_holds_for_message(message_id, booked.as_ref())
+        if let Err(error) = database.release_offered_holds_for_message(message_id, booked.as_ref())
         {
             log::warn!(target: "offered_holds", "booking did not release offered times: {error}");
         }
     }
-    state.database.cache_note_events(
-        &event.account_id,
-        &[],
-        "",
-        "",
-        std::slice::from_ref(&event),
-    )?;
-    state.recording.invalidate_calendar_offers();
+    database.cache_note_events(&event.account_id, &[], "", "", std::slice::from_ref(&event))?;
+    if let Some(recording) = recording {
+        recording.invalidate_calendar_offers();
+    }
     Ok(event)
 }
 
 /// Finds the connected account for an edit and confirms it can still write to
 /// the event's calendar; `calendar::*_event` then confirms it organizes the event.
-async fn writable_calendar_account(
-    state: &State<'_, AppState>,
+/// Shared by the Tauri commands and the MCP calendar tools.
+pub(crate) async fn writable_calendar_account(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
     account_id: &str,
     calendar_id: &str,
 ) -> AppResult<String> {
-    let account = state
-        .database
+    let account = database
         .list_calendar_accounts()?
         .into_iter()
         .find(|account| account.email == account_id && account.status == "connected")
         .ok_or_else(|| "Connect this calendar account in Settings first".to_string())?;
-    let credential =
-        resolve_calendar_credential(&state.auth_config, &state.database, &account.email)?;
+    let credential = resolve_calendar_credential(auth_config, database, &account.email)?;
     let options = calendar::list_calendar_options(credential, &account.email).await?;
     if !options
         .iter()
@@ -730,19 +736,37 @@ pub(crate) async fn update_calendar_event(
     request: UpdateCalendarEventRequest,
     state: State<'_, AppState>,
 ) -> AppResult<ScheduleEvent> {
+    update_calendar_event_with(
+        &state.auth_config,
+        &state.database,
+        Some(&*state.recording),
+        request,
+    )
+    .await
+}
+
+/// Shared update: the Tauri command and the MCP calendar tools call this
+/// same function, so the writable check and caching cannot drift.
+pub(crate) async fn update_calendar_event_with(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
+    recording: Option<&crate::recording::runtime::RecordingRuntime>,
+    request: UpdateCalendarEventRequest,
+) -> AppResult<ScheduleEvent> {
     validate_calendar_event_update(&request)?;
-    let email =
-        writable_calendar_account(&state, &request.account_id, &request.calendar_id).await?;
-    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &email)?;
+    let email = writable_calendar_account(
+        auth_config,
+        database,
+        &request.account_id,
+        &request.calendar_id,
+    )
+    .await?;
+    let credential = resolve_calendar_credential(auth_config, database, &email)?;
     let event = calendar::update_event(credential, &request).await?;
-    state.database.cache_note_events(
-        &event.account_id,
-        &[],
-        "",
-        "",
-        std::slice::from_ref(&event),
-    )?;
-    state.recording.invalidate_calendar_offers();
+    database.cache_note_events(&event.account_id, &[], "", "", std::slice::from_ref(&event))?;
+    if let Some(recording) = recording {
+        recording.invalidate_calendar_offers();
+    }
     Ok(event)
 }
 
@@ -753,7 +777,13 @@ pub(crate) async fn delete_calendar_event(
     event_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let email = writable_calendar_account(&state, &account_id, &calendar_id).await?;
+    let email = writable_calendar_account(
+        &state.auth_config,
+        &state.database,
+        &account_id,
+        &calendar_id,
+    )
+    .await?;
     let credential = resolve_calendar_credential(&state.auth_config, &state.database, &email)?;
     calendar::delete_event(credential, &calendar_id, &event_id).await?;
     state
@@ -909,10 +939,13 @@ pub(crate) async fn remove_synced_calendar_account(
     database_result(state.database.remove_calendar_account(&email))
 }
 
-async fn fetch_and_cache_schedule(
+/// Shared schedule fetch: the Tauri command and the MCP `list_events`
+/// tool call this same function, so caching and account selection cannot
+/// drift. `recording` is `None` only in tests that run without an app.
+pub(crate) async fn fetch_and_cache_schedule(
     auth_config: &auth::AuthConfig,
     database: &Database,
-    recording: &crate::recording::runtime::RecordingRuntime,
+    recording: Option<&crate::recording::runtime::RecordingRuntime>,
     time_min: &str,
     time_max: &str,
     time_zone: &str,
@@ -967,7 +1000,9 @@ async fn fetch_and_cache_schedule(
                     time_max,
                     &events,
                 )?;
-                recording.invalidate_calendar_offers();
+                if let Some(recording) = recording {
+                    recording.invalidate_calendar_offers();
+                }
                 merged.append(&mut events);
             }
             Err(error) => errors.push(format!("{}: {error}", account.email)),
@@ -1008,7 +1043,7 @@ pub(crate) async fn refresh_tray_schedule_cache(
     if let Err(error) = fetch_and_cache_schedule(
         auth_config,
         database,
-        recording,
+        Some(recording),
         &time_min,
         &time_max,
         "UTC",
@@ -1037,7 +1072,7 @@ pub(crate) async fn list_schedule_events(
     fetch_and_cache_schedule(
         &state.auth_config,
         &state.database,
-        &state.recording,
+        Some(&*state.recording),
         &time_min,
         &time_max,
         &time_zone,
@@ -1215,21 +1250,41 @@ pub(crate) async fn update_calendar_response(
     response_status: String,
     state: State<'_, AppState>,
 ) -> AppResult<models::ScheduleEvent> {
-    if !state
-        .database
+    update_calendar_response_with(
+        &state.auth_config,
+        &state.database,
+        &account_id,
+        &calendar_id,
+        &event_id,
+        &response_status,
+    )
+    .await
+}
+
+/// Shared RSVP: the Tauri command and the MCP `respond_to_event` tool call
+/// this same function.
+pub(crate) async fn update_calendar_response_with(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
+    account_id: &str,
+    calendar_id: &str,
+    event_id: &str,
+    response_status: &str,
+) -> AppResult<models::ScheduleEvent> {
+    if !database
         .list_calendar_accounts()?
         .iter()
         .any(|account| account.email == account_id)
     {
         return Err("Calendar account is not connected".into());
     }
-    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &account_id)?;
+    let credential = resolve_calendar_credential(auth_config, database, account_id)?;
     calendar::update_response(
         credential,
-        &account_id,
-        &calendar_id,
-        &event_id,
-        &response_status,
+        account_id,
+        calendar_id,
+        event_id,
+        response_status,
     )
     .await
     .map_err(AppError::from)
@@ -1592,8 +1647,13 @@ pub(crate) async fn meeting_availability(
     state: State<'_, AppState>,
 ) -> AppResult<models::MeetingAvailabilityResult> {
     validate_meeting_availability(&request)?;
-    let email =
-        writable_calendar_account(&state, &request.account_id, &request.calendar_id).await?;
+    let email = writable_calendar_account(
+        &state.auth_config,
+        &state.database,
+        &request.account_id,
+        &request.calendar_id,
+    )
+    .await?;
     let credential = resolve_calendar_credential(&state.auth_config, &state.database, &email)?;
     calendar::validate_rescheduling_event(
         credential.clone(),
@@ -1602,11 +1662,12 @@ pub(crate) async fn meeting_availability(
     )
     .await?;
     let mut coverage = freebusy_coverage(
+        &state.auth_config,
+        &state.database,
         &request.range_start,
         &request.range_end,
         &request.preferences.time_zone,
         request.preferences.drive_time_buffer_minutes,
-        &state,
     )
     .await?;
     // Always include the event's calendar, even when hidden in the main view.
@@ -1715,9 +1776,10 @@ fn include_coworker_coverage(
 }
 
 async fn coworker_coverage(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
     request: &FindAvailabilityRequest,
     emails: &[String],
-    state: &AppState,
 ) -> AppResult<Vec<models::AttendeeAvailability>> {
     if emails.is_empty() {
         return Ok(Vec::new());
@@ -1725,12 +1787,12 @@ async fn coworker_coverage(
     if let Some(coworkers) = &request.coworkers {
         // Never query through a different connected account: permissions belong
         // to the sending account, independently of the user's own calendars.
-        if let Some(account) = connected_calendar_accounts(&state.auth_config, &state.database)?
+        if let Some(account) = connected_calendar_accounts(auth_config, database)?
             .into_iter()
             .find(|account| account.email.eq_ignore_ascii_case(&coworkers.account_id))
         {
             if let Ok(credential) =
-                resolve_calendar_credential(&state.auth_config, &state.database, &account.email)
+                resolve_calendar_credential(auth_config, database, &account.email)
             {
                 return Ok(calendar::fetch_guest_availability(
                     credential,
@@ -1758,6 +1820,17 @@ pub(crate) async fn find_availability(
     request: FindAvailabilityRequest,
     state: State<'_, AppState>,
 ) -> AppResult<models::AvailabilityResult> {
+    find_availability_with(&state.auth_config, &state.database, request).await
+}
+
+/// Shared availability search: the Tauri command and the MCP
+/// `find_availability` tool call this same function, so preference
+/// validation, coverage, and candidate ranking cannot drift.
+pub(crate) async fn find_availability_with(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
+    request: FindAvailabilityRequest,
+) -> AppResult<models::AvailabilityResult> {
     availability::validate_preferences(&request.preferences)?;
     availability::buffered_range(
         &request.range_start,
@@ -1766,16 +1839,17 @@ pub(crate) async fn find_availability(
     )?;
     let emails = coworker_emails(&request)?;
     let mut coverage = freebusy_coverage(
+        auth_config,
+        database,
         &request.range_start,
         &request.range_end,
         &request.preferences.time_zone,
         request.preferences.drive_time_buffer_minutes,
-        &state,
     )
     .await?;
     include_coworker_coverage(
         &mut coverage,
-        coworker_coverage(&request, &emails, &state).await?,
+        coworker_coverage(auth_config, database, &request, &emails).await?,
     );
     let FreeBusyCoverage {
         busy,
@@ -1786,8 +1860,7 @@ pub(crate) async fn find_availability(
     } = coverage;
     // Times offered in other conversations stay candidates, marked and
     // ranked after the unheld ones; a hold problem never stops the search.
-    let holds = state
-        .database
+    let holds = database
         .held_slots(request.thread_id.as_deref())
         .unwrap_or_else(|error| {
             log::warn!(target: "offered_holds", "offered-time holds could not be read: {error}");
@@ -1899,11 +1972,12 @@ pub(crate) async fn check_proposed_times(
         .collect();
     if let Some((start, end)) = coverage_range(&rows)? {
         let coverage = freebusy_coverage(
+            &state.auth_config,
+            &state.database,
             &start,
             &end,
             &request.preferences.time_zone,
             request.preferences.drive_time_buffer_minutes,
-            &state,
         )
         .await?;
         check_resolved(
@@ -1938,11 +2012,12 @@ pub(crate) async fn check_proposed_time(
         unchecked,
         errors,
     } = freebusy_coverage(
+        &state.auth_config,
+        &state.database,
         &request.start,
         &request.end,
         &request.time_zone,
         request.drive_time_buffer_minutes,
-        &state,
     )
     .await?;
     let padding =

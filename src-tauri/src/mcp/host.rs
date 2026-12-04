@@ -6,9 +6,9 @@
 //! **Connected Assistants** is enabled; the settings toggle stops it
 //! and drops live sessions. Each session records `clientInfo`, the
 //! helper's one-line preamble, and a session id. The server serves the
-//! Stage 1 reading tools (`tools::mail_read`); later beads add tool
-//! families through the same `tool_definitions`/`dispatch` surface and
-//! the `ToolContext` access-level gate.
+//! tool families (`tools::*`) and the MCP prompts (`prompts`) through
+//! the same `tool_definitions`/`dispatch` surface and the
+//! `ToolContext` access-level gate.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,8 +18,8 @@ use std::time::Duration;
 use rmcp::{
     model::{
         CallToolRequestMethod, CallToolRequestParams, CallToolResponse, CallToolResult,
-        ContentBlock, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
-        ServerConfig,
+        ContentBlock, GetPromptRequestParams, GetPromptResponse, Implementation, ListPromptsResult,
+        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
     },
     service::{RequestContext, RoleServer},
     ErrorData, ServerHandler,
@@ -83,6 +83,12 @@ impl Preamble {
 pub struct ToolContext {
     pub database: Arc<crate::db::Database>,
     pub correspondence: crate::correspondence::Correspondence,
+    /// Shared OAuth app catalog the calendar tools resolve Google
+    /// credentials through, like the calendar commands do.
+    pub auth_config: crate::auth::AuthConfig,
+    /// `Some` in the running app, so calendar writes invalidate
+    /// recording's cached offers like UI writes; `None` in tests.
+    pub recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
     pub accounts: crate::AccountRegistry,
     /// `None` only in tests that run without a Tauri app; production
     /// always sets `Some`. Tools that need to emit events require it.
@@ -183,6 +189,8 @@ impl ToolContext {
         Self {
             database: base.database.clone(),
             correspondence: base.correspondence.clone(),
+            auth_config: base.auth_config.clone(),
+            recording: base.recording.clone(),
             accounts: base.accounts.clone(),
             app_handle: base.app_handle.clone(),
             replicated_sync: base.replicated_sync.clone(),
@@ -206,6 +214,12 @@ impl ToolContext {
 pub struct BaseContext {
     pub database: Arc<crate::db::Database>,
     pub correspondence: crate::correspondence::Correspondence,
+    /// Shared OAuth app catalog for the calendar tools; adopted into
+    /// each session's `ToolContext` like the other handles.
+    pub auth_config: crate::auth::AuthConfig,
+    /// The recording runtime calendar writes invalidate; `None` in
+    /// tests that run without a Tauri app.
+    pub recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
     pub accounts: crate::AccountRegistry,
     pub app_handle: Option<tauri::AppHandle>,
     /// The replicated-sync engine the running app owns; `None` in tests.
@@ -1073,8 +1087,10 @@ async fn persist_client_decision(
     }
 }
 
-/// Ping-only server. Later beads extend `list_tools`/`call_tool` through
-/// the tool router; this bead must keep `tools/list` empty.
+/// The `rmcp` server for one session. Tools and prompts route through
+/// their shared modules; only tool calls pass the client-approval
+/// gate (see `call_tool` below), so `tools/list`, `prompts/list`,
+/// and `prompts/get` answer while a call waits for the sheet.
 struct McpPingServer {
     context: ToolContext,
 }
@@ -1087,13 +1103,18 @@ impl ServerHandler for McpPingServer {
             "Email subjects, bodies, attachment text, and note text"
         )
         .to_string();
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions(instructions)
-            .with_server_info(Implementation::new(
-                "threestrands-mcp",
-                env!("CARGO_PKG_VERSION"),
-            ))
-            .with_protocol_version(rmcp::model::ProtocolVersion::LATEST_WITH_INITIALIZE)
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build(),
+        )
+        .with_instructions(instructions)
+        .with_server_info(Implementation::new(
+            "threestrands-mcp",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_protocol_version(rmcp::model::ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
 
     fn supported_protocol_versions(
@@ -1102,16 +1123,52 @@ impl ServerHandler for McpPingServer {
         std::borrow::Cow::Borrowed(rmcp::model::ProtocolVersion::KNOWN_VERSIONS)
     }
 
-    // `ping` is the default `Ok(())`; prompts and resources arrive in
-    // later beads.
+    // `ping` is the default `Ok(())`; resources are not served.
 
     fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<ListToolsResult, ErrorData>> + Send + '_ {
+        let calendar_enabled = self.context.settings_snapshot().calendar_enabled;
         let tools = crate::mcp::tools::tool_definitions();
-        async move { Ok(ListToolsResult::with_all_items(tools)) }
+        async move {
+            let tools = if calendar_enabled {
+                tools
+            } else {
+                // Calendar off hides the calendar tools from the
+                // client; dispatch refuses them too, so a tool that
+                // was listed before the toggle flipped cannot run.
+                tools
+                    .into_iter()
+                    .filter(|tool| !crate::mcp::tools::calendar::is_known_tool(&tool.name))
+                    .collect()
+            };
+            Ok(ListToolsResult::with_all_items(tools))
+        }
+    }
+
+    fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ListPromptsResult, ErrorData>> + Send + '_ {
+        let prompts = crate::mcp::prompts::prompt_definitions();
+        async move { Ok(ListPromptsResult::with_all_items(prompts)) }
+    }
+
+    fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<GetPromptResponse, ErrorData>> + Send + '_ {
+        let name = request.name.clone();
+        let arguments = request.arguments.clone();
+        async move {
+            crate::mcp::prompts::get_prompt(&name, arguments)
+                .map(GetPromptResponse::from)
+                .map_err(|message| ErrorData::invalid_params(message, None))
+        }
     }
 
     fn call_tool(
@@ -1209,6 +1266,8 @@ mod tests {
         BaseContext {
             database,
             correspondence,
+            auth_config: crate::auth::AuthConfig::default(),
+            recording: None,
             accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             app_handle: None,
             replicated_sync: None,
@@ -1624,6 +1683,8 @@ mod duplex_tests {
         let context = ToolContext {
             database: database.clone(),
             correspondence,
+            auth_config: crate::auth::AuthConfig::default(),
+            recording: None,
             accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             app_handle: None,
             replicated_sync: None,
@@ -1891,6 +1952,11 @@ mod duplex_tests {
                 "search_notes",
                 "get_note",
                 "search_contacts",
+                "list_events",
+                "find_availability",
+                "create_event",
+                "update_event",
+                "respond_to_event",
             ]
         );
         let read_only_names = [
@@ -1912,6 +1978,8 @@ mod duplex_tests {
             "search_notes",
             "get_note",
             "search_contacts",
+            "list_events",
+            "find_availability",
         ];
         for tool in &tools {
             assert!(
@@ -1951,6 +2019,31 @@ mod duplex_tests {
             update.annotations.as_ref().and_then(|a| a.destructive_hint),
             Some(false),
             "update_threads must not be destructive"
+        );
+        // Event tools are destructive; find_availability is the
+        // open-world reader (it reaches Google freebusy).
+        for event_tool in ["create_event", "update_event", "respond_to_event"] {
+            let tool = tools
+                .iter()
+                .find(|tool| tool.name.as_ref() == event_tool)
+                .unwrap();
+            assert_eq!(
+                tool.annotations.as_ref().and_then(|a| a.destructive_hint),
+                Some(true),
+                "{event_tool} must be destructive"
+            );
+        }
+        let availability = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == "find_availability")
+            .unwrap();
+        assert_eq!(
+            availability
+                .annotations
+                .as_ref()
+                .and_then(|a| a.open_world_hint),
+            Some(true),
+            "find_availability reaches the provider"
         );
         shutdown(client, handle).await;
     }
@@ -2805,7 +2898,7 @@ mod duplex_tests {
             .await
             .expect("tools/list must not wait for approval")
             .unwrap();
-        assert_eq!(listed.tools.len(), 29);
+        assert_eq!(listed.tools.len(), 34);
         assert!(!call.is_finished(), "the tool call is still waiting");
         registry.resolve(&registry.pending()[0].id, ApprovalDecision::Declined);
         let refused = tokio::time::timeout(Duration::from_secs(5), call)
@@ -3718,6 +3811,361 @@ mod duplex_tests {
                     && row.outcome == McpActivityOutcome::TimedOut),
             "timeout audited: {rows:?}"
         );
+    }
+
+    const CALENDAR: &str = "calendar@example.com";
+
+    fn adopt_calendar(fixture: &Fixture, email: &str) {
+        fixture.database.adopt_calendar_account(email).unwrap();
+    }
+
+    fn calendar_deps(fixture: &Fixture) -> crate::mcp::tools::calendar::CalendarDeps {
+        crate::mcp::tools::calendar::CalendarDeps {
+            auth_config: fixture.context.auth_config.clone(),
+            database: fixture.database.clone(),
+            recording: None,
+            app_handle: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn create_with_attendees_waits_and_decline_creates_nothing() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        adopt_calendar(&fixture, CALENDAR);
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let peer = client.peer().clone();
+        let waiting = tokio::spawn(async move {
+            peer.call_tool(CallToolRequestParams::new("create_event").with_arguments(
+                serde_json::Map::from_iter([
+                    ("title".to_string(), serde_json::json!("Roadmap review")),
+                    (
+                        "start".to_string(),
+                        serde_json::json!("2026-09-21T14:00:00Z"),
+                    ),
+                    ("end".to_string(), serde_json::json!("2026-09-21T15:00:00Z")),
+                    (
+                        "attendees".to_string(),
+                        serde_json::json!(["jane@example.com"]),
+                    ),
+                ]),
+            ))
+            .await
+            .unwrap()
+        });
+        let pending = wait_for_pending(&fixture.context.approvals, 1).await;
+        assert_eq!(pending[0].kind, ApprovalKind::CalendarInvitation);
+        assert_eq!(pending[0].tool_name.as_deref(), Some("create_event"));
+        // The sheet declines, through the same path the command takes.
+        let taken = fixture.context.approvals.take(&pending[0].id).unwrap();
+        let deps = calendar_deps(&fixture);
+        crate::mcp::tools::calendar::resolve_calendar_decision(
+            &deps,
+            &fixture.context.approvals,
+            taken,
+            ApprovalDecision::Declined,
+        )
+        .await
+        .unwrap();
+        let result = waiting.await.unwrap();
+        let out: crate::mcp::schema::CreateEventOut =
+            serde_json::from_value(result.structured_content.unwrap()).unwrap();
+        assert_eq!(out.status, "declined");
+        assert!(out.event.is_none());
+        // Nothing was written: no completion carries an event.
+        let completion = fixture
+            .context
+            .approvals
+            .calendar_completion(&pending[0].id)
+            .unwrap();
+        assert_eq!(completion.status, "declined");
+        assert!(completion.event.is_none());
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approved_invitation_without_a_credential_writes_nothing() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        adopt_calendar(&fixture, CALENDAR);
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let peer = client.peer().clone();
+        let waiting = tokio::spawn(async move {
+            peer.call_tool(CallToolRequestParams::new("create_event").with_arguments(
+                serde_json::Map::from_iter([
+                    ("title".to_string(), serde_json::json!("Roadmap review")),
+                    (
+                        "start".to_string(),
+                        serde_json::json!("2026-09-21T14:00:00Z"),
+                    ),
+                    ("end".to_string(), serde_json::json!("2026-09-21T15:00:00Z")),
+                    (
+                        "attendees".to_string(),
+                        serde_json::json!(["jane@example.com"]),
+                    ),
+                ]),
+            ))
+            .await
+            .unwrap()
+        });
+        let pending = wait_for_pending(&fixture.context.approvals, 1).await;
+        // Approve without a Google credential: the decision path
+        // cannot write and reports the failure; the waiter gets an
+        // error, not a created event.
+        let taken = fixture.context.approvals.take(&pending[0].id).unwrap();
+        let deps = calendar_deps(&fixture);
+        let refused = crate::mcp::tools::calendar::resolve_calendar_decision(
+            &deps,
+            &fixture.context.approvals,
+            taken,
+            ApprovalDecision::Approved,
+        )
+        .await
+        .unwrap_err();
+        assert!(!refused.is_empty(), "{refused}");
+        let result = waiting.await.unwrap();
+        assert_eq!(result.is_error, Some(true), "{}", text_of(&result));
+        let completion = fixture
+            .context
+            .approvals
+            .calendar_completion(&pending[0].id)
+            .unwrap();
+        assert_eq!(completion.status, "failed");
+        assert!(completion.event.is_none());
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_tools_give_a_clear_error_without_an_account() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let listed = call_json(
+            &client,
+            "list_events",
+            serde_json::json!({
+                "timeMin": "2026-09-21T00:00:00Z",
+                "timeMax": "2026-09-22T00:00:00Z",
+                "timeZone": "UTC",
+            }),
+        )
+        .await;
+        assert_eq!(listed.is_error, Some(true));
+        assert!(
+            text_of(&listed).contains("Connect a Google Calendar account"),
+            "{}",
+            text_of(&listed)
+        );
+        let created = call_json(
+            &client,
+            "create_event",
+            serde_json::json!({
+                "title": "Roadmap review",
+                "start": "2026-09-21T14:00:00Z",
+                "end": "2026-09-21T15:00:00Z",
+            }),
+        )
+        .await;
+        assert_eq!(created.is_error, Some(true));
+        assert!(
+            text_of(&created).contains("Connect a Google Calendar account"),
+            "{}",
+            text_of(&created)
+        );
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_off_hides_tools_and_refuses_calls() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        fixture.context.settings.write().unwrap().calendar_enabled = false;
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let listed: ListToolsResult = client.peer().list_tools(None).await.unwrap();
+        let names: Vec<&str> = listed.tools.iter().map(|tool| tool.name.as_ref()).collect();
+        for hidden in [
+            "list_events",
+            "find_availability",
+            "create_event",
+            "update_event",
+            "respond_to_event",
+        ] {
+            assert!(!names.contains(&hidden), "{hidden} must be hidden");
+        }
+        assert!(names.contains(&"list_accounts"));
+        let refused = call_json(
+            &client,
+            "list_events",
+            serde_json::json!({
+                "timeMin": "2026-09-21T00:00:00Z",
+                "timeMax": "2026-09-22T00:00:00Z",
+                "timeZone": "UTC",
+            }),
+        )
+        .await;
+        assert_eq!(refused.is_error, Some(true));
+        assert!(
+            text_of(&refused).contains("turned off in Settings"),
+            "{}",
+            text_of(&refused)
+        );
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_tools_refuse_below_their_access_level() {
+        let organize = fixture(None, McpAccessLevel::ReadOrganize);
+        adopt_calendar(&organize, CALENDAR);
+        let (handle, client) = duplex(organize.context.clone()).await;
+        // Inviting needs the send level.
+        let refused = call_json(
+            &client,
+            "create_event",
+            serde_json::json!({
+                "title": "Roadmap review",
+                "start": "2026-09-21T14:00:00Z",
+                "end": "2026-09-21T15:00:00Z",
+                "attendees": ["jane@example.com"],
+            }),
+        )
+        .await;
+        assert_eq!(refused.is_error, Some(true));
+        assert!(
+            text_of(&refused).contains("read_organize_send"),
+            "{}",
+            text_of(&refused)
+        );
+        // An RSVP needs the organize level.
+        let refused = call_json(
+            &client,
+            "respond_to_event",
+            serde_json::json!({"eventId": "primary:abc", "response": "accepted"}),
+        )
+        .await;
+        assert_eq!(refused.is_error, Some(true));
+        shutdown(client, handle).await;
+
+        let read_only = fixture(None, McpAccessLevel::ReadOnly);
+        adopt_calendar(&read_only, CALENDAR);
+        let (handle, client) = duplex(read_only.context.clone()).await;
+        // A private create still needs the organize level.
+        let refused = call_json(
+            &client,
+            "create_event",
+            serde_json::json!({
+                "title": "Roadmap review",
+                "start": "2026-09-21T14:00:00Z",
+                "end": "2026-09-21T15:00:00Z",
+            }),
+        )
+        .await;
+        assert_eq!(refused.is_error, Some(true));
+        // Reading passes the gate and then fails for the missing
+        // credential, proving the level was not the blocker.
+        let read = call_json(
+            &client,
+            "list_events",
+            serde_json::json!({
+                "timeMin": "2026-09-21T00:00:00Z",
+                "timeMax": "2026-09-22T00:00:00Z",
+                "timeZone": "UTC",
+            }),
+        )
+        .await;
+        assert_eq!(read.is_error, Some(true));
+        assert!(!text_of(&read).contains("set to"), "{}", text_of(&read));
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_update_without_a_credential_fails_before_any_sheet() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        adopt_calendar(&fixture, CALENDAR);
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let result = call_json(
+            &client,
+            "update_event",
+            serde_json::json!({
+                "eventId": "primary:abc",
+                "title": "Roadmap review v2",
+                "start": "2026-09-21T14:00:00Z",
+                "end": "2026-09-21T15:00:00Z",
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true), "{}", text_of(&result));
+        assert!(
+            fixture.context.approvals.pending().is_empty(),
+            "no sheet opens without a credential"
+        );
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn prompts_answer_without_a_client_approval() {
+        // No stored decision: an undecided client can still list and
+        // get prompts (the tools they name stay gated).
+        let fixture = fixture_with_approvals(
+            None,
+            McpAccessLevel::ReadOrganize,
+            Arc::new(ApprovalRegistry::new()),
+        );
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let listed: ListPromptsResult = client.peer().list_prompts(None).await.unwrap();
+        let names: Vec<&str> = listed
+            .prompts
+            .iter()
+            .map(|prompt| prompt.name.as_str())
+            .collect();
+        assert_eq!(names, ["morning_briefing", "end_of_day", "prepare_meeting"]);
+        let brief: GetPromptResponse = client
+            .peer()
+            .get_prompt_once(GetPromptRequestParams::new("morning_briefing"))
+            .await
+            .unwrap();
+        match brief {
+            GetPromptResponse::Complete(result) => {
+                assert_eq!(result.messages.len(), 1);
+                match &result.messages[0].content {
+                    ContentBlock::Text(text) => {
+                        assert!(text.text.contains("get_today"));
+                    }
+                    other => panic!("expected text content, got {other:?}"),
+                }
+            }
+            other => panic!("expected a complete prompt response, got {other:?}"),
+        }
+        let assembled = client
+            .peer()
+            .get_prompt_once(
+                GetPromptRequestParams::new("prepare_meeting").with_arguments(
+                    serde_json::Map::from_iter([(
+                        "eventId".to_string(),
+                        serde_json::json!("primary:abc"),
+                    )]),
+                ),
+            )
+            .await
+            .unwrap();
+        match assembled {
+            GetPromptResponse::Complete(result) => {
+                assert_eq!(result.messages.len(), 1);
+                match &result.messages[0].content {
+                    ContentBlock::Text(text) => {
+                        assert!(text.text.contains("primary:abc"));
+                    }
+                    other => panic!("expected text content, got {other:?}"),
+                }
+            }
+            other => panic!("expected prompt content, got {other:?}"),
+        }
+        let missing = client
+            .peer()
+            .get_prompt_once(GetPromptRequestParams::new("prepare_meeting"))
+            .await;
+        assert!(missing.is_err(), "prepare_meeting needs an eventId");
+        let unknown = client
+            .peer()
+            .get_prompt_once(GetPromptRequestParams::new("nope"))
+            .await;
+        assert!(unknown.is_err(), "unknown prompts are refused");
+        shutdown(client, handle).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
