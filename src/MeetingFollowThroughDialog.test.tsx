@@ -62,6 +62,10 @@ describe("MeetingFollowThroughDialog", () => {
     expect(dialog.getByRole("textbox", { name: "Item 2" })).toHaveFocus();
     fireEvent.change(dialog.getByRole("textbox", { name: "Item 2" }), { target: { value: "Book the room" } });
     fireEvent.change(dialog.getByRole("combobox", { name: "Kind of Item 2" }), { target: { value: "checklist" } });
+    expect(dialog.queryByRole("list", { name: "Tasks" })).not.toBeInTheDocument();
+    const checklist = within(dialog.getByRole("list", { name: "Checklist Items" }));
+    expect(checklist.getByRole("textbox", { name: "Item 2" })).toHaveValue("Book the room");
+    expect(checklist.getByRole("combobox", { name: "Kind of Item 2" })).toHaveFocus();
     fireEvent.click(dialog.getByRole("button", { name: "Link Task" }));
     expect(dialog.getByText("Adds after this meeting's line in Daily note, Mon, Nov 16.")).toBeInTheDocument();
     expect(dialog.getByLabelText("Insertion preview").textContent).toMatch(/^ {2}- Decision: Ship on Friday <!-- threestrands-follow-through -->\n {2}- \[ \] Book the room\n {2}- \[Review the contract\]\(threestrands:task\/.*\)$/);
@@ -213,7 +217,12 @@ describe("MeetingFollowThroughDialog", () => {
     expect(dialog.getByRole("textbox", { name: "Item 1" }).tagName).toBe("TEXTAREA");
     // Evidence is collapsed by default behind a source disclosure toggle.
     expect(dialog.queryByText("[0:12] Ann: “Let's ship on Friday.”")).not.toBeInTheDocument();
-    const sourceToggle = dialog.getByRole("button", { name: "Source · 0:12 (1 line)" });
+    const decisions = dialog.getByRole("list", { name: "Decisions" });
+    const decision = within(within(decisions).getByRole("listitem"));
+    expect(decision.getByRole("textbox", { name: "Item 1" })).toHaveValue("Ship on Friday");
+    expect(within(dialog.getByRole("list", { name: "Tasks" })).getByRole("textbox", { name: "Item 2" })).toHaveValue("Send the deck");
+    expect(within(dialog.getByRole("list", { name: "Open Questions" })).getByRole("textbox", { name: "Item 3" })).toHaveValue("Does legal approve?");
+    const sourceToggle = decision.getByRole("button", { name: "Source · 0:12 (1 line)" });
     expect(sourceToggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(sourceToggle);
     expect(sourceToggle).toHaveAttribute("aria-expanded", "true");

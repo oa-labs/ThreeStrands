@@ -36,6 +36,14 @@ const KIND_LABEL: Record<Exclude<Kind, "link">, string> = {
   action: "Not Tracked",
   question: "Open Question",
 };
+const ITEM_GROUPS: ReadonlyArray<{ kind: Kind; label: string }> = [
+  { kind: "decision", label: "Decisions" },
+  { kind: "task", label: "Tasks" },
+  { kind: "checklist", label: "Checklist Items" },
+  { kind: "action", label: "Untracked Actions" },
+  { kind: "question", label: "Open Questions" },
+  { kind: "link", label: "Linked Tasks" },
+];
 const dayLabel = (date: string) => new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const destinationLabel = (source: Pick<MeetingNoteSource, "dailyDate" | "title">) => source.dailyDate ? `Daily note, ${dayLabel(source.dailyDate)}` : source.title;
 const newId = () => crypto.randomUUID();
@@ -164,11 +172,20 @@ export function MeetingFollowThroughDialog({
   const firstRef = useRef<HTMLButtonElement>(null);
   const lastText = useRef<HTMLTextAreaElement>(null);
   const summaryId = useId();
+  const groupsId = useId();
+  const movedKind = useRef<HTMLSelectElement>(null);
+  const [movedItemId, setMovedItemId] = useState<string | null>(null);
   const [focusNew, setFocusNew] = useState(false);
   const [expandedEvidence, setExpandedEvidence] = useState<ReadonlySet<string>>(() => new Set());
   const [showOtherActions, setShowOtherActions] = useState(false);
   const pendingAi = usePendingAiRequests();
   useEffect(() => { if (focusNew) { lastText.current?.focus(); setFocusNew(false); } }, [focusNew]);
+  useLayoutEffect(() => {
+    if (movedItemId) {
+      movedKind.current?.focus();
+      setMovedItemId(null);
+    }
+  }, [movedItemId]);
   const toggleEvidence = (id: string) => setExpandedEvidence((current) => {
     const next = new Set(current);
     if (next.has(id)) next.delete(id);
@@ -509,46 +526,65 @@ export function MeetingFollowThroughDialog({
         <legend>Decisions and Actions</legend>
         {hasSuggested ? <p className="modal-form-hint follow-through-suggested-hint">Suggested from the transcript — edit or remove any item before saving.</p> : null}
         {record.items.length === 0 ? <p className="modal-form-hint">Nothing added yet.</p> : null}
-        {record.items.map((item, index) => {
-          const evidenceCount = item.evidence?.length ?? 0;
-          const evidenceOpen = evidenceCount > 0 && expandedEvidence.has(item.id);
-          return <div key={item.id} className="follow-through-item-card">
-            <div className="follow-through-item">
-              {item.kind === "link"
-                ? <><span className="follow-through-kind">Linked Task</span><span className="follow-through-linked">{item.title}</span></>
-                : <>
-                  <select aria-label={`Kind of Item ${index + 1}`} value={item.kind} onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, kind: change.target.value as Exclude<Kind, "link"> } : other))}>
-                    {(Object.keys(KIND_LABEL) as Exclude<Kind, "link">[]).map((kind) => <option key={kind} value={kind}>{KIND_LABEL[kind]}</option>)}
-                  </select>
-                  <AutoGrowingTextarea
-                    ref={index === record.items.length - 1 ? lastText : undefined}
-                    className="follow-through-item-text"
-                    rows={1}
-                    aria-label={`Item ${index + 1}`}
-                    value={item.text}
-                    maxLength={2000}
-                    onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, text: change.target.value } : other))}
-                  />
-                </>}
-              <button type="button" className="btn-icon btn-icon-sm" aria-label={`Remove Item ${index + 1}`} title="Remove" onClick={() => setItems((all) => all.filter((other) => other.id !== item.id))}><X size={ICON_SIZE.sm} aria-hidden="true" /></button>
-            </div>
-            {item.suggested || evidenceCount > 0 ? <div className="follow-through-item-meta">
-              {evidenceCount > 0 ? <button
-                type="button"
-                className="follow-through-evidence-toggle"
-                aria-expanded={evidenceOpen}
-                onClick={() => toggleEvidence(item.id)}
-              >
-                {evidenceOpen ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
-                Source · {formatElapsed(item.evidence![0]!.startMs)} ({evidenceCount} {evidenceCount === 1 ? "line" : "lines"})
-              </button> : null}
-              {item.suggested ? <span className="follow-through-suggested-tag">{item.owner === "you" ? "Suggested · Yours" : "Suggested"}</span> : null}
-            </div> : null}
-            {evidenceOpen ? <div className="follow-through-evidence">
-              {item.evidence!.map((ev, evIndex) => (
-                <span key={`${ev.segmentId}:${evIndex}`}>[{formatElapsed(ev.startMs)}] {ev.speakerLabel}: “{ev.text}”</span>
-              ))}
-            </div> : null}
+        {ITEM_GROUPS.map(({ kind, label }) => {
+          const items = record.items
+            .map((item, index) => ({ item, index }))
+            .filter(({ item }) => item.kind === kind);
+          if (items.length === 0) return null;
+          const headingId = `${groupsId}-${kind}`;
+          return <div key={kind} className="follow-through-group">
+            <h3 id={headingId}>{label}</h3>
+            <ul role="list" aria-labelledby={headingId}>
+              {items.map(({ item, index }) => {
+                const evidence = item.evidence ?? [];
+                const firstEvidence = evidence[0];
+                const evidenceOpen = expandedEvidence.has(item.id);
+                return <li key={item.id} className="follow-through-item">
+                  {item.kind === "link"
+                    ? <span className="follow-through-linked">{item.title}</span>
+                    : <AutoGrowingTextarea
+                      ref={index === record.items.length - 1 ? lastText : undefined}
+                      className="follow-through-item-text"
+                      rows={1}
+                      aria-label={`Item ${index + 1}`}
+                      value={item.text}
+                      maxLength={2000}
+                      onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, text: change.target.value } : other))}
+                    />}
+                  <button type="button" className="btn-icon btn-icon-sm" aria-label={`Remove Item ${index + 1}`} title="Remove" onClick={() => setItems((all) => all.filter((other) => other.id !== item.id))}><X size={ICON_SIZE.sm} aria-hidden="true" /></button>
+                  {item.kind !== "link" || item.suggested || firstEvidence ? <div className="follow-through-item-meta">
+                    {firstEvidence ? <button
+                      type="button"
+                      className="follow-through-evidence-toggle"
+                      aria-expanded={evidenceOpen}
+                      onClick={() => toggleEvidence(item.id)}
+                    >
+                      Source · {formatElapsed(firstEvidence.startMs)} ({evidence.length} {evidence.length === 1 ? "line" : "lines"})
+                      {evidenceOpen ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
+                    </button> : null}
+                    {item.suggested ? <span className="follow-through-suggested-tag">{item.owner === "you" ? "Suggested · Yours" : "Suggested"}</span> : null}
+                    {item.kind !== "link" ? <select
+                      ref={item.id === movedItemId ? movedKind : undefined}
+                      className="follow-through-item-kind"
+                      aria-label={`Kind of Item ${index + 1}`}
+                      value={item.kind}
+                      onChange={(change) => {
+                        const nextKind = change.target.value as Exclude<Kind, "link">;
+                        setMovedItemId(item.id);
+                        setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, kind: nextKind } : other));
+                      }}
+                    >
+                      {(Object.keys(KIND_LABEL) as Exclude<Kind, "link">[]).map((kind) => <option key={kind} value={kind}>{KIND_LABEL[kind]}</option>)}
+                    </select> : null}
+                  </div> : null}
+                  {firstEvidence && evidenceOpen ? <div className="follow-through-evidence">
+                    {evidence.map((ev, evIndex) => (
+                      <span key={`${ev.segmentId}:${evIndex}`}>[{formatElapsed(ev.startMs)}] {ev.speakerLabel}: “{ev.text}”</span>
+                    ))}
+                  </div> : null}
+                </li>;
+              })}
+            </ul>
           </div>;
         })}
         <div className="follow-through-add">
