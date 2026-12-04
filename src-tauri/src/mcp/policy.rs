@@ -48,6 +48,9 @@ pub const MAX_APPROVAL_TEXT_CHARS: usize = 4_000;
 /// decides, so without a bound a client could pile up sheets by
 /// reconnecting under new names or by requesting many sends.
 pub const MAX_PENDING_APPROVALS: usize = 16;
+/// Finished send approvals kept for `get_send_status`; the oldest is
+/// dropped past this.
+pub const MAX_SEND_COMPLETIONS: usize = 256;
 /// Most subject bytes a draft tool call accepts; above this the call is
 /// refused without writing. Matches the save guard in
 /// `correspondence::Database::save_draft`.
@@ -272,6 +275,7 @@ mod tests {
         assert_eq!(MAX_APPROVAL_ID_CHARS, 128);
         assert_eq!(MAX_APPROVAL_TEXT_CHARS, 4_000);
         assert_eq!(MAX_PENDING_APPROVALS, 16);
+        assert_eq!(MAX_SEND_COMPLETIONS, 256);
     }
 
     #[test]

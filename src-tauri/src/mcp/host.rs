@@ -743,13 +743,15 @@ impl McpHostSlot {
         self.approvals.resolve(id, decision)
     }
 
-    /// Records how a send approval ended, for `get_send_status`.
-    pub fn record_send_completion(
-        &self,
-        id: &str,
-        completion: crate::mcp::approval::SendCompletion,
-    ) {
-        self.approvals.record_send_completion(id, completion);
+    /// Takes the approval out of the pending set without answering its
+    /// waiters, so the caller can carry out the decision first.
+    pub fn take_approval(&self, id: &str) -> Option<crate::mcp::approval::TakenApproval> {
+        self.approvals.take(id)
+    }
+
+    /// The shared approval registry, for recording send outcomes.
+    pub fn approvals(&self) -> &crate::mcp::approval::ApprovalRegistry {
+        &self.approvals
     }
 }
 
@@ -3569,6 +3571,104 @@ mod duplex_tests {
             .await,
         );
         assert_eq!(status.status, "edited_by_user");
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approved_send_is_carried_out_once_by_the_decision_not_the_waiter() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        let revision = seed_draft(&fixture.database, "send-d4", VISIBLE, "friend@example.com");
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let peer = client.peer().clone();
+        let waiting = tokio::spawn(async move {
+            peer.call_tool(CallToolRequestParams::new("send_draft").with_arguments(
+                serde_json::Map::from_iter([
+                    ("draftId".to_string(), serde_json::json!("send-d4")),
+                    ("expectedRevision".to_string(), serde_json::json!(revision)),
+                ]),
+            ))
+            .await
+            .unwrap()
+        });
+        let pending = wait_for_pending(&fixture.context.approvals, 1).await;
+        // Stand in for the decision path having queued the message: the
+        // waiter must report this record and queue nothing itself.
+        let taken = fixture.context.approvals.take(&pending[0].id).unwrap();
+        fixture.context.approvals.record_send_completion(
+            &pending[0].id,
+            crate::mcp::approval::SendCompletion {
+                draft_id: "send-d4".into(),
+                revision,
+                outbox_id: Some("outbox-recorded".into()),
+                status: "undo_pending".into(),
+            },
+        );
+        taken.answer(ApprovalDecision::Approved);
+        let result = waiting.await.unwrap();
+        let out: crate::mcp::schema::SendDraftOut =
+            serde_json::from_value(result.structured_content.unwrap()).unwrap();
+        assert_eq!(out.status, "undo_pending");
+        assert_eq!(out.outbox_id.as_deref(), Some("outbox-recorded"));
+        assert!(
+            fixture.database.outbox().unwrap().is_empty(),
+            "the waiting call never queues a second copy"
+        );
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_approved_after_the_draft_changed_is_voided_and_queues_nothing() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        let revision = seed_draft(&fixture.database, "send-d5", VISIBLE, "friend@example.com");
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let peer = client.peer().clone();
+        let waiting = tokio::spawn(async move {
+            peer.call_tool(CallToolRequestParams::new("send_draft").with_arguments(
+                serde_json::Map::from_iter([
+                    ("draftId".to_string(), serde_json::json!("send-d5")),
+                    ("expectedRevision".to_string(), serde_json::json!(revision)),
+                ]),
+            ))
+            .await
+            .unwrap()
+        });
+        let pending = wait_for_pending(&fixture.context.approvals, 1).await;
+        // The user edits the draft while the sheet is open.
+        let mut edited = fixture.database.draft("send-d5").unwrap();
+        edited.to = "someone-else@example.com".into();
+        edited.revision = revision + 1;
+        assert_eq!(
+            fixture
+                .database
+                .update_draft(&mut edited, revision)
+                .unwrap(),
+            1
+        );
+        // Send, through the same path the sheet's command takes.
+        let taken = fixture.context.approvals.take(&pending[0].id).unwrap();
+        let refused = crate::mcp::tools::send::resolve_send_decision(
+            &fixture.context.correspondence,
+            &fixture.context.approvals,
+            taken,
+            ApprovalDecision::Approved,
+        )
+        .await;
+        let message = refused.unwrap_err();
+        assert!(message.contains("changed"), "{message}");
+        let result = waiting.await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert!(fixture.database.outbox().unwrap().is_empty());
+        let status: crate::mcp::schema::GetSendStatusOut = structured(
+            &call_json(
+                &client,
+                "get_send_status",
+                serde_json::json!({"approvalId": pending[0].id}),
+            )
+            .await,
+        );
+        assert_eq!(status.status, "voided");
         shutdown(client, handle).await;
     }
 

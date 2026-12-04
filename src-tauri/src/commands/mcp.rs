@@ -7,12 +7,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::db::mcp::{McpActivityRow, McpClient, McpSettings};
-use crate::mcp::approval::{ApprovalDecision, ApprovalKind, ApprovalRequest, SendCompletion};
+use crate::mcp::approval::{ApprovalDecision, ApprovalKind, ApprovalRequest};
 use crate::mcp::bundle;
 use crate::mcp::host::{self, BaseContext, McpHostSlot};
-use crate::mcp::tools::send::{
-    execute_send, send_intent_from_metadata, send_status_for_outbox, SendError,
-};
 use crate::{run_database_task, AppResult, AppState};
 
 /// Settings with the host slot's shared copy kept in sync.
@@ -277,89 +274,31 @@ pub(crate) async fn mcp_resolve_approval(
     if id.trim().is_empty() || id.chars().count() > crate::mcp::policy::MAX_APPROVAL_ID_CHARS {
         return Err(crate::AppError::from("invalid approval id"));
     }
-    let Some(request) = slot.resolve_approval(&id, decision) else {
+    let Some(taken) = slot.take_approval(&id) else {
         return Ok(false);
     };
-    if request.kind == ApprovalKind::Send {
-        return resolve_send(&id, decision, &request, &state, &slot).await;
-    }
-    if request.kind == ApprovalKind::NewClient {
-        let database = state.database.clone();
-        let name = request.client_name;
-        let client_decision = crate::mcp::approval::client_decision_for(decision);
-        run_database_task(move || database.set_mcp_client_decision(&name, client_decision)).await?;
+    match taken.request.kind {
+        ApprovalKind::Send => {
+            crate::mcp::tools::send::resolve_send_decision(
+                &state.correspondence,
+                slot.approvals(),
+                taken,
+                decision,
+            )
+            .await
+            .map_err(crate::AppError::message)?;
+        }
+        ApprovalKind::NewClient => {
+            let name = taken.request.client_name.clone();
+            taken.answer(decision);
+            let database = state.database.clone();
+            let client_decision = crate::mcp::approval::client_decision_for(decision);
+            run_database_task(move || database.set_mcp_client_decision(&name, client_decision))
+                .await?;
+        }
+        ApprovalKind::CalendarInvitation => taken.answer(decision),
     }
     Ok(true)
-}
-
-/// Carries out a send decision. **Send** queues through Correspondence
-/// (the same request the waiting tool calls), **Don't Send** and
-/// **Edit in Composer** queue nothing. Every outcome is recorded for
-/// `get_send_status`; a voided send errors back so the sheet says the
-/// approval is void.
-async fn resolve_send(
-    id: &str,
-    decision: ApprovalDecision,
-    request: &ApprovalRequest,
-    state: &State<'_, AppState>,
-    slot: &State<'_, Arc<McpHostSlot>>,
-) -> AppResult<bool> {
-    let draft_id = request
-        .metadata
-        .get("draftId")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let revision = request
-        .metadata
-        .get("revision")
-        .and_then(|value| value.as_i64())
-        .unwrap_or(0);
-    let record = |status: &str, outbox_id: Option<String>| {
-        slot.record_send_completion(
-            id,
-            SendCompletion {
-                draft_id: draft_id.clone(),
-                revision,
-                outbox_id,
-                status: status.to_string(),
-            },
-        );
-    };
-    match decision {
-        ApprovalDecision::Approved => {
-            let Some(intent) = send_intent_from_metadata(&request.metadata) else {
-                record("voided", None);
-                return Err(crate::AppError::message(
-                    "This approval is incomplete; nothing was queued.",
-                ));
-            };
-            match execute_send(&state.correspondence, &intent).await {
-                Ok(item) => {
-                    let status = send_status_for_outbox(&item.state).to_string();
-                    record(&status, Some(item.id.clone()));
-                    log::info!(target: "mcp", "approved send queued as {}", item.id);
-                    Ok(true)
-                }
-                Err(SendError::Voided(message)) => {
-                    record("voided", None);
-                    Err(crate::AppError::message(message))
-                }
-                Err(SendError::Failed(message)) => {
-                    record("failed", None);
-                    Err(crate::AppError::message(message))
-                }
-            }
-        }
-        ApprovalDecision::Declined => {
-            record("declined", None);
-            Ok(true)
-        }
-        ApprovalDecision::EditInComposer => {
-            record("edited_by_user", None);
-            Ok(true)
-        }
-    }
 }
 
 #[cfg(test)]

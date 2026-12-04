@@ -175,9 +175,12 @@ describe("McpApprovalSheet", () => {
     expect(dialog).toHaveTextContent("See you there.");
     expect(dialog).toHaveTextContent("agenda.pdf");
     expect(dialog).toHaveTextContent("Archive on send");
-    const fresh = within(dialog).getByText("ops@example.com");
+    // New recipients are marked in text, not only by color.
+    const fresh = within(dialog).getByText("ops@example.com (new)");
     expect(fresh).toHaveClass("mcp-approval-new-recipient");
-    expect(dialog).toHaveTextContent("aren't in this conversation yet");
+    expect(within(dialog).getByText("Jane <jane@example.com>")).not.toHaveClass(
+      "mcp-approval-new-recipient",
+    );
     expect(within(dialog).getByRole("button", { name: "Edit in Composer" })).toBeInTheDocument();
   });
 

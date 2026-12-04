@@ -76,7 +76,7 @@ function RecipientRow({
               : parsed.email || segment.trim();
           const chip = fresh.has(email) ? (
             <span key={`${index}-${email}`} className="mcp-approval-new-recipient">
-              {display}
+              {display} (new)
             </span>
           ) : (
             <span key={`${index}-${email}`}>{display}</span>
@@ -245,7 +245,7 @@ export function McpApprovalSheet({
             ) : null}
             {fresh.size > 0 ? (
               <p className="settings-hint">
-                Highlighted recipients aren't in this conversation yet.
+                Recipients marked (new) aren't in this conversation yet.
               </p>
             ) : null}
             <p className="settings-hint">

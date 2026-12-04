@@ -25,6 +25,7 @@ const STATUS_AWAITING: &str = "awaiting_approval";
 const STATUS_DECLINED: &str = "declined";
 const STATUS_EDITED: &str = "edited_by_user";
 const STATUS_VOIDED: &str = "voided";
+const STATUS_FAILED: &str = "failed";
 
 // ---- definitions -----------------------------------------------------------
 
@@ -153,24 +154,6 @@ pub(crate) struct SendIntent {
     pub schedule: Option<crate::scheduled_send::Selection>,
 }
 
-impl SendIntent {
-    fn from_schema(input: &SendDraftIn, archive_on_send: bool) -> Self {
-        Self {
-            draft_id: input.draft_id.clone(),
-            revision: input.expected_revision,
-            archive_on_send,
-            schedule: input
-                .schedule
-                .as_ref()
-                .map(|schedule| crate::scheduled_send::Selection {
-                    local_time: schedule.local_time.clone(),
-                    time_zone: schedule.time_zone.clone(),
-                    offset_seconds: schedule.offset_seconds,
-                }),
-        }
-    }
-}
-
 /// Rebuilds the intent from the approval's metadata. `None` when the
 /// metadata is malformed, which the caller treats as voided: it can
 /// never queue.
@@ -287,6 +270,78 @@ pub(crate) fn send_status_for_outbox(state: &str) -> &'static str {
         "canceled" => "canceled",
         _ => "failed",
     }
+}
+
+/// Carries out the sheet's decision on one send approval. This is the
+/// only place an MCP send is queued: the waiting `send_draft` call
+/// never queues, it reports what was recorded here. The approval was
+/// taken out of the pending set first, so a decision runs once, and its
+/// waiters are answered only after the outcome is recorded. **Send**
+/// re-checks the draft revision, so a draft edited after the request
+/// voids the approval. Returns the message the sheet shows when Send
+/// queued nothing.
+pub(crate) async fn resolve_send_decision(
+    correspondence: &Correspondence,
+    approvals: &crate::mcp::approval::ApprovalRegistry,
+    taken: crate::mcp::approval::TakenApproval,
+    decision: crate::mcp::approval::ApprovalDecision,
+) -> Result<(), String> {
+    use crate::mcp::approval::ApprovalDecision;
+    let metadata = &taken.request.metadata;
+    let draft_id = metadata
+        .get("draftId")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let revision = metadata
+        .get("revision")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0);
+    let approval_id = taken.request.id.clone();
+    let record = |status: &str, outbox_id: Option<String>| {
+        approvals.record_send_completion(
+            &approval_id,
+            SendCompletion {
+                draft_id: draft_id.clone(),
+                revision,
+                outbox_id,
+                status: status.to_string(),
+            },
+        );
+    };
+    let result = match decision {
+        ApprovalDecision::Approved => match send_intent_from_metadata(metadata) {
+            None => {
+                record(STATUS_VOIDED, None);
+                Err("This approval is incomplete; nothing was queued.".to_string())
+            }
+            Some(intent) => match execute_send(correspondence, &intent).await {
+                Ok(item) => {
+                    record(send_status_for_outbox(&item.state), Some(item.id.clone()));
+                    log::info!(target: "mcp", "approved send queued as {}", item.id);
+                    Ok(())
+                }
+                Err(SendError::Voided(message)) => {
+                    record(STATUS_VOIDED, None);
+                    Err(message)
+                }
+                Err(SendError::Failed(message)) => {
+                    record(STATUS_FAILED, None);
+                    Err(message)
+                }
+            },
+        },
+        ApprovalDecision::Declined => {
+            record(STATUS_DECLINED, None);
+            Ok(())
+        }
+        ApprovalDecision::EditInComposer => {
+            record(STATUS_EDITED, None);
+            Ok(())
+        }
+    };
+    taken.answer(decision);
+    result
 }
 
 fn ok_with_outcome<T: serde::Serialize>(
@@ -653,69 +708,37 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
             );
         }
     };
-    let intent = SendIntent::from_schema(&input, archive_on_send);
     crate::mcp::approval::notify_requested(&context.app_handle, &shown);
     match context.approvals.wait(receiver).await {
         crate::mcp::approval::ApprovalOutcome::Approved => {
-            match execute_send(&context.correspondence, &intent).await {
-                Ok(item) => {
-                    let status = send_status_for_outbox(&item.state).to_string();
-                    context.approvals.record_send_completion(
-                        &shown.id,
-                        SendCompletion {
-                            draft_id: item.draft.id.clone(),
-                            revision: item.draft.revision,
-                            outbox_id: Some(item.id.clone()),
-                            status: status.clone(),
-                        },
-                    );
-                    ok_with_outcome(
-                        SendDraftOut {
-                            status,
-                            approval_id: Some(shown.id),
-                            outbox_id: Some(item.id),
-                            draft_id: item.draft.id,
-                        },
-                        McpActivityOutcome::Approved,
-                        Some(&draft.id),
-                    )
-                }
-                Err(SendError::Voided(message)) => {
-                    context.approvals.record_send_completion(
-                        &shown.id,
-                        SendCompletion {
-                            draft_id: draft.id.clone(),
-                            revision: draft.revision,
-                            outbox_id: None,
-                            status: STATUS_VOIDED.to_string(),
-                        },
-                    );
-                    fail(
-                        message,
-                        McpActivityOutcome::Refused,
-                        Some(&draft.account),
-                        None,
-                        Some(&draft.id),
-                    )
-                }
-                Err(SendError::Failed(message)) => {
-                    context.approvals.record_send_completion(
-                        &shown.id,
-                        SendCompletion {
-                            draft_id: draft.id.clone(),
-                            revision: draft.revision,
-                            outbox_id: None,
-                            status: "failed".to_string(),
-                        },
-                    );
-                    fail(
-                        message,
-                        McpActivityOutcome::Error,
-                        Some(&draft.account),
-                        None,
-                        Some(&draft.id),
-                    )
-                }
+            // `resolve_send_decision` queued (or voided) the send and
+            // recorded the outcome before answering; this call reports it
+            // and never queues a second time.
+            match context.approvals.send_completion(&shown.id) {
+                Some(completion) if completion.outbox_id.is_some() => ok_with_outcome(
+                    SendDraftOut {
+                        status: completion.status,
+                        approval_id: Some(shown.id),
+                        outbox_id: completion.outbox_id,
+                        draft_id: completion.draft_id,
+                    },
+                    McpActivityOutcome::Approved,
+                    Some(&draft.id),
+                ),
+                Some(completion) if completion.status == STATUS_VOIDED => fail(
+                    "the draft changed after the approval was opened; nothing was queued",
+                    McpActivityOutcome::Refused,
+                    Some(&draft.account),
+                    None,
+                    Some(&draft.id),
+                ),
+                _ => fail(
+                    "the send was approved but not queued; check get_send_status",
+                    McpActivityOutcome::Error,
+                    Some(&draft.account),
+                    None,
+                    Some(&draft.id),
+                ),
             }
         }
         crate::mcp::approval::ApprovalOutcome::Declined => {
