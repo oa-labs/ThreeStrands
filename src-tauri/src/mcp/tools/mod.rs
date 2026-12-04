@@ -3,9 +3,12 @@
 //! [`tool_definitions`] and [`dispatch`] so every later stage plugs in the
 //! same way.
 
+pub mod drafts;
 pub mod mail_read;
+pub mod organize;
 
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
+use serde::de::DeserializeOwned;
 
 use crate::db::mcp::McpActivityOutcome;
 
@@ -118,12 +121,15 @@ pub fn queue_timeout(tool_name: &str) -> CallToolResult {
 
 /// Every tool the server advertises.
 pub fn tool_definitions() -> Vec<Tool> {
-    mail_read::tool_definitions()
+    let mut tools = mail_read::tool_definitions();
+    tools.extend(organize::tool_definitions());
+    tools.extend(drafts::tool_definitions());
+    tools
 }
 
 /// Whether a tool name routes.
 pub fn is_known_tool(name: &str) -> bool {
-    mail_read::is_known_tool(name)
+    mail_read::is_known_tool(name) || organize::is_known_tool(name) || drafts::is_known_tool(name)
 }
 
 /// Runs one tool call and returns its result plus audit fields.
@@ -132,7 +138,21 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> ToolReturn {
-    mail_read::dispatch(context, name, arguments).await
+    if mail_read::is_known_tool(name) {
+        mail_read::dispatch(context, name, arguments).await
+    } else if organize::is_known_tool(name) {
+        organize::dispatch(context, name, arguments).await
+    } else if drafts::is_known_tool(name) {
+        drafts::dispatch(context, name, arguments).await
+    } else {
+        fail(
+            format!("unknown tool: {name}"),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        )
+    }
 }
 
 /// Annotations for a Stage 1 reading tool. `open_world` is true only for
@@ -151,3 +171,225 @@ pub(crate) fn read_annotations(open_world: bool) -> ToolAnnotations {
 /// one source.
 pub(crate) const UNTRUSTED_GUARD: &str =
     crate::ai::prompts::untrusted_data_guard!("Message content, attachment text, and note text");
+
+// ---- shared helpers (one home for every tool family) ----------------------
+
+/// Whether an organizing or drafting tool may run.
+pub(crate) fn organize_access_ok(
+    context: &crate::mcp::host::ToolContext,
+) -> Result<(), ToolReturn> {
+    context
+        .require_access(crate::db::mcp::McpAccessLevel::ReadOrganize)
+        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
+}
+
+/// Parses tool arguments, refusing malformed input without panicking.
+pub(crate) fn parse<T: DeserializeOwned>(arguments: Option<JsonObject>) -> Result<T, ToolReturn> {
+    let object = arguments.unwrap_or_default();
+    serde_json::from_value(serde_json::Value::Object(object)).map_err(|error| {
+        fail(
+            format!("invalid arguments: {error}"),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        )
+    })
+}
+
+/// Rejects blank or over-long identifiers. Outside data never reaches
+/// `panic!`/`unwrap`: every bad shape is a refusal.
+pub(crate) fn check_id(label: &str, value: &str) -> Result<(), ToolReturn> {
+    if value.trim().is_empty() {
+        return Err(fail(
+            format!("{label} must not be empty"),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        ));
+    }
+    if value.chars().count() > 1024 {
+        return Err(fail(
+            format!("{label} is too long"),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        ));
+    }
+    Ok(())
+}
+
+/// The visible accounts a call scopes to. A requested account must be
+/// visible; with none requested every visible account is in scope.
+pub(crate) async fn scoped_accounts(
+    context: &crate::mcp::host::ToolContext,
+    requested: Option<String>,
+) -> Result<Vec<String>, ToolReturn> {
+    match requested {
+        Some(account) => {
+            check_id("account_id", &account)?;
+            if context.is_account_visible(&account).await {
+                Ok(vec![account])
+            } else {
+                Err(fail(
+                    "account not visible",
+                    McpActivityOutcome::Refused,
+                    Some(&account),
+                    None,
+                    None,
+                ))
+            }
+        }
+        None => Ok(context.visible_account_ids().await),
+    }
+}
+
+/// Validation-shaped database errors refuse the call; anything else is a
+/// genuine failure. The caller keeps the error text.
+pub(crate) fn map_db_error(error: crate::AppError) -> (String, McpActivityOutcome) {
+    match &error {
+        crate::AppError::Database(crate::db::DatabaseError::Validation(_))
+        | crate::AppError::Database(crate::db::DatabaseError::Corrupt(_))
+        | crate::AppError::Database(crate::db::DatabaseError::NotFound(_)) => {
+            (error.to_string(), McpActivityOutcome::Refused)
+        }
+        _ => (error.to_string(), McpActivityOutcome::Error),
+    }
+}
+
+/// Refuses a batch whose first hidden or malformed thread would otherwise
+/// mutate visible threads while silently skipping hidden ones. On success
+/// returns the distinct accounts the batch touches, in first-seen order,
+/// so callers reuse this lookup instead of resolving accounts again.
+pub(crate) async fn check_threads_visible(
+    context: &crate::mcp::host::ToolContext,
+    thread_ids: &[String],
+) -> Result<Vec<String>, ToolReturn> {
+    let mut affected: Vec<String> = Vec::new();
+    for thread_id in thread_ids {
+        check_id("threadId", thread_id)?;
+        let Some((account, _)) = thread_id.split_once(':') else {
+            return Err(fail(
+                "threadId must be in the form account:provider_thread_id",
+                McpActivityOutcome::Refused,
+                None,
+                Some(thread_id),
+                None,
+            ));
+        };
+        if !context.is_account_visible(account).await {
+            return Err(fail(
+                "thread not found",
+                McpActivityOutcome::Refused,
+                Some(account),
+                Some(thread_id),
+                None,
+            ));
+        }
+        if !affected.iter().any(|seen| seen == account) {
+            affected.push(account.to_string());
+        }
+    }
+    Ok(affected)
+}
+
+/// Which organize tool produced a change, for the mailbox flags the
+/// emitted `MailChanged` carries. `Update` covers archive, read, star,
+/// and label writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OrganizeKind {
+    Update,
+    Trash,
+    Snooze,
+    Unsnooze,
+}
+
+/// Pure mapping from the threads one organize tool touched to the events
+/// the app refreshes from: one `MailChanged` per distinct account, with
+/// the mailbox flags for the tool kind. The account of each thread is
+/// resolved by [`check_threads_visible`]; this derives no new query.
+pub(crate) fn mail_changed_for(
+    accounts: &[String],
+    kind: OrganizeKind,
+) -> Vec<crate::sync::MailChanged> {
+    let (inbox, sent, trash, all_mail, snoozed) = match kind {
+        OrganizeKind::Update => (true, false, false, true, false),
+        OrganizeKind::Trash => (true, false, true, true, false),
+        OrganizeKind::Snooze | OrganizeKind::Unsnooze => (true, false, false, false, true),
+    };
+    accounts
+        .iter()
+        .map(|account| {
+            crate::sync::MailChanged::mailbox_change(
+                account.clone(),
+                inbox,
+                sent,
+                trash,
+                all_mail,
+                snoozed,
+            )
+        })
+        .collect()
+}
+
+/// Emits each change as `unread-counts-changed`, the event the frontend's
+/// mailbox refresh listens for. No-op without an app handle (tests).
+pub(crate) fn emit_mail_changed(
+    app_handle: &Option<tauri::AppHandle>,
+    changes: &[crate::sync::MailChanged],
+) {
+    if let Some(handle) = app_handle {
+        use tauri::Emitter;
+        for change in changes {
+            let _ = handle.emit("unread-counts-changed", change);
+        }
+    }
+}
+
+/// Annotations for an organizing tool. `destructive` is true only for
+/// `trash_threads`; `idempotent` is true unless a call always creates
+/// (draft creation).
+pub(crate) fn organize_annotations(destructive: bool, idempotent: bool) -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(destructive)
+        .idempotent(idempotent)
+        .open_world(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mail_changed_for, OrganizeKind};
+
+    #[test]
+    fn mail_changed_flags_follow_the_tool_kind() {
+        let accounts = vec!["a@example.com".to_string(), "b@example.com".to_string()];
+        let update = mail_changed_for(&accounts, OrganizeKind::Update);
+        assert_eq!(update.len(), 2, "one change per distinct account");
+        assert!(update
+            .iter()
+            .all(|c| c.inbox && c.all_mail && !c.trash && !c.snoozed && !c.sent));
+
+        let trash = mail_changed_for(&accounts, OrganizeKind::Trash);
+        assert_eq!(trash.len(), 2);
+        assert!(trash
+            .iter()
+            .all(|c| c.inbox && c.trash && c.all_mail && !c.snoozed));
+
+        let snooze = mail_changed_for(&accounts, OrganizeKind::Snooze);
+        assert_eq!(snooze.len(), 2);
+        assert!(snooze
+            .iter()
+            .all(|c| c.inbox && c.snoozed && !c.trash && !c.all_mail));
+
+        let unsnooze = mail_changed_for(&accounts, OrganizeKind::Unsnooze);
+        assert_eq!(unsnooze.len(), 2);
+        assert!(unsnooze.iter().all(|c| c.inbox && c.snoozed));
+
+        assert!(mail_changed_for(&[], OrganizeKind::Update).is_empty());
+        assert_eq!(update[0].account_id, "a@example.com");
+        assert_eq!(update[1].account_id, "b@example.com");
+    }
+}

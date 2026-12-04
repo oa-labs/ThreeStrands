@@ -151,7 +151,7 @@ pub struct MailChanged {
 }
 
 impl MailChanged {
-    fn account_wide(account_id: impl Into<String>) -> Self {
+    pub(crate) fn account_wide(account_id: impl Into<String>) -> Self {
         Self {
             account_id: account_id.into(),
             inbox: true,
@@ -159,6 +159,27 @@ impl MailChanged {
             trash: true,
             all_mail: true,
             snoozed: true,
+        }
+    }
+
+    /// One explicit flag set for a single account, for a writer that knows
+    /// which mailbox views its change touches. MCP organize tools use this
+    /// so the app's refresh matches the tool that ran.
+    pub(crate) fn mailbox_change(
+        account_id: impl Into<String>,
+        inbox: bool,
+        sent: bool,
+        trash: bool,
+        all_mail: bool,
+        snoozed: bool,
+    ) -> Self {
+        Self {
+            account_id: account_id.into(),
+            inbox,
+            sent,
+            trash,
+            all_mail,
+            snoozed,
         }
     }
 

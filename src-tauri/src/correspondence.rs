@@ -7,7 +7,7 @@ mod service;
 mod tests;
 
 pub use mime::{addresses, stored_addresses};
-pub(crate) use mime::{build_draft_mime, build_mime};
+pub(crate) use mime::{build_draft_mime, build_mime, plain_text_html};
 pub(crate) use model::normalized_offered_times;
 #[cfg(test)]
 pub(crate) use model::BuiltDraft;

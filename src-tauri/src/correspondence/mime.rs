@@ -106,7 +106,7 @@ where
         .unwrap_or_else(|_| rfc3339.to_string())
 }
 
-pub(super) fn plain_text_html(text: &str) -> String {
+pub(crate) fn plain_text_html(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

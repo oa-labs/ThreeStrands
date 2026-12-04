@@ -5,7 +5,10 @@
 //! `Database`/`Correspondence` methods the Tauri commands use, and the
 //! visible-account filter runs before any mail is read.
 
-use super::{fail, ok, read_annotations, ToolReturn, UNTRUSTED_GUARD};
+use super::{
+    check_id, fail, map_db_error, ok, parse, read_annotations, scoped_accounts, ToolReturn,
+    UNTRUSTED_GUARD,
+};
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
 use crate::mcp::policy;
@@ -17,7 +20,6 @@ use crate::mcp::schema::{
     SearchThreadsOut, SplitSummary, ThreadMessage, ThreadSummary,
 };
 use rmcp::model::{JsonObject, Tool};
-use serde::de::DeserializeOwned;
 
 // ---- definitions ----------------------------------------------------------
 //
@@ -469,72 +471,12 @@ pub async fn dispatch(
     }
 }
 
-// ---- shared helpers -------------------------------------------------------
+// ---- shared helpers (shared across families via `super`) ------------------
 
 fn access_ok(context: &ToolContext) -> Result<(), ToolReturn> {
     context
         .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
         .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
-}
-
-fn parse<T: DeserializeOwned>(arguments: Option<JsonObject>) -> Result<T, ToolReturn> {
-    let object = arguments.unwrap_or_default();
-    serde_json::from_value(serde_json::Value::Object(object)).map_err(|error| {
-        fail(
-            format!("invalid arguments: {error}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        )
-    })
-}
-
-fn check_id(label: &str, value: &str) -> Result<(), ToolReturn> {
-    if value.trim().is_empty() {
-        return Err(fail(
-            format!("{label} must not be empty"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ));
-    }
-    if value.chars().count() > 1024 {
-        return Err(fail(
-            format!("{label} is too long"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ));
-    }
-    Ok(())
-}
-
-/// The visible accounts a call scopes to. A requested account must be
-/// visible; with none requested every visible account is in scope.
-async fn scoped_accounts(
-    context: &ToolContext,
-    requested: Option<String>,
-) -> Result<Vec<String>, ToolReturn> {
-    match requested {
-        Some(account) => {
-            check_id("account_id", &account)?;
-            if context.is_account_visible(&account).await {
-                Ok(vec![account])
-            } else {
-                Err(fail(
-                    "account not visible",
-                    McpActivityOutcome::Refused,
-                    Some(&account),
-                    None,
-                    None,
-                ))
-            }
-        }
-        None => Ok(context.visible_account_ids().await),
-    }
 }
 
 /// The single-account filter for a database call, or `None` to scan every
@@ -564,19 +506,6 @@ fn window_offset(offset: Option<i64>) -> usize {
 
 fn db_fail(message: impl Into<String>) -> ToolReturn {
     fail(message, McpActivityOutcome::Error, None, None, None)
-}
-
-/// Validation-shaped database errors refuse the call; anything else is a
-/// genuine failure. The caller keeps the error text.
-fn map_db_error(error: crate::AppError) -> (String, McpActivityOutcome) {
-    match &error {
-        crate::AppError::Database(crate::db::DatabaseError::Validation(_))
-        | crate::AppError::Database(crate::db::DatabaseError::Corrupt(_))
-        | crate::AppError::Database(crate::db::DatabaseError::NotFound(_)) => {
-            (error.to_string(), McpActivityOutcome::Refused)
-        }
-        _ => (error.to_string(), McpActivityOutcome::Error),
-    }
 }
 
 /// Folds quoted history and truncates one message body, feeding the

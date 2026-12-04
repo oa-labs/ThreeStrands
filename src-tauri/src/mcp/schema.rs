@@ -376,3 +376,231 @@ pub struct DraftDetail {
 pub struct GetDraftOut {
     pub draft: DraftDetail,
 }
+
+// ---- update_threads -------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateThreadsIn {
+    pub thread_ids: Vec<String>,
+    pub archive: Option<bool>,
+    pub read: Option<bool>,
+    pub starred: Option<bool>,
+    pub add_label_id: Option<String>,
+    pub remove_label_id: Option<String>,
+}
+
+impl Default for UpdateThreadsIn {
+    fn default() -> Self {
+        Self {
+            thread_ids: Vec::new(),
+            archive: None,
+            read: None,
+            starred: None,
+            add_label_id: None,
+            remove_label_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateThreadsOut {
+    pub updated: Vec<String>,
+}
+
+// ---- trash_threads --------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashThreadsIn {
+    pub thread_ids: Vec<String>,
+    /// `true` moves to Trash; `false` restores from Trash. Defaults to `true`.
+    pub trashed: Option<bool>,
+}
+
+impl Default for TrashThreadsIn {
+    fn default() -> Self {
+        Self {
+            thread_ids: Vec::new(),
+            trashed: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashThreadsOut {
+    pub trashed: Vec<String>,
+}
+
+// ---- snooze_threads / unsnooze_threads ------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeThreadsIn {
+    pub thread_ids: Vec<String>,
+    /// RFC 3339 timestamp the threads return to the inbox.
+    pub until: String,
+}
+
+impl Default for SnoozeThreadsIn {
+    fn default() -> Self {
+        Self {
+            thread_ids: Vec::new(),
+            until: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeThreadsOut {
+    pub snoozed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsnoozeThreadsIn {
+    pub thread_ids: Vec<String>,
+}
+
+impl Default for UnsnoozeThreadsIn {
+    fn default() -> Self {
+        Self {
+            thread_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsnoozeThreadsOut {
+    pub returned: Vec<String>,
+}
+
+// ---- create_draft ---------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDraftIn {
+    /// `new`, `reply`, `replyAll`, or `forward`.
+    pub mode: String,
+    /// Thread the reply or forward belongs to, when the client knows it.
+    pub thread_id: Option<String>,
+    /// Source message for reply/forward. When omitted with `thread_id`, the
+    /// newest message in the thread is the source.
+    pub message_id: Option<String>,
+    /// Sending account. Required for `new` unless one account is visible;
+    /// for reply/forward it defaults to the thread's account.
+    pub account_id: Option<String>,
+    /// Sending identity address, when the account has more than one.
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    pub bcc: Option<String>,
+    pub subject: Option<String>,
+    pub body: Option<String>,
+    /// `text` or `markdown`. `markdown` is rendered to HTML for the draft.
+    pub body_format: Option<String>,
+}
+
+impl Default for CreateDraftIn {
+    fn default() -> Self {
+        Self {
+            mode: String::new(),
+            thread_id: None,
+            message_id: None,
+            account_id: None,
+            from: None,
+            to: None,
+            cc: None,
+            bcc: None,
+            subject: None,
+            body: None,
+            body_format: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDraftOut {
+    pub draft: DraftDetail,
+}
+
+// ---- update_draft ---------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDraftIn {
+    pub draft_id: String,
+    /// The revision the assistant last saw. A stale value is refused.
+    pub expected_revision: i64,
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    pub bcc: Option<String>,
+    pub subject: Option<String>,
+    pub body: Option<String>,
+    pub body_format: Option<String>,
+}
+
+impl Default for UpdateDraftIn {
+    fn default() -> Self {
+        Self {
+            draft_id: String::new(),
+            expected_revision: 0,
+            to: None,
+            cc: None,
+            bcc: None,
+            subject: None,
+            body: None,
+            body_format: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDraftOut {
+    pub draft: DraftDetail,
+}
+
+// ---- discard_draft --------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardDraftIn {
+    pub draft_id: String,
+}
+
+impl Default for DiscardDraftIn {
+    fn default() -> Self {
+        Self {
+            draft_id: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardDraftOut {
+    pub discarded_id: String,
+}
+
+// ---- list_snippets --------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetSummary {
+    pub id: String,
+    pub name: String,
+    pub body: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSnippetsOut {
+    pub snippets: Vec<SnippetSummary>,
+}

@@ -48,6 +48,15 @@ pub const MAX_APPROVAL_TEXT_CHARS: usize = 4_000;
 /// decides, so without a bound a client could pile up sheets by
 /// reconnecting under new names or by requesting many sends.
 pub const MAX_PENDING_APPROVALS: usize = 16;
+/// Most subject bytes a draft tool call accepts; above this the call is
+/// refused without writing. Matches the save guard in
+/// `correspondence::Database::save_draft`.
+pub const MAX_DRAFT_SUBJECT_BYTES: usize = 998;
+/// Most bytes of combined to/cc/bcc text a draft tool call accepts, for
+/// the same reason.
+pub const MAX_DRAFT_RECIPIENTS_BYTES: usize = 32_000;
+/// Most body bytes a draft tool call accepts, for the same reason.
+pub const MAX_DRAFT_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 /// The page size for a search or list call: the default when the client
 /// asks for none, clamped between one and the maximum.
