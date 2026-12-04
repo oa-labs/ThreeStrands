@@ -1069,18 +1069,8 @@ fn reconcile_account_registry(handle: &tauri::AppHandle) {
     });
 }
 
-pub(crate) fn kick_replicated_sync_for(state: &AppState) {
-    if !state.database.replicated_sync_active().unwrap_or(false) {
-        return;
-    }
-    let engine = state.replicated_sync.clone();
-    tauri::async_runtime::spawn(async move {
-        log_failure("replicated sync", engine.sync_once().await);
-    });
-}
-
 fn kick_replicated_sync(state: &State<'_, AppState>) {
-    kick_replicated_sync_for(state.inner());
+    services::kick_if_active(&state.database, Some(&state.replicated_sync));
 }
 
 fn record_synced_value<T: serde::Serialize>(

@@ -24,7 +24,9 @@ use crate::replicated_sync::ReplicatedSync;
 use crate::sync::SyncActivity;
 use crate::{AppError, AppResult};
 
-fn kick_if_active(db: &Database, replicated: Option<&ReplicatedSync>) {
+/// Starts a replicated sync pass when sync is active. The one place that
+/// decides this, for commands and services alike.
+pub(crate) fn kick_if_active(db: &Database, replicated: Option<&ReplicatedSync>) {
     if !db.replicated_sync_active().unwrap_or(false) {
         return;
     }
@@ -33,9 +35,7 @@ fn kick_if_active(db: &Database, replicated: Option<&ReplicatedSync>) {
     };
     let engine = engine.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = engine.sync_once().await {
-            log::warn!(target: "replicated_sync", "replicated sync failed: {error}");
-        }
+        crate::log_failure("replicated sync", engine.sync_once().await);
     });
 }
 
