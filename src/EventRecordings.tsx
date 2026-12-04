@@ -9,7 +9,7 @@ import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import { InlineConfirm } from "./InlineConfirm";
 import { noteReferenceKey, type NoteReference } from "./noteEntities";
-import { canRetryTranscription, canShowTranscript, recordingDetail } from "./recordingPolicy";
+import { canRequestTranscription, canRetryTranscription, canShowTranscript, recordingDetail } from "./recordingPolicy";
 import { listenForRecordingEvent } from "./recordingEvents";
 import { TranscriptDialog } from "./TranscriptDialog";
 import { useRecording } from "./recordingContext";
@@ -52,34 +52,38 @@ export function EventRecordings({ occurrence, onReview }: { occurrence: NoteRefe
   const recording = useRecording();
   const { rows, error, refresh } = useEventRecordings(occurrence, recording.supported, recording.recordingsVersion);
   const [confirming, setConfirming] = useState<MeetingRecording | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [viewing, setViewing] = useState<MeetingRecording | null>(null);
   const percents = useTranscriptionProgress(recording.supported);
-  const retry = async (target: MeetingRecording) => {
-    setDeleteError(null);
+  const [requesting, setRequesting] = useState(false);
+  const requestTranscription = async (target: MeetingRecording) => {
+    setRequesting(true);
+    setActionError(null);
     try {
       await mailClient.transcribeRecording(target.id);
       refresh();
     } catch (reason) {
-      setDeleteError(errorMessage(reason));
+      setActionError(errorMessage(reason));
+    } finally {
+      setRequesting(false);
     }
   };
   const remove = async (target: MeetingRecording) => {
     setBusy(true);
-    setDeleteError(null);
+    setActionError(null);
     try {
       await mailClient.deleteRecording(target.id);
       setConfirming(null);
       refresh();
     } catch (reason) {
-      setDeleteError(errorMessage(reason));
+      setActionError(errorMessage(reason));
     } finally {
       setBusy(false);
     }
   };
   if (!recording.supported) return null;
-  const failure = error ?? deleteError;
+  const failure = error ?? actionError;
   const dialog = viewing ? <TranscriptDialog recording={viewing} onClose={() => setViewing(null)} onDeleted={() => { setViewing(null); refresh(); }} /> : null;
   // Rows are briefly empty while they are read again; the open transcript stays.
   if (!rows.length && !failure) return dialog;
@@ -90,13 +94,20 @@ export function EventRecordings({ occurrence, onReview }: { occurrence: NoteRefe
       id="event-recordings"
       title="Recording"
       count={rows.length}
-      rows={rows.map((row) => (
-        <ContextRow
+      rows={rows.map((row) => {
+        const canTranscribe = canRequestTranscription(row);
+        return <ContextRow
           key={row.id}
           icon={<AttachmentIcon filename="recording.m4a" mimeType="audio/mp4" size="sm" />}
           title="Recording"
           date={formatCompactDate(new Date(row.startedAt))}
           detail={recordingDetail(row, recording.transcriptionModel, percents[row.id] ?? null, recording.usingSpeechAnalyzer)}
+          className={canTranscribe ? "event-recording-queued" : undefined}
+          trailing={canTranscribe ? (
+            <button type="button" className="btn btn-sm" disabled={requesting} onClick={() => void requestTranscription(row)}>
+              Transcribe Now
+            </button>
+          ) : undefined}
           actions={row.state === "recording" ? undefined : [
             ...(canShowTranscript(row) ? [
               <button key="review" type="button" className="btn-icon btn-icon-sm" aria-label="Review" title="Review" onClick={() => (onReview ? onReview(row) : recording.openReview(row))}>
@@ -107,16 +118,16 @@ export function EventRecordings({ occurrence, onReview }: { occurrence: NoteRefe
               </button>,
             ] : []),
             ...(canRetryTranscription(row) ? [
-              <button key="retry" type="button" className="btn-icon btn-icon-sm" aria-label="Retry Transcription" title="Retry Transcription" onClick={() => void retry(row)}>
+              <button key="retry" type="button" className="btn-icon btn-icon-sm" aria-label="Retry Transcription" title="Retry Transcription" disabled={requesting} onClick={() => void requestTranscription(row)}>
                 <RotateCw size={ICON_SIZE.sm} aria-hidden="true" />
               </button>,
             ] : []),
-            <button key="delete" type="button" className="btn-icon btn-icon-sm" aria-label="Delete Recording" title="Delete Recording" onClick={() => { setDeleteError(null); setConfirming(row); }}>
+            <button key="delete" type="button" className="btn-icon btn-icon-sm" aria-label="Delete Recording" title="Delete Recording" onClick={() => { setActionError(null); setConfirming(row); }}>
               <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />
             </button>,
           ]}
-        />
-      ))}
+        />;
+      })}
       closing={confirming ? <InlineConfirm
         ariaLabel="Confirm Delete Recording"
         title="Delete this recording?"

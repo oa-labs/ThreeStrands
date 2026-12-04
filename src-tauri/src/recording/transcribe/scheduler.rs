@@ -51,7 +51,7 @@ use super::plan::{self, PlannedSegment};
 use super::power::PowerSource;
 use super::protocol::{HeldAudio, TranscriptLine, WorkerEngine};
 use super::{JobConfig, JobError, StopCheck, Transcriber, TranscriptionSession, ENGINE};
-use crate::db::recordings::{RecordingState, TranscriptRow};
+use crate::db::recordings::{RecordingState, TranscriptRow, TrayWaitingRecording};
 use crate::note_entities::NoteReference;
 use crate::recording::capture::Track;
 use crate::recording::policy;
@@ -82,6 +82,16 @@ pub struct TrayTranscription {
     pub percent: u8,
     pub event_ref: Option<NoteReference>,
 }
+
+#[derive(Debug, Clone, Default)]
+pub struct TrayTranscriptionQueue {
+    pub recordings: Vec<TrayWaitingRecording>,
+    pub wait_reason: Option<&'static str>,
+}
+
+const WAIT_FOR_MODEL: &str = "Waiting for a transcription model";
+const WAIT_FOR_MEMORY: &str = "Waiting for available memory";
+const WAIT_FOR_RECORDING: &str = "Waiting for the current recording to stop";
 
 /// What a job's worker checks while the parent waits on it.
 struct JobControl {
@@ -182,6 +192,8 @@ impl Job {
 #[derive(Default)]
 struct State {
     wake: bool,
+    requested_next: Option<String>,
+    wait_reason: Option<&'static str>,
     current: Option<(CurrentJob, Arc<JobControl>)>,
     /// The job between steps; `None` while a step has it.
     parked: Option<Job>,
@@ -238,6 +250,41 @@ impl Scheduler {
     pub fn wake(&self) {
         lock(&self.state).wake = true;
         self.changed.notify_all();
+    }
+
+    pub fn request_next(&self, recording_id: &str) {
+        let mut state = lock(&self.state);
+        if state
+            .current
+            .as_ref()
+            .is_none_or(|(job, _)| job.recording_id != recording_id)
+        {
+            state.requested_next = Some(recording_id.to_owned());
+        }
+        state.wake = true;
+        self.changed.notify_all();
+    }
+
+    pub fn wait_reason(&self) -> Option<&'static str> {
+        lock(&self.state).wait_reason
+    }
+
+    pub fn tray_queue(&self, mut recordings: Vec<TrayWaitingRecording>) -> TrayTranscriptionQueue {
+        let state = lock(&self.state);
+        // A paused job keeps its place and resumes before a new request.
+        let current = state.current.as_ref().map(|(job, _)| &job.recording_id);
+        for id in [state.requested_next.as_ref(), current]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(index) = recordings.iter().position(|row| &row.recording_id == id) {
+                recordings[..=index].rotate_right(1);
+            }
+        }
+        TrayTranscriptionQueue {
+            recordings,
+            wait_reason: state.wait_reason,
+        }
     }
 
     /// Waits until [`Self::wake`] or `timeout`.
@@ -322,6 +369,7 @@ impl Scheduler {
             match state.parked.take() {
                 Some(parked) => {
                     state.current = None;
+                    state.wait_reason = None;
                     Some(parked)
                 }
                 None => {
@@ -361,6 +409,7 @@ impl Scheduler {
         let mut state = lock(&self.state);
         state.current = None;
         state.parked = None;
+        state.wait_reason = None;
         drop(state);
         self.changed.notify_all();
     }
@@ -412,6 +461,20 @@ impl Scheduler {
                 }
                 EffectiveEngine::Whisper => policy::memory_allows_start(model.model(), available),
             })
+    }
+
+    fn worker_wait_reason(
+        &self,
+        engine: EffectiveEngine,
+        model: TranscriptionModelChoice,
+    ) -> Option<&'static str> {
+        if self.paused_for_meeting() {
+            Some(WAIT_FOR_RECORDING)
+        } else if !self.memory_allows(engine, model) {
+            Some(WAIT_FOR_MEMORY)
+        } else {
+            None
+        }
     }
 
     /// Whether the recording in progress may be transcribed now, memory
@@ -484,6 +547,24 @@ impl RecordingRuntime {
         self.advance_job(job)
     }
 
+    fn update_transcription_wait(&self, reason: Option<&'static str>, recording_id: &str) {
+        let previous = {
+            let mut state = lock(&self.scheduler.state);
+            std::mem::replace(&mut state.wait_reason, reason)
+        };
+        if previous != reason {
+            self.notify_recordings_changed(recording_id);
+        }
+    }
+
+    fn report_live_job_wait(&self) {
+        if let Ok(queue) = self.database.waiting_recordings_for_tray() {
+            if let Some(row) = queue.first() {
+                self.update_transcription_wait(Some(WAIT_FOR_RECORDING), &row.recording_id);
+            }
+        }
+    }
+
     /// Waits for a reason to look for transcription work, or `timeout`.
     pub fn wait_for_transcription_work(&self, timeout: Duration) {
         self.scheduler.wait(timeout);
@@ -507,13 +588,18 @@ impl RecordingRuntime {
             }
         };
         let active = self.active_id();
-        let waiting = rows.iter().find(|row| {
+        let requested = lock(&self.scheduler.state).requested_next.clone();
+        let mut waiting_rows = rows.iter().filter(|row| {
             matches!(
                 row.state,
                 RecordingState::Recorded | RecordingState::Interrupted
             ) && row.audio_deleted_at.is_none()
                 && Some(&row.id) != active.as_ref()
         });
+        let preferred = waiting_rows
+            .clone()
+            .find(|row| Some(&row.id) == requested.as_ref());
+        let waiting = preferred.or_else(|| waiting_rows.next());
         let cloud_default_plan = if waiting.is_some()
             && settings.cloud_transcription_enabled
             && settings.cloud_transcription_disclosure_acknowledged
@@ -538,6 +624,9 @@ impl RecordingRuntime {
             && engine == EffectiveEngine::Whisper
             && !self.scheduler.models.is_ready(model)
         {
+            if let Some(row) = waiting {
+                self.update_transcription_wait(Some(WAIT_FOR_MODEL), &row.id);
+            }
             return None;
         }
         let row = match waiting {
@@ -547,6 +636,7 @@ impl RecordingRuntime {
                     // Nothing to transcribe (a crash before any audio was
                     // saved); it is no longer waiting, so look again.
                     self.fail_recording(&row.id, NO_AUDIO_MESSAGE);
+                    self.refresh_tray_now();
                     return self.open_job();
                 }
                 row
@@ -564,12 +654,13 @@ impl RecordingRuntime {
                 row
             }
         };
-        if cloud_default_plan.is_none()
-            && (self.scheduler.paused_for_meeting() || !self.scheduler.memory_allows(engine, model))
-        {
-            // Waits, still `recorded`, for the meeting to stop or memory to
-            // free up; the transcription thread looks again shortly.
-            return None;
+        if cloud_default_plan.is_none() {
+            if let Some(reason) = self.scheduler.worker_wait_reason(engine, model) {
+                if waiting.is_some() {
+                    self.update_transcription_wait(Some(reason), &row.id);
+                }
+                return None;
+            }
         }
         let live = Some(&row.id) == active.as_ref();
         let (title, event_ref) = self
@@ -614,13 +705,18 @@ impl RecordingRuntime {
         } else {
             // A model that fails its check is marked failed; the recording
             // waits for it.
-            let (config, model_name) = self.job_config(
+            let Some((config, model_name)) = self.job_config(
                 engine,
                 model,
                 configured_language.as_deref(),
                 None,
                 initial_prompt.clone(),
-            )?;
+            ) else {
+                if !live {
+                    self.update_transcription_wait(Some(WAIT_FOR_MODEL), &row.id);
+                }
+                return None;
+            };
             (Some(config), model_name, None)
         };
         let control = Arc::new(JobControl {
@@ -631,16 +727,22 @@ impl RecordingRuntime {
             recording_active: self.scheduler.recording_active.clone(),
             memory: self.scheduler.memory.clone(),
         });
-        lock(&self.scheduler.state).current = Some((
-            CurrentJob {
-                recording_id: row.id.clone(),
-                title,
-                event_ref,
-                model,
-                percent: None,
-            },
-            control.clone(),
-        ));
+        {
+            let mut state = lock(&self.scheduler.state);
+            if state.requested_next.as_ref() == Some(&row.id) {
+                state.requested_next = None;
+            }
+            state.current = Some((
+                CurrentJob {
+                    recording_id: row.id.clone(),
+                    title,
+                    event_ref,
+                    model,
+                    percent: None,
+                },
+                control.clone(),
+            ));
+        }
         Some(Job {
             recording_id: row.id.clone(),
             audio_dir: PathBuf::from(&row.audio_dir),
@@ -727,6 +829,7 @@ impl RecordingRuntime {
         let total = self.job_total_ms(job);
         self.scheduler
             .set_percent(Some(percent(job.done_ms, total)));
+        lock(&self.scheduler.state).wait_reason = None;
         self.notifier.recordings_changed(&job.recording_id);
         self.refresh_tray_now();
     }
@@ -787,6 +890,7 @@ impl RecordingRuntime {
         let Some(segment) = standing.next else {
             if active {
                 // The batch is done; its worker exits until the next one.
+                self.report_live_job_wait();
                 job.session = None;
                 self.scheduler.park(job);
                 return false;
@@ -807,10 +911,13 @@ impl RecordingRuntime {
             let due = !active
                 || (self.scheduler.live_allowed(&job.recording_id)
                     && policy::live_batch_due(standing.waiting_ms));
-            if !due
-                || self.scheduler.paused_for_meeting()
-                || !self.scheduler.memory_allows(job.engine, job.model)
-            {
+            let reason = self.scheduler.worker_wait_reason(job.engine, job.model);
+            if !due || reason.is_some() {
+                if active {
+                    self.report_live_job_wait();
+                } else {
+                    self.update_transcription_wait(reason, &job.recording_id);
+                }
                 self.scheduler.park(job);
                 return false;
             }

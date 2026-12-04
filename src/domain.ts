@@ -2143,6 +2143,7 @@ export type MeetingRecording = {
   audioDeleted: boolean;
   /** Whole percent 0-100 while state is "transcribing"; null otherwise. */
   transcriptionPercent: number | null;
+  transcriptionWaitReason?: string;
   hasRecap?: boolean;
   reviewedOperationId?: string | null;
   tracks: { track: RecordingTrackName; state: "active" | "failed" | "unavailable"; deviceName: string | null; firstFrameOffsetMs: number | null; error: string | null }[];

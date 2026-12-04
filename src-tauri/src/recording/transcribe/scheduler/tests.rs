@@ -77,6 +77,7 @@ impl RecordingNotifier for Recorder {
         _: &RecordingStatus,
         _: &RecordingSettings,
         transcribing: Option<&TrayTranscription>,
+        _: &TrayTranscriptionQueue,
         _: &[TrayReview],
         _: &[TrayOffer],
         _: &[crate::db::note_entities::TrayMeeting],
@@ -563,6 +564,10 @@ fn recordings_wait_for_the_chosen_model_and_go_when_it_is_ready() {
     );
     assert_eq!(h.run(), 0);
     assert_eq!(h.state("old"), RecordingState::Interrupted, "no model yet");
+    assert_eq!(
+        h.listed("old").transcription_wait_reason,
+        Some(WAIT_FOR_MODEL)
+    );
     assert!(h.script().opened.is_empty());
 
     // The download's end wakes the transcription thread.
@@ -1299,6 +1304,10 @@ fn waiting_local_recording_does_not_start_during_a_meeting_when_setting_is_off()
     assert_eq!(h.run(), 0);
     assert!(h.script().opened.is_empty());
     assert_eq!(h.state("r1"), RecordingState::Recorded);
+    assert_eq!(
+        h.listed("r1").transcription_wait_reason,
+        Some(WAIT_FOR_RECORDING)
+    );
     assert!(h.runtime.scheduler.current().is_none());
 
     // Turning Transcribe During Meetings back on lets r1 proceed immediately.
@@ -1433,6 +1442,49 @@ fn held_audio_from_a_file_the_job_did_not_plan_fails_the_job() {
 }
 
 #[test]
+fn transcribe_now_prioritizes_the_requested_audio_once_memory_allows() {
+    let h = Harness::new();
+    h.install_models();
+    for (id, started, state) in [
+        ("older", "2026-11-27T09:00:00Z", RecordingState::Recorded),
+        (
+            "requested",
+            "2026-11-27T10:00:00Z",
+            RecordingState::Interrupted,
+        ),
+    ] {
+        h.recorded(id, started, 10, 0, state);
+    }
+    *h.memory.pressure.lock().unwrap() = MemoryPressure::Warning;
+    h.runtime.transcribe_recording("requested").unwrap();
+    assert_eq!(h.run(), 0);
+    assert_eq!(h.state("requested"), RecordingState::Interrupted);
+    let queue = h
+        .runtime
+        .scheduler
+        .tray_queue(h.database.waiting_recordings_for_tray().unwrap());
+    assert_eq!(queue.wait_reason, Some(WAIT_FOR_MEMORY));
+    assert_eq!(
+        queue
+            .recordings
+            .iter()
+            .map(|row| row.recording_id.as_str())
+            .collect::<Vec<_>>(),
+        ["requested", "older"]
+    );
+
+    *h.memory.pressure.lock().unwrap() = MemoryPressure::Normal;
+    assert!(h.runtime.transcription_step());
+    assert_eq!(h.state("requested"), RecordingState::Transcribing);
+    assert_eq!(h.state("older"), RecordingState::Recorded);
+    assert_eq!(h.listed("older").transcription_wait_reason, None);
+    h.run();
+    assert_eq!(h.state("older"), RecordingState::Transcribed);
+    assert_eq!(h.state("requested"), RecordingState::Transcribed);
+    assert!(h.database.waiting_recordings_for_tray().unwrap().is_empty());
+}
+
+#[test]
 fn no_job_starts_under_memory_pressure_or_without_room_and_the_recording_stays_recorded() {
     let h = Harness::new();
     h.install_models();
@@ -1455,6 +1507,10 @@ fn no_job_starts_under_memory_pressure_or_without_room_and_the_recording_stays_r
     assert_eq!(h.state("r1"), RecordingState::Recorded);
     assert!(h.script().opened.is_empty());
     assert!(h.runtime.scheduler.current().is_none(), "not even picked");
+    assert_eq!(
+        h.listed("r1").transcription_wait_reason,
+        Some(WAIT_FOR_MEMORY)
+    );
     assert_eq!(h.listed("r1").transcription_percent, None);
 
     *h.memory.available.lock().unwrap() = Some(needed);

@@ -2384,6 +2384,8 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .context-row-has-action:not(:has(.context-row-date)) .context-row-line { padding-right:var(--context-row-action-inset); }
 .context-row-has-action:not(:has(.context-row-date)) .context-row-detail { padding-right:0; }
 .context-row-trailing { grid-column:3; display:flex; align-self:center; align-items:center; gap:var(--space-1); margin-left:var(--space-1); }
+.event-recording-queued .context-row-detail { white-space:normal; overflow-wrap:anywhere; }
+.event-recording-queued .context-row-trailing { grid-column:2; grid-row:2; justify-self:start; margin:0 0 var(--space-1-5); }
 .context-task-checkbox { width:var(--check-size); height:var(--check-size); margin:0; accent-color:var(--accent); cursor:pointer; }
 .context-task-done .context-row-title { color:var(--muted); text-decoration:line-through; }
 .context-meeting .context-row-icon { color:var(--accent); }

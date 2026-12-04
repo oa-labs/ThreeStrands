@@ -26,7 +26,7 @@ use super::transcribe::memory::MemoryProbe;
 use super::transcribe::models::{ModelStore, TranscriptionModelStatus};
 use super::transcribe::plan;
 use super::transcribe::power::PowerSource;
-use super::transcribe::scheduler::{Scheduler, TrayTranscription};
+use super::transcribe::scheduler::{Scheduler, TrayTranscription, TrayTranscriptionQueue};
 use super::transcribe::Transcriber;
 use super::vocabulary::{self, VocabularySuggestion};
 use super::{policy, DiskProbe, RecordingPhase, RecordingService, RecordingStatus};
@@ -54,6 +54,7 @@ pub trait RecordingNotifier: Send + Sync {
         status: &RecordingStatus,
         settings: &RecordingSettings,
         transcribing: Option<&TrayTranscription>,
+        queue: &TrayTranscriptionQueue,
         reviews: &[TrayReview],
         offers: &[TrayOffer],
         upcoming: &[TrayMeeting],
@@ -404,12 +405,18 @@ impl RecordingRuntime {
             .database
             .unreviewed_transcribed_recordings()
             .unwrap_or_default();
+        let queue = self.scheduler.tray_queue(
+            self.database
+                .waiting_recordings_for_tray()
+                .unwrap_or_default(),
+        );
         let offers = lock(&self.current_offers).clone();
         let upcoming = self.upcoming_meetings_for(now, &settings);
         self.notifier.refresh_tray(
             status,
             &settings,
             self.scheduler.tray().as_ref(),
+            &queue,
             &reviews,
             &offers,
             &upcoming,
@@ -972,6 +979,14 @@ impl RecordingRuntime {
     /// Fills in a listed recording's missing audio and progress.
     pub(super) fn annotate(&self, recording: &mut MeetingRecording) {
         recording.audio_deleted = Self::audio_missing(recording);
+        if !recording.audio_deleted
+            && matches!(
+                recording.state,
+                RecordingState::Recorded | RecordingState::Interrupted
+            )
+        {
+            recording.transcription_wait_reason = self.scheduler.wait_reason();
+        }
         if recording.state == RecordingState::Transcribing {
             recording.transcription_percent = self
                 .scheduler
@@ -990,8 +1005,7 @@ impl RecordingRuntime {
         }
     }
 
-    /// Queues a recording for transcription again (Retry), or nudges one
-    /// already waiting.
+    /// Retries failed audio or requests a saved recording as the next transcription.
     pub fn transcribe_recording(&self, id: &str) -> Result<(), String> {
         self.refuse_unsupported()?;
         let recording = self
@@ -1016,9 +1030,9 @@ impl RecordingRuntime {
             self.database
                 .set_recording_state(id, RecordingState::Recorded, None)
                 .map_err(String::from)?;
-            self.notifier.recordings_changed(id);
         }
-        self.scheduler.wake();
+        self.scheduler.request_next(id);
+        self.notify_recordings_changed(id);
         Ok(())
     }
 
@@ -1379,6 +1393,7 @@ mod tests {
             status: &RecordingStatus,
             settings: &RecordingSettings,
             _: Option<&TrayTranscription>,
+            _: &TrayTranscriptionQueue,
             _: &[TrayReview],
             _: &[TrayOffer],
             _: &[TrayMeeting],

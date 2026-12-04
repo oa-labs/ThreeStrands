@@ -136,6 +136,8 @@ pub struct MeetingRecording {
     pub audio_deleted: bool,
     /// Whole percent while `transcribing`; set by the recording runtime.
     pub transcription_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcription_wait_reason: Option<&'static str>,
     pub has_recap: bool,
     pub reviewed_operation_id: Option<String>,
     #[serde(skip)]
@@ -213,6 +215,13 @@ pub struct TrayReview {
     pub title: String,
 }
 
+/// Saved recording available for the tray's Transcribe Now action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayWaitingRecording {
+    pub recording_id: String,
+    pub title: String,
+}
+
 const RECORDING_COLUMNS: &str =
     "id,event_ref,title,started_at,ended_at,duration_ms,state,error,audio_deleted_at,audio_dir,recap_json IS NOT NULL,reviewed_operation_id";
 
@@ -233,6 +242,7 @@ fn read_recording(connection: &Connection, row: &rusqlite::Row<'_>) -> DbResult<
         tracks: tracks_of(connection, &id)?,
         audio_deleted: row.get::<_, Option<String>>(8)?.is_some(),
         transcription_percent: None,
+        transcription_wait_reason: None,
         audio_dir: row.get(9)?,
         has_recap: row.get(10)?,
         reviewed_operation_id: row.get(11)?,
@@ -607,6 +617,24 @@ impl Database {
             )
             .optional()?
             .transpose()
+        })
+    }
+
+    pub fn waiting_recordings_for_tray(&self) -> DbResult<Vec<TrayWaitingRecording>> {
+        self.with_read_connection(|c| {
+            let mut statement = c.prepare(
+                "SELECT id, title FROM meeting_recordings
+                 WHERE state IN ('recorded', 'interrupted')
+                 AND audio_deleted_at IS NULL AND duration_ms > 0
+                 ORDER BY started_at, id",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(TrayWaitingRecording {
+                    recording_id: row.get(0)?,
+                    title: row.get(1)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 
