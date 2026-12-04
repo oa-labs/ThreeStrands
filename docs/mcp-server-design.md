@@ -397,7 +397,8 @@ no mail content.
   - The bundle holds only the manifest and the app icon, no executable, so
     there is nothing extra to sign or notarize.
   - It is written with the `zip` crate already in `src-tauri/Cargo.toml`,
-    into a temporary file that is removed after Claude Desktop opens it.
+    into a temporary folder. Claude Desktop reads the file after the open
+    request returns, so the bundle stays until the next one replaces it.
   - Look up the current MCPB manifest version and fields when implementing;
     don't copy them from this document. If the manifest format can't express
     an absolute command path, fall back to a prebuilt per-platform bundle
@@ -501,7 +502,7 @@ usable on its own.
 - **Add to Claude Desktop** in Settings, building the `.mcpb` bundle locally.
 - Tests: the manifest names the running executable and `mcp --launch`, and
   validates against the current MCPB manifest schema; the archive holds only
-  the manifest and icon; the temporary file is removed; the button falls back
+  the manifest and icon; building a bundle removes the previous one; the button falls back
   to copyable configuration when Claude Desktop isn't found.
 
 ### Changelog

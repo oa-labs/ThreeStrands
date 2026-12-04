@@ -6,6 +6,7 @@ import type { Account } from "./domain";
 import {
   ACCESS_LEVELS,
   accessLevelLabel,
+  mcpAddToClaudeDesktop,
   mcpDisconnectClient,
   mcpForgetClient,
   mcpGetSettings,
@@ -17,6 +18,7 @@ import {
   mcpTestConnection,
   visibleAccountsForSave,
   type McpActivityRow,
+  type McpClaudeDesktopInstall,
   type McpClient,
   type McpSettings,
   type McpSetupInfo,
@@ -101,6 +103,7 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
   const [activity, setActivity] = useState<McpActivityRow[]>([]);
   const [setupInfo, setSetupInfo] = useState<McpSetupInfo | null>(null);
   const [testResult, setTestResult] = useState<McpTestConnection | null>(null);
+  const [installResult, setInstallResult] = useState<McpClaudeDesktopInstall | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -245,6 +248,19 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
     try {
       const result = await mcpTestConnection();
       setTestResult(result);
+    } catch (reason) {
+      setActionError(errorMessage(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const addToClaudeDesktop = async () => {
+    setActionError(null);
+    setBusy("claude-desktop");
+    try {
+      const result = await mcpAddToClaudeDesktop();
+      setInstallResult(result);
     } catch (reason) {
       setActionError(errorMessage(reason));
     } finally {
@@ -507,6 +523,34 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
             <p className="settings-hint">Diagnostics pipe: <code>{setupInfo.pipeName}</code></p>
           ) : setupInfo.socketPath ? (
             <p className="settings-hint">Socket: <code>{setupInfo.socketPath}</code></p>
+          ) : null}
+          {setupInfo.claudeDesktopInstalled ? (
+            <div className="settings-field settings-field-inline">
+              <button
+                type="button"
+                className="btn"
+                aria-label="Add to Claude Desktop"
+                aria-describedby="mcp-claude-desktop-hint"
+                disabled={busy !== null}
+                onClick={() => void addToClaudeDesktop()}
+              >
+                {busy === "claude-desktop" ? "Opening…" : "Add to Claude Desktop"}
+              </button>
+              <span className="settings-hint" id="mcp-claude-desktop-hint">
+                Builds a three-strands.mcpb bundle for this installation and opens it in Claude Desktop, which shows its install prompt. The temporary file is removed after opening.
+              </span>
+            </div>
+          ) : (
+            <p className="settings-hint">Claude Desktop isn&apos;t installed on this computer — copy the Claude Desktop configuration below instead.</p>
+          )}
+          {installResult !== null ? (
+            <div role="status" className="settings-hint">
+              {installResult.installed && installResult.opened ? (
+                <>Opened in Claude Desktop. Use its install prompt to add ThreeStrands.</>
+              ) : (
+                <>Claude Desktop isn&apos;t installed. Copy the Claude Desktop configuration below instead.</>
+              )}
+            </div>
           ) : null}
           <div aria-describedby="mcp-setup-hint">
             {snippets.map((snippet) => (

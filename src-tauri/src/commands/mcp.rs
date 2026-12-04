@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::db::mcp::{McpActivityRow, McpClient, McpSettings};
+use crate::mcp::bundle;
 use crate::mcp::host::{self, BaseContext, McpHostSlot};
 use crate::{run_database_task, AppResult, AppState};
 
@@ -126,6 +127,7 @@ pub(crate) struct McpSetupInfo {
     pub socket_path: Option<String>,
     pub pipe_name: Option<String>,
     pub is_windows: bool,
+    pub claude_desktop_installed: bool,
 }
 
 #[tauri::command(async)]
@@ -150,6 +152,62 @@ pub(crate) fn mcp_setup_info() -> AppResult<McpSetupInfo> {
         socket_path,
         pipe_name,
         is_windows: cfg!(windows),
+        claude_desktop_installed: bundle::detect_claude_desktop().is_some(),
+    })
+}
+
+/// What "Add to Claude Desktop" did. When Claude Desktop is not
+/// installed the frontend falls back to the copyable configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpClaudeDesktopInstall {
+    pub installed: bool,
+    pub opened: bool,
+}
+
+/// Builds the `.mcpb` bundle for this installation and opens it with
+/// Claude Desktop so it shows its install dialog. The previous bundle,
+/// if any, is removed first. Returns `installed: false` when Claude Desktop is
+/// not found; the bundle is not built in that case.
+#[tauri::command(async)]
+pub(crate) fn mcp_add_to_claude_desktop(app: AppHandle) -> AppResult<McpClaudeDesktopInstall> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let Some(claude_app) = bundle::detect_claude_desktop() else {
+        return Ok(McpClaudeDesktopInstall {
+            installed: false,
+            opened: false,
+        });
+    };
+    let executable_path = std::env::current_exe()
+        .map_err(|error| crate::AppError::from(format!("could not find app path: {error}")))?;
+    let dir = bundle::bundle_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| crate::AppError::from(format!("could not build bundle: {error}")))?;
+    bundle::clear_previous_bundles(&dir);
+    let bundle_path = bundle::build_bundle(&dir, &executable_path, env!("CARGO_PKG_VERSION"))
+        .map_err(|error| crate::AppError::from(format!("could not build bundle: {error}")))?;
+    // On macOS, name Claude Desktop explicitly so the install dialog
+    // appears even if another app claims the extension; elsewhere the
+    // OS default handler opens the file.
+    let opened = {
+        #[cfg(target_os = "macos")]
+        let result = app.opener().open_path(
+            bundle_path.to_string_lossy().into_owned(),
+            Some(claude_app.to_string_lossy().into_owned()),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let result = app
+            .opener()
+            .open_path(bundle_path.to_string_lossy().into_owned(), None::<&str>);
+        result
+    };
+    // Claude Desktop reads the bundle after this returns, so it stays in
+    // the bundle folder until the next one replaces it.
+    opened.map_err(|error| crate::AppError::from(format!("could not open bundle: {error}")))?;
+    Ok(McpClaudeDesktopInstall {
+        installed: true,
+        opened: true,
     })
 }
 
@@ -259,9 +317,11 @@ mod tests {
             socket_path: Some("/tmp/mcp.sock".to_string()),
             pipe_name: None,
             is_windows: false,
+            claude_desktop_installed: true,
         };
         let json = serde_json::to_value(&info).unwrap();
         assert_eq!(json["executablePath"], "/bin/threestrands");
         assert_eq!(json["isWindows"], false);
+        assert_eq!(json["claudeDesktopInstalled"], true);
     }
 }

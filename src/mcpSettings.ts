@@ -41,6 +41,12 @@ export type McpSetupInfo = {
   socketPath: string | null;
   pipeName: string | null;
   isWindows: boolean;
+  claudeDesktopInstalled: boolean;
+};
+
+export type McpClaudeDesktopInstall = {
+  installed: boolean;
+  opened: boolean;
 };
 
 export type McpTestConnection = {
@@ -146,6 +152,7 @@ export async function mcpSetupInfo(): Promise<McpSetupInfo> {
       socketPath: v.socketPath ?? null,
       pipeName: v.pipeName ?? null,
       isWindows: Boolean(v.isWindows),
+      claudeDesktopInstalled: Boolean(v.claudeDesktopInstalled),
     };
   }
   return {
@@ -153,7 +160,22 @@ export async function mcpSetupInfo(): Promise<McpSetupInfo> {
     socketPath: null,
     pipeName: null,
     isWindows: false,
+    claudeDesktopInstalled: false,
   };
+}
+
+export async function mcpAddToClaudeDesktop(): Promise<McpClaudeDesktopInstall> {
+  const value = await invoke<unknown>("mcp_add_to_claude_desktop");
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "installed" in value &&
+    "opened" in value
+  ) {
+    const v = value as McpClaudeDesktopInstall;
+    return { installed: Boolean(v.installed), opened: Boolean(v.opened) };
+  }
+  return { installed: false, opened: false };
 }
 
 export async function mcpTestConnection(): Promise<McpTestConnection> {
