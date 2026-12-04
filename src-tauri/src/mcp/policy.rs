@@ -84,12 +84,6 @@ pub fn fits_tool_response(byte_len: usize) -> bool {
     byte_len <= TOOL_RESPONSE_MAX_BYTES
 }
 
-/// Whether a new tool call may start now in a session that already has
-/// `active` calls running.
-pub fn allow_tool_call(active: usize) -> bool {
-    active < MAX_CONCURRENT_TOOL_CALLS
-}
-
 /// Whether a new client session may connect with `active` sessions open.
 pub fn allow_session(active: usize) -> bool {
     active < MAX_CONCURRENT_SESSIONS
@@ -197,11 +191,7 @@ mod tests {
 
     #[test]
     fn concurrency_budgets_admit_below_and_refuse_at() {
-        for active in 0..MAX_CONCURRENT_TOOL_CALLS {
-            assert!(allow_tool_call(active));
-        }
-        assert!(!allow_tool_call(MAX_CONCURRENT_TOOL_CALLS));
-        assert!(!allow_tool_call(MAX_CONCURRENT_TOOL_CALLS + 1));
+        // Tool calls are bounded by a semaphore with this many permits.
         assert_eq!(MAX_CONCURRENT_TOOL_CALLS, 4);
 
         for active in 0..MAX_CONCURRENT_SESSIONS {

@@ -1250,22 +1250,33 @@ async fn get_attachment_text(context: &ToolContext, arguments: Option<JsonObject
             )
         }
     };
-    let extracted =
-        tokio::task::spawn_blocking(move || crate::attachment_text::extract(kind, &bytes)).await;
-    let extracted = match extracted {
-        Ok(Ok(extracted)) => extracted,
-        Ok(Err(reason)) => {
+    let pdf_command = match crate::pdf_worker::WorkerCommand::current_exe() {
+        Ok(command) => command,
+        Err(_) => {
             return fail(
-                format!("couldn't read {filename}: {reason}"),
+                "couldn't start the document reader",
                 McpActivityOutcome::Error,
                 Some(&account_id),
                 None,
                 None,
             )
         }
-        Err(_) => {
+    };
+    // PDFs go through the killable worker and everything has a deadline,
+    // exactly as Thread Chat reads attachments.
+    let extracted = match crate::services::extract_attachment_text(
+        kind,
+        &filename,
+        bytes,
+        crate::attachment_text::ATTACHMENT_EXTRACT_TIMEOUT,
+        &pdf_command,
+    )
+    .await
+    {
+        Ok(extracted) => extracted,
+        Err(reason) => {
             return fail(
-                format!("couldn't read {filename}: it isn't a readable file"),
+                reason,
                 McpActivityOutcome::Error,
                 Some(&account_id),
                 None,

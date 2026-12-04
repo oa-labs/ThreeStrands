@@ -616,34 +616,9 @@ async fn extract_chat_attachment(
     let kind = attachment_text::kind_for(filename, mime_type).ok_or_else(|| {
         format!("Thread Chat can't read {filename}; it reads text, PDF, Word, Excel, and PowerPoint files")
     })?;
-    if kind == attachment_text::DocumentKind::Pdf {
-        if bytes.len() > crate::limits::MAX_ATTACHMENT_BYTES {
-            return Err(format!("Couldn't read {filename}: it is too large to read").into());
-        }
-        return pdf_worker::pdf_pages(pdf_command, bytes, timeout)
-            .await
-            .and_then(|pages| attachment_text::extract_pdf_pages(&pages))
-            .map_err(|reason| format!("Couldn't read {filename}: {reason}").into());
-    }
-    run_attachment_extraction(filename, timeout, move || {
-        attachment_text::extract(kind, &bytes)
-    })
-    .await
-}
-
-async fn run_attachment_extraction(
-    filename: &str,
-    timeout: std::time::Duration,
-    job: impl FnOnce() -> Result<attachment_text::ExtractedText, String> + Send + 'static,
-) -> AppResult<attachment_text::ExtractedText> {
-    let task = tokio::task::spawn_blocking(job);
-    let reason = match tokio::time::timeout(timeout, task).await {
-        Ok(Ok(Ok(text))) => return Ok(text),
-        Ok(Ok(Err(reason))) => reason,
-        Ok(Err(_)) => "it isn't a readable file".to_string(),
-        Err(_) => "it took too long to read".to_string(),
-    };
-    Err(format!("Couldn't read {filename}: {reason}").into())
+    crate::services::extract_attachment_text(kind, filename, bytes, timeout, pdf_command)
+        .await
+        .map_err(Into::into)
 }
 
 /// Loads and extracts the shared attachments, reusing recent extractions.
@@ -810,13 +785,17 @@ mod chat_attachment_tests {
 
     #[tokio::test]
     async fn a_parser_that_hangs_or_panics_fails_only_the_question() {
-        let slow = run_attachment_extraction("slow.pdf", Duration::from_millis(10), || {
-            std::thread::sleep(Duration::from_millis(300));
-            Ok(attachment_text::ExtractedText {
-                text: "late".into(),
-                truncated: false,
-            })
-        })
+        let slow = crate::services::run_attachment_extraction(
+            "slow.pdf",
+            Duration::from_millis(10),
+            || {
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(attachment_text::ExtractedText {
+                    text: "late".into(),
+                    truncated: false,
+                })
+            },
+        )
         .await;
         assert_eq!(
             slow.unwrap_err().to_string(),
@@ -824,8 +803,10 @@ mod chat_attachment_tests {
         );
 
         let panicked =
-            run_attachment_extraction("bad.pdf", Duration::from_secs(5), || panic!("hostile file"))
-                .await;
+            crate::services::run_attachment_extraction("bad.pdf", Duration::from_secs(5), || {
+                panic!("hostile file")
+            })
+            .await;
         assert_eq!(
             panicked.unwrap_err().to_string(),
             "Couldn't read bad.pdf: it isn't a readable file"

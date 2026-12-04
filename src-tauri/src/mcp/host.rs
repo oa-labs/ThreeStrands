@@ -29,7 +29,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::db::mcp::{McpAccessLevel, McpSettings};
-use crate::mcp::policy::{allow_session, allow_tool_call};
+use crate::mcp::policy::allow_session;
 use crate::mcp::transport::{self, SessionStream};
 
 /// Sun_path limit checked against `mcp.sock`'s byte length (104 including
@@ -92,7 +92,9 @@ pub struct ToolContext {
     pub session_id: String,
     pub preamble: Preamble,
     /// In-flight tool calls for this session, for `MAX_CONCURRENT_TOOL_CALLS`.
-    pub active_tool_calls: Arc<std::sync::atomic::AtomicUsize>,
+    /// `MAX_CONCURRENT_TOOL_CALLS` permits for this session. A permit is
+    /// released when its call ends, including when the client cancels it.
+    pub tool_call_permits: Arc<tokio::sync::Semaphore>,
 }
 
 /// Rank used for the access-level gate: `ReadOnly` first, then
@@ -181,7 +183,9 @@ impl ToolContext {
             client_version: Arc::new(RwLock::new("unknown".to_string())),
             session_id,
             preamble,
-            active_tool_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
+                crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
+            )),
         }
     }
 }
@@ -804,21 +808,16 @@ impl ServerHandler for McpPingServer {
             if !crate::mcp::tools::is_known_tool(&request.name) {
                 return Err(ErrorData::method_not_found::<CallToolRequestMethod>());
             }
-            // `MAX_CONCURRENT_TOOL_CALLS`: extra calls queue, waiting for
-            // a slot up to the approval timeout rather than failing.
-            let waited = crate::mcp::policy::APPROVAL_TIMEOUT;
-            let mut elapsed = std::time::Duration::ZERO;
-            loop {
-                let active = context
-                    .active_tool_calls
-                    .load(std::sync::atomic::Ordering::SeqCst);
-                if allow_tool_call(active) {
-                    context
-                        .active_tool_calls
-                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    break;
-                }
-                if elapsed >= waited {
+            // `MAX_CONCURRENT_TOOL_CALLS`: extra calls queue for a permit,
+            // up to the approval timeout, rather than failing at once.
+            let permit = match tokio::time::timeout(
+                crate::mcp::policy::APPROVAL_TIMEOUT,
+                context.tool_call_permits.clone().acquire_owned(),
+            )
+            .await
+            {
+                Ok(Ok(permit)) => permit,
+                _ => {
                     let result = crate::mcp::tools::queue_timeout(&request.name);
                     crate::mcp::audit::record(
                         &context,
@@ -832,9 +831,7 @@ impl ServerHandler for McpPingServer {
                     .await;
                     return Ok(result.into());
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                elapsed += Duration::from_millis(10);
-            }
+            };
             let dispatch =
                 crate::mcp::tools::dispatch(&context, &request.name, request.arguments.clone())
                     .await;
@@ -858,9 +855,7 @@ impl ServerHandler for McpPingServer {
                 result_count,
             )
             .await;
-            context
-                .active_tool_calls
-                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            drop(permit);
             Ok(result.into())
         }
     }
@@ -1294,7 +1289,9 @@ mod duplex_tests {
                 protocol_version: "2025-11-25".to_string(),
                 helper_exe: "/bin/test".to_string(),
             },
-            active_tool_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
+                crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
+            )),
         };
         Fixture { database, context }
     }
@@ -1324,11 +1321,21 @@ mod duplex_tests {
             serde_json::Value::Null => serde_json::Map::new(),
             other => panic!("args must be an object, got {other}"),
         };
-        client
+        let result = client
             .peer()
             .call_tool(CallToolRequestParams::new(name).with_arguments(object))
             .await
-            .unwrap()
+            .unwrap();
+        // Every successful structured result in these tests is checked
+        // against the tool's advertised outputSchema, so the hand-written
+        // schemas cannot drift from what the tools return.
+        if result.is_error != Some(true) {
+            if let Some(value) = result.structured_content.as_ref() {
+                let schema = output_schema_for(client, name).await;
+                validate_against_schema(&schema, value);
+            }
+        }
+        result
     }
 
     fn structured<T: serde::de::DeserializeOwned>(result: &CallToolResult) -> T {
@@ -1421,6 +1428,14 @@ mod duplex_tests {
                         if let Some(field) = record.get(name) {
                             validate_against_schema(property, field);
                         }
+                    }
+                    // A field the schema doesn't declare means the schema
+                    // fell behind the output type.
+                    for name in record.keys() {
+                        assert!(
+                            properties.contains_key(name),
+                            "{name} is returned but missing from the schema"
+                        );
                     }
                 }
             }
