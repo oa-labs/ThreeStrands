@@ -70,7 +70,6 @@ pub(crate) async fn mcp_set_enabled(
         correspondence: state.correspondence.clone(),
         auth_config: state.auth_config.clone(),
         recording: Some(state.recording.clone()),
-        accounts: state.accounts.clone(),
         app_handle: Some(app.clone()),
         replicated_sync: Some(state.replicated_sync.clone()),
         settings: Arc::new(std::sync::RwLock::new(updated.clone())),

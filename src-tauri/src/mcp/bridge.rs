@@ -264,23 +264,6 @@ async fn pipe_helper(stream: Stream) -> i32 {
     0
 }
 
-/// Test hooks: build the three `initialize` errors without a socket.
-#[cfg(test)]
-pub mod test_helpers {
-    use super::*;
-
-    pub fn payload_for_test(kind: UnavailableKind, id: serde_json::Value) -> String {
-        initialize_error_payload(id, kind).to_string()
-    }
-
-    /// Simulates blocking `answer_initialize_sync` over in-memory pipes.
-    pub fn answer_sync_in_memory(kind: UnavailableKind, request_line: &str) -> String {
-        let mut buf: Vec<u8> = Vec::new();
-        let _ = write_initialize_error(&mut buf, kind, request_line);
-        String::from_utf8(buf).unwrap_or_default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

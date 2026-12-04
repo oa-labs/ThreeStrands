@@ -494,12 +494,6 @@ fn page_params(limit: Option<i64>, offset: Option<i64>) -> (usize, usize) {
     (policy::page_size(limit), offset)
 }
 
-fn thread_window(limit: Option<i64>) -> usize {
-    limit
-        .unwrap_or(policy::THREAD_MESSAGES_LIMIT as i64)
-        .clamp(1, policy::THREAD_MESSAGES_LIMIT as i64) as usize
-}
-
 fn window_offset(offset: Option<i64>) -> usize {
     offset.unwrap_or(0).clamp(0, 1_000_000) as usize
 }
@@ -920,7 +914,10 @@ async fn get_thread(context: &ToolContext, arguments: Option<JsonObject>) -> Too
             );
         }
     };
-    let (limit, offset) = (thread_window(input.limit), window_offset(input.offset));
+    let (limit, offset) = (
+        policy::thread_window(input.limit),
+        window_offset(input.offset),
+    );
     let total = detail.messages.len();
     // Fold quoted history oldest-first, remembering each kept body.
     let mut history = crate::quoted_history::ThreadHistory::default();
@@ -1213,12 +1210,16 @@ async fn get_attachment_text(context: &ToolContext, arguments: Option<JsonObject
             )
         }
     };
+    // The extractor already stops at this cap; applying the policy limit
+    // here keeps the tool's bound in one place even if the extractor's
+    // changes.
+    let (text, capped) = policy::truncate_chars(&extracted.text, policy::ATTACHMENT_TEXT_CHARS);
     ok(
         GetAttachmentTextOut {
             filename,
             mime_type,
-            text: extracted.text,
-            truncated: extracted.truncated,
+            text,
+            truncated: extracted.truncated || capped,
         },
         Some(&account_id),
         None,

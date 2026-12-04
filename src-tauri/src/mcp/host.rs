@@ -89,7 +89,6 @@ pub struct ToolContext {
     /// `Some` in the running app, so calendar writes invalidate
     /// recording's cached offers like UI writes; `None` in tests.
     pub recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
-    pub accounts: crate::AccountRegistry,
     /// `None` only in tests that run without a Tauri app; production
     /// always sets `Some`. Tools that need to emit events require it.
     pub app_handle: Option<tauri::AppHandle>,
@@ -101,7 +100,6 @@ pub struct ToolContext {
     pub client_name: Arc<RwLock<String>>,
     pub client_version: Arc<RwLock<String>>,
     pub session_id: String,
-    pub preamble: Preamble,
     /// Pending approvals shared by every session, for the client gate.
     pub approvals: Arc<crate::mcp::approval::ApprovalRegistry>,
     /// In-flight tool calls for this session, for `MAX_CONCURRENT_TOOL_CALLS`.
@@ -175,30 +173,18 @@ impl ToolContext {
             .any(|id| id == account_id)
     }
 
-    /// Refuses a hidden account before any of its mail is read. The
-    /// message never confirms the account exists.
-    pub(crate) async fn require_visible_account(&self, account_id: &str) -> Result<(), String> {
-        if self.is_account_visible(account_id).await {
-            Ok(())
-        } else {
-            Err("account not visible".to_string())
-        }
-    }
-
-    fn for_session(base: &BaseContext, session_id: String, preamble: Preamble) -> Self {
+    fn for_session(base: &BaseContext, session_id: String) -> Self {
         Self {
             database: base.database.clone(),
             correspondence: base.correspondence.clone(),
             auth_config: base.auth_config.clone(),
             recording: base.recording.clone(),
-            accounts: base.accounts.clone(),
             app_handle: base.app_handle.clone(),
             replicated_sync: base.replicated_sync.clone(),
             settings: base.settings.clone(),
             client_name: Arc::new(RwLock::new("unknown".to_string())),
             client_version: Arc::new(RwLock::new("unknown".to_string())),
             session_id,
-            preamble,
             approvals: base.approvals.clone(),
             tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
                 crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
@@ -220,7 +206,6 @@ pub struct BaseContext {
     /// The recording runtime calendar writes invalidate; `None` in
     /// tests that run without a Tauri app.
     pub recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
-    pub accounts: crate::AccountRegistry,
     pub app_handle: Option<tauri::AppHandle>,
     /// The replicated-sync engine the running app owns; `None` in tests.
     /// Copied into each session's `ToolContext`.
@@ -558,23 +543,6 @@ impl McpHost {
         }
     }
 
-    /// Human-readable endpoint for logs (socket path or pipe name).
-    pub fn endpoint_label(&self) -> String {
-        #[cfg(unix)]
-        {
-            if let Some(path) = &self.unix_path {
-                return path.display().to_string();
-            }
-        }
-        #[cfg(windows)]
-        {
-            if let Ok(name) = transport::pipe_name() {
-                return name;
-            }
-        }
-        "mcp endpoint".to_string()
-    }
-
     /// Number of live sessions, for the `MAX_CONCURRENT_SESSIONS` bound.
     pub fn active_session_count(&self) -> usize {
         self.active_sessions
@@ -747,16 +715,6 @@ impl McpHostSlot {
         self.approvals.pending()
     }
 
-    /// Records the sheet's decision and answers every waiter. Returns
-    /// the resolved request, or `None` when nothing matches.
-    pub fn resolve_approval(
-        &self,
-        id: &str,
-        decision: crate::mcp::approval::ApprovalDecision,
-    ) -> Option<crate::mcp::approval::ApprovalRequest> {
-        self.approvals.resolve(id, decision)
-    }
-
     /// Takes the approval out of the pending set without answering its
     /// waiters, so the caller can carry out the decision first.
     pub fn take_approval(&self, id: &str) -> Option<crate::mcp::approval::TakenApproval> {
@@ -823,7 +781,7 @@ async fn handle_connection_with_id(
         Ok(p) => p,
         Err(()) => return, // malformed preamble: refused without panic
     };
-    let placeholder = ToolContext::for_session(&base, session_id.clone(), preamble.clone());
+    let placeholder = ToolContext::for_session(&base, session_id.clone());
     let client_name_slot = placeholder.client_name.clone();
     let client_version_slot = placeholder.client_version.clone();
     let server = McpPingServer {
@@ -1253,8 +1211,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let correspondence = crate::correspondence::Correspondence {
             sending_identity: Arc::new(crate::scheduled_send::keychain_identity),
-            database: database.clone(),
             accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            database: database.clone(),
             root,
             gate: Arc::new(tokio::sync::RwLock::new(())),
             edits: Arc::new(tokio::sync::Mutex::new(())),
@@ -1268,7 +1226,6 @@ mod tests {
             correspondence,
             auth_config: crate::auth::AuthConfig::default(),
             recording: None,
-            accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             app_handle: None,
             replicated_sync: None,
             settings: Arc::new(RwLock::new(McpSettings::default())),
@@ -1664,8 +1621,8 @@ mod duplex_tests {
         let database = Arc::new(crate::db::Database::open_memory());
         let correspondence = crate::correspondence::Correspondence {
             sending_identity: Arc::new(crate::scheduled_send::keychain_identity),
-            database: database.clone(),
             accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            database: database.clone(),
             root: std::env::temp_dir(),
             gate: Arc::new(tokio::sync::RwLock::new(())),
             edits: Arc::new(tokio::sync::Mutex::new(())),
@@ -1685,17 +1642,12 @@ mod duplex_tests {
             correspondence,
             auth_config: crate::auth::AuthConfig::default(),
             recording: None,
-            accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             app_handle: None,
             replicated_sync: None,
             settings: Arc::new(RwLock::new(settings)),
             client_name: Arc::new(RwLock::new("DuplexTest".to_string())),
             client_version: Arc::new(RwLock::new("test".to_string())),
             session_id: "duplex-session".to_string(),
-            preamble: Preamble {
-                protocol_version: "2025-11-25".to_string(),
-                helper_exe: "/bin/test".to_string(),
-            },
             approvals,
             tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
                 crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,

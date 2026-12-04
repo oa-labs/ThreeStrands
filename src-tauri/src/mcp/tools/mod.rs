@@ -360,14 +360,12 @@ pub(crate) fn send_access_ok(context: &crate::mcp::host::ToolContext) -> Result<
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceKind {
     Tasks,
-    Notes,
 }
 
 impl WorkspaceKind {
     fn as_str(self) -> &'static str {
         match self {
             WorkspaceKind::Tasks => "tasks",
-            WorkspaceKind::Notes => "notes",
         }
     }
 }
@@ -452,10 +450,6 @@ mod tests {
         assert_eq!(
             workspace_changed_payload(WorkspaceKind::Tasks),
             serde_json::json!({ "kind": "tasks" })
-        );
-        assert_eq!(
-            workspace_changed_payload(WorkspaceKind::Notes),
-            serde_json::json!({ "kind": "notes" })
         );
     }
 }

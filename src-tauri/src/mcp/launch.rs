@@ -80,14 +80,6 @@ impl FakeLauncher {
         }
     }
 
-    pub fn with_socket(path: PathBuf) -> Self {
-        Self {
-            count: Arc::new(std::sync::Mutex::new(0)),
-            on_launch: Some(path),
-            fail: None,
-        }
-    }
-
     pub fn with_failure(kind: io::ErrorKind) -> Self {
         Self {
             count: Arc::new(std::sync::Mutex::new(0)),

@@ -288,15 +288,6 @@ pub(crate) enum CalendarIntent {
     Update(crate::models::UpdateCalendarEventRequest),
 }
 
-impl CalendarIntent {
-    fn tool_name(&self) -> &'static str {
-        match self {
-            CalendarIntent::Create(_) => TOOL_CREATE,
-            CalendarIntent::Update(_) => TOOL_UPDATE,
-        }
-    }
-}
-
 /// The event's editable fields as the tool saw them when the approval
 /// was opened. The resolve path re-fetches and compares, so an event
 /// changed underneath the sheet voids the approval instead of being

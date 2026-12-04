@@ -304,6 +304,7 @@ impl ApprovalRegistry {
     }
 
     /// How long one wait lasts before the tool call is refused.
+    #[cfg(test)]
     pub fn timeout(&self) -> Duration {
         self.timeout
     }

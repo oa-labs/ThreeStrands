@@ -39,10 +39,7 @@ mod launch_args;
 mod limits;
 mod mail_links;
 mod mail_work;
-// Settings, approval, and later-stage tools that use the rest of this
-// module land in beads .5/.6/.8+.
 #[cfg(desktop)]
-#[allow(dead_code)]
 pub(crate) mod mcp;
 mod meeting_excerpt;
 mod meeting_follow_through;
@@ -1352,7 +1349,6 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 correspondence: correspondence.clone(),
                 auth_config: auth_config.clone(),
                 recording: Some(recording.clone()),
-                accounts: accounts.clone(),
                 app_handle: Some(app.handle().clone()),
                 replicated_sync: Some(replicated_sync.clone()),
                 settings: std::sync::Arc::new(std::sync::RwLock::new(mcp_settings.clone())),

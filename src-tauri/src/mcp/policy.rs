@@ -95,14 +95,13 @@ pub fn page_size(requested: Option<i64>) -> usize {
         .clamp(1, PAGE_MAX as i64) as usize
 }
 
-/// How many of a thread's messages come back in full.
-pub fn full_message_count(total: usize) -> usize {
-    total.min(THREAD_MESSAGES_LIMIT)
-}
-
-/// How many of a thread's messages come back as headers with a cursor.
-pub fn header_message_count(total: usize) -> usize {
-    total.saturating_sub(THREAD_MESSAGES_LIMIT)
+/// How many messages one `get_thread` call returns: the client's request,
+/// or the limit when it asks for none, clamped between one and the limit.
+/// Older messages page in with an offset.
+pub fn thread_window(limit: Option<i64>) -> usize {
+    limit
+        .unwrap_or(THREAD_MESSAGES_LIMIT as i64)
+        .clamp(1, THREAD_MESSAGES_LIMIT as i64) as usize
 }
 
 /// Keeps at most `max_chars` characters of `text`, reporting whether any
@@ -135,11 +134,6 @@ pub fn fits_tool_response(byte_len: usize) -> bool {
 /// Whether a new client session may connect with `active` sessions open.
 pub fn allow_session(active: usize) -> bool {
     active < MAX_CONCURRENT_SESSIONS
-}
-
-/// Whether an approval has been waiting too long.
-pub fn approval_timed_out(elapsed: Duration) -> bool {
-    elapsed >= APPROVAL_TIMEOUT
 }
 
 /// Whether the `--launch` wait has run out.
@@ -216,18 +210,14 @@ mod tests {
     }
 
     #[test]
-    fn thread_window_counts_full_then_headers() {
-        for (total, full, headers) in [
-            (0, 0, 0),
-            (19, 19, 0),
-            (20, 20, 0),
-            (21, 20, 1),
-            (45, 20, 25),
-        ] {
-            assert_eq!(full_message_count(total), full);
-            assert_eq!(header_message_count(total), headers);
-            assert_eq!(full + headers, total);
-        }
+    fn thread_window_defaults_and_clamps_to_the_limit() {
+        assert_eq!(thread_window(None), THREAD_MESSAGES_LIMIT);
+        assert_eq!(thread_window(Some(THREAD_MESSAGES_LIMIT as i64 - 1)), 19);
+        assert_eq!(thread_window(Some(THREAD_MESSAGES_LIMIT as i64)), 20);
+        assert_eq!(thread_window(Some(THREAD_MESSAGES_LIMIT as i64 + 1)), 20);
+        assert_eq!(thread_window(Some(0)), 1);
+        assert_eq!(thread_window(Some(-5)), 1);
+        assert_eq!(thread_window(Some(i64::MAX)), 20);
         assert_eq!(THREAD_MESSAGES_LIMIT, 20);
     }
 
@@ -286,13 +276,6 @@ mod tests {
 
     #[test]
     fn approval_and_launch_waits_time_out_at_their_limits() {
-        assert!(!approval_timed_out(
-            APPROVAL_TIMEOUT - Duration::from_secs(1)
-        ));
-        assert!(approval_timed_out(APPROVAL_TIMEOUT));
-        assert!(approval_timed_out(
-            APPROVAL_TIMEOUT + Duration::from_secs(1)
-        ));
         assert_eq!(APPROVAL_TIMEOUT, Duration::from_secs(120));
 
         assert!(!launch_timed_out(LAUNCH_TIMEOUT - Duration::from_secs(1)));
