@@ -17,10 +17,10 @@ pub(crate) async fn mcp_get_settings(state: State<'_, AppState>) -> AppResult<Mc
     run_database_task(move || database.mcp_settings()).await
 }
 
-/// Persists a full settings change and notifies live sessions.
-/// The enable flag is applied through `mcp_set_enabled` by the UI;
-/// this still persists whatever `enabled` the caller sent so a
-/// save that includes it stays consistent.
+/// Persists a settings change and notifies live sessions. Only
+/// `mcp_set_enabled` turns the server on or off, because it also starts
+/// or stops the listener; the stored `enabled` value is kept here
+/// whatever the caller sent.
 #[tauri::command]
 pub(crate) async fn mcp_save_settings(
     settings: McpSettings,
@@ -28,9 +28,17 @@ pub(crate) async fn mcp_save_settings(
     slot: State<'_, Arc<McpHostSlot>>,
 ) -> AppResult<McpSettings> {
     let database = state.database.clone();
-    let to_store = settings.clone();
-    run_database_task(move || database.set_mcp_settings(&to_store)).await?;
-    slot.update_settings(settings.clone());
+    let stored = run_database_task(move || save_keeping_enabled(&database, settings)).await?;
+    slot.update_settings(stored.clone());
+    Ok(stored)
+}
+
+fn save_keeping_enabled(
+    database: &crate::db::Database,
+    mut settings: McpSettings,
+) -> Result<McpSettings, crate::db::DatabaseError> {
+    settings.enabled = database.mcp_settings()?.enabled;
+    database.set_mcp_settings(&settings)?;
     Ok(settings)
 }
 
@@ -120,7 +128,7 @@ pub(crate) struct McpSetupInfo {
     pub is_windows: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn mcp_setup_info() -> AppResult<McpSetupInfo> {
     let executable_path = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
@@ -213,6 +221,35 @@ mod tests {
             &["a@example.com".to_string(), "b@example.com".to_string()],
         );
         assert_eq!(effective.len(), 2);
+    }
+
+    #[test]
+    fn saving_settings_never_changes_whether_the_server_is_on() {
+        let database = test_database();
+        for stored_enabled in [false, true] {
+            database
+                .set_mcp_settings(&McpSettings {
+                    enabled: stored_enabled,
+                    ..Default::default()
+                })
+                .unwrap();
+            let saved = save_keeping_enabled(
+                &database,
+                McpSettings {
+                    enabled: !stored_enabled,
+                    access_level: crate::db::mcp::McpAccessLevel::ReadOnly,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(saved.enabled, stored_enabled);
+            let loaded = database.mcp_settings().unwrap();
+            assert_eq!(loaded.enabled, stored_enabled);
+            assert_eq!(
+                loaded.access_level,
+                crate::db::mcp::McpAccessLevel::ReadOnly
+            );
+        }
     }
 
     #[test]
