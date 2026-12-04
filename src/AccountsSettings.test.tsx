@@ -240,7 +240,7 @@ describe("mail account settings", () => {
     expect(add).toHaveFocus();
   });
 
-  it("aligns both name fields in one grid and keeps Disconnect apart from housekeeping", () => {
+  it("aligns both name fields in one grid and labels the reorder controls", () => {
     const { container } = renderAccounts(vi.fn(), {
       accounts: [account, { ...account, email: "work@example.com", sortOrder: 1 }],
     });
@@ -251,9 +251,9 @@ describe("mail account settings", () => {
       expect(Array.from(field.children, (child) => child.tagName)).toEqual(["SPAN", "INPUT", "SMALL"]);
     }
     const footer = card.querySelector(".account-card-footer")!;
-    expect(within(footer as HTMLElement).getByRole("group", { name: `Order for ${account.email}` })).toBeVisible();
+    expect(within(footer as HTMLElement).getByRole("group", { name: `Reorder accounts for ${account.email}` })).toBeVisible();
     expect(within(footer as HTMLElement).getByRole("button", { name: `Move ${account.email} down` })).toHaveAttribute("title", "Move down");
-    expect(footer.lastElementChild).toHaveTextContent("Disconnect…");
+    expect(within(footer as HTMLElement).getByText("Reorder accounts")).toBeVisible();
     // The color is picked from the avatar itself, not a separate swatch.
     expect(card.querySelector(".account-card-avatar input[type=\"color\"]")).toBe(screen.getAllByLabelText(`Color for ${account.email}`)[0]);
 
@@ -308,6 +308,7 @@ describe("mail account settings", () => {
       expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
         "Signature Defaults…",
         "Sending Addresses…",
+        "Disconnect…",
       ]);
       fireEvent.click(screen.getByRole("menuitem", { name: "Signature Defaults…" }));
       expect(onSignatureDefaults).toHaveBeenCalledWith(account.email);

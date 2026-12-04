@@ -36,7 +36,7 @@ Choose **Gmail with an app password** in **Add Account**. Enter your Gmail addre
 
 Google requires 2-Step Verification to create an app password. Some Google accounts, including accounts with Advanced Protection or certain work or school policies, may lack that option. [Create or manage a Google app password](https://support.google.com/accounts/answer/185833).
 
-To replace a revoked app password, click **Reconnect** when prompted or open **More actions (`⋯`) → Server → Edit server settings…** for the account to update the app password proactively. Mail in Gmail stays on the server. Drafts sync through the mapped Drafts mailbox, and search can reach All Mail, including archived messages. [Search coverage](search.html#local-results-and-older-mail).
+To replace a revoked app password, click **Reconnect** when prompted or open **Advanced settings → Edit server settings…** for the account to update the app password proactively. Mail in Gmail stays on the server. Drafts sync through the mapped Drafts mailbox, and search can reach All Mail, including archived messages. [Search coverage](search.html#local-results-and-older-mail).
 
 ## Connect an IMAP Account {#connect-an-imap-account}
 

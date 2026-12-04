@@ -287,9 +287,13 @@ describe("settings section navigation", () => {
   it("puts both account removal scopes behind one confirmation", async () => {
     const dialog = await openSettings();
     fireEvent.click(within(dialog).getByRole("button", { name: "Mail Accounts" }));
-    fireEvent.click(await within(dialog).findByRole("button", { name: "Disconnect…" }));
+    const menu = await within(dialog).findByRole("button", { name: /More actions for/ });
+    expect(within(dialog).queryByRole("button", { name: "Disconnect…" })).not.toBeInTheDocument();
+    fireEvent.click(menu);
+    fireEvent.click(within(dialog).getByRole("menuitem", { name: "Disconnect…" }));
 
     const confirm = within(dialog).getByRole("group", { name: "Disconnect mail account confirmation" });
+    expect(within(confirm).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(within(confirm).getByRole("button", { name: "Disconnect this device" })).toBeInTheDocument();
     expect(within(confirm).getByRole("button", { name: "Remove on all devices" })).toBeInTheDocument();
 
@@ -304,7 +308,7 @@ describe("settings section navigation", () => {
 
     fireEvent.click(within(back).getByRole("button", { name: "Cancel" }));
     expect(within(dialog).queryByRole("group", { name: "Disconnect mail account confirmation" })).not.toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Disconnect…" })).toBeInTheDocument();
+    expect(menu).toHaveFocus();
   });
 
   it("clears section-local password drafts when navigating away and back", async () => {

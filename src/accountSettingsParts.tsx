@@ -38,6 +38,8 @@ export function AccountDisconnectConfirm({
   if (confirmingEverywhere) {
     return (
       <InlineConfirm
+        key="remove-everywhere"
+        focusCancel={kind === "mail"}
         ariaLabel={`Remove ${kind} account on all devices confirmation`}
         cancelLabel="Keep connected"
         onCancel={() => setConfirmingEverywhere(false)}
@@ -55,6 +57,8 @@ export function AccountDisconnectConfirm({
 
   return (
     <InlineConfirm
+      key="disconnect"
+      focusCancel={kind === "mail"}
       ariaLabel={`Disconnect ${kind} account confirmation`}
       cancelLabel="Cancel"
       onCancel={onCancel}

@@ -151,20 +151,59 @@ describe("ImapServerSettings", () => {
   });
 });
 
-describe("IMAP reconnect from the account card", () => {
-  it("opens the Server editor and focuses the password instead of starting a Google sign-in", async () => {
-    vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue({ identities: [{ address: account.email }], serverSavesSentOverride: false, sentCopyDetected: null });
-    const onReconnect = vi.fn();
+describe("IMAP account card", () => {
+  beforeEach(() => {
+    vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue({
+      identities: [{ address: account.email }], serverSavesSentOverride: false, sentCopyDetected: true,
+    });
+  });
+
+  function renderCard(current: Account, onReconnect = vi.fn()) {
     render(<AccountsSettings
       authStatus={null}
-      accounts={[{ ...account, status: "needs_reauth" }]}
+      accounts={[current]}
       onAdd={vi.fn()} onRemove={vi.fn()} onRemoveEverywhere={vi.fn()} onReconnect={onReconnect}
       onSetDisplayName={vi.fn()} onSetNickname={vi.fn()} onSetColor={vi.fn()} onReorder={vi.fn()}
     />);
-    const password = await screen.findByLabelText("Password");
+  }
+
+  it("keeps Sent and server controls in a collapsed disclosure and preserves edits when closed", async () => {
+    renderCard(account);
+    const advanced = screen.getByRole("button", { name: "Advanced settings" });
+    expect(advanced).toHaveAccessibleDescription("Sent folder and server settings");
+    expect(advanced).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("group", { name: "Save sent messages" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Server" })).not.toBeInTheDocument();
+
+    await act(async () => { fireEvent.click(advanced); });
+    expect(advanced).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("group", { name: "Save sent messages" })).toBeVisible();
+    const form = await openEditor();
+    const outgoing = within(form).getByRole("group", { name: "Outgoing Mail (SMTP)" });
+    const port = within(outgoing).getByLabelText("Port");
+    fireEvent.change(port, { target: { value: "1026" } });
+
+    fireEvent.click(advanced);
+    expect(screen.queryByRole("region", { name: "Server" })).not.toBeInTheDocument();
+    fireEvent.click(advanced);
+    expect(port).toBeVisible();
+    expect(port).toHaveValue(1026);
+  });
+
+  it("opens the disclosure and focuses the password once the server settings load", async () => {
+    let finishLoading!: (value: ImapConnectionSettings) => void;
+    vi.mocked(mailClient.getImapConnectionSettings).mockReturnValue(new Promise((resolve) => { finishLoading = resolve; }));
+    const onReconnect = vi.fn();
+    renderCard({ ...account, status: "needs_reauth" }, onReconnect);
+    const advanced = screen.getByRole("button", { name: "Advanced settings" });
+    expect(advanced).toHaveAttribute("aria-expanded", "false");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Reconnect" })); });
-    await waitFor(() => expect(password).toHaveFocus());
+    expect(advanced).toHaveAttribute("aria-expanded", "true");
+
+    await act(async () => { finishLoading(settings); });
+    const password = screen.getByLabelText("Password");
+    expect(password).toBeVisible();
+    expect(password).toHaveFocus();
     expect(onReconnect).not.toHaveBeenCalled();
-    expect(screen.queryByText("Waiting for Google…")).not.toBeInTheDocument();
   });
 });

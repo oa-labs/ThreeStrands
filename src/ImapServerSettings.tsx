@@ -64,6 +64,7 @@ export function ImapServerSettings({
   const headingId = useId();
   const editButton = useRef<HTMLButtonElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
+  const focusedReconnectRequest = useRef(0);
 
   const load = useCallback(async () => {
     setSettings(await mailClient.getImapConnectionSettings(account));
@@ -82,9 +83,13 @@ export function ImapServerSettings({
     if (reconnectRequest === 0) return;
     setEditing(true);
     setSaved(false);
-    // The form mounts on this render; focus once it exists.
-    requestAnimationFrame(() => passwordInput.current?.focus());
   }, [reconnectRequest]);
+
+  useEffect(() => {
+    if (reconnectRequest === 0 || reconnectRequest === focusedReconnectRequest.current || !passwordInput.current) return;
+    focusedReconnectRequest.current = reconnectRequest;
+    passwordInput.current.focus();
+  }, [editing, settings, reconnectRequest]);
 
   const heading = <h4 id={headingId}>Server</h4>;
   if (loadError) {

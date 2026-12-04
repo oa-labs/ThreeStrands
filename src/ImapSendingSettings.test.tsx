@@ -200,7 +200,7 @@ describe("ImapSendingSettings", () => {
   it("says detection hasn't happened yet without offering a re-check", async () => {
     vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue(options);
     renderPanel();
-    expect(await screen.findByText("ThreeStrands will check on your next send.")).toHaveAttribute("role", "status");
+    expect(await screen.findByText("ThreeStrands will check the next time you send a message.")).toHaveAttribute("role", "status");
     expect(screen.queryByRole("button", { name: /Re-check|Check again/ })).not.toBeInTheDocument();
   });
 
@@ -209,8 +209,12 @@ describe("ImapSendingSettings", () => {
     const reset = vi.spyOn(mailClient, "resetImapSentCopyDetection").mockResolvedValue();
     renderPanel();
     expect(await screen.findByText("Your mail server saves a copy in Sent.")).toHaveAttribute("role", "status");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Re-check on next send" })); });
+    const recheck = screen.getByRole("button", { name: "Re-check on next send" });
+    expect(recheck).toHaveClass("btn", "btn-sm");
+    expect(recheck).not.toHaveClass("btn-ghost");
+    await act(async () => { fireEvent.click(recheck); });
     await waitFor(() => expect(reset).toHaveBeenCalledWith("me@proton.me"));
+    expect(screen.getByRole("status")).toHaveTextContent("ThreeStrands will check the next time you send a message.");
     expect(screen.queryByRole("button", { name: "Re-check on next send" })).not.toBeInTheDocument();
     cleanup();
     vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue({ ...options, sentCopyDetected: false });
