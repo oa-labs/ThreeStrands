@@ -6,8 +6,11 @@
 //! `rmcp` session per connection, and `ToolContext` carries the shared
 //! handles every tool family needs.
 
+pub mod audit;
 pub mod bridge;
 pub mod host;
 pub mod launch;
 pub mod policy;
+pub mod schema;
+pub mod tools;
 pub mod transport;

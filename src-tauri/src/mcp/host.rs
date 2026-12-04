@@ -5,9 +5,10 @@
 //! user-only local socket. The listener is started only while
 //! **Connected Assistants** is enabled; the settings toggle stops it
 //! and drops live sessions. Each session records `clientInfo`, the
-//! helper's one-line preamble, and a session id; this bead serves only
-//! `ping` plus an empty tool list — later beads add tool families
-//! through `ToolContext`.
+//! helper's one-line preamble, and a session id. The server serves the
+//! Stage 1 reading tools (`tools::mail_read`); later beads add tool
+//! families through the same `tool_definitions`/`dispatch` surface and
+//! the `ToolContext` access-level gate.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,16 +16,20 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use rmcp::{
-    model::{Implementation, ServerCapabilities, ServerConfig},
-    ServerHandler,
+    model::{
+        CallToolRequestMethod, CallToolRequestParams, CallToolResponse, Implementation,
+        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+    },
+    service::{RequestContext, RoleServer},
+    ErrorData, ServerHandler,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::db::mcp::McpSettings;
-use crate::mcp::policy::allow_session;
+use crate::db::mcp::{McpAccessLevel, McpSettings};
+use crate::mcp::policy::{allow_session, allow_tool_call};
 use crate::mcp::transport::{self, SessionStream};
 
 /// Sun_path limit checked against `mcp.sock`'s byte length (104 including
@@ -90,7 +95,81 @@ pub struct ToolContext {
     pub active_tool_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
 
+/// Rank used for the access-level gate: `ReadOnly` first, then
+/// `ReadOrganize`, then `ReadOrganizeSend`.
+fn access_rank(level: McpAccessLevel) -> u8 {
+    match level {
+        McpAccessLevel::ReadOnly => 0,
+        McpAccessLevel::ReadOrganize => 1,
+        McpAccessLevel::ReadOrganizeSend => 2,
+    }
+}
+
 impl ToolContext {
+    /// The settings for this call. A poisoned lock reads as the defaults
+    /// (off, with every account visible) rather than failing the call.
+    pub(crate) fn settings_snapshot(&self) -> McpSettings {
+        self.settings
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// The client name for the audit row, with the same poison fallback.
+    pub(crate) fn client_name_snapshot(&self) -> String {
+        self.client_name
+            .read()
+            .map(|name| name.clone())
+            .unwrap_or_else(|_| "unknown".to_string())
+    }
+
+    /// Whether this session's access level permits `minimum`. Stage 1
+    /// reading tools pass `ReadOnly` (every level allows them); later
+    /// stages gate their tools at the level the design names.
+    pub(crate) fn require_access(&self, minimum: McpAccessLevel) -> Result<(), String> {
+        let current = self.settings_snapshot().access_level;
+        if access_rank(current) >= access_rank(minimum) {
+            Ok(())
+        } else {
+            Err(format!(
+                "this server is set to {level}, but this tool needs {minimum}",
+                level = current.as_str(),
+                minimum = minimum.as_str()
+            ))
+        }
+    }
+
+    /// The account ids this assistant may see, most recently from the
+    /// account list and the stored selection.
+    pub(crate) async fn visible_account_ids(&self) -> Vec<String> {
+        let database = self.database.clone();
+        let accounts = crate::run_database_task(move || database.list_accounts())
+            .await
+            .unwrap_or_default();
+        let account_ids: Vec<String> = accounts.into_iter().map(|account| account.email).collect();
+        crate::db::mcp::effective_visible_accounts(&self.settings_snapshot(), &account_ids)
+            .into_iter()
+            .collect()
+    }
+
+    /// Whether one account is visible to this assistant.
+    pub(crate) async fn is_account_visible(&self, account_id: &str) -> bool {
+        self.visible_account_ids()
+            .await
+            .iter()
+            .any(|id| id == account_id)
+    }
+
+    /// Refuses a hidden account before any of its mail is read. The
+    /// message never confirms the account exists.
+    pub(crate) async fn require_visible_account(&self, account_id: &str) -> Result<(), String> {
+        if self.is_account_visible(account_id).await {
+            Ok(())
+        } else {
+            Err("account not visible".to_string())
+        }
+    }
+
     fn for_session(base: &BaseContext, session_id: String, preamble: Preamble) -> Self {
         Self {
             database: base.database.clone(),
@@ -703,7 +782,88 @@ impl ServerHandler for McpPingServer {
         std::borrow::Cow::Borrowed(rmcp::model::ProtocolVersion::KNOWN_VERSIONS)
     }
 
-    // `ping` is the default `Ok(())`; this bead adds no other RPCs.
+    // `ping` is the default `Ok(())`; prompts and resources arrive in
+    // later beads.
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ListToolsResult, ErrorData>> + Send + '_ {
+        let tools = crate::mcp::tools::tool_definitions();
+        async move { Ok(ListToolsResult::with_all_items(tools)) }
+    }
+
+    fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<CallToolResponse, ErrorData>> + Send + '_ {
+        let context = self.context.clone();
+        async move {
+            if !crate::mcp::tools::is_known_tool(&request.name) {
+                return Err(ErrorData::method_not_found::<CallToolRequestMethod>());
+            }
+            // `MAX_CONCURRENT_TOOL_CALLS`: extra calls queue, waiting for
+            // a slot up to the approval timeout rather than failing.
+            let waited = crate::mcp::policy::APPROVAL_TIMEOUT;
+            let mut elapsed = std::time::Duration::ZERO;
+            loop {
+                let active = context
+                    .active_tool_calls
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                if allow_tool_call(active) {
+                    context
+                        .active_tool_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
+                if elapsed >= waited {
+                    let result = crate::mcp::tools::queue_timeout(&request.name);
+                    crate::mcp::audit::record(
+                        &context,
+                        &request.name,
+                        crate::db::mcp::McpActivityOutcome::Error,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                    return Ok(result.into());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                elapsed += Duration::from_millis(10);
+            }
+            let dispatch =
+                crate::mcp::tools::dispatch(&context, &request.name, request.arguments.clone())
+                    .await;
+            // `TOOL_RESPONSE_MAX_BYTES`: one place for every tool.
+            let outcome = crate::mcp::tools::enforce_response_size(dispatch);
+            let (audit_outcome, account_id, thread_id, draft_id, result_count) = (
+                outcome.audit_outcome(),
+                outcome.account_id.clone(),
+                outcome.thread_id.clone(),
+                outcome.draft_id.clone(),
+                outcome.result_count,
+            );
+            let result = outcome.result();
+            crate::mcp::audit::record(
+                &context,
+                &request.name,
+                audit_outcome,
+                account_id.as_deref(),
+                thread_id.as_deref(),
+                draft_id.as_deref(),
+                result_count,
+            )
+            .await;
+            context
+                .active_tool_calls
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(result.into())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1061,5 +1221,946 @@ mod tests {
         assert!(held.is_err(), "enabled setting must keep the session open");
         slot.set_enabled(false, base).await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod duplex_tests {
+    use super::*;
+    use crate::db::mcp::{McpAccessLevel, McpActivityOutcome, McpSettings};
+    use crate::mime::NormalizedMessage;
+    use crate::models::MessageAttachment;
+    use rmcp::{
+        model::{CallToolRequestParams, CallToolResult, ContentBlock, ListToolsResult},
+        service::{RoleClient, RoleServer, RunningService},
+        ServiceExt,
+    };
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    const VISIBLE: &str = "you@example.com";
+    const HIDDEN: &str = "hidden@example.com";
+
+    fn mail_message(id: &str, thread_id: &str, date: &str, body: &str) -> NormalizedMessage {
+        crate::db::test_support::message(id, thread_id, date, body)
+    }
+
+    fn seed_thread(
+        database: &crate::db::Database,
+        account: &str,
+        provider: &str,
+        messages: Vec<NormalizedMessage>,
+    ) -> String {
+        database.adopt_account(account).unwrap();
+        database.upsert_thread(account, &messages).unwrap();
+        format!("{account}:{provider}")
+    }
+
+    struct Fixture {
+        database: Arc<crate::db::Database>,
+        context: ToolContext,
+    }
+
+    fn fixture(visible: Option<BTreeSet<String>>, access: McpAccessLevel) -> Fixture {
+        let database = Arc::new(crate::db::Database::open_memory());
+        let correspondence = crate::correspondence::Correspondence {
+            sending_identity: Arc::new(crate::scheduled_send::keychain_identity),
+            database: database.clone(),
+            accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            root: std::env::temp_dir(),
+            gate: Arc::new(tokio::sync::RwLock::new(())),
+            edits: Arc::new(tokio::sync::Mutex::new(())),
+            scheduling: Arc::new(tokio::sync::Mutex::new(())),
+            draft_pushes: Arc::new(tokio::sync::Mutex::new(())),
+            draft_events: Arc::new(|_| {}),
+            draft_pull_requested: Arc::default(),
+        };
+        let settings = McpSettings {
+            enabled: true,
+            access_level: access,
+            visible_accounts: visible,
+            ..Default::default()
+        };
+        let context = ToolContext {
+            database: database.clone(),
+            correspondence,
+            accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            app_handle: None,
+            settings: Arc::new(RwLock::new(settings)),
+            client_name: Arc::new(RwLock::new("DuplexTest".to_string())),
+            client_version: Arc::new(RwLock::new("test".to_string())),
+            session_id: "duplex-session".to_string(),
+            preamble: Preamble {
+                protocol_version: "2025-11-25".to_string(),
+                helper_exe: "/bin/test".to_string(),
+            },
+            active_tool_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        Fixture { database, context }
+    }
+
+    async fn duplex(
+        context: ToolContext,
+    ) -> (
+        tokio::task::JoinHandle<
+            Result<RunningService<RoleServer, McpPingServer>, rmcp::service::ServerInitializeError>,
+        >,
+        RunningService<RoleClient, ()>,
+    ) {
+        let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+        let server_handle =
+            tokio::spawn(async move { McpPingServer { context }.serve(server_io).await });
+        let client = ().serve(client_io).await.unwrap();
+        (server_handle, client)
+    }
+
+    async fn call_json(
+        client: &RunningService<RoleClient, ()>,
+        name: &'static str,
+        args: serde_json::Value,
+    ) -> CallToolResult {
+        let object = match args {
+            serde_json::Value::Object(map) => map,
+            serde_json::Value::Null => serde_json::Map::new(),
+            other => panic!("args must be an object, got {other}"),
+        };
+        client
+            .peer()
+            .call_tool(CallToolRequestParams::new(name).with_arguments(object))
+            .await
+            .unwrap()
+    }
+
+    fn structured<T: serde::de::DeserializeOwned>(result: &CallToolResult) -> T {
+        let value = result
+            .structured_content
+            .clone()
+            .unwrap_or_else(|| panic!("expected structuredContent, got {result:?}"));
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn text_of(result: &CallToolResult) -> String {
+        result
+            .content
+            .iter()
+            .next()
+            .map(|block| match block {
+                ContentBlock::Text(text) => text.text.clone(),
+                other => format!("{other:?}"),
+            })
+            .unwrap_or_default()
+    }
+
+    fn assert_ok(result: &CallToolResult) {
+        assert_ne!(
+            result.is_error,
+            Some(true),
+            "expected ok, got: {}",
+            text_of(result)
+        );
+    }
+
+    async fn shutdown(
+        client: RunningService<RoleClient, ()>,
+        handle: tokio::task::JoinHandle<
+            Result<RunningService<RoleServer, McpPingServer>, rmcp::service::ServerInitializeError>,
+        >,
+    ) {
+        let _ = client.cancel().await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    }
+
+    /// Validates a result's `structuredContent` against the tool's
+    /// advertised `outputSchema` (the subset the hand-written schemas
+    /// use: objects, arrays, strings, integers, booleans, nulls, and
+    /// nullable unions like `["string", "null"]`).
+    fn validate_against_schema(schema: &serde_json::Value, value: &serde_json::Value) {
+        let object = schema
+            .as_object()
+            .unwrap_or_else(|| panic!("schema is not an object: {schema}"));
+        let kind = match object.get("type") {
+            Some(serde_json::Value::Array(types)) => {
+                if value.is_null() {
+                    assert!(
+                        types.iter().any(|kind| kind.as_str() == Some("null")),
+                        "null not allowed by {types:?}"
+                    );
+                    return;
+                }
+                types
+                    .iter()
+                    .map(|kind| kind.as_str().unwrap_or(""))
+                    .find(|kind| *kind != "null")
+                    .expect("nullable union with no non-null branch")
+            }
+            Some(serde_json::Value::String(kind)) => kind.as_str(),
+            _ => "object",
+        };
+        match kind {
+            "object" => {
+                let record = value
+                    .as_object()
+                    .unwrap_or_else(|| panic!("expected object, got: {value}"));
+                if let Some(required) = object
+                    .get("required")
+                    .and_then(|required| required.as_array())
+                {
+                    for name in required {
+                        let name = name.as_str().unwrap();
+                        assert!(
+                            record.contains_key(name),
+                            "missing required {name} in {value}"
+                        );
+                    }
+                }
+                if let Some(properties) = object
+                    .get("properties")
+                    .and_then(|properties| properties.as_object())
+                {
+                    for (name, property) in properties {
+                        if let Some(field) = record.get(name) {
+                            validate_against_schema(property, field);
+                        }
+                    }
+                }
+            }
+            "array" => {
+                let items = value
+                    .as_array()
+                    .unwrap_or_else(|| panic!("expected array, got: {value}"));
+                if let Some(item_schema) = object.get("items") {
+                    for item in items {
+                        validate_against_schema(item_schema, item);
+                    }
+                }
+            }
+            "string" => assert!(value.is_string(), "expected string, got: {value}"),
+            "integer" => assert!(
+                value.is_i64() || value.is_u64(),
+                "expected integer, got: {value}"
+            ),
+            "boolean" => assert!(value.is_boolean(), "expected boolean, got: {value}"),
+            "null" => assert!(value.is_null(), "expected null, got: {value}"),
+            other => panic!("unsupported schema type {other}"),
+        }
+    }
+
+    async fn output_schema_for(
+        client: &RunningService<RoleClient, ()>,
+        tool: &str,
+    ) -> serde_json::Value {
+        let listed: ListToolsResult = client.peer().list_tools(None).await.unwrap();
+        let found = listed
+            .tools
+            .into_iter()
+            .find(|entry| entry.name.as_ref() == tool)
+            .unwrap_or_else(|| panic!("tool {tool} not listed"));
+        let schema = found
+            .output_schema
+            .unwrap_or_else(|| panic!("tool {tool} has no outputSchema"));
+        serde_json::to_value(&*schema).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tools_list_advertises_ten_reading_tools() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let listed: ListToolsResult = client.peer().list_tools(None).await.unwrap();
+        let tools = listed.tools;
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+        assert_eq!(
+            names,
+            [
+                "list_accounts",
+                "search_threads",
+                "list_threads",
+                "get_thread",
+                "get_message",
+                "get_attachment_text",
+                "list_labels",
+                "list_splits",
+                "list_drafts",
+                "get_draft",
+            ]
+        );
+        for tool in &tools {
+            assert!(
+                tool.output_schema.is_some(),
+                "{} needs outputSchema",
+                tool.name
+            );
+            assert!(
+                tool.input_schema.get("type").is_some(),
+                "{} needs inputSchema",
+                tool.name
+            );
+            assert_eq!(
+                tool.annotations
+                    .as_ref()
+                    .and_then(|annotations| annotations.read_only_hint),
+                Some(true),
+                "{} must be read-only",
+                tool.name
+            );
+        }
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn list_accounts_and_lists_respect_hidden_accounts() {
+        let mut visible = BTreeSet::new();
+        visible.insert(VISIBLE.to_string());
+        let fixture = fixture(Some(visible), McpAccessLevel::ReadOrganize);
+        let visible_thread = seed_thread(
+            &fixture.database,
+            VISIBLE,
+            "visible-1",
+            vec![mail_message(
+                "vm1",
+                "visible-1",
+                "2026-03-05T14:15:00Z",
+                "visible unique body alpha",
+            )],
+        );
+        let hidden_thread = seed_thread(
+            &fixture.database,
+            HIDDEN,
+            "hidden-1",
+            vec![mail_message(
+                "hm1",
+                "hidden-1",
+                "2026-03-05T14:15:00Z",
+                "hidden unique body beta",
+            )],
+        );
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let accounts: crate::mcp::schema::ListAccountsOut =
+            structured(&call_json(&client, "list_accounts", serde_json::json!({})).await);
+        let emails: Vec<&str> = accounts
+            .accounts
+            .iter()
+            .map(|account| account.email.as_str())
+            .collect();
+        assert!(
+            emails.contains(&VISIBLE),
+            "visible account listed: {emails:?}"
+        );
+        assert!(
+            !emails.contains(&HIDDEN),
+            "hidden account must not be listed: {emails:?}"
+        );
+
+        let searched: crate::mcp::schema::SearchThreadsOut = structured(
+            &call_json(
+                &client,
+                "search_threads",
+                serde_json::json!({"query": "unique"}),
+            )
+            .await,
+        );
+        assert!(searched
+            .threads
+            .iter()
+            .any(|thread| thread.id == visible_thread));
+        assert!(searched
+            .threads
+            .iter()
+            .all(|thread| thread.account_id == VISIBLE));
+
+        let listed: crate::mcp::schema::ListThreadsOut = structured(
+            &call_json(
+                &client,
+                "list_threads",
+                serde_json::json!({"view": "inbox"}),
+            )
+            .await,
+        );
+        assert!(listed
+            .threads
+            .iter()
+            .all(|thread| thread.account_id == VISIBLE));
+
+        // Direct id on the hidden account is refused.
+        let denied = call_json(
+            &client,
+            "get_thread",
+            serde_json::json!({"threadId": hidden_thread}),
+        )
+        .await;
+        assert_eq!(
+            denied.is_error,
+            Some(true),
+            "hidden thread must be refused: {:?}",
+            text_of(&denied)
+        );
+
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn audit_rows_have_no_subject_or_body_text() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        let distinctive = "ZXQ-DISTINCTIVE-SECRET-99";
+        let thread = seed_thread(
+            &fixture.database,
+            VISIBLE,
+            "audit-1",
+            vec![mail_message(
+                "am1",
+                "audit-1",
+                "2026-03-05T14:15:00Z",
+                &format!("body text with {distinctive} inside"),
+            )],
+        );
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let result = call_json(
+            &client,
+            "get_thread",
+            serde_json::json!({"threadId": thread}),
+        )
+        .await;
+        assert_ok(&result);
+        shutdown(client, handle).await;
+        let rows = fixture.database.mcp_activity(20).unwrap();
+        assert!(!rows.is_empty(), "a tool call must write an audit row");
+        assert!(rows
+            .iter()
+            .any(|row| row.tool_name == "get_thread" && row.outcome == McpActivityOutcome::Ok));
+        for row in &rows {
+            let serialized = serde_json::to_string(row).unwrap();
+            assert!(
+                !serialized.contains(distinctive),
+                "audit must carry no body text: {serialized}"
+            );
+            assert!(
+                !serialized.contains("body text with"),
+                "audit must carry no body text: {serialized}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn get_thread_window_truncation_and_folding() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        // 25 messages: the newest-20 window + 5 older headers.
+        let mut messages = Vec::new();
+        for index in 0..25 {
+            messages.push(mail_message(
+                &format!("m{index}"),
+                "long",
+                &format!("2026-03-{:02}T14:15:00Z", 1 + index),
+                &format!("body number {index}"),
+            ));
+        }
+        let thread = seed_thread(&fixture.database, VISIBLE, "long", messages);
+        // A thread whose second message quotes the first.
+        let quoted_body = [
+            "line one of the shared passage",
+            "line two of the shared passage",
+            "line three of the shared passage",
+            "line four of the shared passage",
+            "line five of the shared passage",
+            "line six of the shared passage",
+        ]
+        .join("\n");
+        let reply_body = format!(
+            "Thanks for the detailed note, this answers it.\n\nOn Mon, Mar 9, 2026, Sender wrote:\n{quoted_body}"
+        );
+        let quoted_thread = seed_thread(
+            &fixture.database,
+            VISIBLE,
+            "quoted",
+            vec![
+                mail_message("q1", "quoted", "2026-03-09T14:15:00Z", &quoted_body),
+                mail_message("q2", "quoted", "2026-03-10T14:15:00Z", &reply_body),
+            ],
+        );
+        // A thread with an over-long body.
+        let long_body = "x".repeat(20_001);
+        let long_thread = seed_thread(
+            &fixture.database,
+            VISIBLE,
+            "long-body",
+            vec![mail_message(
+                "lb1",
+                "long-body",
+                "2026-03-09T14:15:00Z",
+                &long_body,
+            )],
+        );
+
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let window: crate::mcp::schema::GetThreadOut = structured(
+            &call_json(
+                &client,
+                "get_thread",
+                serde_json::json!({"threadId": thread}),
+            )
+            .await,
+        );
+        assert_eq!(window.total_messages, 25);
+        assert_eq!(window.messages.len(), 20, "newest 20 come back in full");
+        assert_eq!(
+            window.older_headers.len(),
+            5,
+            "older messages come back as headers"
+        );
+        assert!(window.has_more);
+        assert_eq!(
+            window.messages[0].id,
+            "m24",
+            "newest first: {:?}",
+            window.messages.iter().map(|m| &m.id).collect::<Vec<_>>()
+        );
+
+        let small: crate::mcp::schema::GetThreadOut = structured(
+            &call_json(
+                &client,
+                "get_thread",
+                serde_json::json!({"threadId": thread, "limit": 5}),
+            )
+            .await,
+        );
+        assert_eq!(small.messages.len(), 5);
+        assert_eq!(small.older_headers.len(), 20);
+
+        // Above the window bound, the limit clamps to 20.
+        let clamped: crate::mcp::schema::GetThreadOut = structured(
+            &call_json(
+                &client,
+                "get_thread",
+                serde_json::json!({"threadId": thread, "limit": 25}),
+            )
+            .await,
+        );
+        assert_eq!(
+            clamped.messages.len(),
+            20,
+            "limit clamps to THREAD_MESSAGES_LIMIT"
+        );
+
+        let quoted: crate::mcp::schema::GetThreadOut = structured(
+            &call_json(
+                &client,
+                "get_thread",
+                serde_json::json!({"threadId": quoted_thread}),
+            )
+            .await,
+        );
+        let reply = quoted
+            .messages
+            .iter()
+            .find(|message| message.id == "q2")
+            .unwrap();
+        assert!(
+            reply.quoted_folded,
+            "quoted history must fold: {:?}",
+            reply.body_text
+        );
+        assert!(
+            !reply.body_text.contains("line six"),
+            "folded quote is gone: {}",
+            reply.body_text
+        );
+
+        let long: crate::mcp::schema::GetThreadOut = structured(
+            &call_json(
+                &client,
+                "get_thread",
+                serde_json::json!({"threadId": long_thread}),
+            )
+            .await,
+        );
+        assert_eq!(long.messages.len(), 1);
+        assert!(long.messages[0].truncated);
+        assert_eq!(long.messages[0].body_text.chars().count(), 20_000);
+
+        // The result validates against its outputSchema.
+        let schema = output_schema_for(&client, "get_thread").await;
+        let result = call_json(
+            &client,
+            "get_thread",
+            serde_json::json!({"threadId": thread}),
+        )
+        .await;
+        validate_against_schema(&schema, result.structured_content.as_ref().unwrap());
+
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn get_message_fullity_and_quoted_toggle() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        let quoted_body = "shared line one\nshared line two\nshared line three\nshared line four\nshared line five\nshared line six";
+        let reply_body =
+            format!("Short answer here.\n\nOn Mon, Mar 9, 2026, Sender wrote:\n{quoted_body}");
+        let thread = seed_thread(
+            &fixture.database,
+            VISIBLE,
+            "msg",
+            vec![
+                mail_message("g1", "msg", "2026-03-09T14:15:00Z", quoted_body),
+                mail_message("g2", "msg", "2026-03-10T14:15:00Z", &reply_body),
+            ],
+        );
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let folded: crate::mcp::schema::GetMessageOut = structured(
+            &call_json(
+                &client,
+                "get_message",
+                serde_json::json!({"threadId": thread, "messageId": "g2"}),
+            )
+            .await,
+        );
+        assert!(folded.message.quoted_folded, "default folds the quote");
+        assert!(!folded.message.body_text.contains("shared line six"));
+        let full: crate::mcp::schema::GetMessageOut =
+            structured(&call_json(&client, "get_message", serde_json::json!({"threadId": thread, "messageId": "g2", "includeQuotedHistory": true})).await);
+        assert!(!full.message.quoted_folded);
+        assert!(
+            full.message.body_text.contains("shared line six"),
+            "quoted history kept on request"
+        );
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn attachment_text_round_trip_and_truncation() {
+        fixture_with_attachment(
+            None,
+            McpAccessLevel::ReadOrganize,
+            "small file contents here",
+            "notes.txt",
+            "text/plain",
+            "small",
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn attachment_text_truncates_above_the_limit() {
+        fixture_with_attachment(
+            None,
+            McpAccessLevel::ReadOrganize,
+            &"y".repeat(24_001),
+            "notes.txt",
+            "text/plain",
+            "truncated",
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn attachment_text_refuses_unsupported_types() {
+        fixture_with_attachment(
+            None,
+            McpAccessLevel::ReadOrganize,
+            "not readable",
+            "notes.exe",
+            "application/octet-stream",
+            "unsupported",
+        )
+        .await;
+    }
+
+    /// Seeds one message with one attachment whose bytes are `contents`
+    /// (named `filename` with MIME `mime_type`), calls
+    /// `get_attachment_text` over the duplex, and asserts the shape.
+    async fn fixture_with_attachment(
+        visible: Option<BTreeSet<String>>,
+        access: McpAccessLevel,
+        contents: &str,
+        filename: &str,
+        mime_type: &str,
+        mode: &str,
+    ) {
+        let fixture = fixture(visible, access);
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let raw = crate::mime::RawMessage {
+            id: "att-msg".into(),
+            thread_id: "att-thread".into(),
+            label_ids: vec!["INBOX".into()],
+            snippet: String::new(),
+            internal_date: "0".into(),
+            payload: crate::mime::MimePart {
+                mime_type: "multipart/mixed".into(),
+                parts: vec![
+                    crate::mime::MimePart {
+                        mime_type: "text/plain".into(),
+                        body: crate::mime::MimeBody {
+                            data: Some(URL_SAFE_NO_PAD.encode("see attached")),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    crate::mime::MimePart {
+                        mime_type: mime_type.into(),
+                        filename: filename.into(),
+                        body: crate::mime::MimeBody {
+                            data: Some(URL_SAFE_NO_PAD.encode(contents)),
+                            size: contents.len() as u64,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        };
+        let mut message = mail_message(
+            "att-msg",
+            "att-thread",
+            "2026-03-09T14:15:00Z",
+            "see attached",
+        );
+        message.metadata_json = serde_json::to_string(&raw).unwrap();
+        message.attachments = vec![MessageAttachment {
+            id: "part:0.1".into(),
+            filename: filename.into(),
+            mime_type: mime_type.into(),
+            size: contents.len() as u64,
+            content_id: None,
+            inline: false,
+        }];
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture.database.upsert_thread(VISIBLE, &[message]).unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let result = call_json(
+            &client,
+            "get_attachment_text",
+            serde_json::json!({"messageId": "att-msg", "attachmentId": "part:0.1"}),
+        )
+        .await;
+        match mode {
+            "small" => {
+                assert_ok(&result);
+                let out: crate::mcp::schema::GetAttachmentTextOut = structured(&result);
+                assert!(
+                    out.text.contains("small file contents"),
+                    "got: {}",
+                    out.text
+                );
+                assert!(!out.truncated);
+            }
+            "truncated" => {
+                assert_ok(&result);
+                let out: crate::mcp::schema::GetAttachmentTextOut = structured(&result);
+                assert!(out.truncated);
+                assert_eq!(out.text.chars().count(), 24_000);
+            }
+            _ => {
+                assert_eq!(
+                    result.is_error,
+                    Some(true),
+                    "unsupported type must be refused: {}",
+                    text_of(&result)
+                );
+            }
+        }
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn labels_splits_and_drafts_round_trip() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture
+            .database
+            .replace_account_labels(
+                VISIBLE,
+                &[crate::models::Label {
+                    id: "Label_1".into(),
+                    name: "Work".into(),
+                    kind: "user".into(),
+                }],
+            )
+            .unwrap();
+        let split = fixture
+            .database
+            .create_split_inbox("Newsletters", "domain", "example.com", VISIBLE)
+            .unwrap();
+        // A draft carrying an over-long body.
+        let mut draft = crate::correspondence::Draft {
+            id: "draft-1".into(),
+            revision: 1,
+            account: VISIBLE.into(),
+            from: None,
+            mode: "new".into(),
+            source_id: None,
+            thread_id: None,
+            reply_id: None,
+            references: vec![],
+            to: "someone@example.com".into(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Draft subject".into(),
+            body: "z".repeat(20_001),
+            body_html: String::new(),
+            signature: None,
+            forwarded_content: None,
+            forwarded_edit: None,
+            follow_up_task_id: None,
+            completes_task_id: None,
+            offered_times: vec![],
+            attachments: vec![],
+            updated_at: 1,
+            server_draft: None,
+        };
+        fixture.database.insert_draft(&mut draft).unwrap();
+
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let labels: crate::mcp::schema::ListLabelsOut = structured(
+            &call_json(
+                &client,
+                "list_labels",
+                serde_json::json!({"accountId": VISIBLE}),
+            )
+            .await,
+        );
+        assert_eq!(labels.labels.len(), 1);
+        assert_eq!(labels.labels[0].name, "Work");
+
+        let splits: crate::mcp::schema::ListSplitsOut =
+            structured(&call_json(&client, "list_splits", serde_json::json!({})).await);
+        assert!(
+            splits.splits.iter().any(|entry| entry.id == split.id),
+            "created split listed"
+        );
+
+        let drafts: crate::mcp::schema::ListDraftsOut =
+            structured(&call_json(&client, "list_drafts", serde_json::json!({})).await);
+        assert!(drafts.drafts.iter().any(|entry| entry.id == "draft-1"));
+
+        let detail: crate::mcp::schema::GetDraftOut = structured(
+            &call_json(
+                &client,
+                "get_draft",
+                serde_json::json!({"draftId": "draft-1"}),
+            )
+            .await,
+        );
+        assert!(detail.draft.truncated);
+        assert_eq!(detail.draft.body_text.chars().count(), 20_000);
+        assert_eq!(detail.draft.subject, "Draft subject");
+
+        // The draft result also validates against its outputSchema.
+        let schema = output_schema_for(&client, "get_draft").await;
+        let result = call_json(
+            &client,
+            "get_draft",
+            serde_json::json!({"draftId": "draft-1"}),
+        )
+        .await;
+        validate_against_schema(&schema, result.structured_content.as_ref().unwrap());
+
+        // Labels, splits, and drafts results validate against theirs too.
+        for (tool, args) in [
+            ("list_labels", serde_json::json!({"accountId": VISIBLE})),
+            ("list_splits", serde_json::json!({})),
+            ("list_drafts", serde_json::json!({})),
+            ("list_accounts", serde_json::json!({})),
+        ] {
+            let schema = output_schema_for(&client, tool).await;
+            let result = call_json(&client, tool, args).await;
+            assert_ok(&result);
+            validate_against_schema(&schema, result.structured_content.as_ref().unwrap());
+        }
+
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pagination_clamps_and_reports_more() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        for (provider, body) in [("p1", "page one zebra"), ("p2", "page two zebra")] {
+            seed_thread(
+                &fixture.database,
+                VISIBLE,
+                provider,
+                vec![mail_message(
+                    &format!("{provider}-m"),
+                    provider,
+                    "2026-03-05T14:15:00Z",
+                    body,
+                )],
+            );
+        }
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        // limit 0 clamps to 1; there is another matching thread.
+        let first: crate::mcp::schema::SearchThreadsOut = structured(
+            &call_json(
+                &client,
+                "search_threads",
+                serde_json::json!({"query": "zebra", "limit": 0}),
+            )
+            .await,
+        );
+        assert_eq!(first.threads.len(), 1, "limit 0 clamps to one");
+        assert!(first.has_more, "another match remains");
+        // limit 101 clamps to the page maximum, returning both.
+        let many: crate::mcp::schema::SearchThreadsOut = structured(
+            &call_json(
+                &client,
+                "search_threads",
+                serde_json::json!({"query": "zebra", "limit": 101}),
+            )
+            .await,
+        );
+        assert_eq!(many.threads.len(), 2);
+        assert!(!many.has_more);
+        // A query with no matches reports the local-cache note.
+        let none: crate::mcp::schema::SearchThreadsOut = structured(
+            &call_json(
+                &client,
+                "search_threads",
+                serde_json::json!({"query": "no-such-thing-qzx"}),
+            )
+            .await,
+        );
+        assert!(none.threads.is_empty());
+        assert!(
+            none.cache_note.is_some(),
+            "empty results name the local cache"
+        );
+        shutdown(client, handle).await;
+    }
+
+    #[test]
+    fn response_size_enforcement_and_access_gate() {
+        use crate::mcp::policy;
+        // Exactly at the byte bound passes; one byte above refuses.
+        // The `{"pad":""}` wrapper adds 10 bytes around the padding.
+        let raw_at = serde_json::json!({"pad": "a".repeat(policy::TOOL_RESPONSE_MAX_BYTES - 10)});
+        assert_eq!(
+            serde_json::to_vec(&raw_at).unwrap().len(),
+            policy::TOOL_RESPONSE_MAX_BYTES,
+        );
+        let at = crate::mcp::tools::ok(raw_at, None, None, None, Some(1));
+        let over = crate::mcp::tools::ok(
+            serde_json::json!({"pad": "a".repeat(policy::TOOL_RESPONSE_MAX_BYTES - 9)}),
+            None,
+            None,
+            None,
+            Some(1),
+        );
+        let enforced = crate::mcp::tools::enforce_response_size(over);
+        assert_eq!(enforced.audit_outcome(), McpActivityOutcome::Error);
+        assert_eq!(enforced.result().is_error, Some(true));
+        let kept = crate::mcp::tools::enforce_response_size(at);
+        assert_ne!(kept.result().is_error, Some(true));
+
+        // Access-level gate helper: read tools pass at every level.
+        let fixture = fixture(None, McpAccessLevel::ReadOnly);
+        assert!(fixture
+            .context
+            .require_access(McpAccessLevel::ReadOnly)
+            .is_ok());
+        assert!(fixture
+            .context
+            .require_access(McpAccessLevel::ReadOrganize)
+            .is_err());
     }
 }

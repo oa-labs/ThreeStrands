@@ -342,6 +342,27 @@ impl Database {
         })
     }
 
+    /// The cached labels for one account, sorted by name. The Tauri
+    /// `list_labels` command writes this cache through after a successful
+    /// provider listing; the MCP `list_labels` tool reads only the cache,
+    /// so a closed-world read tool never reaches the provider.
+    pub fn cached_account_labels(&self, account_id: &str) -> DbResult<Vec<crate::models::Label>> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT label_id, name, kind FROM account_labels
+                 WHERE account_id = ?1 ORDER BY name ASC, label_id ASC",
+            )?;
+            let rows = statement.query_map([account_id], |row| {
+                Ok(crate::models::Label {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    kind: row.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     fn record_mcp_activity_at(
         &self,
         entry: &McpActivityEntry,
