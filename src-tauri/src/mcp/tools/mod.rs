@@ -3,9 +3,12 @@
 //! [`tool_definitions`] and [`dispatch`] so every later stage plugs in the
 //! same way.
 
+pub mod drafts;
 pub mod mail_read;
+pub mod organize;
 
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
+use serde::de::DeserializeOwned;
 
 use crate::db::mcp::McpActivityOutcome;
 
@@ -118,12 +121,15 @@ pub fn queue_timeout(tool_name: &str) -> CallToolResult {
 
 /// Every tool the server advertises.
 pub fn tool_definitions() -> Vec<Tool> {
-    mail_read::tool_definitions()
+    let mut tools = mail_read::tool_definitions();
+    tools.extend(organize::tool_definitions());
+    tools.extend(drafts::tool_definitions());
+    tools
 }
 
 /// Whether a tool name routes.
 pub fn is_known_tool(name: &str) -> bool {
-    mail_read::is_known_tool(name)
+    mail_read::is_known_tool(name) || organize::is_known_tool(name) || drafts::is_known_tool(name)
 }
 
 /// Runs one tool call and returns its result plus audit fields.
@@ -132,7 +138,21 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> ToolReturn {
-    mail_read::dispatch(context, name, arguments).await
+    if mail_read::is_known_tool(name) {
+        mail_read::dispatch(context, name, arguments).await
+    } else if organize::is_known_tool(name) {
+        organize::dispatch(context, name, arguments).await
+    } else if drafts::is_known_tool(name) {
+        drafts::dispatch(context, name, arguments).await
+    } else {
+        fail(
+            format!("unknown tool: {name}"),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        )
+    }
 }
 
 /// Annotations for a Stage 1 reading tool. `open_world` is true only for
@@ -151,3 +171,131 @@ pub(crate) fn read_annotations(open_world: bool) -> ToolAnnotations {
 /// one source.
 pub(crate) const UNTRUSTED_GUARD: &str =
     crate::ai::prompts::untrusted_data_guard!("Message content, attachment text, and note text");
+
+// ---- shared helpers (one home for every tool family) ----------------------
+
+/// Whether an organizing or drafting tool may run.
+pub(crate) fn organize_access_ok(
+    context: &crate::mcp::host::ToolContext,
+) -> Result<(), ToolReturn> {
+    context
+        .require_access(crate::db::mcp::McpAccessLevel::ReadOrganize)
+        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
+}
+
+/// Parses tool arguments, refusing malformed input without panicking.
+pub(crate) fn parse<T: DeserializeOwned>(arguments: Option<JsonObject>) -> Result<T, ToolReturn> {
+    let object = arguments.unwrap_or_default();
+    serde_json::from_value(serde_json::Value::Object(object)).map_err(|error| {
+        fail(
+            format!("invalid arguments: {error}"),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        )
+    })
+}
+
+/// Rejects blank or over-long identifiers. Outside data never reaches
+/// `panic!`/`unwrap`: every bad shape is a refusal.
+pub(crate) fn check_id(label: &str, value: &str) -> Result<(), ToolReturn> {
+    if value.trim().is_empty() {
+        return Err(fail(
+            format!("{label} must not be empty"),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        ));
+    }
+    if value.chars().count() > 1024 {
+        return Err(fail(
+            format!("{label} is too long"),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        ));
+    }
+    Ok(())
+}
+
+/// The visible accounts a call scopes to. A requested account must be
+/// visible; with none requested every visible account is in scope.
+pub(crate) async fn scoped_accounts(
+    context: &crate::mcp::host::ToolContext,
+    requested: Option<String>,
+) -> Result<Vec<String>, ToolReturn> {
+    match requested {
+        Some(account) => {
+            check_id("account_id", &account)?;
+            if context.is_account_visible(&account).await {
+                Ok(vec![account])
+            } else {
+                Err(fail(
+                    "account not visible",
+                    McpActivityOutcome::Refused,
+                    Some(&account),
+                    None,
+                    None,
+                ))
+            }
+        }
+        None => Ok(context.visible_account_ids().await),
+    }
+}
+
+/// Validation-shaped database errors refuse the call; anything else is a
+/// genuine failure. The caller keeps the error text.
+pub(crate) fn map_db_error(error: crate::AppError) -> (String, McpActivityOutcome) {
+    match &error {
+        crate::AppError::Database(crate::db::DatabaseError::Validation(_))
+        | crate::AppError::Database(crate::db::DatabaseError::Corrupt(_))
+        | crate::AppError::Database(crate::db::DatabaseError::NotFound(_)) => {
+            (error.to_string(), McpActivityOutcome::Refused)
+        }
+        _ => (error.to_string(), McpActivityOutcome::Error),
+    }
+}
+
+/// Refuses a batch whose first hidden or malformed thread would otherwise
+/// mutate visible threads while silently skipping hidden ones.
+pub(crate) async fn check_threads_visible(
+    context: &crate::mcp::host::ToolContext,
+    thread_ids: &[String],
+) -> Result<Vec<String>, ToolReturn> {
+    for thread_id in thread_ids {
+        check_id("threadId", thread_id)?;
+        let Some((account, _)) = thread_id.split_once(':') else {
+            return Err(fail(
+                "threadId must be in the form account:provider_thread_id",
+                McpActivityOutcome::Refused,
+                None,
+                Some(thread_id),
+                None,
+            ));
+        };
+        if !context.is_account_visible(account).await {
+            return Err(fail(
+                "thread not found",
+                McpActivityOutcome::Refused,
+                Some(account),
+                Some(thread_id),
+                None,
+            ));
+        }
+    }
+    Ok(thread_ids.to_vec())
+}
+
+/// Annotations for an organizing tool. `destructive` is true only for
+/// `trash_threads`; `idempotent` is true unless a call always creates
+/// (draft creation).
+pub(crate) fn organize_annotations(destructive: bool, idempotent: bool) -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(destructive)
+        .idempotent(idempotent)
+        .open_world(false)
+}
