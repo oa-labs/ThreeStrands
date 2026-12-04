@@ -35,7 +35,9 @@ export type RecordingController = {
   reviewTarget: MeetingRecording | null;
   start(request: RecordingStartRequest): Promise<void>;
   startAdHoc(): Promise<void>;
-  stop(): Promise<void>;
+  stop(options?: { inlineError?: boolean }): Promise<void>;
+  stopError: string | null;
+  stopping: boolean;
   pause(): Promise<void>;
   resume(): Promise<void>;
   openReview(recording: MeetingRecording): void;
@@ -51,6 +53,7 @@ export type RecordingController = {
 export const UNSUPPORTED_RECORDING: RecordingController = {
   capabilities: null, supported: false, enabled: false, status: IDLE_RECORDING_STATUS, transcriptionModel: null, usingSpeechAnalyzer: false, recordingsVersion: 0,
   consentPending: false, quitRequested: false, reviewTarget: null,
+  stopError: null, stopping: false,
   start: async () => {}, startAdHoc: async () => {}, stop: async () => {}, pause: async () => {}, resume: async () => {},
   openReview: () => {}, openLatestReview: async () => {}, closeReview: () => {},
   acceptConsent: async () => {}, cancelConsent: () => {}, confirmQuit: async () => {}, cancelQuit: () => {},
@@ -77,6 +80,9 @@ export function useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }:
   const [reviewTarget, setReviewTarget] = useState<MeetingRecording | null>(null);
   const previousState = useRef<RecordingStatus["state"]>("idle");
   const starting = useRef(false);
+  const stoppingRef = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  const [failedStop, setFailedStop] = useState<{ recordingId: string | null; message: string } | null>(null);
   const autoSummarized = useRef(new Set<string>());
   const supported = capabilities?.supported === true;
 
@@ -147,7 +153,25 @@ export function useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }:
   const command = useCallback(async (run: () => Promise<RecordingStatus>) => {
     try { applyStatus(await run()); } catch (reason) { onNotice({ message: errorMessage(reason) }); }
   }, [applyStatus, onNotice]);
-  const stop = useCallback(() => command(() => mailClient.stopRecording()), [command]);
+  const stop = useCallback(async ({ inlineError = false } = {}) => {
+    if (stoppingRef.current) return;
+    stoppingRef.current = true;
+    setStopping(true);
+    setFailedStop(null);
+    try {
+      applyStatus(await mailClient.stopRecording());
+    } catch (reason) {
+      const message = errorMessage(reason);
+      if (inlineError && previousState.current !== "idle") {
+        setFailedStop({ recordingId: status.recordingId, message });
+      } else {
+        onNotice({ message });
+      }
+    } finally {
+      stoppingRef.current = false;
+      setStopping(false);
+    }
+  }, [applyStatus, onNotice, status.recordingId]);
   const pause = useCallback(() => command(() => mailClient.pauseRecording()), [command]);
   const resume = useCallback(() => command(() => mailClient.resumeRecording()), [command]);
 
@@ -240,9 +264,11 @@ export function useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }:
   const usingSpeechAnalyzer = capabilities?.speechAnalyzer === true && settings?.transcriptionEngine !== "whisper";
   const models = useTranscriptionModels(supported);
   const transcriptionModel = models?.find((model) => model.model === (settings?.transcriptionModel ?? "fast")) ?? null;
+  const stopError = status.state !== "idle" && failedStop?.recordingId === status.recordingId
+    ? failedStop.message : null;
   return useMemo(() => ({
     capabilities, supported, enabled, status, transcriptionModel, usingSpeechAnalyzer, recordingsVersion,
     consentPending: pending !== null, quitRequested, reviewTarget,
-    start, startAdHoc, stop, pause, resume, openReview, openLatestReview, closeReview, acceptConsent, cancelConsent, confirmQuit, cancelQuit,
-  }), [capabilities, supported, enabled, status, transcriptionModel, usingSpeechAnalyzer, recordingsVersion, pending, quitRequested, reviewTarget, start, startAdHoc, stop, pause, resume, openReview, openLatestReview, closeReview, acceptConsent, cancelConsent, confirmQuit, cancelQuit]);
+    start, startAdHoc, stop, stopError, stopping, pause, resume, openReview, openLatestReview, closeReview, acceptConsent, cancelConsent, confirmQuit, cancelQuit,
+  }), [capabilities, supported, enabled, status, transcriptionModel, usingSpeechAnalyzer, recordingsVersion, pending, quitRequested, reviewTarget, start, startAdHoc, stop, stopError, stopping, pause, resume, openReview, openLatestReview, closeReview, acceptConsent, cancelConsent, confirmQuit, cancelQuit]);
 }

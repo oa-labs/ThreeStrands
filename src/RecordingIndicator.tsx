@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HoverTooltip } from "./AppChrome";
 import { mailClient } from "./data/client";
 import type { RecordingStatus } from "./domain";
+import { useTopModal } from "./modalStack";
 import { ICON_SIZE } from "./iconSizes";
 import { formatElapsed } from "./recordingPolicy";
 import { useEscapeDismiss } from "./useEscapeDismiss";
@@ -46,6 +47,8 @@ export function RecordingIndicator({
 }) {
   const elapsed = useRecordingElapsed(status);
   const [open, setOpen] = useState(false);
+  const modalOpen = useTopModal() !== undefined;
+  const popoverOpen = open && !modalOpen;
   const anchorRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const prevAttentionKey = useRef("");
@@ -70,19 +73,19 @@ export function RecordingIndicator({
   }, [active, attentionKey]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!popoverOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
       if (anchorRef.current?.contains(event.target as Node)) return;
       setOpen(false);
     };
     document.addEventListener("mousedown", handlePointerDown);
     return () => document.removeEventListener("mousedown", handlePointerDown);
-  }, [open]);
+  }, [popoverOpen]);
 
   useEscapeDismiss(() => {
     setOpen(false);
     triggerRef.current?.focus();
-  }, open && active);
+  }, popoverOpen && active);
 
   if (!active) return null;
 
@@ -99,7 +102,7 @@ export function RecordingIndicator({
   return (
     <div
       ref={anchorRef}
-      className={`recording-indicator-anchor${open ? " open" : ""}`}
+      className={`recording-indicator-anchor${popoverOpen ? " open" : ""}`}
       role="group"
       aria-label="Recording"
     >
@@ -107,10 +110,10 @@ export function RecordingIndicator({
         <button
           ref={triggerRef}
           type="button"
-          className={`nav-button recording-indicator-trigger${paused ? " paused" : ""}${hasAttention ? " attention" : ""}${open ? " active" : ""}`}
+          className={`nav-button recording-indicator-trigger${paused ? " paused" : ""}${hasAttention ? " attention" : ""}${popoverOpen ? " active" : ""}`}
           aria-label={triggerLabel}
           aria-haspopup="dialog"
-          aria-expanded={open}
+          aria-expanded={popoverOpen}
           onClick={() => setOpen((current) => !current)}
         >
           {paused
@@ -119,7 +122,7 @@ export function RecordingIndicator({
           {hasAttention ? <span className="recording-indicator-alert-dot" aria-hidden="true" /> : null}
         </button>
       </HoverTooltip>
-      {open ? (
+      {popoverOpen ? (
         <div className="recording-popover" role="region" aria-label="Recording Controls">
           <div className="recording-popover-header">
             <span className={`recording-indicator-dot${paused ? " paused" : ""}`} aria-hidden="true" />

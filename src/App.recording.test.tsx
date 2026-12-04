@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { clearScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
 import type { RecordingSettings } from "./domain";
 import type { RecordingEvents } from "./recordingEvents";
@@ -42,6 +43,7 @@ describe("App meeting recording wiring", () => {
   });
   afterEach(async () => {
     cleanup();
+    clearScheduleCache();
     vi.restoreAllMocks();
     await mailClient.stopRecording();
     await mailClient.setRecordingSettings(settings({ recordMeetings: false, consentAcknowledged: false }));
@@ -71,6 +73,72 @@ describe("App meeting recording wiring", () => {
 
     fireEvent.click(within(group).getByRole("button", { name: "Stop Recording" }));
     await waitFor(() => expect(screen.queryByRole("group", { name: "Recording" })).not.toBeInTheDocument());
+  });
+
+  it("keeps a New Event draft and allows retry when stopping from the reminder fails", async () => {
+    await mailClient.setRecordingSettings(settings());
+    const recording = await mailClient.startRecording({ eventRef: null, title: "Design review" });
+    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
+      { email: "calendar@example.com", connectedAt: "2026-10-01T00:00:00Z", status: "connected" },
+    ]);
+    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([
+      { id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true },
+    ]);
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    const create = vi.spyOn(mailClient, "createCalendarEvent").mockImplementation(async (request) => ({
+      id: "new-event", ...request, allDay: request.allDay ?? false,
+    }));
+    let rejectStop!: (reason: Error) => void;
+    const pendingStop = new Promise<never>((_, reject) => { rejectStop = reject; });
+    const stop = vi.spyOn(mailClient, "stopRecording").mockImplementationOnce(() => pendingStop);
+
+    render(<App />);
+    await screen.findByRole("group", { name: "Recording" });
+    fireEvent.keyDown(window, { key: "2" });
+    const week = await screen.findByRole("region", { name: "Calendar week" });
+    fireEvent.click(await within(week).findByRole("button", { name: "New Event…" }));
+    const dialog = await screen.findByRole("dialog", { name: "New Event" });
+    const editor = within(dialog);
+    const title = editor.getByLabelText("Title");
+    const description = editor.getByLabelText("Description");
+    const location = editor.getByLabelText("Location");
+    const invitee = editor.getByRole("textbox", { name: "Invite People" });
+    fireEvent.change(title, { target: { value: "Planning session" } });
+    fireEvent.change(location, { target: { value: "Room 3" } });
+    fireEvent.change(invitee, { target: { value: "guest@example.com" } });
+    fireEvent.keyDown(invitee, { key: "Enter" });
+    fireEvent.change(description, { target: { value: "Discuss the timeline." } });
+    description.focus();
+
+    await fire("recording-state", { ...recording, stillRecordingNudge: true });
+    expect(description).toHaveFocus();
+    expect(screen.queryByRole("region", { name: "Recording Controls", hidden: true })).not.toBeInTheDocument();
+    const stopAction = editor.getByRole("button", { name: "Stop Recording" });
+    fireEvent.mouseDown(stopAction);
+    fireEvent.click(stopAction);
+    const stopping = editor.getByRole("button", { name: "Stopping Recording…" });
+    expect(stopping).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(stopping);
+    expect(stop).toHaveBeenCalledOnce();
+
+    await act(async () => rejectStop(new Error("The recorder could not stop.")));
+    expect(editor.getByRole("alert")).toHaveTextContent("The recorder could not stop.");
+    expect(description).toHaveFocus();
+    expect(title).toHaveValue("Planning session");
+    fireEvent.click(editor.getByRole("button", { name: "Stop Recording" }));
+
+    await waitFor(() => expect(editor.queryByText("Still recording?")).not.toBeInTheDocument());
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(await mailClient.recordingStatus()).toHaveProperty("state", "idle");
+    expect(screen.getByRole("dialog", { name: "New Event" })).toBe(dialog);
+    expect(description).toHaveFocus();
+    fireEvent.click(editor.getByRole("button", { name: "Create event" }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Planning session",
+      location: "Room 3",
+      description: "Discuss the timeline.",
+      attendees: ["guest@example.com"],
+    })));
   });
 
   it("offers no recording commands while Record Meetings is off", async () => {

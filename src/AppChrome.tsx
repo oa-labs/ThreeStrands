@@ -1,5 +1,5 @@
 import { Check, ListFilter, Search, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   commandMatchesFilter,
@@ -9,6 +9,8 @@ import {
 } from "./commands";
 import { MESSAGE_FILTER_OPTIONS, type MessageFilterKind } from "./messageFilters";
 import { shortcutDisplaySteps, shortcutGroups } from "./shortcutCatalog";
+import { registerModal, useTopModal } from "./modalStack";
+import { RecordingStopReminder } from "./RecordingStopReminder";
 import { useEscapeDismiss } from "./useEscapeDismiss";
 import { ICON_SIZE } from "./iconSizes";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
@@ -256,11 +258,16 @@ export function Modal({
   shortcutScope?: "modal" | "palette";
   title: string;
 }) {
+  const modalId = useId();
+  const topModal = useTopModal();
   const backdropRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const dismiss = dismissible ? onClose : () => {};
   useEscapeDismiss(dismiss);
+  useLayoutEffect(() => {
+    if (backdropRef.current) return registerModal(backdropRef.current, modalId);
+  }, [modalId]);
 
   useEffect(() => {
     const backdrop = backdropRef.current;
@@ -286,7 +293,7 @@ export function Modal({
       : null;
     const focusTarget = initialFocusRef?.current
       ?? currentFocus
-      ?? dialogRef.current?.querySelector<HTMLElement>("[autofocus], [data-autofocus], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])")
+      ?? dialogRef.current?.querySelector<HTMLElement>("[autofocus], [data-autofocus], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled], [data-recording-reminder-action]), [href], [tabindex]:not([tabindex='-1'])")
       ?? dialogRef.current;
     focusTarget?.focus();
 
@@ -335,7 +342,11 @@ export function Modal({
         onMouseDown={(event) => event.stopPropagation()}
       >
         {beforeHeading}
-        <header><h2>{title}</h2>{dismissible ? <button className="btn-icon" aria-label="Close" onClick={onClose}><X size={ICON_SIZE.lg} /></button> : null}</header>
+        <header>
+          <h2>{title}</h2>
+          {dismissible ? <button className="btn-icon" aria-label="Close" onClick={onClose}><X size={ICON_SIZE.lg} /></button> : null}
+          {topModal === modalId ? <RecordingStopReminder /> : null}
+        </header>
         {children}
       </div>
     </div>,

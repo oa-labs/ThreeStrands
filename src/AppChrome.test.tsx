@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RecordingContext } from "./recordingContext";
+import { RecordingIndicator } from "./RecordingIndicator";
+import { recordingController } from "./test/recordingController";
 import type { CommandContext } from "./commands";
 import { ActionButton, CommandPalette, PALETTE_NOTE_LIMIT, FiltersButton, HoverTooltip, Modal, ShortcutHelp } from "./AppChrome";
 
@@ -230,6 +233,53 @@ describe("App chrome", () => {
     expect(screen.queryByRole("dialog", { name: "Editor" })).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
     expect(container).not.toHaveAttribute("aria-hidden");
+  });
+
+  it("moves the recording reminder between the sidebar and the topmost modal", () => {
+    const initial = recordingController();
+    const recording = recordingController({
+      status: { ...initial.status, state: "recording", recordingId: "rec-1", stillRecordingNudge: true },
+    });
+    function Harness() {
+      const [outerOpen, setOuterOpen] = useState(false);
+      const [innerOpen, setInnerOpen] = useState(false);
+      return (
+        <RecordingContext.Provider value={recording}>
+          <RecordingIndicator status={recording.status} onStop={() => void recording.stop()} />
+          <button type="button" onClick={() => setOuterOpen(true)}>Open outer</button>
+          {outerOpen ? (
+            <Modal title="Outer" onClose={() => setOuterOpen(false)}>
+              <button type="button" onClick={() => setInnerOpen(true)}>Open inner</button>
+            </Modal>
+          ) : null}
+          {innerOpen ? (
+            <Modal title="Inner" dismissible={false} onClose={() => {}}>
+              <button type="button" onClick={() => setInnerOpen(false)}>Done</button>
+            </Modal>
+          ) : null}
+        </RecordingContext.Provider>
+      );
+    }
+    render(<Harness />);
+    const controls = screen.getByRole("region", { name: "Recording Controls" });
+    expect(within(controls).getByRole("button", { name: "Stop Recording" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open outer" }));
+    const outer = screen.getByRole("dialog", { name: "Outer" });
+    expect(controls).not.toBeInTheDocument();
+    expect(within(outer).getByRole("button", { name: "Stop Recording" })).toBeInTheDocument();
+
+    fireEvent.click(within(outer).getByRole("button", { name: "Open inner" }));
+    const inner = screen.getByRole("dialog", { name: "Inner" });
+    expect(within(outer).queryByText("Still recording?")).not.toBeInTheDocument();
+    expect(within(inner).getByRole("button", { name: "Done" })).toHaveFocus();
+    expect(within(inner).getByRole("button", { name: "Stop Recording" })).toBeInTheDocument();
+
+    fireEvent.click(within(inner).getByRole("button", { name: "Done" }));
+    expect(within(outer).getByRole("button", { name: "Stop Recording" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Recording Controls" })).toBeInTheDocument();
   });
 
   it("keeps a non-dismissible modal open and stops Escape reaching the modal underneath", () => {
