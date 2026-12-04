@@ -217,25 +217,8 @@ pub(crate) fn parse<T: DeserializeOwned>(arguments: Option<JsonObject>) -> Resul
 /// Rejects blank or over-long identifiers. Outside data never reaches
 /// `panic!`/`unwrap`: every bad shape is a refusal.
 pub(crate) fn check_id(label: &str, value: &str) -> Result<(), ToolReturn> {
-    if value.trim().is_empty() {
-        return Err(fail(
-            format!("{label} must not be empty"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ));
-    }
-    if value.chars().count() > 1024 {
-        return Err(fail(
-            format!("{label} is too long"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ));
-    }
-    Ok(())
+    crate::mcp::policy::check_id_text(label, value)
+        .map_err(|message| fail(message, McpActivityOutcome::Refused, None, None, None))
 }
 
 /// The visible accounts a call scopes to. A requested account must be

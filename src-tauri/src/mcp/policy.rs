@@ -48,6 +48,20 @@ pub const MAX_APPROVAL_TEXT_CHARS: usize = 4_000;
 /// decides, so without a bound a client could pile up sheets by
 /// reconnecting under new names or by requesting many sends.
 pub const MAX_PENDING_APPROVALS: usize = 16;
+/// Longest thread, message, draft, label, event, or other id a client
+/// may pass to a tool or prompt.
+pub const MAX_ID_CHARS: usize = 1024;
+
+/// Refuses an id that is blank or longer than [`MAX_ID_CHARS`].
+pub fn check_id_text(label: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("{label} must not be empty"));
+    }
+    if value.chars().count() > MAX_ID_CHARS {
+        return Err(format!("{label} is too long"));
+    }
+    Ok(())
+}
 /// Finished send approvals kept for `get_send_status`; the oldest is
 /// dropped past this.
 pub const MAX_SEND_COMPLETIONS: usize = 256;
@@ -304,6 +318,14 @@ mod tests {
         assert_eq!(MAX_APPROVAL_TEXT_CHARS, 4_000);
         assert_eq!(MAX_PENDING_APPROVALS, 16);
         assert_eq!(MAX_SEND_COMPLETIONS, 256);
+    }
+
+    #[test]
+    fn ids_are_non_blank_and_bounded() {
+        assert!(check_id_text("id", &"x".repeat(MAX_ID_CHARS - 1)).is_ok());
+        assert!(check_id_text("id", &"x".repeat(MAX_ID_CHARS)).is_ok());
+        assert!(check_id_text("id", &"x".repeat(MAX_ID_CHARS + 1)).is_err());
+        assert!(check_id_text("id", "  ").is_err());
     }
 
     #[test]

@@ -59,8 +59,8 @@ pub fn get_prompt(
                 .as_ref()
                 .and_then(|object| object.get("eventId"))
                 .and_then(|value| value.as_str())
-                .filter(|id| !id.trim().is_empty())
                 .ok_or_else(|| "prepare_meeting needs an eventId argument".to_string())?;
+            crate::mcp::policy::check_id_text("eventId", event_id)?;
             prepare_meeting_text(event_id)
         }
         other => return Err(format!("unknown prompt: {other}")),
@@ -188,5 +188,10 @@ mod tests {
         assert!(get_prompt(PREPARE_MEETING, Some(serde_json::Map::new())).is_err());
         let empty = serde_json::Map::from_iter([("eventId".to_string(), serde_json::json!("   "))]);
         assert!(get_prompt(PREPARE_MEETING, Some(empty)).is_err());
+        let long = serde_json::Map::from_iter([(
+            "eventId".to_string(),
+            serde_json::json!("x".repeat(crate::mcp::policy::MAX_ID_CHARS + 1)),
+        )]);
+        assert!(get_prompt(PREPARE_MEETING, Some(long)).is_err());
     }
 }
