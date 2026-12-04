@@ -27,13 +27,13 @@ Aliases are refreshed independently on each computer. The verified sending-addre
 
 ## IMAP Sending Addresses {#imap-sending-addresses}
 
-Under **Settings → Mail Accounts**, open **More actions (`⋯`) → Sending Addresses…** to add any additional addresses your mail server lets you send from. Choose the **Default From address** for new messages and optionally set a **Reply-To** for each address. A reply uses a matching sending address from the original message when one is available. The default applies when there is no match. Inline controls on the account card also let you choose **Save sent messages** and open **Server → Edit server settings…** to update credentials or ports.
+Under **Settings → Mail Accounts**, open **More actions (`⋯`) → Sending Addresses…** to add any additional addresses your mail server lets you send from. Choose the **Default From address** for new messages and optionally set a **Reply-To** for each address. A reply uses a matching sending address from the original message when one is available. The default applies when there is no match. Expand **Advanced settings** on the account card to choose **Save sent messages** or use **Edit server settings…** to update credentials or ports.
 
 If a connection drops during a send, **Check Sent Mail** can confirm submission when your mail server saves its own copy and ThreeStrands finds a unique match. A missing copy leaves delivery uncertain.
 
 ## Switch and Recognize Accounts {#switch-and-recognize-accounts}
 
-In **Settings → Mail Accounts**, set an **Account Nickname**, **Sender Name**, and avatar color, or open **More actions (`⋯`)** for **Edit…**, **Aliases…**, **Sending Addresses…**, **Reconnect**, **Repair Gmail Threading** (on Gmail accounts when threads appear split), **Switch to Gmail via IMAP…**, **IMAP Editing Device…**, and **Disconnect…**. Drag accounts to reorder them. Choosing an account in the sidebar switches to that account while keeping your current view open (click the selected account again to open Mail); the combined view shows all accounts. <kbd>⌘/Ctrl + 1</kbd> through <kbd>⌘/Ctrl + 9</kbd> follow this order, and <kbd>⌘/Ctrl + 0</kbd> shows all accounts.
+In **Settings → Mail Accounts**, set an **Account Nickname**, **Sender Name**, and avatar color, or open **More actions (`⋯`)** for **Edit…**, **Aliases…**, **Sending Addresses…**, **Repair Gmail Threading** (on Gmail accounts when threads appear split), **Switch to Gmail via IMAP…**, **IMAP Editing Device…**, and **Disconnect…**. Use the **Reorder accounts** arrows to move an account up or down. Choosing an account in the sidebar switches to that account while keeping your current view open (click the selected account again to open Mail); the combined view shows all accounts. <kbd>⌘/Ctrl + 1</kbd> through <kbd>⌘/Ctrl + 9</kbd> follow this order, and <kbd>⌘/Ctrl + 0</kbd> shows all accounts.
 
 ## Organizations {#organizations}
 
@@ -43,7 +43,7 @@ Use **Choose Logo…** to upload a PNG up to 128 KB and 512 × 512 pixels. The o
 
 ## Reconnect an Account {#reconnect-an-account}
 
-If an account needs attention, open **Settings → Mail Accounts** and click **Reconnect**. For Workspace Gmail, sign in with the mailbox already connected here. For Gmail with an app password or another IMAP account, review the password and server settings. You can also change an IMAP password under **Server → Edit server settings…**. After reconnecting, review missed scheduled sends in **Outbox** and check Sent before retrying an uncertain delivery.
+If an account needs attention, open **Settings → Mail Accounts** and click **Reconnect**. For Workspace Gmail, sign in with the mailbox already connected here. For Gmail with an app password or another IMAP account, review the password and server settings. You can also change an IMAP password under **Advanced settings → Edit server settings…**. After reconnecting, review missed scheduled sends in **Outbox** and check Sent before retrying an uncertain delivery.
 
 ### Change a Gmail OAuth client {#change-a-gmail-oauth-client}
 

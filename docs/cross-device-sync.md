@@ -259,7 +259,7 @@ their objects from the connectors.
 
 ## Account removal
 
-Open **Disconnect…** on an account to choose:
+Open **More actions (⋯) → Disconnect…** on a mail account to choose:
 
 - **Disconnect this device** removes the account's local data and credentials from
   this device only. While this device is in a sync group, the account stays in

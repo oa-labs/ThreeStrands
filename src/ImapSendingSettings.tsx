@@ -233,6 +233,16 @@ export function ImapSendingSettings({ account }: { account: string }) {
           description="ThreeStrands saves a copy when your server doesn't."
           onSelect={() => setServerSavesSent(false)}
         />
+        {automatic ? (
+          <div className="imap-sent-copy-status">
+            <p className="settings-hint" role="status">{detectionStatus(options.sentCopyDetected)}</p>
+            {options.sentCopyDetected !== null && (
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={resetDetection}>
+                {pending === "resetDetection" ? "Resetting…" : "Re-check on next send"}
+              </button>
+            )}
+          </div>
+        ) : null}
         <SentCopyOption
           name={`sent-copy-${account}`}
           checked={!automatic}
@@ -241,16 +251,7 @@ export function ImapSendingSettings({ account }: { account: string }) {
           description="Choose this if your server saves sent messages. Otherwise, sent messages won't appear in your Sent folder."
           onSelect={() => setServerSavesSent(true)}
         />
-        {automatic ? (
-          <div className="imap-sent-copy-status">
-            <p className="settings-hint" role="status">{detectionStatus(options.sentCopyDetected)}</p>
-            {options.sentCopyDetected !== null && (
-              <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={resetDetection}>
-                {pending === "resetDetection" ? "Resetting…" : "Re-check on next send"}
-              </button>
-            )}
-          </div>
-        ) : sentModeSaved && <p className="settings-hint" role="status">Sent settings saved.</p>}
+        {!automatic && sentModeSaved && <p className="settings-hint" role="status">Sent settings saved.</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
       </fieldset>
     </div>
@@ -259,7 +260,7 @@ export function ImapSendingSettings({ account }: { account: string }) {
 
 /** What Automatic mode has learned about the server, in plain words. */
 function detectionStatus(detected: boolean | null): string {
-  if (detected === null) return "ThreeStrands will check on your next send.";
+  if (detected === null) return "ThreeStrands will check the next time you send a message.";
   return detected
     ? "Your mail server saves a copy in Sent."
     : "ThreeStrands saves a copy in Sent.";

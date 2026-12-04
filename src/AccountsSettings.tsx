@@ -78,6 +78,8 @@ export function AccountsSettings({
   const restoreAddFocus = useRef(false);
   const [imapSaved, setImapSaved] = useState(false);
   const [confirmEmail, setConfirmEmail] = useState<string | null>(null);
+  const disconnectTrigger = useRef<HTMLElement | null>(null);
+  const [advancedAccounts, setAdvancedAccounts] = useState<string[]>([]);
   const [sendingAddressesEmail, setSendingAddressesEmail] = useState<string | null>(null);
   const [editingDeviceEmail, setEditingDeviceEmail] = useState<string | null>(null);
   const [syncEnabled, setSyncEnabled] = useState(false);
@@ -272,6 +274,18 @@ export function AccountsSettings({
                 },
               );
             }
+            actions.push({
+              label: "Disconnect…",
+              disabled: busyEmail !== null || switchingEmail === account.email,
+              onSelect: () => {
+                disconnectTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                setConfirmEmail(account.email);
+              },
+            });
+            const advancedOpen = advancedAccounts.includes(account.email);
+            const advancedId = `${accountSetupId}-advanced-${index}`;
+            const canManageFolders = onManageFolders && account.onThisDevice && account.provider === "imap" &&
+              labelCapabilities(account.labelModel).canManageFolders;
             return (
             <li className="account-card" key={account.email}>
               <div className="account-card-row">
@@ -301,7 +315,10 @@ export function AccountsSettings({
                     type="button"
                     className="btn btn-sm btn-primary account-reconnect"
                     disabled={busyEmail !== null}
-                    onClick={() => setImapReconnect((current) => ({ email: account.email, request: (current?.request ?? 0) + 1 }))}
+                    onClick={() => {
+                      if (!advancedOpen) setAdvancedAccounts([...advancedAccounts, account.email]);
+                      setImapReconnect((current) => ({ email: account.email, request: (current?.request ?? 0) + 1 }));
+                    }}
                   >
                     Reconnect
                   </button>
@@ -354,9 +371,10 @@ export function AccountsSettings({
                   }
                 />
               </div>
-              <div className="account-card-footer">
+              {(accounts.length > 1 || canManageFolders) && <div className="account-card-footer">
                 {accounts.length > 1 ? (
-                  <span className="account-reorder" role="group" aria-label={`Order for ${account.email}`}>
+                  <span className="account-reorder" role="group" aria-label={`Reorder accounts for ${account.email}`}>
+                    <span className="account-reorder-label">Reorder accounts</span>
                     <button className="btn-icon btn-icon-sm"
                       type="button"
                       title="Move up"
@@ -377,36 +395,17 @@ export function AccountsSettings({
                     </button>
                   </span>
                 ) : null}
-                {onManageFolders && account.onThisDevice && account.provider === "imap" &&
-                  labelCapabilities(account.labelModel).canManageFolders ? (
+                {canManageFolders && (
                   <button type="button" className="btn btn-sm" disabled={busyEmail !== null}
                     onClick={() => onManageFolders(account.email)}>Manage Folders…</button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-sm btn-danger account-disconnect"
-                  disabled={busyEmail !== null || switchingEmail === account.email}
-                  aria-expanded={confirmEmail === account.email}
-                  onClick={() => setConfirmEmail(account.email)}
-                >
-                  Disconnect…
-                </button>
-              </div>
-              {account.provider === "imap" ? <ImapSendingSettings account={account.email} /> : null}
+                )}
+              </div>}
               {account.provider === "imap" && sendingAddressesEmail === account.email && (
                 <ImapSendingAddressesDialog account={account.email} onClose={() => setSendingAddressesEmail(null)} />
               )}
               {account.provider === "gmail" && sendingAddressesEmail === account.email && (
                 <GmailSendingSettings account={account.email} onClose={() => setSendingAddressesEmail(null)} />
               )}
-              {account.provider === "imap" ? (
-                <ImapServerSettings
-                  account={account.email}
-                  needsReconnect={account.status === "needs_reauth"}
-                  reconnectRequest={imapReconnect?.email === account.email ? imapReconnect.request : 0}
-                  onConnected={() => onImapConnected?.()}
-                />
-              ) : null}
               {switchingEmail === account.email && <SwitchGmailToImap
                 email={account.email}
                 onCancel={() => setSwitchingEmail(null)}
@@ -448,7 +447,10 @@ export function AccountsSettings({
                   kind="mail"
                   email={account.email}
                   disabled={busyEmail !== null}
-                  onCancel={() => setConfirmEmail(null)}
+                  onCancel={() => {
+                    setConfirmEmail(null);
+                    disconnectTrigger.current?.focus();
+                  }}
                   onDisconnect={() => {
                     runFor(account.email, () => onRemove(account.email));
                     setConfirmEmail(null);
@@ -459,6 +461,36 @@ export function AccountsSettings({
                   }}
                 />
               ) : null}
+              {account.provider === "imap" && (
+                <div className="account-advanced">
+                  <button
+                    type="button"
+                    className="account-advanced-toggle"
+                    aria-label="Advanced settings"
+                    aria-expanded={advancedOpen}
+                    aria-controls={advancedId}
+                    aria-describedby={`${advancedId}-hint`}
+                    onClick={() => setAdvancedAccounts(advancedOpen
+                      ? advancedAccounts.filter((email) => email !== account.email)
+                      : [...advancedAccounts, account.email])}
+                  >
+                    <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
+                    <span>
+                      <strong>Advanced settings</strong>
+                      <small id={`${advancedId}-hint`}>Sent folder and server settings</small>
+                    </span>
+                  </button>
+                  <div id={advancedId} className="account-advanced-body" hidden={!advancedOpen}>
+                    <ImapSendingSettings account={account.email} />
+                    <ImapServerSettings
+                      account={account.email}
+                      needsReconnect={account.status === "needs_reauth"}
+                      reconnectRequest={imapReconnect?.email === account.email ? imapReconnect.request : 0}
+                      onConnected={() => onImapConnected?.()}
+                    />
+                  </div>
+                </div>
+              )}
             </li>
             );
           })}
