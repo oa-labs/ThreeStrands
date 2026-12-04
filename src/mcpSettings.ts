@@ -205,3 +205,63 @@ export const ACCESS_LEVELS: Array<{ value: McpAccessLevel; label: string; descri
 export function accessLevelLabel(level: McpAccessLevel): string {
   return ACCESS_LEVELS.find((item) => item.value === level)?.label ?? level;
 }
+
+export type McpApprovalKind = "new_client" | "send" | "calendar_invitation";
+
+export type McpApprovalDecision = "approved" | "declined";
+
+export type McpApprovalRequest = {
+  id: string;
+  kind: McpApprovalKind;
+  clientName: string;
+  clientVersion: string;
+  sessionId: string;
+  toolName: string | null;
+  title: string;
+  description: string;
+  createdAt: string;
+  /** Kind-specific details the sheet renders (e.g. `new_client` access level and accounts). */
+  metadata: Record<string, unknown> | null;
+};
+
+/** Emitted by the native layer when an MCP approval is raised; the sheet drains pending approvals on mount too. */
+export const MCP_APPROVAL_REQUESTED_EVENT = "mcp-approval-requested";
+
+function isApprovalShape(value: unknown): value is McpApprovalRequest {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.id === "string" &&
+    record.id.length > 0 &&
+    (record.kind === "new_client" || record.kind === "send" || record.kind === "calendar_invitation") &&
+    typeof record.clientName === "string" &&
+    typeof record.title === "string"
+  );
+}
+
+function normApproval(value: McpApprovalRequest): McpApprovalRequest {
+  const metadata = value.metadata as Record<string, unknown> | null;
+  return {
+    id: value.id,
+    kind: value.kind,
+    clientName: value.clientName,
+    clientVersion: typeof value.clientVersion === "string" ? value.clientVersion : "",
+    sessionId: typeof value.sessionId === "string" ? value.sessionId : "",
+    toolName: typeof value.toolName === "string" ? value.toolName : null,
+    title: value.title,
+    description: typeof value.description === "string" ? value.description : "",
+    createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
+    metadata: typeof metadata === "object" && metadata !== null ? metadata : null,
+  };
+}
+
+export async function mcpListPendingApprovals(): Promise<McpApprovalRequest[]> {
+  const value = await invoke<unknown>("mcp_list_pending_approvals");
+  if (!Array.isArray(value)) return [];
+  return (value as unknown[]).filter(isApprovalShape).map(normApproval);
+}
+
+export async function mcpResolveApproval(id: string, decision: McpApprovalDecision): Promise<boolean> {
+  const value = await invoke<unknown>("mcp_resolve_approval", { id, decision });
+  return value === true;
+}

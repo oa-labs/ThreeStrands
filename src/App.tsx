@@ -6,6 +6,8 @@ import { snapshotMessageSelection } from "./messageSelection";
 import type { MessageQuote } from "./selectedMessageQuote";
 import { notesChanged, prepareNoteMutation } from "./noteMutations";
 import { MeetingNoteDialog } from "./MeetingNoteDialog";
+import { McpApprovalSheet } from "./McpApprovalSheet";
+import { useMcpApprovals } from "./useMcpApprovals";
 import { meetingDate, meetingEventReference, primaryMeetingNote } from "./meetingNoteEntry";
 import { preparationKey } from "./meetingPrep";
 import { MeetingPrepActions } from "./meetingPrepActions";
@@ -447,6 +449,7 @@ export function App() {
     else openTodayView();
   };
   const inboxAgents = useInboxAgents(activeAccountId, settingsOpen);
+  const mcpApprovals = useMcpApprovals();
   const resolveInboxProposal = inboxAgents.resolveProposal;
   const { openTaskThreadIds, taskRevision, setTaskRevision, refreshTaskIndicators } = useTaskIndicators(activeAccountId);
   const senderRuleCatalog = useSenderRules();
@@ -2674,6 +2677,12 @@ export function App() {
           {notice.undo ? <button className="btn-link" onClick={notice.undo}>Undo</button> : null}
           <button className="btn-icon btn-icon-sm" aria-label="Dismiss" onClick={() => setNotice(null)}><X size={ICON_SIZE.sm} /></button>
         </div>
+      ) : null}
+      {mcpApprovals.pending[0] ? (
+        <McpApprovalSheet
+          request={mcpApprovals.pending[0]}
+          onDecide={(decision) => mcpApprovals.decide(mcpApprovals.pending[0].id, decision)}
+        />
       ) : null}
       {snoozeTargets ? <SnoozeDialog
         count={snoozeTargets.length}

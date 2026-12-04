@@ -38,6 +38,12 @@ pub const ACTIVITY_MAX_ROWS: i64 = 5_000;
 /// Longest client name accepted; names are client input, kept from the
 /// settings list and the audit row.
 pub const MAX_CLIENT_NAME_CHARS: usize = 200;
+/// Longest approval id or session id accepted; ids are client or server
+/// tokens carried through Tauri commands and the audit row.
+pub const MAX_APPROVAL_ID_CHARS: usize = 128;
+/// Longest approval title, description, or detail text accepted; approvals
+/// are shown in the app, so the text must stay short enough to display.
+pub const MAX_APPROVAL_TEXT_CHARS: usize = 4_000;
 
 /// The page size for a search or list call: the default when the client
 /// asks for none, clamped between one and the maximum.
@@ -217,6 +223,12 @@ mod tests {
         assert!(launch_timed_out(LAUNCH_TIMEOUT));
         assert!(launch_timed_out(LAUNCH_TIMEOUT + Duration::from_secs(1)));
         assert_eq!(LAUNCH_TIMEOUT, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn approval_ids_and_text_stay_bounded() {
+        assert_eq!(MAX_APPROVAL_ID_CHARS, 128);
+        assert_eq!(MAX_APPROVAL_TEXT_CHARS, 4_000);
     }
 
     #[test]
