@@ -149,16 +149,30 @@ describe("EventRecordings", () => {
       row({ id: "g", state: "failed", audioDeleted: true }),
       row({ id: "p", state: "recorded" }),
       row({ id: "i", state: "interrupted" }),
+      row({ id: "deleted", state: "recorded", audioDeleted: true }),
     ]);
     renderSection();
     await screen.findByRole("region", { name: "Recording" });
     expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Show Transcript" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Retry Transcription" })).toHaveLength(1);
-    // DESIGN: 3 rows before Show more — initially 3 Delete buttons, then 5 after expanding.
+    // DESIGN: 3 rows before Show more.
     expect(screen.getAllByRole("button", { name: "Delete Recording" })).toHaveLength(3);
-    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
-    expect(screen.getAllByRole("button", { name: "Delete Recording" })).toHaveLength(5);
+    expect(screen.queryByRole("button", { name: "Transcribe Now" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 3 more" }));
+    expect(screen.getAllByRole("button", { name: "Delete Recording" })).toHaveLength(6);
+    expect(screen.getAllByRole("button", { name: "Transcribe Now" })).toHaveLength(2);
+  });
+
+  it("requests the saved recording and shows why it is still waiting", async () => {
+    const list = vi.spyOn(mailClient, "listRecordings").mockResolvedValue([row()]);
+    const transcribe = vi.spyOn(mailClient, "transcribeRecording").mockResolvedValue(undefined);
+    renderSection();
+    const action = await screen.findByRole("button", { name: "Transcribe Now" });
+    list.mockResolvedValue([row({ transcriptionWaitReason: "Waiting for available memory" })]);
+    fireEvent.click(action);
+    await waitFor(() => expect(transcribe).toHaveBeenCalledExactlyOnceWith("r1"));
+    expect(await screen.findByText("42 min · Waiting for available memory")).toBeInTheDocument();
   });
 
   it("opens review on the recording controller when Review is pressed", async () => {

@@ -22,7 +22,7 @@ use crate::recording::policy;
 use crate::recording::runtime::RecordingNotifier;
 use crate::recording::settings::{RecordingSettings, TrayNextMeetingTitle};
 use crate::recording::transcribe::models::TranscriptionModelStatus;
-use crate::recording::transcribe::scheduler::TrayTranscription;
+use crate::recording::transcribe::scheduler::{TrayTranscription, TrayTranscriptionQueue};
 use crate::recording::{RecordingPhase, RecordingStatus, TrackRunState};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -43,6 +43,7 @@ pub enum TrayCommand {
     Resume,
     Stop,
     Review(String),
+    Transcribe(String),
     Open,
     Settings,
     OpenSystemAudioSettings,
@@ -74,6 +75,7 @@ impl TrayCommand {
             Self::Resume => Cow::Borrowed("recording-tray-resume"),
             Self::Stop => Cow::Borrowed("recording-tray-stop"),
             Self::Review(id) => Cow::Owned(format!("recording-tray-review-{id}")),
+            Self::Transcribe(id) => Cow::Owned(format!("recording-tray-transcribe-{id}")),
             Self::Open => Cow::Borrowed("recording-tray-open"),
             Self::Settings => Cow::Borrowed("recording-tray-settings"),
             Self::OpenSystemAudioSettings => {
@@ -113,6 +115,9 @@ impl TrayCommand {
         }
         if let Some(recording_id) = id.strip_prefix("recording-tray-review-") {
             return (!recording_id.is_empty()).then(|| Self::Review(recording_id.to_owned()));
+        }
+        if let Some(recording_id) = id.strip_prefix("recording-tray-transcribe-") {
+            return (!recording_id.is_empty()).then(|| Self::Transcribe(recording_id.to_owned()));
         }
         match id {
             "recording-tray-start" => Some(Self::Start),
@@ -392,6 +397,7 @@ pub fn tray_menu<Tz: chrono::TimeZone>(
     status: &RecordingStatus,
     settings: &RecordingSettings,
     transcribing: Option<&TrayTranscription>,
+    queue: &TrayTranscriptionQueue,
     reviews: &[TrayReview],
     offers: &[TrayOffer],
     upcoming: &[TrayMeeting],
@@ -479,7 +485,7 @@ pub fn tray_menu<Tz: chrono::TimeZone>(
             }
         }
     }
-    if transcribing.is_some() || !reviews.is_empty() {
+    if transcribing.is_some() || !queue.recordings.is_empty() || !reviews.is_empty() {
         if !items.is_empty() {
             items.push(MenuItemModel::Separator);
         }
@@ -490,6 +496,17 @@ pub fn tray_menu<Tz: chrono::TimeZone>(
             short_title(&job.title),
             job.percent
         )));
+    }
+    if !queue.recordings.is_empty() {
+        items.push(MenuItemModel::Status(
+            queue.wait_reason.unwrap_or("Waiting to transcribe").into(),
+        ));
+        for target in &queue.recordings {
+            items.push(action(
+                TrayCommand::Transcribe(target.recording_id.clone()),
+                &format!("Transcribe Now · “{}”", short_title(&target.title)),
+            ));
+        }
     }
     for target in reviews {
         items.push(action(
@@ -533,12 +550,12 @@ fn status_line(items: &[MenuItemModel]) -> Option<&str> {
 
 /// The icon is shown while **Record Meetings** is on, while upcoming meetings
 /// are shown in the menu bar with at least one upcoming meeting, and while a
-/// recording or a transcription after Stop is in progress. Platforms without
+/// recording is active or a transcription after Stop is queued or in progress. Platforms without
 /// tray/recording support never show it.
 pub fn tray_visible(
     settings: &RecordingSettings,
     status: &RecordingStatus,
-    transcribing: bool,
+    has_transcription_work: bool,
     has_upcoming_meetings: bool,
     supported: bool,
 ) -> bool {
@@ -546,7 +563,7 @@ pub fn tray_visible(
         && (settings.record_meetings
             || (settings.show_upcoming_meetings_in_tray && has_upcoming_meetings)
             || status.state != RecordingPhase::Idle
-            || transcribing)
+            || has_transcription_work)
 }
 
 /// Whether **Start Recording** in the tray must bring the window forward:
@@ -771,6 +788,7 @@ struct TrayUpdate {
     status: RecordingStatus,
     settings: RecordingSettings,
     transcribing: Option<TrayTranscription>,
+    queue: TrayTranscriptionQueue,
     reviews: Vec<TrayReview>,
     offers: Vec<TrayOffer>,
     upcoming: Vec<TrayMeeting>,
@@ -903,6 +921,7 @@ impl RecordingNotifier for AppNotifier {
         status: &RecordingStatus,
         settings: &RecordingSettings,
         transcribing: Option<&TrayTranscription>,
+        queue: &TrayTranscriptionQueue,
         reviews: &[TrayReview],
         offers: &[TrayOffer],
         upcoming: &[TrayMeeting],
@@ -913,6 +932,7 @@ impl RecordingNotifier for AppNotifier {
             status: status.clone(),
             settings: settings.clone(),
             transcribing: transcribing.cloned(),
+            queue: queue.clone(),
             reviews: reviews.to_vec(),
             offers: offers.to_vec(),
             upcoming: upcoming.to_vec(),
@@ -1035,7 +1055,7 @@ impl TrayWorker {
         if !tray_visible(
             &update.settings,
             &update.status,
-            transcribing.is_some(),
+            transcribing.is_some() || !update.queue.recordings.is_empty(),
             !update.upcoming.is_empty(),
             update.supported,
         ) {
@@ -1056,6 +1076,7 @@ impl TrayWorker {
             &update.status,
             &update.settings,
             transcribing,
+            &update.queue,
             &update.reviews,
             &update.offers,
             &update.upcoming,
@@ -1212,6 +1233,7 @@ fn run_command(app: &tauri::AppHandle, command: TrayCommand) {
             request(TrayRequest::Start, None, None, None);
             Ok(())
         }
+        TrayCommand::Transcribe(ref recording_id) => runtime.transcribe_recording(recording_id),
         TrayCommand::Review(recording_id) => {
             crate::focus_main_window(app);
             request(TrayRequest::Review, Some(recording_id), None, None);
@@ -1253,6 +1275,27 @@ fn run_command(app: &tauri::AppHandle, command: TrayCommand) {
 
 #[cfg(test)]
 mod tests {
+    fn tray_menu<Tz: chrono::TimeZone>(
+        status: &RecordingStatus,
+        settings: &RecordingSettings,
+        transcribing: Option<&TrayTranscription>,
+        reviews: &[TrayReview],
+        offers: &[TrayOffer],
+        upcoming: &[TrayMeeting],
+        now: chrono::DateTime<Tz>,
+    ) -> Vec<MenuItemModel> {
+        super::tray_menu(
+            status,
+            settings,
+            transcribing,
+            &TrayTranscriptionQueue::default(),
+            reviews,
+            offers,
+            upcoming,
+            now,
+        )
+    }
+
     use super::*;
     use crate::recording::TrackStatus;
 
@@ -1789,6 +1832,39 @@ mod tests {
             Some(TrayCommand::Review("rec-9".into())),
         );
         assert_eq!(TrayCommand::from_id("recording-tray-review-"), None);
+    }
+
+    #[test]
+    fn queued_audio_has_a_wait_reason_and_a_recording_specific_transcribe_action() {
+        use crate::db::recordings::TrayWaitingRecording;
+
+        let queue = TrayTranscriptionQueue {
+            recordings: vec![
+                TrayWaitingRecording {
+                    recording_id: "first".into(),
+                    title: "Planning".into(),
+                },
+                TrayWaitingRecording {
+                    recording_id: "second".into(),
+                    title: "Design Review".into(),
+                },
+            ],
+            wait_reason: Some("Waiting for available memory"),
+        };
+        let menu = super::tray_menu(&idle(), &rec_on(), None, &queue, &[], &[], &[], fixed_now());
+        assert_eq!(status_lines(&menu), ["Waiting for available memory"]);
+        for (row, menu_index) in queue.recordings.iter().zip([3, 4]) {
+            let command = TrayCommand::Transcribe(row.recording_id.clone());
+            assert_eq!(
+                menu[menu_index],
+                action(
+                    command.clone(),
+                    &format!("Transcribe Now · “{}”", row.title)
+                )
+            );
+            assert_eq!(TrayCommand::from_id(command.id().as_ref()), Some(command));
+        }
+        assert_eq!(TrayCommand::from_id("recording-tray-transcribe-"), None);
     }
 
     #[test]

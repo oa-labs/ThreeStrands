@@ -80,7 +80,10 @@ export function recordingDetail(
   const parts: string[] = [];
   switch (recording.state) {
     case "recording": parts.push("Recording…"); break;
-    case "interrupted": parts.push("Interrupted", `${minutes} saved`); break;
+    case "interrupted":
+      parts.push("Interrupted", `${minutes} saved`);
+      if (recording.transcriptionWaitReason) parts.push(recording.transcriptionWaitReason);
+      break;
     case "failed": parts.push(failedWithoutAudio(recording) ? "Failed" : "Transcription failed"); break;
     case "transcribing": {
       const shown = percent ?? recording.transcriptionPercent;
@@ -89,7 +92,8 @@ export function recordingDetail(
     }
     case "transcribed": parts.push(minutes, "Transcribed"); break;
     case "recorded":
-      parts.push(minutes, !usingSpeechAnalyzer && model && model.state !== "ready" ? "Waiting for a transcription model" : "Waiting to transcribe");
+      parts.push(minutes, recording.transcriptionWaitReason
+        ?? (!usingSpeechAnalyzer && model && model.state !== "ready" ? "Waiting for a transcription model" : "Waiting to transcribe"));
       break;
   }
   const system = recording.tracks.find((track) => track.track === "system");
@@ -99,6 +103,9 @@ export function recordingDetail(
 
 /** Show Transcript is offered once there is a transcript. */
 export const canShowTranscript = (recording: MeetingRecording) => recording.state === "transcribed";
+
+export const canRequestTranscription = (recording: MeetingRecording) =>
+  !recording.audioDeleted && (recording.state === "recorded" || recording.state === "interrupted");
 
 /** Retry Transcription is offered for a failed recording whose audio still exists. */
 export const canRetryTranscription = (recording: MeetingRecording) => recording.state === "failed" && !failedWithoutAudio(recording);
