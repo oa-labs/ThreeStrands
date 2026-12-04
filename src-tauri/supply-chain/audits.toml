@@ -27,6 +27,24 @@ user-id = 1139 # Manish Goregaokar (Manishearth)
 start = "2021-02-19"
 end = "2027-11-24"
 
+[[trusted.jiff]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:BurntSushi/jiff"
+start = "2026-11-02"
+end = "2027-12-04"
+
+[[trusted.jiff-core]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:BurntSushi/jiff"
+start = "2026-11-02"
+end = "2027-12-04"
+
+[[trusted.jiff-static]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:BurntSushi/jiff"
+start = "2026-11-02"
+end = "2027-12-04"
+
 [[trusted.lazy_static]]
 criteria = "safe-to-deploy"
 user-id = 55123 # rust-lang-owner
@@ -49,6 +67,36 @@ end = "2027-11-28"
 criteria = "safe-to-deploy"
 user-id = 4556 # Dirkjan Ochtman (djc)
 start = "2024-03-28"
+end = "2027-12-04"
+
+[[trusted.rmcp]]
+criteria = "safe-to-deploy"
+user-id = 341684 # Alex Hancock (alexhancock)
+start = "2025-07-02"
+end = "2027-12-04"
+
+[[trusted.rmcp-macros]]
+criteria = "safe-to-deploy"
+user-id = 341684 # Alex Hancock (alexhancock)
+start = "2025-07-02"
+end = "2027-12-04"
+
+[[trusted.schemars_derive]]
+criteria = "safe-to-deploy"
+user-id = 55662 # Graham Esau (GREsau)
+start = "2019-08-08"
+end = "2027-12-04"
+
+[[trusted.serde_derive_internals]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-09-08"
+end = "2027-12-04"
+
+[[trusted.tokio-stream]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2021-01-04"
 end = "2027-12-04"
 
 [[trusted.url]]

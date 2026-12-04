@@ -76,6 +76,21 @@ user-id = 1139
 user-login = "Manishearth"
 user-name = "Manish Goregaokar"
 
+[[publisher.jiff]]
+version = "1.0.3"
+when = "2026-11-24"
+trusted-publisher = "github:BurntSushi/jiff"
+
+[[publisher.jiff-core]]
+version = "1.0.2"
+when = "2026-11-24"
+trusted-publisher = "github:BurntSushi/jiff"
+
+[[publisher.jiff-static]]
+version = "1.0.3"
+when = "2026-11-24"
+trusted-publisher = "github:BurntSushi/jiff"
+
 [[publisher.lazy_static]]
 version = "1.5.1"
 when = "2026-10-01"
@@ -109,6 +124,55 @@ when = "2026-08-28"
 user-id = 4556
 user-login = "djc"
 user-name = "Dirkjan Ochtman"
+
+[[publisher.rmcp]]
+version = "3.12.0"
+when = "2026-11-26"
+user-id = 341684
+user-login = "alexhancock"
+user-name = "Alex Hancock"
+
+[[publisher.rmcp-macros]]
+version = "3.12.0"
+when = "2026-11-26"
+user-id = 341684
+user-login = "alexhancock"
+user-name = "Alex Hancock"
+
+[[publisher.schemars_derive]]
+version = "0.8.22"
+when = "2025-02-25"
+user-id = 55662
+user-login = "GREsau"
+user-name = "Graham Esau"
+
+[[publisher.schemars_derive]]
+version = "1.2.2"
+when = "2026-07-27"
+user-id = 55662
+user-login = "GREsau"
+user-name = "Graham Esau"
+
+[[publisher.serde_derive_internals]]
+version = "0.29.1"
+when = "2024-05-15"
+user-id = 3618
+user-login = "dtolnay"
+user-name = "David Tolnay"
+
+[[publisher.serde_derive_internals]]
+version = "0.30.0"
+when = "2026-07-25"
+user-id = 3618
+user-login = "dtolnay"
+user-name = "David Tolnay"
+
+[[publisher.tokio-stream]]
+version = "0.1.19"
+when = "2026-07-22"
+user-id = 6741
+user-login = "Darksonn"
+user-name = "Alice Ryhl"
 
 [[publisher.unicode-normalization]]
 version = "0.1.25"
