@@ -30,6 +30,13 @@ export type JoinPreview = {
 export type S3Credentials = { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
 export type TaskEdit = { id: string; title?: string; notes?: string | null; dueKind?: "none" | "date"; dueValue?: string | null; timeZone?: null };
 
+export type WidgetAction = {
+  action: string;
+  taskId?: string;
+  noteId?: string;
+  markerId?: string;
+};
+
 export const mobile = {
   draft: (key: string) => invoke<NoteDraft | null>("mobile_draft", { key }),
   writeDraft: (key: string, draft: NoteDraft | null, expected: NoteDraft | null) =>
@@ -58,6 +65,8 @@ export const mobile = {
   disconnect: () => invoke<SyncStatus>("mobile_disconnect"),
   export: () => invoke<boolean>("mobile_export"),
   openUrl: (url: string) => invoke<void>("mobile_open_url", { url }),
+  widgetRefresh: () => invoke<void>("mobile_widget_refresh"),
+  takeWidgetAction: () => invoke<WidgetAction | null>("mobile_take_widget_action"),
 };
 
 export function errorText(error: unknown): string {

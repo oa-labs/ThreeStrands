@@ -1115,6 +1115,7 @@ pub fn run_mcp_bridge_if_requested() {
     mcp::bridge::run_bridge_if_requested();
 }
 
+#[cfg(desktop)]
 pub fn run() {
     let builder = tauri::Builder::default();
     // Registered first so a second launch forwards its link or file and exits

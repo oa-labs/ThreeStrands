@@ -1,4 +1,38 @@
 <resources>
     <string name="app_name">"ThreeStrands"</string>
     <string name="main_activity_title">"ThreeStrands"</string>
+
+    <!-- Task list widget - Todoist-inspired -->
+    <string name="widget_description">Shows your open ThreeStrands tasks on your home screen. Tap a task to open it.</string>
+    <string name="widget_title">Tasks</string>
+    <string name="widget_subtitle_open">Open tasks</string>
+    <string name="widget_subtitle_today">Due today</string>
+    <string name="widget_subtitle_overdue">Overdue</string>
+    <string name="widget_subtitle_all">All tasks</string>
+    <string name="widget_empty">No open tasks</string>
+    <string name="widget_open_full">Open ThreeStrands</string>
+    <string name="widget_open_app">Open ThreeStrands</string>
+    <string name="widget_add_task">Add task</string>
+    <string name="widget_refresh">Refresh tasks</string>
+    <string name="widget_switch_view">Switch view</string>
+    <string name="widget_task_complete">Complete task</string>
+    <string name="widget_task_open">Open task</string>
+
+    <!-- Widget configuration -->
+    <string name="widget_config_preview">Preview</string>
+    <string name="widget_choose_view">Choose view</string>
+    <string name="widget_filter_all">All open tasks</string>
+    <string name="widget_filter_today">Due today</string>
+    <string name="widget_filter_overdue">Overdue</string>
+    <string name="widget_appearance">Appearance</string>
+    <string name="widget_appearance_auto">Automatic (system)</string>
+    <string name="widget_appearance_light">Light</string>
+    <string name="widget_appearance_dark">Dark</string>
+    <string name="widget_show_icon">Show app icon in widget toolbar</string>
+    <string name="widget_compact_mode">Compact mode (show more tasks)</string>
+    <string name="widget_show_completed">Show completed tasks</string>
+    <string name="widget_opacity">Opacity</string>
+    <string name="widget_font_size">Font size</string>
+    <string name="widget_font_normal">Normal</string>
+    <string name="widget_font_small">Small</string>
 </resources>
