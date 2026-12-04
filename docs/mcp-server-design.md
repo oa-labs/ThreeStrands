@@ -1,8 +1,8 @@
 # ThreeStrands MCP server
 
-Status: proposed, 2026-12-04. This document plans implementation; it does not
-change application behavior. Decisions marked **Open** need the developer's
-choice before the stage that depends on them is dispatched.
+Status: accepted, 2026-12-04. This document plans implementation; it does not
+change application behavior. The developer settled the open questions on
+2026-12-04; see [Decisions](#decisions).
 
 ## Product contract
 
@@ -76,14 +76,25 @@ client's stdio and the app.
   either side closes. It parses nothing beyond a one-line connection preamble
   (protocol version and the helper's executable path for display), so MCP
   handling has one implementation, in the app.
-- When the socket is missing or refuses the connection, it answers the
-  client's `initialize` itself with a valid MCP error: "ThreeStrands isn't
-  running" or "the MCP server is turned off in Settings → Connected
-  Assistants". **Open:** whether `threestrands mcp --launch` should start the
-  app and wait up to 20 seconds instead.
+- With `--launch`, when the socket is missing the helper starts ThreeStrands
+  and waits for the socket, up to a limit in `mcp/policy.rs` (proposed: 20
+  seconds). It starts the app the way the operating system would, so the
+  existing one-copy rules hold and the app never inherits the helper's
+  stdio: on macOS through LaunchServices (`open -g -b app.threestrands.mail`,
+  without stealing focus); on Windows and Linux as a detached process, where
+  the single-instance plugin hands a second launch to the running copy.
+  It starts the app at most once per helper run.
+- The app remembers whether **Connected Assistants** is on, so a launched
+  app opens the socket only if the user turned it on. If the socket still
+  isn't there when the wait ends, or the app reports that the server is off,
+  the helper answers the client's `initialize` itself with a valid MCP error:
+  "ThreeStrands didn't start" or "the MCP server is turned off in Settings →
+  Connected Assistants". Without `--launch` it answers "ThreeStrands isn't
+  running" straight away.
 - Clients are configured with the app's own executable path, for example
-  `claude mcp add threestrands -- "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands" mcp`.
-  The Settings pane shows the right command for the installed build.
+  `claude mcp add threestrands -- "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands" mcp --launch`.
+  The Settings pane shows the right command for the installed build, with
+  `--launch` included.
 
 ### The local socket
 
@@ -160,12 +171,9 @@ A new Settings section (added to `settingsPanelTypes.ts` and
 - **Calendar, Tasks, Notes, Contacts** toggles. Notes marked
   **Exclude from AI** (`exclude_from_ai`) are never returned, whatever the
   toggle says.
-- **Connected clients**: each client name seen, first and last use, and a
-  **Disconnect** button that closes its sessions. **Open:** whether a first
-  connection from a new client name should need approval in the app. Client
-  names can be spoofed by any same-user process, so this is a visibility
-  feature, not a security boundary; recommended yes, because it makes the
-  first use obvious.
+- **Connected clients**: each client name, whether it is allowed or denied,
+  first and last use, **Disconnect** (closes its sessions), and **Forget**
+  (the next connection asks again). See [Client approval](#client-approval).
 - **Recent activity**: the audit log below, newest first.
 - **Set up a client**: copyable configuration for Claude Desktop, Claude Code,
   Cursor, and VS Code, using the installed executable path. The app does not
@@ -176,6 +184,30 @@ Storage is native, because the helper and host cannot read webview
 `compose_settings`) and an `mcp_clients` table in `db/mcp.rs`. These settings
 are device-local security grants. They are not part of the encrypted
 settings export (it is an allowlist; do not add them) and are not replicated.
+
+### Client approval
+
+The first connection from a client name the app hasn't seen asks the user in
+the app before any tool runs:
+
+1. The session finishes `initialize` normally, so clients with short
+   startup timeouts don't give up. `tools/list` and `prompts/list` answer
+   too, so the client can show what it would get.
+2. ThreeStrands raises its window and shows "**Claude Desktop** wants to use
+   ThreeStrands", with the access level and visible accounts it would get.
+   The buttons are **Allow** and **Don't Allow**.
+3. A tool call before the user decides waits for the decision, up to the
+   approval limit in `mcp/policy.rs`. If time runs out, it returns a tool
+   error asking the user to approve the client in ThreeStrands.
+4. **Allow** records the client in `mcp_clients` and the waiting call
+   proceeds. **Don't Allow** records a denial: every call from that name is
+   refused until the user chooses **Forget** in Settings.
+
+The client name comes from `clientInfo` and any program running as the user
+can claim any name, so this makes first use visible and gives the user a
+place to say no. It is not a security boundary, and the Settings help text
+says so. When `--launch` starts the app for a new client, the prompt is the
+first thing the user sees.
 
 ### Send approval
 
@@ -236,7 +268,8 @@ and above the limit. The proposed starting values reuse existing bounds:
 | Tool response size | 256 KiB | new |
 | Concurrent tool calls per session | 4; extra calls queue | new |
 | Concurrent sessions | 8 | new |
-| Approval wait | 120 seconds | new |
+| Approval wait (send, invitation, new client) | 120 seconds | new |
+| `--launch` wait for the socket | 20 seconds | new |
 
 Inputs from the client are outside data. Every tool validates ids, account
 names, dates, and lengths where they enter and returns an MCP tool error
@@ -354,9 +387,23 @@ no mail content.
 - **Stages 1–4:** the helper ships inside the app; nothing else is
   installed. Settings shows copyable setup for each client and a **Test
   connection** button that reports the last session seen.
-- **Stage 5 (Open):** a Claude Desktop extension bundle (`.mcpb`) that runs
-  `threestrands mcp`, built by the release script per platform. Decide after
-  stage 3 whether its one-click install is worth another release artifact.
+- **Stage 5:** **Add to Claude Desktop** in Settings builds a Claude Desktop
+  extension bundle (`.mcpb`) on the spot and opens it with Claude Desktop,
+  which shows its own install prompt. The app builds the bundle itself
+  instead of shipping a prebuilt one in the release:
+  - The bundle's manifest names this installation's exact executable path
+    with `mcp --launch`, so it works wherever the app is installed, including
+    per-user installs and AppImage, with no path guessing.
+  - The bundle holds only the manifest and the app icon, no executable, so
+    there is nothing extra to sign or notarize.
+  - It is written with the `zip` crate already in `src-tauri/Cargo.toml`,
+    into a temporary file that is removed after Claude Desktop opens it.
+  - Look up the current MCPB manifest version and fields when implementing;
+    don't copy them from this document. If the manifest format can't express
+    an absolute command path, fall back to a prebuilt per-platform bundle
+    from the release script and record why.
+  - If Claude Desktop isn't installed, the button is replaced by the
+    copyable configuration.
 - Check on each platform that helper mode works when launched with piped
   stdio by a GUI client: the macOS bundle executable, Windows (the binary has
   no `windows_subsystem` attribute today, so confirm no console window
@@ -365,17 +412,16 @@ no mail content.
 
 ## Dependencies
 
-- `rmcp` (the official Rust MCP SDK), server features only, plus its macros
-  if they don't pull in unvetted crates. It is not in either lockfile today.
-  `schemars` is already present transitively. Add it in the feature worktree
-  and run `pnpm supply-chain` **before** dispatching stage 1. Report any
-  unvetted crate or one newer than 7 days to the developer; never certify or
-  exempt it.
-- **Fallback (Open):** if `rmcp`'s tree doesn't pass review, implement the
-  JSON-RPC subset used here (initialize, tools, prompts, progress,
-  cancellation, ping) in `mcp/protocol.rs` against the published schema. That
-  is larger but has no new dependency.
-- Transport uses `tokio::net`, already a dependency.
+- `rmcp` (the official Rust MCP SDK), server features only, plus its macros.
+  The developer accepted adding it and its dependency tree on 2026-12-04. It
+  is not in either lockfile today; `schemars` is already present
+  transitively. Add it in the feature worktree and run `pnpm supply-chain`
+  **before** dispatching stage 1. Accepting the crate is not a vetting
+  decision: report any unvetted crate, advisory, or crate newer than 7 days
+  to the developer by name and version; never certify, exempt, or downgrade
+  it.
+- Transport uses `tokio::net`, and the `.mcpb` bundle uses `zip`; both are
+  already dependencies.
 
 ## Delivery stages and acceptance
 
@@ -392,17 +438,23 @@ usable on its own.
   free migration number at the time.
 - Helper mode in `main.rs`/`mcp/bridge.rs`; host listener and session
   lifecycle in `mcp/host.rs`, with a `ping`-only server.
+- `--launch`, behind a launcher trait so tests use a fake.
 - Tests: a helper-to-host round trip over a real socket in a temp dir; the
-  helper's "not running" and "turned off" answers; a stale socket file
-  removed; socket mode `0600` (Unix); path-length fallback; disabling the
-  setting closes live sessions; a malformed preamble is refused without
-  panic.
+  helper's "not running", "didn't start", and "turned off" answers;
+  `--launch` starts the app once, waits until the socket appears, and gives
+  up at, not before, the wait limit; a stale socket file removed; socket mode
+  `0600` (Unix); path-length fallback; disabling the setting closes live
+  sessions; a malformed preamble is refused without panic.
 
 ### Stage 1: read-only mail
 
 - Tools in the stage 1 table; Settings → Connected Assistants with the
   enable switch, access level (read only for now), account visibility,
-  client list, activity, and setup instructions.
+  client list, activity, and setup instructions; client approval prompt.
+- Client approval tests: an unknown client's tool call runs nothing until
+  **Allow**; **Don't Allow** and a timeout each refuse the call and record
+  `refused`; a denied client stays refused across sessions until **Forget**;
+  `initialize` and `tools/list` don't wait for approval.
 - Tests: each tool against `db/test_support` fixtures, through an in-memory
   `rmcp` client; hidden accounts are refused for direct ids and absent from
   search and list results; limits at, below, and above each bound;
@@ -425,7 +477,7 @@ usable on its own.
 
 ### Stage 3: sending and workspace
 
-- Approval sheet component and its window-raising wiring; `send_draft`,
+- Send review in the shared approval sheet from stage 1; `send_draft`,
   `get_send_status`, `cancel_send`; tasks, notes, promises, Today, contacts
   tools; `workspace-data-changed` event and listeners.
 - Tests (security-negative first): no outbox row exists until **Send** is
@@ -444,9 +496,13 @@ usable on its own.
   nothing; no calendar account gives a clear error; prompts contain no mail
   content.
 
-### Stage 5 (Open): packaging
+### Stage 5: one-click Claude Desktop install
 
-- `.mcpb` bundle, if chosen.
+- **Add to Claude Desktop** in Settings, building the `.mcpb` bundle locally.
+- Tests: the manifest names the running executable and `mcp --launch`, and
+  validates against the current MCPB manifest schema; the archive holds only
+  the manifest and icon; the temporary file is removed; the button falls back
+  to copyable configuration when Claude Desktop isn't found.
 
 ### Changelog
 
@@ -468,18 +524,22 @@ contract. Subtasks, each with its files and acceptance check above:
 
 1. Add `rmcp` and run `pnpm supply-chain` (orchestrator, before dispatch).
 2. `mcp/policy.rs` and `db/mcp.rs` with migration. Blocks 3–5.
-3. Helper mode and host listener (`main.rs`, `mcp/bridge.rs`, `mcp/host.rs`).
+3. Helper mode, `--launch`, and host listener (`main.rs`, `mcp/bridge.rs`,
+   `mcp/launch.rs`, `mcp/host.rs`).
 4. Stage 1 reading tools (`mcp/tools/mail_read.rs`, `mcp/schema.rs`).
 5. Settings → Connected Assistants pane and its native commands.
-6. Shared mutation, snooze, and draft services (refactor only). Blocks 7.
-7. Stage 2 organizing and drafting tools.
-8. Approval flow: `mcp/approval.rs`, approval sheet component, wiring.
-   Blocks 9.
+6. Approval flow: `mcp/approval.rs`, a shared in-app approval sheet that
+   handles new clients, sends, and invitations, and its window-raising
+   wiring, starting with client approval. Blocks 8 and 9.
+7. Shared mutation, snooze, and draft services (refactor only). Blocks 8.
+8. Stage 2 organizing and drafting tools.
 9. Send tools; workspace tools and `workspace-data-changed`.
 10. Calendar tools and prompts.
+11. **Add to Claude Desktop** and the generated `.mcpb` bundle.
 
 Subtasks 3 and 4 touch `lib.rs` setup only through one registration point
-added in subtask 3, so they can proceed in parallel after 2.
+added in subtask 3, so they can proceed in parallel after 2. Stage 1 ships
+when 3–6 have landed, because client approval is part of its contract.
 
 ## Decisions
 
@@ -493,12 +553,13 @@ Made in this proposal (revisit only with a reason):
   asking" option.
 - MCP grants are device-local and are not exported or synced.
 
-**Open**, for the developer:
+Settled by the developer on 2026-12-04:
 
-1. Should `threestrands mcp --launch` start the app when it isn't running?
-2. Should the first connection from a new client name need approval in the
-   app?
-3. Default access level once enabled: **Read and organize** (proposed) or
-   **Read only**?
-4. Accept `rmcp`'s dependency tree, or hand-write the protocol subset?
-5. Build the `.mcpb` bundle (stage 5)?
+1. `ThreeStrands mcp --launch` starts the app when it isn't running, and the
+   setup instructions include `--launch`.
+2. The first connection from a new client name needs approval in the app.
+3. The default access level once enabled is **Read and organize**.
+4. Use `rmcp` and accept its dependency tree, subject to the supply-chain
+   checks; no hand-written protocol.
+5. Build stage 5: **Add to Claude Desktop** builds the `.mcpb` bundle in the
+   app.
