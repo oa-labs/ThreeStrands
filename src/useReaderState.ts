@@ -32,6 +32,7 @@ export function useReaderState({
   composerOpen: boolean;
 }) {
   const [messageExpansionOverrides, setMessageExpansionOverrides] = useState<Map<string, boolean>>(new Map());
+  const [expandedQuoteMessageIds, setExpandedQuoteMessageIds] = useState<Set<string>>(() => new Set());
   const [restoredThreadId, setRestoredThreadId] = useState<string | null>(null);
   const presentationOnOpenRef = useRef<ReaderPresentation | undefined>(undefined);
   const initializedThreadRef = useRef<string | null>(null);
@@ -76,6 +77,7 @@ export function useReaderState({
     initializedThreadRef.current = null;
     setRestoredThreadId(null);
     setMessageExpansionOverrides(new Map());
+    setExpandedQuoteMessageIds(new Set());
     activeMessageIdRef.current = null;
     pendingMessageToggleFocusRef.current = null;
     setActiveMessageId(null);
@@ -87,7 +89,10 @@ export function useReaderState({
     if (!detail || detail.thread.id !== selectedThreadId) return;
     const opening = initializedThreadRef.current !== detail.thread.id;
     const saved = opening ? readReaderPresentation(detail.thread.id) : undefined;
-    if (opening) presentationOnOpenRef.current = saved;
+    if (opening) {
+      presentationOnOpenRef.current = saved;
+      setExpandedQuoteMessageIds(new Set(saved?.expandedQuoteMessageIds));
+    }
     initializedThreadRef.current = detail.thread.id;
     setRestoredThreadId(detail.thread.id);
     setMessageExpansionOverrides((current) => {
@@ -121,8 +126,19 @@ export function useReaderState({
   useEffect(() => {
     if (!detailThreadId || restoredThreadId !== detailThreadId || selectedThreadId !== detailThreadId || !latestDisplayedMessageId) return;
     saveReaderPresentation({ threadId: detailThreadId, latestMessageId: latestDisplayedMessageId,
-      activeMessageId, expanded: [...messageExpansionOverrides] });
-  }, [activeMessageId, detailThreadId, latestDisplayedMessageId, messageExpansionOverrides, restoredThreadId, selectedThreadId]);
+      activeMessageId, expanded: [...messageExpansionOverrides],
+      expandedQuoteMessageIds: expandedQuoteMessageIds.size ? [...expandedQuoteMessageIds] : undefined });
+  }, [activeMessageId, detailThreadId, expandedQuoteMessageIds, latestDisplayedMessageId, messageExpansionOverrides, restoredThreadId, selectedThreadId]);
+
+  const setQuoteExpanded = useCallback((messageId: string, expanded: boolean) => {
+    setExpandedQuoteMessageIds((current) => {
+      if (current.has(messageId) === expanded) return current;
+      const next = new Set(current);
+      if (expanded) next.add(messageId);
+      else next.delete(messageId);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const stack = messageStackNode;
@@ -250,6 +266,8 @@ export function useReaderState({
     presentationReady: detailThreadId != null && detailThreadId === restoredThreadId,
     messageExpansionOverrides,
     setMessageExpansionOverrides,
+    expandedQuoteMessageIds,
+    setQuoteExpanded,
     latestMessageRef,
     messageStackRef,
     attachMessageStack,

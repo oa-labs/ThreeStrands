@@ -66,6 +66,7 @@ describe("useReaderState", () => {
     const expanded = new Map([["older", focused === "older"], ["latest", focused === "latest"]]);
     act(() => {
       first.result.current.setMessageExpansionOverrides(expanded);
+      first.result.current.setQuoteExpanded(focused, true);
       first.result.current.setActiveMessageId(focused);
       first.result.current.activeMessageIdRef.current = focused;
     });
@@ -77,6 +78,7 @@ describe("useReaderState", () => {
     });
     restarted.rerender(props);
     expect(restarted.result.current.messageExpansionOverrides).toEqual(expanded);
+    expect(restarted.result.current.expandedQuoteMessageIds).toEqual(new Set([focused]));
     expect(restarted.result.current.activeMessageId).toBe(focused);
     expect(restarted.result.current.activeMessageIdRef.current).toBe(focused);
     expect(restarted.result.current.readingMessageId).toBe(focused);
@@ -84,18 +86,25 @@ describe("useReaderState", () => {
 
   it("restores each conversation independently when switching with detail already loaded", () => {
     const props = { selectedThreadId: "thread-1", detail, displayedMessages: detail.messages, composerOpen: false };
-    const { result, rerender } = renderHook((input) => useReaderState(input), { initialProps: props });
+    const { result, rerender, unmount } = renderHook((input) => useReaderState(input), { initialProps: props });
     act(() => {
       result.current.setMessageExpansionOverrides(new Map([["older", true], ["latest", false]]));
       result.current.setActiveMessageId("older");
+      result.current.setQuoteExpanded("older", true);
     });
     const other = { ...detail, thread: { ...detail.thread, id: "thread-2" }, messages: [message("other")] };
     rerender({ ...props, selectedThreadId: "thread-2", detail: other, displayedMessages: other.messages });
     expect(result.current.activeMessageId).toBe("other");
     expect(result.current.messageExpansionOverrides).toEqual(new Map([["other", true]]));
+    expect(result.current.expandedQuoteMessageIds.size).toBe(0);
     rerender(props);
     expect(result.current.activeMessageId).toBe("older");
     expect(result.current.messageExpansionOverrides).toEqual(new Map([["older", true], ["latest", false]]));
+    expect(result.current.expandedQuoteMessageIds).toEqual(new Set(["older"]));
+    act(() => result.current.setQuoteExpanded("older", false));
+    unmount();
+    const reopened = renderHook(() => useReaderState(props));
+    expect(reopened.result.current.expandedQuoteMessageIds.size).toBe(0);
   });
 
   it("restores all-collapsed conversations and falls back when the focused message was removed", () => {
@@ -124,7 +133,10 @@ describe("useReaderState", () => {
       },
     });
 
-    act(() => result.current.setMessageExpansionOverrides(new Map([["older", true], ["latest", false]])));
+    act(() => {
+      result.current.setMessageExpansionOverrides(new Map([["older", true], ["latest", false]]));
+      result.current.setQuoteExpanded("latest", true);
+    });
     rerender({
       selectedThreadId: "thread-1",
       detail: { ...detail, messages: [...detail.messages, message("newest")] },
@@ -137,6 +149,7 @@ describe("useReaderState", () => {
       ["latest", false],
       ["newest", true],
     ]));
+    expect(result.current.expandedQuoteMessageIds).toEqual(new Set(["latest"]));
   });
 
   it("keeps every unread message expanded after auto-read marks the conversation read", () => {

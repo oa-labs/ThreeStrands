@@ -6,6 +6,7 @@ export type ReaderPresentation = {
   latestMessageId: string;
   activeMessageId: string | null;
   expanded: [string, boolean][];
+  expandedQuoteMessageIds?: string[];
 };
 
 function readPresentations(): ReaderPresentation[] {
@@ -17,7 +18,12 @@ function readPresentations(): ReaderPresentation[] {
       && (entry.activeMessageId === null || typeof entry.activeMessageId === "string")
       && Array.isArray(entry.expanded) && entry.expanded.every((pair: unknown) => Array.isArray(pair)
         && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "boolean"))
-      .slice(0, READER_PRESENTATION_LIMIT);
+      .slice(0, READER_PRESENTATION_LIMIT)
+      .map((entry) => {
+        const ids = entry.expandedQuoteMessageIds;
+        if (ids === undefined || (Array.isArray(ids) && ids.every((id) => typeof id === "string"))) return entry;
+        return { ...entry, expandedQuoteMessageIds: undefined };
+      });
   } catch {
     return [];
   }
