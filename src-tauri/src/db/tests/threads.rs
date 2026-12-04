@@ -69,6 +69,48 @@ fn reader_headers_and_a_selected_body_ignore_unrelated_body_blobs() {
 }
 
 #[test]
+fn thread_messages_are_ordered_by_instant_across_time_zone_offsets() {
+    let database = database();
+    let thread = "mixed-offsets";
+    let original = message("original", thread, "2026-02-10T20:00:00+00:00", "Original");
+    let earlier_reply = message(
+        "earlier-reply",
+        thread,
+        "2026-02-10T21:30:00+00:00",
+        "Earlier reply",
+    );
+    let later_reply = message(
+        "later-reply",
+        thread,
+        "2026-02-10T18:45:00-06:00",
+        "Later reply",
+    );
+    database
+        .apply_ingested_threads(
+            "default",
+            &[(
+                thread.into(),
+                vec![original, earlier_reply, later_reply],
+                vec![],
+            )],
+        )
+        .unwrap();
+    let thread_id = local_thread_id("default", thread);
+
+    for detail in [
+        database.get_reader_thread(&thread_id).unwrap(),
+        database.get_thread(&thread_id).unwrap(),
+    ] {
+        let ids: Vec<_> = detail
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        assert_eq!(ids, ["original", "earlier-reply", "later-reply"]);
+    }
+}
+
+#[test]
 fn mail_view_flags_follow_the_mailbox_a_thread_lands_in() {
     let database = database();
     clear_seed_threads(&database);

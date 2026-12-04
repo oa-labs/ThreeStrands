@@ -9,7 +9,7 @@ use crate::models::{
     BriefEvidence, MailboxUnreadCounts, Message, ReaderMessageBody, SplitInbox, Thread,
     ThreadDetail, ThreadPage,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::types::ToSql;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::HashMap;
@@ -429,6 +429,10 @@ impl Database {
                 })
             })?;
             let mut messages = rows.collect::<Result<Vec<_>, _>>()?;
+            // Cached dates can carry different offsets. Keep the database order
+            // for ties and undated messages, and compare valid dates as instants.
+            messages
+                .sort_by_cached_key(|message| DateTime::parse_from_rfc3339(&message.sent_at).ok());
             let own = super::sending_addresses_for_account(connection, &thread.account_id);
             for message in &mut messages {
                 message.sent_by_account = own
