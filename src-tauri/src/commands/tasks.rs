@@ -23,13 +23,12 @@ pub(crate) fn create_task(
     completed: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadTask> {
-    let task = if completed.unwrap_or_default() {
-        state.database.create_task_with_completion(&request, true)?
-    } else {
-        state.database.create_task(&request)?
-    };
-    kick_replicated_sync(&state);
-    Ok(task)
+    crate::services::create_task(
+        &state.database,
+        Some(&state.replicated_sync),
+        request,
+        completed,
+    )
 }
 
 #[tauri::command(async)]
@@ -37,9 +36,7 @@ pub(crate) fn update_task(
     request: UpdateTaskRequest,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadTask> {
-    let task = state.database.update_task(&request)?;
-    kick_replicated_sync(&state);
-    Ok(task)
+    crate::services::update_task(&state.database, Some(&state.replicated_sync), request)
 }
 
 #[tauri::command]
@@ -143,9 +140,13 @@ pub(crate) fn set_task_status(
     source: String,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadTask> {
-    let task = state.database.set_task_status(&id, &status, &source)?;
-    kick_replicated_sync(&state);
-    Ok(task)
+    crate::services::set_task_status(
+        &state.database,
+        Some(&state.replicated_sync),
+        id,
+        status,
+        source,
+    )
 }
 
 /// Places a task in a task board column; see `Database::place_task_on_board`.

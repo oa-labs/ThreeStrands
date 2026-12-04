@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::{attachment_security, calendar, file_preview, image_format, image_proxy, mime, models};
+use crate::{attachment_security, calendar, file_preview, image_format, image_proxy, models};
 use crate::{run_database_task, AppError, AppResult, AppState};
 
 /// Fetches a remote image referenced by message HTML and returns it as a
@@ -26,50 +26,13 @@ pub(super) async fn load_attachment(
     attachment_id: &str,
     state: &AppState,
 ) -> AppResult<(String, String, Vec<u8>)> {
-    let database = state.database.clone();
-    let stored_message_id = message_id.to_string();
-    let stored_attachment_id = attachment_id.to_string();
-    let (account_id, attachment, payload_bytes, cached_provider_id) =
-        run_database_task(move || {
-            let (account_id, message) = database.attachment_message(&stored_message_id)?;
-            let reference = mime::attachment_part_reference(&message, &stored_attachment_id)?;
-            let attachment = mime::normalize(&message)?
-                .attachments
-                .into_iter()
-                .find(|attachment| attachment.id == reference)
-                .ok_or("Attachment not found")?;
-            let bytes = mime::attachment_bytes_from_payload(&message, &reference)?;
-            let provider_id = mime::provider_attachment_id_from_payload(&message, &reference)?;
-            Ok::<_, String>((account_id, attachment, bytes, provider_id))
-        })
-        .await?;
-    let bytes = match payload_bytes {
-        Some(bytes) => bytes,
-        None => {
-            let provider = state.correspondence.provider_for(&account_id).await?;
-            // The attachment ID is the stable part reference; the provider ID
-            // comes from the cached payload. Builds before MimeBody's Gmail
-            // camelCase mapping was fixed cached payloads without one, so
-            // refresh such a message on demand.
-            let provider_id = match cached_provider_id {
-                Some(provider_id) => provider_id,
-                None => {
-                    let fresh = provider
-                        .fetch_message(message_id)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    mime::provider_attachment_id_from_payload(&fresh, &attachment.id)?
-                        .ok_or("Attachment data is unavailable")?
-                }
-            };
-            provider
-                .attachment_bytes(message_id, &provider_id)
-                .await
-                .map_err(|error| error.to_string())?
-        }
-    };
-    let filename = attachment_security::normalize_filename(&attachment.filename);
-    Ok((filename, attachment.mime_type, bytes))
+    crate::services::load_attachment(
+        state.database.clone(),
+        &state.correspondence,
+        message_id,
+        attachment_id,
+    )
+    .await
 }
 
 #[tauri::command]
