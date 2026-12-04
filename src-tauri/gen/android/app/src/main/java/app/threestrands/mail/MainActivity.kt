@@ -15,10 +15,24 @@ import kotlin.math.roundToInt
 class MainActivity : TauriActivity() {
     override val handleBackNavigation = true
     private var page = WeakReference<WebView>(null)
+    private var pendingWidgetAction: android.content.Intent? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Capture widget deep link if launched via widget
+        if (intent != null && intent.hasExtra("widget_action")) {
+            pendingWidgetAction = intent
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasExtra("widget_action")) {
+            pendingWidgetAction = intent
+            // If webview is already ready, dispatch immediately
+            dispatchWidgetIntent(intent)
+        }
     }
 
     override fun setContentView(view: View?) {
@@ -36,6 +50,14 @@ class MainActivity : TauriActivity() {
     override fun onWebViewCreate(webView: WebView) {
         page = WeakReference(webView)
         webView.settings.textZoom = (resources.configuration.fontScale * 100).roundToInt()
+        // If we were launched from widget, dispatch after page loads
+        pendingWidgetAction?.let { intent ->
+            // Small delay to let JS load
+            webView.postDelayed({
+                dispatchWidgetIntent(intent)
+            }, 500)
+            pendingWidgetAction = null
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -46,6 +68,32 @@ class MainActivity : TauriActivity() {
     override fun onResume() {
         super.onResume()
         page.get()?.evaluateJavascript("window.dispatchEvent(new Event('threestrands-resume'))", null)
+        // Also refresh widget when app comes to foreground (data may have changed)
+        TaskWidgetProvider.refreshAll(this)
+    }
+
+    private fun dispatchWidgetIntent(intent: android.content.Intent) {
+        val action = intent.getStringExtra("widget_action") ?: return
+        val taskId = intent.getStringExtra("widget_task_id")
+        val noteId = intent.getStringExtra("widget_note_id")
+        val markerId = intent.getStringExtra("widget_marker_id")
+
+        // Build JS payload
+        val js = when (action) {
+            "new_task" -> "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'new_task'}}))"
+            "open_app" -> "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_app'}}))"
+            "open_task" -> {
+                if (noteId != null && markerId != null) {
+                    "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_task', noteId:'$noteId', markerId:'$markerId'}}))"
+                } else if (taskId != null) {
+                    "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_task', taskId:'$taskId'}}))"
+                } else {
+                    "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_app'}}))"
+                }
+            }
+            else -> "window.dispatchEvent(new CustomEvent('threestrands-widget', {detail:{action:'open_app'}}))"
+        }
+        page.get()?.evaluateJavascript(js, null)
     }
 }
 

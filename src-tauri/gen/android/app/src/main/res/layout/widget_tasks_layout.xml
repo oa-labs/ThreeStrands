@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Todoist-inspired task list widget main layout -->
+<!-- Structure: header, list, footer. Uses RemoteViews collection. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_background"
+    android:padding="12dp">
+
+    <!-- Header: icon, title+date, actions -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingBottom="8dp">
+
+        <!-- App icon (tappable to open app) -->
+        <ImageView
+            android:id="@+id/widget_icon"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:src="@mipmap/ic_launcher"
+            android:contentDescription="@string/widget_open_app"
+            android:layout_marginEnd="8dp"
+            android:background="?attr/selectableItemBackgroundBorderless" />
+
+        <!-- Title and filter/date subtitle -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/widget_title"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:textColor="?attr/titleTextColor"
+                android:maxLines="1"
+                android:ellipsize="end" />
+
+            <TextView
+                android:id="@+id/widget_subtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/widget_subtitle_open"
+                android:textSize="12sp"
+                android:textColor="?attr/subtitleTextColor"
+                android:maxLines="1"
+                android:ellipsize="end" />
+        </LinearLayout>
+
+        <!-- Filter cycle button (down arrow) -->
+        <ImageButton
+            android:id="@+id/widget_filter_button"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:src="@android:drawable/arrow_down_float"
+            android:contentDescription="@string/widget_switch_view"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:tint="?attr/headerButtonTint" />
+
+        <!-- Refresh button -->
+        <ImageButton
+            android:id="@+id/widget_refresh_button"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:src="@android:drawable/ic_menu_rotate"
+            android:contentDescription="@string/widget_refresh"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:tint="?attr/headerButtonTint" />
+
+        <!-- Add task button -->
+        <ImageButton
+            android:id="@+id/widget_add_button"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:src="@android:drawable/ic_menu_add"
+            android:contentDescription="@string/widget_add_task"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:tint="?attr/headerButtonTint"
+            android:scaleType="centerCrop" />
+    </LinearLayout>
+
+    <!-- Divider -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="?attr/dividerColor"
+        android:layout_marginBottom="4dp" />
+
+    <!-- Empty state -->
+    <TextView
+        android:id="@+id/widget_empty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:text="@string/widget_empty"
+        android:textSize="13sp"
+        android:textColor="?attr/emptyTextColor"
+        android:visibility="gone"
+        android:padding="16dp" />
+
+    <!-- Task list -->
+    <ListView
+        android:id="@+id/widget_list"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:divider="@null"
+        android:dividerHeight="0dp"
+        android:cacheColorHint="@android:color/transparent"
+        android:background="@null"
+        android:footerDividersEnabled="false"
+        android:headerDividersEnabled="false"
+        android:scrollbarStyle="outsideOverlay" />
+
+    <!-- Footer: open app -->
+    <TextView
+        android:id="@+id/widget_footer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:paddingTop="8dp"
+        android:paddingBottom="2dp"
+        android:text="@string/widget_open_full"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:textColor="?attr/footerLinkColor"
+        android:background="?attr/selectableItemBackgroundBorderless" />
+
+</LinearLayout>

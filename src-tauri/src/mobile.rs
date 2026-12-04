@@ -51,6 +51,7 @@ struct MobileState {
     database: Arc<Database>,
     engine: ReplicatedSync,
     sync_gate: tokio::sync::Mutex<()>,
+    data_dir: std::path::PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -194,13 +195,18 @@ async fn mobile_save_note(
     state: State<'_, MobileState>,
 ) -> AppResult<NoteSave> {
     let db = state.database.clone();
-    run_database_task(move || match target {
+    let dir = state.data_dir.clone();
+    let result = run_database_task(move || match target {
         Target::Daily { date } => db.save_daily_note_edit(&date, &body, expected.as_deref()),
         Target::Note { id } => {
             db.save_note(&id, &title, &body, expected.as_deref().unwrap_or_default())
         }
     })
-    .await
+    .await;
+    if result.is_ok() {
+        write_snapshot_and_refresh(state.database.clone(), dir).await;
+    }
+    result
 }
 
 #[tauri::command]
@@ -210,7 +216,12 @@ async fn mobile_create_note(
     state: State<'_, MobileState>,
 ) -> AppResult<Note> {
     let db = state.database.clone();
-    run_database_task(move || db.create_note(&title, &body)).await
+    let dir = state.data_dir.clone();
+    let result = run_database_task(move || db.create_note(&title, &body)).await;
+    if result.is_ok() {
+        write_snapshot_and_refresh(state.database.clone(), dir).await;
+    }
+    result
 }
 
 #[derive(Deserialize)]
@@ -261,8 +272,14 @@ async fn mobile_check_note_item(
     state: State<'_, MobileState>,
 ) -> AppResult<Note> {
     let db = state.database.clone();
-    run_database_task(move || db.patch_note_item(&id, &marker, &expected, Some(checked), None))
-        .await
+    let dir = state.data_dir.clone();
+    let result =
+        run_database_task(move || db.patch_note_item(&id, &marker, &expected, Some(checked), None))
+            .await;
+    if result.is_ok() {
+        write_snapshot_and_refresh(state.database.clone(), dir).await;
+    }
+    result
 }
 
 #[derive(Serialize)]
@@ -292,7 +309,8 @@ async fn mobile_create_task(
     state: State<'_, MobileState>,
 ) -> AppResult<ThreadTask> {
     let db = state.database.clone();
-    run_database_task(move || {
+    let dir = state.data_dir.clone();
+    let result = run_database_task(move || {
         db.create_task(&CreateTaskRequest {
             account_id: String::new(),
             thread_id: None,
@@ -309,7 +327,11 @@ async fn mobile_create_task(
             goal_id: None,
         })
     })
-    .await
+    .await;
+    if result.is_ok() {
+        write_snapshot_and_refresh(state.database.clone(), dir).await;
+    }
+    result
 }
 
 #[tauri::command]
@@ -318,7 +340,12 @@ async fn mobile_update_task(
     state: State<'_, MobileState>,
 ) -> AppResult<ThreadTask> {
     let db = state.database.clone();
-    run_database_task(move || db.update_task(&request)).await
+    let dir = state.data_dir.clone();
+    let result = run_database_task(move || db.update_task(&request)).await;
+    if result.is_ok() {
+        write_snapshot_and_refresh(state.database.clone(), dir).await;
+    }
+    result
 }
 
 #[tauri::command]
@@ -330,15 +357,20 @@ async fn mobile_check_task(
     state: State<'_, MobileState>,
 ) -> AppResult<ThreadTask> {
     let db = state.database.clone();
+    let dir = state.data_dir.clone();
     let status = match (checked, restore_status.as_deref()) {
         (true, _) => "completed",
         (false, Some("in_progress")) if expected.is_some() => "in_progress",
         (false, _) => "open",
     };
-    run_database_task(move || {
+    let result = run_database_task(move || {
         db.set_task_status_if_current(&id, status, "user", expected.as_deref())
     })
-    .await
+    .await;
+    if result.is_ok() {
+        write_snapshot_and_refresh(state.database.clone(), dir).await;
+    }
+    result
 }
 
 #[derive(Serialize)]
@@ -541,6 +573,91 @@ fn mobile_open_url(url: String, app: tauri::AppHandle) -> AppResult<()> {
         .map_err(AppError::message)
 }
 
+// -- Task list widget (Todoist-inspired) -------------------------------------
+
+/// Write a JSON snapshot of open tasks for the Android widget's fallback path.
+/// The widget primarily reads SQLite directly; this file avoids WAL locking
+/// and gives the RemoteViewsFactory a fast path.
+fn write_widget_snapshot(database: &Database, dir: &std::path::Path) -> Result<(), String> {
+    let standalone = database.list_tasks(None, None).map_err(|e| e.to_string())?;
+    let from_notes = database.list_note_tasks().map_err(|e| e.to_string())?;
+
+    // Filter to open tasks for snapshot
+    let open_standalone: Vec<_> = standalone
+        .into_iter()
+        .filter(|t| t.status == "open" || t.status == "in_progress")
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "title": t.title,
+                "context": t.subject_snapshot,
+                "dueKind": t.due_kind,
+                "dueValue": t.due_value,
+                "status": t.status,
+                "isNoteTask": false,
+                "completed": false,
+            })
+        })
+        .collect();
+
+    let open_note_tasks: Vec<_> = from_notes
+        .into_iter()
+        .filter(|t| !t.checked)
+        .map(|t| {
+            json!({
+                "id": format!("note:{}:{}", t.note_id, t.marker_id),
+                "title": t.title,
+                "context": t.note_title,
+                "dueKind": null,
+                "dueValue": null,
+                "status": "open",
+                "isNoteTask": true,
+                "noteId": t.note_id,
+                "markerId": t.marker_id,
+                "completed": false,
+            })
+        })
+        .collect();
+
+    let mut all = open_standalone;
+    all.extend(open_note_tasks);
+    let path = dir.join("widget_tasks.json");
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn refresh_native_widget() {
+    if let Ok(native) = native() {
+        // Fire-and-forget; errors are non-critical for task mutations
+        let _ = native
+            .run_mobile_plugin_async("refreshWidget", json!({}))
+            .await;
+    }
+    // Also broadcast via intent for when app not foreground (fallback)
+    // The Kotlin TaskWidgetProvider will refresh on its own periodic update.
+}
+
+async fn write_snapshot_and_refresh(db: Arc<Database>, dir: std::path::PathBuf) {
+    let db_clone = db.clone();
+    let dir_clone = dir.clone();
+    // Write snapshot on blocking thread to avoid blocking async
+    let _ = tokio::task::spawn_blocking(move || write_widget_snapshot(&db_clone, &dir_clone)).await;
+    refresh_native_widget().await;
+}
+
+#[tauri::command]
+async fn mobile_widget_refresh(state: State<'_, MobileState>) -> AppResult<()> {
+    let db = state.database.clone();
+    let dir = state.data_dir.clone();
+    let _ = tokio::task::spawn_blocking(move || write_widget_snapshot(&db, &dir)).await;
+    refresh_native_widget().await;
+    Ok(())
+}
+
 #[tauri::mobile_entry_point]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -578,10 +695,13 @@ pub fn run() {
                     .map_err(|error| std::io::Error::other(error.to_string()))?,
             );
             database.initialize_mobile_drafts()?;
+            // Write initial widget snapshot if possible
+            let _ = write_widget_snapshot(&database, &dir);
             app.manage(MobileState {
                 engine: ReplicatedSync::new(database.clone()),
                 database,
                 sync_gate: tokio::sync::Mutex::new(()),
+                data_dir: dir,
             });
             Ok(())
         })
@@ -608,6 +728,7 @@ pub fn run() {
             mobile_disconnect,
             mobile_export,
             mobile_open_url,
+            mobile_widget_refresh,
         ])
         .run(context)
         .expect("error while running ThreeStrands on Android");

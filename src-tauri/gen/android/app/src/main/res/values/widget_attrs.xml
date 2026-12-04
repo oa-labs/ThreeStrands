@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Widget theme attributes for light/dark variants -->
+    <attr name="titleTextColor" format="color|reference" />
+    <attr name="subtitleTextColor" format="color|reference" />
+    <attr name="headerButtonTint" format="color|reference" />
+    <attr name="dividerColor" format="color|reference" />
+    <attr name="emptyTextColor" format="color|reference" />
+    <attr name="footerLinkColor" format="color|reference" />
+    <attr name="checkboxTint" format="color|reference" />
+    <attr name="taskTitleColor" format="color|reference" />
+    <attr name="taskContextColor" format="color|reference" />
+    <attr name="taskDueColor" format="color|reference" />
+    <attr name="badgeTextColor" format="color|reference" />
+</resources>

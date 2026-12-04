@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light -->
+    <style name="WidgetTheme.Light">
+        <item name="titleTextColor">#FF111113</item>
+        <item name="subtitleTextColor">#FF666A73</item>
+        <item name="headerButtonTint">#FF111113</item>
+        <item name="dividerColor">#FFE5E6E8</item>
+        <item name="emptyTextColor">#FF666A73</item>
+        <item name="footerLinkColor">#FF3B5BFF</item>
+        <item name="checkboxTint">#FF3B5BFF</item>
+        <item name="taskTitleColor">#FF111113</item>
+        <item name="taskContextColor">#FF666A73</item>
+        <item name="taskDueColor">#FFF97316</item>
+        <item name="badgeTextColor">#FF666A73</item>
+    </style>
+
+    <!-- Dark -->
+    <style name="WidgetTheme.Dark" parent="WidgetTheme.Light">
+        <item name="titleTextColor">#FFFFFFFF</item>
+        <item name="subtitleTextColor">#FFB0B3BA</item>
+        <item name="headerButtonTint">#FFFFFFFF</item>
+        <item name="dividerColor">#FF2C2C30</item>
+        <item name="emptyTextColor">#FFB0B3BA</item>
+        <item name="footerLinkColor">#FF8AB4FF</item>
+        <item name="checkboxTint">#FF8AB4FF</item>
+        <item name="taskTitleColor">#FFFFFFFF</item>
+        <item name="taskContextColor">#FFB0B3BA</item>
+        <item name="taskDueColor">#FFF1A23B</item>
+        <item name="badgeTextColor">#FFB0B3BA</item>
+    </style>
+</resources>

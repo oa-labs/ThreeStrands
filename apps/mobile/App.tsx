@@ -48,6 +48,49 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    function onWidget(event: Event) {
+      const detail = (event as CustomEvent).detail as {
+        action?: string;
+        taskId?: string;
+        noteId?: string;
+        markerId?: string;
+      } | undefined;
+      if (!detail?.action) return;
+      switch (detail.action) {
+        case "new_task":
+          navigate({ screen: "newTask" });
+          break;
+        case "open_task":
+          if (detail.noteId && detail.markerId) {
+            // Note task: open its note at marker
+            navigate({ screen: "note", target: parseNoteTargetKey(detail.noteId), marker: detail.markerId });
+          } else if (detail.taskId) {
+            navigate({ screen: "task", id: detail.taskId });
+          } else {
+            switchWorkspace("tasks");
+          }
+          break;
+        case "open_app":
+        default:
+          // Already in app, refresh widget and stay
+          void (async () => {
+            try {
+              const { mobile } = await import("./api");
+              await mobile.widgetRefresh();
+            } catch {
+              // Widget refresh is best-effort
+            }
+          })();
+          break;
+      }
+      // Ensure widget snapshot is fresh after handling
+      changed();
+    }
+    window.addEventListener("threestrands-widget", onWidget as EventListener);
+    return () => window.removeEventListener("threestrands-widget", onWidget as EventListener);
+  }, [navigate, switchWorkspace, changed]);
+
   function openNote(target: NoteTarget) {
     navigate(target.kind === "daily" ? { screen: "daily", date: target.date } : { screen: "note", target });
   }

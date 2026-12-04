@@ -21,7 +21,49 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="threestrands" />
+            </intent-filter>
         </activity>
+
+        <!-- Task list widget - Todoist-inspired -->
+        <activity
+            android:name=".TaskWidgetConfigActivity"
+            android:exported="false"
+            android:label="@string/widget_title"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <service
+            android:name=".TaskWidgetService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
+
+        <receiver
+            android:name=".TaskWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/threestrands_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".TaskWidgetActionsReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="app.threestrands.mail.action.WIDGET_TOGGLE_TASK" />
+                <action android:name="app.threestrands.mail.action.WIDGET_OPEN_TASK" />
+                <action android:name="app.threestrands.mail.action.WIDGET_ADD_TASK" />
+                <action android:name="app.threestrands.mail.action.WIDGET_OPEN_APP" />
+                <action android:name="app.threestrands.mail.action.WIDGET_REFRESH" />
+                <action android:name="app.threestrands.mail.action.WIDGET_SWITCH_FILTER" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>

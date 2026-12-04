@@ -101,6 +101,16 @@ class NativeServices(private val activity: Activity) : Plugin(activity) {
             }
         }.start()
     }
+
+    @Command
+    fun refreshWidget(invoke: Invoke) {
+        try {
+            TaskWidgetProvider.refreshAll(activity.applicationContext)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "Could not refresh widget")
+        }
+    }
 }
 
 internal class SyncSecretStore(context: Context) {

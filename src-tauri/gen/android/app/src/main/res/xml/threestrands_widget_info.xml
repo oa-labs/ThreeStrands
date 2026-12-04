@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App widget provider info - Todoist-inspired task list widget -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="180dp"
+    android:minHeight="110dp"
+    android:maxResizeWidth="900dp"
+    android:maxResizeHeight="900dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="3"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="40dp"
+    android:updatePeriodMillis="3600000"
+    android:initialLayout="@layout/widget_tasks_layout"
+    android:previewLayout="@layout/widget_tasks_preview"
+    android:previewImage="@android:drawable/sym_def_app_icon"
+    android:resizeMode="horizontal|vertical"
+    android:description="@string/widget_description"
+    android:widgetCategory="keyguard|home_screen"
+    android:configurationActivity="app.threestrands.mail.TaskWidgetConfigActivity" />

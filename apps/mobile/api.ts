@@ -58,6 +58,7 @@ export const mobile = {
   disconnect: () => invoke<SyncStatus>("mobile_disconnect"),
   export: () => invoke<boolean>("mobile_export"),
   openUrl: (url: string) => invoke<void>("mobile_open_url", { url }),
+  widgetRefresh: () => invoke<void>("mobile_widget_refresh"),
 };
 
 export function errorText(error: unknown): string {
