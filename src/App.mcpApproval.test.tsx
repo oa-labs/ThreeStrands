@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { APPROVAL_ARMING_DELAY_MS } from "./McpApprovalSheet";
 import { installTauriInternals } from "./test/tauriInternals";
 
 // Isolated in its own file (like App.unreadCountEvent.test.tsx) because it
@@ -87,7 +88,10 @@ describe("MCP client approval sheet", () => {
     expect(within(dialog).getByRole("button", { name: "Allow" })).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Don't Allow" })).toBeInTheDocument();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
+    // Allow arms after APPROVAL_ARMING_DELAY_MS; the sheet's own test covers the delay.
+    const allow = within(dialog).getByRole("button", { name: "Allow" });
+    await waitFor(() => expect(allow).toBeEnabled(), { timeout: APPROVAL_ARMING_DELAY_MS * 3 });
+    fireEvent.click(allow);
     // Tauri's invoke forwards a trailing undefined options argument.
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(

@@ -44,6 +44,10 @@ pub const MAX_APPROVAL_ID_CHARS: usize = 128;
 /// Longest approval title, description, or detail text accepted; approvals
 /// are shown in the app, so the text must stay short enough to display.
 pub const MAX_APPROVAL_TEXT_CHARS: usize = 4_000;
+/// Most approvals waiting in the app at once. Entries stay until the user
+/// decides, so without a bound a client could pile up sheets by
+/// reconnecting under new names or by requesting many sends.
+pub const MAX_PENDING_APPROVALS: usize = 16;
 
 /// The page size for a search or list call: the default when the client
 /// asks for none, clamped between one and the maximum.
@@ -229,6 +233,7 @@ mod tests {
     fn approval_ids_and_text_stay_bounded() {
         assert_eq!(MAX_APPROVAL_ID_CHARS, 128);
         assert_eq!(MAX_APPROVAL_TEXT_CHARS, 4_000);
+        assert_eq!(MAX_PENDING_APPROVALS, 16);
     }
 
     #[test]

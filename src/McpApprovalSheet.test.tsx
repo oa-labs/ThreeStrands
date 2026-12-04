@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { McpApprovalSheet } from "./McpApprovalSheet";
+import { APPROVAL_ARMING_DELAY_MS, McpApprovalSheet } from "./McpApprovalSheet";
 import type { McpApprovalDecision, McpApprovalRequest } from "./mcpSettings";
 
 function request(overrides: Partial<McpApprovalRequest> = {}): McpApprovalRequest {
@@ -20,14 +20,17 @@ function request(overrides: Partial<McpApprovalRequest> = {}): McpApprovalReques
 }
 
 describe("McpApprovalSheet", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
 
-  it("opens on Allow in the modal scope with the access level and accounts", async () => {
+  it("opens on Don't Allow in the modal scope with the access level and accounts", async () => {
     const outside = document.createElement("button");
     document.body.append(outside);
     render(<McpApprovalSheet request={request()} onDecide={vi.fn().mockResolvedValue(undefined)} />);
     const dialog = screen.getByRole("dialog", { name: "Claude Desktop wants to use ThreeStrands" });
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Allow" })).toHaveFocus());
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Don't Allow" })).toHaveFocus());
     expect(outside.inert).toBe(true);
     expect(dialog.closest("[data-shortcut-scope]") ?? dialog.querySelector("[data-shortcut-scope]")).toHaveAttribute("data-shortcut-scope", "modal");
     expect(dialog).toHaveTextContent("Read and Organize");
@@ -46,17 +49,61 @@ describe("McpApprovalSheet", () => {
     expect(onDecide).not.toHaveBeenCalledWith("approved");
   });
 
-  it("approves with the primary button and Cmd+Enter, and stays on failure with an alert", async () => {
+  it("arms Allow only after the arming delay", () => {
+    vi.useFakeTimers();
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    render(<McpApprovalSheet request={request()} onDecide={onDecide} />);
+    const dialog = screen.getByRole("dialog", { name: "Claude Desktop wants to use ThreeStrands" });
+    const allow = within(dialog).getByRole("button", { name: "Allow" });
+    expect(allow).toBeDisabled();
+    fireEvent.click(allow);
+    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS - 1));
+    expect(allow).toBeDisabled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(allow).toBeEnabled();
+    expect(onDecide).not.toHaveBeenCalled();
+  });
+
+  it("re-arms when a different request replaces the shown one", () => {
+    vi.useFakeTimers();
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(<McpApprovalSheet request={request()} onDecide={onDecide} />);
+    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+    rerender(<McpApprovalSheet request={request({ id: "approval-2" })} onDecide={onDecide} />);
+    expect(screen.getByRole("button", { name: "Allow" })).toBeDisabled();
+  });
+
+  it("never approves from Enter, Cmd+Enter, or a form submit", () => {
+    vi.useFakeTimers();
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    render(<McpApprovalSheet request={request()} onDecide={onDecide} />);
+    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    const dialog = screen.getByRole("dialog", { name: "Claude Desktop wants to use ThreeStrands" });
+    const allow = within(dialog).getByRole("button", { name: "Allow" });
+    fireEvent.keyDown(allow, { key: "Enter" });
+    fireEvent.keyDown(allow, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(dialog, { key: "Enter", metaKey: true });
+    const form = dialog.querySelector("form");
+    expect(form).not.toBeNull();
+    if (form) fireEvent.submit(form);
+    expect(onDecide).not.toHaveBeenCalled();
+  });
+
+  it("approves with the primary button once armed, and stays on failure with an alert", async () => {
+    vi.useFakeTimers();
     const onDecide = vi
       .fn()
       .mockRejectedValueOnce(new Error("Could not record approval"))
       .mockResolvedValue(undefined);
     render(<McpApprovalSheet request={request()} onDecide={onDecide} />);
+    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    vi.useRealTimers();
     const dialog = screen.getByRole("dialog", { name: "Claude Desktop wants to use ThreeStrands" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not record approval");
     expect(screen.getByRole("dialog", { name: "Claude Desktop wants to use ThreeStrands" })).toBeInTheDocument();
-    fireEvent.keyDown(within(dialog).getByRole("button", { name: "Allow" }), { key: "Enter", metaKey: true });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(2));
     expect(onDecide).toHaveBeenLastCalledWith("approved");
   });

@@ -284,6 +284,11 @@ impl ApprovalRegistry {
             pending.waiters.push(tx);
             return Ok((shown, rx));
         }
+        if guard.len() >= policy::MAX_PENDING_APPROVALS {
+            return Err("too many approvals are waiting in ThreeStrands; \
+                        answer them there, then try again"
+                .to_string());
+        }
         guard.insert(
             key,
             Pending {
@@ -546,6 +551,39 @@ mod tests {
             .unwrap();
         assert_ne!(first.id, second.id);
         assert_eq!(registry.pending().len(), 4);
+    }
+
+    #[test]
+    fn pending_approvals_are_bounded_but_joining_still_works() {
+        let registry = ApprovalRegistry::new();
+        for index in 0..policy::MAX_PENDING_APPROVALS - 1 {
+            registry
+                .enroll(request(ApprovalKind::NewClient, &format!("Client {index}")))
+                .unwrap();
+        }
+        // Below the limit: one more fits, reaching it exactly.
+        registry
+            .enroll(request(ApprovalKind::NewClient, "Last client"))
+            .unwrap();
+        assert_eq!(registry.pending().len(), policy::MAX_PENDING_APPROVALS);
+        // At the limit: a new sheet is refused, a send included.
+        assert!(registry
+            .enroll(request(ApprovalKind::NewClient, "One too many"))
+            .is_err());
+        assert!(registry
+            .enroll(request(ApprovalKind::Send, "Client 0"))
+            .is_err());
+        // Joining a sheet that is already open adds no entry, so it works.
+        assert!(registry
+            .enroll(request(ApprovalKind::NewClient, "Client 0"))
+            .is_ok());
+        assert_eq!(registry.pending().len(), policy::MAX_PENDING_APPROVALS);
+        // Deciding one frees a place.
+        let first = registry.pending()[0].id.clone();
+        registry.resolve(&first, ApprovalDecision::Declined);
+        assert!(registry
+            .enroll(request(ApprovalKind::NewClient, "One too many"))
+            .is_ok());
     }
 
     #[test]

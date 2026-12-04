@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Modal } from "./AppChrome";
 import { errorMessage } from "./errors";
 import {
@@ -25,6 +25,11 @@ function approvalLabels(kind: McpApprovalRequest["kind"]): {
   }
 }
 
+/** How long the approving button stays disabled after the sheet appears.
+ * The sheet raises the window while the user may be typing or clicking
+ * elsewhere, so input already under way must not land on it. */
+export const APPROVAL_ARMING_DELAY_MS = 700;
+
 function metadataString(metadata: Record<string, unknown> | null, key: string): string | null {
   if (metadata === null) return null;
   const value = metadata[key];
@@ -48,7 +53,9 @@ function isAccessLevel(value: string): value is McpAccessLevel {
  * host raises the window and emits the request, this sheet shows it,
  * and the decision answers every waiting tool call. There is no way
  * out except the two decisions, so Escape and backdrop clicks do
- * nothing and a failed save keeps the sheet open.
+ * nothing and a failed save keeps the sheet open. Nothing approves by
+ * keyboard default: focus starts on the declining button, Enter does not
+ * submit, and the approving button arms after a short delay.
  */
 export function McpApprovalSheet({
   request,
@@ -59,9 +66,15 @@ export function McpApprovalSheet({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const approveRef = useRef<HTMLButtonElement>(null);
-  const formRef = useRef<HTMLFormElement>(null);
+  const [armed, setArmed] = useState(false);
+  const declineRef = useRef<HTMLButtonElement>(null);
   const labels = approvalLabels(request.kind);
+
+  useEffect(() => {
+    setArmed(false);
+    const timer = window.setTimeout(() => setArmed(true), APPROVAL_ARMING_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [request.id]);
 
   const decide = async (decision: McpApprovalDecision) => {
     if (busy) return;
@@ -76,16 +89,9 @@ export function McpApprovalSheet({
     }
   };
 
+  // Enter in the sheet never approves.
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void decide("approved");
-  };
-
-  const submitShortcut = (event: KeyboardEvent<HTMLFormElement>) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-      event.preventDefault();
-      void decide("approved");
-    }
   };
 
   const accessLevel = metadataString(request.metadata, "accessLevel");
@@ -99,10 +105,10 @@ export function McpApprovalSheet({
       title={request.title}
       className="mcp-approval-modal"
       dismissible={false}
-      initialFocusRef={approveRef}
+      initialFocusRef={declineRef}
       onClose={() => {}}
     >
-      <form ref={formRef} className="modal-form" onKeyDown={submitShortcut} onSubmit={submit}>
+      <form className="modal-form" onSubmit={submit}>
         <p className="modal-form-hint">{request.description}</p>
         {request.kind === "new_client" ? (
           <>
@@ -136,14 +142,15 @@ export function McpApprovalSheet({
         ) : null}
         <div className="settings-row">
           <button
-            ref={approveRef}
-            type="submit"
+            type="button"
             className="btn btn-primary"
-            disabled={busy}
+            disabled={busy || !armed}
+            onClick={() => void decide("approved")}
           >
             {busy ? "Working…" : labels.approve}
           </button>
           <button
+            ref={declineRef}
             type="button"
             className="btn"
             disabled={busy}
