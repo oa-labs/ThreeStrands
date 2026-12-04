@@ -266,7 +266,7 @@ describe("settings section navigation", () => {
       "Mail Accounts", "Calendar Accounts", "Organizations",
       "Reading & Triage", "Split Inboxes", "Muted Senders", "Signatures", "Snippets", "Writing Profile", "Notes",
       "Profiles", "Account Defaults", "Meeting Types",
-      "Providers", "Settings & Models", "Activity",
+      "Providers", "Settings & Models", "Activity", "Connected Assistants",
       "Replicated Sync",
       "Privacy", "Diagnostics", "Data Transfer",
     ]);

@@ -1,0 +1,267 @@
+//! Tauri commands for Settings → Connected Assistants.
+//! Device-local security grants; never exported or replicated.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
+
+use crate::db::mcp::{McpActivityRow, McpClient, McpSettings};
+use crate::mcp::host::{self, BaseContext, McpHostSlot};
+use crate::{run_database_task, AppResult, AppState};
+
+/// Settings with the host slot's shared copy kept in sync.
+#[tauri::command]
+pub(crate) async fn mcp_get_settings(state: State<'_, AppState>) -> AppResult<McpSettings> {
+    let database = state.database.clone();
+    run_database_task(move || database.mcp_settings()).await
+}
+
+/// Persists a settings change and notifies live sessions. Only
+/// `mcp_set_enabled` turns the server on or off, because it also starts
+/// or stops the listener; the stored `enabled` value is kept here
+/// whatever the caller sent.
+#[tauri::command]
+pub(crate) async fn mcp_save_settings(
+    settings: McpSettings,
+    state: State<'_, AppState>,
+    slot: State<'_, Arc<McpHostSlot>>,
+) -> AppResult<McpSettings> {
+    let database = state.database.clone();
+    let stored = run_database_task(move || save_keeping_enabled(&database, settings)).await?;
+    slot.update_settings(stored.clone());
+    Ok(stored)
+}
+
+fn save_keeping_enabled(
+    database: &crate::db::Database,
+    mut settings: McpSettings,
+) -> Result<McpSettings, crate::db::DatabaseError> {
+    settings.enabled = database.mcp_settings()?.enabled;
+    database.set_mcp_settings(&settings)?;
+    Ok(settings)
+}
+
+/// Toggles Connected Assistants. Persists first, then starts or stops
+/// the listener through the host slot, dropping live sessions on stop.
+#[tauri::command]
+pub(crate) async fn mcp_set_enabled(
+    enabled: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    slot: State<'_, Arc<McpHostSlot>>,
+) -> AppResult<McpSettings> {
+    let database = state.database.clone();
+    let updated: McpSettings =
+        run_database_task(move || -> Result<McpSettings, crate::db::DatabaseError> {
+            let mut settings = database.mcp_settings()?;
+            settings.enabled = enabled;
+            database.set_mcp_settings(&settings)?;
+            Ok(settings)
+        })
+        .await?;
+
+    slot.update_settings(updated.clone());
+
+    let base = BaseContext {
+        database: state.database.clone(),
+        correspondence: state.correspondence.clone(),
+        accounts: state.accounts.clone(),
+        app_handle: Some(app.clone()),
+        settings: Arc::new(std::sync::RwLock::new(updated.clone())),
+    };
+    if let Err(error) = slot.set_enabled(enabled, base).await {
+        log::warn!(target: "mcp", "failed to toggle MCP listener: {error}");
+        // Persisted value stands; UI re-reads on next open.
+    }
+    Ok(updated)
+}
+
+/// Every known client, most recently seen first.
+#[tauri::command]
+pub(crate) async fn mcp_list_clients(state: State<'_, AppState>) -> AppResult<Vec<McpClient>> {
+    let database = state.database.clone();
+    run_database_task(move || database.mcp_clients()).await
+}
+
+/// Closes every live session for `name`. The decision row stays.
+#[tauri::command]
+pub(crate) async fn mcp_disconnect_client(
+    name: String,
+    slot: State<'_, Arc<McpHostSlot>>,
+) -> AppResult<usize> {
+    // Client input is validated by the DB layer on write; here we
+    // check the name for the host lookup without panicking.
+    if name.trim().is_empty() {
+        return Err(crate::AppError::from("client name is empty"));
+    }
+    Ok(slot.disconnect_client(&name).await)
+}
+
+/// Forgets `name`: the row goes, so the next connection asks again.
+#[tauri::command]
+pub(crate) async fn mcp_forget_client(name: String, state: State<'_, AppState>) -> AppResult<()> {
+    let database = state.database.clone();
+    run_database_task(move || database.forget_mcp_client(&name)).await
+}
+
+/// Recent audit rows, newest first, capped at 50 for the pane.
+#[tauri::command]
+pub(crate) async fn mcp_list_activity(
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<McpActivityRow>> {
+    let take = limit.unwrap_or(50).clamp(1, 200);
+    let database = state.database.clone();
+    run_database_task(move || database.mcp_activity(take)).await
+}
+
+/// Where the helper lives and where it connects, for the copyable
+/// setup snippets. The executable path is this app's own binary with
+/// `mcp --launch`; Windows has no socket path (named pipe only).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpSetupInfo {
+    pub executable_path: String,
+    pub socket_path: Option<String>,
+    pub pipe_name: Option<String>,
+    pub is_windows: bool,
+}
+
+#[tauri::command(async)]
+pub(crate) fn mcp_setup_info() -> AppResult<McpSetupInfo> {
+    let executable_path = std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| crate::AppError::from(format!("could not find app path: {error}")))?;
+
+    #[cfg(windows)]
+    let (socket_path, pipe_name) = {
+        let pipe = crate::mcp::transport::pipe_name().ok();
+        (None, pipe)
+    };
+    #[cfg(not(windows))]
+    let (socket_path, pipe_name) = {
+        let path = host::resolve_socket_path();
+        (Some(path.display().to_string()), None)
+    };
+
+    Ok(McpSetupInfo {
+        executable_path,
+        socket_path,
+        pipe_name,
+        is_windows: cfg!(windows),
+    })
+}
+
+/// What Test Connection reports: whether the listener is on, how many
+/// sessions are live, and the most recent client the app has seen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpTestConnection {
+    pub enabled: bool,
+    pub active_sessions: usize,
+    pub last_seen_client: Option<McpClient>,
+}
+
+#[tauri::command]
+pub(crate) async fn mcp_test_connection(
+    state: State<'_, AppState>,
+    slot: State<'_, Arc<McpHostSlot>>,
+) -> AppResult<McpTestConnection> {
+    let database = state.database.clone();
+    let (settings, clients) = run_database_task(move || {
+        let settings = database.mcp_settings()?;
+        let clients = database.mcp_clients()?;
+        Ok::<_, crate::db::DatabaseError>((settings, clients))
+    })
+    .await?;
+
+    let active_sessions = slot.active_session_count().await;
+
+    Ok(McpTestConnection {
+        enabled: settings.enabled,
+        active_sessions,
+        last_seen_client: clients.into_iter().next(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::mcp::McpSettings;
+
+    fn test_database() -> std::sync::Arc<crate::db::Database> {
+        std::sync::Arc::new(crate::db::Database::open_memory())
+    }
+
+    #[tokio::test]
+    async fn save_settings_persists_and_returns() {
+        let database = test_database();
+        let mut settings = McpSettings::default();
+        settings.access_level = crate::db::mcp::McpAccessLevel::ReadOnly;
+        database.set_mcp_settings(&settings).unwrap();
+        let loaded = database.mcp_settings().unwrap();
+        assert_eq!(
+            loaded.access_level,
+            crate::db::mcp::McpAccessLevel::ReadOnly
+        );
+        // visible_accounts None round-trips.
+        assert_eq!(loaded.visible_accounts, None);
+    }
+
+    #[tokio::test]
+    async fn visible_accounts_none_means_all_visible() {
+        let _database = test_database();
+        let settings = McpSettings {
+            visible_accounts: None,
+            ..Default::default()
+        };
+        let effective = crate::db::mcp::effective_visible_accounts(
+            &settings,
+            &["a@example.com".to_string(), "b@example.com".to_string()],
+        );
+        assert_eq!(effective.len(), 2);
+    }
+
+    #[test]
+    fn saving_settings_never_changes_whether_the_server_is_on() {
+        let database = test_database();
+        for stored_enabled in [false, true] {
+            database
+                .set_mcp_settings(&McpSettings {
+                    enabled: stored_enabled,
+                    ..Default::default()
+                })
+                .unwrap();
+            let saved = save_keeping_enabled(
+                &database,
+                McpSettings {
+                    enabled: !stored_enabled,
+                    access_level: crate::db::mcp::McpAccessLevel::ReadOnly,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(saved.enabled, stored_enabled);
+            let loaded = database.mcp_settings().unwrap();
+            assert_eq!(loaded.enabled, stored_enabled);
+            assert_eq!(
+                loaded.access_level,
+                crate::db::mcp::McpAccessLevel::ReadOnly
+            );
+        }
+    }
+
+    #[test]
+    fn setup_info_shape_is_serializable() {
+        let info = McpSetupInfo {
+            executable_path: "/bin/threestrands".to_string(),
+            socket_path: Some("/tmp/mcp.sock".to_string()),
+            pipe_name: None,
+            is_windows: false,
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["executablePath"], "/bin/threestrands");
+        assert_eq!(json["isWindows"], false);
+    }
+}

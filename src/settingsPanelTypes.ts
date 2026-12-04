@@ -25,7 +25,7 @@ import type { Accent } from "./accent";
 import type { Theme } from "./theme";
 import type { AfterTriage, FontFamily } from "./settings";
 
-export type SettingsSection = "reading" | "replicatedSync" | "appearance" | "defaultApps" | "downloads" | "accounts" | "organizations" | "calendarAccounts" | "availability" | "availabilityAccounts" | "meetingTypes" | "splitInboxes" | "mutedSenders" | "snippets" | "signatures" | "writingProfile" | "notes" | "meetingRecording" | "meetingTranscription" | "meetingSummaries" | "ai" | "aiSettings" | "aiActivity" | "privacy" | "diagnostics" | "data";
+export type SettingsSection = "reading" | "replicatedSync" | "appearance" | "defaultApps" | "downloads" | "accounts" | "organizations" | "calendarAccounts" | "availability" | "availabilityAccounts" | "meetingTypes" | "splitInboxes" | "mutedSenders" | "snippets" | "signatures" | "writingProfile" | "notes" | "meetingRecording" | "meetingTranscription" | "meetingSummaries" | "ai" | "aiSettings" | "aiActivity" | "connectedAssistants" | "privacy" | "diagnostics" | "data";
 
 export type SyncDiagnosticsActions = {
   retryFailed(): Promise<void>;
