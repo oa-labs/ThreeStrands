@@ -8,7 +8,9 @@
 //! `policy::LAUNCH_TIMEOUT`.
 
 use std::io;
+#[cfg(test)]
 use std::path::PathBuf;
+#[cfg(test)]
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -61,12 +63,14 @@ pub fn default_launcher() -> SystemLauncher {
 }
 
 /// Test launcher: counts calls and optionally creates a file on launch.
+#[cfg(test)]
 pub struct FakeLauncher {
     pub count: Arc<std::sync::Mutex<usize>>,
     pub on_launch: Option<PathBuf>,
     pub fail: Option<io::ErrorKind>,
 }
 
+#[cfg(test)]
 impl FakeLauncher {
     pub fn new() -> Self {
         Self {
@@ -97,6 +101,7 @@ impl FakeLauncher {
     }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl Launcher for FakeLauncher {
     async fn launch(&self) -> io::Result<()> {
@@ -224,16 +229,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let socket_path = dir.join("mcp.sock");
         let _ = std::fs::remove_file(&socket_path);
-        let launcher = FakeLauncher::with_socket(socket_path.clone());
-        // Create the listening socket quickly by binding before the wait.
-        // We do not need a real listener: the file existence is not enough,
-        // the wait probes by connecting, so bind a dummy listener that
-        // accepts once.
+        // A launcher that succeeds without touching the socket path; a
+        // real listener is already bound, so the connect probe succeeds.
+        let launcher = FakeLauncher::new();
         let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
         let start = Instant::now();
-        // FakeLauncher will try to write the file again (now a socket),
-        // which is fine; its write creates a regular file alongside.
-        // The wait should succeed because the listener is already there.
         let outcome =
             launch_and_wait_for_socket(&socket_path, &launcher, Duration::from_secs(2)).await;
         assert_eq!(outcome, LaunchOutcome::Connected);

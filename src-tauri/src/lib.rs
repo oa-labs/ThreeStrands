@@ -39,7 +39,10 @@ mod launch_args;
 mod limits;
 mod mail_links;
 mod mail_work;
+// Tool, Settings, and approval code that uses the rest of this module
+// lands in later beads of the MCP epic; remove this allow when it does.
 #[cfg(desktop)]
+#[allow(dead_code)]
 pub(crate) mod mcp;
 mod meeting_excerpt;
 mod meeting_follow_through;

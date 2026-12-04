@@ -868,6 +868,9 @@ mod tests {
         let dir = temp_dir("host-bad-preamble");
         let socket_path = dir.join(SOCKET_NAME);
         let base = test_base(&dir);
+        // Enabled, so the host reads the preamble instead of dropping the
+        // connection for being turned off.
+        base.settings.write().unwrap().enabled = true;
         let host = McpHost::start_at(socket_path.clone(), base).unwrap();
         let mut stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1031,11 +1034,10 @@ mod tests {
             "helper_exe": "/bin/test"
         })
         .to_string();
-        stream
-            .write_all((preamble.clone() + "\n").as_bytes())
-            .await
-            .unwrap();
-        stream.flush().await.unwrap();
+        // The host may already have dropped this connection, so the write
+        // can fail with a broken pipe; only the read below is asserted.
+        let _ = stream.write_all((preamble.clone() + "\n").as_bytes()).await;
+        let _ = stream.flush().await;
         let mut buf = [0u8; 1];
         let dropped = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await;
         assert!(

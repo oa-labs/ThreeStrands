@@ -44,6 +44,9 @@ mod labels;
 mod lock_diagnostics;
 mod mail_sync;
 mod maintenance;
+// Consumed by the MCP host, Settings, and tools as their beads land;
+// remove this allow when they do.
+#[allow(dead_code)]
 pub(crate) mod mcp;
 pub(crate) mod meeting_agenda;
 pub(crate) mod meeting_follow_through;

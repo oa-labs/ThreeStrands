@@ -164,7 +164,10 @@ fn current_user_sid_string() -> io::Result<String> {
         // Two-step sizing: first ask for the needed byte count.
         let mut needed: u32 = 0;
         let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
-        let mut buffer = vec![0u8; needed as usize];
+        // u64 elements keep the buffer aligned for TOKEN_USER, which a
+        // byte buffer does not guarantee.
+        let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+        let mut buffer = vec![0u64; words];
         let fetched = GetTokenInformation(
             token,
             TokenUser,
