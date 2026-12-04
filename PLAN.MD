@@ -562,3 +562,4 @@ flowchart LR
 - [Meeting preparation and follow-through](docs/meeting-preparation-design.md) — implemented local preparation, reviewed decisions and actions, durable follow-up drafts, privacy prerequisites, and AI agenda briefs (Stages 1–4 and 5a); Stage 5b AI follow-through remains proposed.
 - [Meeting recording and transcription](docs/meeting-recording-plan.md) — active plan for menu-bar recording, on-device transcription, and AI recap into follow-through review (with Stage 0 [spike findings](docs/meeting-recording-spike-findings.md)).
 - [Inbox Assistants](docs/inbox-assistants-design.md) — implemented standing Inbox Assistants (`stale_reads`, `resolved_and_expired`, `aging_replies`) and future inbox-decay ideas.
+- [MCP server](docs/mcp-server-design.md) — proposed in-app Model Context Protocol server for local AI assistants: stdio helper, access levels, send approval in ThreeStrands, and staged tools.
