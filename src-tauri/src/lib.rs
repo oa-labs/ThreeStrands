@@ -1353,6 +1353,8 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 accounts: accounts.clone(),
                 app_handle: Some(app.handle().clone()),
                 settings: std::sync::Arc::new(std::sync::RwLock::new(mcp_settings.clone())),
+                // The slot adopts its shared registry over this placeholder.
+                approvals: std::sync::Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
             };
             // `setup_app` is synchronous; the start itself is quick
             // (one bind), so hand it to the runtime and keep setup moving.
@@ -2244,6 +2246,8 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::mcp::mcp_setup_info,
         commands::mcp::mcp_test_connection,
         commands::mcp::mcp_add_to_claude_desktop,
+        commands::mcp::mcp_list_pending_approvals,
+        commands::mcp::mcp_resolve_approval,
         // System
         system_fonts::list_system_font_families,
         app_update::check_for_app_update,

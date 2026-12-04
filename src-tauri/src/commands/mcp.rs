@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::db::mcp::{McpActivityRow, McpClient, McpSettings};
+use crate::mcp::approval::{ApprovalDecision, ApprovalKind, ApprovalRequest};
 use crate::mcp::bundle;
 use crate::mcp::host::{self, BaseContext, McpHostSlot};
 use crate::{run_database_task, AppResult, AppState};
@@ -70,6 +71,8 @@ pub(crate) async fn mcp_set_enabled(
         accounts: state.accounts.clone(),
         app_handle: Some(app.clone()),
         settings: Arc::new(std::sync::RwLock::new(updated.clone())),
+        // The slot adopts its shared registry over this placeholder.
+        approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
     };
     if let Err(error) = slot.set_enabled(enabled, base).await {
         log::warn!(target: "mcp", "failed to toggle MCP listener: {error}");
@@ -241,6 +244,41 @@ pub(crate) async fn mcp_test_connection(
         active_sessions,
         last_seen_client: clients.into_iter().next(),
     })
+}
+
+/// Pending approvals for the frontend drain, oldest first.
+#[tauri::command]
+pub(crate) async fn mcp_list_pending_approvals(
+    slot: State<'_, Arc<McpHostSlot>>,
+) -> AppResult<Vec<ApprovalRequest>> {
+    Ok(slot.pending_approvals())
+}
+
+/// Records the sheet's decision and answers every waiter. For a
+/// `new_client` approval the stored client answer is persisted here too,
+/// so a decision that arrives after its tool call timed out still
+/// records Allow or Don't Allow. Returns `false` when nothing matches.
+#[tauri::command]
+pub(crate) async fn mcp_resolve_approval(
+    id: String,
+    decision: ApprovalDecision,
+    state: State<'_, AppState>,
+    slot: State<'_, Arc<McpHostSlot>>,
+) -> AppResult<bool> {
+    // Client input is validated at the boundary, not where it is used.
+    if id.trim().is_empty() || id.chars().count() > crate::mcp::policy::MAX_APPROVAL_ID_CHARS {
+        return Err(crate::AppError::from("invalid approval id"));
+    }
+    let Some(request) = slot.resolve_approval(&id, decision) else {
+        return Ok(false);
+    };
+    if request.kind == ApprovalKind::NewClient {
+        let database = state.database.clone();
+        let name = request.client_name;
+        let client_decision = crate::mcp::approval::client_decision_for(decision);
+        run_database_task(move || database.set_mcp_client_decision(&name, client_decision)).await?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

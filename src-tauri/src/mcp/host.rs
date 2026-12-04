@@ -17,8 +17,9 @@ use std::time::Duration;
 
 use rmcp::{
     model::{
-        CallToolRequestMethod, CallToolRequestParams, CallToolResponse, Implementation,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        CallToolRequestMethod, CallToolRequestParams, CallToolResponse, CallToolResult,
+        ContentBlock, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+        ServerConfig,
     },
     service::{RequestContext, RoleServer},
     ErrorData, ServerHandler,
@@ -28,7 +29,7 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::db::mcp::{McpAccessLevel, McpSettings};
+use crate::db::mcp::{McpAccessLevel, McpClientDecision, McpSettings};
 use crate::mcp::policy::allow_session;
 use crate::mcp::transport::{self, SessionStream};
 
@@ -91,6 +92,8 @@ pub struct ToolContext {
     pub client_version: Arc<RwLock<String>>,
     pub session_id: String,
     pub preamble: Preamble,
+    /// Pending approvals shared by every session, for the client gate.
+    pub approvals: Arc<crate::mcp::approval::ApprovalRegistry>,
     /// In-flight tool calls for this session, for `MAX_CONCURRENT_TOOL_CALLS`.
     /// `MAX_CONCURRENT_TOOL_CALLS` permits for this session. A permit is
     /// released when its call ends, including when the client cancels it.
@@ -183,6 +186,7 @@ impl ToolContext {
             client_version: Arc::new(RwLock::new("unknown".to_string())),
             session_id,
             preamble,
+            approvals: base.approvals.clone(),
             tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
                 crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
             )),
@@ -200,6 +204,10 @@ pub struct BaseContext {
     pub accounts: crate::AccountRegistry,
     pub app_handle: Option<tauri::AppHandle>,
     pub settings: Arc<RwLock<McpSettings>>,
+    /// Pending approvals shared by every session. `McpHostSlot` owns
+    /// the live registry and adopts it into the base on `set_enabled`,
+    /// so callers may pass a placeholder here.
+    pub approvals: Arc<crate::mcp::approval::ApprovalRegistry>,
 }
 
 /// Returns the data directory the host uses for `mcp.sock`.
@@ -632,6 +640,7 @@ pub struct McpHostSlot {
     inner: AsyncMutex<Option<McpHost>>,
     data_dir: PathBuf,
     settings: Arc<RwLock<McpSettings>>,
+    approvals: Arc<crate::mcp::approval::ApprovalRegistry>,
 }
 
 impl McpHostSlot {
@@ -640,6 +649,7 @@ impl McpHostSlot {
             inner: AsyncMutex::new(None),
             data_dir,
             settings: Arc::new(RwLock::new(settings)),
+            approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
         }
     }
 
@@ -661,6 +671,9 @@ impl McpHostSlot {
             *shared = incoming;
         }
         base.settings = self.settings.clone();
+        // The slot owns the live registry, so sessions and the Tauri
+        // commands share one pending set whatever the caller passed.
+        base.approvals = self.approvals.clone();
         Ok(())
     }
 
@@ -705,6 +718,21 @@ impl McpHostSlot {
             Some(host) => host.active_session_count(),
             None => 0,
         }
+    }
+
+    /// Pending approvals for the frontend drain, oldest first.
+    pub fn pending_approvals(&self) -> Vec<crate::mcp::approval::ApprovalRequest> {
+        self.approvals.pending()
+    }
+
+    /// Records the sheet's decision and answers every waiter. Returns
+    /// the resolved request, or `None` when nothing matches.
+    pub fn resolve_approval(
+        &self,
+        id: &str,
+        decision: crate::mcp::approval::ApprovalDecision,
+    ) -> Option<crate::mcp::approval::ApprovalRequest> {
+        self.approvals.resolve(id, decision)
     }
 }
 
@@ -824,6 +852,206 @@ async fn handle_connection_with_id(
     guard.remove(&session_id);
 }
 
+/// Client-approval gate (design doc: Client approval). Only tool calls
+/// wait: `initialize`, `tools/list`, and `prompts/list` answer without
+/// one. Returns `None` when the call may proceed, or `Some` error result
+/// when it must refuse (already denied, declined, timed out, or the
+/// check itself failed). Every refusal is audited as `Refused`, except
+/// a failed check, which is audited as `Error`.
+async fn gate_client_approval(context: &ToolContext, tool_name: &str) -> Option<CallToolResult> {
+    use crate::mcp::approval::ApprovalOutcome;
+    let client_name = context.client_name_snapshot();
+    if crate::mcp::policy::check_client_name(&client_name).is_err() {
+        crate::mcp::audit::record(
+            context,
+            tool_name,
+            crate::db::mcp::McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+        return Some(CallToolResult::error(vec![ContentBlock::text(
+            "assistant client name is not valid",
+        )]));
+    }
+    let database = context.database.clone();
+    let name_for_lookup = client_name.clone();
+    let stored = crate::run_database_task(move || database.mcp_client(&name_for_lookup)).await;
+    let stored = match stored {
+        Ok(stored) => stored,
+        Err(error) => {
+            log::warn!(target: "mcp", "client approval check failed: {error}");
+            crate::mcp::audit::record(
+                context,
+                tool_name,
+                crate::db::mcp::McpActivityOutcome::Error,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+            return Some(CallToolResult::error(vec![ContentBlock::text(
+                "could not check whether this assistant is approved; try again",
+            )]));
+        }
+    };
+    match stored.and_then(|client| client.decision) {
+        Some(McpClientDecision::Allowed) => None,
+        Some(McpClientDecision::Denied) => {
+            crate::mcp::audit::record(
+                context,
+                tool_name,
+                crate::db::mcp::McpActivityOutcome::Refused,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+            Some(CallToolResult::error(vec![ContentBlock::text(format!(
+                "{client_name} is not allowed to use ThreeStrands. Remove the denial \
+                 with Forget in Settings → Connected Assistants, then try again."
+            ))]))
+        }
+        None => {
+            // Undecided (or never recorded): the prompt path. A session
+            // whose identity has not settled yet must not raise a sheet
+            // for "unknown"; the call is refused and the client retries
+            // once `initialize` has been recorded.
+            if client_name == "unknown" {
+                crate::mcp::audit::record(
+                    context,
+                    tool_name,
+                    crate::db::mcp::McpActivityOutcome::Refused,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await;
+                return Some(CallToolResult::error(vec![ContentBlock::text(
+                    "assistant identity is not known yet; retry the request",
+                )]));
+            }
+            let client_version = context
+                .client_version
+                .read()
+                .map(|version| version.clone())
+                .unwrap_or_else(|_| "unknown".to_string());
+            let visible_accounts = context.visible_account_ids().await;
+            let access_level = context.settings_snapshot().access_level;
+            let request = crate::mcp::approval::new_client_request(
+                &client_name,
+                &client_version,
+                &context.session_id,
+                Some(tool_name),
+                access_level,
+                &visible_accounts,
+            );
+            let request = match request {
+                Ok(request) => request,
+                Err(error) => {
+                    log::warn!(target: "mcp", "client approval request failed: {error}");
+                    crate::mcp::audit::record(
+                        context,
+                        tool_name,
+                        crate::db::mcp::McpActivityOutcome::Error,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                    return Some(CallToolResult::error(vec![ContentBlock::text(
+                        "could not ask for approval; try again",
+                    )]));
+                }
+            };
+            let (shown, receiver) = match context.approvals.enroll(request) {
+                Ok(enrolled) => enrolled,
+                Err(error) => {
+                    log::warn!(target: "mcp", "client approval enroll failed: {error}");
+                    crate::mcp::audit::record(
+                        context,
+                        tool_name,
+                        crate::db::mcp::McpActivityOutcome::Error,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                    return Some(CallToolResult::error(vec![ContentBlock::text(
+                        "could not ask for approval; try again",
+                    )]));
+                }
+            };
+            crate::mcp::approval::notify_requested(&context.app_handle, &shown);
+            match context.approvals.wait(receiver).await {
+                ApprovalOutcome::Approved => {
+                    persist_client_decision(context, &client_name, McpClientDecision::Allowed)
+                        .await;
+                    None
+                }
+                ApprovalOutcome::Declined => {
+                    persist_client_decision(context, &client_name, McpClientDecision::Denied).await;
+                    crate::mcp::audit::record(
+                        context,
+                        tool_name,
+                        crate::db::mcp::McpActivityOutcome::Refused,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                    Some(CallToolResult::error(vec![ContentBlock::text(format!(
+                        "{client_name} is not allowed to use ThreeStrands. Remove the denial \
+                         with Forget in Settings → Connected Assistants, then try again."
+                    ))]))
+                }
+                ApprovalOutcome::TimedOut => {
+                    crate::mcp::audit::record(
+                        context,
+                        tool_name,
+                        crate::db::mcp::McpActivityOutcome::Refused,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                    Some(CallToolResult::error(vec![ContentBlock::text(
+                        "waiting for approval: approve this assistant in ThreeStrands, \
+                         then try again",
+                    )]))
+                }
+            }
+        }
+    }
+}
+
+/// Records a client answer after the sheet decided. Best effort: the
+/// waiter that just got the decision proves it was read, and the Tauri
+/// command persists the same answer on the same path, so a failed write
+/// here must not fail the tool call that was just approved.
+async fn persist_client_decision(
+    context: &ToolContext,
+    client_name: &str,
+    decision: McpClientDecision,
+) {
+    let database = context.database.clone();
+    let name = client_name.to_string();
+    if let Err(error) =
+        crate::run_database_task(move || database.set_mcp_client_decision(&name, decision)).await
+    {
+        log::warn!(target: "mcp", "could not record client approval: {error}");
+    }
+}
+
 /// Ping-only server. Later beads extend `list_tools`/`call_tool` through
 /// the tool router; this bead must keep `tools/list` empty.
 struct McpPingServer {
@@ -874,6 +1102,12 @@ impl ServerHandler for McpPingServer {
         async move {
             if !crate::mcp::tools::is_known_tool(&request.name) {
                 return Err(ErrorData::method_not_found::<CallToolRequestMethod>());
+            }
+            // Client-approval gate, before the permit so a call waiting
+            // for the sheet never holds one. `list_tools` never reaches
+            // here, so initialize and tools/list answer immediately.
+            if let Some(refusal) = gate_client_approval(&context, &request.name).await {
+                return Ok(refusal.into());
             }
             // `MAX_CONCURRENT_TOOL_CALLS`: extra calls queue for a permit,
             // up to the approval timeout, rather than failing at once.
@@ -957,6 +1191,7 @@ mod tests {
             accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             app_handle: None,
             settings: Arc::new(RwLock::new(McpSettings::default())),
+            approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
         }
     }
 
@@ -1289,7 +1524,8 @@ mod tests {
 #[cfg(test)]
 mod duplex_tests {
     use super::*;
-    use crate::db::mcp::{McpAccessLevel, McpActivityOutcome, McpSettings};
+    use crate::db::mcp::{McpAccessLevel, McpActivityOutcome, McpClientDecision, McpSettings};
+    use crate::mcp::approval::{ApprovalDecision, ApprovalKind, ApprovalRegistry};
     use crate::mime::NormalizedMessage;
     use crate::models::MessageAttachment;
     use rmcp::{
@@ -1323,7 +1559,26 @@ mod duplex_tests {
         context: ToolContext,
     }
 
+    /// The reading-tools fixture: an already-allowed client, as in
+    /// production after the user pressed Allow for it.
     fn fixture(visible: Option<BTreeSet<String>>, access: McpAccessLevel) -> Fixture {
+        let fixture = fixture_with_approvals(
+            visible,
+            access,
+            Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
+        );
+        fixture
+            .database
+            .set_mcp_client_decision("DuplexTest", crate::db::mcp::McpClientDecision::Allowed)
+            .unwrap();
+        fixture
+    }
+
+    fn fixture_with_approvals(
+        visible: Option<BTreeSet<String>>,
+        access: McpAccessLevel,
+        approvals: Arc<crate::mcp::approval::ApprovalRegistry>,
+    ) -> Fixture {
         let database = Arc::new(crate::db::Database::open_memory());
         let correspondence = crate::correspondence::Correspondence {
             sending_identity: Arc::new(crate::scheduled_send::keychain_identity),
@@ -1356,11 +1611,41 @@ mod duplex_tests {
                 protocol_version: "2025-11-25".to_string(),
                 helper_exe: "/bin/test".to_string(),
             },
+            approvals,
             tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
                 crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
             )),
         };
         Fixture { database, context }
+    }
+
+    /// Starts a `list_accounts` call that stays in flight so the test can
+    /// decide the pending approval while it waits.
+    fn spawn_list_accounts(
+        client: &RunningService<RoleClient, ()>,
+    ) -> tokio::task::JoinHandle<CallToolResult> {
+        let peer = client.peer().clone();
+        tokio::spawn(async move {
+            peer.call_tool(
+                CallToolRequestParams::new("list_accounts").with_arguments(serde_json::Map::new()),
+            )
+            .await
+            .unwrap()
+        })
+    }
+
+    async fn wait_for_pending(
+        registry: &ApprovalRegistry,
+        count: usize,
+    ) -> Vec<crate::mcp::approval::ApprovalRequest> {
+        for _ in 0..200 {
+            let pending = registry.pending();
+            if pending.len() >= count {
+                return pending;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("approval was not requested within the wait");
     }
 
     async fn duplex(
@@ -2244,5 +2529,251 @@ mod duplex_tests {
             .context
             .require_access(McpAccessLevel::ReadOrganize)
             .is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unknown_client_tool_call_runs_nothing_until_allow() {
+        let registry = Arc::new(ApprovalRegistry::new());
+        let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganize, registry.clone());
+        // Production records "seen" on connect with no decision yet.
+        fixture
+            .database
+            .record_mcp_client_seen("DuplexTest")
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let call = spawn_list_accounts(&client);
+        let pending = wait_for_pending(&registry, 1).await;
+        assert_eq!(pending[0].kind, ApprovalKind::NewClient);
+        assert_eq!(pending[0].client_name, "DuplexTest");
+        assert_eq!(pending[0].tool_name.as_deref(), Some("list_accounts"));
+        assert_eq!(pending[0].metadata["accessLevel"], "read_organize");
+        assert!(!call.is_finished(), "the tool call must wait for Allow");
+        assert!(
+            fixture.database.mcp_activity(10).unwrap().is_empty(),
+            "the tool body must not run before Allow"
+        );
+        registry.resolve(&pending[0].id, ApprovalDecision::Approved);
+        let result = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("the tool call hung past Allow")
+            .unwrap();
+        assert_ok(&result);
+        assert_eq!(
+            fixture
+                .database
+                .mcp_client("DuplexTest")
+                .unwrap()
+                .unwrap()
+                .decision,
+            Some(McpClientDecision::Allowed)
+        );
+        let rows = fixture.database.mcp_activity(10).unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row.tool_name == "list_accounts" && row.outcome == McpActivityOutcome::Ok));
+        assert!(registry.pending().is_empty());
+        // Allowed now: the next call runs straight away, no new prompt.
+        let next = call_json(&client, "list_accounts", serde_json::json!({})).await;
+        assert_ok(&next);
+        assert!(
+            registry.pending().is_empty(),
+            "an allowed client must not be prompted again"
+        );
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dont_allow_refuses_stays_denied_until_forget() {
+        let registry = Arc::new(ApprovalRegistry::new());
+        let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganize, registry.clone());
+        fixture
+            .database
+            .record_mcp_client_seen("DuplexTest")
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let call = spawn_list_accounts(&client);
+        let pending = wait_for_pending(&registry, 1).await;
+        registry.resolve(&pending[0].id, ApprovalDecision::Declined);
+        let refused = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("the tool call hung past Don't Allow")
+            .unwrap();
+        assert_eq!(refused.is_error, Some(true));
+        assert!(text_of(&refused).contains("not allowed"));
+        assert_eq!(
+            fixture
+                .database
+                .mcp_client("DuplexTest")
+                .unwrap()
+                .unwrap()
+                .decision,
+            Some(McpClientDecision::Denied)
+        );
+        let rows = fixture.database.mcp_activity(10).unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row.tool_name == "list_accounts"
+                && row.outcome == McpActivityOutcome::Refused));
+        shutdown(client, handle).await;
+
+        // A new session from the same name is refused without a new
+        // prompt: the denial is stored, not per-session.
+        let mut second = fixture.context.clone();
+        second.session_id = "second-session".to_string();
+        let (handle, client) = duplex(second).await;
+        let refused = call_json(&client, "list_accounts", serde_json::json!({})).await;
+        assert_eq!(refused.is_error, Some(true));
+        assert!(text_of(&refused).contains("not allowed"));
+        assert!(
+            registry.pending().is_empty(),
+            "a denied client must not be prompted again"
+        );
+        let rows = fixture.database.mcp_activity(10).unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.tool_name == "list_accounts"
+                    && row.outcome == McpActivityOutcome::Refused)
+                .count(),
+            2,
+            "both refusals are audited: {rows:?}"
+        );
+        shutdown(client, handle).await;
+
+        // Forget removes the denial, so the next connection asks again.
+        fixture.database.forget_mcp_client("DuplexTest").unwrap();
+        fixture
+            .database
+            .record_mcp_client_seen("DuplexTest")
+            .unwrap();
+        let mut third = fixture.context.clone();
+        third.session_id = "third-session".to_string();
+        let (handle, client) = duplex(third).await;
+        let call = spawn_list_accounts(&client);
+        let pending = wait_for_pending(&registry, 1).await;
+        registry.resolve(&pending[0].id, ApprovalDecision::Approved);
+        let allowed = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("the tool call hung past Allow after Forget")
+            .unwrap();
+        assert_ok(&allowed);
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approval_timeout_refuses_and_keeps_the_sheet_open() {
+        let registry = Arc::new(ApprovalRegistry::with_timeout(Duration::from_millis(200)));
+        let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganize, registry.clone());
+        fixture
+            .database
+            .record_mcp_client_seen("DuplexTest")
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let refused = tokio::time::timeout(
+            Duration::from_secs(5),
+            call_json(&client, "list_accounts", serde_json::json!({})),
+        )
+        .await
+        .expect("the tool call hung past the approval wait");
+        assert_eq!(refused.is_error, Some(true));
+        assert!(
+            text_of(&refused).contains("waiting for approval"),
+            "a timeout asks the user to approve: {}",
+            text_of(&refused)
+        );
+        assert_eq!(
+            fixture
+                .database
+                .mcp_client("DuplexTest")
+                .unwrap()
+                .unwrap()
+                .decision,
+            None,
+            "a timeout decides nothing"
+        );
+        let rows = fixture.database.mcp_activity(10).unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row.tool_name == "list_accounts"
+                && row.outcome == McpActivityOutcome::Refused));
+        assert_eq!(
+            registry.pending().len(),
+            1,
+            "the sheet stays open for a later decision"
+        );
+        // Clean up the still-open entry; no waiter is left to answer.
+        registry.resolve(&registry.pending()[0].id, ApprovalDecision::Declined);
+        assert!(registry.pending().is_empty());
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tools_list_answers_while_a_tool_call_waits_for_approval() {
+        // `initialize` already completed for this session (the duplex
+        // handshake), and `tools/list` must answer without waiting.
+        let registry = Arc::new(ApprovalRegistry::new());
+        let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganize, registry.clone());
+        fixture
+            .database
+            .record_mcp_client_seen("DuplexTest")
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let call = spawn_list_accounts(&client);
+        wait_for_pending(&registry, 1).await;
+        let listed = tokio::time::timeout(Duration::from_secs(2), client.peer().list_tools(None))
+            .await
+            .expect("tools/list must not wait for approval")
+            .unwrap();
+        assert_eq!(listed.tools.len(), 10);
+        assert!(!call.is_finished(), "the tool call is still waiting");
+        registry.resolve(&registry.pending()[0].id, ApprovalDecision::Declined);
+        let refused = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("the tool call hung past Don't Allow")
+            .unwrap();
+        assert_eq!(refused.is_error, Some(true));
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_calls_from_one_client_share_one_approval() {
+        let registry = Arc::new(ApprovalRegistry::new());
+        let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganize, registry.clone());
+        fixture
+            .database
+            .record_mcp_client_seen("DuplexTest")
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let first = spawn_list_accounts(&client);
+        let second = spawn_list_accounts(&client);
+        wait_for_pending(&registry, 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            registry.pending().len(),
+            1,
+            "one client shares one pending sheet"
+        );
+        assert!(!first.is_finished() && !second.is_finished());
+        registry.resolve(&registry.pending()[0].id, ApprovalDecision::Approved);
+        let one = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("first call hung past Allow")
+            .unwrap();
+        let two = tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .expect("second call hung past Allow")
+            .unwrap();
+        assert_ok(&one);
+        assert_ok(&two);
+        let rows = fixture.database.mcp_activity(10).unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(
+                    |row| row.tool_name == "list_accounts" && row.outcome == McpActivityOutcome::Ok
+                )
+                .count(),
+            2,
+            "both calls ran once: {rows:?}"
+        );
+        shutdown(client, handle).await;
     }
 }
