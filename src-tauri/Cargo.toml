@@ -71,6 +71,8 @@ rusqlite = { version = "0.41", features = ["bundled", "functions"] }
 # Sans-IO SigV4 presigning and ListObjectsV2 parsing for the S3 sync
 # connector; requests go over the app's own `reqwest` client.
 rusty-s3 = { version = "0.10", default-features = false, features = ["rustcrypto", "xml"] }
+# Model Context Protocol server for local AI assistants (docs/mcp-server-design.md).
+rmcp = { version = "3.12.0", default-features = false, features = ["server", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1"
@@ -191,6 +193,8 @@ rusqlite = { version = "0.41", features = ["hooks"] }
 # `reqwest`-based client code is exercised over real HTTP rather than
 # mocked at the function-call level.
 axum = { version = "0.8", features = ["multipart"] }
+# Test-only: an in-memory MCP client drives the server in protocol tests.
+rmcp = { version = "3.12.0", default-features = false, features = ["client", "server", "macros"] }
 # Test-only: paused tokio time for the polling loop's wait tests.
 tokio = { version = "1", features = ["test-util"] }
 # Test-only: generates a throwaway self-signed leaf so the IMAP pinning
