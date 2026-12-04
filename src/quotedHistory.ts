@@ -14,6 +14,7 @@
  * when the reader expands the folded part.
  */
 import { EMAIL_QUOTE_FOLDING_LIMITS as LIMITS } from "./emailRenderingPolicy";
+import { parseComputedColor } from "./emailTextColors";
 
 export type QuotedHistoryBoundary =
   | { node: Element; kind: "element" }
@@ -204,6 +205,17 @@ function headerClusterScore(lines: Line[], index: number): number {
   return complete ? SCORE.completeHeaderCluster : SCORE.headerCluster;
 }
 
+/** A top-only inline border on the header wrapper can serve as its divider. */
+function hasHeaderDivider(boundary: QuotedHistoryBoundary | null): boolean {
+  if (boundary?.kind !== "element" || !(boundary.node instanceof HTMLElement)
+    || !["DIV", "P", "SECTION"].includes(boundary.node.tagName)) return false;
+  const { style } = boundary.node;
+  const drawsBorder = (value: string) => value !== "" && value !== "none" && value !== "hidden";
+  return drawsBorder(style.borderTopStyle) && Number.parseFloat(style.borderTopWidth) !== 0
+    && style.borderTopColor !== "transparent" && parseComputedColor(style.borderTopColor)?.a !== 0
+    && ![style.borderLeftStyle, style.borderRightStyle, style.borderBottomStyle].some(drawsBorder);
+}
+
 function hasMeaningfulFollowingContent(element: Element, container: Element): boolean {
   let current: Element = element;
   while (current.parentElement && current.parentElement !== container) {
@@ -392,6 +404,8 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText): Fol
       Object.assign(evidence, { offset: separator.start, base: headerScore + SCORE.precedingRule, boundary: boundaryAt(flat, container, separator.start) });
     } else if (rule) {
       Object.assign(evidence, { offset: rule.start, base: headerScore + SCORE.precedingRule, boundary: { kind: "element", node: rule.rule } });
+    } else if (hasHeaderDivider(evidence.boundary)) {
+      evidence.base += SCORE.precedingRule;
     }
     attributions.push(evidence);
     while (index + 1 < lines.length && !lines[index + 1].blank) index++;

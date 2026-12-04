@@ -1212,10 +1212,21 @@ describe("SafeMessage", () => {
     });
   });
 
-  it("keeps sanitized output sanitized in both folded and expanded views", () => {
+  it.each([
+    {
+      boundary: "attribution and blockquote",
+      header: "<div>On Mon, A. Sender &lt;sender@example.com&gt; wrote:</div>",
+      quoteTag: "blockquote",
+    },
+    {
+      boundary: "bordered reply headers",
+      header: '<div style="border-top:1px solid #ccc">From: sender@example.com<br>Sent: Tuesday 9:30 AM<br>Subject: Supplies</div>',
+      quoteTag: "p",
+    },
+  ])("keeps $boundary sanitized in folded and expanded views", ({ header, quoteTag }) => {
     const html = `<p>Current <img src="https://example.com/a.png" onerror="alert(1)"></p>
-      <div>On Mon, A. Sender &lt;sender@example.com&gt; wrote:</div>
-      <blockquote><script>alert(2)</script><a href="javascript:alert(3)">Earlier message content.</a></blockquote>`;
+      ${header}
+      <${quoteTag}><script>alert(2)</script><a href="javascript:alert(3)">Earlier message content.</a></${quoteTag}>`;
     render(<SafeMessage html={html} />);
     const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
     expect(frame.srcdoc).toContain("Current");

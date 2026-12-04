@@ -80,6 +80,34 @@ describe("quoted history folding", () => {
   const foldSanitizedWith = (html: string, prior?: PriorThreadText) => collapseQuotedHistoryHtml(sanitizeMessageHtml(html), prior);
 
   it.each([
+    { fixture: "replyBorderedHeaderAfterSignature", visible: "Field Operations" },
+    { fixture: "replyBorderedHeaderInSection", visible: "I'll bring the samples." },
+  ] as const)("folds $fixture at the divider", ({ fixture, visible }) => {
+    const fold = foldQuotedHistoryHtml(sanitizeMessageHtml(emailRenderingFixtures[fixture]));
+    expect(fold?.visible).toContain(visible);
+    expect(fold?.visible).not.toMatch(/border-top|From:|Earlier message content/);
+    expect(fold?.expanded).toContain("Earlier message content.");
+    expect(fold?.expanded).toMatch(/data-quoted-history-fold[^>]*><\/span>\s*<div style="[^"]*border-top/);
+  });
+
+  it.each([
+    "border-top:0px solid #ccc",
+    "border-top:1px none #ccc",
+    "border-top:1px solid transparent",
+    "border-top:1px solid rgba(0, 0, 0, 0)",
+    "border:1px solid #ccc",
+    "border-bottom:1px solid #ccc",
+  ])("keeps the header and prose visible with %s", (style) => {
+    expect(foldSanitized(`<p>Current reply</p><div style="${style}">
+      From: morgan@example.com<br>Sent: Tuesday 9:30 AM<br>Subject: Supplies
+    </div><p>Current notes.</p>`)).toBeNull();
+  });
+
+  it("does not treat a top border by itself as quoted history", () => {
+    expect(foldSanitized('<p>Current reply</p><div style="border-top:1px solid #ccc">Current notes.</div>')).toBeNull();
+  });
+
+  it.each([
     { fixture: "replyAttributionWithLinkedAddress", current: "Thanks, that works.", quoted: "Earlier message content." },
     { fixture: "replyAttributionInsideCitation", current: "Sounds good.", quoted: "Earlier message content." },
     { fixture: "replyRuleThenHeaderBlock", current: "Thanks, will do.", quoted: "Earlier message content." },

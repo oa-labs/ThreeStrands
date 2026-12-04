@@ -30,7 +30,7 @@ export default defineConfig({
     {
       name: "webkit-email-layout",
       testMatch: "email-rendering.spec.ts",
-      grep: /fits the reader/,
+      grep: /fits the reader|bordered reply headers/,
       use: { browserName: "webkit" },
     },
     {

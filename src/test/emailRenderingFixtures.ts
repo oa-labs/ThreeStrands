@@ -247,6 +247,28 @@ export const emailRenderingFixtures = {
     <div><font><b>From:</b> A. Sender &lt;sender@example.com&gt;<br><b>Sent:</b> Monday, October 5, 2026 9:00 AM<br><b>To:</b> Reader &lt;reader@example.com&gt;<br><b>Subject:</b> Re: Details</font><div>&nbsp;</div></div>
     <div><p>Earlier message content.</p><p>Second earlier paragraph.</p></div>
   `,
+  replyBorderedHeaderAfterSignature: `
+    <p>Thanks for the update.</p>
+    <table><tr><td>Field Operations</td></tr></table>
+    <p>&nbsp;</p><p>&nbsp;</p>
+    <div style="border:none;border-top:solid #ccc 1pt;padding-top:3pt">
+      <p><strong><span>From:</span></strong> Morgan &lt;morgan@example.com&gt;<br>
+        <strong>Sent:</strong> Tuesday, May 5, 2026 9:30 AM<br>
+        <strong>Subject:</strong> Workshop supplies</p>
+    </div>
+    <p>&nbsp;</p><p>Earlier message content.</p>
+  `,
+  replyBorderedHeaderInSection: `
+    <section>
+      <p>I'll bring the samples.</p>
+      <div style="border-top:2px dashed #666">
+        <div>From: workshop@example.org</div>
+        <div>Date: 2026-05-05</div>
+        <div>Subject: Sample materials</div>
+        <p>Earlier message content.</p>
+      </div>
+    </section>
+  `,
   replyCompleteHeaderBlockWithoutQuote: `
     <div><p>Thanks</p>
     <div><div style="border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in"><p><b>From:</b> A. Sender &lt;sender@example.com&gt;<br><b>Sent:</b> Monday, October 5, 2026 9:00 AM<br><b>To:</b> Reader<br><b>Subject:</b> Details</p></div></div>

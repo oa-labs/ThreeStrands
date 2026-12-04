@@ -663,6 +663,26 @@ test.describe("email rendering fixtures", () => {
     });
   }
 
+  for (const theme of ["light", "dark"]) {
+    for (const width of [390, 1200]) {
+      test(`bordered reply headers fold below the signature in ${theme} at ${width}px`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 720 });
+        await openRenderingFixture(page, `/tests/email-rendering.html?theme=${theme}&fixture=replyBorderedHeaderAfterSignature`);
+        const body = page.locator("iframe.message-body").contentFrame().locator("body");
+        await expect(body.getByText("Field Operations")).toBeVisible();
+        await expect(body).not.toContainText("Workshop supplies");
+
+        await page.getByRole("button", { name: "Show quoted content" }).click();
+        await expect(body).toContainText("Workshop supplies");
+        await expect(body.getByText("Earlier message content.")).toBeVisible();
+
+        await page.getByRole("button", { name: "Hide quoted content" }).click();
+        await expect(body).not.toContainText("Earlier message content.");
+        await expect(body.getByText("Field Operations")).toBeVisible();
+      });
+    }
+  }
+
   test("keeps the quoted-history toggle at the fold so it can refold", async ({ page }) => {
     await openRenderingFixture(page, "/tests/email-rendering.html?theme=light&fixture=replyAttributionInsideCitation");
     const frame = page.locator("iframe.message-body");

@@ -17,7 +17,7 @@ Quoted-history folding is independent of provider markup and lives in `src/quote
 Evidence and weights:
 
 - A standalone reply separator or reply-introduction line (`Original message`, `Forwarded message`, `On … wrote:`, including one whose `wrote:` hard-wrapped onto a following line): 3.
-- A From/Sent/To/Subject header cluster — consecutive non-blank lines that include `From:`, at least three distinct fields, and an address or timestamp: 2, or 3 when it is complete (four or more fields including `Sent:` or `Date:`). A horizontal rule or separator line directly above the cluster adds 1, and the fold then starts at that rule.
+- A From/Sent/To/Subject header cluster — consecutive non-blank lines that include `From:`, at least three distinct fields, and an address or timestamp: 2, or 3 when it is complete (four or more fields including `Sent:` or `Date:`). A horizontal rule or separator line directly above the cluster adds 1, and the fold then starts at that rule. A block wrapper that starts at the cluster and draws only an inline top border also adds 1, and the fold starts before the wrapper.
 - A trailing blockquote or citation with meaningful quoted prose (nothing meaningful after it): 2. Empty, whitespace-only, hidden-only, image-only, or attribution-only regions stay visible and contribute no quote evidence.
 - A trailing run of `>`-prefixed lines (at least `minQuoteRunLines`, with only blank lines between them and the end): 3. Quoted lines followed by unquoted text are an inline reply and never count.
 - An attribution paired with a quoted region that follows it, or that opens it as the region's first line: +2 for each.
