@@ -2695,18 +2695,19 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .follow-through-items { display: grid; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
 .follow-through-items legend { margin-bottom: var(--space-0-5); padding: 0; color: var(--muted); font-size: var(--text-meta); }
 .follow-through-suggested-hint { font-size: var(--text-meta); }
-.follow-through-group h3 { margin: var(--space-1) 0 0; padding-inline-start: var(--follow-through-text-inset); font-size: var(--text-body); font-weight: var(--weight-medium); }
+.follow-through-group h3 { margin: var(--space-1) 0 0; font-size: var(--text-body); font-weight: var(--weight-medium); }
 .follow-through-group ul { margin: 0; padding: 0; list-style: none; }
 .follow-through-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; column-gap: var(--space-1); row-gap: var(--space-0-5); padding-block: var(--space-1-5); }
 .follow-through-item + .follow-through-item { border-top: 1px solid var(--border); }
 .modal-form .follow-through-item-text { min-height: var(--control-h); resize: none; overflow: hidden; line-height: var(--leading-normal); background: var(--raised); }
 .follow-through-linked { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-size: var(--text-body); padding: var(--space-1-5) var(--follow-through-text-inset); }
-.follow-through-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.follow-through-item > .follow-through-item-meta { grid-column: 1; min-width: 0; padding-inline: var(--follow-through-text-inset); }
+.follow-through-item > .follow-through-item-meta { grid-column: 1; min-width: 0; margin-block-start: var(--space-1); display: flex; align-items: center; gap: var(--space-2); }
+.follow-through-item-meta > :is(.follow-through-evidence-toggle, .follow-through-suggested-tag) { min-width: 0; overflow-wrap: anywhere; }
 .follow-through-item-meta .follow-through-suggested-tag { margin-left: 0; }
 .follow-through-item > .follow-through-evidence { grid-column: 1; margin-inline-start: var(--follow-through-text-inset); }
 .modal-form select.follow-through-item-kind { width: auto; max-width: 100%; height: auto; min-height: var(--control-h-sm); margin-inline-start: auto; color: var(--muted); font-size: var(--text-control); }
-.follow-through-evidence-toggle { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: var(--text-meta); cursor: pointer; }
+.follow-through-evidence-toggle { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: var(--text-meta); text-align: start; cursor: pointer; }
+.follow-through-evidence-toggle > svg { flex-shrink: 0; }
 .follow-through-evidence-toggle:hover { color: var(--text); }
 .follow-through-suggested-tag { color: var(--muted); font-size: var(--text-meta); margin-left: auto; }
 .follow-through-evidence { margin: 0; padding: var(--space-1-5) var(--space-2); border-left: 2px solid var(--border); color: var(--muted); font-size: var(--text-meta); line-height: var(--leading-normal); display: grid; gap: var(--space-1); }

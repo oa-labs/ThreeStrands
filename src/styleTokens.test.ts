@@ -640,4 +640,16 @@ describe("component sizes", () => {
     expect(spacePx(paddingToken!) * 2).toBe(spacePx("--dialog-edge"));
     expect(value(".follow-through-modal", "max-height")).toBe("calc(100dvh - var(--dialog-edge))");
   });
+
+  it("aligns follow-through headings and controls with the item editor edges", () => {
+    const metadata = ".follow-through-item > .follow-through-item-meta";
+    expect(value(".follow-through-group h3", "padding-inline-start")).toBeUndefined();
+    expect(value(metadata, "grid-column")).toBe("1");
+    expect(value(metadata, "padding-inline")).toBeUndefined();
+    expect(value(metadata, "display")).toBe("flex");
+    expect(value(metadata, "align-items")).toBe("center");
+    expect(value(metadata, "flex-wrap")).toBeUndefined();
+    expect(value(metadata, "margin-block-start")).toBe("var(--space-1)");
+    expect(value(".modal-form select.follow-through-item-kind", "margin-inline-start")).toBe("auto");
+  });
 });
