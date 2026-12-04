@@ -742,6 +742,15 @@ impl McpHostSlot {
     ) -> Option<crate::mcp::approval::ApprovalRequest> {
         self.approvals.resolve(id, decision)
     }
+
+    /// Records how a send approval ended, for `get_send_status`.
+    pub fn record_send_completion(
+        &self,
+        id: &str,
+        completion: crate::mcp::approval::SendCompletion,
+    ) {
+        self.approvals.record_send_completion(id, completion);
+    }
 }
 
 async fn read_preamble(
@@ -1004,7 +1013,9 @@ async fn gate_client_approval(context: &ToolContext, tool_name: &str) -> Option<
                         .await;
                     None
                 }
-                ApprovalOutcome::Declined => {
+                // Edit is only shown for sends, so it never arrives here;
+                // if it did, refuse like a decline.
+                ApprovalOutcome::Edited | ApprovalOutcome::Declined => {
                     persist_client_decision(context, &client_name, McpClientDecision::Denied).await;
                     crate::mcp::audit::record(
                         context,
@@ -1840,7 +1851,7 @@ mod duplex_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn tools_list_advertises_reading_and_stage_two_tools() {
+    async fn tools_list_advertises_reading_stage_two_and_stage_three_tools() {
         let fixture = fixture(None, McpAccessLevel::ReadOrganize);
         let (handle, client) = duplex(fixture.context.clone()).await;
         let listed: ListToolsResult = client.peer().list_tools(None).await.unwrap();
@@ -1867,6 +1878,17 @@ mod duplex_tests {
                 "update_draft",
                 "discard_draft",
                 "list_snippets",
+                "send_draft",
+                "get_send_status",
+                "cancel_send",
+                "list_tasks",
+                "create_task",
+                "update_task",
+                "list_open_promises",
+                "get_today",
+                "search_notes",
+                "get_note",
+                "search_contacts",
             ]
         );
         let read_only_names = [
@@ -1881,6 +1903,13 @@ mod duplex_tests {
             "list_drafts",
             "get_draft",
             "list_snippets",
+            "get_send_status",
+            "list_tasks",
+            "list_open_promises",
+            "get_today",
+            "search_notes",
+            "get_note",
+            "search_contacts",
         ];
         for tool in &tools {
             assert!(
@@ -1902,7 +1931,7 @@ mod duplex_tests {
                 tool.name
             );
         }
-        // Trash is the only destructive organizing tool; sends arrive in stage 3.
+        // send_draft joins trash_threads as destructive.
         let trash = tools
             .iter()
             .find(|tool| tool.name.as_ref() == "trash_threads")
@@ -2774,7 +2803,7 @@ mod duplex_tests {
             .await
             .expect("tools/list must not wait for approval")
             .unwrap();
-        assert_eq!(listed.tools.len(), 18);
+        assert_eq!(listed.tools.len(), 29);
         assert!(!call.is_finished(), "the tool call is still waiting");
         registry.resolve(&registry.pending()[0].id, ApprovalDecision::Declined);
         let refused = tokio::time::timeout(Duration::from_secs(5), call)
@@ -3401,5 +3430,474 @@ mod duplex_tests {
                 "{tool} refusal recorded: {rows:?}"
             );
         }
+    }
+
+    fn seed_draft(database: &crate::db::Database, id: &str, account: &str, to: &str) -> i64 {
+        let mut draft = crate::correspondence::Draft {
+            id: id.into(),
+            revision: 1,
+            account: account.into(),
+            from: None,
+            mode: "new".into(),
+            source_id: None,
+            thread_id: None,
+            reply_id: None,
+            references: vec![],
+            to: to.into(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Hi".into(),
+            body: "hello".into(),
+            body_html: String::new(),
+            signature: None,
+            forwarded_content: None,
+            forwarded_edit: None,
+            follow_up_task_id: None,
+            completes_task_id: None,
+            offered_times: vec![],
+            attachments: vec![],
+            updated_at: 1,
+            server_draft: None,
+        };
+        database.insert_draft(&mut draft).unwrap();
+        draft.revision
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_draft_declined_and_stale_leave_outbox_empty() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        let revision = seed_draft(&fixture.database, "send-d1", VISIBLE, "friend@example.com");
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        // A stale revision is refused without opening a sheet.
+        let stale = call_json(
+            &client,
+            "send_draft",
+            serde_json::json!({"draftId": "send-d1", "expectedRevision": revision + 1}),
+        )
+        .await;
+        assert_eq!(stale.is_error, Some(true));
+        assert!(
+            text_of(&stale).contains("since it was read"),
+            "{}",
+            text_of(&stale)
+        );
+        assert!(fixture.database.outbox().unwrap().is_empty());
+
+        // The waiting call answers Declined and queues nothing.
+        let peer = client.peer().clone();
+        let waiting = tokio::spawn(async move {
+            peer.call_tool(CallToolRequestParams::new("send_draft").with_arguments(
+                serde_json::Map::from_iter([
+                    ("draftId".to_string(), serde_json::json!("send-d1")),
+                    ("expectedRevision".to_string(), serde_json::json!(revision)),
+                ]),
+            ))
+            .await
+            .unwrap()
+        });
+        let pending = wait_for_pending(&fixture.context.approvals, 1).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].kind, ApprovalKind::Send);
+        assert_eq!(pending[0].metadata["draftId"], "send-d1");
+        fixture
+            .context
+            .approvals
+            .resolve(&pending[0].id, ApprovalDecision::Declined);
+        let result = waiting.await.unwrap();
+        assert_ne!(
+            result.is_error,
+            Some(true),
+            "decline is a clean answer: {result:?}"
+        );
+        let out: crate::mcp::schema::SendDraftOut =
+            serde_json::from_value(result.structured_content.unwrap()).unwrap();
+        assert_eq!(out.status, "declined");
+        assert_eq!(out.draft_id, "send-d1");
+        assert!(out.outbox_id.is_none());
+        assert!(fixture.database.outbox().unwrap().is_empty());
+        shutdown(client, handle).await;
+        let rows = fixture.database.mcp_activity(20).unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row.tool_name == "send_draft"
+                    && row.outcome == McpActivityOutcome::Declined),
+            "declined send audited: {rows:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_draft_edit_and_timeout_stay_out_of_the_outbox() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        seed_draft(&fixture.database, "send-d2", VISIBLE, "friend@example.com");
+        let revision = fixture.database.draft("send-d2").unwrap().revision;
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        // Edit in Composer answers edited_by_user and queues nothing.
+        let peer = client.peer().clone();
+        let waiting = tokio::spawn(async move {
+            peer.call_tool(CallToolRequestParams::new("send_draft").with_arguments(
+                serde_json::Map::from_iter([
+                    ("draftId".to_string(), serde_json::json!("send-d2")),
+                    ("expectedRevision".to_string(), serde_json::json!(revision)),
+                ]),
+            ))
+            .await
+            .unwrap()
+        });
+        let pending = wait_for_pending(&fixture.context.approvals, 1).await;
+        assert_eq!(pending.len(), 1);
+        fixture
+            .context
+            .approvals
+            .resolve(&pending[0].id, ApprovalDecision::EditInComposer);
+        let result = waiting.await.unwrap();
+        let out: crate::mcp::schema::SendDraftOut =
+            serde_json::from_value(result.structured_content.unwrap()).unwrap();
+        assert_eq!(out.status, "edited_by_user");
+        assert!(fixture.database.outbox().unwrap().is_empty());
+
+        // The sheet is gone (decided), so get_send_status reports the edit.
+        let status: crate::mcp::schema::GetSendStatusOut = structured(
+            &call_json(
+                &client,
+                "get_send_status",
+                serde_json::json!({"approvalId": pending[0].id}),
+            )
+            .await,
+        );
+        assert_eq!(status.status, "edited_by_user");
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_draft_times_out_and_get_send_status_reports_awaiting() {
+        let approvals = Arc::new(crate::mcp::approval::ApprovalRegistry::with_timeout(
+            std::time::Duration::from_millis(50),
+        ));
+        let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganizeSend, approvals);
+        fixture
+            .database
+            .set_mcp_client_decision("DuplexTest", crate::db::mcp::McpClientDecision::Allowed)
+            .unwrap();
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        seed_draft(&fixture.database, "send-d3", VISIBLE, "friend@example.com");
+        let revision = fixture.database.draft("send-d3").unwrap().revision;
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let timed_out: crate::mcp::schema::SendDraftOut = structured(
+            &call_json(
+                &client,
+                "send_draft",
+                serde_json::json!({"draftId": "send-d3", "expectedRevision": revision}),
+            )
+            .await,
+        );
+        assert_eq!(timed_out.status, "awaiting_approval");
+        let approval_id = timed_out.approval_id.clone().unwrap();
+        // The sheet stays open past the wait; the outbox is still empty.
+        assert_eq!(fixture.context.approvals.pending().len(), 1);
+        assert!(fixture.database.outbox().unwrap().is_empty());
+
+        let awaiting: crate::mcp::schema::GetSendStatusOut = structured(
+            &call_json(
+                &client,
+                "get_send_status",
+                serde_json::json!({"approvalId": approval_id}),
+            )
+            .await,
+        );
+        assert_eq!(awaiting.status, "awaiting_approval");
+        shutdown(client, handle).await;
+        let rows = fixture.database.mcp_activity(20).unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row.tool_name == "send_draft"
+                    && row.outcome == McpActivityOutcome::TimedOut),
+            "timeout audited: {rows:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_tools_refuse_below_send_level_and_for_hidden_accounts() {
+        let mut visible = BTreeSet::new();
+        visible.insert(VISIBLE.to_string());
+        let fixture = fixture(Some(visible), McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture.database.adopt_account(HIDDEN).unwrap();
+        seed_draft(
+            &fixture.database,
+            "send-hidden",
+            HIDDEN,
+            "friend@example.com",
+        );
+        let hidden_revision = fixture.database.draft("send-hidden").unwrap().revision;
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        for args in [
+            serde_json::json!({"draftId": "send-hidden", "expectedRevision": hidden_revision}),
+            serde_json::json!({}),
+        ] {
+            let refused = call_json(&client, "send_draft", args).await;
+            assert_eq!(refused.is_error, Some(true));
+            assert!(
+                text_of(&refused).contains("read_organize"),
+                "{}",
+                text_of(&refused)
+            );
+        }
+        let refused = call_json(&client, "get_send_status", serde_json::json!({})).await;
+        assert_eq!(refused.is_error, Some(true));
+        let refused = call_json(&client, "cancel_send", serde_json::json!({})).await;
+        assert_eq!(refused.is_error, Some(true));
+        assert!(fixture.database.outbox().unwrap().is_empty());
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tasks_create_list_update_and_stay_on_visible_accounts() {
+        let mut visible = BTreeSet::new();
+        visible.insert(VISIBLE.to_string());
+        let fixture = fixture(Some(visible), McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture.database.adopt_account(HIDDEN).unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let created: crate::mcp::schema::CreateTaskOut = structured(
+            &call_json(
+                &client,
+                "create_task",
+                serde_json::json!({"accountId": VISIBLE, "title": "MCP task"}),
+            )
+            .await,
+        );
+        assert_eq!(created.task.title, "MCP task");
+        assert_eq!(created.task.status, "open");
+
+        let listed: crate::mcp::schema::ListTasksOut =
+            structured(&call_json(&client, "list_tasks", serde_json::json!({})).await);
+        assert_eq!(listed.tasks.len(), 1);
+        assert_eq!(listed.tasks[0].id, created.task.id);
+
+        let updated: crate::mcp::schema::UpdateTaskOut = structured(
+            &call_json(
+                &client,
+                "update_task",
+                serde_json::json!({"taskId": created.task.id, "title": "Renamed", "status": "completed"}),
+            )
+            .await,
+        );
+        assert_eq!(updated.task.title, "Renamed");
+        assert_eq!(updated.task.status, "completed");
+
+        let done: crate::mcp::schema::ListTasksOut = structured(
+            &call_json(
+                &client,
+                "list_tasks",
+                serde_json::json!({"status": "completed"}),
+            )
+            .await,
+        );
+        assert_eq!(done.tasks.len(), 1);
+        assert_eq!(done.tasks[0].id, created.task.id);
+
+        // Hidden accounts are refused, and their tasks never list.
+        let refused = call_json(
+            &client,
+            "create_task",
+            serde_json::json!({"accountId": HIDDEN, "title": "Secret"}),
+        )
+        .await;
+        assert_eq!(refused.is_error, Some(true));
+        assert!(
+            text_of(&refused).contains("not visible"),
+            "{}",
+            text_of(&refused)
+        );
+        let refused = call_json(
+            &client,
+            "list_tasks",
+            serde_json::json!({"accountId": HIDDEN}),
+        )
+        .await;
+        assert_eq!(refused.is_error, Some(true));
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn notes_exclude_from_ai_never_appear() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        let kept = fixture
+            .database
+            .create_note("Plan", "zebra quorum packing")
+            .unwrap();
+        let secret = fixture
+            .database
+            .create_note("Secret", "zebra quorum")
+            .unwrap();
+        fixture
+            .database
+            .set_note_exclude_from_ai(&secret.id, true)
+            .unwrap();
+        let same_word = fixture
+            .database
+            .create_note("Warehouse", "zebra quorum again")
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let found: crate::mcp::schema::SearchNotesOut = structured(
+            &call_json(
+                &client,
+                "search_notes",
+                serde_json::json!({"query": "zebra"}),
+            )
+            .await,
+        );
+        let ids: Vec<&str> = found.notes.iter().map(|hit| hit.id.as_str()).collect();
+        assert!(ids.contains(&kept.id.as_str()));
+        assert!(ids.contains(&same_word.id.as_str()));
+        assert!(
+            !ids.contains(&secret.id.as_str()),
+            "excluded note leaked: {ids:?}"
+        );
+
+        let refused = call_json(
+            &client,
+            "get_note",
+            serde_json::json!({"noteId": secret.id}),
+        )
+        .await;
+        assert_eq!(refused.is_error, Some(true));
+        assert!(
+            text_of(&refused).contains("not found"),
+            "{}",
+            text_of(&refused)
+        );
+
+        let detail: crate::mcp::schema::GetNoteOut = structured(
+            &call_json(&client, "get_note", serde_json::json!({"noteId": kept.id})).await,
+        );
+        assert_eq!(detail.note.title, "Plan");
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn contacts_search_and_today_shape() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture
+            .database
+            .save_contact_profile(&crate::models::SaveContactRequest {
+                id: None,
+                display_name: Some("Ada Lovelace".into()),
+                role: None,
+                company: None,
+                phone: None,
+                location: None,
+                bio: None,
+                notes: None,
+                links: vec![],
+                photo_data: None,
+                favorite: false,
+                addresses: vec!["ada@example.com".into()],
+                birthday: None,
+                keep_in_touch: None,
+                time_zone: None,
+            })
+            .unwrap();
+        let mut today_message =
+            mail_message("tm1", "today-1", "2026-03-05T14:15:00Z", "today body");
+        today_message.labels = vec!["INBOX".into(), "UNREAD".into()];
+        let thread = seed_thread(&fixture.database, VISIBLE, "today-1", vec![today_message]);
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let found: crate::mcp::schema::SearchContactsOut = structured(
+            &call_json(
+                &client,
+                "search_contacts",
+                serde_json::json!({"query": "ada"}),
+            )
+            .await,
+        );
+        assert_eq!(found.contacts.len(), 1);
+        assert_eq!(
+            found.contacts[0].display_name.as_deref(),
+            Some("Ada Lovelace")
+        );
+
+        let today: crate::mcp::schema::GetTodayOut =
+            structured(&call_json(&client, "get_today", serde_json::json!({})).await);
+        let ids: Vec<&str> = today.today.iter().map(|t| t.id.as_str()).collect();
+        assert!(
+            ids.contains(&thread.as_str()),
+            "seeded thread in Today: {ids:?}"
+        );
+        assert!(today.open_promises.is_empty());
+        assert!(today.due_tasks.is_empty());
+
+        let promises: crate::mcp::schema::ListOpenPromisesOut =
+            structured(&call_json(&client, "list_open_promises", serde_json::json!({})).await);
+        assert!(promises.promises.is_empty());
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn workspace_toggles_refuse_their_tools() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture.context.settings.write().unwrap().tasks_enabled = false;
+        fixture.context.settings.write().unwrap().notes_enabled = false;
+        fixture.context.settings.write().unwrap().contacts_enabled = false;
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        for (tool, args) in [
+            ("list_tasks", serde_json::json!({})),
+            ("create_task", serde_json::json!({"title": "x"})),
+            ("update_task", serde_json::json!({"taskId": "t"})),
+            ("search_notes", serde_json::json!({"query": "x"})),
+            ("get_note", serde_json::json!({"noteId": "n"})),
+            ("search_contacts", serde_json::json!({"query": "x"})),
+        ] {
+            let refused = call_json(&client, tool, args).await;
+            assert_eq!(
+                refused.is_error,
+                Some(true),
+                "{tool} must refuse when toggled off"
+            );
+        }
+        // Promises and Today still answer (mail-derived).
+        let today = call_json(&client, "get_today", serde_json::json!({})).await;
+        assert_ne!(today.is_error, Some(true));
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn read_only_refuses_task_writes_but_reads() {
+        let fixture = fixture(None, McpAccessLevel::ReadOnly);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        for (tool, args) in [
+            ("create_task", serde_json::json!({"title": "x"})),
+            (
+                "update_task",
+                serde_json::json!({"taskId": "t", "status": "completed"}),
+            ),
+        ] {
+            let refused = call_json(&client, tool, args).await;
+            assert_eq!(
+                refused.is_error,
+                Some(true),
+                "{tool} must refuse at read_only"
+            );
+            assert!(
+                text_of(&refused).contains("read_only"),
+                "{}",
+                text_of(&refused)
+            );
+        }
+        let listed: crate::mcp::schema::ListTasksOut =
+            structured(&call_json(&client, "list_tasks", serde_json::json!({})).await);
+        assert!(listed.tasks.is_empty());
+        shutdown(client, handle).await;
     }
 }

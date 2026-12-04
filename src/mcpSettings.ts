@@ -230,7 +230,7 @@ export function accessLevelLabel(level: McpAccessLevel): string {
 
 export type McpApprovalKind = "new_client" | "send" | "calendar_invitation";
 
-export type McpApprovalDecision = "approved" | "declined";
+export type McpApprovalDecision = "approved" | "declined" | "edit_in_composer";
 
 export type McpApprovalRequest = {
   id: string;
@@ -248,6 +248,13 @@ export type McpApprovalRequest = {
 
 /** Emitted by the native layer when an MCP approval is raised; the sheet drains pending approvals on mount too. */
 export const MCP_APPROVAL_REQUESTED_EVENT = "mcp-approval-requested";
+
+/** Emitted when workspace data changed behind the views, so tasks and notes refresh without switching windows. */
+export const WORKSPACE_DATA_CHANGED_EVENT = "workspace-data-changed";
+
+export type WorkspaceDataKind = "tasks" | "notes";
+
+export type WorkspaceDataChangedPayload = { kind: WorkspaceDataKind };
 
 function isApprovalShape(value: unknown): value is McpApprovalRequest {
   if (typeof value !== "object" || value === null) return false;

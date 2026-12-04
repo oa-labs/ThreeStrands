@@ -138,6 +138,71 @@ describe("McpApprovalSheet", () => {
     expect(dialog).toHaveTextContent("From you@example.com to ops@example.com.");
   });
 
+  it("shows the send review with the exact message and highlights new recipients", () => {
+    render(
+      <McpApprovalSheet
+        request={request({
+          id: "approval-send-detail",
+          kind: "send",
+          title: "Send approval",
+          description: "From you@example.com to ops@example.com.",
+          metadata: {
+            draftId: "draft-1",
+            revision: 3,
+            from: "you@example.com",
+            to: "Jane <jane@example.com>, ops@example.com",
+            cc: "",
+            bcc: "",
+            subject: "Launch",
+            bodyText: "See you there.",
+            bodyTruncated: false,
+            attachmentNames: ["agenda.pdf"],
+            scheduleSummary: null,
+            archiveOnSend: true,
+            newRecipients: ["ops@example.com"],
+            threadId: "t1",
+            schedule: null,
+          },
+        })}
+        onDecide={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Send approval" });
+    expect(dialog).toHaveTextContent("Claude Desktop 1.0");
+    expect(dialog).toHaveTextContent("you@example.com");
+    expect(dialog).toHaveTextContent("Jane <jane@example.com>");
+    expect(dialog).toHaveTextContent("Launch");
+    expect(dialog).toHaveTextContent("See you there.");
+    expect(dialog).toHaveTextContent("agenda.pdf");
+    expect(dialog).toHaveTextContent("Archive on send");
+    const fresh = within(dialog).getByText("ops@example.com");
+    expect(fresh).toHaveClass("mcp-approval-new-recipient");
+    expect(dialog).toHaveTextContent("aren't in this conversation yet");
+    expect(within(dialog).getByRole("button", { name: "Edit in Composer" })).toBeInTheDocument();
+  });
+
+  it("decides Edit in Composer once armed", async () => {
+    vi.useFakeTimers();
+    const onDecide = vi.fn().mockResolvedValue(undefined);
+    render(
+      <McpApprovalSheet
+        request={request({ id: "approval-send-edit", kind: "send", title: "Send approval", description: "From you@example.com.", metadata: null })}
+        onDecide={onDecide}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Send approval" });
+    const edit = within(dialog).getByRole("button", { name: "Edit in Composer" });
+    expect(edit).toBeDisabled();
+    fireEvent.click(edit);
+    expect(onDecide).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    expect(edit).toBeEnabled();
+    fireEvent.click(edit);
+    await act(async () => Promise.resolve());
+    expect(onDecide).toHaveBeenCalledWith("edit_in_composer" as McpApprovalDecision);
+    expect(onDecide).toHaveBeenCalledTimes(1);
+  });
+
   it("shows no accounts when the metadata has none", () => {
     render(
       <McpApprovalSheet

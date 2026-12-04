@@ -2681,7 +2681,20 @@ export function App() {
       {mcpApprovals.pending[0] ? (
         <McpApprovalSheet
           request={mcpApprovals.pending[0]}
-          onDecide={(decision) => mcpApprovals.decide(mcpApprovals.pending[0].id, decision)}
+          onDecide={(decision) => {
+            const request = mcpApprovals.pending[0];
+            const decided = mcpApprovals.decide(request.id, decision);
+            if (decision === "edit_in_composer" && request.kind === "send") {
+              const draftId = request.metadata?.["draftId"];
+              if (typeof draftId === "string" && draftId) {
+                void decided.then(() => {
+                  draftSelection.open(draftId);
+                  correspondence.openDraft({ id: draftId });
+                }).catch(() => undefined);
+              }
+            }
+            return decided;
+          }}
         />
       ) : null}
       {snoozeTargets ? <SnoozeDialog
