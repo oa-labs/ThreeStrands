@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { addDays } from "./calendarTime";
+import { useCalendarScheduleChanged } from "./useCalendarScheduleChanged";
 import {
   isScheduleRangeFresh, readScheduleCache, refreshScheduleCache, scheduleCacheGeneration,
   subscribeScheduleCache, type ScheduleRequest,
@@ -14,6 +15,9 @@ const fetchSchedule = (request: ScheduleRequest, cooldownMs = 0) => refreshSched
   mailClient.listScheduleEvents(request.timeMin, request.timeMax, request.timeZone), cooldownMs);
 
 export function useCalendarSchedule({ timeMin, timeMax, timeZone }: ScheduleRequest, prefetchWeeks: boolean | number = false, enabled = true) {
+  // An MCP calendar write behind the views revalidates the cache, so
+  // the grid refetches instead of waiting for the next poll.
+  useCalendarScheduleChanged();
   const generation = useSyncExternalStore(subscribeScheduleCache, scheduleCacheGeneration);
   const refreshRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const [retry, setRetry] = useState(0);

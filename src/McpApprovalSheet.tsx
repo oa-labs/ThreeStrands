@@ -9,6 +9,25 @@ import {
   type McpApprovalRequest,
 } from "./mcpSettings";
 
+/** Formats the invitation's start and end for the sheet. All-day
+ * events carry plain dates; timed events carry RFC 3339, shown in the
+ * local time the user sees elsewhere. */
+function formatEventTime(metadata: Record<string, unknown> | null, key: string): string | null {
+  const value = metadataString(metadata, key);
+  if (value === null) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const time = new Date(value);
+  if (Number.isNaN(time.getTime())) return value;
+  return time.toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+function metadataBoolean(metadata: Record<string, unknown> | null, key: string): boolean {
+  return metadata?.[key] === true;
+}
+
 /** The sheet's primary and declining labels per approval kind. The
  * `send` and `calendar_invitation` labels are the ones those beads
  * reuse; `new_client` follows the design doc exactly. */
@@ -107,7 +126,8 @@ function isAccessLevel(value: string): value is McpAccessLevel {
  * keyboard default: focus starts on the declining button, Enter does not
  * submit, and the approving button arms after a short delay. A `send`
  * sheet adds Edit in Composer as a third decision, which opens the draft
- * in the composer instead of sending it.
+ * in the composer instead of sending it. A `calendar_invitation` sheet
+ * shows the event the invitation would create or change.
  */
 export function McpApprovalSheet({
   request,
@@ -160,6 +180,18 @@ export function McpApprovalSheet({
   const attachments = metadataStringList(request.metadata, "attachmentNames");
   const scheduleSummary = metadataString(request.metadata, "scheduleSummary");
   const archiveOnSend = request.metadata?.["archiveOnSend"] === true;
+  const eventTitle = metadataString(request.metadata, "title");
+  const eventWhen = (() => {
+    const start = formatEventTime(request.metadata, "start");
+    const end = formatEventTime(request.metadata, "end");
+    if (start === null) return null;
+    return end ? `${start} – ${end}` : start;
+  })();
+  const eventAttendees = metadataStringList(request.metadata, "attendees");
+  const eventLocation = metadataString(request.metadata, "location");
+  const eventDescription = metadataString(request.metadata, "descriptionText");
+  const eventDescriptionTruncated = metadataBoolean(request.metadata, "descriptionTruncated");
+  const isUpdate = metadataString(request.metadata, "tool") === "update_event";
 
   return (
     <Modal
@@ -250,6 +282,49 @@ export function McpApprovalSheet({
             ) : null}
             <p className="settings-hint">
               Edit in Composer opens this draft so you can change it by hand instead of sending it.
+            </p>
+          </>
+        ) : null}
+        {request.kind === "calendar_invitation" ? (
+          <>
+            <dl className="mcp-approval-details">
+              <div>
+                <dt>Requested by</dt>
+                <dd>{clientDisplay}</dd>
+              </div>
+              <div>
+                <dt>Event</dt>
+                <dd>{eventTitle ?? "(Untitled event)"}</dd>
+              </div>
+              {eventWhen ? (
+                <div>
+                  <dt>When</dt>
+                  <dd>{eventWhen}</dd>
+                </div>
+              ) : null}
+              {eventLocation ? (
+                <div>
+                  <dt>Location</dt>
+                  <dd>{eventLocation}</dd>
+                </div>
+              ) : null}
+              {eventAttendees.length > 0 ? (
+                <div>
+                  <dt>Guests</dt>
+                  <dd>{eventAttendees.join(", ")}</dd>
+                </div>
+              ) : null}
+            </dl>
+            {eventDescription ? (
+              <div className="mcp-approval-body">
+                <pre>{eventDescription}{eventDescriptionTruncated ? "…" : ""}</pre>
+                {eventDescriptionTruncated ? <p className="settings-hint">Long note: the rest is hidden.</p> : null}
+              </div>
+            ) : null}
+            <p className="settings-hint">
+              {isUpdate
+                ? "Sending this invitation updates the event and emails its guests."
+                : "Sending this invitation creates the event and emails its guests."}
             </p>
           </>
         ) : null}

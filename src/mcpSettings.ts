@@ -256,6 +256,11 @@ export type WorkspaceDataKind = "tasks" | "notes";
 
 export type WorkspaceDataChangedPayload = { kind: WorkspaceDataKind };
 
+/** Emitted when an MCP calendar write changed the schedule, so the schedule views refresh without switching windows. */
+export const CALENDAR_SCHEDULE_CHANGED_EVENT = "calendar-schedule-changed";
+
+export type CalendarScheduleChangedPayload = { kind: "calendar" };
+
 function isApprovalShape(value: unknown): value is McpApprovalRequest {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;

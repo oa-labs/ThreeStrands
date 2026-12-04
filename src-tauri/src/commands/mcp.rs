@@ -68,6 +68,8 @@ pub(crate) async fn mcp_set_enabled(
     let base = BaseContext {
         database: state.database.clone(),
         correspondence: state.correspondence.clone(),
+        auth_config: state.auth_config.clone(),
+        recording: Some(state.recording.clone()),
         accounts: state.accounts.clone(),
         app_handle: Some(app.clone()),
         replicated_sync: Some(state.replicated_sync.clone()),
@@ -261,12 +263,15 @@ pub(crate) async fn mcp_list_pending_approvals(
 /// records Allow or Don't Allow. For a `send` approval, **Send**
 /// queues the message here (re-checking the draft revision, so an
 /// edited draft voids the approval instead of sending), which keeps a
-/// late decision working after the tool call already timed out.
+/// late decision working after the tool call already timed out. For a
+/// `calendar_invitation` approval, **Send Invitation** writes the event
+/// here through the same re-checks, so a late decision still works.
 /// Returns `false` when nothing matches.
 #[tauri::command]
 pub(crate) async fn mcp_resolve_approval(
     id: String,
     decision: ApprovalDecision,
+    app: AppHandle,
     state: State<'_, AppState>,
     slot: State<'_, Arc<McpHostSlot>>,
 ) -> AppResult<bool> {
@@ -296,7 +301,22 @@ pub(crate) async fn mcp_resolve_approval(
             run_database_task(move || database.set_mcp_client_decision(&name, client_decision))
                 .await?;
         }
-        ApprovalKind::CalendarInvitation => taken.answer(decision),
+        ApprovalKind::CalendarInvitation => {
+            let deps = crate::mcp::tools::calendar::CalendarDeps {
+                auth_config: state.auth_config.clone(),
+                database: state.database.clone(),
+                recording: Some(state.recording.clone()),
+                app_handle: Some(app),
+            };
+            crate::mcp::tools::calendar::resolve_calendar_decision(
+                &deps,
+                slot.approvals(),
+                taken,
+                decision,
+            )
+            .await
+            .map_err(crate::AppError::message)?;
+        }
     }
     Ok(true)
 }

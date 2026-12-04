@@ -1046,3 +1046,286 @@ pub struct SnippetSummary {
 pub struct ListSnippetsOut {
     pub snippets: Vec<SnippetSummary>,
 }
+
+// ---- calendar -----------------------------------------------------------
+//
+// Event titles and descriptions are sender-authored for invitations, so
+// they appear only inside these structured fields, never mixed into prose
+// the server writes (see "Treating mail as untrusted").
+
+/// One calendar event as the tools return it. Source-planning ids
+/// (`sourceMessageId` and friends) stay local: the client identifies the
+/// event by `id` and links mail by searching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEventView {
+    pub id: String,
+    pub series_id: Option<String>,
+    pub uid: Option<String>,
+    pub account_id: String,
+    pub calendar_id: String,
+    pub title: String,
+    pub start: String,
+    pub end: String,
+    pub all_day: bool,
+    pub location: Option<String>,
+    pub description: Option<String>,
+    pub conference_url: Option<String>,
+    pub attendees: Vec<String>,
+    pub attendee_responses: std::collections::BTreeMap<String, String>,
+    pub response_status: Option<String>,
+    pub can_respond: bool,
+    pub can_edit: bool,
+    pub event_type: Option<String>,
+}
+
+impl From<crate::models::ScheduleEvent> for CalendarEventView {
+    fn from(event: crate::models::ScheduleEvent) -> Self {
+        Self {
+            id: event.id,
+            series_id: event.series_id,
+            uid: event.uid,
+            account_id: event.account_id,
+            calendar_id: event.calendar_id,
+            title: event.title,
+            start: event.start,
+            end: event.end,
+            all_day: event.all_day,
+            location: event.location,
+            description: event.description,
+            conference_url: event.conference_url,
+            attendees: event.attendees,
+            attendee_responses: event.attendee_responses,
+            response_status: event.response_status,
+            can_respond: event.can_respond,
+            can_edit: event.can_edit,
+            event_type: event.event_type,
+        }
+    }
+}
+
+/// One free slot from `find_availability`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailabilityCandidateView {
+    pub start: String,
+    pub end: String,
+    pub status: String,
+}
+
+impl From<crate::models::AvailabilityCandidate> for AvailabilityCandidateView {
+    fn from(candidate: crate::models::AvailabilityCandidate) -> Self {
+        Self {
+            start: candidate.start,
+            end: candidate.end,
+            status: candidate.status,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListEventsIn {
+    /// RFC 3339 range start; the span is bounded by
+    /// `policy::MAX_CALENDAR_RANGE_DAYS`.
+    pub time_min: String,
+    pub time_max: String,
+    /// IANA timezone the range is read in, e.g. `Europe/London`.
+    pub time_zone: String,
+}
+
+impl Default for ListEventsIn {
+    fn default() -> Self {
+        Self {
+            time_min: String::new(),
+            time_max: String::new(),
+            time_zone: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListEventsOut {
+    pub events: Vec<CalendarEventView>,
+    /// Per-account errors for calendars that could not be read; every
+    /// other account's events are still returned.
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindAvailabilityIn {
+    pub range_start: String,
+    pub range_end: String,
+    /// IANA timezone the search runs in.
+    pub time_zone: String,
+    /// Guest emails whose free times count too, alongside the user's own.
+    pub attendees: Option<Vec<String>>,
+    /// Slot length in minutes.
+    pub duration_minutes: Option<i64>,
+    /// Slot spacing in minutes.
+    pub slot_increment_minutes: Option<i64>,
+    /// Drive-time buffer in minutes kept free beside each slot.
+    pub drive_time_buffer_minutes: Option<i64>,
+    /// A part the day replaces the usual hours: `{ weekday, start, end }`
+    /// with `weekday` 0 (Sunday) to 6 (Saturday) and `HH:MM` times.
+    pub working_windows: Option<Vec<WorkingWindowIn>>,
+    /// In-person meetings keep the drive-time buffer free on both sides.
+    pub in_person: Option<bool>,
+}
+
+impl Default for FindAvailabilityIn {
+    fn default() -> Self {
+        Self {
+            range_start: String::new(),
+            range_end: String::new(),
+            time_zone: String::new(),
+            attendees: None,
+            duration_minutes: None,
+            slot_increment_minutes: None,
+            drive_time_buffer_minutes: None,
+            working_windows: None,
+            in_person: None,
+        }
+    }
+}
+
+/// One working-hours window, mirroring `models::AvailabilityWindow`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingWindowIn {
+    pub weekday: i64,
+    pub start: String,
+    pub end: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindAvailabilityOut {
+    pub candidates: Vec<AvailabilityCandidateView>,
+    pub checked_calendar_count: usize,
+    pub total_calendar_count: usize,
+    pub unchecked_calendars: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateEventIn {
+    /// Defaults to the single connected calendar account when only one
+    /// is connected.
+    pub account_id: Option<String>,
+    /// Defaults to the account's primary calendar.
+    pub calendar_id: Option<String>,
+    pub title: String,
+    /// RFC 3339, or `YYYY-MM-DD` for an all-day event.
+    pub start: String,
+    pub end: String,
+    pub all_day: Option<bool>,
+    pub location: Option<String>,
+    pub description: Option<String>,
+    /// Inviting anyone opens the approval sheet; an empty list is a
+    /// private event that is created at once.
+    pub attendees: Option<Vec<String>>,
+}
+
+impl Default for CreateEventIn {
+    fn default() -> Self {
+        Self {
+            account_id: None,
+            calendar_id: None,
+            title: String::new(),
+            start: String::new(),
+            end: String::new(),
+            all_day: None,
+            location: None,
+            description: None,
+            attendees: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateEventOut {
+    /// `created`, `declined`, or `awaiting_approval` (the sheet is still
+    /// open; approval happens later through the app).
+    pub status: String,
+    pub approval_id: Option<String>,
+    pub event: Option<CalendarEventView>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateEventIn {
+    pub account_id: Option<String>,
+    pub calendar_id: Option<String>,
+    /// The event's `id` from `list_events`, e.g.
+    /// `primary:abc123`. Omitting `calendarId` derives it from this id.
+    pub event_id: String,
+    /// Replaces the event's editable fields in full; an omitted field
+    /// becomes empty. Changing the guest list (adding or removing an
+    /// invitation) opens the approval sheet.
+    pub title: String,
+    pub start: String,
+    pub end: String,
+    pub all_day: Option<bool>,
+    pub location: Option<String>,
+    pub description: Option<String>,
+    pub attendees: Option<Vec<String>>,
+}
+
+impl Default for UpdateEventIn {
+    fn default() -> Self {
+        Self {
+            account_id: None,
+            calendar_id: None,
+            event_id: String::new(),
+            title: String::new(),
+            start: String::new(),
+            end: String::new(),
+            all_day: None,
+            location: None,
+            description: None,
+            attendees: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateEventOut {
+    /// `updated`, `declined`, or `awaiting_approval` (the sheet is still
+    /// open; approval happens later through the app).
+    pub status: String,
+    pub approval_id: Option<String>,
+    pub event: Option<CalendarEventView>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RespondToEventIn {
+    pub account_id: Option<String>,
+    pub calendar_id: Option<String>,
+    pub event_id: String,
+    /// `accepted`, `declined`, or `tentative`.
+    pub response: String,
+}
+
+impl Default for RespondToEventIn {
+    fn default() -> Self {
+        Self {
+            account_id: None,
+            calendar_id: None,
+            event_id: String::new(),
+            response: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RespondToEventOut {
+    pub event: CalendarEventView,
+}

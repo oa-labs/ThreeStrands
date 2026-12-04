@@ -217,6 +217,21 @@ pub struct SendCompletion {
     pub status: String,
 }
 
+/// How one calendar-invitation approval ended, kept so the waiting tool
+/// call can report the outcome after the decision path acted. `tool` is
+/// `create_event` or `update_event`; `status` uses their vocabulary
+/// (`created`, `updated`, `declined`, `voided`, or `failed`);
+/// `event` carries the written event when the write succeeded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarCompletion {
+    pub tool: String,
+    pub account_id: String,
+    pub calendar_id: String,
+    pub event: Option<crate::mcp::schema::CalendarEventView>,
+    pub status: String,
+}
+
 /// An approval taken out of the pending set by [`ApprovalRegistry::take`],
 /// whose waiters have not been answered yet. Dropping it unanswered
 /// reads as declined to every waiter (see [`ApprovalRegistry::wait`]).
@@ -246,6 +261,7 @@ pub struct ApprovalRegistry {
     inner: Mutex<HashMap<String, Pending>>,
     timeout: Duration,
     completed: Mutex<SendCompletions>,
+    calendar_completed: Mutex<CalendarCompletions>,
 }
 
 /// Finished send approvals, oldest first, bounded by
@@ -254,6 +270,14 @@ pub struct ApprovalRegistry {
 struct SendCompletions {
     order: std::collections::VecDeque<String>,
     by_id: HashMap<String, SendCompletion>,
+}
+
+/// Finished calendar-invitation approvals, oldest first, bounded by
+/// `policy::MAX_CALENDAR_COMPLETIONS` so a long session can't grow it.
+#[derive(Default)]
+struct CalendarCompletions {
+    order: std::collections::VecDeque<String>,
+    by_id: HashMap<String, CalendarCompletion>,
 }
 
 impl ApprovalRegistry {
@@ -275,6 +299,7 @@ impl ApprovalRegistry {
             inner: Mutex::new(HashMap::new()),
             timeout,
             completed: Mutex::new(SendCompletions::default()),
+            calendar_completed: Mutex::new(CalendarCompletions::default()),
         }
     }
 
@@ -416,6 +441,50 @@ impl ApprovalRegistry {
             return None;
         }
         self.completed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .by_id
+            .get(approval_id)
+            .cloned()
+    }
+
+    /// Records how a calendar-invitation approval ended. Junk ids are
+    /// ignored, never a panic. Overwrites any earlier record for the
+    /// same approval, so the waiting tool and the resolve command may
+    /// both report.
+    pub fn record_calendar_completion(&self, approval_id: &str, completion: CalendarCompletion) {
+        if approval_id.trim().is_empty()
+            || approval_id.chars().count() > policy::MAX_APPROVAL_ID_CHARS
+        {
+            return;
+        }
+        let mut guard = self
+            .calendar_completed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard
+            .by_id
+            .insert(approval_id.to_string(), completion)
+            .is_none()
+        {
+            guard.order.push_back(approval_id.to_string());
+        }
+        while guard.order.len() > policy::MAX_CALENDAR_COMPLETIONS {
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.by_id.remove(&oldest);
+            }
+        }
+    }
+
+    /// How a calendar-invitation approval ended, or `None` when it is
+    /// still pending or was never a calendar approval.
+    pub fn calendar_completion(&self, approval_id: &str) -> Option<CalendarCompletion> {
+        if approval_id.trim().is_empty()
+            || approval_id.chars().count() > policy::MAX_APPROVAL_ID_CHARS
+        {
+            return None;
+        }
+        self.calendar_completed
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .by_id
@@ -670,6 +739,32 @@ mod tests {
         let decoded: ApprovalDecision =
             serde_json::from_value(serde_json::json!("edit_in_composer")).unwrap();
         assert_eq!(decoded, ApprovalDecision::EditInComposer);
+    }
+
+    #[test]
+    fn calendar_completions_record_read_and_drop_the_oldest() {
+        let registry = ApprovalRegistry::new();
+        assert!(registry.calendar_completion("missing").is_none());
+        let record = CalendarCompletion {
+            tool: "create_event".into(),
+            account_id: "you@example.com".into(),
+            calendar_id: "primary".into(),
+            event: None,
+            status: "created".into(),
+        };
+        registry.record_calendar_completion("a1", record.clone());
+        assert_eq!(registry.calendar_completion("a1"), Some(record.clone()));
+        // Junk ids read as missing and record as nothing.
+        assert!(registry.calendar_completion("").is_none());
+        registry.record_calendar_completion("", record.clone());
+        registry.record_calendar_completion(&"x".repeat(200), record.clone());
+        assert!(registry.calendar_completion(&"x".repeat(200)).is_none());
+        // Rewriting one adds no entry.
+        registry.record_calendar_completion("a1", record);
+        assert_eq!(
+            registry.calendar_completion("a1").unwrap().status,
+            "created"
+        );
     }
 
     #[test]

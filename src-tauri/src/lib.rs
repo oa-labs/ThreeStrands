@@ -1350,6 +1350,8 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             let base = crate::mcp::host::BaseContext {
                 database: database.clone(),
                 correspondence: correspondence.clone(),
+                auth_config: auth_config.clone(),
+                recording: Some(recording.clone()),
                 accounts: accounts.clone(),
                 app_handle: Some(app.handle().clone()),
                 replicated_sync: Some(replicated_sync.clone()),

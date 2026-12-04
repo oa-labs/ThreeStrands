@@ -13,6 +13,7 @@ pub mod bundle;
 pub mod host;
 pub mod launch;
 pub mod policy;
+pub mod prompts;
 pub mod schema;
 pub mod tools;
 pub mod transport;
