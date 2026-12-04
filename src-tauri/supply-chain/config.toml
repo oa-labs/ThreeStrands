@@ -157,10 +157,6 @@ criteria = "safe-to-deploy"
 version = "1.5.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.axum]]
-version = "0.8.9"
-criteria = "safe-to-run"
-
 [[exemptions.axum-core]]
 version = "0.5.6"
 criteria = "safe-to-run"
@@ -957,10 +953,6 @@ criteria = "safe-to-deploy"
 version = "1.0.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.lazy_static]]
-version = "1.5.1"
-criteria = "safe-to-run"
-
 [[exemptions.libappindicator]]
 version = "0.9.0"
 criteria = "safe-to-deploy"
@@ -991,10 +983,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.libsqlite3-sys]]
 version = "0.39.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.linux-raw-sys]]
-version = "0.12.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.litemap]]
@@ -1416,10 +1404,6 @@ criteria = "safe-to-deploy"
 [[exemptions.rangemap]]
 version = "1.8.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.rcgen]]
-version = "0.14.10"
-criteria = "safe-to-run"
 
 [[exemptions.redox_syscall]]
 version = "0.5.18"
@@ -2141,10 +2125,6 @@ criteria = "safe-to-deploy"
 version = "0.8.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.windows]]
-version = "0.62.2"
-criteria = "safe-to-deploy"
-
 [[exemptions.windows-collections]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
@@ -2183,18 +2163,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.windows-strings]]
 version = "0.5.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows-sys]]
-version = "0.45.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows-sys]]
-version = "0.52.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.windows-sys]]
-version = "0.61.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.windows-targets]]
@@ -2271,14 +2239,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.windows_x86_64_msvc]]
 version = "0.52.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.winnow]]
-version = "0.5.40"
-criteria = "safe-to-deploy"
-
-[[exemptions.winnow]]
-version = "1.0.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.winreg]]
