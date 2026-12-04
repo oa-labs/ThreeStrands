@@ -9,6 +9,35 @@ Notes and tasks can be saved and searched offline. ThreeStrands keeps
 drafts on the phone. If a saved note changes while you edit, compare the
 versions before you decide which text to keep.
 
+## Task list widget
+
+Inspired by the Todoist task list widget, ThreeStrands ships an Android home-screen
+widget for your open tasks. Long-press an empty area on your launcher, tap
+**Widgets**, find **ThreeStrands**, and long-press **Tasks** to add it. On
+first add the widget opens **Widget settings** — pick **Choose view** (**All
+open tasks**, **Due today**, or **Overdue**), **Appearance** (Automatic/Light/
+Dark), **Compact mode** to see more tasks at once, **Show app icon**, **Show
+completed tasks**, **Opacity**, and **Font size**. Tap **OK** to save;
+the same settings can be reopened by long-pressing the widget and dragging it
+to **Widget settings** (or the gear on Android 11 or earlier).
+
+From the widget:
+- Tap a task to open it in ThreeStrands (notes open at the task marker).
+- Tap the **circle** next to a standalone task to complete it without
+  opening the app; note tasks open their note for completion.
+- Tap the **down arrow** at the top-left to cycle All → Today → Overdue.
+- Tap **+** at the top-right to create a new task.
+- Tap **refresh** to reload tasks.
+- Tap the **ThreeStrands icon** or the footer to open the full app.
+- Drag the resize handles to make the widget larger or smaller; it can span
+  more rows for a longer list.
+
+The widget reads the same local database as the app and refreshes on open
+tasks changes, sync, and app resume, plus a periodic update. Battery savers
+that freeze widgets can be disabled for ThreeStrands in
+**Settings → Apps → ThreeStrands → Battery → Unrestricted** if the widget
+stops updating.
+
 ## Pair a phone with desktop
 
 1. On desktop, open **Settings → Integrations → Replicated Sync** and turn on

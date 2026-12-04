@@ -24,6 +24,8 @@ beforeEach(() => {
   vi.spyOn(mobile, "syncStatus").mockResolvedValue({
     enrolled: false, revoked: false, awaitingAdmissionFrom: null, lastSuccessAt: null, lastError: null,
   });
+  vi.spyOn(mobile, "takeWidgetAction").mockResolvedValue(null);
+  vi.spyOn(mobile, "widgetRefresh").mockResolvedValue();
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -89,5 +91,35 @@ describe("mobile workspace navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await screen.findByRole("button", { name: "Capture" });
     expect(container.querySelector(".today-backdrop")).toBeNull();
+  });
+
+  it("handles cold-start widget action to open New Task", async () => {
+    vi.spyOn(mobile, "takeWidgetAction").mockResolvedValue({ action: "new_task" });
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "New Task" })).toBeVisible();
+  });
+
+  it("handles warm widget events for standalone tasks and note tasks", async () => {
+    vi.spyOn(mobile, "tasks").mockResolvedValue({
+      standalone: [{
+        id: "task-1", accountId: "", threadId: null, sourceMessageId: null, subjectSnapshot: null,
+        title: "Buy milk", notes: null, kind: "action", dueKind: "none", dueValue: null, timeZone: null,
+        repeatIntervalDays: null, status: "open", completionSource: null, evidenceText: null,
+        waitAfter: null, createdAt: "2026-12-04T00:00:00Z", updatedAt: "2026-12-04T00:00:00Z",
+        completedAt: null, goalId: null, completedByEmail: null, boardRank: null,
+      }],
+      fromNotes: [],
+    });
+    render(<App />);
+    window.dispatchEvent(new CustomEvent("threestrands-widget", {
+      detail: { action: "open_task", taskId: "task-1" },
+    }));
+    expect(await screen.findByRole("heading", { name: "Task details" })).toBeVisible();
+    expect(await screen.findByDisplayValue("Buy milk")).toBeVisible();
+
+    window.dispatchEvent(new CustomEvent("threestrands-widget", {
+      detail: { action: "open_task", noteId: "library", markerId: "m-1" },
+    }));
+    expect(await screen.findByRole("heading", { name: note.title })).toBeVisible();
   });
 });

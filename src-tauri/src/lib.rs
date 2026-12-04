@@ -1109,6 +1109,7 @@ pub fn run_transcription_worker_if_requested() {
     recording::transcribe::worker::run_worker_if_requested();
 }
 
+#[cfg(desktop)]
 pub fn run() {
     let builder = tauri::Builder::default();
     // Registered first so a second launch forwards its link or file and exits

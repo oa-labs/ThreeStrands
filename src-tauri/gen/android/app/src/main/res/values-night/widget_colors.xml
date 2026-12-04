@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_title">@color/widget_dark_title</color>
+    <color name="widget_subtitle">@color/widget_dark_subtitle</color>
+    <color name="widget_icon_tint">@color/widget_dark_icon_tint</color>
+    <color name="widget_divider">@color/widget_dark_divider</color>
+    <color name="widget_empty">@color/widget_dark_empty</color>
+    <color name="widget_footer">@color/widget_dark_footer</color>
+    <color name="widget_checkbox">@color/widget_dark_checkbox</color>
+    <color name="widget_task_title">@color/widget_dark_task_title</color>
+    <color name="widget_task_context">@color/widget_dark_task_context</color>
+    <color name="widget_task_due">@color/widget_dark_task_due</color>
+    <color name="widget_badge_text">@color/widget_dark_badge_text</color>
+    <color name="widget_badge_bg">@color/widget_dark_badge_bg</color>
+    <color name="widget_completed">@color/widget_dark_completed</color>
+</resources>
