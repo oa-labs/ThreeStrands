@@ -397,6 +397,10 @@ impl Database {
                 [email],
             )?;
             transaction.execute("DELETE FROM triage_events WHERE account_id = ?1", [email])?;
+            // The assistant's audit rows for this account go with it: they
+            // name the account and its threads, so keeping them would keep
+            // the removed account's traces.
+            transaction.execute("DELETE FROM mcp_activity WHERE account_id = ?1", [email])?;
             transaction.execute("DELETE FROM split_inboxes WHERE account_id = ?1", [email])?;
             transaction.execute(
                 "DELETE FROM sender_rules WHERE lower(account_id) = lower(?1)",
