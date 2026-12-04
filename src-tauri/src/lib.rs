@@ -39,8 +39,8 @@ mod launch_args;
 mod limits;
 mod mail_links;
 mod mail_work;
-// Tool, Settings, and approval code that uses the rest of this module
-// lands in later beads of the MCP epic; remove this allow when it does.
+// Settings, approval, and later-stage tools that use the rest of this
+// module land in beads .5/.6/.8+.
 #[cfg(desktop)]
 #[allow(dead_code)]
 pub(crate) mod mcp;

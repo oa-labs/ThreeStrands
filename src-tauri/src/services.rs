@@ -219,6 +219,49 @@ pub(crate) async fn load_attachment(
     Ok((filename, attachment.mime_type, bytes))
 }
 
+/// Extracts an attachment's text off the async runtime, failing if the
+/// parser runs past `timeout` or panics on a hostile file. PDFs are parsed
+/// by `pdf_command`, a killable worker process. Thread Chat and the MCP
+/// `get_attachment_text` tool both read attachments through here.
+pub(crate) async fn extract_attachment_text(
+    kind: crate::attachment_text::DocumentKind,
+    filename: &str,
+    bytes: Vec<u8>,
+    timeout: std::time::Duration,
+    pdf_command: &crate::pdf_worker::WorkerCommand,
+) -> Result<crate::attachment_text::ExtractedText, String> {
+    if kind == crate::attachment_text::DocumentKind::Pdf {
+        if bytes.len() > crate::limits::MAX_ATTACHMENT_BYTES {
+            return Err(format!("Couldn't read {filename}: it is too large to read"));
+        }
+        return crate::pdf_worker::pdf_pages(pdf_command, bytes, timeout)
+            .await
+            .and_then(|pages| crate::attachment_text::extract_pdf_pages(&pages))
+            .map_err(|reason| format!("Couldn't read {filename}: {reason}"));
+    }
+    run_attachment_extraction(filename, timeout, move || {
+        crate::attachment_text::extract(kind, &bytes)
+    })
+    .await
+}
+
+/// Runs a blocking extraction with a deadline, turning a timeout or a
+/// panic into a plain reason.
+pub(crate) async fn run_attachment_extraction(
+    filename: &str,
+    timeout: std::time::Duration,
+    job: impl FnOnce() -> Result<crate::attachment_text::ExtractedText, String> + Send + 'static,
+) -> Result<crate::attachment_text::ExtractedText, String> {
+    let task = tokio::task::spawn_blocking(job);
+    let reason = match tokio::time::timeout(timeout, task).await {
+        Ok(Ok(Ok(text))) => return Ok(text),
+        Ok(Ok(Err(reason))) => reason,
+        Ok(Err(_)) => "it isn't a readable file".to_string(),
+        Err(_) => "it took too long to read".to_string(),
+    };
+    Err(format!("Couldn't read {filename}: {reason}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
