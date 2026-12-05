@@ -46,6 +46,7 @@ mod mail_sync;
 mod maintenance;
 // Consumed by the MCP host, Settings, and tools as their beads land
 // (settings/client CRUD for .5, approval decisions for .6).
+#[cfg(desktop)]
 #[allow(dead_code)]
 pub(crate) mod mcp;
 pub(crate) mod meeting_agenda;
