@@ -3637,6 +3637,8 @@ input.sync-join-code[aria-invalid="true"] { height: var(--control-h); border-col
 .imap-setup-fields { gap: var(--space-4); }
 .imap-server-disclosure > .settings-disclosure-body { align-items: stretch; gap: var(--space-4); }
 .imap-setup legend { margin-bottom: var(--space-3); padding: 0; color: var(--muted); }
+.imap-app-password-guide p { margin: 0; }
+.imap-setup-steps { margin: var(--space-1) 0 0; padding-left: var(--space-5); display: grid; gap: var(--space-0-5); color: var(--muted); font-size: var(--text-secondary); line-height: var(--leading-normal); }
 .imap-setup .settings-field { min-width: 0; }
 .imap-setup input, .imap-setup select,
 .imap-server-editor input:not([type="radio"]), .imap-server-editor select,

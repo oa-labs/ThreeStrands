@@ -73,7 +73,7 @@ const SAMPLE_MESSAGES: SampleMessage[] = [
     snippet: `Press ${formatShortcut("e")} to archive, ${formatShortcut("Shift+e")} to undo, ${formatShortcut("s")} to star, and ${formatShortcut("u")} to mark unread.`,
     sender: "Keyboard Guide",
     paragraphs: [
-      "Every triage action works right from the keyboard:",
+      "Work through your inbox without leaving the keyboard:",
       `Press ${formatShortcut("e")} to archive this conversation, ${formatShortcut("Shift+e")} to bring it back, ${formatShortcut("s")} to star it, or ${formatShortcut("u")} to toggle read and unread.`,
     ],
     context: {
@@ -99,7 +99,7 @@ const SAMPLE_MESSAGES: SampleMessage[] = [
     snippet: "Your mail, notes, and contacts live on this device.",
     sender: "ThreeStrands",
     paragraphs: [
-      "ThreeStrands stores your mail in an encrypted on-device database so search and triage stay fast even offline.",
+      "ThreeStrands stores your mail in an encrypted on-device database so search and inbox actions stay fast even offline.",
       "Whenever you're ready to use your real inbox, choose Connect Mail Account above.",
     ],
     context: {
@@ -265,7 +265,7 @@ export function SampleInbox({
         <ThreadList role="listbox" aria-label="Inbox">
           {visibleThreads.length === 0 ? (
             <div className="sample-inbox-empty">
-              <p>You’ve triaged the sample inbox.</p>
+              <p>You’ve cleared the sample inbox.</p>
               <div className="sample-inbox-empty-actions">
                 <button type="button" className="btn btn-primary" onClick={onConnectMail}>
                   Connect Mail Account

@@ -181,9 +181,9 @@ export function GoogleOAuthClientPicker({
       <form className="oauth-client-picker oauth-client-stage" data-shortcut-scope="modal" onSubmit={handleSaveStaged}>
         <p className="settings-hint">
           {staged.isLiveChannel
-            ? "ThreeStrands will check for Google sign-in updates from your organization."
+            ? "ThreeStrands will stay up to date with your organization’s Google sign-in settings."
             : staged.alreadyExists
-              ? "This setup is already saved. Saving again updates the sign-in credentials on this device."
+              ? "This setup is already saved. Saving again updates the Google sign-in setup on this device."
               : "Give this Google sign-in setup a name."}
         </p>
         {staged.sourceSummary ? (
@@ -195,9 +195,10 @@ export function GoogleOAuthClientPicker({
           <p className="settings-hint" role="status">{staged.channelNotice}</p>
         ) : null}
         {staged.hasInlineOAuth !== false && staged.clientId ? (
-          <p className="oauth-client-id-preview" title={staged.clientId}>
-            Client ID: <code>{staged.clientId}</code>
-          </p>
+          <details className="oauth-client-row-meta">
+            <summary>Client ID</summary>
+            <code>{staged.clientId}</code>
+          </details>
         ) : null}
         <div className="oauth-client-name-field">
           <label htmlFor={nameId}>

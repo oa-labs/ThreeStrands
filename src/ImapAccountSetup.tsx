@@ -242,13 +242,22 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
       }}
     >
       <h2>{gmailAppPassword ? "Gmail with an App Password" : initialEmail ? "Set Up on This Device" : "Add an IMAP Account"}</h2>
-      {gmailAppPassword ? <p id={`${hintId}-app-password`}>
-        Connects directly from this device with a 16-character Google App Password (requires 2-Step Verification).{" "}
-        <a href={GMAIL_APP_PASSWORD_HELP} onClick={(event) => {
-          event.preventDefault();
-          void openUrl(GMAIL_APP_PASSWORD_HELP).catch((reason) => setError(String(reason)));
-        }}>Google’s app password instructions</a>
-      </p> : <p>Connect your server and choose which mailboxes to sync.</p>}
+      {gmailAppPassword ? (
+        <div id={`${hintId}-app-password`} className="imap-app-password-guide">
+          <p className="settings-hint">Connects directly from this device without a cloud server.</p>
+          <ol className="imap-setup-steps">
+            <li>Turn on 2-Step Verification in your Google Account.</li>
+            <li>
+              Create a 16-character App Password using{" "}
+              <a href={GMAIL_APP_PASSWORD_HELP} onClick={(event) => {
+                event.preventDefault();
+                void openUrl(GMAIL_APP_PASSWORD_HELP).catch((reason) => setError(String(reason)));
+              }}>Google’s app password instructions</a>.
+            </li>
+            <li>Enter your Gmail address and paste the password below.</li>
+          </ol>
+        </div>
+      ) : <p>Connect your server and choose which mailboxes to sync.</p>}
       <fieldset className="imap-setup-fields" disabled={busy}>
         <label className="settings-field settings-field-row">
           <span>Email Address</span>
@@ -380,6 +389,7 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
                   <span>Label Storage</span>
                   <select
                     value={labelStorage}
+                    aria-describedby={`${hintId}-label-storage`}
                     onChange={(e) => setLabelStorage(e.target.value as ImapLabelStorage)}
                   >
                     <option value="folders">Label folders (under a container)</option>
@@ -387,6 +397,9 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
                     <option value="none">No user labels</option>
                   </select>
                 </label>
+                <p id={`${hintId}-label-storage`} className="settings-hint settings-field-detail">
+                  Choose how your mail server stores labels. Most servers use folders.
+                </p>
                 {labelStorage === "folders" && (
                   <label className="settings-field settings-field-row">
                     <span>Container Mailbox</span>

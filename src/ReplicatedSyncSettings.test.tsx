@@ -202,6 +202,7 @@ describe("replicated sync setup steps", () => {
     render(<ReplicatedSyncSettings />);
 
     expect(await screen.findByRole("list", { name: "Replicated sync setup" })).toBeInTheDocument();
+    expect(screen.getByText(/A connector is where your devices share encrypted sync files/)).toBeInTheDocument();
     expect(stepState("Add a connector")).toBe("current");
     expect(stepState("Join your sync group")).toBe("Up next");
     expect(stepState("Verify this device")).toBe("Up next");

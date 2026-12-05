@@ -27,7 +27,7 @@ describe("SampleInbox", () => {
     }
     expect(onArchive).toHaveBeenCalledTimes(3);
 
-    expect(screen.getByText("You’ve triaged the sample inbox.")).toBeInTheDocument();
+    expect(screen.getByText("You’ve cleared the sample inbox.")).toBeInTheDocument();
     const emptyConnectButtons = screen.getAllByRole("button", { name: "Connect Mail Account" });
     fireEvent.click(emptyConnectButtons[0]!);
     expect(onConnectMail).toHaveBeenCalledTimes(1);

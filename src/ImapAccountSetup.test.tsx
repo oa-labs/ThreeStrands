@@ -90,6 +90,8 @@ describe("IMAP account setup", () => {
     fireEvent.click(screen.getByRole("button", { name: "Gmail with an app password" }));
     const address = screen.getByLabelText("Email Address");
     expect(address).toHaveFocus();
+    expect(screen.getByText("Connects directly from this device without a cloud server.")).toBeInTheDocument();
+    expect(screen.getByText("Turn on 2-Step Verification in your Google Account.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Google’s app password instructions/ })).toHaveAttribute("href", "https://support.google.com/accounts/answer/185833");
     expect(screen.queryByRole("group", { name: "Incoming Mail (IMAP)" })).not.toBeInTheDocument();
     fireEvent.change(address, { target: { value: account.email } });

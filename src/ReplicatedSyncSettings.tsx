@@ -67,7 +67,7 @@ export const SETUP_STEPS: readonly { id: SetupStep; title: string; upcoming: str
   {
     id: "choose",
     title: "Join your sync group",
-    upcoming: "Next, join the sync group your other devices use, or start a new one if this is your first device.",
+    upcoming: "Next, link this device to your other devices’ sync group, or start a new one if this is your first device.",
   },
   {
     id: "verify",
@@ -395,7 +395,14 @@ function SetupScreen({
   const currentIndex = SETUP_STEPS.findIndex((candidate) => candidate.id === step);
   const offerJoinCode = step !== "verify";
   const bodies: Record<SetupStep, ReactNode> = {
-    location: connectors,
+    location: (
+      <>
+        <p className="settings-hint">
+          A connector is where your devices share encrypted sync files — such as a synced cloud folder (iCloud Drive, Dropbox) or S3 storage.
+        </p>
+        {connectors}
+      </>
+    ),
     choose: (
       <SetupChoice
         transportCount={transports.length}
