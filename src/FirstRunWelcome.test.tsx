@@ -31,7 +31,7 @@ describe("FirstRunWelcome", () => {
     fireEvent.click(screen.getByRole("button", { name: "Import Settings" }));
     expect(props.onImportSettings).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Join Device Sync" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sync from Another Device" }));
     expect(props.onJoinSync).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Try Sample Inbox" }));
@@ -48,7 +48,9 @@ describe("FirstRunWelcome", () => {
     expect(screen.getByRole("button", { name: /IMAP Account/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /IMAP Account/ }));
-    expect(screen.getByRole("group", { name: "Incoming Mail (IMAP)" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Incoming Mail (IMAP)", hidden: true })).not.toBeVisible();
+    fireEvent.click(screen.getByText("Server Settings"));
+    expect(screen.getByRole("group", { name: "Incoming Mail (IMAP)" })).toBeVisible();
   });
 
   it("reports Google sign-in errors inline and supports theme/settings controls", async () => {

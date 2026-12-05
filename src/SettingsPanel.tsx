@@ -502,7 +502,9 @@ export function Settings({
               actions={syncDiagnostics}
             />
           ) : null}
-          {section === "data" ? <DataTransferSettings onImported={onSettingsImported} /> : null}
+          {section === "data" ? (
+            <DataTransferSettings onImported={onSettingsImported} importFirst={mailAccounts.accounts.length === 0} />
+          ) : null}
             </>
           )}
         </div>

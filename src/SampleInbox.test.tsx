@@ -35,4 +35,18 @@ describe("SampleInbox", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restore Sample Inbox" }));
     expect(screen.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
   });
+
+  it("renders a sample Context Panel preview with Brief, interactive Tasks, and Recent Emails", () => {
+    render(<SampleInbox onConnectMail={vi.fn()} onArchive={vi.fn()} />);
+
+    const panel = screen.getByRole("complementary", { name: "Conversation Context" });
+    expect(within(panel).getByRole("region", { name: "Brief" })).toHaveTextContent(
+      "Introduces keyboard navigation and the command palette across your inbox.",
+    );
+    const taskCheckbox = within(panel).getByRole("checkbox", { name: "Try archiving a sample conversation" });
+    expect(taskCheckbox).not.toBeChecked();
+    fireEvent.click(taskCheckbox);
+    expect(taskCheckbox).toBeChecked();
+    expect(within(panel).getByRole("region", { name: "Recent Emails" })).toHaveTextContent("Try keyboard triage");
+  });
 });

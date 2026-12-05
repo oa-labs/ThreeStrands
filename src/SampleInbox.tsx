@@ -1,11 +1,25 @@
 import { Archive, Mail, MailOpen, RotateCcw, Star } from "lucide-react";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { ActionButton, HoverTooltip } from "./AppChrome";
+import { ContextRow, ContextSectionHeader } from "./ContextSections";
 import type { Thread } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
 import { formatShortcut } from "./shortcutLabels";
 import { ThreadList, ThreadRow } from "./ThreadList";
 import { useWorkspaceCommands } from "./workspaceCommands";
+
+type SampleContextTask = {
+  id: string;
+  title: string;
+  due: string;
+};
+
+type SampleContextEmail = {
+  id: string;
+  title: string;
+  date: string;
+  detail: string;
+};
 
 type SampleMessage = {
   id: string;
@@ -13,6 +27,11 @@ type SampleMessage = {
   snippet: string;
   sender: string;
   paragraphs: string[];
+  context: {
+    brief: string;
+    task?: SampleContextTask;
+    recentEmails: SampleContextEmail[];
+  };
 };
 
 const SAMPLE_MESSAGES: SampleMessage[] = [
@@ -22,9 +41,31 @@ const SAMPLE_MESSAGES: SampleMessage[] = [
     snippet: `Press ${formatShortcut("j")} and ${formatShortcut("k")} to move between conversations in your inbox.`,
     sender: "ThreeStrands",
     paragraphs: [
-      "Welcome to ThreeStrands — a local-first, keyboard-driven inbox.",
+      "Welcome to ThreeStrands — fast, private mail stored on this device and built for the keyboard.",
       `Press ${formatShortcut("j")} and ${formatShortcut("k")} (or the arrow keys) to move through these sample conversations, and press ${formatShortcut("Mod+k")} at any time to open the command palette.`,
     ],
+    context: {
+      brief: "Introduces keyboard navigation and the command palette across your inbox.",
+      task: {
+        id: "sample-task-archive",
+        title: "Try archiving a sample conversation",
+        due: "Today",
+      },
+      recentEmails: [
+        {
+          id: "sample-recent-1",
+          title: "Try keyboard triage",
+          date: "Today",
+          detail: "Shortcuts for archiving, starring, and read status",
+        },
+        {
+          id: "sample-recent-2",
+          title: "Private and stored on this device",
+          date: "Today",
+          detail: "On-device database for fast offline search",
+        },
+      ],
+    },
   },
   {
     id: "sample-triage",
@@ -35,16 +76,49 @@ const SAMPLE_MESSAGES: SampleMessage[] = [
       "Every triage action works right from the keyboard:",
       `Press ${formatShortcut("e")} to archive this conversation, ${formatShortcut("Shift+e")} to bring it back, ${formatShortcut("s")} to star it, or ${formatShortcut("u")} to toggle read and unread.`,
     ],
+    context: {
+      brief: "Quick reference for single-key inbox actions and instant undo.",
+      task: {
+        id: "sample-task-palette",
+        title: "Open the Command Palette",
+        due: "Today",
+      },
+      recentEmails: [
+        {
+          id: "sample-recent-3",
+          title: "Welcome to ThreeStrands",
+          date: "Today",
+          detail: "Getting oriented with keyboard navigation",
+        },
+      ],
+    },
   },
   {
     id: "sample-local",
-    subject: "Private and local-first",
+    subject: "Private and stored on this device",
     snippet: "Your mail, notes, and contacts live on this device.",
     sender: "ThreeStrands",
     paragraphs: [
-      "ThreeStrands stores your mail locally in an on-device database so search and triage stay fast even offline.",
+      "ThreeStrands stores your mail in an encrypted on-device database so search and triage stay fast even offline.",
       "Whenever you're ready to use your real inbox, choose Connect Mail Account above.",
     ],
+    context: {
+      brief: "Explains how on-device storage keeps search instant and private without a cloud relay.",
+      recentEmails: [
+        {
+          id: "sample-recent-4",
+          title: "Welcome to ThreeStrands",
+          date: "Today",
+          detail: "Getting oriented with keyboard navigation",
+        },
+        {
+          id: "sample-recent-5",
+          title: "Try keyboard triage",
+          date: "Today",
+          detail: "Shortcuts for archiving, starring, and read status",
+        },
+      ],
+    },
   },
 ];
 
@@ -86,6 +160,7 @@ export function SampleInbox({
   const [threads, setThreads] = useState<Thread[]>(buildSampleThreads);
   const [selectedId, setSelectedId] = useState<string>(SAMPLE_MESSAGES[0].id);
   const [archivedStack, setArchivedStack] = useState<string[]>([]);
+  const [completedTaskIds, setCompletedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const visibleThreads = useMemo(() => threads.filter((thread) => !thread.archived), [threads]);
   const selectedThread = useMemo(
@@ -148,6 +223,15 @@ export function SampleInbox({
     setSelectedId(SAMPLE_MESSAGES[0].id);
   }, []);
 
+  const toggleSampleTask = useCallback((taskId: string) => {
+    setCompletedTaskIds((current) => {
+      const next = new Set(current);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  }, []);
+
   useWorkspaceCommands({
     "thread.next": () => selectRelative(1),
     "thread.previous": () => selectRelative(-1),
@@ -163,7 +247,7 @@ export function SampleInbox({
         <div className="sample-inbox-banner" role="region" aria-label="Sample Inbox">
           <div className="sample-inbox-banner-text">
             <strong>Sample Inbox</strong>
-            <span>Try keyboard triage before connecting mail.</span>
+            <span>Try keyboard shortcuts and the context panel before connecting mail.</span>
           </div>
           <button type="button" className="btn btn-primary btn-sm" onClick={onConnectMail}>
             Connect Mail Account
@@ -271,6 +355,46 @@ export function SampleInbox({
 
       <aside id="mail-side-panel" className="context-panel" aria-label="Conversation Context">
         {onboardingPanel}
+        {selectedBody ? (
+          <>
+            <section className="context-section thread-assist" aria-label="Brief">
+              <ContextSectionHeader title="Brief" />
+              <p className="thread-assist-summary thread-assist-summary-paragraph">{selectedBody.context.brief}</p>
+            </section>
+            {selectedBody.context.task ? (
+              <section className="context-section" aria-label="Tasks">
+                <ContextSectionHeader title="Tasks" count={1} />
+                <ContextRow
+                  className={completedTaskIds.has(selectedBody.context.task.id) ? "context-task context-task-done" : "context-task"}
+                  control={
+                    <input
+                      type="checkbox"
+                      aria-label={selectedBody.context.task.title}
+                      checked={completedTaskIds.has(selectedBody.context.task.id)}
+                      onChange={() => toggleSampleTask(selectedBody.context.task!.id)}
+                    />
+                  }
+                  title={selectedBody.context.task.title}
+                  wrapTitle
+                  date={`Due ${selectedBody.context.task.due}`}
+                />
+              </section>
+            ) : null}
+            {selectedBody.context.recentEmails.length > 0 ? (
+              <section className="context-section" aria-label="Recent Emails">
+                <ContextSectionHeader title="Recent Emails" count={selectedBody.context.recentEmails.length} />
+                {selectedBody.context.recentEmails.map((item) => (
+                  <ContextRow
+                    key={item.id}
+                    title={item.title}
+                    date={item.date}
+                    detail={item.detail}
+                  />
+                ))}
+              </section>
+            ) : null}
+          </>
+        ) : null}
       </aside>
     </>
   );

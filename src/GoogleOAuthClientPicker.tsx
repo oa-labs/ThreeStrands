@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { AuthStatus, GoogleOAuthClientSummary, ParsedGoogleOAuthFile } from "./domain";
-import { errorMessage } from "./errors";
+import { errorMessage, logBackgroundFailure } from "./errors";
 import { GoogleSetupFileStatus } from "./GoogleSetupImport";
+import { openDocs } from "./helpDocs";
 
 export const DEFAULT_OAUTH_CHOICE = "__default__";
 
@@ -170,6 +171,7 @@ export function GoogleOAuthClientPicker({
   };
 
   const isDisabled = busy || pending !== null;
+  const needsSetup = clients.length === 0 && !allowDefaultOption;
   const hasSelection =
     (selected === DEFAULT_OAUTH_CHOICE && allowDefaultOption) ||
     usableClients.some((client) => client.clientId === selected);
@@ -286,11 +288,18 @@ export function GoogleOAuthClientPicker({
     <div className="oauth-client-picker" data-shortcut-scope="modal">
       {pending === "file" ? <GoogleSetupFileStatus /> : null}
       {statusMessage ? <p className="settings-hint" role="status">{statusMessage}</p> : null}
-      {clients.length === 0 && !allowDefaultOption ? (
+      {needsSetup ? (
         <p className="settings-hint">
           {mode === "mail"
-            ? "For work Gmail, use the join code or Google setup file from your administrator. For personal Gmail, choose Gmail with an app password."
-            : "Use a join code or Google setup file to connect Google Calendar."}
+            ? "Work Gmail uses a join code or setup file from your organization’s administrator so your mail connects directly from this device. For a personal @gmail.com address, go back and choose Personal Gmail."
+            : "Use a join code or Google setup file from your administrator to connect Google Calendar."}{" "}
+          <button
+            type="button"
+            className="btn-link"
+            onClick={() => void openDocs("getting-started").catch(logBackgroundFailure("Opening help"))}
+          >
+            Learn How Google Setup Works
+          </button>
         </p>
       ) : (
         <fieldset className="oauth-client-choices">
@@ -339,19 +348,21 @@ export function GoogleOAuthClientPicker({
       )}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       <div className="oauth-client-picker-actions">
-        <button
-          ref={submitRef}
-          type="button"
-          className="btn btn-primary"
-          disabled={isDisabled || !hasSelection}
-          onClick={handleSubmit}
-        >
-          {submitLabel}
-        </button>
+        {!needsSetup ? (
+          <button
+            ref={submitRef}
+            type="button"
+            className="btn btn-primary"
+            disabled={isDisabled || !hasSelection}
+            onClick={handleSubmit}
+          >
+            {submitLabel}
+          </button>
+        ) : null}
         {onStageOrgCode ? (
           <button
             type="button"
-            className="btn"
+            className={needsSetup ? "btn btn-primary" : "btn"}
             disabled={isDisabled}
             onClick={() => {
               setError(null);
@@ -361,7 +372,12 @@ export function GoogleOAuthClientPicker({
             Use a Join Code…
           </button>
         ) : null}
-        <button type="button" className="btn" disabled={isDisabled} onClick={handlePickFile}>
+        <button
+          type="button"
+          className={needsSetup && !onStageOrgCode ? "btn btn-primary" : "btn"}
+          disabled={isDisabled}
+          onClick={handlePickFile}
+        >
           Import Setup File…
         </button>
         <button type="button" className="btn" disabled={isDisabled} onClick={onCancel}>

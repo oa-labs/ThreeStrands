@@ -3635,6 +3635,7 @@ input.sync-join-code[aria-invalid="true"] { height: var(--control-h); border-col
 .gmail-imap-switch-dialog h3 { font-size: var(--text-card-title); }
 .imap-setup-fields, .imap-server-settings { display: grid; gap: var(--space-2); min-width: 0; width: 100%; margin: 0; padding: 0; border: 0; }
 .imap-setup-fields { gap: var(--space-4); }
+.imap-server-disclosure > .settings-disclosure-body { align-items: stretch; gap: var(--space-4); }
 .imap-setup legend { margin-bottom: var(--space-3); padding: 0; color: var(--muted); }
 .imap-setup .settings-field { min-width: 0; }
 .imap-setup input, .imap-setup select,

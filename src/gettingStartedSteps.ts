@@ -35,7 +35,7 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
   {
     id: "connectMail",
     title: "Connect a mail account",
-    description: "Connect work Gmail through your organization, personal Gmail with an app password, or an IMAP account.",
+    description: "Connect work Gmail through your team, personal Gmail with an app password, or an IMAP account.",
     actionLabel: "Add Account",
     docSlug: "getting-started",
     fact: "mailConnected",
@@ -50,7 +50,7 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
   {
     id: "commandPalette",
     title: "Open the command palette",
-    description: `Press ${formatShortcut("Mod+k")} to find any command by name.`,
+    description: `Press ${formatShortcut("Mod+k")} to find any action by name.`,
     actionLabel: "Open Command Palette",
     docSlug: "keyboard-shortcuts",
   },
@@ -66,7 +66,7 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
   {
     id: "setUpAi",
     title: "Set up AI assistance",
-    description: "Bring your own provider key for summaries, thread chat, and reply drafts.",
+    description: "Connect your own AI account (OpenAI, Claude, Gemini, or local) for summaries, thread chat, and reply drafts.",
     actionLabel: "Set Up AI",
     docSlug: "ai",
     fact: "aiReady",

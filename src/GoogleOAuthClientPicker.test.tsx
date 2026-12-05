@@ -1,9 +1,15 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GoogleOAuthClientPicker } from "./GoogleOAuthClientPicker";
 
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+
 describe("Google sign-in setup picker", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.mocked(openUrl).mockClear();
+  });
 
   it.each(["mail", "calendar"] as const)("shows the pending file chooser in %s settings and recovers after cancellation", async (mode) => {
     let finish!: (value: null) => void;
@@ -19,5 +25,46 @@ describe("Google sign-in setup picker", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(button).toBeEnabled();
     expect(pickFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("promotes setup actions and links to docs when no setup exists yet", () => {
+    const { rerender } = render(
+      <GoogleOAuthClientPicker
+        clients={[]}
+        authStatus={null}
+        mode="mail"
+        submitLabel="Sign In with Google"
+        onPickFile={vi.fn(async () => null)}
+        onStageOrgCode={vi.fn()}
+        onSaveStaged={vi.fn()}
+        onCancelStaged={vi.fn()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Sign In with Google" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use a Join Code…" })).toHaveClass("btn-primary");
+    expect(screen.getByRole("button", { name: "Import Setup File…" })).not.toHaveClass("btn-primary");
+
+    fireEvent.click(screen.getByRole("button", { name: "Learn How Google Setup Works" }));
+    expect(openUrl).toHaveBeenCalledWith("https://www.threestrands.app/docs/getting-started.html");
+
+    rerender(
+      <GoogleOAuthClientPicker
+        clients={[]}
+        authStatus={null}
+        mode="calendar"
+        submitLabel="Sign In with Google"
+        onPickFile={vi.fn(async () => null)}
+        onSaveStaged={vi.fn()}
+        onCancelStaged={vi.fn()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Sign In with Google" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Import Setup File…" })).toHaveClass("btn-primary");
   });
 });

@@ -1,5 +1,5 @@
 import { CircleCheck, Download, Upload } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   applySettingsImport,
   cancelSettingsImport,
@@ -20,8 +20,10 @@ function listPhrase(items: readonly string[]): string {
 
 export function DataTransferSettings({
   onImported,
+  importFirst = false,
 }: {
   onImported(result: SettingsImportResult): Promise<void>;
+  importFirst?: boolean;
 }) {
   const [exportPassword, setExportPassword] = useState("");
   const [exportConfirmation, setExportConfirmation] = useState("");
@@ -31,8 +33,13 @@ export function DataTransferSettings({
   const [preview, setPreview] = useState<SettingsImportPreview | null>(null);
   const [notHere, setNotHere] = useState<ReadonlySet<string>>(new Set());
   const [message, setMessage] = useState<{ text: string; tone: "success" | "error" } | null>(null);
+  const importPasswordRef = useRef<HTMLInputElement>(null);
   const isDesktop = "__TAURI_INTERNALS__" in window;
   const passwordsMatch = exportPassword.length >= 8 && exportPassword === exportConfirmation;
+
+  useEffect(() => {
+    if (importFirst) importPasswordRef.current?.focus();
+  }, [importFirst]);
 
   const showError = (error: unknown) => {
     setMessage({ text: errorMessage(error), tone: "error" });
@@ -47,8 +54,8 @@ export function DataTransferSettings({
     await onImported(result);
   };
 
-  return (
-    <section className="settings-section wide-label-settings" aria-label="Data transfer">
+  const exportSection = (
+    <>
       <h3>Export Settings and Accounts</h3>
       <p className="settings-hint">
         Creates a password-encrypted file containing your {listPhrase(TRANSFERRED_DATA.map((item) => item.label))}.
@@ -102,7 +109,11 @@ export function DataTransferSettings({
         <Download size={ICON_SIZE.sm} aria-hidden="true" />
         {busy === "export" ? "Exporting…" : "Export Encrypted Settings"}
       </button>
+    </>
+  );
 
+  const importSection = (
+    <>
       <h3>Import Settings and Accounts</h3>
       <p className="settings-hint">
         Importing replaces the {listPhrase(TRANSFERRED_DATA.filter((item) => item.replacedOnImport).map((item) => item.label))} on
@@ -113,6 +124,7 @@ export function DataTransferSettings({
       <label className="settings-field settings-field-row">
         <span>Backup File Password</span>
         <input
+          ref={importPasswordRef}
           type="password"
           autoComplete="current-password"
           aria-label="Backup File Password"
@@ -202,6 +214,22 @@ export function DataTransferSettings({
           </div>
         </fieldset>
       ) : null}
+    </>
+  );
+
+  return (
+    <section className="settings-section wide-label-settings" aria-label="Data transfer">
+      {importFirst ? (
+        <>
+          {importSection}
+          {exportSection}
+        </>
+      ) : (
+        <>
+          {exportSection}
+          {importSection}
+        </>
+      )}
       {!isDesktop ? (
         <p className="settings-hint" role="status">
           Settings transfer is available in the ThreeStrands desktop app.

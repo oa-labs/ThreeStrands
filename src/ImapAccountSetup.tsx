@@ -71,6 +71,7 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
   // user confirms (or skips) the special-use mapping.
   const [savedAccount, setSavedAccount] = useState<Account | null>(null);
   const [mapping, setMapping] = useState<ImapMailboxMapping | null>(null);
+  const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
   const connectionPassword = gmailAppPassword ? password.replace(/\s/g, "") : password;
   const imapEndpoint = endpointKey(imapHost, imapPort, imapSecurity);
   const smtpEndpoint = endpointKey(smtpHost, smtpPort, smtpSecurity);
@@ -96,11 +97,13 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
         setSmtpPort(result.smtp.port);
         setSmtpSecurity(result.smtp.security);
         setSmtpUsername(result.smtp.username);
-        setStatus(`Found settings via ${result.source}. Review and continue.`);
+        setStatus(`Found settings for ${result.imap.host} and ${result.smtp.host}. Enter your password and click Test and Save, or open Server Settings to review.`);
       } else {
+        setServerSettingsOpen(true);
         setStatus("No settings found automatically — enter them manually below.");
       }
     } catch (e) {
+      setServerSettingsOpen(true);
       setError(String(e));
       setStatus(null);
     } finally {
@@ -157,6 +160,22 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
       setStatus("Account saved. Discovering mailboxes…");
       try {
         const discovered = await mailClient.discoverImapMailboxes(account.email);
+        if (canAutoConfirmMapping(discovered, gmailAppPassword)) {
+          try {
+            await mailClient.commitImapMailboxMapping(
+              buildAutoConfirmCommit(account.email, discovered, labelStorage, labelContainer),
+            );
+            await mailClient.finishImapAccountSetup(account.email);
+            setStatus("Account connected. Syncing mail…");
+            await onConnected(account);
+            return;
+          } catch (confirmError) {
+            setMapping(discovered);
+            setError(String(confirmError));
+            setStatus(null);
+            return;
+          }
+        }
         setMapping(discovered);
         setStatus("Review the mailbox mapping below, then confirm.");
       } catch (discoveryError) {
@@ -224,7 +243,7 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
     >
       <h2>{gmailAppPassword ? "Gmail with an App Password" : initialEmail ? "Set Up on This Device" : "Add an IMAP Account"}</h2>
       {gmailAppPassword ? <p id={`${hintId}-app-password`}>
-        Use an app password from a Google Account with 2-Step Verification.{" "}
+        Connects directly from this device with a 16-character Google App Password (requires 2-Step Verification).{" "}
         <a href={GMAIL_APP_PASSWORD_HELP} onClick={(event) => {
           event.preventDefault();
           void openUrl(GMAIL_APP_PASSWORD_HELP).catch((reason) => setError(String(reason)));
@@ -243,97 +262,11 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
             required
           />
         </label>
-        {!gmailAppPassword && <>
-        <button type="button" className="btn settings-field-offset" onClick={() => void runDiscovery()} disabled={busy || !email.trim()}>
-          Find Settings Automatically
-        </button>
-
-        <fieldset className="imap-server-settings">
-          <legend>Incoming Mail (IMAP)</legend>
-          <label className="settings-field settings-field-row">
-            <span>Host</span>
-            <input value={imapHost} onChange={(e) => setImapHost(e.target.value)} required />
-          </label>
-          <label className="settings-field settings-field-row">
-            <span>Port</span>
-            <input
-              type="number"
-              value={imapPort}
-              onChange={(e) => setImapPort(Number(e.target.value))}
-              required
-            />
-          </label>
-          <label className="settings-field settings-field-row">
-            <span>Security</span>
-            <select
-              value={imapSecurity}
-              onChange={(e) => {
-                const next = e.target.value as ImapSecurityMode;
-                setImapSecurity(next);
-                setImapPort(defaultPort(next, "imap"));
-              }}
-            >
-              {SECURITY_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="settings-field settings-field-row">
-            <span>Username</span>
-            <input value={imapUsername} aria-describedby={`${hintId}-imap-username`} onChange={(e) => setImapUsername(e.target.value)} />
-          </label>
-          <p id={`${hintId}-imap-username`} className="settings-hint settings-field-detail">Defaults to your email address.</p>
-        </fieldset>
-
-        <CertificateCheck kind="IMAP" host={imapHost} certificate={imapTrust}
-          onProbe={() => void probeCertificate("imap")}
-          onTrust={() => { if (imapTrust) setImapCertificate({ ...imapTrust, pin: imapTrust.probe.certificate.sha256Fingerprint }); }} />
-
-        <fieldset className="imap-server-settings">
-          <legend>Outgoing Mail (SMTP)</legend>
-          <label className="settings-field settings-field-row">
-            <span>Host</span>
-            <input value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} required />
-          </label>
-          <label className="settings-field settings-field-row">
-            <span>Port</span>
-            <input
-              type="number"
-              value={smtpPort}
-              onChange={(e) => setSmtpPort(Number(e.target.value))}
-              required
-            />
-          </label>
-          <label className="settings-field settings-field-row">
-            <span>Security</span>
-            <select
-              value={smtpSecurity}
-              onChange={(e) => {
-                const next = e.target.value as ImapSecurityMode;
-                setSmtpSecurity(next);
-                setSmtpPort(defaultPort(next, "smtp"));
-              }}
-            >
-              {SECURITY_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="settings-field settings-field-row">
-            <span>Username</span>
-            <input value={smtpUsername} aria-describedby={`${hintId}-smtp-username`} onChange={(e) => setSmtpUsername(e.target.value)} />
-          </label>
-          <p id={`${hintId}-smtp-username`} className="settings-hint settings-field-detail">Defaults to your IMAP username.</p>
-        </fieldset>
-
-        <CertificateCheck kind="SMTP" host={smtpHost} certificate={smtpTrust}
-          onProbe={() => void probeCertificate("smtp")}
-          onTrust={() => { if (smtpTrust) setSmtpCertificate({ ...smtpTrust, pin: smtpTrust.probe.certificate.sha256Fingerprint }); }} />
-        </>}
+        {!gmailAppPassword && (
+          <button type="button" className="btn settings-field-offset" onClick={() => void runDiscovery()} disabled={busy || !email.trim()}>
+            Find Settings Automatically
+          </button>
+        )}
 
         <label className="settings-field settings-field-row">
           <span>{gmailAppPassword ? "App Password" : "Password"}</span>
@@ -347,26 +280,123 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
           />
         </label>
 
-        {!gmailAppPassword && <fieldset className="imap-server-settings">
-          <legend>Labels</legend>
-          <label className="settings-field settings-field-row">
-            <span>Label Storage</span>
-            <select
-              value={labelStorage}
-              onChange={(e) => setLabelStorage(e.target.value as ImapLabelStorage)}
-            >
-              <option value="folders">Label folders (under a container)</option>
-              <option value="keywords">IMAP keywords</option>
-              <option value="none">No user labels</option>
-            </select>
-          </label>
-          {labelStorage === "folders" && (
-            <label className="settings-field settings-field-row">
-              <span>Container Mailbox</span>
-              <input value={labelContainer} placeholder="e.g. Labels" onChange={(e) => setLabelContainer(e.target.value)} />
-            </label>
-          )}
-        </fieldset>}
+        {!gmailAppPassword && (
+          <details
+            className="settings-disclosure imap-server-disclosure"
+            open={serverSettingsOpen}
+            onToggle={(event) => setServerSettingsOpen(event.currentTarget.open)}
+          >
+            <summary>Server Settings</summary>
+            <div className="settings-disclosure-body">
+              <fieldset className="imap-server-settings">
+                <legend>Incoming Mail (IMAP)</legend>
+                <label className="settings-field settings-field-row">
+                  <span>Host</span>
+                  <input value={imapHost} onChange={(e) => setImapHost(e.target.value)} required />
+                </label>
+                <label className="settings-field settings-field-row">
+                  <span>Port</span>
+                  <input
+                    type="number"
+                    value={imapPort}
+                    onChange={(e) => setImapPort(Number(e.target.value))}
+                    required
+                  />
+                </label>
+                <label className="settings-field settings-field-row">
+                  <span>Security</span>
+                  <select
+                    value={imapSecurity}
+                    onChange={(e) => {
+                      const next = e.target.value as ImapSecurityMode;
+                      setImapSecurity(next);
+                      setImapPort(defaultPort(next, "imap"));
+                    }}
+                  >
+                    {SECURITY_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="settings-field settings-field-row">
+                  <span>Username</span>
+                  <input value={imapUsername} aria-describedby={`${hintId}-imap-username`} onChange={(e) => setImapUsername(e.target.value)} />
+                </label>
+                <p id={`${hintId}-imap-username`} className="settings-hint settings-field-detail">Defaults to your email address.</p>
+              </fieldset>
+
+              <CertificateCheck kind="IMAP" host={imapHost} certificate={imapTrust}
+                onProbe={() => void probeCertificate("imap")}
+                onTrust={() => { if (imapTrust) setImapCertificate({ ...imapTrust, pin: imapTrust.probe.certificate.sha256Fingerprint }); }} />
+
+              <fieldset className="imap-server-settings">
+                <legend>Outgoing Mail (SMTP)</legend>
+                <label className="settings-field settings-field-row">
+                  <span>Host</span>
+                  <input value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} required />
+                </label>
+                <label className="settings-field settings-field-row">
+                  <span>Port</span>
+                  <input
+                    type="number"
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(Number(e.target.value))}
+                    required
+                  />
+                </label>
+                <label className="settings-field settings-field-row">
+                  <span>Security</span>
+                  <select
+                    value={smtpSecurity}
+                    onChange={(e) => {
+                      const next = e.target.value as ImapSecurityMode;
+                      setSmtpSecurity(next);
+                      setSmtpPort(defaultPort(next, "smtp"));
+                    }}
+                  >
+                    {SECURITY_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="settings-field settings-field-row">
+                  <span>Username</span>
+                  <input value={smtpUsername} aria-describedby={`${hintId}-smtp-username`} onChange={(e) => setSmtpUsername(e.target.value)} />
+                </label>
+                <p id={`${hintId}-smtp-username`} className="settings-hint settings-field-detail">Defaults to your IMAP username.</p>
+              </fieldset>
+
+              <CertificateCheck kind="SMTP" host={smtpHost} certificate={smtpTrust}
+                onProbe={() => void probeCertificate("smtp")}
+                onTrust={() => { if (smtpTrust) setSmtpCertificate({ ...smtpTrust, pin: smtpTrust.probe.certificate.sha256Fingerprint }); }} />
+
+              <fieldset className="imap-server-settings">
+                <legend>Labels</legend>
+                <label className="settings-field settings-field-row">
+                  <span>Label Storage</span>
+                  <select
+                    value={labelStorage}
+                    onChange={(e) => setLabelStorage(e.target.value as ImapLabelStorage)}
+                  >
+                    <option value="folders">Label folders (under a container)</option>
+                    <option value="keywords">IMAP keywords</option>
+                    <option value="none">No user labels</option>
+                  </select>
+                </label>
+                {labelStorage === "folders" && (
+                  <label className="settings-field settings-field-row">
+                    <span>Container Mailbox</span>
+                    <input value={labelContainer} placeholder="e.g. Labels" onChange={(e) => setLabelContainer(e.target.value)} />
+                  </label>
+                )}
+              </fieldset>
+            </div>
+          </details>
+        )}
 
         <div className="imap-setup-actions settings-field-detail">
           <button
@@ -436,9 +466,43 @@ const ROLE_LABELS: Record<ImapMailboxRole, string> = {
   drafts: "Drafts",
   trash: "Trash",
   junk: "Junk / Spam",
-  all: "All Mail (Aggregate)",
+  all: "All Mail",
 };
 const ROLE_ORDER: ImapMailboxRole[] = ["sent", "archive", "drafts", "trash", "junk", "all"];
+
+/** True when server discovery unambiguously identified every core folder. */
+export function canAutoConfirmMapping(mapping: ImapMailboxMapping, gmailAppPassword: boolean): boolean {
+  if (mapping.proposals.length === 0) return false;
+  if (mapping.proposals.some((proposal) => proposal.source !== "special_use")) return false;
+  if (gmailAppPassword && mapping.labelArchive === true) return true;
+  const roles = new Set(mapping.proposals.map((proposal) => proposal.role));
+  const hasArchive = mapping.labelArchive === true || roles.has("archive");
+  return hasArchive && (["sent", "drafts", "trash", "junk"] as const).every((role) => roles.has(role));
+}
+
+function buildAutoConfirmCommit(
+  email: string,
+  mapping: ImapMailboxMapping,
+  labelStorage: ImapLabelStorage,
+  labelContainer: string,
+) {
+  const proposalFor = (role: ImapMailboxRole) =>
+    mapping.proposals.find((proposal) => proposal.role === role);
+  const labelArchive = mapping.labelArchive === true;
+  const mailboxOverrides: Record<string, string> = {};
+  for (const role of ROLE_ORDER) {
+    if (role === "archive") continue;
+    const value = proposalFor(role)?.mailbox;
+    if (value) mailboxOverrides[role] = value;
+  }
+  return {
+    email,
+    archive: labelArchive ? null : proposalFor("archive")?.mailbox ?? null,
+    createArchive: null,
+    mailboxOverrides,
+    labelContainer: labelStorage === "folders" ? labelContainer || null : null,
+  };
+}
 
 /**
  * The discovery → review-mapping → confirm step (Phase 2 Slice 3).
@@ -515,9 +579,8 @@ function MailboxMappingReview({
     <section className="imap-mailbox-mapping" aria-label="Mailbox Mapping" data-shortcut-scope="modal">
       <h2 ref={heading} tabIndex={-1}>Map Your Mailboxes</h2>
       <p>
-        We matched your account's system mailboxes. Choices from a server
-        attribute are reliable; a name guess is worth a quick check. Change any
-        of them below.
+        Confirm which folders to use for your system mailboxes. Anything marked
+        “best guess” is worth a quick check.
       </p>
       <dl>
         {ROLE_ORDER.filter((role) => !labelArchive || role !== "archive").map((role) => {
@@ -542,7 +605,7 @@ function MailboxMappingReview({
                 </select>
                 {proposal && (
                   <span className="imap-mapping-source">
-                    {proposal.source === "special_use" ? "from server attribute" : "name guess — please verify"}
+                    {proposal.source === "special_use" ? "matched automatically" : "best guess — please check"}
                   </span>
                 )}
                 {role === "drafts" && !choices.drafts && (

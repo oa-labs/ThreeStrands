@@ -20,7 +20,14 @@ const probe = (fingerprint: string, trusted = false): ImapCertificateProbe => ({
 });
 const incoming = () => within(screen.getByRole("group", { name: "Incoming Mail (IMAP)" }));
 const outgoing = () => within(screen.getByRole("group", { name: "Outgoing Mail (SMTP)" }));
+function openServerSettings() {
+  const details = screen.getByText("Server Settings").closest("details");
+  if (details && !details.open) {
+    fireEvent.click(screen.getByText("Server Settings"));
+  }
+}
 function fillManualSettings() {
+  openServerSettings();
   fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "me@example.com" } });
   fireEvent.change(incoming().getByLabelText("Host"), { target: { value: "incoming.example.com" } });
   fireEvent.change(outgoing().getByLabelText("Host"), { target: { value: "outgoing.example.com" } });
@@ -58,6 +65,10 @@ describe("IMAP account setup", () => {
   it("uses aligned settings fields with separate username help and intentional initial focus", () => {
     const { container } = render(<ImapAccountSetup onConnected={vi.fn()} onCancel={vi.fn()} />);
     expect(screen.getByLabelText("Email Address")).toHaveFocus();
+    const disclosure = screen.getByText("Server Settings").closest("details");
+    expect(disclosure).not.toHaveAttribute("open");
+    openServerSettings();
+    expect(disclosure).toHaveAttribute("open");
     const submit = screen.getByRole("button", { name: "Test and Save" });
     const cancel = screen.getByRole("button", { name: "Cancel" });
     expect(submit.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -69,7 +80,7 @@ describe("IMAP account setup", () => {
     expect(mailClient.testAndSaveImapAccount).not.toHaveBeenCalled();
   });
 
-  it("connects Gmail with an app password and then reviews the negotiated mailboxes", async () => {
+  it("connects Gmail with an app password and auto-confirms clean special-use mailboxes", async () => {
     const refresh = vi.fn();
     const onAdd = vi.fn();
     render(<AccountsSettings authStatus={null} accounts={[]} onAdd={onAdd} onImapConnected={refresh}
@@ -101,11 +112,36 @@ describe("IMAP account setup", () => {
       smtpHost: "smtp.gmail.com", smtpPort: 587, smtpSecurity: "start_tls",
       smtpUsername: account.email, smtpPassword: null, smtpPinnedFingerprint: null,
     }));
-    expect(screen.getByRole("combobox", { name: "All Mail (Aggregate) Mailbox" })).toHaveValue("All Mail");
+    expect(screen.queryByRole("heading", { name: "Map Your Mailboxes" })).not.toBeInTheDocument();
+    expect(mailClient.commitImapMailboxMapping).toHaveBeenCalledWith({
+      email: account.email,
+      archive: null,
+      createArchive: null,
+      mailboxOverrides: { all: "All Mail" },
+      labelContainer: null,
+    });
+    expect(mailClient.finishImapAccountSetup).toHaveBeenCalledWith(account.email);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("reviews Gmail mailboxes when discovery includes a name guess", async () => {
+    const onConnected = vi.fn();
+    render(<ImapAccountSetup gmailAppPassword onConnected={onConnected} />);
+    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: account.email } });
+    fireEvent.change(screen.getByLabelText("App Password"), { target: { value: "abcd efgh ijkl mnop" } });
+    vi.mocked(mailClient.discoverImapMailboxes).mockResolvedValue({
+      proposals: [{ role: "all", mailbox: "All Mail", source: "name_match" }],
+      selectable: [{ name: "All Mail", delimiter: "/", specialUse: null }],
+      labelContainers: [],
+      labelArchive: true,
+    });
+    await save();
+    expect(screen.getByRole("heading", { name: "Map Your Mailboxes" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "All Mail Mailbox" })).toHaveValue("All Mail");
     expect(screen.queryByRole("checkbox", { name: "Create a New Archive Mailbox" })).not.toBeInTheDocument();
     await confirmMapping();
     expect(mailClient.finishImapAccountSetup).toHaveBeenCalledWith(account.email);
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(onConnected).toHaveBeenCalledWith(account);
   });
 
   it("opens manual IMAP setup from accounts settings and refreshes saved accounts while preserving Gmail sign-in", async () => {
@@ -446,5 +482,31 @@ describe("IMAP account setup", () => {
     expect(outgoing().getByLabelText("Host")).toHaveValue("outgoing.example.com");
     expect(screen.getByLabelText("Password")).toHaveValue("secret");
     expect(onConnected).not.toHaveBeenCalled();
+  });
+
+  it("expands Server Settings automatically when auto-discovery finds nothing, and keeps it collapsed when discovery succeeds", async () => {
+    vi.mocked(mailClient.discoverImapSettings).mockResolvedValueOnce({
+      source: "isp-autoconfig",
+      imap: { host: "imap.example.com", port: 993, security: "implicit_tls", username: "me@example.com" },
+      smtp: { host: "smtp.example.com", port: 465, security: "implicit_tls", username: "me@example.com" },
+    });
+    render(<ImapAccountSetup onConnected={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "me@example.com" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Find Settings Automatically" })); });
+    const disclosure = screen.getByText("Server Settings").closest("details");
+    expect(disclosure).not.toHaveAttribute("open");
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+    await save();
+    expect(mailClient.testAndSaveImapAccount).toHaveBeenCalledWith(expect.objectContaining({
+      imapHost: "imap.example.com",
+      smtpHost: "smtp.example.com",
+    }));
+
+    cleanup();
+    vi.mocked(mailClient.discoverImapSettings).mockResolvedValueOnce(null);
+    render(<ImapAccountSetup onConnected={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "me@example.com" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Find Settings Automatically" })); });
+    expect(screen.getByText("Server Settings").closest("details")).toHaveAttribute("open");
   });
 });

@@ -583,7 +583,8 @@ describe("switching Gmail to IMAP", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
     fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
-    expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Sign in with Google" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!).getByRole("button", { name: "Use a Join Code…" })).toHaveClass("btn-primary");
 
     await act(async () => {
       fireEvent.click(within(screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!).getByRole("button", { name: "Import Setup File…" }));

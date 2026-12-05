@@ -163,4 +163,15 @@ describe("data transfer settings", () => {
     expect(screen.queryByText("Passwords don’t match.")).not.toBeInTheDocument();
     expect(exportButton).toBeEnabled();
   });
+
+  it("shows Import before Export and focuses the backup password when importFirst is set", () => {
+    const { rerender } = render(<DataTransferSettings onImported={vi.fn()} />);
+    const defaultHeadings = screen.getAllByRole("heading", { level: 3 }).map((el) => el.textContent);
+    expect(defaultHeadings).toEqual(["Export Settings and Accounts", "Import Settings and Accounts"]);
+
+    rerender(<DataTransferSettings onImported={vi.fn()} importFirst />);
+    const importFirstHeadings = screen.getAllByRole("heading", { level: 3 }).map((el) => el.textContent);
+    expect(importFirstHeadings).toEqual(["Import Settings and Accounts", "Export Settings and Accounts"]);
+    expect(screen.getByLabelText("Backup File Password")).toHaveFocus();
+  });
 });

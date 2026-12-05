@@ -70,7 +70,7 @@ export function FirstRunWelcome({
             <Mail size={ICON_SIZE.display} />
           </div>
           <h1>Welcome to ThreeStrands</h1>
-          <p className="welcome-subtitle">Local-first, keyboard-driven mail that stays on this device.</p>
+          <p className="welcome-subtitle">Fast, private mail stored on this device — built for the keyboard.</p>
         </header>
 
         <section className="welcome-card" aria-label="Connect Your First Mail Account">
@@ -80,14 +80,14 @@ export function FirstRunWelcome({
               <button type="button" className="welcome-provider-button" onClick={() => setProvider("gmail-oauth")}>
                 <div>
                   <strong>Work Gmail</strong>
-                  <span>Google Workspace or organization sign-in</span>
+                  <span>Google Workspace via your team’s setup</span>
                 </div>
                 <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
               </button>
               <button type="button" className="welcome-provider-button" onClick={() => setProvider("gmail-app-password")}>
                 <div>
                   <strong>Personal Gmail</strong>
-                  <span>Connect with a Google app password</span>
+                  <span>@gmail.com using a Google App Password</span>
                 </div>
                 <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
               </button>
@@ -180,7 +180,7 @@ export function FirstRunWelcome({
             <span>Already use ThreeStrands?</span>{" "}
             <button type="button" className="btn-link" onClick={onImportSettings}>Import Settings</button>
             {" · "}
-            <button type="button" className="btn-link" onClick={onJoinSync}>Join Device Sync</button>
+            <button type="button" className="btn-link" onClick={onJoinSync}>Sync from Another Device</button>
           </p>
           <p>
             <span>Want to look around first?</span>{" "}
