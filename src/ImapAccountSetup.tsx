@@ -222,7 +222,7 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
         void testAndSave();
       }}
     >
-      <h2>{gmailAppPassword ? "Gmail with an app password" : initialEmail ? "Set Up on This Device" : "Add an IMAP Account"}</h2>
+      <h2>{gmailAppPassword ? "Gmail with an App Password" : initialEmail ? "Set Up on This Device" : "Add an IMAP Account"}</h2>
       {gmailAppPassword ? <p id={`${hintId}-app-password`}>
         Use an app password from a Google Account with 2-Step Verification.{" "}
         <a href={GMAIL_APP_PASSWORD_HELP} onClick={(event) => {
@@ -369,7 +369,6 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
         </fieldset>}
 
         <div className="imap-setup-actions settings-field-detail">
-          {onCancel && <button type="button" className="btn" onClick={onCancel}>Cancel</button>}
           <button
             type="submit"
             className="btn btn-primary"
@@ -385,6 +384,7 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
           >
             Test and Save
           </button>
+          {onCancel && <button type="button" className="btn" onClick={onCancel}>Cancel</button>}
         </div>
 
       </fieldset>

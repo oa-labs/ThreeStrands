@@ -5,7 +5,7 @@ import { expect, type Locator } from "@playwright/test";
  * OAuth JSON file when no client is saved yet, then submit with the selection.
  * The demo client stages a fresh client for each import.
  */
-async function submitPicker(container: Locator, submitName: string) {
+async function submitPicker(container: Locator, submitName: string | RegExp) {
   const picker = container.locator(".oauth-client-picker");
   await expect(picker).toBeVisible();
   if ((await picker.getByRole("radio").count()) === 0) {
@@ -20,7 +20,7 @@ async function submitPicker(container: Locator, submitName: string) {
 
 /** Completes the mail sign-in picker in Settings or on the welcome screen. */
 export async function signInWithGoogle(container: Locator) {
-  await submitPicker(container, "Sign in with Google");
+  await submitPicker(container, /^Sign in with Google$/i);
 }
 
 /** Mail Accounts tab: Add Account, Gmail, pick or import a client, Sign in with Google. */

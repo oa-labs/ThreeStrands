@@ -2109,14 +2109,14 @@ describe("getting started checklist", () => {
 
     await archiveSelected();
     const updatedPanel = await screen.findByRole("region", { name: "Getting Started" });
-    expect(await within(updatedPanel).findByRole("heading", { name: "You’re all set" })).toBeInTheDocument();
+    expect(await within(updatedPanel).findByRole("heading", { name: "You’re All Set" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Getting Started, / })).toBeNull();
   });
 
   it("collapses to the left rail, hides on request, and reopens from the command palette", async () => {
     render(<App />);
     const panel = await screen.findByRole("region", { name: "Getting Started" });
-    fireEvent.click(within(panel).getByRole("button", { name: "Collapse Getting Started" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Getting Started" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Getting Started" })).toBeNull());
 
     const railButton = await screen.findByRole("button", { name: "Getting Started, 2 Steps Left" });
@@ -2149,15 +2149,48 @@ describe("getting started checklist", () => {
     expect(screen.queryByRole("listbox", { name: "Inbox" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Set Up AI" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Try Sample Inbox" }));
+    const trySample = screen.getByRole("button", { name: "Try Sample Inbox" });
+    expect(trySample.closest("[data-shortcut-scope]")).toHaveAttribute("data-shortcut-scope", "modal");
+    expect(fireEvent.keyDown(window, { key: "c" })).toBe(true);
+    expect(fireEvent.keyDown(trySample, { key: "?" })).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "Keyboard Shortcuts" })).toBeNull();
+
+    fireEvent.click(trySample);
     const sampleList = await screen.findByRole("listbox", { name: "Inbox" });
     expect(within(sampleList).getAllByRole("option")).toHaveLength(3);
     const panel = await screen.findByRole("region", { name: "Getting Started" });
-    expect(within(panel).getByText("0 of 3")).toBeInTheDocument();
+    expect(within(panel).getByText("0 of 3")).toHaveClass("context-count");
+    const checklistToggle = within(panel).getByRole("button", { name: "Getting Started" });
+    fireEvent.click(checklistToggle);
+    expect(checklistToggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(panel).queryByRole("progressbar")).not.toBeInTheDocument();
+    fireEvent.click(checklistToggle);
+    expect(checklistToggle).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.keyDown(window, { key: "j" });
+    expect(screen.getByRole("heading", { name: "Try keyboard triage" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    expect(screen.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "s" });
+    expect(screen.getByRole("button", { name: "Unstar (s)" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "u" });
+    expect(screen.getByRole("button", { name: "Mark Unread (u)" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const filter = await screen.findByRole("textbox", { name: "Filter Commands" });
+    fireEvent.keyDown(filter, { key: "e" });
+    expect(within(sampleList).getAllByRole("option", { hidden: true })).toHaveLength(3);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(filter).not.toBeInTheDocument());
 
     fireEvent.keyDown(window, { key: "e" });
-    expect(await within(panel).findByText("1 of 3")).toBeInTheDocument();
+    expect(await within(panel).findByText("2 of 3")).toBeInTheDocument();
     expect(within(panel).getByRole("listitem", { name: "Archive a conversation, done" })).toBeInTheDocument();
+    expect(within(sampleList).getAllByRole("option")).toHaveLength(2);
+    fireEvent.keyDown(window, { key: "E", shiftKey: true });
+    expect(within(sampleList).getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
   });
 });
 

@@ -682,13 +682,17 @@ test("connects Work Gmail from the welcome screen after disconnecting the last a
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Mail Accounts", exact: true }).click();
   const cardOnly = settings.locator("li", { hasText: "demo@example.com" });
-  await cardOnly.getByRole("button", { name: "Disconnect…" }).click();
+  await cardOnly.getByRole("button", { name: "More actions for demo@example.com" }).click();
+  await cardOnly.getByRole("menuitem", { name: "Disconnect…" }).click();
   await cardOnly.getByRole("button", { name: "Disconnect this device" }).click();
   await expect(settings.locator(".accounts-list > li")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(settings).not.toBeVisible();
 
-  const setup = page.getByRole("region", { name: "Connect your first mail account" });
+  const setup = page.getByRole("region", { name: "Connect Your First Mail Account" });
+  await expect(setup).toBeVisible();
+  await page.keyboard.press("?");
+  await expect(page.getByRole("dialog", { name: "Keyboard Shortcuts" })).toHaveCount(0);
   await setup.getByRole("button", { name: /^Work Gmail/ }).click();
   await signInWithGoogle(setup);
   await expect(setup).not.toBeVisible();

@@ -11,6 +11,7 @@ describe("Google sign-in setup picker", () => {
     render(<GoogleOAuthClientPicker clients={[]} authStatus={null} mode={mode} submitLabel="Sign in"
       onPickFile={pickFile} onSaveStaged={vi.fn()} onCancelStaged={vi.fn()} onSubmit={vi.fn()} onCancel={vi.fn()} />);
     const button = screen.getByRole("button", { name: "Import Setup File…" });
+    expect(button.closest("[data-shortcut-scope]")).toHaveAttribute("data-shortcut-scope", "modal");
     fireEvent.click(button);
     expect(screen.getByRole("status")).toHaveTextContent("Waiting for the file chooser");
     expect(button).toBeDisabled();

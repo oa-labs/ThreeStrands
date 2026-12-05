@@ -743,7 +743,7 @@ export function App() {
     ? "compose"
     : paletteOpen
       ? "palette"
-      : Boolean(snoozeTargets) || settingsOpen || shortcutHelpOpen || Boolean(unsubscribeMessage) || Boolean(splitTarget) || Boolean(muteTarget) || Boolean(labelTargetIds?.length) || Boolean(folderAccountId) || Boolean(taskEditor) || Boolean(meetingEditor)
+      : showWelcomeCanvas || Boolean(snoozeTargets) || settingsOpen || shortcutHelpOpen || Boolean(unsubscribeMessage) || Boolean(splitTarget) || Boolean(muteTarget) || Boolean(labelTargetIds?.length) || Boolean(folderAccountId) || Boolean(taskEditor) || Boolean(meetingEditor)
         ? "modal"
         : "read";
 
@@ -984,6 +984,7 @@ export function App() {
 
   const context = useAppCommandContext({
     correspondence, reader, workspaces, navigation, selection, tasks, undo, mailboxThreads,
+    sampleInbox: showSampleInbox && rightWorkspace === null,
     createCalendarEvent: () => { openCalendarView(); setCreateCalendarEventRequested(true); },
     addToNote: () => openAddToNote(),
     addMeetingNote: rightWorkspace === "week" && calendarSelectedEvent && meetingEventReference(calendarSelectedEvent) ? () => { void openMeetingNote(calendarSelectedEvent); } : undefined,
@@ -1350,15 +1351,16 @@ export function App() {
     && selectedThreads.every((thread) => thread.starred);
   const gettingStartedCardVisible = (gettingStarted.showPanel || gettingStartedForcedOpen) && !gettingStartedCollapsed;
   const gettingStartedInlineInContext = gettingStartedCardVisible && mailInView && !scheduleShown && !composingApart && !showWelcomeCanvas && !showSampleInbox && (!narrowLayout ? !mailPanelCollapsed : sideDrawerOpen);
-  const renderGettingStartedPanel = (canArchive: boolean) => (
+  const renderGettingStartedPanel = (canArchive: boolean, collapsed = false) => (
     <GettingStartedPanel
       state={gettingStarted.state}
       coreDone={gettingStarted.coreDone}
       canArchive={canArchive}
       onAction={runGettingStartedStep}
-      onCollapse={() => {
-        setGettingStartedCollapsed(true);
-        setGettingStartedForcedOpen(false);
+      collapsed={collapsed}
+      onToggle={() => {
+        setGettingStartedCollapsed(!collapsed);
+        if (!showSampleInbox) setGettingStartedForcedOpen(false);
       }}
       onDismiss={() => {
         gettingStarted.dismiss();
@@ -1496,19 +1498,11 @@ export function App() {
 
       {mailInView && showSampleInbox ? (
         <SampleInbox
-          shortcutsDisabled={interactionScope !== "read"}
           onConnectMail={() => setExploringSample(false)}
           onArchive={() => completeGettingStartedStep("archive")}
-          onboardingPanel={
-            gettingStartedCardVisible ? (
-              renderGettingStartedPanel(true)
-            ) : gettingStarted.visible ? (
-              <div className="getting-started-collapsed-bar">
-                <span>Getting Started · {gettingStarted.remaining} left</span>
-                <button type="button" className="btn-link" onClick={openGettingStartedPanel}>Show</button>
-              </div>
-            ) : null
-          }
+          onboardingPanel={gettingStarted.showPanel || gettingStartedForcedOpen
+            ? renderGettingStartedPanel(true, gettingStartedCollapsed)
+            : null}
         />
       ) : null}
       {mailInView && !showSampleInbox ? <>

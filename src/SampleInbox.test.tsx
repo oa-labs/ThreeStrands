@@ -17,27 +17,15 @@ describe("SampleInbox", () => {
     expect(screen.queryByRole("button", { name: "Set Up AI" })).not.toBeInTheDocument();
   });
 
-  it("supports j/k navigation, e archiving, Shift+E undo, and empty-state restore", () => {
+  it("archives from the reader and restores the sample inbox from its empty state", () => {
     const onArchive = vi.fn();
     const onConnectMail = vi.fn();
     render(<SampleInbox onConnectMail={onConnectMail} onArchive={onArchive} />);
 
-    fireEvent.keyDown(window, { key: "j" });
-    expect(screen.getByRole("heading", { name: "Try keyboard triage" })).toBeInTheDocument();
-
-    fireEvent.keyDown(window, { key: "k" });
-    expect(screen.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
-
-    fireEvent.keyDown(window, { key: "e" });
-    expect(onArchive).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("heading", { name: "Try keyboard triage" })).toBeInTheDocument();
-
-    fireEvent.keyDown(window, { key: "E", shiftKey: true });
-    expect(screen.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
-
-    fireEvent.keyDown(window, { key: "e" });
-    fireEvent.keyDown(window, { key: "e" });
-    fireEvent.keyDown(window, { key: "e" });
+    for (let i = 0; i < 3; i++) {
+      fireEvent.click(screen.getByRole("button", { name: "Archive (e)" }));
+    }
+    expect(onArchive).toHaveBeenCalledTimes(3);
 
     expect(screen.getByText("You’ve triaged the sample inbox.")).toBeInTheDocument();
     const emptyConnectButtons = screen.getAllByRole("button", { name: "Connect Mail Account" });

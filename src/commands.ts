@@ -22,6 +22,7 @@ export type RecordingCommands = {
 
 export type CommandContext = {
   interactionScope: InteractionScope;
+  sampleInbox?: boolean;
   focusedPane: FocusedPane;
   mailbox: MailboxKind;
   selectedId: string | null;
@@ -220,7 +221,7 @@ export const undoResult = async (result: CommandResult): Promise<void> => {
 
 /** Triage/reply commands only make sense against a real thread selection. */
 const isThreadMailbox = (context: CommandContext): boolean =>
-  context.focusedPane === "mail" && context.mailbox !== "drafts" && context.mailbox !== "outbox";
+  !context.sampleInbox && context.focusedPane === "mail" && context.mailbox !== "drafts" && context.mailbox !== "outbox";
 
 const hasThreadTarget = (c: CommandContext) => c.selectedId !== null || (c.checkedCount ?? 0) > 0;
 const workspaceCommand = (id: WorkspaceCommandId, title: string, keys: string[], pane: FocusedPane, allowInEditable = false): Command => ({
@@ -348,7 +349,7 @@ export const commands: Command[] = [
     group: "Navigation",
     repeatable: true,
     enabled: (context) => context.focusedPane === "mail" && !context.composerActive,
-    run: (context) => complete(context.selectNext),
+    run: (context) => complete(context.sampleInbox ? () => runWorkspaceCommand("thread.next") : context.selectNext),
   },
   {
     id: "thread.previous",
@@ -357,7 +358,7 @@ export const commands: Command[] = [
     group: "Navigation",
     repeatable: true,
     enabled: (context) => context.focusedPane === "mail" && !context.composerActive,
-    run: (context) => complete(context.selectPrevious),
+    run: (context) => complete(context.sampleInbox ? () => runWorkspaceCommand("thread.previous") : context.selectPrevious),
   },
   {
     id: "tasks.next",
@@ -538,8 +539,12 @@ export const commands: Command[] = [
     title: "Archive",
     keys: ["e"],
     group: "Triage",
-    enabled: (context) => context.focusedPane === "mail" && hasThreadTarget(context) && isThreadMailbox(context) && !context.composerActive,
-    run: (context) => context.archiveSelected(),
+    enabled: (context) => !context.composerActive && (context.sampleInbox
+      ? workspaceCommandAvailable("thread.archive")
+      : isThreadMailbox(context) && hasThreadTarget(context)),
+    run: (context) => context.sampleInbox
+      ? complete(() => runWorkspaceCommand("thread.archive"))
+      : context.archiveSelected(),
     undo: undoResult,
   },
   {
@@ -549,11 +554,15 @@ export const commands: Command[] = [
     keys: ["Shift+e"],
     group: "Triage",
     enabled: (context) =>
-      isThreadMailbox(context) && !context.composerActive
-      && ((context.selectedId !== null && context.selectedArchived) || context.canUndoArchive),
-    run: (context) => context.selectedId !== null && context.selectedArchived
-      ? context.markNotDoneSelected()
-      : complete(context.undoLastAction),
+      !context.composerActive && (context.sampleInbox
+        ? workspaceCommandAvailable("thread.unarchive")
+        : isThreadMailbox(context) && ((context.selectedId !== null && context.selectedArchived) || context.canUndoArchive)),
+    run: (context) => {
+      if (context.sampleInbox) return complete(() => runWorkspaceCommand("thread.unarchive"));
+      return context.selectedId !== null && context.selectedArchived
+        ? context.markNotDoneSelected()
+        : complete(context.undoLastAction);
+    },
     undo: undoResult,
   },
   {
@@ -609,8 +618,12 @@ export const commands: Command[] = [
     title: "Toggle Read",
     keys: ["u"],
     group: "Triage",
-    enabled: (context) => hasThreadTarget(context) && isThreadMailbox(context) && !context.composerActive,
-    run: (context) => context.toggleReadSelected(),
+    enabled: (context) => !context.composerActive && (context.sampleInbox
+      ? workspaceCommandAvailable("thread.read")
+      : isThreadMailbox(context) && hasThreadTarget(context)),
+    run: (context) => context.sampleInbox
+      ? complete(() => runWorkspaceCommand("thread.read"))
+      : context.toggleReadSelected(),
     undo: undoResult,
   },
   {
@@ -626,8 +639,12 @@ export const commands: Command[] = [
     title: "Toggle Star",
     keys: ["s"],
     group: "Triage",
-    enabled: (context) => hasThreadTarget(context) && isThreadMailbox(context) && !context.composerActive,
-    run: (context) => context.toggleStarSelected(),
+    enabled: (context) => !context.composerActive && (context.sampleInbox
+      ? workspaceCommandAvailable("thread.star")
+      : isThreadMailbox(context) && hasThreadTarget(context)),
+    run: (context) => context.sampleInbox
+      ? complete(() => runWorkspaceCommand("thread.star"))
+      : context.toggleStarSelected(),
     undo: undoResult,
   },
   {

@@ -176,7 +176,7 @@ export function GoogleOAuthClientPicker({
 
   if (staged) {
     return (
-      <form className="oauth-client-picker oauth-client-stage" onSubmit={handleSaveStaged}>
+      <form className="oauth-client-picker oauth-client-stage" data-shortcut-scope="modal" onSubmit={handleSaveStaged}>
         <p className="settings-hint">
           {staged.isLiveChannel
             ? "ThreeStrands will check for Google sign-in updates from your organization."
@@ -227,7 +227,7 @@ export function GoogleOAuthClientPicker({
 
   if (pastingOrgCode && onStageOrgCode) {
     return (
-      <form className="oauth-client-picker oauth-client-stage" onSubmit={handleStageOrgCode}>
+      <form className="oauth-client-picker oauth-client-stage" data-shortcut-scope="modal" onSubmit={handleStageOrgCode}>
         <div className="settings-field">
           <label htmlFor={orgCodeFieldId}>Organization Join Code</label>
           <div className="sync-join-code-row">
@@ -283,7 +283,7 @@ export function GoogleOAuthClientPicker({
   }
 
   return (
-    <div className="oauth-client-picker">
+    <div className="oauth-client-picker" data-shortcut-scope="modal">
       {pending === "file" ? <GoogleSetupFileStatus /> : null}
       {statusMessage ? <p className="settings-hint" role="status">{statusMessage}</p> : null}
       {clients.length === 0 && !allowDefaultOption ? (
@@ -294,7 +294,7 @@ export function GoogleOAuthClientPicker({
         </p>
       ) : (
         <fieldset className="oauth-client-choices">
-          <legend>Choose a Google Sign-in Setup</legend>
+          <legend>Choose a Google Sign-In Setup</legend>
           {allowDefaultOption ? (
             <label className="oauth-client-choice">
               <input

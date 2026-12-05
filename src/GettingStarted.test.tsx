@@ -27,12 +27,12 @@ describe("GettingStartedPanel", () => {
         state={{ completed: ["connectMail"], dismissed: false }}
         coreDone={false}
         onAction={onAction}
-        onCollapse={vi.fn()}
+        onToggle={vi.fn()}
         onDismiss={vi.fn()}
       />,
     );
     const panel = screen.getByRole("region", { name: "Getting Started" });
-    expect(within(panel).getByText(`1 of ${CORE_GETTING_STARTED_STEPS.length}`)).toBeInTheDocument();
+    expect(within(panel).getByText(`1 of ${CORE_GETTING_STARTED_STEPS.length}`)).toHaveClass("context-count");
     const progress = within(panel).getByRole("progressbar", { name: "Getting Started progress" });
     expect(progress).toHaveAttribute("value", "1");
     expect(progress).toHaveAttribute("max", String(CORE_GETTING_STARTED_STEPS.length));
@@ -54,7 +54,7 @@ describe("GettingStartedPanel", () => {
         state={{ completed: [], dismissed: false }}
         coreDone={false}
         onAction={vi.fn()}
-        onCollapse={vi.fn()}
+        onToggle={vi.fn()}
         onDismiss={vi.fn()}
       />,
     );
@@ -65,19 +65,19 @@ describe("GettingStartedPanel", () => {
   });
 
   it("collapses and dismisses on request", () => {
-    const onCollapse = vi.fn();
+    const onToggle = vi.fn();
     const onDismiss = vi.fn();
     render(
       <GettingStartedPanel
         state={{ completed: [], dismissed: false }}
         coreDone={false}
         onAction={vi.fn()}
-        onCollapse={onCollapse}
+        onToggle={onToggle}
         onDismiss={onDismiss}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Collapse Getting Started" }));
-    expect(onCollapse).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Getting Started" }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Hide Getting Started" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
@@ -90,12 +90,12 @@ describe("GettingStartedPanel", () => {
         state={{ completed: ["connectMail", "archive", "commandPalette"], dismissed: false }}
         coreDone={true}
         onAction={onAction}
-        onCollapse={vi.fn()}
+        onToggle={vi.fn()}
         onDismiss={onDismiss}
       />,
     );
     const panel = screen.getByRole("region", { name: "Getting Started" });
-    expect(within(panel).getByRole("heading", { name: "You’re all set" })).toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { name: "You’re All Set" })).toBeInTheDocument();
     expect(within(panel).getByText("You’ve got the basics down.")).toBeInTheDocument();
     fireEvent.click(within(panel).getByRole("button", { name: "Set Up AI" }));
     expect(onAction).toHaveBeenCalledWith("setUpAi");

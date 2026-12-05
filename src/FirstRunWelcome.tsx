@@ -49,17 +49,18 @@ export function FirstRunWelcome({
   };
 
   return (
-    <main className="first-run-welcome">
+    <main className="first-run-welcome" data-shortcut-scope="modal">
       <div className="welcome-utilities">
         <button
           type="button"
           className="btn-icon"
           aria-label={`Switch to ${theme === "dark" ? "Light" : "Dark"} Mode`}
+          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
           onClick={onToggleTheme}
         >
           {theme === "dark" ? <Sun size={ICON_SIZE.lg} /> : <Moon size={ICON_SIZE.lg} />}
         </button>
-        <button type="button" className="btn-icon" aria-label="Settings" onClick={onOpenSettings}>
+        <button type="button" className="btn-icon" aria-label="Settings" title="Settings" onClick={onOpenSettings}>
           <Settings size={ICON_SIZE.lg} />
         </button>
       </div>
@@ -72,10 +73,10 @@ export function FirstRunWelcome({
           <p className="welcome-subtitle">Local-first, keyboard-driven mail that stays on this device.</p>
         </header>
 
-        <section className="welcome-card" aria-label="Connect your first mail account">
-          <h2>Connect your first mail account</h2>
+        <section className="welcome-card" aria-label="Connect Your First Mail Account">
+          <h2>Connect Your First Mail Account</h2>
           {provider === null ? (
-            <div className="welcome-provider-list" role="group" aria-label="Mail account providers">
+            <div className="welcome-provider-list" role="group" aria-label="Mail Account Providers">
               <button type="button" className="welcome-provider-button" onClick={() => setProvider("gmail-oauth")}>
                 <div>
                   <strong>Work Gmail</strong>
@@ -110,7 +111,7 @@ export function FirstRunWelcome({
                 }}
               >
                 <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />
-                Choose another provider
+                Choose Another Provider
               </button>
               {error ? <p className="welcome-error" role="alert">{error}</p> : null}
               {provider === "gmail-oauth" && oauthClients ? (
@@ -119,8 +120,8 @@ export function FirstRunWelcome({
                   authStatus={authStatus}
                   mode="mail"
                   allowDefaultOption={Boolean(authStatus?.envOverride)}
-                  defaultOptionLabel="Custom Google sign-in"
-                  submitLabel={busy ? "Waiting for Google…" : "Sign in with Google"}
+                  defaultOptionLabel="Custom Google Sign-In"
+                  submitLabel={busy ? "Waiting for Google…" : "Sign In with Google"}
                   busy={busy}
                   onPickFile={oauthClients.pickFile}
                   onStageOrgCode={oauthClients.stageOrgCode}
@@ -142,7 +143,7 @@ export function FirstRunWelcome({
                       disabled={busy}
                       onClick={() => void connectGoogle()}
                     >
-                      {busy ? "Waiting for Google…" : "Sign in with Google"}
+                      {busy ? "Waiting for Google…" : "Sign In with Google"}
                     </button>
                     <button
                       type="button"

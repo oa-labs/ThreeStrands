@@ -44,7 +44,7 @@ describe("FirstRunWelcome", () => {
     expect(screen.getByLabelText(/Email/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/App password/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose another provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose Another Provider" }));
     expect(screen.getByRole("button", { name: /IMAP Account/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /IMAP Account/ }));
@@ -57,13 +57,17 @@ describe("FirstRunWelcome", () => {
     });
     const { props } = renderWelcome({ onAddAccount });
 
-    fireEvent.click(screen.getByRole("button", { name: "Switch to Dark Mode" }));
+    const theme = screen.getByRole("button", { name: "Switch to Dark Mode" });
+    expect(theme).toHaveAttribute("title", "Switch to dark mode");
+    fireEvent.click(theme);
     expect(props.onToggleTheme).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const settings = screen.getByRole("button", { name: "Settings" });
+    expect(settings).toHaveAttribute("title", "Settings");
+    fireEvent.click(settings);
     expect(props.onOpenSettings).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: /Work Gmail/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign In with Google" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Sign-in cancelled");
   });
 });

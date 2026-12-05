@@ -1,7 +1,7 @@
 import { logBackgroundFailure } from "./errors";
 import { openDocs } from "./helpDocs";
-import { Circle, CircleCheck, Minus } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Circle, CircleCheck } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   completeSteps,
   CORE_GETTING_STARTED_STEPS,
@@ -16,6 +16,7 @@ import {
   type GettingStartedState,
   type GettingStartedStepId,
 } from "./gettingStartedSteps";
+import { ContextSectionHeader } from "./ContextSections";
 import { ICON_SIZE } from "./iconSizes";
 
 export function useGettingStarted({ mailConnected, calendarConnected, aiReady }: GettingStartedFacts) {
@@ -68,59 +69,65 @@ export function GettingStartedPanel({
   state,
   coreDone,
   onAction,
-  onCollapse,
+  collapsed = false,
+  onToggle,
   onDismiss,
   canArchive = true,
 }: {
   state: GettingStartedState;
   coreDone: boolean;
   onAction(id: GettingStartedStepId): void;
-  onCollapse(): void;
+  collapsed?: boolean;
+  onToggle(): void;
   onDismiss(): void;
   canArchive?: boolean;
 }) {
+  const bodyId = useId();
   const [expandedOverride, setExpandedOverride] = useState<GettingStartedStepId | null>(null);
   const firstOpenCore = CORE_GETTING_STARTED_STEPS.find((step) => !state.completed.includes(step.id))?.id ?? null;
   const activeStepId = expandedOverride && !state.completed.includes(expandedOverride)
     ? expandedOverride
     : firstOpenCore;
   const doneCoreCount = CORE_GETTING_STARTED_STEPS.filter((step) => state.completed.includes(step.id)).length;
+  const header = (
+    <ContextSectionHeader
+      title={coreDone ? "You’re All Set" : "Getting Started"}
+      toggle={{ collapsed, controls: bodyId, onToggle }}
+      actions={coreDone ? undefined : (
+        <span className="context-count getting-started-count">{doneCoreCount} of {CORE_GETTING_STARTED_STEPS.length}</span>
+      )}
+    />
+  );
 
   if (coreDone) {
     const openOptional = OPTIONAL_GETTING_STARTED_STEPS.filter((step) => !state.completed.includes(step.id));
     return (
-      <section className="getting-started-panel getting-started-complete" aria-label="Getting Started">
-        <header className="getting-started-header">
-          <div className="getting-started-title-row">
-            <CircleCheck size={ICON_SIZE.md} className="getting-started-complete-icon" aria-hidden="true" />
-            <h3>You’re all set</h3>
+      <section className="getting-started-panel" aria-label="Getting Started">
+        {header}
+        <div id={bodyId} className="getting-started-body" hidden={collapsed}>
+          <p className="getting-started-intro">You’ve got the basics down.</p>
+          {openOptional.length > 0 ? (
+            <div className="getting-started-optional-group">
+              <h4>When You’re Ready</h4>
+              <ul className="getting-started-optional-list">
+                {openOptional.map((step) => (
+                  <li key={step.id} aria-label={step.title}>
+                    <Circle size={ICON_SIZE.sm} aria-hidden="true" />
+                    <span className="getting-started-optional-title">{step.title}</span>
+                    <button type="button" className="btn-link" onClick={() => onAction(step.id)}>
+                      {step.actionLabel}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <div className="getting-started-actions">
+            <button type="button" className="btn-link" onClick={() => openDocs("index").catch(logBackgroundFailure("Opening help"))}>
+              Read the Docs
+            </button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={onDismiss}>Done</button>
           </div>
-          <button type="button" className="btn-icon btn-icon-sm" aria-label="Collapse Getting Started" onClick={onCollapse}>
-            <Minus size={ICON_SIZE.sm} />
-          </button>
-        </header>
-        <p className="getting-started-intro">You’ve got the basics down.</p>
-        {openOptional.length > 0 ? (
-          <div className="getting-started-optional-group">
-            <h4>When you’re ready</h4>
-            <ul className="getting-started-optional-list">
-              {openOptional.map((step) => (
-                <li key={step.id} aria-label={step.title}>
-                  <Circle size={ICON_SIZE.sm} aria-hidden="true" />
-                  <span className="getting-started-optional-title">{step.title}</span>
-                  <button type="button" className="btn-link" onClick={() => onAction(step.id)}>
-                    {step.actionLabel}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-        <div className="getting-started-actions">
-          <button type="button" className="btn-link" onClick={() => openDocs("index").catch(logBackgroundFailure("Opening help"))}>
-            Read the Docs
-          </button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onDismiss}>Done</button>
         </div>
       </section>
     );
@@ -128,85 +135,79 @@ export function GettingStartedPanel({
 
   return (
     <section className="getting-started-panel" aria-label="Getting Started">
-      <header className="getting-started-header">
-        <h3>Getting Started</h3>
-        <div className="getting-started-header-meta">
-          <span className="getting-started-count">{doneCoreCount} of {CORE_GETTING_STARTED_STEPS.length}</span>
-          <button type="button" className="btn-icon btn-icon-sm" aria-label="Collapse Getting Started" onClick={onCollapse}>
-            <Minus size={ICON_SIZE.sm} />
-          </button>
+      {header}
+      <div id={bodyId} className="getting-started-body" hidden={collapsed}>
+        <div className="getting-started-progress">
+          <progress value={doneCoreCount} max={CORE_GETTING_STARTED_STEPS.length} aria-label="Getting Started progress" />
         </div>
-      </header>
-      <div className="getting-started-progress">
-        <progress value={doneCoreCount} max={CORE_GETTING_STARTED_STEPS.length} aria-label="Getting Started progress" />
-      </div>
-      <ol className="getting-started-steps">
-        {CORE_GETTING_STARTED_STEPS.map((step) => {
-          const done = state.completed.includes(step.id);
-          const expanded = !done && step.id === activeStepId;
-          const archiveBlocked = step.id === "archive" && !canArchive;
-          return (
-            <li key={step.id} className={done ? "done" : expanded ? "active" : undefined} aria-label={`${step.title}${done ? ", done" : ""}`}>
-              {done ? (
-                <div className="getting-started-step-row">
-                  <CircleCheck size={ICON_SIZE.md} aria-hidden="true" />
-                  <span className="getting-started-step-title">{step.title}</span>
-                </div>
-              ) : expanded ? (
-                <div className="getting-started-step-expanded">
-                  <Circle size={ICON_SIZE.md} aria-hidden="true" />
-                  <div className="getting-started-step">
-                    <strong>{step.title}</strong>
-                    <p>{archiveBlocked ? "Waiting for your first conversation…" : step.description}</p>
-                    <div className="getting-started-step-actions">
-                      <button type="button" className="btn btn-primary btn-sm" disabled={archiveBlocked} onClick={() => onAction(step.id)}>
-                        {step.actionLabel}
-                      </button>
-                      <button type="button" className="btn-link" onClick={() => openDocs(step.docSlug, step.docSection).catch(logBackgroundFailure("Opening help"))}>
-                        Learn More<span className="sr-only">: {step.title}</span>
-                      </button>
+        <ol className="getting-started-steps">
+          {CORE_GETTING_STARTED_STEPS.map((step) => {
+            const done = state.completed.includes(step.id);
+            const expanded = !done && step.id === activeStepId;
+            const archiveBlocked = step.id === "archive" && !canArchive;
+            return (
+              <li key={step.id} className={done ? "done" : expanded ? "active" : undefined} aria-label={`${step.title}${done ? ", done" : ""}`}>
+                {done ? (
+                  <div className="getting-started-step-row">
+                    <CircleCheck size={ICON_SIZE.md} aria-hidden="true" />
+                    <span className="getting-started-step-title">{step.title}</span>
+                  </div>
+                ) : expanded ? (
+                  <div className="getting-started-step-expanded">
+                    <Circle size={ICON_SIZE.md} aria-hidden="true" />
+                    <div className="getting-started-step">
+                      <strong>{step.title}</strong>
+                      <p>{archiveBlocked ? "Waiting for your first conversation…" : step.description}</p>
+                      <div className="getting-started-step-actions">
+                        <button type="button" className="btn btn-primary btn-sm" disabled={archiveBlocked} onClick={() => onAction(step.id)}>
+                          {step.actionLabel}
+                        </button>
+                        <button type="button" className="btn-link" onClick={() => openDocs(step.docSlug, step.docSection).catch(logBackgroundFailure("Opening help"))}>
+                          Learn More<span className="sr-only">: {step.title}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ) : (
-                <button type="button" className="getting-started-step-toggle" onClick={() => setExpandedOverride(step.id)}>
-                  <Circle size={ICON_SIZE.md} aria-hidden="true" />
-                  <span className="getting-started-step-title">{step.title}</span>
-                </button>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-      <div className="getting-started-optional-group">
-        <h4>Optional</h4>
-        <ul className="getting-started-optional-list">
-          {OPTIONAL_GETTING_STARTED_STEPS.map((step) => {
-            const done = state.completed.includes(step.id);
-            return (
-              <li key={step.id} className={done ? "done" : undefined} aria-label={`${step.title}${done ? ", done" : ""}`}>
-                {done ? <CircleCheck size={ICON_SIZE.sm} aria-hidden="true" /> : <Circle size={ICON_SIZE.sm} aria-hidden="true" />}
-                <span className="getting-started-optional-title">{step.title}</span>
-                {done ? null : (
-                  <button type="button" className="btn-link" onClick={() => onAction(step.id)}>
-                    {step.actionLabel}
+                ) : (
+                  <button type="button" className="getting-started-step-toggle" onClick={() => setExpandedOverride(step.id)}>
+                    <Circle size={ICON_SIZE.md} aria-hidden="true" />
+                    <span className="getting-started-step-title">{step.title}</span>
                   </button>
                 )}
-                <button type="button" className="btn-link getting-started-optional-docs" onClick={() => openDocs(step.docSlug, step.docSection).catch(logBackgroundFailure("Opening help"))}>
-                  Learn More<span className="sr-only">: {step.title}</span>
-                </button>
               </li>
             );
           })}
-        </ul>
-      </div>
-      <div className="getting-started-actions">
-        <button type="button" className="btn-link" onClick={() => openDocs("index").catch(logBackgroundFailure("Opening help"))}>
-          Read the Docs
-        </button>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onDismiss}>
-          Hide Getting Started
-        </button>
+        </ol>
+        <div className="getting-started-optional-group">
+          <h4>Optional</h4>
+          <ul className="getting-started-optional-list">
+            {OPTIONAL_GETTING_STARTED_STEPS.map((step) => {
+              const done = state.completed.includes(step.id);
+              return (
+                <li key={step.id} className={done ? "done" : undefined} aria-label={`${step.title}${done ? ", done" : ""}`}>
+                  {done ? <CircleCheck size={ICON_SIZE.sm} aria-hidden="true" /> : <Circle size={ICON_SIZE.sm} aria-hidden="true" />}
+                  <span className="getting-started-optional-title">{step.title}</span>
+                  {done ? null : (
+                    <button type="button" className="btn-link" onClick={() => onAction(step.id)}>
+                      {step.actionLabel}
+                    </button>
+                  )}
+                  <button type="button" className="btn-link getting-started-optional-docs" onClick={() => openDocs(step.docSlug, step.docSection).catch(logBackgroundFailure("Opening help"))}>
+                    Learn More<span className="sr-only">: {step.title}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+        <div className="getting-started-actions">
+          <button type="button" className="btn-link" onClick={() => openDocs("index").catch(logBackgroundFailure("Opening help"))}>
+            Read the Docs
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onDismiss}>
+            Hide Getting Started
+          </button>
+        </div>
       </div>
     </section>
   );

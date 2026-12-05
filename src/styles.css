@@ -631,7 +631,6 @@ select:disabled { opacity: var(--opacity-disabled); cursor: default; }
 .contact-suggestion-evidence > span,
 .contact-sidebar-notes h3,
 .context-section-header h3,
-.getting-started-header h3,
 .getting-started-optional-group h4,
 .command-item > span:first-child small,
 .shortcut-help-groups h3,
@@ -2268,7 +2267,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .context-section-header-actions:has(.btn-link) { gap:var(--space-2-5); }
 .context-section-header-actions .btn-link { white-space:nowrap; }
 /* A heading's count is plain text, so it never reads as a keyboard key like the shortcut hints. */
-.context-section-header .context-count { min-width:0; margin-right:var(--space-1); padding:0; border:0; font-size:var(--text-meta); }
+.context-section-header .context-count:not(.getting-started-count) { min-width:0; margin-right:var(--space-1); padding:0; border:0; font-size:var(--text-meta); }
 /* A bordered badge, matching the key hint in the question box. */
 .context-count { display:inline-grid; place-items:center; min-width:1.6em; margin-right:var(--space-0-5); padding:var(--space-0-5) var(--space-1-5) var(--space-0-5); border:1px solid var(--border); border-radius:var(--radius-xs); color:var(--muted); font-size:var(--text-micro); font-weight:var(--weight-medium); letter-spacing:normal; line-height:var(--leading-snug); font-variant-numeric:tabular-nums; }
 .context-status { margin:0; color:var(--muted); font-size:var(--text-meta); line-height:var(--leading-normal); }
@@ -2753,7 +2752,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
   place-items: center;
   padding: var(--space-12) var(--space-6);
   background: var(--background);
-  font-size: var(--text-root);
+  font-size: var(--text-body);
 }
 .welcome-utilities {
   position: absolute;
@@ -2927,44 +2926,19 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 }
 .sample-message-body p { margin: 0; }
 
+/*
+ * The checklist uses the same heading and badge as other context sections.
+ * Its card padding already supplies the heading's horizontal inset.
+ */
 .getting-started-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2-5);
   margin-bottom: var(--space-4);
   padding: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--raised);
 }
-.getting-started-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-.getting-started-header h3 {
-  margin: 0;
-  color: var(--muted);
-}
-.getting-started-complete .getting-started-header h3 {
-  font-size: var(--text-body);
-  letter-spacing: normal;
-  text-transform: none;
-  color: var(--text);
-}
-.getting-started-title-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.getting-started-complete-icon { color: var(--success); flex: none; }
-.getting-started-header-meta {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-}
-.getting-started-count { color: var(--muted); font-size: var(--text-meta); }
+.getting-started-panel .context-section-header { padding-inline: 0; }
+.getting-started-body:not([hidden]) { display: flex; flex-direction: column; gap: var(--space-2-5); }
 .getting-started-intro { margin: 0; color: var(--muted); font-size: var(--text-secondary); }
 .getting-started-progress { display: flex; align-items: center; }
 .getting-started-progress progress { width: 100%; height: var(--space-1); accent-color: var(--accent); }
@@ -3036,19 +3010,6 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
   padding-top: var(--space-2);
   border-top: 1px solid var(--border);
   font-size: var(--text-meta);
-}
-.getting-started-collapsed-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  margin-bottom: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--raised);
-  color: var(--muted);
-  font-size: var(--text-secondary);
 }
 .diagnostics { display: grid; grid-template-columns: 1fr 1.5fr; gap: var(--space-2-5) var(--space-5); padding: var(--space-2-5) var(--space-5) var(--space-6); font-size: var(--text-body); }
 .diagnostics dt { color: var(--muted); }

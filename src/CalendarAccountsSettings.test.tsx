@@ -313,7 +313,7 @@ describe("calendar account order", () => {
       fireEvent.click(screen.getByRole("button", { name: "Connect Calendar" }));
     });
     expect(onAdd).toHaveBeenCalledExactlyOnceWith();
-    expect(screen.queryByRole("group", { name: "Choose a Google Sign-in Setup" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Choose a Google Sign-In Setup" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Use Workspace Setup…" }));
     expect(screen.getByRole("radio", { name: /Acme Org/ })).toBeChecked();

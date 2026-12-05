@@ -1,3 +1,5 @@
+import { formatShortcut } from "./shortcutLabels";
+
 /**
  * The first-run Getting Started checklist. Progress is per device: it lives in
  * localStorage only and is deliberately excluded from settings export and sync.
@@ -41,14 +43,14 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
   {
     id: "archive",
     title: "Archive a conversation",
-    description: "Press e to mark a conversation done. Shift+E brings it back.",
+    description: `Press ${formatShortcut("e")} to mark a conversation done. ${formatShortcut("Shift+e")} brings it back.`,
     actionLabel: "Go to Inbox",
     docSlug: "triage",
   },
   {
     id: "commandPalette",
     title: "Open the command palette",
-    description: "Press ⌘K or Ctrl+K to find any command by name.",
+    description: `Press ${formatShortcut("Mod+k")} to find any command by name.`,
     actionLabel: "Open Command Palette",
     docSlug: "keyboard-shortcuts",
   },
@@ -73,7 +75,7 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
   {
     id: "shortcuts",
     title: "Browse keyboard shortcuts",
-    description: "Press ? at any time to see every shortcut.",
+    description: `Press ${formatShortcut("?")} to see every shortcut.`,
     actionLabel: "Show Shortcuts",
     docSlug: "keyboard-shortcuts",
     optional: true,

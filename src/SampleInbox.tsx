@@ -1,9 +1,11 @@
 import { Archive, Mail, MailOpen, RotateCcw, Star } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { ActionButton, HoverTooltip } from "./AppChrome";
 import type { Thread } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
+import { formatShortcut } from "./shortcutLabels";
 import { ThreadList, ThreadRow } from "./ThreadList";
+import { useWorkspaceCommands } from "./workspaceCommands";
 
 type SampleMessage = {
   id: string;
@@ -17,21 +19,21 @@ const SAMPLE_MESSAGES: SampleMessage[] = [
   {
     id: "sample-welcome",
     subject: "Welcome to ThreeStrands",
-    snippet: "Press j and k to move between conversations in your inbox.",
+    snippet: `Press ${formatShortcut("j")} and ${formatShortcut("k")} to move between conversations in your inbox.`,
     sender: "ThreeStrands",
     paragraphs: [
       "Welcome to ThreeStrands — a local-first, keyboard-driven inbox.",
-      "Press j and k (or the arrow keys) to move through these sample conversations, and press ⌘K at any time to open the command palette.",
+      `Press ${formatShortcut("j")} and ${formatShortcut("k")} (or the arrow keys) to move through these sample conversations, and press ${formatShortcut("Mod+k")} at any time to open the command palette.`,
     ],
   },
   {
     id: "sample-triage",
     subject: "Try keyboard triage",
-    snippet: "Press e to archive, Shift+E to undo, s to star, and u to mark unread.",
+    snippet: `Press ${formatShortcut("e")} to archive, ${formatShortcut("Shift+e")} to undo, ${formatShortcut("s")} to star, and ${formatShortcut("u")} to mark unread.`,
     sender: "Keyboard Guide",
     paragraphs: [
       "Every triage action works right from the keyboard:",
-      "Press e to archive this conversation, Shift+E to bring it back, s to star it, or u to toggle read and unread.",
+      `Press ${formatShortcut("e")} to archive this conversation, ${formatShortcut("Shift+e")} to bring it back, ${formatShortcut("s")} to star it, or ${formatShortcut("u")} to toggle read and unread.`,
     ],
   },
   {
@@ -72,20 +74,11 @@ function buildSampleThreads(): Thread[] {
   });
 }
 
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-}
-
 export function SampleInbox({
-  shortcutsDisabled = false,
   onConnectMail,
   onArchive,
   onboardingPanel,
 }: {
-  shortcutsDisabled?: boolean;
   onConnectMail(): void;
   onArchive(): void;
   onboardingPanel?: ReactNode;
@@ -155,42 +148,21 @@ export function SampleInbox({
     setSelectedId(SAMPLE_MESSAGES[0].id);
   }, []);
 
-  useEffect(() => {
-    if (shortcutsDisabled) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isEditableElement(event.target)) return;
-      const key = event.key;
-      if (key === "j" || key === "ArrowDown") {
-        event.preventDefault();
-        selectRelative(1);
-      } else if (key === "k" || key === "ArrowUp") {
-        event.preventDefault();
-        selectRelative(-1);
-      } else if (key === "e" && !event.shiftKey) {
-        event.preventDefault();
-        archiveSelected();
-      } else if ((key === "E" || key === "e") && event.shiftKey) {
-        event.preventDefault();
-        unarchiveLast();
-      } else if (key === "s" && !event.shiftKey) {
-        event.preventDefault();
-        toggleStarSelected();
-      } else if (key === "u" && !event.shiftKey) {
-        event.preventDefault();
-        toggleReadSelected();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [shortcutsDisabled, selectRelative, archiveSelected, unarchiveLast, toggleStarSelected, toggleReadSelected]);
+  useWorkspaceCommands({
+    "thread.next": () => selectRelative(1),
+    "thread.previous": () => selectRelative(-1),
+    "thread.archive": selectedThread ? archiveSelected : undefined,
+    "thread.unarchive": archivedStack.length > 0 ? unarchiveLast : undefined,
+    "thread.star": selectedThread ? toggleStarSelected : undefined,
+    "thread.read": selectedThread ? toggleReadSelected : undefined,
+  });
 
   return (
     <>
       <section id="inbox-panel" className="thread-column" aria-label="Inbox">
-        <div className="sample-inbox-banner" role="region" aria-label="Sample inbox">
+        <div className="sample-inbox-banner" role="region" aria-label="Sample Inbox">
           <div className="sample-inbox-banner-text">
-            <strong>Sample inbox</strong>
+            <strong>Sample Inbox</strong>
             <span>Try keyboard triage before connecting mail.</span>
           </div>
           <button type="button" className="btn btn-primary btn-sm" onClick={onConnectMail}>
@@ -297,7 +269,7 @@ export function SampleInbox({
         )}
       </section>
 
-      <aside id="mail-side-panel" className="context-panel" aria-label="Conversation context">
+      <aside id="mail-side-panel" className="context-panel" aria-label="Conversation Context">
         {onboardingPanel}
       </aside>
     </>

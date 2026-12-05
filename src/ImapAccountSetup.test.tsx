@@ -56,8 +56,11 @@ describe("IMAP account setup", () => {
   afterEach(cleanup);
 
   it("uses aligned settings fields with separate username help and intentional initial focus", () => {
-    const { container } = render(<ImapAccountSetup onConnected={vi.fn()} />);
+    const { container } = render(<ImapAccountSetup onConnected={vi.fn()} onCancel={vi.fn()} />);
     expect(screen.getByLabelText("Email Address")).toHaveFocus();
+    const submit = screen.getByRole("button", { name: "Test and Save" });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(submit.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(incoming().getByLabelText("Username")).toHaveAccessibleDescription();
     expect(outgoing().getByLabelText("Username")).toHaveAccessibleDescription();
     for (const control of container.querySelectorAll("input, select")) {
