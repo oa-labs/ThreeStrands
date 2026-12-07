@@ -126,8 +126,18 @@ export function planMeeting(proposal: MeetingProposal, now: Date, defaultDuratio
   return { query: lookaheadRange(now), ...length, timeZoneAssumed };
 }
 
+/**
+ * What tells one meeting suggestion from another in the same conversation:
+ * the message it came from, its title, and the range it searches. Every place
+ * that starts a session from a suggestion uses this key, so the one in
+ * Availability and the one from the suggestion's own card agree.
+ */
+export function meetingProposalKey(proposal: MeetingProposal): string {
+  return JSON.stringify([proposal.evidence.sourceMessageId, proposal.title, proposal.searchRangeStart, proposal.searchRangeEnd]);
+}
+
 /** A search already found for a conversation, with why it was chosen. */
-export type SuggestedSearch = { plan: SchedulePlan; reason: string };
+export type SuggestedSearch = { plan: SchedulePlan; reason: string; proposalKey: string };
 
 /**
  * The date range a meeting suggestion (from a brief, Suggestions, or Thread
@@ -142,7 +152,7 @@ export function suggestedSearch(proposals: ActionProposal[], now: Date, defaultD
     const plan = planMeeting(proposal, now, defaultDurationMinutes);
     if (plan.query?.kind !== "range") continue;
     const words = proposal.rawTimeLanguage.trim();
-    return { plan, reason: words ? `From the suggested meeting: “${words}”.` : "From the suggested meeting." };
+    return { plan, reason: words ? `From the suggested meeting: “${words}”.` : "From the suggested meeting.", proposalKey: meetingProposalKey(proposal) };
   }
   return null;
 }

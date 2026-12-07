@@ -1,12 +1,13 @@
 import { renderHook, act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MeetingProposal, OfferedTimes } from "./domain";
-import { ANY_TIME, MORNINGS, SCHEDULE_LOOKAHEAD_DAYS } from "./scheduling";
+import { ANY_TIME, meetingProposalKey, MORNINGS, SCHEDULE_LOOKAHEAD_DAYS } from "./scheduling";
 import {
-  adjustSchedulingSession, clearSchedulingSession, clearSchedulingSessions, draftSessionKey, MAX_SCHEDULING_SESSIONS, OFFER_FORMAT_KEY,
-  readOfferFormat, readSchedulingSession, replaceSchedulingSearch, saveOfferFormat, seedComingWeek, seedFromChat, seedFromInvitation,
-  seedFromMeeting, seedFromOfferedTimes, seedFromTimeSearch, selectInSchedulingSession, setSchedulingCoworkers, setSchedulingReadFrom,
-  startSchedulingSession, threadSessionKey, useOfferFormat, useSchedulingSession,
+  adjustSchedulingSession, clearSchedulingSession, clearSchedulingSessions, draftSessionKey, ensureMeetingSession,
+  MAX_SCHEDULING_SESSIONS, OFFER_FORMAT_KEY, readOfferFormat, readSchedulingSession, replaceSchedulingSearch, saveOfferFormat,
+  seedComingWeek, seedFromChat, seedFromInvitation, seedFromMeeting, seedFromOfferedTimes, seedFromTimeSearch,
+  selectInSchedulingSession, setSchedulingCoworkers, setSchedulingReadFrom, startSchedulingSession, threadSessionKey, useOfferFormat,
+  useSchedulingSession,
 } from "./schedulingSession";
 
 const now = new Date("2026-12-07T15:00:00Z");
@@ -26,7 +27,37 @@ const identity = { title: "Planning", sourceMessageId: "m1", people: ["ann@partn
 beforeEach(() => clearSchedulingSessions());
 afterEach(() => localStorage.removeItem(OFFER_FORMAT_KEY));
 
+describe("meeting suggestion identity", () => {
+  it("keys a suggestion by the message, title, and range it came from", () => {
+    expect(meetingProposalKey(meeting())).toBe(JSON.stringify(["m1", "Planning", "2027-01-04T05:00:00Z", "2027-01-09T05:00:00Z"]));
+    // A retitled or reranged suggestion is a different meeting, a rerun of the same one is not.
+    expect(meetingProposalKey(meeting({ title: "Planning review" }))).not.toBe(meetingProposalKey(meeting()));
+    expect(meetingProposalKey(meeting({ searchRangeEnd: "2027-01-10T05:00:00Z" }))).not.toBe(meetingProposalKey(meeting()));
+    expect(meetingProposalKey({ ...meeting(), rawTimeLanguage: "different words" })).toBe(meetingProposalKey(meeting()));
+  });
+});
+
 describe("scheduling sessions", () => {
+  it("keeps the session when the same meeting is asked for again, and lets another meeting take it over", () => {
+    const first = ensureMeetingSession(key, meeting(), identity, now, 30);
+    expect(first).toMatchObject({ revision: 1, source: { kind: "suggestion", proposalKey: meetingProposalKey(meeting()) }, meeting: { identity, proposalKey: meetingProposalKey(meeting()) } });
+    adjustSchedulingSession(key, { shift: 2 });
+    // The user's adjustments stay: asking again changes nothing.
+    const again = ensureMeetingSession(key, meeting(), identity, now, 30);
+    expect(again.revision).toBe(1);
+    expect(readSchedulingSession(key)?.adjustments.shift).toBe(2);
+    // An AI adjustment keeps the meeting, so asking again keeps the adjusted search too.
+    replaceSchedulingSearch(key, { plan: seedComingWeek(now, 30).plan, reason: "First week of January.", source: { kind: "findTimes" } });
+    expect(ensureMeetingSession(key, meeting(), identity, now, 30)).toMatchObject({ revision: 2, reason: "First week of January." });
+    // A different meeting replaces the search and bumps the revision.
+    const second = meeting({ title: "Planning review", searchRangeStart: "2027-01-11T05:00:00Z", searchRangeEnd: "2027-01-16T05:00:00Z" });
+    const takeover = ensureMeetingSession(key, second, { ...identity, title: second.title }, now, 30);
+    expect(takeover).toMatchObject({ revision: 3, source: { kind: "suggestion", proposalKey: meetingProposalKey(second) }, meeting: { proposalKey: meetingProposalKey(second) } });
+    // Starting from elsewhere replaces the meeting's search.
+    startSchedulingSession(key, seedComingWeek(now, 30));
+    expect(ensureMeetingSession(key, meeting(), identity, now, 30).revision).toBe(5);
+  });
+
   it("keys conversations and new messages apart", () => {
     expect(threadSessionKey("abc")).toBe("thread:abc");
     expect(draftSessionKey("abc")).toBe("draft:abc");

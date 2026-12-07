@@ -153,7 +153,7 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
     }
     const suggested = search ? null : suggest?.() ?? null;
     if (suggested) {
-      show({ plan: suggested.plan, reason: suggested.reason, source: { kind: "suggestion", proposalKey: "suggested" }, readFrom: readKey(context()) });
+      show({ plan: suggested.plan, reason: suggested.reason, source: { kind: "suggestion", proposalKey: suggested.proposalKey }, readFrom: readKey(context()) });
       return;
     }
     if (!ai) {

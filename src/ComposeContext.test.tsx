@@ -473,6 +473,7 @@ describe("Find Times with AI", () => {
     const suggested = {
       plan: { query: { kind: "range" as const, start: search.rangeStart, end: search.rangeEnd }, durationMinutes: 45, timeZoneAssumed: false },
       reason: "From the suggested meeting: “next week”.",
+      proposalKey: JSON.stringify(["m1", "Kickoff", search.rangeStart, search.rangeEnd]),
     };
     const suggest = vi.fn(() => suggested);
     const props = { preferences, ai: true, suggest, onInsertTimes: vi.fn(), onOpenCalendarSettings: vi.fn() };
@@ -534,6 +535,7 @@ describe("Find Times with AI", () => {
     const suggest = () => ({
       plan: { query: { kind: "range" as const, start: search.rangeStart, end: search.rangeEnd }, durationMinutes: 30, timeZoneAssumed: false },
       reason: "From the suggested meeting.",
+      proposalKey: JSON.stringify(["m1", "Kickoff", search.rangeStart, search.rangeEnd]),
     });
     render(<AvailabilitySection preferences={preferences} ai={false} draft={reply} suggest={suggest} onInsertTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />);
     fireEvent.click(within(section()).getByRole("button", { name: "Find Times" }));

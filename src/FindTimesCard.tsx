@@ -51,7 +51,7 @@ export function askFindTimes(
 export function FindTimesCard({
   requestOwner, plan, reason = null, reasonAction = null, preferences, calendarConnected, ai, intoDraft, flexibleOffers,
   onAddToCalendar, onReplyWithTimes, onAcceptTime, onConfirmTime, onOpenCalendarSettings, identity, onOpenCalendarEvent,
-  onMatchChange, matchedActions, moreActions, extraActions, coworkers, sender, threadId, sessionKey,
+  onMatchChange, matchedActions, moreActions, extraActions, coworkers, sender, threadId, sessionKey, onFindOtherTimes,
 }: {
   requestOwner?: string | null;
   /** The search to show; a session's own search takes its place. */
@@ -88,6 +88,11 @@ export function FindTimesCard({
   threadId?: string;
   /** The scheduling session whose search the card shows and adjusts. */
   sessionKey?: SchedulingSessionKey;
+  /**
+   * Sends "Find Other Times" and "Find New Times" to the shared scheduling
+   * session, instead of replacing the times here; see MeetingScheduler.
+   */
+  onFindOtherTimes?(fromDay: string): void;
 }) {
   const session = useSchedulingSession(sessionKey ?? null);
   const [adjusted, setAdjusted] = useState<{ key: number; plan: SchedulePlan; reason: string } | null>(null);
@@ -184,6 +189,7 @@ export function FindTimesCard({
       extraActions={extraActions}
       threadId={threadId}
       sessionKey={session ? sessionKey : undefined}
+      onFindOtherTimes={onFindOtherTimes}
       onSearchChange={(effective) => { shown.current = effective; }}
       adjustInput={adjustInput}
     />

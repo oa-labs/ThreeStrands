@@ -137,6 +137,8 @@ describe("reusing a meeting suggestion's search", () => {
     expect(found).toEqual({
       plan: { query: { kind: "range", start: "2026-10-05T04:00:00.000Z", end: "2026-10-12T04:00:00.000Z" }, durationMinutes: 45, timeZoneAssumed: false },
       reason: "From the suggested meeting: “next week”.",
+      // The same key the suggestion's own Find Times starts its session with.
+      proposalKey: JSON.stringify(["m1", "Kickoff", "2026-10-05T04:00:00Z", "2026-10-12T04:00:00Z"]),
     });
     expect(suggestedSearch([meeting({ ...nextWeek, rawTimeLanguage: "  " })], now, 30)?.reason).toBe("From the suggested meeting.");
   });

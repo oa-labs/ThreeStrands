@@ -201,6 +201,7 @@ export function MeetingScheduler({
   onOpenCalendarSettings,
   onSearchChange,
   adjustInput,
+  onFindOtherTimes,
   coworkers: latestCoworkers,
   identity: latestIdentity,
   onOpenCalendarEvent,
@@ -228,6 +229,12 @@ export function MeetingScheduler({
   onSearchChange?(search: EffectiveSearch): void;
   /** Shown with the adjustment chips, for example a field to adjust with AI. */
   adjustInput?: ReactNode;
+  /**
+   * Sends "Find Other Times" and "Find New Times" to the shared scheduling
+   * session, instead of replacing the times here. Called with the shown time
+   * or instant, as an ISO string; without it the times change in place.
+   */
+  onFindOtherTimes?(fromDay: string): void;
   coworkers?: CoworkerCalendars;
   /** What the event is called and where, to recognize it already on the calendar. */
   identity?: EventIdentity;
@@ -525,7 +532,13 @@ export function MeetingScheduler({
     {holdError ? <p className="meeting-scheduler-note" role="alert">{holdError}</p> : null}
   </> : null;
 
+  // Other times go to the shared session when the caller owns one; otherwise
+  // they replace the times here, from that day forward.
   const findOtherTimes = (start: string) => {
+    if (onFindOtherTimes) {
+      onFindOtherTimes(start);
+      return;
+    }
     const day = new Date(start);
     day.setHours(0, 0, 0, 0);
     setOverride(lookaheadRange(new Date(Math.max(day.getTime(), Date.now()))));
@@ -605,7 +618,7 @@ export function MeetingScheduler({
     return <div className="meeting-scheduler" role="group" aria-label="Schedule">
       <p className="context-status">{announced ? "This event has already happened." : "That time has already passed."}</p>
       {announced ? null : <div className="meeting-scheduler-actions">
-        <button type="button" className="btn btn-sm" onClick={() => setOverride(lookaheadRange(new Date()))}>Find New Times</button>
+        <button type="button" className="btn btn-sm" onClick={() => findOtherTimes(new Date().toISOString())}>Find New Times</button>
       </div>}
     </div>;
   }
