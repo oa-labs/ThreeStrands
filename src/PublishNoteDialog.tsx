@@ -13,6 +13,7 @@ export function PublishNoteDialog({ preview, onClose, onOpenSettings }: {
   onOpenSettings?(): void;
 }) {
   const { note, destination, attachments, maxAttachmentBytes, maxAttachments } = preview;
+  const filebase = destination?.provider === "filebase";
   const bodyHtml = useMemo(() => renderPublishedNoteBody(note.body), [note.body]);
   const inactivePreview = useMemo(() => renderInactivePublishingPreview(bodyHtml), [bodyHtml]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -71,6 +72,7 @@ export function PublishNoteDialog({ preview, onClose, onOpenSettings }: {
       <p className="context-status">{destination
         ? <>Anyone with the link can read this copy. Changes to the note stay private until you publish again.</>
         : <>Set up a publishing destination in Settings → Notes.</>}</p>
+      {filebase ? <p className="context-status">IPFS copies can stay available on other nodes after you unpublish. Updates and removals can take time to reach gateways.</p> : null}
       <section className="note-publishing-preview" aria-label="Public note preview">
         <h2>{title}</h2>
         <div dangerouslySetInnerHTML={{ __html: inactivePreview }} />
@@ -98,13 +100,17 @@ export function PublishNoteDialog({ preview, onClose, onOpenSettings }: {
       </> : null}
       {publication && !published ? <p className="context-status">The first upload was unconfirmed. You can retry it or remove the public copy.</p> : null}
       {copied ? <p role="status" className="context-status">Public link copied.</p> : null}
-      {removed ? <p role="status" className="context-status">Public copy removed from storage. Cached copies may take time to expire.</p> : null}
+      {removed ? <p role="status" className="context-status">{filebase
+        ? "The IPNS link is withdrawn. Copies held by other IPFS nodes may remain available."
+        : "Public copy removed from storage. Cached copies may take time to expire."}</p> : null}
       {busy ? <p role="status" className="context-status">{busy === "publishing" ? "Publishing…" : "Unpublishing…"}</p> : null}
       {error ? <p role="alert" className="form-error">{error}</p> : null}
       {confirmRemoval ? <InlineConfirm ariaLabel="Unpublish note" title="Remove this public copy?" focusCancel
         cancelLabel="Cancel" onCancel={() => setConfirmRemoval(false)} disabled={Boolean(busy)}
         actions={[{ label: "Unpublish", onClick: () => void unpublish() }]}>
-        The page and included attachments will be removed from your publishing storage.
+        {filebase
+          ? "ThreeStrands will withdraw the IPNS link and unpin its copies. Other IPFS nodes can keep and serve earlier copies."
+          : "The page and included attachments will be removed from your publishing storage."}
       </InlineConfirm> : null}
       <div className="modal-form-actions">
         <button type="button" className="btn" ref={closeButton} disabled={Boolean(busy)} onClick={onClose}>Close</button>

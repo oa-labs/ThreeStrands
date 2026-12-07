@@ -2,10 +2,18 @@ import type { Note, NoteAttachment } from "./domain";
 import { BOUNDED_LOCAL_READ, invokeWithPolicy, WAIT_FOR_NATIVE_COMPLETION } from "./invoke";
 import type { S3ConnectorConfig, S3Credentials } from "./replicatedSync";
 
-export type PublishingDestination = {
+export type S3PublishingDestination = {
+  provider?: undefined;
   storage: S3ConnectorConfig & { prefix: string; pathStyle: boolean };
   publicBaseUrl: string;
 };
+
+export type PublishingDestination = S3PublishingDestination | {
+  provider: "filebase";
+  publicBaseUrl: string;
+};
+
+export type PublishingCredentials = S3Credentials | { token: string };
 
 export type NotePublication = {
   noteId: string;
@@ -39,7 +47,7 @@ export type PublishRequest = {
 export const notePublishingClient = {
   available: () => "__TAURI_INTERNALS__" in window,
   settings: () => invokeWithPolicy<PublishingSettings>("note_publishing_settings", undefined, BOUNDED_LOCAL_READ),
-  saveDestination: (destination: PublishingDestination, credentials: S3Credentials) =>
+  saveDestination: (destination: PublishingDestination, credentials: PublishingCredentials) =>
     invokeWithPolicy<PublishingSettings>("save_note_publishing_destination", { destination, credentials }, WAIT_FOR_NATIVE_COMPLETION),
   preview: (noteId: string) =>
     invokeWithPolicy<PublishingPreview>("preview_note_publication", { noteId }, BOUNDED_LOCAL_READ),

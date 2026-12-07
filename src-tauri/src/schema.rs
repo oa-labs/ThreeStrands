@@ -95,6 +95,7 @@ const MIGRATIONS: &[Migration] = &[
     (146, to_v146),
     (147, to_v147),
     (148, to_v148),
+    (149, to_v149),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1638,6 +1639,21 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
 
 fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
     crate::db::notes::rebuild_search_index(tx).map_err(error)
+}
+
+/// The IPFS roots managed for each publication. Existing S3 rows have no pins.
+fn to_v149(tx: &rusqlite::Transaction) -> Result<(), String> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_publications') WHERE name='filebase_pins')",
+        [], |row| row.get(0),
+    ).map_err(error)?;
+    if exists {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "ALTER TABLE note_publications ADD COLUMN filebase_pins TEXT NOT NULL DEFAULT '[]'",
+    )
+    .map_err(error)
 }
 
 /// Public copies can outlive a local note. Keep their storage records
@@ -3311,6 +3327,30 @@ mod tests {
         assert_eq!(version, super::LATEST_VERSION);
         // Running it again changes nothing.
         super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v149_keeps_s3_publications_and_starts_with_no_ipfs_pins() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE note_publications DROP COLUMN filebase_pins;
+             PRAGMA user_version=148;
+             INSERT INTO note_publications VALUES
+                 ('note', 'page', 'https://example.org/public.html', 'Recipe', '2030-01-01');",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        let row: (String, String) = connection
+            .query_row(
+                "SELECT url, filebase_pins FROM note_publications WHERE note_id = 'note'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("https://example.org/public.html".into(), "[]".into()));
     }
 
     #[test]

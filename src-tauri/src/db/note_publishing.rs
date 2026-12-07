@@ -10,6 +10,13 @@ fn row_to_publication(row: &Row<'_>) -> rusqlite::Result<Publication> {
         url: row.get(2)?,
         title: row.get(3)?,
         published_at: row.get(4)?,
+        filebase_pins: serde_json::from_str(&row.get::<_, String>(5)?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                5,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
     })
 }
 
@@ -52,7 +59,7 @@ impl Database {
     pub(crate) fn note_publications(&self) -> DbResult<Vec<Publication>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare(
-                "SELECT note_id, page_id, url, title, published_at FROM note_publications
+                "SELECT note_id, page_id, url, title, published_at, filebase_pins FROM note_publications
                  ORDER BY published_at DESC, title, note_id",
             )?;
             let rows = statement.query_map([], row_to_publication)?;
@@ -64,7 +71,7 @@ impl Database {
         self.with_connection(|connection| {
             Ok(connection
                 .query_row(
-                    "SELECT note_id, page_id, url, title, published_at
+                    "SELECT note_id, page_id, url, title, published_at, filebase_pins
                      FROM note_publications WHERE note_id=?1",
                     [note_id],
                     row_to_publication,
@@ -79,6 +86,24 @@ impl Database {
                 "INSERT INTO note_publications(note_id, page_id, url, title) VALUES (?1, ?2, ?3, ?4)",
                 params![publication.note_id, publication.page_id, publication.url, publication.title],
             )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn store_filebase_publication_progress(
+        &self,
+        publication: &Publication,
+    ) -> DbResult<()> {
+        let pins =
+            serde_json::to_string(&publication.filebase_pins).map_err(serialization_error)?;
+        self.with_connection(|connection| {
+            let rows = connection.execute(
+                "UPDATE note_publications SET url=?1, filebase_pins=?2 WHERE note_id=?3 AND page_id=?4",
+                params![publication.url, pins, publication.note_id, publication.page_id],
+            )?;
+            if rows == 0 {
+                return Err(DatabaseError::NotFound("Published note"));
+            }
             Ok(())
         })
     }

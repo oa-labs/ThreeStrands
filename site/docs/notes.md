@@ -141,6 +141,13 @@ For example, if the public host serves the bucket root, a file at
 Amazon S3 bucket through [CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)
 or an R2 publishing bucket through a [custom domain](https://developers.cloudflare.com/r2/buckets/public-buckets/).
 
+For Filebase, choose **Filebase with IPNS** under **Publishing Provider**.
+Create a dedicated Filebase IPFS bucket for public notes and generate a bucket
+token from the [IPFS RPC settings](https://filebase.com/docs/ipfs/rpc-api).
+Enter it under **Filebase Bucket Token**. The default gateway is
+[ipfs.filebase.io](https://ipfs.filebase.io). You can also use your own public
+HTTPS gateway if it serves IPNS links.
+
 Click **Publish Note** (the globe in the note header), review the preview, and
 select any files you want readers to download. Private note and app links appear
 as text. Images in the note appear as their descriptions, and selected image
@@ -156,6 +163,12 @@ that published them, even after deleting the original note. Configure your
 public host to honor `Cache-Control: no-store` so changes and removals take effect
 promptly. Copies readers saved and versions the storage provider retains can
 persist.
+
+With Filebase, updating the public copy creates a new IPFS revision and
+ThreeStrands updates the same IPNS link. **Unpublish** moves the name away from
+the note, removes the pins ThreeStrands manages, and releases the name on
+Filebase. Gateways can take time to pick up the change, and other IPFS nodes can
+still serve copies they kept, including the files in those copies.
 
 ## Find a Note {#find-a-note}
 

@@ -522,6 +522,12 @@ note so unpublishing stays available after the source is deleted. A publishing
 destination and its credentials are device-local and outside encrypted sync and
 settings transfer. See the [publishing guide](../site/docs/notes.md#publish-a-note).
 
+The **Filebase with IPNS** destination uses an authenticated IPFS RPC
+connection and a dedicated bucket token. ThreeStrands packages the HTML page
+as UnixFS and records the root CID before uploading. The note's IPNS name
+moves to a new revision after pinning succeeds. Unpublishing moves the name
+to a content-free page before removing the note's pins and releasing the key.
+
 ## Export to Markdown Folder
 
 **Settings → Notes → Export to Markdown Folder** writes every note that

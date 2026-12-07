@@ -92,6 +92,32 @@ describe("Notes workspace", () => {
     expect((await mailClient.getNote(note.id))?.body).toBe("**New revision** [[Private note|reference]]");
   });
 
+  it("explains IPFS retention and keeps the same Filebase link when the note is updated", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Recipe"), "Bread");
+    const destination = { provider: "filebase" as const, publicBaseUrl: "https://ipfs.example.org" };
+    const page = { noteId: note.id, title: note.title, url: "https://ipfs.example.org/ipns/fixture/index.html", publishedAt: note.updatedAt };
+    vi.spyOn(notePublishingClient, "available").mockReturnValue(true);
+    vi.spyOn(notePublishingClient, "preview").mockResolvedValue({
+      note, destination, publication: page, attachments: [], maxAttachmentBytes: 1024, maxAttachments: 5,
+    });
+    const publish = vi.spyOn(notePublishingClient, "publish").mockResolvedValue(page);
+    const unpublish = vi.spyOn(notePublishingClient, "unpublish").mockResolvedValue(undefined);
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Publish Note" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Publish Note" }));
+    expect(dialog.getByText(/IPFS copies can stay available/)).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "Update Published Copy" }));
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Update Published Copy" })).toBeEnabled());
+    expect(publish).toHaveBeenCalledWith(expect.objectContaining({ destination, noteId: note.id }));
+    expect(dialog.getByRole("textbox", { name: "Public Link" })).toHaveValue(page.url);
+    fireEvent.click(dialog.getByRole("button", { name: "Unpublish…" }));
+    const confirm = within(dialog.getByRole("group", { name: "Unpublish note" }));
+    expect(confirm.getByText(/Other IPFS nodes can keep/)).toBeInTheDocument();
+    fireEvent.click(confirm.getByRole("button", { name: "Unpublish" }));
+    expect(await dialog.findByText(/The IPNS link is withdrawn/)).toBeInTheDocument();
+    expect(unpublish).toHaveBeenCalledWith(note.id);
+  });
+
   it("shows the shared formatting hints for selected note text", async () => {
     const note = await mailClient.createNote(uniqueTitle("Formatting hints"), "Select this");
     render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);

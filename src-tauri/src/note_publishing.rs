@@ -1,8 +1,9 @@
-//! Explicitly publish a rendered snapshot to a user-owned S3 destination.
+//! Explicitly publish a rendered snapshot to a user-owned publishing destination.
 //! Publishing and its credentials are device-local, independent of note sync.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::Utc;
@@ -13,6 +14,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::db::Database;
+use crate::ipfs_note_page::note_page_car;
+use crate::ipfs_transport::IpfsRpcTransport;
 use crate::models::{Note, NoteAttachment};
 use crate::s3_transport::{S3Config, S3Credentials, S3PublicationTransport};
 use crate::transport_limits::MAX_OBJECT_BYTES;
@@ -22,18 +25,57 @@ const KEYCHAIN_SERVICE: &str = "app.threestrands.note-publishing";
 const MAX_ATTACHMENT_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 100;
 
+// Untagged preserves existing S3 destination and credential records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Destination {
+    Filebase(FilebaseDestination),
+    S3(S3Destination),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FilebaseProvider {
+    Filebase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FilebaseDestination {
+    provider: FilebaseProvider,
+    public_base_url: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Destination {
+pub(crate) struct S3Destination {
     storage: S3Config,
     public_base_url: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum PublishingCredentials {
+    Filebase { token: String },
+    S3(S3Credentials),
+}
+
+enum PublishingTransport {
+    S3(S3PublicationTransport),
+    Filebase(IpfsRpcTransport),
+}
+
 impl Destination {
     fn validate(&mut self) -> AppResult<()> {
-        S3PublicationTransport::validate_destination(&mut self.storage)?;
-        let public = Url::parse(self.public_base_url.trim())
-            .map_err(|_| "Enter the public HTTPS URL for the publishing folder.")?;
+        let base_url = match self {
+            Self::S3(destination) => {
+                S3PublicationTransport::validate_destination(&mut destination.storage)?;
+                &mut destination.public_base_url
+            }
+            Self::Filebase(destination) => &mut destination.public_base_url,
+        };
+        let public = Url::parse(base_url.trim())
+            .map_err(|_| "Enter a public HTTPS address for published notes.")?;
         if public.scheme() != "https"
             || public.host().is_none()
             || !public.username().is_empty()
@@ -45,12 +87,44 @@ impl Destination {
                 "Enter a public HTTPS URL without credentials, a query, or a fragment.".into(),
             );
         }
-        self.public_base_url = public.as_str().trim_end_matches('/').to_owned();
+        *base_url = public.as_str().trim_end_matches('/').to_owned();
         Ok(())
     }
 
-    fn page_url(&self, page_id: Uuid) -> String {
-        format!("{}/{page_id}.html", self.public_base_url)
+    fn reserved_url(&self, page_id: Uuid) -> String {
+        match self {
+            Self::S3(destination) => format!("{}/{page_id}.html", destination.public_base_url),
+            Self::Filebase(_) => String::new(),
+        }
+    }
+
+    fn transport(&self, credentials: &PublishingCredentials) -> AppResult<PublishingTransport> {
+        match (self, credentials) {
+            (Self::S3(destination), PublishingCredentials::S3(credentials)) => {
+                Ok(PublishingTransport::S3(S3PublicationTransport::new(
+                    &destination.storage,
+                    credentials,
+                )?))
+            }
+            (Self::Filebase(_), PublishingCredentials::Filebase { token }) => Ok(
+                PublishingTransport::Filebase(IpfsRpcTransport::for_filebase_publishing(token)?),
+            ),
+            _ => Err("Enter credentials for the selected publishing destination.".into()),
+        }
+    }
+}
+
+impl FilebaseDestination {
+    fn page_url(&self, name: &str) -> String {
+        format!("{}/ipns/{name}/index.html", self.public_base_url)
+    }
+
+    fn confirm_key(&self, publication: &Publication, name: &str) -> AppResult<()> {
+        if publication.url.is_empty() || publication.url == self.page_url(name) {
+            Ok(())
+        } else {
+            Err("The Filebase token does not have this note’s IPNS key. Check the publishing bucket.".into())
+        }
     }
 }
 
@@ -65,9 +139,15 @@ pub(crate) struct Publication {
     /// Absent when a first upload has no confirmed outcome. The page ID is
     /// retained so retry and removal can address the same object.
     pub published_at: Option<String>,
+    #[serde(skip)]
+    pub filebase_pins: Vec<String>,
 }
 
 impl Publication {
+    fn ipns_label(&self) -> AppResult<String> {
+        Ok(format!("threestrands-note-{}", self.page_id()?))
+    }
+
     fn page_id(&self) -> AppResult<Uuid> {
         Uuid::parse_str(&self.page_id).map_err(|_| "The saved published page ID is invalid.".into())
     }
@@ -108,10 +188,10 @@ fn keychain(credential_id: &str) -> AppResult<keyring::Entry> {
     })
 }
 
-fn read_credentials(credential_id: &str) -> AppResult<S3Credentials> {
+fn read_credentials(credential_id: &str) -> AppResult<PublishingCredentials> {
     let secret = keychain(credential_id)?
         .get_password()
-        .map_err(|_| "Save your storage access key again in Settings → Notes.")?;
+        .map_err(|_| "Save your publishing credentials again in Settings → Notes.")?;
     serde_json::from_str(&secret)
         .map_err(|_| "The stored note publishing credentials are invalid.".into())
 }
@@ -161,12 +241,12 @@ pub(crate) async fn preview_note_publication(
 #[tauri::command]
 pub(crate) async fn save_note_publishing_destination(
     mut destination: Destination,
-    credentials: S3Credentials,
+    credentials: PublishingCredentials,
     state: State<'_, AppState>,
 ) -> AppResult<PublishingSettings> {
     let _guard = state.note_publishing_lock.lock().await;
     destination.validate()?;
-    S3PublicationTransport::new(&destination.storage, &credentials)?;
+    destination.transport(&credentials)?;
     let database = state.database.clone();
     run_database_task(move || {
         let previous = database.note_publishing_destination()?;
@@ -292,7 +372,7 @@ td, th {{ border: 1px solid GrayText; padding: .3rem .6rem; }}
 fn prepare_upload(
     database: &Database,
     request: &PublishRequest,
-) -> AppResult<(S3PublicationTransport, Publication, String, bool)> {
+) -> AppResult<(Destination, PublishingTransport, Publication, String, bool)> {
     let (destination, credential_id) = database
         .note_publishing_destination()?
         .ok_or("Choose a publishing destination in Settings → Notes.")?;
@@ -305,8 +385,7 @@ fn prepare_upload(
         .ok_or("This note changed. Reopen the publishing preview.")?;
     let title = note_title(&note);
     let html = render_page(database, title, request)?;
-    let transport =
-        S3PublicationTransport::new(&destination.storage, &read_credentials(&credential_id)?)?;
+    let transport = destination.transport(&read_credentials(&credential_id)?)?;
     let existing = database.note_publication(&request.note_id)?;
     let newly_reserved = existing.is_none();
     let mut publication = match existing {
@@ -316,16 +395,17 @@ fn prepare_upload(
             let publication = Publication {
                 note_id: request.note_id.clone(),
                 page_id: page_id.to_string(),
-                url: destination.page_url(page_id),
+                url: destination.reserved_url(page_id),
                 title: title.to_owned(),
                 published_at: None,
+                filebase_pins: Vec::new(),
             };
             database.reserve_note_publication(&publication)?;
             publication
         }
     };
     publication.title = title.to_owned();
-    Ok((transport, publication, html, newly_reserved))
+    Ok((destination, transport, publication, html, newly_reserved))
 }
 
 #[tauri::command]
@@ -335,27 +415,61 @@ pub(crate) async fn publish_note(
 ) -> AppResult<Publication> {
     let _guard = state.note_publishing_lock.lock().await;
     let database = state.database.clone();
-    let (transport, mut publication, html, newly_reserved) =
+    let (destination, transport, mut publication, html, newly_reserved) =
         run_database_task(move || prepare_upload(&database, &request)).await?;
-    if let Err(error) = transport
-        .publish(publication.page_id()?, html.as_bytes())
-        .await
-    {
-        // A definite rejection of a new page leaves nothing to manage.
-        // Preserve earlier reservations and any ambiguous upload outcome.
-        if newly_reserved
-            && matches!(
-                error,
-                TransportError::Authentication(_)
-                    | TransportError::Permanent(_)
-                    | TransportError::NotFound
+    match (destination, transport) {
+        (Destination::Filebase(destination), PublishingTransport::Filebase(transport)) => {
+            let result = publish_to_filebase(
+                &state.database,
+                &destination,
+                &transport,
+                &mut publication,
+                &html,
             )
-        {
-            let database = state.database.clone();
-            run_database_task(move || database.remove_note_publication(&publication.note_id))
-                .await?;
+            .await;
+            if let Err(error) = result {
+                // A rejected credential before assigning a key leaves a new
+                // page empty and lets the user edit or switch destinations.
+                if newly_reserved
+                    && publication.url.is_empty()
+                    && matches!(
+                        &error,
+                        AppError::Transport(TransportError::Authentication(_))
+                    )
+                {
+                    let database = state.database.clone();
+                    run_database_task(move || {
+                        database.remove_note_publication(&publication.note_id)
+                    })
+                    .await?;
+                }
+                return Err(error);
+            }
         }
-        return Err(error.into());
+        (Destination::S3(_), PublishingTransport::S3(transport)) => {
+            if let Err(error) = transport
+                .publish(publication.page_id()?, html.as_bytes())
+                .await
+            {
+                // A definite rejection of a new page leaves nothing to manage.
+                if newly_reserved
+                    && matches!(
+                        error,
+                        TransportError::Authentication(_)
+                            | TransportError::Permanent(_)
+                            | TransportError::NotFound
+                    )
+                {
+                    let database = state.database.clone();
+                    run_database_task(move || {
+                        database.remove_note_publication(&publication.note_id)
+                    })
+                    .await?;
+                }
+                return Err(error.into());
+            }
+        }
+        _ => return Err("The publishing destination did not match its credentials.".into()),
     }
     publication.published_at = Some(Utc::now().to_rfc3339());
     let database = state.database.clone();
@@ -377,16 +491,114 @@ pub(crate) async fn unpublish_note(note_id: String, state: State<'_, AppState>) 
         let (destination, credential_id) = database
             .note_publishing_destination()?
             .ok_or("The publishing destination is missing.")?;
-        let transport =
-            S3PublicationTransport::new(&destination.storage, &read_credentials(&credential_id)?)?;
-        Ok(Some((transport, publication)))
+        let transport = destination.transport(&read_credentials(&credential_id)?)?;
+        Ok(Some((destination, transport, publication)))
     })
     .await?;
-    if let Some((transport, publication)) = prepared {
-        transport.unpublish(publication.page_id()?).await?;
+    if let Some((destination, transport, mut publication)) = prepared {
+        match (destination, transport) {
+            (Destination::Filebase(destination), PublishingTransport::Filebase(transport)) => {
+                unpublish_from_filebase(
+                    &state.database,
+                    &destination,
+                    &transport,
+                    &mut publication,
+                )
+                .await?;
+            }
+            (Destination::S3(_), PublishingTransport::S3(transport)) => {
+                transport.unpublish(publication.page_id()?).await?;
+            }
+            _ => return Err("The publishing destination did not match its credentials.".into()),
+        }
         let database = state.database.clone();
         run_database_task(move || database.remove_note_publication(&publication.note_id)).await?;
     }
+    Ok(())
+}
+
+async fn publish_to_filebase(
+    database: &Arc<Database>,
+    destination: &FilebaseDestination,
+    transport: &IpfsRpcTransport,
+    publication: &mut Publication,
+    html: &str,
+) -> AppResult<()> {
+    let label = publication.ipns_label()?;
+    let name = match transport.find_ipns_key(&label).await? {
+        Some(name) => name,
+        None if publication.url.is_empty() => transport.create_ipns_key(&label).await?,
+        None => {
+            return Err(
+                "Filebase could not find this note’s IPNS key. Check the publishing bucket.".into(),
+            )
+        }
+    };
+    destination.confirm_key(publication, &name)?;
+    // Give each note its own root, even when other published notes have
+    // identical titles, text and attachments in the same bucket.
+    let owned_html = format!("{html}<!-- {label} -->");
+    let (cid, car) = note_page_car(owned_html.as_bytes()).await?;
+    publication.url = destination.page_url(&name);
+    if !publication.filebase_pins.contains(&cid) {
+        publication.filebase_pins.push(cid.clone());
+    }
+    save_filebase_progress(database, publication).await?;
+
+    transport.import_pinned_car(&cid, car).await?;
+    transport.point_ipns_key(&label, &name, &cid).await?;
+
+    // A lost response from an earlier attempt can leave extra pins. Keep
+    // failed removals in the ledger so a future update or unpublish retries.
+    let mut retained = Vec::new();
+    for pin in &publication.filebase_pins {
+        if pin == &cid || transport.unpin_publication(pin).await.is_err() {
+            retained.push(pin.clone());
+        }
+    }
+    publication.filebase_pins = retained;
+    save_filebase_progress(database, publication).await
+}
+
+async fn save_filebase_progress(
+    database: &Arc<Database>,
+    publication: &Publication,
+) -> AppResult<()> {
+    let database = database.clone();
+    let publication = publication.clone();
+    run_database_task(move || database.store_filebase_publication_progress(&publication)).await
+}
+
+async fn unpublish_from_filebase(
+    database: &Arc<Database>,
+    destination: &FilebaseDestination,
+    transport: &IpfsRpcTransport,
+    publication: &mut Publication,
+) -> AppResult<()> {
+    let label = publication.ipns_label()?;
+    let Some(name) = transport.find_ipns_key(&label).await? else {
+        if publication.filebase_pins.is_empty() {
+            // No upload began, or a previous cleanup already removed the key.
+            return Ok(());
+        }
+        return Err(
+            "Filebase could not find this note’s IPNS key. Check the publishing bucket.".into(),
+        );
+    };
+    destination.confirm_key(publication, &name)?;
+    if !publication.filebase_pins.is_empty() {
+        // Move the public name away from the note before removing its pins.
+        // The same content-free tombstone can serve every name in a bucket.
+        let (cid, car) = note_page_car(b"<!doctype html><meta charset=utf-8><meta name=robots content=noindex><title>Note unpublished</title><h1>Note unpublished</h1>").await?;
+        transport.import_pinned_car(&cid, car).await?;
+        transport.point_ipns_key(&label, &name, &cid).await?;
+        for pin in &publication.filebase_pins {
+            transport.unpin_publication(pin).await?;
+        }
+        publication.filebase_pins.clear();
+        save_filebase_progress(database, publication).await?;
+    }
+    transport.remove_ipns_key(&label).await?;
     Ok(())
 }
 
@@ -394,8 +606,127 @@ pub(crate) async fn unpublish_note(note_id: String, state: State<'_, AppState>) 
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_s3_config_and_credentials_keep_their_wire_shape() {
+        let settings = serde_json::json!({
+            "storage": {"endpoint":"https://example.org","region":"auto","bucket":"public-pages","prefix":"notes","pathStyle":true},
+            "publicBaseUrl":"https://notes.example.org"
+        });
+        let credentials =
+            serde_json::json!({"accessKeyId":"test-key","secretAccessKey":"test-secret"});
+        let destination: Destination = serde_json::from_value(settings.clone()).unwrap();
+        let decoded_credentials: PublishingCredentials =
+            serde_json::from_value(credentials.clone()).unwrap();
+        assert!(matches!(
+            destination.transport(&decoded_credentials).unwrap(),
+            PublishingTransport::S3(_)
+        ));
+        assert_eq!(serde_json::to_value(destination).unwrap(), settings);
+        assert_eq!(
+            serde_json::to_value(decoded_credentials).unwrap(),
+            credentials
+        );
+    }
+
+    #[tokio::test]
+    async fn filebase_updates_and_withdraws_one_stable_name_across_failed_requests() {
+        use crate::ipfs_transport::fake_server::FakeKuboServer;
+
+        let server = FakeKuboServer::spawn().await;
+        server.faults().faults.required_token = Some("publishing-test-token".into());
+        let transport = IpfsRpcTransport::new(
+            "test",
+            &server.base_url(),
+            Some("publishing-test-token".into()),
+            &[],
+        )
+        .unwrap();
+        let database = Arc::new(Database::open_memory());
+        let destination = FilebaseDestination {
+            provider: FilebaseProvider::Filebase,
+            public_base_url: "https://ipfs.example.org".into(),
+        };
+        let mut page = Publication {
+            note_id: "test-note".into(),
+            page_id: Uuid::new_v4().to_string(),
+            url: String::new(),
+            title: "A shared recipe".into(),
+            published_at: None,
+            filebase_pins: Vec::new(),
+        };
+        database.reserve_note_publication(&page).unwrap();
+        publish_to_filebase(
+            &database,
+            &destination,
+            &transport,
+            &mut page,
+            "<h1>First recipe</h1>",
+        )
+        .await
+        .unwrap();
+        let url = page.url.clone();
+        let name = url.split('/').nth(4).unwrap().to_owned();
+        let original = page.filebase_pins[0].clone();
+        assert_eq!(
+            url,
+            format!("https://ipfs.example.org/ipns/{name}/index.html")
+        );
+
+        server.faults().faults.fail_ipns_publish = true;
+        assert!(publish_to_filebase(
+            &database,
+            &destination,
+            &transport,
+            &mut page,
+            "<h1>Revised recipe</h1>"
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            server.faults().ipns_records[&name],
+            format!("/ipfs/{original}")
+        );
+        let mut page = database.note_publication(&page.note_id).unwrap().unwrap();
+        assert_eq!(page.filebase_pins.len(), 2);
+        assert_eq!(page.url, url);
+
+        server.faults().faults.fail_ipns_publish = false;
+        publish_to_filebase(
+            &database,
+            &destination,
+            &transport,
+            &mut page,
+            "<h1>Revised recipe</h1>",
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.url, url);
+        assert_eq!(page.filebase_pins.len(), 1);
+        assert_eq!(server.faults().ipns_keys.len(), 1);
+        assert!(!server.faults().pins.contains_key(&original));
+        let updated = page.filebase_pins[0].clone();
+
+        server.faults().faults.empty_missing_pin_list = true;
+        server.faults().faults.lose_key_removal_reply = true;
+        assert!(
+            unpublish_from_filebase(&database, &destination, &transport, &mut page)
+                .await
+                .is_err()
+        );
+        let mut page = database.note_publication(&page.note_id).unwrap().unwrap();
+        assert!(page.filebase_pins.is_empty());
+        unpublish_from_filebase(&database, &destination, &transport, &mut page)
+            .await
+            .unwrap();
+        let state = server.faults();
+        assert!(state.ipns_keys.is_empty());
+        assert!(!state.pins.contains_key(&updated));
+        assert_ne!(state.ipns_records[&name], format!("/ipfs/{updated}"));
+        assert_eq!(state.pins.len(), 1); // Only the content-free tombstone.
+    }
+
     fn destination() -> Destination {
-        Destination {
+        Destination::S3(S3Destination {
             storage: S3Config {
                 endpoint: "https://objects.example.com".into(),
                 region: "auto".into(),
@@ -405,7 +736,7 @@ mod tests {
                 label: None,
             },
             public_base_url: "https://notes.example.org/shared/".into(),
-        }
+        })
     }
 
     fn request(note: &Note) -> PublishRequest {
@@ -422,9 +753,9 @@ mod tests {
     fn publishing_uses_separate_https_addresses_and_refuses_sync_folders() {
         let mut settings = destination();
         settings.validate().unwrap();
-        assert_eq!(settings.storage.prefix, "notes");
+        assert!(matches!(&settings, Destination::S3(value) if value.storage.prefix == "notes"));
         assert_eq!(
-            settings.page_url(Uuid::nil()),
+            settings.reserved_url(Uuid::nil()),
             "https://notes.example.org/shared/00000000-0000-0000-0000-000000000000.html"
         );
         for url in [
@@ -434,7 +765,9 @@ mod tests {
             "https://notes.example.org/#section",
         ] {
             let mut settings = destination();
-            settings.public_base_url = url.into();
+            if let Destination::S3(config) = &mut settings {
+                config.public_base_url = url.into();
+            }
             assert!(settings.validate().is_err(), "{url}");
         }
         for prefix in [
@@ -444,11 +777,15 @@ mod tests {
             "threestrands-sync/nested",
         ] {
             let mut settings = destination();
-            settings.storage.prefix = prefix.into();
+            if let Destination::S3(config) = &mut settings {
+                config.storage.prefix = prefix.into();
+            }
             assert!(settings.validate().is_err(), "{prefix}");
         }
         let mut settings = destination();
-        settings.storage.endpoint = "http://localhost:12345".into();
+        if let Destination::S3(config) = &mut settings {
+            config.storage.endpoint = "http://localhost:12345".into();
+        }
         assert!(settings.validate().is_err());
     }
 
@@ -519,7 +856,9 @@ mod tests {
         database
             .store_note_publishing_destination(&request.destination, "unused-test-credential")
             .unwrap();
-        request.destination.public_base_url = "https://other.example.org".into();
+        if let Destination::S3(config) = &mut request.destination {
+            config.public_base_url = "https://other.example.org".into();
+        }
         assert!(prepare_upload(&database, &request)
             .err()
             .unwrap()
@@ -544,9 +883,10 @@ mod tests {
         let mut publication = Publication {
             note_id: note.id.clone(),
             page_id: page_id.to_string(),
-            url: destination.page_url(page_id),
+            url: destination.reserved_url(page_id),
             title: note.title,
             published_at: None,
+            filebase_pins: Vec::new(),
         };
         database.reserve_note_publication(&publication).unwrap();
         assert!(database.note_publications().unwrap()[0]

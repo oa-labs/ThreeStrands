@@ -62,6 +62,30 @@ describe("Notes settings", () => {
       expect(section.getByLabelText("Public Folder URL")).toHaveValue(fields["Public Folder URL"]);
     });
 
+    it("configures Filebase and rotates its token while a page is published", async () => {
+      const destination = { provider: "filebase" as const, publicBaseUrl: "https://ipfs.filebase.io" };
+      const page = { title: "Shareable recipe", noteId: "recipe", url: "https://ipfs.filebase.io/ipns/test/index.html", publishedAt: "2030-01-01" };
+      vi.spyOn(notePublishingClient, "available").mockReturnValue(true);
+      vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: null, publications: [] });
+      const save = vi.spyOn(notePublishingClient, "saveDestination").mockResolvedValue({ destination, publications: [page] });
+      render(<SettingsHarness initialSection="notes" />);
+      const section = within(await screen.findByRole("region", { name: "Note publishing" }));
+      fireEvent.click(await section.findByRole("button", { name: "Set Up Publishing" }));
+      fireEvent.change(section.getByLabelText("Publishing Provider"), { target: { value: "filebase" } });
+      expect(section.getByLabelText("Public IPFS Gateway")).toHaveValue(destination.publicBaseUrl);
+      expect(section.queryByLabelText("S3 Endpoint URL")).not.toBeInTheDocument();
+      fireEvent.change(section.getByLabelText("Filebase Bucket Token"), { target: { value: "fixture-token" } });
+      fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
+      fireEvent.click(await section.findByRole("button", { name: "Update Filebase Token" }));
+      expect(save).toHaveBeenCalledWith(destination, { token: "fixture-token" });
+      expect(section.queryByLabelText("Publishing Provider")).not.toBeInTheDocument();
+      expect(section.getByLabelText("Filebase Bucket Token")).toHaveValue("");
+      fireEvent.change(section.getByLabelText("Filebase Bucket Token"), { target: { value: "replacement-token" } });
+      fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
+      await section.findByRole("button", { name: "Update Filebase Token" });
+      expect(save).toHaveBeenLastCalledWith(destination, { token: "replacement-token" });
+    });
+
     it("lets the user unpublish a managed page from settings", async () => {
       vi.spyOn(notePublishingClient, "available").mockReturnValue(true);
       vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: {
