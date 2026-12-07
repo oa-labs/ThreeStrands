@@ -126,19 +126,18 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
 }) {
   const [target, setTarget] = useState<NoteTarget>(() => readLastNoteTarget() ?? todayTarget());
   const [initialSearch] = useState(readNotesSearchState);
-  const [listView, setListView] = useState<NotesListView>(initialSearch.listView);
+  const [selectedView, setListView] = useState<NotesListView>(initialSearch.listView);
   const [includeTrash, setIncludeTrash] = useState(initialSearch.includeTrash);
   const [searchOpen, setSearchOpen] = useState(Boolean(initialSearch.query.trim()));
   const [recent, setRecent] = useState<NoteSummary[]>([]);
   const [starred, setStarred] = useState<NoteSummary[]>([]);
   const starredIds = useMemo(() => new Set(starred.map((note) => note.id)), [starred]);
-  const showStarred = starred.length > 0 || listView === "starred";
-  const noteTabs = [
-    { view: "notes", label: "All Notes" },
-    ...(showStarred ? [{ view: "starred" as const, label: "Starred" }] : []),
-    { view: "published", label: "Published" },
-  ] satisfies { view: NotesListView; label: string }[];
-  const [published, setPublished] = useState<NoteSummary[] | null>(null);
+  const [published, setPublished] = useState<NoteSummary[]>([]);
+  const noteTabs: { view: NotesListView; label: string }[] = [{ view: "notes", label: "All Notes" }];
+  if (starred.length) noteTabs.push({ view: "starred", label: "Starred" });
+  if (published.length) noteTabs.push({ view: "published", label: "Published" });
+  const listView = selectedView === "trash" || noteTabs.some(({ view }) => view === selectedView) ? selectedView : "notes";
+  const canCycleViews = listView !== "trash" && noteTabs.length > 1;
   const [publishedError, setPublishedError] = useState<string | null>(null);
   const [trashed, setTrashed] = useState<NoteSummary[]>([]);
   const [listError, setListError] = useState<string | null>(null);
@@ -151,7 +150,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const searchStateRef = useRef({ query, scope });
   searchStateRef.current = { query, scope };
   const searchVersion = useRef(0);
-  useEffect(() => { writeNotesSearchState({ query, listView, includeTrash }); }, [query, listView, includeTrash]);
+  useEffect(() => { writeNotesSearchState({ query, listView: selectedView, includeTrash }); }, [query, selectedView, includeTrash]);
   const [creating, setCreating] = useState(false);
   const [publishing, setPublishing] = useState<PublishingPreview | null>(null);
   const [cleanup, setCleanup] = useState<{ key: string; source: string } | null>(null);
@@ -208,7 +207,10 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const loadStarred = useCallback(() => {
     const version = ++starLoadVersion.current;
     return mailClient.listStarredNotes(RECENT_LIMIT).then((notes) => {
-      if (version === starLoadVersion.current) setStarred(notes);
+      if (version === starLoadVersion.current) {
+        setStarred(notes);
+        if (!notes.length) setListView((current) => current === "starred" ? "notes" : current);
+      }
       return true;
     }, (reason) => { setListError(errorMessage(reason)); return false; });
   }, []);
@@ -218,6 +220,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     return mailClient.listPublishedNotes(RECENT_LIMIT).then((notes) => {
       if (version === publicationLoadVersion.current) {
         setPublished(notes);
+        if (!notes.length) setListView((current) => current === "published" ? "notes" : current);
         setPublishedError(null);
       }
       return true;
@@ -385,7 +388,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     : listView === "trash"
       ? trashed.map((note): Row => ({ key: note.id, target: summaryTarget(note), title: noteLabel(note), detail: note.preview || "No text", date: note.trashedAt ?? note.updatedAt }))
       : listView === "starred" || listView === "published"
-        ? (listView === "starred" ? starred : published ?? []).map((note): Row => ({
+        ? (listView === "starred" ? starred : published).map((note): Row => ({
           key: note.id, target: summaryTarget(note), title: noteLabel(note), detail: note.preview || "No text yet",
           date: note.updatedAt, starred: note.starred,
         }))
@@ -593,7 +596,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     "notes.new": () => setCreating(true),
     "notes.search": openSearch,
     "notes.star": () => { if (editor.note && !inTrash && !readOnly) void toggleStar(editor.note.id); },
-    ...(listView !== "trash" ? { "notes.nextView": () => cycleList(1), "notes.previousView": () => cycleList(-1) } : {}),
+    ...(canCycleViews ? { "notes.nextView": () => cycleList(1), "notes.previousView": () => cycleList(-1) } : {}),
     "notes.trash": () => void moveToTrash(),
     "notes.link": () => { if (!readOnly) setLinkPicker(true); },
     "notes.pageDown": () => pageNote(1),
@@ -696,7 +699,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
           </label>
         </div> : null}
         {listError ? <p className="form-error" role="alert">{listError}</p> : null}
-        {listView === "published" && publishedError ? <p className="form-error" role="alert">{publishedError}</p> : null}
+        {publishedError ? <p className="form-error" role="alert">{publishedError}</p> : null}
         {listView === "trash" && !hits ? <h2 className="eyebrow notes-list-heading">Trash</h2> : null}
         <div className="notes-list" role="list" aria-label={hits ? "Matching notes" : listView === "trash" ? "Trash" : listView === "starred" ? "Starred notes" : listView === "published" ? "Published notes" : "Notes"}>
           {list.map((row) => <div key={row.key} role="listitem" className={`notes-list-item${row.key === selectedKey ? " selected" : ""}`}>
@@ -726,8 +729,6 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         </div>
         {hits && searchCurrent && !hits.length ? <p className="context-status">No notes match “{query.trim()}”.</p> : null}
         {!hits && listView === "trash" && !trashed.length ? <p className="context-status">Trash is empty.</p> : null}
-        {!hits && listView === "starred" && !starred.length ? <p className="context-status">No starred notes.</p> : null}
-        {!hits && listView === "published" && published?.length === 0 && !publishedError ? <p className="context-status">No published notes.</p> : null}
         <div className="notes-list-footer">
           {listView !== "trash"
             ? <button type="button" className="btn btn-sm" onClick={() => { setListView("trash"); loadTrash(); }}>
