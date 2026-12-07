@@ -610,14 +610,18 @@ export function ConnectorList({
       {transports.length === 0 ? (
         <ConnectorPicker operation={operation} refresh={refresh} />
       ) : adding ? (
-        <>
-          <p className="settings-hint">
-            Adding a second connector keeps your devices syncing if one provider is down. Existing changes are copied to
-            it automatically.
-          </p>
-          <ConnectorPicker operation={operation} refresh={refresh} onDone={() => setAdding(false)} />
-          <button type="button" className="btn" disabled={operation.busy} onClick={() => setAdding(false)}>Cancel</button>
-        </>
+        <div className="sync-connector-setup" role="group" aria-label="Add another connector">
+          <div className="sync-connector-setup-body">
+            <p className="settings-hint">
+              Adding a second connector keeps your devices syncing if one provider is down. Existing changes are copied to
+              it automatically.
+            </p>
+            <ConnectorPicker operation={operation} refresh={refresh} onDone={() => setAdding(false)} />
+          </div>
+          <div className="sync-connector-setup-footer">
+            <button type="button" className="btn" disabled={operation.busy} onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </div>
       ) : (
         <button type="button" className="btn" disabled={operation.busy} onClick={() => setAdding(true)}>Add another connector</button>
       )}
