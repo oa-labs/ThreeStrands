@@ -185,14 +185,18 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
       const note = notes.get(request.noteId);
       if (!note || note.trashed || note.updatedAt !== request.expected) throw new Error("This note changed after it was added to. Open Note to remove the addition.");
       const restored = edit(note, note.title, request.previousBody);
-      return request.createdNote ? setTrashed(restored.id, true) : structuredClone(restored);
+      return request.moveToTrash ? setTrashed(restored.id, true) : structuredClone(restored);
     },
-    async addMeetingToDailyNote(date, expected, entry) {
+    async addMeetingToDailyNote(date, entry) {
+      if (!DATE.test(date)) throw new Error("Invalid date");
       const id = `daily:${date}`, note = notes.get(id);
-      if ((note?.updatedAt ?? null) !== expected || note?.trashed) throw new Error("That day's note changed. Open it before adding this meeting.");
+      const restoredDailyNote = Boolean(note?.trashed);
       const title = entry.linkNote ? meetingNoteTitle(entry.name) : null;
       const line = meetingLine(entry, title), previousBody = note?.body ?? "";
-      if (document(note ?? { body: "" } as Note).links.some((link) => noteReferenceKey(link.reference) === noteReferenceKey(entry.event))) return { note: structuredClone(note!), added: false, previousBody, meetingNote: null, createdMeetingNote: false };
+      if (note && document(note).links.some((link) => noteReferenceKey(link.reference) === noteReferenceKey(entry.event))) {
+        const current = restoredDailyNote ? setTrashed(id, false) : structuredClone(note);
+        return { note: current, added: false, previousBody, restoredDailyNote, meetingNote: null, createdMeetingNote: false };
+      }
       const body = insertMeetingLine(previousBody, line);
       if (body === null) throw new Error("That day's note has a code block that never closes where the meeting would go. Open it before adding this meeting.");
       let meetingNote: Note | null = null, createdMeetingNote = false;
@@ -201,12 +205,13 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
         if (!meetingNote) {
           const time = now();
           meetingNote = { id: `demo-note-${crypto.randomUUID()}`, title: noteTitle(title), body: "", dailyDate: null, createdAt: time, updatedAt: time, trashed: false, trashedAt: null };
-          notes.set(meetingNote.id, meetingNote); createdMeetingNote = true;
+          createdMeetingNote = true;
         }
       }
-      const next = note ? edit(note, note.title, body) : { id, title: date, body: normalize(id, body), dailyDate: date, createdAt: now(), updatedAt: now(), trashed: false, trashedAt: null };
+      const next = note ? edit({ ...note, trashed: false, trashedAt: null }, note.title, body) : { id, title: date, body: normalize(id, body), dailyDate: date, createdAt: now(), updatedAt: now(), trashed: false, trashedAt: null };
       notes.set(id, next);
-      return { note: structuredClone(next), added: true, previousBody, meetingNote: meetingNote && structuredClone(meetingNote), createdMeetingNote };
+      if (createdMeetingNote && meetingNote) notes.set(meetingNote.id, meetingNote);
+      return { note: structuredClone(next), added: true, previousBody, restoredDailyNote, meetingNote: meetingNote && structuredClone(meetingNote), createdMeetingNote };
     },
     /** Mirrors `list_notes_done_between` in `src-tauri/src/db/notes.rs`. */
     async listNotesDoneBetween(start, end, limit) {

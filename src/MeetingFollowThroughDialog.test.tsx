@@ -119,12 +119,12 @@ describe("MeetingFollowThroughDialog", () => {
   it("defaults to creating a backlinked meeting note when no note exists yet, and also keeps Add Note", async () => {
     const meetingNote = { id: "n-created", title: "Sync", body: "", dailyDate: null, createdAt: "", updatedAt: "m1", trashed: false, trashedAt: null };
     const dailyNote = { id: "daily:2026-11-16", title: "2026-11-16", body: "", dailyDate: "2026-11-16", createdAt: "", updatedAt: "d1", trashed: false, trashedAt: null };
-    vi.spyOn(mailClient, "getDailyNote").mockResolvedValue(null);
     const addMeeting = vi.spyOn(mailClient, "addMeetingToDailyNote").mockResolvedValue({
       note: dailyNote,
       added: true,
       previousBody: "",
       meetingNote,
+      restoredDailyNote: false,
       createdMeetingNote: true,
     });
     const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
@@ -136,7 +136,7 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
 
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    expect(addMeeting).toHaveBeenCalledWith("2026-11-16", null, expect.objectContaining({ linkNote: true, name: "Sync" }));
+    expect(addMeeting).toHaveBeenCalledWith("2026-11-16", expect.objectContaining({ linkNote: true, name: "Sync" }));
     expect(save).toHaveBeenCalledWith(reference, { noteId: "n-created" }, "m1", expect.any(String), expect.objectContaining({ summary: "Aligned on scope." }));
     cleanup();
 
@@ -146,6 +146,27 @@ describe("MeetingFollowThroughDialog", () => {
     expect(manual.onAddNote).toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     expect(onAddNote).not.toHaveBeenCalled();
+  });
+
+  it("returns a restored daily note to Trash after undoing follow-through saved there", async () => {
+    const dailyNote = { ...saved("operation").note, body: "Earlier text\n\n## Meetings\n\n- Sync\n", updatedAt: "restored" };
+    vi.spyOn(mailClient, "addMeetingToDailyNote").mockResolvedValue({
+      note: dailyNote, added: true, previousBody: "Earlier text\n", restoredDailyNote: true, meetingNote: null, createdMeetingNote: false,
+    });
+    vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
+    vi.spyOn(mailClient, "undoMeetingFollowThrough").mockResolvedValue({ note: { ...dailyNote, updatedAt: "undone" } });
+    const undo = vi.spyOn(mailClient, "undoAddToNote").mockResolvedValue({ ...dailyNote, trashed: true });
+
+    const { dialog, onSaved } = renderReview({ context: context({ thisMeeting: section([]) }) });
+    fireEvent.change(dialog.getByRole("combobox", { name: "Save To" }), { target: { value: "dailyNote" } });
+    fireEvent.change(dialog.getByRole("textbox", { name: "Summary" }), { target: { value: "Aligned on scope." } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    await onSaved.mock.calls[0]![0].undo();
+    expect(undo).toHaveBeenCalledExactlyOnceWith({
+      noteId: dailyNote.id, expected: "undone", previousBody: "Earlier text\n", moveToTrash: true, attachments: [],
+    });
   });
 
   const recSettings = (overrides: Partial<RecordingSettings> = {}): RecordingSettings => ({

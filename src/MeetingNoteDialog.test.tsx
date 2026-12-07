@@ -59,12 +59,12 @@ describe("MeetingNoteDialog", () => {
   });
 
   it("removes an attendee, keeps the dialog open with the reason when adding is refused, and offers the note", async () => {
-    const onSubmit = vi.fn(async () => { throw new Error("That day's note changed. Open it before adding this meeting."); });
+    const onSubmit = vi.fn(async () => { throw new Error("Resolve that day's note conflict before adding this meeting."); });
     const { dialog, onOpenNote } = renderDialog(onSubmit);
     await dialog.findByText("Pete B");
     fireEvent.click(dialog.getByRole("button", { name: /Remove mike@example\.com/ }));
     fireEvent.click(dialog.getByRole("button", { name: "Add to Daily Note" }));
-    expect(await dialog.findByRole("alert")).toHaveTextContent("That day's note changed.");
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Resolve that day's note conflict");
     expect(onSubmit).toHaveBeenCalledWith("2026-11-12", expect.objectContaining({ attendees: [expect.objectContaining({ label: "Pete B" })] }));
     expect(dialog.getByRole("button", { name: "Add to Daily Note" })).toBeEnabled();
     fireEvent.click(dialog.getByRole("button", { name: "Open Note" }));

@@ -246,7 +246,7 @@ fn files_are_copied_into_the_note_and_undo_takes_back_text_and_files() {
         note_id: note.id.clone(),
         expected: added.note.updated_at.clone(),
         previous_body: added.previous_body.clone(),
-        created_note: false,
+        move_to_trash: false,
         attachments: added.attachments.iter().map(|a| a.id.clone()).collect(),
     };
     db.update_note(&note.id, "Prep", &format!("{body}more\n"))
@@ -333,7 +333,7 @@ fn a_new_note_is_created_with_the_addition_and_undo_trashes_it() {
             note_id: added.note.id.clone(),
             expected: added.note.updated_at.clone(),
             previous_body: String::new(),
-            created_note: true,
+            move_to_trash: true,
             attachments: Vec::new(),
         })
         .unwrap();
@@ -397,7 +397,7 @@ fn a_draft_and_its_attachment_survive_source_deletion_and_can_be_undone() {
             note_id: added.note.id,
             expected: added.note.updated_at,
             previous_body: added.previous_body,
-            created_note: added.created_note,
+            move_to_trash: added.created_note,
             attachments: vec![attachment.id.clone()],
         })
         .unwrap();

@@ -605,13 +605,11 @@ pub(crate) async fn resolve_note_contact(
 #[tauri::command]
 pub(crate) async fn add_meeting_to_daily_note(
     date: String,
-    expected: Option<String>,
     entry: crate::note_meetings::MeetingEntry,
     state: State<'_, AppState>,
 ) -> AppResult<crate::db::MeetingCapture> {
     let db = state.database.clone();
-    run_database_task(move || db.add_meeting_to_daily_note(&date, expected.as_deref(), &entry))
-        .await
+    run_database_task(move || db.add_meeting_to_daily_note(&date, &entry)).await
 }
 /// Adds a passage of a message, a link to its conversation, and copies of
 /// its files to a note, in one guarded write. The files' bytes are read and

@@ -862,9 +862,9 @@ export function App() {
     const added = await addMeetingToDailyNote(date, entry);
     setMeetingNoteEvent(null);
     const action = { label: "Open Note", run: () => openNote(added.meetingNote?.id ?? added.note.id, undefined, added.meetingNote ? undefined : noteReferenceHref(entry.event)) };
-    if (!added.added) { setNotice({ message: "Already in the note", action }); return; }
+    if (!added.changed) { setNotice({ message: "Already in the note", action }); return; }
     setNotice({
-      message: `Added to ${dailyNoteName(date)}`, action,
+      message: added.added ? `Added to ${dailyNoteName(date)}` : `Restored ${dailyNoteName(date)}`, action,
       undo: () => void added.undo().catch((e) => setNotice({ message: errorMessage(e), action })),
     });
   };

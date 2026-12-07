@@ -53,6 +53,7 @@ pub struct MeetingCapture {
     pub note: Note,
     pub added: bool,
     pub previous_body: String,
+    pub restored_daily_note: bool,
     /// The note the meeting's name links, when it links one.
     pub meeting_note: Option<Note>,
     /// Whether this action created `meeting_note`, so Undo may remove it.
@@ -66,8 +67,7 @@ pub(super) struct DailyInsertMessages {
     pub(super) fence: &'static str,
 }
 
-/// A daily note checked for adding to: still the version the action began
-/// from, not in Trash, and without a body conflict.
+/// A note and its parsed body, ready for an insertion.
 pub(super) struct DailyInsertStart {
     pub(super) note: Option<Note>,
     pub(super) previous_body: String,
@@ -98,12 +98,21 @@ pub(super) fn begin_note_insert(
     if !super::notes::is_current(note.as_ref(), expected) {
         return Err(DatabaseError::invalid(messages.changed));
     }
+    parse_note_for_insert(tx, id, note, messages.conflict)
+}
+
+fn parse_note_for_insert(
+    tx: &Transaction<'_>,
+    id: &str,
+    note: Option<Note>,
+    conflict_message: &'static str,
+) -> DbResult<DailyInsertStart> {
     let conflicted: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM sync_values WHERE entity_type='note' AND entity_id=?1 GROUP BY field HAVING count(DISTINCT value)>1)",
         [id], |r| r.get(0),
     )?;
     if conflicted {
-        return Err(DatabaseError::invalid(messages.conflict));
+        return Err(DatabaseError::invalid(conflict_message));
     }
     let previous_body = note.as_ref().map(|n| n.body.clone()).unwrap_or_default();
     let parsed = note_entities::parse(id, &previous_body).map_err(DatabaseError::invalid)?;
@@ -405,22 +414,19 @@ impl Database {
             .get_contact_profile(&derived)?
             .map(|profile| profile.id))
     }
-    /// Writes the meeting's line into the `## Meetings` section of `date`'s
-    /// daily note and, when the name links a note, creates that note if no
-    /// note outside Trash has its title. Adds nothing when the note already
-    /// links this event occurrence. All in one transaction: a refusal writes
-    /// neither note.
+    /// Adds the occurrence to the latest saved daily note. A daily note in
+    /// Trash is restored in the same transaction as the meeting and its link.
     pub fn add_meeting_to_daily_note(
         &self,
         date: &str,
-        expected: Option<&str>,
         entry: &MeetingEntry,
     ) -> DbResult<MeetingCapture> {
-        const MESSAGES: DailyInsertMessages = DailyInsertMessages {
-            changed: "That day's note changed. Open it before adding this meeting.",
-            conflict: "Resolve that day's note conflict before adding this meeting.",
-            fence: "That day's note has a code block that never closes where the meeting would go. Open it before adding this meeting.",
-        };
+        if !crate::notes::is_daily_date(date) {
+            return Err(DatabaseError::invalid("Invalid date"));
+        }
+        let id = crate::notes::daily_note_id(date);
+        const CONFLICT: &str = "Resolve that day's note conflict before adding this meeting.";
+        const FENCE: &str = "That day's note has a code block that never closes where the meeting would go. Open it before adding this meeting.";
         let title = entry
             .link_note
             .then(|| note_meetings::meeting_note_title(&entry.name));
@@ -428,13 +434,20 @@ impl Database {
             note_meetings::meeting_line(entry, title.as_deref()).map_err(DatabaseError::invalid)?;
         let event = entry.event.target().map_err(DatabaseError::invalid)?;
         self.with_transaction(|tx| {
-            let start = begin_daily_insert(tx, date, expected, &MESSAGES)?;
+            let current = super::notes::get(tx, &id)?;
+            let start = parse_note_for_insert(tx, &id, current, CONFLICT)?;
             let linked = start.parsed.links.iter().any(|link| link.reference.kind == "event" && link.reference.target().ok().as_ref() == Some(&event));
-            if linked {
-                return Ok(MeetingCapture { note: start.note.unwrap(), added: false, previous_body: start.previous_body, meeting_note: None, created_meeting_note: false });
+            let restored_daily_note = start.note.as_ref().is_some_and(|note| note.trashed);
+            if let Some(note) = start.note.filter(|_| linked) {
+                let note = if restored_daily_note {
+                    super::notes::set_trashed(tx, &id, false)?
+                } else {
+                    note
+                };
+                return Ok(MeetingCapture { note, added: false, previous_body: start.previous_body, restored_daily_note, meeting_note: None, created_meeting_note: false });
             }
             let body = note_meetings::insert_meeting_line(&start.previous_body, &line)
-                .map_err(|_| DatabaseError::invalid(MESSAGES.fence))?;
+                .map_err(|_| DatabaseError::invalid(FENCE))?;
             let (meeting_note, created_meeting_note) = match &title {
                 None => (None, false),
                 Some(title) => {
@@ -465,8 +478,11 @@ impl Database {
                     }
                 }
             };
+            if restored_daily_note {
+                super::notes::set_trashed(tx, &id, false)?;
+            }
             let saved = super::notes::save_daily_in(tx, date, &body)?.ok_or(DatabaseError::NotFound("Note"))?;
-            Ok(MeetingCapture { note: saved, added: true, previous_body: start.previous_body, meeting_note, created_meeting_note })
+            Ok(MeetingCapture { note: saved, added: true, previous_body: start.previous_body, restored_daily_note, meeting_note, created_meeting_note })
         })
     }
 }
@@ -490,7 +506,7 @@ impl Database {
     /// `date`'s daily note, writing that line first when the note has none.
     /// When the line already holds a prep task, writes nothing and returns
     /// it, so repeating the action, or retrying after a lost response, adds
-    /// no second task. One version-checked transaction, as Add Note.
+    /// no second task. One version-checked transaction.
     pub fn reserve_meeting_prep(
         &self,
         date: &str,

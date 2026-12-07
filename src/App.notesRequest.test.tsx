@@ -175,7 +175,7 @@ it.each(["Today", "Calendar"])("opens the backlinked meeting note from the %s ag
     start: start.toISOString(), end: new Date(start.getTime() + 30 * 60_000).toISOString() };
   const day = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")}`;
   const daily = await mailClient.getDailyNote(day);
-  const capture = await mailClient.addMeetingToDailyNote(day, daily?.updatedAt ?? null, {
+  const capture = await mailClient.addMeetingToDailyNote(day, {
     event: { version: 1, kind: "event", id: meeting.id, account: meeting.accountId, calendar: meeting.calendarId },
     time: "10:00 am", attendees: [], name: meeting.title, linkNote: true,
   });
@@ -196,27 +196,50 @@ it.each(["Today", "Calendar"])("opens the backlinked meeting note from the %s ag
   }
 });
 
-it("adds a backlinked meeting from the Notes agenda and opens its dedicated note from the confirmation", async () => {
+it("restores a trashed daily note from Add Note and opens the backlinked meeting note", async () => {
   localStorage.clear();
   clearScheduleCache();
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
   const meeting = { id: "notes-rail-meeting", accountId: "calendar@example.com", calendarId: "primary", title: "Rail sync", allDay: false,
     start: start.toISOString(), end: new Date(start.getTime() + 30 * 60_000).toISOString() };
+  const day = dateInputValue(start);
+  const original = await mailClient.getDailyNote(day);
+  const previous = await mailClient.saveDailyNote(day, "Earlier journal entry\n", original?.updatedAt ?? null);
+  await mailClient.trashNote(previous.note!.id);
   mockConnectedCalendar()
   vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }]);
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [meeting], errors: [] });
-  render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Notes (4)" }));
-  const agenda = within(await screen.findByRole("region", { name: "Agenda" }));
-  fireEvent.click(await agenda.findByRole("button", { name: "Add Note for Rail sync" }));
-  const dialog = within(await screen.findByRole("dialog", { name: "Add Note" }));
-  fireEvent.click(dialog.getByRole("checkbox", { name: "Create backlinked note" }));
-  fireEvent.click(dialog.getByRole("button", { name: "Add to Daily Note" }));
-  expect(await screen.findByText("Added to today's note")).toBeInTheDocument();
-  await waitFor(() => expect((screen.getByRole("textbox", { name: "Note text" }) as HTMLTextAreaElement).value).toMatch(/^## Meetings\n\n- \[.+\) for \[\[Rail sync\]\]\n$/));
-  fireEvent.click(screen.getByRole("button", { name: "Open Note" }));
-  await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Rail sync"));
+  try {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Notes (4)" }));
+    const agenda = within(await screen.findByRole("region", { name: "Agenda" }));
+    fireEvent.click(await agenda.findByRole("button", { name: "Add Note for Rail sync" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Add Note" }));
+    fireEvent.change(dialog.getByRole("textbox", { name: "Meeting name" }), { target: { value: "Rail design review" } });
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Create backlinked note" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Add to Daily Note" }));
+    expect(await screen.findByText("Added to today's note")).toBeInTheDocument();
+    const restored = await mailClient.getDailyNote(day);
+    expect(restored).toMatchObject({ id: previous.note!.id, trashed: false });
+    expect(restored!.body).toContain("Earlier journal entry");
+    expect(restored!.body).toContain("for [[Rail design review]]");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(restored!.body));
+    fireEvent.click(screen.getByRole("button", { name: "Open Note" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Rail design review"));
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(async () => expect(await mailClient.getDailyNote(day)).toMatchObject({
+      id: previous.note!.id, body: previous.note!.body, trashed: true,
+    }));
+    await waitFor(async () => expect(await mailClient.findNoteByTitle("Rail design review")).toBeNull());
+  } finally {
+    cleanup();
+    const current = await mailClient.restoreNote(previous.note!.id);
+    await mailClient.saveDailyNote(day, original?.body ?? "", current.updatedAt);
+    if (original?.trashed) await mailClient.trashNote(current.id);
+    const linked = await mailClient.findNoteByTitle("Rail design review");
+    if (linked) await mailClient.trashNote(linked.id);
+  }
 });
 
 it("hides and shows the Notes side panel with a backslash", async () => {

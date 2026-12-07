@@ -389,19 +389,14 @@ export function MeetingFollowThroughDialog({
         const created = await addMeetingToDailyNote(eventDay, entry);
         const target = newNoteMode === "newLinkedNote" ? (created.meetingNote ?? created.note) : created.note;
         try {
-          const inner = await saveFollowThrough(reference, { noteId: target.id, dailyDate: target.dailyDate, revision: target.updatedAt }, record.operationId, accepted);
-          saved = {
-            ...inner,
-            async undo() {
-              await inner.undo();
-              if (created.added) {
-                const afterUndo = await mailClient.getNote(target.id);
-                await created.undo({ meetingNoteVersion: afterUndo?.updatedAt });
-              }
-            },
-          };
+          saved = await saveFollowThrough(reference, { noteId: target.id, dailyDate: target.dailyDate, revision: target.updatedAt }, record.operationId, accepted, async (note) => {
+            await created.undo({
+              meetingNoteVersion: note.id === created.meetingNote?.id ? note.updatedAt : undefined,
+              dailyNoteVersion: note.id === created.note.id && note.body === created.note.body ? note.updatedAt : undefined,
+            });
+          });
         } catch (saveReason) {
-          if (created.added) {
+          if (created.changed) {
             try {
               await created.undo();
             } catch (rollbackFailure) {

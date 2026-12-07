@@ -633,7 +633,7 @@ export interface MailClient extends CorrespondenceClient {
   /** Takes an addition back while its note is as the addition left it. */
   undoAddToNote(request: UndoAddToNote): Promise<Note>;
   /** Writes a meeting's line into `date`'s daily note, if that note is still at `expected`. */
-  addMeetingToDailyNote(date: string, expected: string | null, entry: MeetingEntry): Promise<MeetingCapture>;
+  addMeetingToDailyNote(date: string, entry: MeetingEntry): Promise<MeetingCapture>;
   listRecentNotes(limit: number): Promise<NoteSummary[]>;
   listStarredNotes(limit: number): Promise<NoteSummary[]>;
   setNoteStarred(id: string, starred: boolean): Promise<Note>;
@@ -1062,7 +1062,7 @@ export const tauriClient: MailClient = {
   resolveNoteContact: (reference) => read("resolve_note_contact", { reference }),
   addToNote: (request) => complete("add_to_note", { request }),
   undoAddToNote: (request) => complete("undo_add_to_note", { request }),
-  addMeetingToDailyNote: (date, expected, entry) => complete("add_meeting_to_daily_note", { date, expected, entry }),
+  addMeetingToDailyNote: (date, entry) => complete("add_meeting_to_daily_note", { date, entry }),
   listRecentNotes: (limit) => read("list_recent_notes", { limit }),
   listStarredNotes: (limit) => read("list_starred_notes", { limit }),
   setNoteStarred: (id, starred) => complete("set_note_starred", { id, starred }),

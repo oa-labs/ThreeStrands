@@ -28,7 +28,7 @@ export type AddToNoteRequest = {
   files: string[];
 };
 export type NoteAddition = { note: Note; added: boolean; previousBody: string; createdNote: boolean; attachments: NoteAttachment[] };
-export type UndoAddToNote = { noteId: string; expected: string; previousBody: string; createdNote: boolean; attachments: string[] };
+export type UndoAddToNote = { noteId: string; expected: string; previousBody: string; moveToTrash: boolean; attachments: string[] };
 export type { NoteBacklink };
 export const MAX_NOTE_REFERENCE_BYTES = 2048;
 export const MAX_NOTE_TASKS = 500;

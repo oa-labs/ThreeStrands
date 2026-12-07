@@ -3,7 +3,7 @@ import { errorMessage } from "./errors";
 import { notesChanged, prepareNoteMutation } from "./noteMutations";
 import { noteTargetKey } from "./noteDrafts";
 import type { AddToNoteRequest, AddToNoteTarget } from "./noteEntities";
-import type { ScheduleEvent } from "./domain";
+import type { Note, ScheduleEvent } from "./domain";
 import { meetingDate, meetingEventReference, primaryMeetingNote } from "./meetingNoteEntry";
 import { noteReferenceHref } from "./noteEntities";
 import type { MeetingEntry } from "./noteMeetings";
@@ -44,13 +44,13 @@ export async function addToNote(input: Omit<AddToNoteRequest, "target" | "expect
     return { ...added, async undo() {
       if (added.added) {
         await prepareNoteMutation(added.note.id);
-        const restored = await mailClient.undoAddToNote({ noteId: added.note.id, expected: added.note.updatedAt, previousBody: added.previousBody, createdNote: added.createdNote, attachments: added.attachments.map((file) => file.id) });
+        const restored = await mailClient.undoAddToNote({ noteId: added.note.id, expected: added.note.updatedAt, previousBody: added.previousBody, moveToTrash: added.createdNote, attachments: added.attachments.map((file) => file.id) });
         await notesChanged(added.note.id);
         await parent?.undo({ meetingNoteVersion: restored.updatedAt });
       }
     } };
   } catch (reason) {
-    if (meeting?.added) {
+    if (meeting?.changed) {
       try {
         await meeting.undo();
       } catch (rollbackFailure) {
@@ -70,17 +70,22 @@ export async function addToNote(input: Omit<AddToNoteRequest, "target" | "expect
 export async function addMeetingToDailyNote(date: string, entry: MeetingEntry) {
   const id = noteTargetKey({ kind: "daily", date });
   await prepareNoteMutation(id);
-  const current = await mailClient.getDailyNote(date);
-  const captured = await mailClient.addMeetingToDailyNote(date, current?.updatedAt ?? null, entry);
-  if (captured.added) {
+  const captured = await mailClient.addMeetingToDailyNote(date, entry);
+  const changed = captured.added || captured.restoredDailyNote;
+  if (changed) {
     await notesChanged(id);
     if (captured.createdMeetingNote && captured.meetingNote) await notesChanged(captured.meetingNote.id);
   }
-  return { ...captured, async undo(options?: { meetingNoteVersion?: string }) {
-    if (!captured.added) return;
+  return { ...captured, changed, async undo(options?: { meetingNoteVersion?: string; dailyNoteVersion?: string }) {
+    if (!changed) return;
     await prepareNoteMutation(id);
-    const result = await mailClient.saveDailyNote(date, captured.previousBody, captured.note.updatedAt);
-    if (!result.saved) throw new Error("That day's note changed after the meeting was added. Open Note to remove it.");
+    const expected = options?.dailyNoteVersion ?? captured.note.updatedAt;
+    if (captured.restoredDailyNote) {
+      await mailClient.undoAddToNote({ noteId: id, expected, previousBody: captured.previousBody, moveToTrash: true, attachments: [] });
+    } else {
+      const result = await mailClient.saveDailyNote(date, captured.previousBody, expected);
+      if (!result.saved) throw new Error("That day's note changed after the meeting was added. Open Note to remove it.");
+    }
     await notesChanged(id);
     const created = captured.createdMeetingNote ? captured.meetingNote : null;
     if (!created) return;
@@ -182,6 +187,7 @@ export async function saveFollowThrough(
   destination: { noteId: string; dailyDate: string | null; revision: string },
   operationId: string,
   accepted: import("./domain").AcceptedFollowThrough,
+  afterUndo?: (note: Note) => Promise<void>,
 ) {
   const key = destination.dailyDate ? noteTargetKey({ kind: "daily", date: destination.dailyDate }) : destination.noteId;
   const prepared = await prepareNoteMutation(key);
@@ -190,8 +196,9 @@ export async function saveFollowThrough(
   await notesChanged(key);
   return { ...saved, async undo() {
     await prepareNoteMutation(key);
-    await mailClient.undoMeetingFollowThrough(operationId);
+    const result = await mailClient.undoMeetingFollowThrough(operationId);
     await notesChanged(key);
+    await afterUndo?.(result.note);
   } };
 }
 
@@ -265,7 +272,7 @@ export function planningMeetingNote(event: ScheduleEvent, ownAddresses: readonly
     const existing = primaryMeetingNote(await mailClient.noteBacklinks(reference));
     if (existing) return { noteId: existing.noteId, href };
     const captured = await addMeetingToDailyNote(meetingDate(event), await defaultMeetingEntry(event, ownAddresses));
-    return { noteId: captured.note.id, href, ...(captured.added ? { undo: captured.undo } : {}) };
+    return { noteId: captured.note.id, href, ...(captured.changed ? { undo: captured.undo } : {}) };
   })();
   openingMeetings.set(href, opening);
   void opening.finally(() => { openingMeetings.delete(href); }).catch(() => {});

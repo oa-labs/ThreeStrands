@@ -98,7 +98,8 @@ pub struct UndoAddToNote {
     /// The note's `updatedAt` right after the addition.
     pub expected: String,
     pub previous_body: String,
-    pub created_note: bool,
+    #[serde(alias = "createdNote")]
+    pub move_to_trash: bool,
     pub attachments: Vec<String>,
 }
 
@@ -279,7 +280,7 @@ impl Database {
 
     /// Restores the body an addition replaced and deletes the files it
     /// stored, only while the note is exactly as the addition left it. A
-    /// note the addition created goes to Trash. Refuses, changing nothing,
+    /// note the addition created or restored goes to Trash. Refuses, changing nothing,
     /// when anything edited the note since.
     pub fn undo_add_to_note(&self, request: &UndoAddToNote) -> DbResult<Note> {
         self.with_transaction(|tx| {
@@ -299,7 +300,7 @@ impl Database {
                 }
             };
             super::note_attachments::delete_attachments(tx, &restored.id, &request.attachments)?;
-            if request.created_note {
+            if request.move_to_trash {
                 return super::notes::set_trashed(tx, &restored.id, true);
             }
             Ok(restored)

@@ -22,7 +22,7 @@ describe("Add to Note", () => {
       expect(order).toEqual(["flush", "read", "write"]);
       expect(add).toHaveBeenCalledExactlyOnceWith({ target: { kind: "note", id: note.id }, expected: "before", ...request });
       await result.undo();
-      expect(undoWrite).toHaveBeenCalledExactlyOnceWith({ noteId: note.id, expected: "captured", previousBody: "Existing\n", createdNote: false, attachments: ["att"] });
+      expect(undoWrite).toHaveBeenCalledExactlyOnceWith({ noteId: note.id, expected: "captured", previousBody: "Existing\n", moveToTrash: false, attachments: ["att"] });
     } finally { stop(); }
   });
 
@@ -79,14 +79,14 @@ describe("Add to Note", () => {
     const result = await addToNote({ choice: { kind: "new", title: "Board prep" }, ...request });
     expect(add).toHaveBeenCalledWith(expect.objectContaining({ target: { kind: "new", title: "Board prep" }, expected: null }));
     await result.undo();
-    expect(undoWrite).toHaveBeenCalledWith(expect.objectContaining({ createdNote: true }));
+    expect(undoWrite).toHaveBeenCalledWith(expect.objectContaining({ moveToTrash: true }));
   });
 
   describe("for a meeting without a note", () => {
     const entry = { event: { version: 1 as const, kind: "event" as const, id: "evt", account: "you@example.com", calendar: "work" }, time: "9:30am", attendees: [], name: "Sync", linkNote: false };
     const meetingNote: Note = { ...note, id: "meeting", title: "Sync", dailyDate: null, body: "", updatedAt: "created" };
     const day: Note = { ...note, id: "daily:2026-11-12", updatedAt: "day" };
-    const meeting = { note: day, added: true, previousBody: "", meetingNote, createdMeetingNote: true };
+    const meeting = { note: day, added: true, previousBody: "", meetingNote, restoredDailyNote: false, createdMeetingNote: true };
 
     it("creates the note linked by the meeting, adds to it, and Undo takes back the addition, the line, and the empty note", async () => {
       const addMeeting = vi.spyOn(mailClient, "addMeetingToDailyNote").mockResolvedValue(meeting);
@@ -97,7 +97,7 @@ describe("Add to Note", () => {
       vi.spyOn(mailClient, "getNote").mockResolvedValue({ ...meetingNote, updatedAt: "restored" });
       const trash = vi.spyOn(mailClient, "trashNote").mockResolvedValue({ ...meetingNote, trashed: true });
       const result = await addToNote({ choice: { kind: "meeting", date: "2026-11-12", entry }, ...request });
-      expect(addMeeting).toHaveBeenCalledExactlyOnceWith("2026-11-12", null, { ...entry, linkNote: true });
+      expect(addMeeting).toHaveBeenCalledExactlyOnceWith("2026-11-12", { ...entry, linkNote: true });
       expect(add).toHaveBeenCalledWith(expect.objectContaining({ target: { kind: "note", id: "meeting" }, expected: "created" }));
       await result.undo();
       expect(save).toHaveBeenCalledExactlyOnceWith("2026-11-12", "", "day");
@@ -143,23 +143,21 @@ describe("adding a meeting to its day's note", () => {
   const entry = { event: { version: 1 as const, kind: "event" as const, id: "evt", account: "you@example.com", calendar: "work" }, time: "9:30am", attendees: [], name: "Sync", linkNote: true };
   const day: Note = { ...note, id: "daily:2026-11-12", title: "2026-11-12", dailyDate: "2026-11-12", updatedAt: "added" };
   const meetingNote: Note = { ...note, id: "meeting", title: "Sync", dailyDate: null, body: "", updatedAt: "created" };
-  const added = { note: day, added: true, previousBody: "Before\n", meetingNote, createdMeetingNote: true };
+  const added = { note: day, added: true, previousBody: "Before\n", meetingNote, restoredDailyNote: false, createdMeetingNote: true };
 
   it("writes to the event's own day and Undo removes the line and the untouched note it created", async () => {
-    vi.spyOn(mailClient, "getDailyNote").mockResolvedValue({ ...day, updatedAt: "before" });
     const add = vi.spyOn(mailClient, "addMeetingToDailyNote").mockResolvedValue(added);
     const save = vi.spyOn(mailClient, "saveDailyNote").mockResolvedValue({ saved: true, note: day });
     vi.spyOn(mailClient, "getNote").mockResolvedValue(meetingNote);
     const trash = vi.spyOn(mailClient, "trashNote").mockResolvedValue({ ...meetingNote, trashed: true });
     const result = await addMeetingToDailyNote("2026-11-12", entry);
-    expect(add).toHaveBeenCalledExactlyOnceWith("2026-11-12", "before", entry);
+    expect(add).toHaveBeenCalledExactlyOnceWith("2026-11-12", entry);
     await result.undo();
     expect(save).toHaveBeenCalledExactlyOnceWith("2026-11-12", "Before\n", "added");
     expect(trash).toHaveBeenCalledExactlyOnceWith("meeting");
   });
 
   it("Undo keeps a meeting note someone wrote in, and keeps everything when the day changed", async () => {
-    vi.spyOn(mailClient, "getDailyNote").mockResolvedValue(null);
     vi.spyOn(mailClient, "addMeetingToDailyNote").mockResolvedValue(added);
     const save = vi.spyOn(mailClient, "saveDailyNote").mockResolvedValueOnce({ saved: true, note: day }).mockResolvedValueOnce({ saved: false, note: { ...day, updatedAt: "newer" } });
     vi.spyOn(mailClient, "getNote").mockResolvedValue({ ...meetingNote, body: "Agenda", updatedAt: "edited" });
@@ -171,8 +169,17 @@ describe("adding a meeting to its day's note", () => {
     expect(trash).not.toHaveBeenCalled();
   });
 
+  it("returns the restored daily note to Trash with its original body on Undo", async () => {
+    vi.spyOn(mailClient, "addMeetingToDailyNote").mockResolvedValue({ ...added, restoredDailyNote: true });
+    const undo = vi.spyOn(mailClient, "undoAddToNote").mockResolvedValue({ ...day, trashed: true });
+    vi.spyOn(mailClient, "getNote").mockResolvedValue(meetingNote);
+    const trash = vi.spyOn(mailClient, "trashNote").mockResolvedValue({ ...meetingNote, trashed: true });
+    await (await addMeetingToDailyNote("2026-11-12", entry)).undo();
+    expect(undo).toHaveBeenCalledExactlyOnceWith({ noteId: day.id, expected: day.updatedAt, previousBody: added.previousBody, moveToTrash: true, attachments: [] });
+    expect(trash).toHaveBeenCalledExactlyOnceWith(meetingNote.id);
+  });
+
   it("does nothing to undo when the occurrence was already in the note", async () => {
-    vi.spyOn(mailClient, "getDailyNote").mockResolvedValue(day);
     vi.spyOn(mailClient, "addMeetingToDailyNote").mockResolvedValue({ ...added, added: false, meetingNote: null, createdMeetingNote: false });
     const save = vi.spyOn(mailClient, "saveDailyNote");
     await (await addMeetingToDailyNote("2026-11-12", entry)).undo();
@@ -220,16 +227,15 @@ describe("opening a meeting note from the planning inbox", () => {
     expect(add).not.toHaveBeenCalled();
   });
 
-  it("shares repeated activations and writes an occurrence entry on its own day with the current revision", async () => {
+  it("shares repeated activations and writes an occurrence entry on its own day using the current saved note", async () => {
     const { planningMeetingNote } = await import("./noteCapture");
     vi.spyOn(mailClient, "noteBacklinks").mockResolvedValue([]);
-    vi.spyOn(mailClient, "getDailyNote").mockResolvedValue({ ...note, updatedAt: "current" });
     vi.spyOn(mailClient, "resolveContactIds").mockResolvedValue({ "pat@example.org": "pat" });
-    const add = vi.spyOn(mailClient, "addMeetingToDailyNote").mockResolvedValue({ note: { ...note, id: "daily:2026-11-12" }, added: true, previousBody: "Before", meetingNote: null, createdMeetingNote: false });
+    const add = vi.spyOn(mailClient, "addMeetingToDailyNote").mockResolvedValue({ note: { ...note, id: "daily:2026-11-12" }, added: true, previousBody: "Before", restoredDailyNote: false, meetingNote: null, createdMeetingNote: false });
     const first = planningMeetingNote(event, [event.accountId]);
     expect(planningMeetingNote(event, [event.accountId])).toBe(first);
     expect((await first).noteId).toBe("daily:2026-11-12");
-    expect(add).toHaveBeenCalledExactlyOnceWith("2026-11-12", "current", expect.objectContaining({
+    expect(add).toHaveBeenCalledExactlyOnceWith("2026-11-12", expect.objectContaining({
       event: expect.objectContaining({ id: "occurrence", series: "series" }), name: "Planning sync", linkNote: false,
       attendees: [{ label: "pat@example.org", reference: { version: 1, kind: "contact", id: "pat@example.org", contact: "pat" } }],
     }));

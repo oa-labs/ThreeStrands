@@ -20,7 +20,7 @@ export type MeetingEntry = {
   /** Link a note named after the meeting rather than writing its name. */
   linkNote: boolean;
 };
-export type MeetingCapture = { note: Note; added: boolean; previousBody: string; meetingNote: Note | null; createdMeetingNote: boolean };
+export type MeetingCapture = { note: Note; added: boolean; previousBody: string; restoredDailyNote: boolean; meetingNote: Note | null; createdMeetingNote: boolean };
 
 const collapse = (text: string) => text.split(/\s+/u).filter(Boolean).join(" ");
 const link = markdownEntityLink;

@@ -1954,7 +1954,7 @@ fn note_search_snippets_highlight_visible_text_instead_of_markdown() {
     let db = database();
     let mut entry = meeting("juniper", true);
     entry.name = "Design review at Juniper".into();
-    let meeting = db.add_meeting_to_daily_note(DAY, None, &entry).unwrap();
+    let meeting = db.add_meeting_to_daily_note(DAY, &entry).unwrap();
     let checklist = db
         .create_note(
             "Workshop",
@@ -2013,7 +2013,7 @@ fn upgrading_notes_replaces_raw_markdown_in_the_search_index() {
 fn a_meeting_line_goes_into_its_days_meetings_section_once_per_occurrence() {
     let db = database();
     let first = db
-        .add_meeting_to_daily_note(DAY, None, &meeting("evt-1", false))
+        .add_meeting_to_daily_note(DAY, &meeting("evt-1", false))
         .unwrap();
     assert!(first.added);
     assert_eq!(first.previous_body, "");
@@ -2044,13 +2044,13 @@ fn a_meeting_line_goes_into_its_days_meetings_section_once_per_occurrence() {
         .note
         .unwrap();
     let again = db
-        .add_meeting_to_daily_note(DAY, Some(&edited.updated_at), &meeting("evt-1", true))
+        .add_meeting_to_daily_note(DAY, &meeting("evt-1", true))
         .unwrap();
     assert!(!again.added);
     assert_eq!(again.note.updated_at, edited.updated_at);
     assert!(notes_titled(&db, "CS Leadership -Sync-").is_empty());
     let second = db
-        .add_meeting_to_daily_note(DAY, Some(&edited.updated_at), &meeting("evt-2", false))
+        .add_meeting_to_daily_note(DAY, &meeting("evt-2", false))
         .unwrap();
     let lines: Vec<&str> = second.note.body.lines().collect();
     assert_eq!(lines[0], "Morning");
@@ -2066,13 +2066,10 @@ fn a_meeting_line_goes_into_its_days_meetings_section_once_per_occurrence() {
         second.note.body,
         meeting("evt-3", false).event.href().unwrap()
     );
-    let typed = db
-        .save_daily_note_edit(DAY, &typed, Some(&second.note.updated_at))
-        .unwrap()
-        .note
+    db.save_daily_note_edit(DAY, &typed, Some(&second.note.updated_at))
         .unwrap();
     assert!(
-        !db.add_meeting_to_daily_note(DAY, Some(&typed.updated_at), &meeting("evt-3", false))
+        !db.add_meeting_to_daily_note(DAY, &meeting("evt-3", false))
             .unwrap()
             .added
     );
@@ -2085,7 +2082,7 @@ fn meetings_are_saved_in_time_order_with_nested_notes_and_backlinks_intact() {
     late.time = "11:00 am".into();
     let mut early = meeting("frank", false);
     early.time = "9:30 am".into();
-    let first = db.add_meeting_to_daily_note(DAY, None, &late).unwrap();
+    let first = db.add_meeting_to_daily_note(DAY, &late).unwrap();
     let body = format!(
         "{}  - Grok bot demo/setup\n\n## Tasks\n- ( ) Follow up\n",
         first.note.body
@@ -2095,9 +2092,7 @@ fn meetings_are_saved_in_time_order_with_nested_notes_and_backlinks_intact() {
         .unwrap()
         .note
         .unwrap();
-    let second = db
-        .add_meeting_to_daily_note(DAY, Some(&edited.updated_at), &early)
-        .unwrap();
+    let second = db.add_meeting_to_daily_note(DAY, &early).unwrap();
     assert_eq!(second.previous_body, edited.body);
     let expected = edited.body.replacen(
         "## Meetings\n\n",
@@ -2113,9 +2108,7 @@ fn meetings_are_saved_in_time_order_with_nested_notes_and_backlinks_intact() {
         assert_eq!(backlinks.len(), 1);
         assert_eq!(backlinks[0].note_id, second.note.id);
     }
-    let duplicate = db
-        .add_meeting_to_daily_note(DAY, Some(&second.note.updated_at), &late)
-        .unwrap();
+    let duplicate = db.add_meeting_to_daily_note(DAY, &late).unwrap();
     assert!(!duplicate.added);
     assert_eq!(duplicate.note.body, second.note.body);
 }
@@ -2124,7 +2117,7 @@ fn meetings_are_saved_in_time_order_with_nested_notes_and_backlinks_intact() {
 fn a_linked_meeting_note_is_created_once_and_shared_by_later_occurrences() {
     let db = database();
     let first = db
-        .add_meeting_to_daily_note(DAY, None, &meeting("evt-1", true))
+        .add_meeting_to_daily_note(DAY, &meeting("evt-1", true))
         .unwrap();
     assert!(first.created_meeting_note);
     let created = first.meeting_note.unwrap();
@@ -2139,7 +2132,7 @@ fn a_linked_meeting_note_is_created_once_and_shared_by_later_occurrences() {
     assert_eq!(db.note_links(&created.id).unwrap().backlinks.len(), 1);
 
     let next_day = db
-        .add_meeting_to_daily_note("2026-11-16", None, &meeting("evt-1b", true))
+        .add_meeting_to_daily_note("2026-11-16", &meeting("evt-1b", true))
         .unwrap();
     assert!(!next_day.created_meeting_note);
     assert_eq!(next_day.meeting_note.unwrap().id, created.id);
@@ -2149,7 +2142,7 @@ fn a_linked_meeting_note_is_created_once_and_shared_by_later_occurrences() {
     // A same-titled note in Trash doesn't hold the title.
     db.trash_note(&created.id).unwrap();
     let after_trash = db
-        .add_meeting_to_daily_note("2026-11-23", None, &meeting("evt-1c", true))
+        .add_meeting_to_daily_note("2026-11-23", &meeting("evt-1c", true))
         .unwrap();
     assert!(after_trash.created_meeting_note);
     assert_ne!(after_trash.meeting_note.unwrap().id, created.id);
@@ -2249,15 +2242,15 @@ fn a_refused_meeting_writes_neither_note() {
         .unwrap()
         .note
         .unwrap();
-    // A stale version, an unclosed code block, Trash, and the size limit.
-    assert!(db
-        .add_meeting_to_daily_note(DAY, None, &meeting("evt-1", true))
-        .is_err());
+    // An unclosed code block, followed by a failed write during restoration.
+    db.trash_note(&note.id).unwrap();
     let fence = db
-        .add_meeting_to_daily_note(DAY, Some(&note.updated_at), &meeting("evt-1", true))
+        .add_meeting_to_daily_note(DAY, &meeting("evt-1", true))
         .unwrap_err()
         .to_string();
     assert!(fence.contains("code block"), "{fence}");
+    assert!(db.get_note(&note.id).unwrap().unwrap().trashed);
+    db.restore_note(&note.id).unwrap();
     let long = format!("{}\n", "x".repeat(MAX_NOTE_BODY_BYTES - 200));
     let near = db
         .save_daily_note_edit(DAY, &long, Some(&note.updated_at))
@@ -2271,19 +2264,59 @@ fn a_refused_meeting_writes_neither_note() {
             reference: contact_reference(&format!("p{i}@example.com"), None),
         })
         .collect();
-    assert!(db
-        .add_meeting_to_daily_note(DAY, Some(&near.updated_at), &wide)
-        .is_err());
-    db.trash_note(&near.id).unwrap();
-    assert!(db
-        .add_meeting_to_daily_note(DAY, Some(&near.updated_at), &meeting("evt-1", true))
-        .is_err());
+    let trashed = db.trash_note(&near.id).unwrap();
+    assert!(db.add_meeting_to_daily_note(DAY, &wide).is_err());
+    assert_eq!(db.get_note(&near.id).unwrap(), Some(trashed));
     assert!(notes_titled(&db, "CS Leadership -Sync-").is_empty());
     assert_eq!(db.get_note(&near.id).unwrap().unwrap().body, near.body);
     assert!(db
         .note_backlinks(&meeting("evt-1", false).event)
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn meeting_capture_restores_a_trashed_day_and_keeps_its_prior_body_for_undo() {
+    let db = database();
+    let before = db.save_daily_note(DAY, "Earlier notes").unwrap().unwrap();
+    db.trash_note(&before.id).unwrap();
+    let mut entry = meeting("retro", true);
+    entry.name = "Quarterly design review".into();
+
+    let capture = db.add_meeting_to_daily_note(DAY, &entry).unwrap();
+    assert!(capture.added && capture.restored_daily_note);
+    assert_eq!(capture.note.id, before.id);
+    assert!(!capture.note.trashed);
+    assert_eq!(capture.previous_body, before.body);
+    assert!(capture.note.body.starts_with("Earlier notes"));
+    assert!(capture
+        .note
+        .body
+        .contains("for [[Quarterly design review]]"));
+    let linked = capture.meeting_note.unwrap();
+    assert!(db
+        .note_backlinks(&entry.event)
+        .unwrap()
+        .iter()
+        .any(|note| note.note_id == linked.id));
+
+    db.trash_note(&before.id).unwrap();
+    let restored = db.add_meeting_to_daily_note(DAY, &entry).unwrap();
+    assert!(!restored.added && restored.restored_daily_note);
+    assert_eq!(restored.note.body, capture.note.body);
+    assert_eq!(notes_titled(&db, &linked.title).len(), 1);
+
+    let undone = db
+        .undo_add_to_note(&crate::db::note_additions::UndoAddToNote {
+            note_id: before.id,
+            expected: restored.note.updated_at,
+            previous_body: capture.previous_body,
+            move_to_trash: true,
+            attachments: vec![],
+        })
+        .unwrap();
+    assert!(undone.trashed);
+    assert_eq!(undone.body, before.body);
 }
 
 #[test]
@@ -2295,7 +2328,7 @@ fn a_meeting_is_refused_while_its_days_note_is_in_conflict() {
     sync_both(&a, &b);
     let current = a.get_daily_note(DAY).unwrap().unwrap();
     let error = a
-        .add_meeting_to_daily_note(DAY, Some(&current.updated_at), &meeting("evt-1", true))
+        .add_meeting_to_daily_note(DAY, &meeting("evt-1", true))
         .unwrap_err()
         .to_string();
     assert!(error.contains("conflict"), "{error}");
