@@ -287,12 +287,19 @@ impl Database {
         created_at_ms: i64,
         expires_at_ms: i64,
     ) -> DbResult<()> {
-        self.connection()?.execute(
+        let mut connection = self.connection()?;
+        let tx = connection.transaction()?;
+        tx.execute(
             "INSERT INTO replicated_sync_invitations(invitation_cid, direction, status, inviter_device_id, inviter_name,
                  invite_ed25519_public, created_at, expires_at_ms)
              VALUES (?1,'outgoing','open',?2,?3,?4,?5,?6)",
             params![invitation_cid, inviter_device_id, inviter_name, invite_ed25519_public, rfc3339_from_ms(created_at_ms), expires_at_ms],
         )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_control_objects_seen(cid, object_kind) VALUES (?1,'invitation')",
+            [invitation_cid],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -328,6 +335,15 @@ impl Database {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?)
+    }
+
+    pub(crate) fn has_publishable_invitation(&self, invitation_cid: &str) -> DbResult<bool> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM replicated_sync_invitations
+             WHERE invitation_cid=?1 AND direction='outgoing' AND status IN ('open','redeemed'))",
+            [invitation_cid],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn invitation_status_and_expiry(

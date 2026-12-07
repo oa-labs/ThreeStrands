@@ -1622,7 +1622,9 @@ impl ConfiguredTransport {
 
 /// Builds the live transport for one configured row, or `None` if it's
 /// disabled, misconfigured, or of an unknown kind.
-async fn build_transport_from_row(row: &ConfiguredTransport) -> Option<Arc<dyn SyncTransport>> {
+pub(crate) async fn build_transport_from_row(
+    row: &ConfiguredTransport,
+) -> Option<Arc<dyn SyncTransport>> {
     if !row.enabled {
         return None;
     }
@@ -2134,15 +2136,14 @@ impl ReplicatedSync {
             "This device must belong to a sync group before it can invite another device"
                 .to_string()
         })?;
-        let transports = build_configured_transports(&self.database).await;
         crate::enrollment::create_join_code(
             &self.database,
             &identity,
             &keys,
-            &transports,
             connectors,
             expires_in_hours,
             Utc::now().timestamp_millis(),
+            |row| async move { build_transport_from_row(&row).await },
         )
         .await
         .map_err(AppError::from)
