@@ -2,29 +2,29 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { CalendarResponseControls } from "./CalendarResponseControls";
 import { calendarEventRange, isCancelledInvitation } from "./calendarInvitations";
 import { mailClient } from "./data/client";
-import type { AvailabilityCandidate, AvailabilityPreferences, CalendarEventPreview, ScheduleEvent } from "./domain";
+import type { AvailabilityPreferences, CalendarEventPreview, ScheduleEvent } from "./domain";
 import { errorMessage } from "./errors";
-import { FindTimesCard } from "./FindTimesCard";
-import { clampMeetingMinutes, defaultLength, lookaheadRange, type SchedulePlan } from "./scheduling";
 import { refreshScheduleCache, scheduleCacheGeneration, subscribeScheduleCache } from "./calendarScheduleCache";
+import { AVAILABILITY_SECTION_ID } from "./RecipientSections";
+import { seedFromInvitation, startSchedulingSession, threadSessionKey } from "./schedulingSession";
 
 /** Actions offered beside a parsed invitation, independent of AI brief settings. */
 export type InvitationActions = {
   calendarConnected: boolean;
   preferences: AvailabilityPreferences;
+  threadId: string;
   ai: boolean;
   intoDraft: boolean;
-  onReplyWithTimes(candidates: AvailabilityCandidate[], sourceMessageId: string): void;
+  onReplyWithTimes(candidates: import("./domain").AvailabilityCandidate[], sourceMessageId: string): void;
   onOpenCalendarSettings(): void;
 };
 
 type Lookup = { kind: "checking" } | { kind: "found"; event: ScheduleEvent } | { kind: "missing" } | { kind: "error"; message: string };
 
 export function InvitationResponse({ invitation, sourceMessageId, ...props }: InvitationActions & { invitation: CalendarEventPreview; sourceMessageId: string }) {
-  const { calendarConnected, preferences, ai, intoDraft, onReplyWithTimes, onOpenCalendarSettings } = props;
+  const { calendarConnected, preferences, threadId, onOpenCalendarSettings } = props;
   const [lookup, setLookup] = useState<Lookup>({ kind: "checking" });
   const [attempt, setAttempt] = useState(0);
-  const [plan, setPlan] = useState<SchedulePlan | null>(null);
   const uid = invitation.uid?.trim();
   const cancelled = isCancelledInvitation(invitation);
   useEffect(() => {
@@ -42,7 +42,11 @@ export function InvitationResponse({ invitation, sourceMessageId, ...props }: In
     const event = lookup.kind === "found" ? lookup.event : null;
     const duration = event && !event.allDay ? (Date.parse(event.end) - Date.parse(event.start)) / 60_000
       : range && !invitation.allDay ? (range.end.getTime() - range.start.getTime()) / 60_000 : null;
-    setPlan({ query: lookaheadRange(new Date()), durationMinutes: clampMeetingMinutes(duration, preferences.defaultDurationMinutes), ...defaultLength(duration), timeZoneAssumed: false });
+    startSchedulingSession(threadSessionKey(threadId), seedFromInvitation(duration, new Date(), preferences.defaultDurationMinutes));
+    const section = document.getElementById(AVAILABILITY_SECTION_ID);
+    section?.scrollIntoView?.({ block: "nearest" });
+    const target = section?.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)') ?? section?.querySelector<HTMLElement>("select, button");
+    target?.focus();
   };
   const response = () => {
     if (cancelled) return <p className="context-status">This event was cancelled.</p>;
@@ -54,14 +58,7 @@ export function InvitationResponse({ invitation, sourceMessageId, ...props }: In
     return <>
       <CalendarResponseControls invitation event={lookup.event} onUpdated={(event) => setLookup({ kind: "found", event })} />
       <InvitationConflicts event={lookup.event} invitationUid={uid} timeZone={preferences.timeZone} />
-      {!lookup.event.canRespond ? <p className="context-status">Already on your calendar. This calendar doesn’t allow you to respond.</p> : <>
-        <button type="button" className="btn-link" onClick={suggestTimes}>Suggest a different time</button>
-        {plan ? <FindTimesCard plan={plan} preferences={preferences} calendarConnected intoDraft={intoDraft}
-          ai={ai ? () => ({ sourceMessageId, draftSubject: invitation.title, draftText: "" }) : null}
-          onReplyWithTimes={(slots) => onReplyWithTimes(slots, sourceMessageId)}
-          onOpenCalendarSettings={onOpenCalendarSettings}
-          onAddToCalendar={() => undefined} onConfirmTime={() => undefined} /> : null}
-      </>}
+      {!lookup.event.canRespond ? <p className="context-status">Already on your calendar. This calendar doesn’t allow you to respond.</p> : <button type="button" className="btn-link" onClick={suggestTimes}>Suggest a different time</button>}
     </>;
   };
   return <div className="context-invitation-response">

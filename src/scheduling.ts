@@ -148,26 +148,25 @@ export function suggestedSearch(proposals: ActionProposal[], now: Date, defaultD
 }
 
 /**
- * Whether reading a conversation should offer Find Times. Suggestions are the
- * evidence: before they have run, or when they can't run, it is offered; once
- * they ran, a task keeps it. Availability requests can be classified as reply
- * tasks, so a missing meeting proposal is not evidence that calendar access is
- * unnecessary. A meeting still to be arranged already offers times on its own
- * card, so Find Times would only repeat it. A reply always offers it.
+ * Whether reading a conversation should offer Find Times. Before suggestions
+ * have run, or when they can't run, it is offered; the loading guard hides it
+ * while suggestions (or a proactive brief) are read so it doesn't show and
+ * then vanish. A meeting suggestion now links to the shared Availability card
+ * rather than rendering its own range search, so its proposals no longer hide
+ * Find Times. A reply always offers it.
  */
-export function offersFindTimes({ replying, suggestionsAvailable, requested, loading, proposals }: {
+export function offersFindTimes({ replying, suggestionsAvailable, loading }: {
   replying: boolean;
   suggestionsAvailable: boolean;
-  requested: boolean;
   loading: boolean;
-  proposals: ActionProposal[];
+  // Kept for backwards compatibility; now ignored since one card replaces the hide/show rules.
+  requested?: boolean;
+  proposals?: ActionProposal[];
 }): boolean {
   if (replying || !suggestionsAvailable) return true;
   // Held back while suggestions are read, so it doesn't show and then vanish.
   if (loading) return false;
-  if (!requested) return true;
-  if (proposals.some((proposal) => proposal.type === "meeting" && proposal.intent === "schedule")) return false;
-  return proposals.some((proposal) => proposal.type === "task");
+  return true;
 }
 
 /** Plans the calendar search a chat answer asked for, with any weekdays and hours it named. */
