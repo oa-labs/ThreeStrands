@@ -336,6 +336,46 @@ test("Markdown paste supports undo and redo and survives draft reopening", async
   await expectFormatting();
 });
 
+test("Notes Markdown paste keeps one blank line between paragraphs", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeVisible();
+  const markdown = "## 9. Packing guide\n\nQuestion: Are the labels ready?\n\nResponse: They are ready.\n";
+  await page.evaluate(`import("/src/data/client.ts").then(({ mailClient }) => mailClient.createNote("Clipboard spacing", ${JSON.stringify(markdown)}))`);
+  await page.getByRole("button", { name: "Notes (4)", exact: true }).click();
+  const notes = page.getByRole("region", { name: "Notes" });
+  await notes.getByRole("button", { name: /^Clipboard spacing/ }).click();
+  const note = notes.getByRole("textbox", { name: "Note text" });
+  await note.press("ControlOrMeta+a");
+  await note.press("ControlOrMeta+a");
+  const copied = await note.evaluate((editor) => {
+    const clipboardData = new DataTransfer();
+    editor.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+    return { text: clipboardData.getData("text/plain"), html: clipboardData.getData("text/html") };
+  });
+  expect(copied.text).toBe(markdown.trimEnd());
+  await page.getByRole("button", { name: "New Message (c)" }).click();
+  const composer = page.getByRole("dialog", { name: "New Message" });
+  const body = composer.getByRole("textbox", { name: "Message Body" });
+  await composer.getByRole("textbox", { name: "Subject" }).fill("Note clipboard spacing");
+  await body.focus();
+  await body.evaluate((editor, copied) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", copied.text);
+    clipboardData.setData("text/html", copied.html);
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, copied);
+  const expected = "9. Packing guide\n\nQuestion: Are the labels ready?\n\nResponse: They are ready.";
+  expect(await body.innerText()).toBe(expected);
+  await expect(body.locator("strong, b")).toHaveText("9. Packing guide");
+  await expect(composer.getByRole("status")).toHaveText("Draft saved");
+
+  await composer.getByRole("button", { name: "Save and Close Draft" }).click();
+  await expect(composer).toBeHidden();
+  await (await openFolders(page)).getByRole("button", { name: "Drafts" }).click();
+  await page.getByRole("option", { name: /Note clipboard spacing/ }).click();
+  expect(await body.innerText()).toBe(expected);
+});
+
 test("a reply keeps pasted indentation after clicking Send", async ({ page }) => {
   await page.clock.install();
   await page.goto("/");

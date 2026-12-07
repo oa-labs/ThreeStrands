@@ -48,19 +48,21 @@ describe("Markdown clipboard formatting", () => {
       .toBe("a <strong>bold</strong> or <em>quiet</em> option");
   });
 
-  it("formats headings, nested lists, numbered lists, links, and code", () => {
+  it("formats blocks without adding newlines outside the authored content", () => {
     const root = document.createElement("div");
     root.innerHTML = pastedMarkdownToComposeHtml([
       "## Packing guide", "", "- Containers", "  - Glass", "- Labels", "",
       "3. Seal", "4. Stack", "", "See the [guide](https://example.com/guide) or run `pack`.",
-      "", "```sh", "pack --dry-run", "```",
+      "", "```sh", "pack --dry-run", "", "pack --check", "```",
     ].join("\r\n"))!;
     expect(root.querySelector("p > strong")).toHaveTextContent("Packing guide");
     expect(root.querySelector("ul ul > li")).toHaveTextContent("Glass");
     expect(root.querySelector("ol")).toHaveAttribute("start", "3");
     expect(root.querySelector("a")).toHaveAttribute("href", "https://example.com/guide");
     expect(root.querySelector("span")).toHaveStyle({ fontFamily: "monospace" });
-    expect(root.querySelector("pre")).toHaveTextContent("pack --dry-run");
+    expect(root.querySelector("pre")?.textContent).toBe("pack --dry-run\n\npack --check\n");
+    root.querySelector("pre")?.replaceChildren();
+    expect(root.innerHTML).not.toMatch(/>\n[ \t]*</);
   });
 
   it("keeps clipboard HTML and images inert and strips unsafe link destinations", () => {

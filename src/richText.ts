@@ -544,10 +544,21 @@ export function pastedMarkdownToComposeHtml(text: string): string | null {
   });
   if (!detected) return null;
   const first = tokens[0];
-  const html = tokens.length === 1 && first.type === "paragraph" && first.tokens
-    ? composeMarkdown.Parser.parseInline(first.tokens, composeMarkdown.defaults)
-    : composeMarkdown.parser(tokens).trimEnd();
-  return sanitizeComposeHtml(html);
+  if (tokens.length === 1 && first.type === "paragraph" && first.tokens) {
+    return sanitizeComposeHtml(composeMarkdown.Parser.parseInline(first.tokens, composeMarkdown.defaults));
+  }
+
+  const fragment = document.createElement("template");
+  fragment.innerHTML = sanitizeComposeHtml(composeMarkdown.parser(tokens));
+  // Marked pretty-prints blocks with newlines. Compose uses pre-wrap, so
+  // those become extra lines on top of the spacing from the blocks themselves.
+  // Remove the separators while retaining inline breaks and preformatted text.
+  for (const parent of [fragment.content, ...fragment.content.querySelectorAll("blockquote, ol, ul, li")]) {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child instanceof Text && child.data.includes("\n") && !child.data.trim()) child.remove();
+    }
+  }
+  return fragment.innerHTML;
 }
 
 export function sanitizeComposeHtml(html: string): string {
