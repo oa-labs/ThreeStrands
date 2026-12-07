@@ -1504,7 +1504,7 @@ export type NotesImportOutcome = { notes: number; files: number; problems: Notes
 export type NotesExportOutcome = { path: string; notes: number; attachments: number; missingAttachments: number };
 
 /** The lifecycle states included in a note search; omitted scopes mean active notes. */
-export type NoteSearchScope = "active" | "all" | "trash" | "starred";
+export type NoteSearchScope = "active" | "all" | "trash" | "starred" | "published";
 /** A note matching a search; U+0001 and U+0002 mark the matching text. */
 export type NoteSearchHit = { id: string; title: string; dailyDate: string | null; matchSnippet: string; trashed: boolean; starred?: boolean };
 

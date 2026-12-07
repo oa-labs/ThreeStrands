@@ -7,9 +7,10 @@ import { renderPublishedNoteBody } from "./notePublishing";
 import { notePublishingClient, type PublishingPreview } from "./notePublishingClient";
 import { formatAttachmentSize } from "./threadPresentation";
 
-export function PublishNoteDialog({ preview, onClose, onOpenSettings }: {
+export function PublishNoteDialog({ preview, onClose, onOpenSettings, onPublicationChanged }: {
   preview: PublishingPreview;
   onClose(): void;
+  onPublicationChanged(): void;
   onOpenSettings?(): void;
 }) {
   const { note, destination, attachments, maxAttachmentBytes, maxAttachments } = preview;
@@ -46,6 +47,7 @@ export function PublishNoteDialog({ preview, onClose, onOpenSettings }: {
         // Keep the last known publication and the original upload error.
       }
     } finally {
+      onPublicationChanged();
       setBusy(null);
     }
   };
@@ -62,6 +64,7 @@ export function PublishNoteDialog({ preview, onClose, onOpenSettings }: {
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
+      onPublicationChanged();
       setBusy(null);
     }
   };

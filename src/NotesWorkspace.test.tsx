@@ -45,7 +45,7 @@ function searchInput() {
 const noteList = () => within(screen.getByRole("list", { name: "Notes" }));
 
 describe("Notes workspace", () => {
-  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.mocked(replicatedSyncConflicts).mockResolvedValue([]); localStorage.clear(); });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.mocked(replicatedSyncConflicts).mockResolvedValue([]); localStorage.clear(); sessionStorage.clear(); });
 
   it("saves an unfinished note before confirmation and publishes only the confirmed snapshot", async () => {
     const note = await mailClient.createNote(uniqueTitle("Public recipe"), "Original draft");
@@ -60,9 +60,22 @@ describe("Notes workspace", () => {
       note: (await mailClient.getNote(note.id))!, destination, publication: null, attachments: [file],
       maxAttachmentBytes: 1024, maxAttachments: 5,
     }));
-    const publish = vi.spyOn(notePublishingClient, "publish").mockResolvedValue(firstPage);
-    const unpublish = vi.spyOn(notePublishingClient, "unpublish").mockResolvedValue(undefined);
-    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    let published = false;
+    const summary = { ...note, preview: note.body, visitedAt: null };
+    vi.spyOn(mailClient, "listPublishedNotes").mockImplementation(async () => published ? [summary] : []);
+    const searchNotes = vi.spyOn(mailClient, "searchNotes").mockImplementation(async () => published ? [{
+      id: note.id, title: note.title, dailyDate: note.dailyDate, matchSnippet: "New revision", trashed: false, starred: false,
+    }] : []);
+    const publish = vi.spyOn(notePublishingClient, "publish").mockImplementation(async () => {
+      published = true;
+      return firstPage;
+    });
+    const unpublish = vi.spyOn(notePublishingClient, "unpublish").mockImplementation(async () => { published = false; });
+    const view = render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    const publishedTab = screen.getByRole("tab", { name: "Published" });
+    fireEvent.click(publishedTab);
+    expect(publishedTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("No published notes.")).toBeInTheDocument();
     const action = await screen.findByRole("button", { name: "Publish Note" });
     const body = screen.getByRole("textbox", { name: "Note text" });
     fireEvent.change(body, { target: { value: "**New revision** [[Private note|reference]]" } });
@@ -84,6 +97,8 @@ describe("Notes workspace", () => {
       bodyHtml: expect.stringContaining("<strong>New revision</strong> reference"), attachmentIds: [file.id],
     });
     expect(dialog.getByRole("button", { name: "Update Published Copy" })).toBeEnabled();
+    const list = within(screen.getByRole("list", { name: "Published notes", hidden: true }));
+    expect(await list.findByRole("button", { name: new RegExp(note.title), hidden: true })).toBeInTheDocument();
     fireEvent.click(dialog.getByRole("button", { name: "Unpublish…" }));
     expect(unpublish).not.toHaveBeenCalled();
     const confirmation = within(dialog.getByRole("group", { name: "Unpublish note" }));
@@ -91,6 +106,15 @@ describe("Notes workspace", () => {
     await waitFor(() => expect(dialog.queryByRole("textbox", { name: "Public Link" })).toBeNull());
     expect(unpublish).toHaveBeenCalledWith(note.id);
     expect((await mailClient.getNote(note.id))?.body).toBe("**New revision** [[Private note|reference]]");
+    fireEvent.click(dialog.getByText("Close", { selector: "button" }));
+    await screen.findByText("No published notes.");
+
+    fireEvent.change(searchInput(), { target: { value: "revision" } });
+    await waitFor(() => expect(searchNotes).toHaveBeenCalledWith("revision", expect.any(Number), "published"));
+    view.unmount();
+    render(<NotesWorkspace />);
+    expect(screen.getByRole("tab", { name: "Published" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("searchbox", { name: "Search Notes" })).toHaveValue("revision");
   });
 
   it("explains IPFS retention and keeps the same Filebase link when the note is updated", async () => {
@@ -196,7 +220,6 @@ describe("Notes workspace", () => {
     const title = await screen.findByRole("textbox", { name: "Title" });
     await waitFor(() => expect(title).toHaveValue(note.title));
     expect(screen.queryByRole("tab", { name: "Starred" })).not.toBeInTheDocument();
-    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(true);
     fireEvent.change(title, { target: { value: "Unfinished title" } });
     const save = vi.spyOn(mailClient, "updateNote");
     fireEvent.click(screen.getByRole("button", { name: "Star Note" }));
@@ -210,6 +233,11 @@ describe("Notes workspace", () => {
     fireEvent.keyDown(selectedRow, { key: "Tab" });
     expect(starred).toHaveAttribute("aria-selected", "true");
     expect(within(screen.getByRole("list", { name: "Starred notes" })).getByRole("button", { name: new RegExp(`^${note.title}`) })).toHaveAttribute("aria-current", "true");
+    fireEvent.keyDown(starred, { key: "Tab" });
+    const published = screen.getByRole("tab", { name: "Published" });
+    expect(published).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(published, { key: "Tab", shiftKey: true });
+    expect(starred).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(starred, { key: "Tab", shiftKey: true });
     expect(screen.getByRole("tab", { name: "All Notes" })).toHaveAttribute("aria-selected", "true");
     title.focus();

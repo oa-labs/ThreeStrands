@@ -636,6 +636,7 @@ export interface MailClient extends CorrespondenceClient {
   addMeetingToDailyNote(date: string, entry: MeetingEntry): Promise<MeetingCapture>;
   listRecentNotes(limit: number): Promise<NoteSummary[]>;
   listStarredNotes(limit: number): Promise<NoteSummary[]>;
+  listPublishedNotes(limit: number): Promise<NoteSummary[]>;
   setNoteStarred(id: string, starred: boolean): Promise<Note>;
   setNoteExcludeFromAi(id: string, excluded: boolean): Promise<Note>;
   /** New non-daily notes and starred notes last edited in `[start, end)`, ISO times, newest first, once per note and outside Trash. */
@@ -1065,6 +1066,7 @@ export const tauriClient: MailClient = {
   addMeetingToDailyNote: (date, entry) => complete("add_meeting_to_daily_note", { date, entry }),
   listRecentNotes: (limit) => read("list_recent_notes", { limit }),
   listStarredNotes: (limit) => read("list_starred_notes", { limit }),
+  listPublishedNotes: (limit) => read("list_published_notes", { limit }),
   setNoteStarred: (id, starred) => complete("set_note_starred", { id, starred }),
   setNoteExcludeFromAi: (id, excluded) => complete("set_note_exclude_from_ai", { id, excluded }),
   listNotesDoneBetween: (start, end, limit) => read("list_notes_done_between", { start, end, limit }),

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { errorMessage } from "./errors";
 import { InlineConfirm } from "./InlineConfirm";
+import { NOTES_CHANGED } from "./noteMutations";
 import { notePublishingClient, type PublishingSettings, type S3PublishingDestination } from "./notePublishingClient";
 import { EMPTY_S3_CREDENTIALS, S3CredentialFields, s3CredentialsComplete, s3CredentialsFromDraft } from "./SyncConnectors";
 import { Disclosure } from "./syncSettingsParts";
@@ -79,6 +80,7 @@ export function NotePublishingSettings() {
     setStatus(null);
     try {
       await notePublishingClient.unpublish(noteId);
+      window.dispatchEvent(new CustomEvent(NOTES_CHANGED, { detail: noteId }));
       setSettings((value) => value && { ...value, publications: value.publications.filter((page) => page.noteId !== noteId) });
       setConfirmNoteId(null);
       setStatus(configuredFilebase

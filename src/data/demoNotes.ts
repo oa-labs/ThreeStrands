@@ -9,7 +9,7 @@ import { appendBlock, composeAddition } from "../noteAdditions";
 import type { MailClient } from "./client";
 import type { DemoNoteSeed } from "./demoDataset";
 
-type DemoNotes = Pick<MailClient, "noteTaskWarnings" | "noteLinkChoices" | "resolveNoteEvent" | "noteDocument" | "listNoteTasks" | "patchNoteItem" | "noteBacklinks" | "resolveNoteConversation" | "resolveNoteContact" | "addToNote" | "undoAddToNote" | "addMeetingToDailyNote" | "listRecentNotes" | "listStarredNotes" | "setNoteStarred" | "setNoteExcludeFromAi" | "listNotesDoneBetween" | "getNote" | "getDailyNote" | "createNote" | "updateNote" | "saveDailyNote" | "recordNoteVisit" | "searchNotes" | "listTrashedNotes" | "listDailyNoteDates" | "trashNote" | "restoreNote" | "deleteNote" | "suggestNoteTitles" | "findNoteByTitle" | "noteLinks" | "notesStorage" | "chooseNotesExportFolder" | "exportNotes" | "chooseNotesImportFolder" | "importNotes" | "importNoteFile" | "addNoteAttachment" | "noteAttachment" | "noteAttachmentImage" | "openNoteAttachment" | "saveNoteAttachment" | "noteAttachmentPreview" | "setNoteAttachmentStar">;
+type DemoNotes = Pick<MailClient, "noteTaskWarnings" | "noteLinkChoices" | "resolveNoteEvent" | "noteDocument" | "listNoteTasks" | "patchNoteItem" | "noteBacklinks" | "resolveNoteConversation" | "resolveNoteContact" | "addToNote" | "undoAddToNote" | "addMeetingToDailyNote" | "listRecentNotes" | "listStarredNotes" | "listPublishedNotes" | "setNoteStarred" | "setNoteExcludeFromAi" | "listNotesDoneBetween" | "getNote" | "getDailyNote" | "createNote" | "updateNote" | "saveDailyNote" | "recordNoteVisit" | "searchNotes" | "listTrashedNotes" | "listDailyNoteDates" | "trashNote" | "restoreNote" | "deleteNote" | "suggestNoteTitles" | "findNoteByTitle" | "noteLinks" | "notesStorage" | "chooseNotesExportFolder" | "exportNotes" | "chooseNotesImportFolder" | "importNotes" | "importNoteFile" | "addNoteAttachment" | "noteAttachment" | "noteAttachmentImage" | "openNoteAttachment" | "saveNoteAttachment" | "noteAttachmentPreview" | "setNoteAttachmentStar">;
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const clean = collapseWhitespace;
@@ -237,6 +237,7 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
         .slice(0, limit).map(summary);
     },
+    async listPublishedNotes() { return []; },
     async setNoteStarred(id, starred) {
       const note = existing(id);
       if (note.trashed) throw new Error("Restore this note before starring it");
@@ -395,7 +396,7 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
     },
     async searchNotes(query, limit, scope = "active") {
       const words = collapseWhitespace(query.toLowerCase()).split(" ").filter(Boolean);
-      if (!words.length) return [];
+      if (!words.length || scope === "published") return [];
       return [...notes.values()]
         .filter((note) => (scope === "all" || note.trashed === (scope === "trash")) && (scope !== "starred" || note.starred) && words.every((word) => `${note.title} ${note.body}`.toLowerCase().includes(word)))
         .slice(0, limit)
