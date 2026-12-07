@@ -22,9 +22,10 @@ Intentional specialized formats:
   use longer dates and weekdays for orientation. Calendar grids may omit a
   repeated month/year when their heading supplies it.
 - Task, upcoming-event, and note lists use Today/Tomorrow/Yesterday or a nearby
-  weekday where useful (`formatRelativeDateTime` formats today as
-  **Today at \<time\>** and yesterday as **Yesterday at \<time\>**, falling back
-  to `formatDateTime`), then fall back to the shared compact date.
+  weekday where useful, then fall back to the shared compact date.
+- Short metadata rows, such as a note's Created and Updated details, use
+  `formatTimeOrDate`: the time (**3:04 PM**) for today, otherwise the compact
+  date. Their tooltip keeps the full `formatDateTime` timestamp.
 - Event times, proposed slots, and scheduled sending use the event or selected
   timezone. All-day/date-only values remain calendar dates, without an invented
   time. Birthdays may omit an unknown birth year.

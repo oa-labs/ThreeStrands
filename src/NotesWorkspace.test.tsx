@@ -10,7 +10,7 @@ import { notePublishingClient } from "./notePublishingClient";
 import { NotesWorkspace, relinkMessage } from "./NotesWorkspace";
 import { lastEditorProps } from "./test/NoteEditorStub";
 import { saveAiProvider } from "./aiSettings";
-import { formatDateTime } from "./dateFormatting";
+import { formatDateTime, formatTimeOrDate } from "./dateFormatting";
 import { formatNoteDate } from "./noteDates";
 import { noteTitleKey as noteTitleKeyOf } from "./noteWikiLinks";
 import type { CalendarOption, ContactProfile, Note, ScheduleEvent } from "./domain";
@@ -552,6 +552,7 @@ describe("Notes workspace", () => {
     expect(within(footer).queryByText("Trashed")).not.toBeInTheDocument();
     expect(footer.querySelector("time")).toHaveAttribute("datetime", createdAt);
     expect(footer.querySelector("time")).toHaveAttribute("title", formatDateTime(new Date(createdAt)));
+    expect(footer.querySelector("time")).toHaveTextContent(formatTimeOrDate(new Date(createdAt)));
     expect(within(footer as HTMLElement).queryByText("Updated") !== null).toBe(changed);
     if (changed) expect(footer.querySelectorAll("time")[1]).toHaveAttribute("datetime", updatedAt);
   });

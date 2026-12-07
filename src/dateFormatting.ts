@@ -31,11 +31,8 @@ export function formatDiagnosticDateTime(date: Date): string {
   return diagnosticDateTime.format(date);
 }
 
-/** Metadata timestamp that names today and yesterday ("Today at 11:05 AM"); other days use the full local format. */
-export function formatRelativeDateTime(date: Date, now = new Date()): string {
-  const day = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate());
-  const offset = Math.round((day(now).getTime() - day(date).getTime()) / 86_400_000);
-  if (offset === 0) return `Today at ${timeOfDay.format(date)}`;
-  if (offset === 1) return `Yesterday at ${timeOfDay.format(date)}`;
-  return dateTime.format(date);
+/** Short metadata timestamp: the time for today, otherwise the compact date (time stays in the exact tooltip). */
+export function formatTimeOrDate(date: Date, now = new Date()): string {
+  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return sameDay ? timeOfDay.format(date) : formatCompactDate(date, now);
 }
