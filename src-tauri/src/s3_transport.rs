@@ -365,6 +365,71 @@ pub struct S3Transport {
     client: reqwest::Client,
 }
 
+/// A publishing destination has its own credentials and a dedicated folder.
+/// It can only write or delete one generated note page at a time.
+pub(crate) struct S3PublicationTransport {
+    s3: S3Transport,
+    prefix: String,
+}
+
+impl S3PublicationTransport {
+    pub(crate) fn validate_destination(config: &mut S3Config) -> Result<(), String> {
+        let validated = validate_config(config)?;
+        if !validated.origin.base_url().starts_with("https://") {
+            return Err("The publishing endpoint must use HTTPS.".into());
+        }
+        if validated.prefix.is_empty()
+            || validated
+                .prefix
+                .split('/')
+                .any(|part| part == CORPUS_DIR_NAME)
+        {
+            return Err("Choose a dedicated publishing folder outside any sync folder.".into());
+        }
+        config.endpoint = validated.origin.base_url();
+        config.bucket = validated.bucket;
+        config.region = validated.region;
+        config.prefix = validated.prefix;
+        config.label = None;
+        Ok(())
+    }
+
+    pub(crate) fn new(
+        config: &S3Config,
+        credentials: &S3Credentials,
+    ) -> Result<Self, TransportError> {
+        let mut config = config.clone();
+        Self::validate_destination(&mut config).map_err(TransportError::Permanent)?;
+        Ok(Self {
+            prefix: config.prefix.clone(),
+            s3: S3Transport::new("note-publishing", &config, credentials)?,
+        })
+    }
+
+    fn key(&self, page_id: uuid::Uuid) -> String {
+        format!("{}/{page_id}.html", self.prefix)
+    }
+
+    pub(crate) async fn publish(
+        &self,
+        page_id: uuid::Uuid,
+        html: &[u8],
+    ) -> Result<(), TransportError> {
+        self.s3
+            .put_storage_object(
+                &self.key(page_id),
+                html,
+                "text/html; charset=utf-8",
+                Some("no-store"),
+            )
+            .await
+    }
+
+    pub(crate) async fn unpublish(&self, page_id: uuid::Uuid) -> Result<(), TransportError> {
+        self.s3.delete_key(&self.key(page_id)).await
+    }
+}
+
 impl S3Transport {
     pub fn new(
         instance_id: impl Into<String>,
@@ -473,6 +538,17 @@ impl S3Transport {
     }
 
     async fn put_key(&self, key: &str, bytes: &[u8]) -> Result<(), TransportError> {
+        self.put_storage_object(key, bytes, "application/octet-stream", None)
+            .await
+    }
+
+    async fn put_storage_object(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        content_type: &str,
+        cache_control: Option<&str>,
+    ) -> Result<(), TransportError> {
         if bytes.len() as u64 > MAX_OBJECT_BYTES {
             return Err(TransportError::Permanent(
                 "object exceeds the S3 adapter's size limit".to_string(),
@@ -484,15 +560,24 @@ impl S3Transport {
         let md5 = base64::engine::general_purpose::STANDARD.encode(Md5::digest(bytes));
         let mut action = self.bucket.put_object(Some(&self.credentials), key);
         action.headers_mut().insert("content-md5", md5.clone());
-        let url = action.sign(PRESIGN_EXPIRY);
+        let mut headers = vec![
+            ("content-md5", md5),
+            ("content-type", content_type.to_owned()),
+        ];
+        if let Some(value) = cache_control {
+            action
+                .headers_mut()
+                .insert("content-type", content_type.to_owned());
+            action
+                .headers_mut()
+                .insert("cache-control", value.to_owned());
+            headers.push(("cache-control", value.to_owned()));
+        }
         let response = self
             .send(
                 reqwest::Method::PUT,
-                url,
-                &[
-                    ("content-md5", md5),
-                    ("content-type", "application/octet-stream".to_string()),
-                ],
+                action.sign(PRESIGN_EXPIRY),
+                &headers,
                 Some(bytes.to_vec()),
             )
             .await?;
@@ -1144,6 +1229,7 @@ pub(crate) mod fake_server {
     #[derive(Default)]
     pub struct ServerState {
         pub objects: BTreeMap<String, Vec<u8>>,
+        pub last_put_metadata: Option<(String, String)>,
         pub faults: FaultInjection,
         pub session_token: Option<String>,
         addr: Option<std::net::SocketAddr>,
@@ -1421,6 +1507,14 @@ pub(crate) mod fake_server {
                 if provided != Some(content_md5(&body).as_str()) {
                     return s3_error(StatusCode::BAD_REQUEST, "BadDigest", "");
                 }
+                let header = |name| {
+                    headers
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                guard.last_put_metadata = Some((header("content-type"), header("cache-control")));
                 guard.objects.insert(key, body.to_vec());
                 StatusCode::OK.into_response()
             }
@@ -2043,5 +2137,52 @@ mod transport_tests {
             .unwrap();
         assert_eq!(heads.len(), 1);
         assert_eq!(heads[0].head.state_sequence, 3);
+    }
+}
+
+#[cfg(test)]
+mod publishing_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn note_publishing_writes_and_replaces_one_cache_controlled_html_object() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        let s3 = S3Transport::new(
+            "published-pages",
+            &server.config("public-pages"),
+            &fake_server::FakeS3Server::credentials(),
+        )
+        .unwrap();
+        let publisher = S3PublicationTransport {
+            s3,
+            prefix: "public-pages".into(),
+        };
+        let id = uuid::Uuid::new_v4();
+        let key = format!("public-pages/{id}.html");
+        let private_key = "public-pages/threestrands-sync/objects/private.block";
+        server
+            .state()
+            .objects
+            .insert(private_key.into(), b"private".to_vec());
+
+        publisher.publish(id, b"<h1>March</h1>").await.unwrap();
+        assert_eq!(server.state().objects.get(&key).unwrap(), b"<h1>March</h1>");
+        assert_eq!(
+            server.state().last_put_metadata,
+            Some(("text/html; charset=utf-8".into(), "no-store".into()))
+        );
+
+        server.state().faults.deny_put = true;
+        assert!(publisher.publish(id, b"<h1>April</h1>").await.is_err());
+        assert_eq!(server.state().objects.get(&key).unwrap(), b"<h1>March</h1>");
+        server.state().faults.deny_put = false;
+        publisher.publish(id, b"<h1>April</h1>").await.unwrap();
+        assert_eq!(server.state().objects.get(&key).unwrap(), b"<h1>April</h1>");
+
+        publisher.unpublish(id).await.unwrap();
+        publisher.unpublish(id).await.unwrap();
+        let state = server.state();
+        assert_eq!(state.objects.len(), 1);
+        assert_eq!(state.objects.get(private_key).unwrap(), b"private");
     }
 }

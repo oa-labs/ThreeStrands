@@ -59,6 +59,7 @@ mod mutations;
 pub(crate) mod note_additions;
 pub(crate) mod note_attachments;
 pub(crate) mod note_entities;
+pub(crate) mod note_publishing;
 pub(crate) mod notes;
 pub(crate) mod org_channels;
 pub(crate) mod organizations;

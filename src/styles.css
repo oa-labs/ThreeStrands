@@ -4490,6 +4490,15 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .note-editor-body [popover][data-state="closed"]:is(prosekit-autocomplete-positioner, prosekit-menu-positioner, prosekit-popover-positioner, prosekit-inline-popover-positioner, prosekit-tooltip-positioner, prosekit-block-handle-positioner) { display: none; }
 .note-editor-surface .ProseMirror[contenteditable="false"], input.notes-editor-title[readonly] { color: var(--muted); }
 /* Reserve the Trash button's height even for an empty daily note, so saving or switching notes cannot shift the title and body. */
+.note-publishing-preview { max-block-size: 40vh; overflow: auto; overflow-wrap: anywhere; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.note-publishing-preview > h2 { margin-block-start: 0; }
+.note-publishing-preview pre { overflow: auto; }
+.note-publishing-preview a { color: var(--accent); text-decoration: underline; }
+.note-publishing-attachments { min-inline-size: 0; margin: 0; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.note-publishing-settings-form, .note-publication-list { display: grid; gap: var(--space-2); }
+.note-publication-list { margin: 0; padding: 0; list-style: none; }
+.note-publishing-folder { min-inline-size: 0; overflow-wrap: anywhere; }
+.note-publication-list .settings-row { flex-wrap: wrap; overflow-wrap: anywhere; }
 .notes-editor-heading { display: flex; flex-shrink: 0; align-items: center; min-height: var(--control-h); gap: var(--space-2); padding-inline: var(--note-gutter); }
 .note-editor-surface { --meowdown-gutter: var(--note-gutter); }
 /* The pane's gap alone separates the title from the text; the editor's own top padding made them read as unrelated. */

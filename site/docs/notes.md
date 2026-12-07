@@ -127,6 +127,36 @@ Choose an empty folder. To update an export, choose the same folder again: Three
 
 Settings → Notes also shows how much of the space set aside for notes in cross-device sync they use, and how much their files take.
 
+## Publish a Note {#publish-a-note}
+
+In **Settings → Notes → Publishing**, click **Set Up Publishing** and enter the
+S3 API endpoint, region, bucket, and a dedicated folder for public copies. Use an
+access key that can write and delete objects in that folder. ThreeStrands saves
+the key in this device’s credential store.
+
+**Public Folder URL** is the HTTPS address where readers can reach that folder.
+For example, if the public host serves the bucket root, a file at
+`published-notes/page.html` in the bucket should open at
+`https://notes.example.com/published-notes/page.html`. You can serve a private
+Amazon S3 bucket through [CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)
+or an R2 publishing bucket through a [custom domain](https://developers.cloudflare.com/r2/buckets/public-buckets/).
+
+Click **Publish Note** (the globe in the note header), review the preview, and
+select any files you want readers to download. Private note and app links appear
+as text. Images in the note appear as their descriptions, and selected image
+files are available as downloads. Hidden YAML metadata stays private.
+
+Click **Publish**, then **Copy Public Link** or **Open Public Link**. To share
+later edits, reopen **Publish Note** and choose **Update Published Copy**. The
+link stays the same. Choose which files to include each time.
+
+**Unpublish** removes the public page and its downloads from storage. You can
+also remove public copies from **Settings → Notes → Publishing** on the device
+that published them, even after deleting the original note. Configure your
+public host to honor `Cache-Control: no-store` so changes and removals take effect
+promptly. Copies readers saved and versions the storage provider retains can
+persist.
+
 ## Find a Note {#find-a-note}
 
 Press <kbd>/</kbd> and type to search titles and note text. Search follows the active tab (**All Notes** or **Starred**) and leaves out notes in Trash unless you click the trash-can **Include Trash** toggle; while you're in **Trash**, it searches only trashed notes. Press <kbd>Enter</kbd> to go to the results and keep your search, or <kbd>Esc</kbd> to clear it and go back to the list. Notes keeps your search and the open note when you switch to another view.

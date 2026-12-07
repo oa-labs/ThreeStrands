@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { notePublishingClient } from "./notePublishingClient";
 import { mailClient } from "./data/client";
 import { SettingsHarness } from "./test/settingsHarness";
 import { readNoteSyntaxMode, useNoteSyntaxMode, writeNoteSyntaxMode } from "./noteSyntaxMode";
@@ -25,6 +26,62 @@ describe("Notes settings", () => {
     expect(result.current).toBe("hide");
     act(() => writeNoteSyntaxMode("show"));
     expect(result.current).toBe("show");
+  });
+
+  describe("Publishing", () => {
+    it("saves a dedicated destination and keeps the access key out of the saved form", async () => {
+      vi.spyOn(notePublishingClient, "available").mockReturnValue(true);
+      vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: null, publications: [] });
+      const save = vi.spyOn(notePublishingClient, "saveDestination").mockImplementation(async (destination) => ({
+        destination, publications: [],
+      }));
+      render(<SettingsHarness initialSection="notes" />);
+      const section = within(await screen.findByRole("region", { name: "Note publishing" }));
+      fireEvent.click(await section.findByRole("button", { name: "Set Up Publishing" }));
+      const fields = {
+        "S3 Endpoint URL": "https://storage.example.org",
+        "Region": "auto",
+        "Bucket": "sample-bucket",
+        "Folder in the Bucket": "pages",
+        "Public Folder URL": "https://notes.example.org/pages",
+        "Access Key ID": "sample-key",
+        "Secret Access Key": "sample-secret",
+      };
+      for (const [label, value] of Object.entries(fields)) {
+        fireEvent.change(section.getByLabelText(label), { target: { value } });
+      }
+      expect(save).not.toHaveBeenCalled();
+      fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
+      expect(await section.findByRole("status")).toHaveTextContent("Publishing destination saved.");
+      expect(save).toHaveBeenCalledWith({
+        storage: { endpoint: fields["S3 Endpoint URL"], region: "auto", bucket: "sample-bucket", prefix: "pages", pathStyle: false },
+        publicBaseUrl: fields["Public Folder URL"],
+      }, { accessKeyId: "sample-key", secretAccessKey: "sample-secret", sessionToken: null });
+      fireEvent.click(section.getByRole("button", { name: "Edit Destination" }));
+      expect(section.getByLabelText("Secret Access Key")).toHaveValue("");
+      expect(section.getByLabelText("Public Folder URL")).toHaveValue(fields["Public Folder URL"]);
+    });
+
+    it("lets the user unpublish a managed page from settings", async () => {
+      vi.spyOn(notePublishingClient, "available").mockReturnValue(true);
+      vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: {
+        storage: { endpoint: "https://storage.example.org", region: "auto", bucket: "sample-bucket", prefix: "pages", pathStyle: false },
+        publicBaseUrl: "https://notes.example.org/pages",
+      }, publications: [{
+        title: "Shared notes", noteId: "deleted-note", url: "https://notes.example.org/pages/test.html", publishedAt: "2030-01-01",
+      }] });
+      const unpublish = vi.spyOn(notePublishingClient, "unpublish").mockResolvedValue(undefined);
+      render(<SettingsHarness initialSection="notes" />);
+      const section = within(await screen.findByRole("region", { name: "Note publishing" }));
+      fireEvent.click(await section.findByRole("button", { name: "Unpublish Shared notes" }));
+      const confirm = within(section.getByRole("group", { name: "Unpublish note" }));
+      expect(unpublish).not.toHaveBeenCalled();
+      fireEvent.click(confirm.getByRole("button", { name: "Unpublish" }));
+      await section.findByRole("status");
+      expect(unpublish).toHaveBeenCalledWith("deleted-note");
+      expect(section.queryByRole("list", { name: "Managed public notes" })).not.toBeInTheDocument();
+      expect(section.getByRole("button", { name: "Edit Destination" })).toBeEnabled();
+    });
   });
 
   describe("Import Markdown Folder", () => {

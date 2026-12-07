@@ -7,7 +7,7 @@ import { markdownEntityLink, parseNoteReference, type NoteDocument } from "./not
 import { changeNoteItem, NOTES_CHANGED, prepareNoteMutation } from "./noteMutations";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeft, Broom, CalendarDays, ClipboardList, ChevronLeft, ChevronRight, CircleCheck, FilePlus, FileUp, GitCompareArrows, Mail, NotebookText, Plus, RotateCcw, Search, Star, Trash2, UserRound, X } from "lucide-react";
+import { ArrowLeft, Broom, CalendarDays, ClipboardList, ChevronLeft, ChevronRight, CircleCheck, FilePlus, FileUp, GitCompareArrows, Globe, Mail, NotebookText, Plus, RotateCcw, Search, Star, Trash2, UserRound, X } from "lucide-react";
 import type { CalendarOption, ContactProfile, Note, NoteLinks, NoteRelink, NoteSearchHit, NoteSearchScope, NoteSummary, ScheduleEvent } from "./domain";
 import { mailClient } from "./data/client";
 import { errorMessage, logBackgroundFailure } from "./errors";
@@ -26,6 +26,8 @@ import { NoteEditor, type NoteEditorHandle, type NoteLinkSuggestion } from "./No
 import { noteFiles } from "./noteAttachments";
 import { noteTitleKey } from "./noteWikiLinks";
 import { notePreview } from "./notePreview";
+import { PublishNoteDialog } from "./PublishNoteDialog";
+import { notePublishingClient, type PublishingPreview } from "./notePublishingClient";
 import { NoteCleanupDialog } from "./NoteCleanupDialog";
 import { NewNoteDialog } from "./NewNoteDialog";
 import { NoteConflictBanner } from "./NoteConflictBanner";
@@ -100,11 +102,12 @@ export function relinkMessage({ updated, keptOldLink }: NoteRelink): string | nu
  * calendar opens any day's note, and a daily note lists that day's agenda,
  * where Add Note writes a meeting into it.
  */
-export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey = "", onOpenContact, onOpenEntity, onReturn, calendars, onOpenEvent, onAddNote, renderMeetingPreparation, meetingPreparation, onMeetingPreparationChange, onPreparationVisibilityChange, noteFormattingAi = false }: {
+export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey = "", onOpenContact, onOpenEntity, onReturn, onOpenPublishingSettings, calendars, onOpenEvent, onAddNote, renderMeetingPreparation, meetingPreparation, onMeetingPreparationChange, onPreparationVisibilityChange, noteFormattingAi = false }: {
   noteFormattingAi?: boolean;
   request?: NotesRequest | null;
   onOpenEntity?(href: string): Promise<void>;
   onReturn?(): void;
+  onOpenPublishingSettings?(): void;
   /** Acknowledge the request after selecting its target. */
   onRequestConsumed?(id: number): void;
   refreshKey?: string;
@@ -143,6 +146,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const searchVersion = useRef(0);
   useEffect(() => { writeNotesSearchState({ query, listView, includeTrash }); }, [query, listView, includeTrash]);
   const [creating, setCreating] = useState(false);
+  const [publishing, setPublishing] = useState<PublishingPreview | null>(null);
   const [cleanup, setCleanup] = useState<{ key: string; source: string } | null>(null);
   const [focusEditor, setFocusEditor] = useState(false);
   const [conflicts, setConflicts] = useState<Map<string, FrontierConflict[]>>(() => new Map());
@@ -220,7 +224,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       return summary ? current.map((item) => item.id === note.id ? updated : item) : [updated, ...current];
     });
   }, []);
-  const select = useCallback((next: NoteTarget) => { setTarget(next); setCleanup(null); setConfirmingDelete(false); setActionError(null); setRelinkNotice(null); }, []);
+  const select = useCallback((next: NoteTarget) => { setTarget(next); setCleanup(null); setPublishing(null); setConfirmingDelete(false); setActionError(null); setRelinkNotice(null); }, []);
   const linksVersion = useRef(0);
   const loadLinks = useCallback((noteId: string | null) => {
     const version = ++linksVersion.current;
@@ -393,6 +397,15 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     setActionError(null);
     try { await action(); } catch (reason) { setActionError(errorMessage(reason)); } finally { setBusy(false); }
   };
+  const openPublishingPreview = () => act(async () => {
+    const id = editor.note?.id;
+    if (!id) return;
+    await editor.flush();
+    if (editor.unsaved()) throw new Error("Save or resolve this note before publishing.");
+    if (openNoteId.current !== id) return;
+    const preview = await notePublishingClient.preview(id);
+    if (openNoteId.current === id && !editor.unsaved()) setPublishing(preview);
+  });
   const toggleStar = (id: string) => act(async () => {
     // The native mutation changes only the star, so unfinished titles and text stay put.
     await mailClient.setNoteStarred(id, !starredIds.has(id));
@@ -744,6 +757,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
               {editor.note && !inTrash ? <button type="button" className={`btn btn-icon${starredIds.has(editor.note.id) ? " starred" : ""}`}
                 aria-label={starredIds.has(editor.note.id) ? "Unstar Note" : "Star Note"} aria-pressed={starredIds.has(editor.note.id)}
                 title={`Star note (${formatShortcut("s")})`} aria-keyshortcuts="s" disabled={busy || readOnly} onClick={() => void toggleStar(editor.note!.id)}><Star size={ICON_SIZE.lg} fill={starredIds.has(editor.note.id) ? "currentColor" : "none"} aria-hidden="true" /></button> : null}
+              {editor.note && !inTrash && notePublishingClient.available() ? <button type="button" className="btn btn-icon" title="Publish Note" aria-label="Publish Note"
+                disabled={busy || readOnly} onClick={() => void openPublishingPreview()}><Globe size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
               {editor.note && !inTrash ? <button type="button" className="btn btn-icon" title={`Move to Trash (${formatShortcut("#")})`} aria-label={`Move to Trash (${formatShortcut("#")})`} aria-keyshortcuts="#" disabled={busy || Boolean(stale)} onClick={() => void moveToTrash()}><Trash2 size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
             </div>
             {relinkNotice ? <p className="notes-relink-notice" role="status">{relinkNotice}</p> : null}
@@ -858,6 +873,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         editor.edit({ body: markdown });
         setCleanup(null);
       }} /> : null}
+    {publishing && publishing.note.id === noteId ? <PublishNoteDialog key={publishing.note.id} preview={publishing}
+      onClose={() => setPublishing(null)} onOpenSettings={onOpenPublishingSettings} /> : null}
     {creating ? <NewNoteDialog onClose={() => setCreating(false)} onCreated={(note) => {
       setCreating(false);
       setListView("notes");
