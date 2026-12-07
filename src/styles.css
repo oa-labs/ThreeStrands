@@ -4569,9 +4569,9 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .notes-ai-exclusion-toggle { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--secondary); font-size: var(--text-meta); cursor: pointer; }
 .notes-ai-exclusion-toggle input[type="checkbox"] { width: var(--check-size); height: var(--check-size); margin: 0; accent-color: var(--accent); cursor: pointer; }
 .notes-timestamps { flex: none; margin-block-start: auto; padding-block-start: var(--space-3); }
-.notes-details { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; padding: var(--space-2) var(--context-row-inset) 0 calc(var(--context-row-inset) + var(--context-glyph-column)); border-block-start: 1px solid var(--border); color: var(--muted); font-size: var(--text-meta); font-style: italic; }
+.notes-details { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-1) var(--space-3); margin: 0; padding: var(--space-2) var(--context-row-inset) 0; border-block-start: 1px solid var(--border); color: var(--muted); font-size: var(--text-meta); font-style: italic; }
 .notes-details > div { display: flex; align-items: baseline; gap: 0.3em; min-width: 0; }
-.notes-details > .notes-detail-trashed { flex-basis: 100%; }
+.notes-details > .notes-detail-trashed { flex-basis: 100%; justify-content: center; }
 .notes-details dt { color: var(--muted); font-size: var(--text-meta); }
 .notes-details dd { min-width: 0; margin: 0; }
 .notes-workspace .workspace-context-rail > .context-status { padding-inline: calc(var(--context-row-inset) + var(--context-glyph-column)); }
