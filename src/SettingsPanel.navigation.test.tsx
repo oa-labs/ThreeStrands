@@ -24,7 +24,7 @@ describe("settings section navigation", () => {
       value: {
         transformCallback: vi.fn(() => 1),
         unregisterCallback: vi.fn(),
-        // Match native response shapes when the navigation test visits sync.
+        // Match native response shapes while the test visits settings sections.
         // Font lookup is cached per module, so it also needs a real list.
         invoke: vi.fn(async (command: string) => {
           switch (command) {
@@ -45,6 +45,7 @@ describe("settings section navigation", () => {
             case "replicated_sync_protocol_reset_notice":
             case "ai_migrate_legacy_api_key": return false;
             case "replicated_sync_enrollment_status": return { state: "notStarted" };
+            case "note_publishing_settings": return { destination: null, publications: [] };
             case "get_download_settings": return { customDirectory: null, effectiveDirectory: "/Users/test/Downloads", promptEachTime: true };
             default: return 1;
           }

@@ -370,6 +370,19 @@ impl Database {
         Ok(bytes.map(|bytes| (attachment, bytes)))
     }
 
+    pub(crate) fn note_attachments_for_publishing(
+        &self,
+        note_id: &str,
+    ) -> DbResult<Vec<NoteAttachment>> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(&format!(
+                "SELECT {COLUMNS} FROM note_attachments a WHERE a.note_id=?1 ORDER BY a.created_at, a.id",
+            ))?;
+            let rows = statement.query_map([note_id], attachment_from_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// The attachments of notes outside Trash, for export.
     pub fn note_attachments_for_export(&self) -> DbResult<Vec<NoteAttachment>> {
         self.with_connection(|connection| {

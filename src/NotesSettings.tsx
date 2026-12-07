@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { NotesExportFolder, NotesExportOutcome, NotesImportProblem, NotesImportSummary, NotesStorage } from "./domain";
 import { mailClient } from "./data/client";
 import { errorMessage, logBackgroundFailure } from "./errors";
+import { NotePublishingSettings } from "./NotePublishingSettings";
 import { InlineConfirm } from "./InlineConfirm";
 import { formatAttachmentSize } from "./threadPresentation";
 import { NOTE_SYNTAX_MODES, readNoteSyntaxMode, writeNoteSyntaxMode, type NoteSyntaxMode } from "./noteSyntaxMode";
@@ -184,6 +185,7 @@ export function NotesSettings() {
       </section>
       <NotesImport />
       <NotesExport />
+      <NotePublishingSettings />
       <NotesStorageUsage />
     </>
   );

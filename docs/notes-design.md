@@ -225,7 +225,7 @@ update every device before writing notes.
 
 Notes are content, not settings. They stay out of the encrypted settings
 export, so the transfer format and its compatibility rules are not touched.
-Export to Markdown Folder is how notes leave the app.
+Use **Export to Markdown Folder** for files or **Publish Note** for an individual public snapshot.
 
 ## Conflicts
 
@@ -512,6 +512,15 @@ version at least two weeks old.
   blocked-source flow, as in mail.
 - **The editor reports its mode.** **Settings → Notes → Markdown Syntax**
   offers Hide, Hybrid, and Show, stored as a device preference.
+
+## Public note snapshots
+
+**Publish Note** previews one saved revision and publishes only after confirmation.
+The HTML object, including the selected downloads, lives under a dedicated
+publishing prefix. The device records its stable URL independently of the source
+note so unpublishing stays available after the source is deleted. A publishing
+destination and its credentials are device-local and outside encrypted sync and
+settings transfer. See the [publishing guide](../site/docs/notes.md#publish-a-note).
 
 ## Export to Markdown Folder
 

@@ -94,6 +94,7 @@ const MIGRATIONS: &[Migration] = &[
     (145, to_v145),
     (146, to_v146),
     (147, to_v147),
+    (148, to_v148),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1639,6 +1640,26 @@ fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
     crate::db::notes::rebuild_search_index(tx).map_err(error)
 }
 
+/// Public copies can outlive a local note. Keep their storage records
+/// device-local and independently manageable even after the note is deleted.
+fn to_v148(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS note_publishing_destination (
+             id INTEGER PRIMARY KEY CHECK(id=1),
+             config_json TEXT NOT NULL,
+             credential_id TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS note_publications (
+             note_id TEXT PRIMARY KEY,
+             page_id TEXT NOT NULL UNIQUE,
+             url TEXT NOT NULL,
+             title TEXT NOT NULL,
+             published_at TEXT
+         );",
+    )
+    .map_err(error)
+}
+
 /// MCP server device-local storage (docs/mcp-server-design.md): settings,
 /// connected clients, and activity. Never synced or exported; the activity
 /// table holds identifiers and counts only.
@@ -3075,6 +3096,8 @@ mod tests {
         "index:mcp_clients_by_last_seen",
         "table:mcp_activity",
         "index:mcp_activity_by_time",
+        "table:note_publications",
+        "table:note_publishing_destination",
     ];
 
     #[test]

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { installTestShortcuts } from "./test/commandContext";
 import { runWorkspaceCommand } from "./workspaceCommands";
 import { mailClient } from "./data/client";
+import { notePublishingClient } from "./notePublishingClient";
 import { NotesWorkspace, relinkMessage } from "./NotesWorkspace";
 import { lastEditorProps } from "./test/NoteEditorStub";
 import { saveAiProvider } from "./aiSettings";
@@ -45,6 +46,51 @@ const noteList = () => within(screen.getByRole("list", { name: "Notes" }));
 
 describe("Notes workspace", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.mocked(replicatedSyncConflicts).mockResolvedValue([]); localStorage.clear(); });
+
+  it("saves an unfinished note before preview and publishes only the confirmed snapshot", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Public recipe"), "Original draft");
+    const destination = {
+      storage: { endpoint: "https://objects.example.org", region: "auto", bucket: "test-bucket", prefix: "notes", pathStyle: true },
+      publicBaseUrl: "https://notes.example.org",
+    };
+    const firstPage = { noteId: note.id, title: note.title, url: "https://notes.example.org/test.html", publishedAt: note.updatedAt };
+    const file = { id: "chosen", noteId: note.id, name: "recipe.txt", size: 42, mimeType: "text/plain", image: false, available: true };
+    vi.spyOn(notePublishingClient, "available").mockReturnValue(true);
+    const preview = vi.spyOn(notePublishingClient, "preview").mockImplementation(async () => ({
+      note: (await mailClient.getNote(note.id))!, destination, publication: null, attachments: [file],
+      maxAttachmentBytes: 1024, maxAttachments: 5,
+    }));
+    const publish = vi.spyOn(notePublishingClient, "publish").mockResolvedValue(firstPage);
+    const unpublish = vi.spyOn(notePublishingClient, "unpublish").mockResolvedValue(undefined);
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    const action = await screen.findByRole("button", { name: "Publish Note" });
+    const body = screen.getByRole("textbox", { name: "Note text" });
+    fireEvent.change(body, { target: { value: "**New revision** [[Private note|reference]]" } });
+    fireEvent.click(action);
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Publish Note" }));
+    expect(preview).toHaveBeenCalledWith(note.id);
+    expect(dialog.getByRole("region", { name: "Public note preview" })).toHaveTextContent("New revision reference");
+    expect(publish).not.toHaveBeenCalled();
+    const attachment = dialog.getByRole("checkbox", { name: /recipe.txt/ });
+    expect(attachment).not.toBeChecked();
+    fireEvent.click(attachment);
+    fireEvent.click(dialog.getByRole("button", { name: /^Publish$/ }));
+
+    expect(await dialog.findByRole("textbox", { name: "Public Link" })).toHaveValue(firstPage.url);
+    expect(publish).toHaveBeenCalledWith({
+      noteId: note.id, expectedUpdatedAt: (await mailClient.getNote(note.id))?.updatedAt, destination,
+      bodyHtml: expect.stringContaining("<strong>New revision</strong> reference"), attachmentIds: [file.id],
+    });
+    expect(dialog.getByRole("button", { name: "Update Published Copy" })).toBeEnabled();
+    fireEvent.click(dialog.getByRole("button", { name: "Unpublish…" }));
+    expect(unpublish).not.toHaveBeenCalled();
+    const confirmation = within(dialog.getByRole("group", { name: "Unpublish note" }));
+    fireEvent.click(confirmation.getByRole("button", { name: "Unpublish" }));
+    await waitFor(() => expect(dialog.queryByRole("textbox", { name: "Public Link" })).toBeNull());
+    expect(unpublish).toHaveBeenCalledWith(note.id);
+    expect((await mailClient.getNote(note.id))?.body).toBe("**New revision** [[Private note|reference]]");
+  });
 
   it("shows the shared formatting hints for selected note text", async () => {
     const note = await mailClient.createNote(uniqueTitle("Formatting hints"), "Select this");

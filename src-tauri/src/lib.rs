@@ -65,6 +65,7 @@ mod net_safety;
 mod note_additions;
 mod note_entities;
 mod note_meetings;
+mod note_publishing;
 mod notes;
 mod notes_export;
 mod notes_import;
@@ -262,6 +263,7 @@ struct AppState {
     staged_oauth_client: commands::oauth_clients::StagedGoogleOAuthClient,
     /// The folder last chosen for Export to Markdown Folder.
     notes_export_folder: notes_export::ChosenFolder,
+    note_publishing_lock: tokio::sync::Mutex<()>,
     notes_import: notes_import::PendingImport,
     /// Meeting recording: the one active recording, recovery, retention,
     /// and the tray's source of truth.
@@ -1384,6 +1386,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         staged_import: transfer::StagedImport::default(),
         staged_oauth_client: commands::oauth_clients::StagedGoogleOAuthClient::default(),
         notes_export_folder: notes_export::ChosenFolder::default(),
+        note_publishing_lock: tokio::sync::Mutex::new(()),
         notes_import: notes_import::PendingImport::default(),
         recording,
         _recording_sleep_observer,
@@ -2165,6 +2168,11 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::notes::find_note_by_title,
         commands::notes::notes_export_choose_folder,
         commands::notes::notes_export_write,
+        note_publishing::note_publishing_settings,
+        note_publishing::preview_note_publication,
+        note_publishing::save_note_publishing_destination,
+        note_publishing::publish_note,
+        note_publishing::unpublish_note,
         commands::notes::note_link_choices,
         commands::notes::resolve_note_event,
         commands::notes::note_document,
