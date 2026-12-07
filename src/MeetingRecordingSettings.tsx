@@ -375,7 +375,7 @@ export function MeetingRecordingSettings({ capabilities }: { capabilities: Recor
         </select>
       </label>
       <p className="settings-hint settings-field-detail" id={ids.trayTitle}>
-        Shows the next meeting beside the menu bar icon while it is live or starting within two hours.
+        Shows the next meeting beside the menu bar icon while it is live or starting within two hours. While recording, the next meeting appears once it starts within 15 minutes.
       </p>
 
       <label className="settings-switch">
