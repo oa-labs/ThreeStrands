@@ -893,6 +893,21 @@ impl Database {
         })
     }
 
+    /// Published notes outside Trash, ordered by most recent publication.
+    pub fn list_published_notes(&self, limit: usize) -> DbResult<Vec<NoteSummary>> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT n.id, n.title, n.daily_date, substr(n.body, 1, 1000), n.updated_at, v.visited_at, n.trashed_at, n.starred
+                 FROM note_publications p JOIN notes n ON n.id=p.note_id
+                 LEFT JOIN note_visits v ON v.note_id=n.id
+                 WHERE n.trashed=0 AND p.published_at IS NOT NULL
+                 ORDER BY p.published_at DESC, n.id LIMIT ?1",
+            )?;
+            let rows = statement.query_map([limit.min(MAX_LIST_ROWS) as i64], summary_from_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Star changes never rewrite text or advance its edit version.
     pub fn set_note_starred(&self, id: &str, starred: bool) -> DbResult<Note> {
         self.with_transaction(|tx| {
@@ -1088,6 +1103,9 @@ impl Database {
                         snippet(note_search, -1, '\u{1}', '\u{2}', '…', 12), n.trashed, n.starred
                  FROM note_search s JOIN notes n ON n.id=s.note_id
                  WHERE note_search MATCH ?1 AND (?3 IS NULL OR n.trashed=?3) AND (?4=0 OR n.starred=1)
+                   AND (?5=0 OR EXISTS(
+                       SELECT 1 FROM note_publications p WHERE p.note_id=n.id AND p.published_at IS NOT NULL
+                   ))
                  ORDER BY rank
                  LIMIT ?2",
             )?;
@@ -1096,11 +1114,14 @@ impl Database {
                     query,
                     limit.min(MAX_LIST_ROWS) as i64,
                     match scope {
-                        NoteSearchScope::Active | NoteSearchScope::Starred => Some(false),
+                        NoteSearchScope::Active
+                        | NoteSearchScope::Starred
+                        | NoteSearchScope::Published => Some(false),
                         NoteSearchScope::Trash => Some(true),
                         NoteSearchScope::All => None,
                     },
-                    matches!(scope, NoteSearchScope::Starred)
+                    matches!(scope, NoteSearchScope::Starred),
+                    matches!(scope, NoteSearchScope::Published)
                 ],
                 |row| {
                     Ok(NoteSearchHit {

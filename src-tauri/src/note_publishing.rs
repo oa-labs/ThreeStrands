@@ -875,6 +875,49 @@ mod tests {
     }
 
     #[test]
+    fn published_list_and_search_require_a_completed_publication_and_active_note() {
+        use crate::models::NoteSearchScope;
+
+        let database = Database::open_memory();
+        let note = database.create_note("Recipes", "Bread").unwrap();
+        database
+            .create_note("Unpublished recipes", "Bread")
+            .unwrap();
+        let page_id = Uuid::new_v4();
+        let mut publication = Publication {
+            note_id: note.id.clone(),
+            page_id: page_id.to_string(),
+            url: destination().reserved_url(page_id),
+            title: note.title,
+            published_at: None,
+            filebase_pins: Vec::new(),
+        };
+        database.reserve_note_publication(&publication).unwrap();
+        let search = || {
+            database
+                .search_notes_in_scope("bread", 1, NoteSearchScope::Published)
+                .unwrap()
+        };
+        assert!(database.list_published_notes(1).unwrap().is_empty());
+        assert!(search().is_empty());
+
+        publication.published_at = Some(Utc::now().to_rfc3339());
+        database.complete_note_publication(&publication).unwrap();
+        assert_eq!(database.list_published_notes(1).unwrap()[0].id, note.id);
+        assert_eq!(search()[0].id, note.id);
+
+        database.trash_note(&note.id).unwrap();
+        assert!(database.list_published_notes(1).unwrap().is_empty());
+        assert!(search().is_empty());
+
+        database.restore_note(&note.id).unwrap();
+        assert_eq!(database.list_published_notes(1).unwrap()[0].id, note.id);
+        database.remove_note_publication(&note.id).unwrap();
+        assert!(database.list_published_notes(1).unwrap().is_empty());
+        assert!(search().is_empty());
+    }
+
+    #[test]
     fn public_copy_can_still_be_managed_after_the_source_note_is_deleted() {
         let database = Database::open_memory();
         let note = database.create_note("Recipes", "Bread").unwrap();

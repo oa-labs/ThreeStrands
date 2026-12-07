@@ -1634,6 +1634,7 @@ pub enum NoteSearchScope {
     All,
     Trash,
     Starred,
+    Published,
 }
 
 /// A note matching a search, with the matching text marked by U+0001 and

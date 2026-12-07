@@ -30,6 +30,15 @@ pub(crate) async fn list_starred_notes(
     run_database_task(move || database.list_starred_notes(limit)).await
 }
 
+#[tauri::command]
+pub(crate) async fn list_published_notes(
+    limit: usize,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<NoteSummary>> {
+    let database = state.database.clone();
+    run_database_task(move || database.list_published_notes(limit)).await
+}
+
 #[tauri::command(async)]
 pub(crate) fn set_note_starred(
     id: String,

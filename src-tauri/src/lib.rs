@@ -2151,6 +2151,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         // Notes
         commands::notes::list_recent_notes,
         commands::notes::list_starred_notes,
+        commands::notes::list_published_notes,
         commands::notes::set_note_starred,
         commands::notes::set_note_exclude_from_ai,
         commands::notes::list_trashed_notes,
