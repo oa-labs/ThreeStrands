@@ -35,12 +35,12 @@ function renderBanner(conflicts: FrontierConflict[], shown: Note = note()) {
 const resolve = vi.mocked(replicatedSyncResolveConflict);
 
 describe("NoteConflictBanner", () => {
-  describe("Keep This Version", () => {
+  describe("Keep Shown Version", () => {
     it("resolves each conflicted field with the version shown now, then reloads", async () => {
       const conflicts = [bodyConflict(), conflictOn("title", [["self", "Plan"], ["laptop", "Other title"]])];
       const create = vi.spyOn(mailClient, "createNote");
       const { banner, onResolved } = renderBanner(conflicts);
-      fireEvent.click(banner.getByRole("button", { name: "Keep This Version" }));
+      fireEvent.click(banner.getByRole("button", { name: "Keep Shown Version" }));
       await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
       expect(resolve.mock.calls).toEqual([
         [conflicts[0], conflicts[0]!.candidates[0]],
@@ -52,7 +52,7 @@ describe("NoteConflictBanner", () => {
     it("keeps what is shown even when the shown value is not the first candidate", async () => {
       const conflict = conflictOn("body", [["laptop", "line one\nlaptop text"], ["self", "line one\nmine"]]);
       const { banner, onResolved } = renderBanner([conflict]);
-      fireEvent.click(banner.getByRole("button", { name: "Keep This Version" }));
+      fireEvent.click(banner.getByRole("button", { name: "Keep Shown Version" }));
       await waitFor(() => expect(onResolved).toHaveBeenCalled());
       expect(resolve).toHaveBeenCalledWith(conflict, conflict.candidates[1]);
     });
@@ -62,14 +62,14 @@ describe("NoteConflictBanner", () => {
       resolve.mockRejectedValueOnce(new Error("Sync is busy"));
       const create = vi.spyOn(mailClient, "createNote");
       const { banner, onResolved } = renderBanner([conflict]);
-      fireEvent.click(banner.getByRole("button", { name: "Keep This Version" }));
+      fireEvent.click(banner.getByRole("button", { name: "Keep Shown Version" }));
       expect(await banner.findByRole("alert")).toHaveTextContent("Sync is busy");
       expect(onResolved).not.toHaveBeenCalled();
       expect(create).not.toHaveBeenCalled();
       // The choices are offered again and the other version is still reachable.
-      expect(banner.getByRole("button", { name: "Keep This Version" })).toBeEnabled();
+      expect(banner.getByRole("button", { name: "Keep Shown Version" })).toBeEnabled();
       expect(banner.getByRole("button", { name: "Use Other Version" })).toBeEnabled();
-      fireEvent.click(banner.getByRole("button", { name: "Keep This Version" }));
+      fireEvent.click(banner.getByRole("button", { name: "Keep Shown Version" }));
       await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
       expect(banner.queryByRole("alert")).not.toBeInTheDocument();
       expect(resolve).toHaveBeenLastCalledWith(conflict, conflict.candidates[0]);
@@ -120,48 +120,101 @@ describe("NoteConflictBanner", () => {
       expect(resolve).toHaveBeenCalledWith(conflict, conflict.candidates[2]);
     });
 
-    it("compares against the chosen device and keeps that device's copy for Keep Both", async () => {
+    it("compares against the chosen device and keeps that device's copy for Save Other Version as a Copy", async () => {
       const conflict = three();
       const create = vi.spyOn(mailClient, "createNote").mockImplementation(async (title, body) => note({ id: "copy", title, body }));
       vi.spyOn(mailClient, "findNoteByTitle").mockResolvedValue(null);
       const { banner, onKeptBoth } = renderBanner([conflict]);
       fireEvent.change(banner.getByRole("combobox", { name: "Other version" }), { target: { value: "1" } });
-      fireEvent.click(banner.getByRole("button", { name: "Compare" }));
-      expect(within(banner.getByRole("list", { name: "Changes from this version to the one from Phone" })).getAllByRole("listitem").map((item) => item.textContent))
-        .toContain("Only from Phone: +phone text");
-      fireEvent.click(banner.getByRole("button", { name: "Keep Both" }));
+      expect(within(banner.getByRole("region", { name: "Changed passages from Phone" })).getByText(/phone text/)).toBeVisible();
+      expect(banner.queryByText(/laptop text/)).not.toBeInTheDocument();
+      fireEvent.click(banner.getByRole("button", { name: "Save Other Version as a Copy" }));
       await waitFor(() => expect(onKeptBoth).toHaveBeenCalled());
       expect(create).toHaveBeenCalledWith("Plan (from Phone)", "line one\nphone text");
     });
   });
 
-  describe("Compare", () => {
-    const open = (banner: ReturnType<typeof renderBanner>["banner"]) => fireEvent.click(banner.getByRole("button", { name: "Compare" }));
-
-    it("says when the other device moved the note to Trash", () => {
-      const { banner } = renderBanner([conflictOn("trashed", [["self", false], ["laptop", true]])]);
-      open(banner);
-      expect(banner.getByText("Work laptop moved this note to Trash.")).toBeInTheDocument();
+  describe("Reviewing the differences", () => {
+    it("explains an empty Trash version and resolves the selected state and text", async () => {
+      const trash = conflictOn("trashed", [["self", false], ["laptop", true]]);
+      const body = conflictOn("body", [["self", "line one\nmine"], ["laptop", null]]);
+      const { banner, onResolved } = renderBanner([trash, body]);
+      expect(banner.getByRole("heading", { name: "Keep this note or move it to Trash?" })).toBeVisible();
+      expect(banner.getByText("The version from Work laptop has no note text.")).toBeVisible();
+      expect(banner.getByRole("button", { name: "Keep Note" })).toBeEnabled();
+      expect(banner.queryByRole("button", { name: /comparison|copy/i })).not.toBeInTheDocument();
+      fireEvent.click(banner.getByRole("button", { name: "Move to Trash" }));
+      await waitFor(() => expect(onResolved).toHaveBeenCalled());
+      expect(resolve.mock.calls).toEqual([[trash, trash.candidates[1]], [body, body.candidates[1]]]);
     });
 
-    it("says when the other device restored the note from Trash", () => {
-      const { banner } = renderBanner([conflictOn("trashed", [["self", true], ["laptop", false]])], note({ trashed: true, trashedAt: "t2" }));
-      open(banner);
-      expect(banner.getByText("Work laptop restored this note from Trash.")).toBeInTheDocument();
+    it("offers restoration and avoids comparing or copying identical text", async () => {
+      const conflict = conflictOn("trashed", [["self", true], ["laptop", false]]);
+      const { banner, onResolved } = renderBanner([conflict], note({ trashed: true, trashedAt: "t2" }));
+      expect(banner.getByText("The note text is the same in both versions.")).toBeVisible();
+      expect(banner.getByRole("button", { name: "Keep in Trash" })).toBeEnabled();
+      expect(banner.queryByRole("button", { name: /comparison|copy/i })).not.toBeInTheDocument();
+      fireEvent.click(banner.getByRole("button", { name: "Restore from Trash" }));
+      await waitFor(() => expect(onResolved).toHaveBeenCalled());
+      expect(resolve).toHaveBeenCalledWith(conflict, conflict.candidates[1]);
     });
 
-    it("shows the other device's title when it renamed the note", () => {
+    it("offers a separate text copy when the Trash version has distinct content", () => {
+      const { banner } = renderBanner([bodyConflict(), conflictOn("trashed", [["self", false], ["laptop", true]])]);
+      const copy = banner.getByRole("button", { name: "Save Other Version as a Copy" });
+      expect(copy).toHaveAccessibleDescription(/keeps the shown version as the original/);
+      expect(banner.getByRole("region", { name: "Changed passages from Work laptop" })).toBeVisible();
+      expect(banner.getByRole("button", { name: "Move to Trash" })).toBeEnabled();
+    });
+
+    it("shows both titles for a rename and keeps the text comparison closed", () => {
       const { banner } = renderBanner([conflictOn("title", [["self", "Plan"], ["laptop", "Plan v2"]])]);
-      open(banner);
-      expect(banner.getByText("Plan v2")).toBeInTheDocument();
-      expect(banner.getByText(/Title from Work laptop/)).toBeInTheDocument();
+      expect(banner.getByText("Plan")).toBeVisible();
+      expect(banner.getByText("Plan v2")).toBeVisible();
+      expect(banner.getByText("The note text is the same in both versions.")).toBeVisible();
+      expect(banner.queryByRole("button", { name: /compare|comparison/i })).not.toBeInTheDocument();
     });
 
-    it("shows no title or Trash line when only the text differs", () => {
-      const { banner } = renderBanner([bodyConflict()]);
-      open(banner);
-      expect(banner.queryByText(/Title from/)).not.toBeInTheDocument();
-      expect(banner.queryByText(/Trash/)).not.toBeInTheDocument();
+    it("opens changed passages by default and lets readers hide and reopen them", () => {
+      const current = "Shared introduction.\n\n## Before\n\nUse **peas**.";
+      const other = "Shared introduction.\n\n## After\n\nUse **beans**.";
+      const { banner } = renderBanner([conflictOn("body", [["self", current], ["laptop", other]])], note({ body: current }));
+      const shown = within(banner.getByRole("region", { name: "Changed passages in the shown version" }));
+      expect(shown.getByRole("heading", { name: "Before" })).toBeVisible();
+      expect(shown.getByText("peas").tagName).toBe("STRONG");
+      expect(banner.queryByText("Shared introduction.")).not.toBeInTheDocument();
+
+      const toggle = banner.getByRole("button", { name: "Hide Comparison" });
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      fireEvent.click(toggle);
+      expect(banner.queryByRole("region", { name: "Changed passages in the shown version" })).not.toBeInTheDocument();
+      fireEvent.click(banner.getByRole("button", { name: "Compare Changes" }));
+      expect(banner.getByRole("heading", { name: "After" })).toBeVisible();
+    });
+
+    it("reports changed link destinations using their readable labels", () => {
+      const current = "- [**Avery**](threestrands:contact/first) and [[Old draft|Draft]]\n\n[Reference][manual]\n\n[manual]: https://example.test/old";
+      const other = "- [**Avery**](threestrands:contact/second) and [[New draft|Draft]]\n\n[Reference][manual]\n\n[manual]: https://example.test/new";
+      const { banner } = renderBanner([conflictOn("body", [["self", current], ["laptop", other]])], note({ body: current }));
+      expect(banner.getByText("Link destinations changed for “Avery”, “Draft”, “Reference”.")).toBeVisible();
+      expect(banner.getAllByText("Avery")).toHaveLength(2);
+      expect(banner.queryByRole("link")).not.toBeInTheDocument();
+      expect(banner.queryByText(/threestrands:|https:\/\/|Old draft|New draft/)).not.toBeInTheDocument();
+    });
+
+    it("shows image labels while suppressing images and authored HTML", () => {
+      const body = "## Sketch\n\n![A garden sketch](https://example.test/photo)\n\n<iframe src='https://example.test/frame'></iframe>";
+      const { banner } = renderBanner([conflictOn("body", [["self", ""], ["laptop", body]])], note({ body: "" }));
+      const other = banner.getByRole("region", { name: "Changed passages from Work laptop" });
+      expect(within(other).getByText("A garden sketch")).toBeVisible();
+      expect(other.querySelector("img, iframe, [src]")).toBeNull();
+    });
+
+    it("explains when different Markdown produces the same preview", () => {
+      const current = "Use **peas**.";
+      const other = "Use __peas__.";
+      const { banner } = renderBanner([conflictOn("body", [["self", current], ["laptop", other]])], note({ body: current }));
+      expect(banner.getByText("The note looks the same in both versions. The underlying Markdown differs.")).toBeVisible();
     });
   });
 
@@ -169,11 +222,11 @@ describe("NoteConflictBanner", () => {
     let finish: () => void = () => {};
     resolve.mockImplementation(() => new Promise<void>((done) => { finish = done; }));
     const { banner, onResolved } = renderBanner([bodyConflict()]);
-    const keep = banner.getByRole("button", { name: "Keep This Version" });
+    const keep = banner.getByRole("button", { name: "Keep Shown Version" });
     fireEvent.click(keep);
     fireEvent.click(keep);
     fireEvent.click(banner.getByRole("button", { name: "Use Other Version" }));
-    fireEvent.click(banner.getByRole("button", { name: "Keep Both" }));
+    fireEvent.click(banner.getByRole("button", { name: "Save Other Version as a Copy" }));
     expect(keep).toBeDisabled();
     expect(resolve).toHaveBeenCalledTimes(1);
     finish();

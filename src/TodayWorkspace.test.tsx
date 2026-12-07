@@ -319,9 +319,8 @@ describe("TodayWorkspace", () => {
       const banner = await screen.findByRole("region", { name: "Note conflict" });
       expect(box()).toHaveAttribute("readonly");
       expect(mailClient.saveDailyNote).not.toHaveBeenCalled();
-      fireEvent.click(within(banner).getByRole("button", { name: "Compare" }));
       await within(banner).findByText("The laptop version");
-      expect(within(banner).getByRole("button", { name: "Keep Both" })).toBeEnabled();
+      expect(within(banner).getByRole("button", { name: "Save Other Version as a Copy" })).toBeEnabled();
     });
 
     it("does not allow editing a note in Trash or one whose conflict check failed", async () => {
