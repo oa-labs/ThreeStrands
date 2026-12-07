@@ -46,7 +46,7 @@ export function askFindTimes(
  * and its reason; the card's caller keeps its own plan unchanged.
  */
 export function FindTimesCard({
-  requestOwner, plan, reason = null, reasonAction = null, preferences, calendarConnected, ai, intoDraft,
+  requestOwner, plan, reason = null, reasonAction = null, preferences, calendarConnected, ai, intoDraft, flexibleOffers,
   onAddToCalendar, onReplyWithTimes, onAcceptTime, onConfirmTime, onOpenCalendarSettings, identity, onOpenCalendarEvent,
   onMatchChange, matchedActions, moreActions, extraActions, coworkers, sender, threadId,
 }: {
@@ -64,6 +64,7 @@ export function FindTimesCard({
   /** Reads what to share when the user adjusts in words; null when Find Times AI is off. */
   ai: (() => FindTimesContext) | null;
   intoDraft?: boolean;
+  flexibleOffers?: boolean;
   onAddToCalendar(slot: CalendarAddition): void;
   onReplyWithTimes(slots: AvailabilityCandidate[]): void;
   /** Takes one of the times an email offered; see ProposedTimesCard. */
@@ -83,6 +84,7 @@ export function FindTimesCard({
   threadId?: string;
 }) {
   const [adjusted, setAdjusted] = useState<{ key: number; plan: SchedulePlan; reason: string } | null>(null);
+  const [flexibleWindows, setFlexibleWindows] = useState(true);
   const [instruction, setInstruction] = useState("");
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
@@ -140,7 +142,7 @@ export function FindTimesCard({
     <ProposedTimesCard times={effectivePlan.proposedTimes} preferences={preferences} sender={sender} calendarConnected={calendarConnected}
       intoDraft={intoDraft} onReplyWithTimes={onReplyWithTimes} onAcceptTime={onAcceptTime} onOpenCalendarSettings={onOpenCalendarSettings}
       onFindOtherTimes={() => setAdjusted((previous) => ({ key: (previous?.key ?? 0) + 1,
-        plan: { query: lookaheadRange(new Date()), durationMinutes: effectivePlan.durationMinutes, durationIsDefault: effectivePlan.durationIsDefault, timeZoneAssumed: false },
+        plan: { query: lookaheadRange(new Date()), meetingType: effectivePlan.meetingType, durationMinutes: effectivePlan.durationMinutes, durationIsDefault: effectivePlan.durationIsDefault, timeZoneAssumed: false },
         reason: "Finding other times in your usual hours." }))} />
   </>;
 
@@ -152,6 +154,7 @@ export function FindTimesCard({
       preferences={preferences}
       calendarConnected={calendarConnected}
       intoDraft={intoDraft}
+      offerFormat={flexibleOffers ? { flexibleWindows, onChange: setFlexibleWindows } : undefined}
       coworkers={coworkers}
       onAddToCalendar={onAddToCalendar}
       onReplyWithTimes={onReplyWithTimes}

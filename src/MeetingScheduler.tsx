@@ -26,7 +26,7 @@ type CheckState =
   | { phase: "idle" | "loading" }
   | { phase: "error"; message: string }
   | { phase: "specific"; check: ProposedTimeCheck; conflictTitles: string[]; match: CalendarMatch | null; dayEvents: ScheduleEvent[] | null }
-  | { phase: "range"; candidates: AvailabilityCandidate[]; verified: boolean; unchecked: string[]; errors: string[] };
+  | { phase: "range"; flexibleWindows: boolean; candidates: AvailabilityCandidate[]; verified: boolean; unchecked: string[]; errors: string[] };
 
 type DayLookup = { day: string; identity: EventIdentity } & ({ match: CalendarMatch | null } | { error: string });
 
@@ -183,6 +183,7 @@ export function MeetingScheduler({
   moreActions = [],
   extraActions,
   intoDraft = false,
+  offerFormat,
   threadId,
 }: {
   plan: SchedulePlan;
@@ -194,6 +195,8 @@ export function MeetingScheduler({
   onOpenCalendarSettings(): void;
   /** Times go into the open draft rather than a new reply. */
   intoDraft?: boolean;
+  /** Lets Find Times switch between continuous windows and fixed-length slots. */
+  offerFormat?: { flexibleWindows: boolean; onChange(flexibleWindows: boolean): void };
   /** Told the range being searched each time it changes. */
   onSearchChange?(search: EffectiveSearch): void;
   /** Shown with the adjustment chips, for example a field to adjust with AI. */
@@ -228,6 +231,8 @@ export function MeetingScheduler({
   const needsHours = Boolean(plan.meetingType && meetingHours?.selectedId === null);
   const preferences = useStableValue(meetingHours?.preferences ?? latestPreferences);
   // A length nothing stated follows the availability profile in use, until the user picks one.
+  const flexibleWindows = offerFormat?.flexibleWindows ?? false;
+  const [checkingWindows, setCheckingWindows] = useState(false);
   const [chosenLength, setChosenLength] = useState<number | null>(null);
   const durationMinutes = chosenLength ?? (plan.durationIsDefault ? preferences.defaultDurationMinutes : plan.durationMinutes);
   // "Find Other Times" replaces a conflicting exact time with a search.
@@ -303,6 +308,7 @@ export function MeetingScheduler({
       const defaults = () => new Set(candidates.filter((candidate) => Date.parse(candidate.start) < Date.parse(target.end)).slice(0, SUGGESTED_SLOT_COUNT).map(slotKey));
       setState({
         phase: "range",
+        flexibleWindows,
         candidates,
         verified: result.totalCalendarCount > 0 && result.checkedCalendarCount === result.totalCalendarCount,
         unchecked: result.uncheckedCalendars,
@@ -346,6 +352,7 @@ export function MeetingScheduler({
             defaultDurationMinutes: durationMinutes,
           },
           maxPerDay: SLOTS_PER_DAY,
+          ...(flexibleWindows ? { flexibleWindows } : {}),
           ...(inPerson ? { inPerson } : {}),
           ...(coworkers ? { coworkers } : {}),
           // This conversation's own offered times show plainly.
@@ -357,6 +364,7 @@ export function MeetingScheduler({
         const cached = readAvailability(key);
         if (cached) showRange(cached.result, cached.view, false);
         else setState({ phase: "loading" });
+        if (flexibleWindows) setCheckingWindows(true);
         const result = await mailClient.findAvailability(request);
         storeAvailability(key, result);
         if (!isCurrent()) return;
@@ -365,8 +373,10 @@ export function MeetingScheduler({
       }
     } catch (reason) {
       if (isCurrent()) setState({ phase: "error", message: errorMessage(reason) });
+    } finally {
+      if (isCurrent()) setCheckingWindows(false);
     }
-  }, [bounds, coworkers, identity, durationMinutes, inPerson, preferences, timeZone, threadId]);
+  }, [bounds, coworkers, identity, durationMinutes, flexibleWindows, inPerson, preferences, timeZone, threadId]);
 
   // The user's choices among the shown times outlast the card.
   useEffect(() => {
@@ -492,13 +502,13 @@ export function MeetingScheduler({
         <button type="button" className="segment" aria-pressed={mornings} onClick={() => toggleHours(MORNINGS, mornings)}>Mornings</button>
         <button type="button" className="segment" aria-pressed={afternoons} onClick={() => toggleHours(AFTERNOONS, afternoons)}>Afternoons</button>
       </div>
-      <select
+      {flexibleWindows ? null : <select
         className="meeting-scheduler-length"
         aria-label="Meeting Length"
         value={durationMinutes}
         onChange={(event) => setChosenLength(Number(event.target.value))}
       >{[...new Set([...MEETING_LENGTHS, durationMinutes])].sort((left, right) => left - right)
-          .map((minutes) => <option key={minutes} value={minutes}>{formatLength(minutes)}</option>)}</select>
+          .map((minutes) => <option key={minutes} value={minutes}>{formatLength(minutes)}</option>)}</select>}
     </div>
     {/* Days the email named narrow the search; the user can still look at the others. */}
     {bounds.weekdays.length ? <p className="meeting-scheduler-note">
@@ -557,8 +567,13 @@ export function MeetingScheduler({
     </div>;
   }
 
+  const changingFormat = state.phase === "range" && state.flexibleWindows !== flexibleWindows;
   return <div className="meeting-scheduler" role="group" aria-label="Schedule">
-    {state.phase === "idle" || state.phase === "loading" ? <p className="context-status" role="status">Checking your calendar…</p> : null}
+    {offerFormat && query.kind === "range" ? <div className="segmented meeting-scheduler-hours" role="group" aria-label="Offer format">
+      <button type="button" className="segment" aria-pressed={flexibleWindows} onClick={() => offerFormat.onChange(true)}>Flexible Windows</button>
+      <button type="button" className="segment" aria-pressed={!flexibleWindows} onClick={() => offerFormat.onChange(false)}>Specific Times</button>
+    </div> : null}
+    {state.phase === "idle" || state.phase === "loading" || changingFormat ? <p className="context-status" role="status">Checking your calendar…</p> : null}
     {state.phase === "error" ? <div className="meeting-scheduler-error" role="alert">
       <p>{state.message}</p>
       <button type="button" className="btn btn-sm" onClick={() => setAttempt((value) => value + 1)}><RotateCcw size={ICON_SIZE.sm} /> Try Again</button>
@@ -605,7 +620,7 @@ export function MeetingScheduler({
         </> : holdActions.length ? <MoreActionsMenu label="More actions" actions={holdActions} /> : null}
       </div>
     </> : null}
-    {state.phase === "range" && query.kind === "range" ? <>
+    {state.phase === "range" && !changingFormat && query.kind === "range" ? <>
       <div className="meeting-scheduler-range">
         <button type="button" className="btn-icon btn-icon-sm" aria-label="Earlier" title="Earlier days" disabled={shift === 0} onClick={() => setShift((current) => current - 1)}><ChevronLeft size={ICON_SIZE.sm} /></button>
         <p>{[formatRange(query, timeZone), formatHours(bounds)].filter(Boolean).join(" · ")}</p>
@@ -660,8 +675,13 @@ export function MeetingScheduler({
             .filter((candidate) => selected.has(slotKey(candidate)))
             .sort((left, right) => Date.parse(left.start) - Date.parse(right.start));
           // The count follows each checkbox, so the times above read as the button's choice.
+          const label = flexibleWindows ? "Window" : "Time";
+          const countLabel = chosen.length === 0 ? `${label}s` : `${chosen.length} ${label}${chosen.length === 1 ? "" : "s"}`;
+          const reply = () => onReplyWithTimes(flexibleWindows
+            ? chosen.map((candidate) => ({ ...candidate, window: inPerson ? "local" : "zoned" }))
+            : chosen);
           return <div className="meeting-scheduler-actions">
-            <button type="button" className="btn btn-sm btn-primary" disabled={chosen.length === 0} onClick={() => onReplyWithTimes(chosen)}>{intoDraft ? "Insert" : "Draft Reply With"} {chosen.length === 0 ? "Times" : chosen.length === 1 ? "1 Time" : `${chosen.length} Times`}</button>
+            <button type="button" className="btn btn-sm btn-primary" disabled={chosen.length === 0 || (flexibleWindows && (checkingWindows || !state.verified))} onClick={reply}>{intoDraft ? "Insert" : "Draft Reply With"} {countLabel}</button>
             {visibleCount < state.candidates.length
               ? <button type="button" className="btn btn-sm" onClick={() => setVisibleCount((current) => current + SUGGESTED_SLOT_COUNT)}>Show {Math.min(SUGGESTED_SLOT_COUNT, state.candidates.length - visibleCount)} More</button>
               : null}
@@ -673,6 +693,7 @@ export function MeetingScheduler({
       {state.verified ? null : coverageNote(state.unchecked.length === 0 && !state.candidates.some((candidate) => candidate.status === "partiallyChecked")
           ? "No calendar could be checked, so these times may conflict."
           : uncheckedNote(state.unchecked, "these times"))}
+      {!state.verified && flexibleWindows && state.candidates.length > 0 ? <p className="context-status">All selected calendars need to be checked before you can share windows.</p> : null}
       {!state.verified && state.errors.length > 0 ? <details className="meeting-scheduler-note">
         <summary>Calendar check details</summary>
         <ul>{state.errors.map((error, index) => <li key={index}>{error}</li>)}</ul>

@@ -2107,6 +2107,61 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const now = Date.now();
       // Times offered in other conversations stay candidates, marked as held.
       const holds = demoActiveHolds().filter((hold) => hold.threadId !== request.threadId);
+      const status = total > 0 ? (request.coworkers?.emails.length ? "partiallyChecked" : "verified") : "unverified";
+      const coverage = { checkedCalendarCount: total, totalCalendarCount: total + (request.coworkers?.emails.length ?? 0), uncheckedCalendars: request.coworkers?.emails ?? [], errors: [] };
+      if (request.flexibleWindows) {
+        const { timeZone, workingWindows, defaultDurationMinutes, driveTimeBufferMinutes } = request.preferences;
+        const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+        const padding = request.inPerson ? driveTimeBufferMinutes * 60_000 : 0;
+        const blocked = [
+          ...busy.map(([start, end]) => [start - padding, end + padding]),
+          ...holds.map((hold) => [Date.parse(hold.start), Date.parse(hold.end)]),
+        ].sort(([left], [right]) => left - right);
+        const instant = (day: string, time: string) => {
+          try { return previewScheduleChoices(`${day}T${time}`, timeZone)[0]?.scheduledAt; }
+          catch { return undefined; } // A clock change can skip a boundary.
+        };
+        const byDay: (typeof candidates)[] = [];
+        const first = Date.parse(`${dayFormat.format(start)}T00:00:00Z`);
+        const last = Date.parse(`${dayFormat.format(end)}T00:00:00Z`);
+        for (let day = first; day <= last; day += 86_400_000) {
+          const date = new Date(day);
+          const dayKey = date.toISOString().slice(0, 10);
+          const hours = workingWindows.filter((window) => window.weekday === date.getUTCDay())
+            .sort((left, right) => left.start.localeCompare(right.start));
+          const merged: { start: string; end: string }[] = [];
+          for (const window of hours) {
+            const previous = merged.at(-1);
+            if (!previous || window.start > previous.end) merged.push({ ...window });
+            else if (window.end > previous.end) previous.end = window.end;
+          }
+          const openings: typeof candidates = [];
+          const add = (start: number, end: number) => {
+            const from = Math.ceil(start / 60_000) * 60_000;
+            const to = Math.floor(end / 60_000) * 60_000;
+            if (to - from >= defaultDurationMinutes * 60_000) openings.push({ start: new Date(from).toISOString(), end: new Date(to).toISOString(), status });
+          };
+          for (const window of merged) {
+            const lower = instant(dayKey, window.start);
+            const upper = instant(dayKey, window.end);
+            if (lower === undefined || upper === undefined) continue;
+            let cursor = Math.max(lower, start.getTime(), now);
+            const limit = Math.min(upper, end.getTime());
+            for (const [blockedStart, blockedEnd] of blocked) {
+              if (blockedEnd <= cursor) continue;
+              if (blockedStart >= limit) break;
+              add(cursor, blockedStart);
+              cursor = blockedEnd;
+            }
+            add(cursor, limit);
+          }
+          byDay.push(openings.slice(0, request.maxPerDay ?? 20));
+        }
+        for (let rank = 0; rank < Math.max(0, ...byDay.map((day) => day.length)); rank++) {
+          candidates.push(...byDay.flatMap((day) => day[rank] ? [day[rank]] : []));
+        }
+        return { ...coverage, candidates: candidates.slice(0, 20).sort((left, right) => left.start.localeCompare(right.start)) };
+      }
       for (let cursor = new Date(start); cursor < end && candidates.length < 20; cursor.setMinutes(cursor.getMinutes() + request.preferences.slotIncrementMinutes)) {
         const weekday = cursor.getDay();
         const minutes = cursor.getHours() * 60 + cursor.getMinutes();
@@ -2128,11 +2183,11 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         candidates.push({
           start: cursor.toISOString(),
           end: slotEnd.toISOString(),
-          status: total > 0 ? (request.coworkers?.emails.length ? "partiallyChecked" : "verified") : "unverified",
+          status,
           ...(heldBy.length ? { heldBy } : {}),
         });
       }
-      return { candidates, checkedCalendarCount: total, totalCalendarCount: total + (request.coworkers?.emails.length ?? 0), uncheckedCalendars: request.coworkers?.emails ?? [], errors: [] };
+      return { ...coverage, candidates };
     },
     async meetingAvailability(request) {
       // Demo has no access to other people's calendars: don't invent coverage.

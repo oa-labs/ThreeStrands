@@ -1082,6 +1082,8 @@ test("Find Times includes selected coworkers and marks their inaccessible calend
   await composer.getByRole("textbox", { name: "Subject" }).fill("Find a time together");
   const availability = page.getByRole("complementary", { name: "Compose context" }).getByRole("region", { name: "Availability" });
   await availability.getByRole("button", { name: "Find Times", exact: true }).click();
+  await expect(availability.getByRole("button", { name: "Flexible Windows" })).toHaveAttribute("aria-pressed", "true");
+  await expect(availability.getByRole("button", { name: /^Insert \d+ Windows?$/ })).toBeEnabled();
   const coworker = availability.getByRole("checkbox", { name: "coworker@example.com" });
   await expect(coworker).not.toBeChecked();
   await expect(availability.getByRole("group", { name: "Include coworkers" }).getByRole("checkbox")).toHaveCount(1);
@@ -1090,6 +1092,9 @@ test("Find Times includes selected coworkers and marks their inaccessible calend
   await availability.getByRole("button", { name: "Mornings", exact: true }).click();
   await expect(coworker).toBeChecked();
   await expect(availability.getByRole("note")).toContainText("Couldn’t check coworker@example.com");
+  await expect(availability.getByRole("button", { name: /^Insert \d+ Windows?$/ })).toBeDisabled();
+  await availability.getByRole("button", { name: "Specific Times" }).click();
+  await expect(availability.getByRole("button", { name: /^Insert \d+ Times?$/ })).toBeEnabled();
   await coworker.uncheck();
   await expect(availability.getByRole("note")).toHaveCount(0);
 });

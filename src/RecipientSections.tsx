@@ -220,6 +220,7 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
           coworkers={emails.length && draft.account ? { accountId: draft.account, emails } : undefined}
           ai={ai ? context : null}
           intoDraft={intoDraft}
+          flexibleOffers
           // A range search never yields a single proposed time to add or confirm.
           onAddToCalendar={() => undefined}
           onReplyWithTimes={(times) => { inserting.current = true; onInsertTimes(times); }}

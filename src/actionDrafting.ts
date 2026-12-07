@@ -1,5 +1,35 @@
 import type { AvailabilityCandidate } from "./domain";
 
+function formatWindowText(candidates: AvailabilityCandidate[], timeZone: string): string {
+  const date = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", timeZone });
+  const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone });
+  const zeroMinute = new Intl.NumberFormat(undefined, { minimumIntegerDigits: 2 }).format(0);
+  const zone = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" });
+  const shortTime = (instant: Date) => {
+    const parts = clock.formatToParts(instant);
+    const hour = parts.find((part) => part.type === "hour")?.value;
+    const minute = parts.find((part) => part.type === "minute")?.value;
+    const period = parts.find((part) => part.type === "dayPeriod")?.value.toLocaleLowerCase() ?? "";
+    return `${hour}${minute && (!period || minute !== zeroMinute) ? `:${minute}` : ""}${period}`;
+  };
+  const zoneAt = (instant: Date) => zone.formatToParts(instant).find((part) => part.type === "timeZoneName")?.value ?? timeZone;
+  const days = new Set<string>();
+  const lines = candidates.map((candidate) => {
+    const start = new Date(candidate.start);
+    const end = new Date(candidate.end);
+    const day = date.format(start);
+    days.add(day);
+    const startZone = zoneAt(start);
+    const endZone = zoneAt(end);
+    const crossesClockChange = startZone !== endZone;
+    const from = crossesClockChange ? `${shortTime(start)} ${startZone}` : shortTime(start);
+    const to = candidate.window === "zoned" || crossesClockChange ? `${shortTime(end)} ${endZone}` : shortTime(end);
+    return `- ${day} · anytime from ${from} to ${to}`;
+  });
+  const heading = days.size === 1 ? "Here’s a day that works for me:" : "Here are a few days that work for me:";
+  return `${heading}\n\n${lines.join("\n")}`;
+}
+
 /**
  * Builds the availability portion of a reply without involving an AI
  * provider. The ISO instants remain the source of truth; display formatting
@@ -11,6 +41,7 @@ export function formatAvailabilityText(
   candidates: AvailabilityCandidate[],
   timeZone: string,
 ): string {
+  if (candidates.length > 0 && candidates.every((candidate) => candidate.window)) return formatWindowText(candidates, timeZone);
   const dateFormatter = new Intl.DateTimeFormat(undefined, {
     weekday: "long",
     month: "long",

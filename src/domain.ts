@@ -288,6 +288,8 @@ export type AvailabilityCandidate = {
   start: string;
   end: string;
   status: "verified" | "partiallyChecked" | "unverified";
+  /** Flexible offer wording, assigned when the user selects windows to share. */
+  window?: "local" | "zoned";
   /** Other conversations this time was already offered in, while the offer is held. */
   heldBy?: HeldBy[];
 };
@@ -343,6 +345,7 @@ export type FindAvailabilityRequest = {
   rangeEnd: string;
   preferences: AvailabilityPreferences;
   maxPerDay?: number;
+  flexibleWindows?: boolean;
   coworkers?: CoworkerCalendars;
   /** An in-person meeting, whose time needs the drive time buffer free beside every other event. */
   inPerson?: boolean;

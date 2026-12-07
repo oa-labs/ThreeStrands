@@ -234,7 +234,13 @@ pub fn find_candidates_for(
             .filter_map(|interval| {
                 let start = parse_range(&interval.start).ok()?;
                 let end = parse_range(&interval.end).ok()?;
-                (end > start).then(|| (start - padding, end + padding))
+                if end <= start {
+                    return None;
+                }
+                Some((
+                    start.checked_sub_signed(padding)?,
+                    end.checked_add_signed(padding)?,
+                ))
             })
             .chain(holds.iter().map(|hold| (hold.start, hold.end)))
             .collect();

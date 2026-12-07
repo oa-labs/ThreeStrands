@@ -123,14 +123,19 @@ it("follows a reply's recipients in the conversation panel", async () => {
   expect(within(screen.getByRole("complementary", { name: "Conversation context" })).getAllByRole("region", { name: /^About / })).toHaveLength(1);
 });
 
-it("inserts open times from the reply's context panel into that reply instead of starting another", async () => {
+it("inserts and saves whole availability windows in the open reply", async () => {
   clearScheduleCache();
-  const soonStart = new Date(Math.floor(Date.now() / 1000) * 1000 + 86_400_000).toISOString();
+  const soonStart = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 86_400_000).toISOString();
+  const boundaries = [0, 86_400_000].map((offset) => ({
+    start: new Date(Date.parse(soonStart) + offset).toISOString(),
+    end: new Date(Date.parse(soonStart) + offset + 150 * 60_000).toISOString(),
+  }));
+  const save = vi.spyOn(mailClient, "saveDraft");
   mockConnectedCalendar()
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
   vi.spyOn(mailClient, "findAvailability").mockResolvedValue({
     // Inside the coming week that is searched.
-    candidates: [{ start: soonStart, end: new Date(Date.parse(soonStart) + 30 * 60_000).toISOString(), status: "verified" }],
+    candidates: boundaries.map((window) => ({ ...window, status: "verified" })),
     checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
   });
   render(<App />);
@@ -153,13 +158,15 @@ it("inserts open times from the reply's context panel into that reply instead of
   fireEvent.blur(editor);
   const availability = await within(panel).findByRole("region", { name: "Availability" });
   fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
-  fireEvent.click(await within(availability).findByRole("button", { name: /^Insert / }));
+  fireEvent.click(await within(availability).findByRole("button", { name: "Insert 2 Windows" }));
 
-  await waitFor(() => expect(editor.textContent).toContain(String(new Date(soonStart).getFullYear())));
+  await waitFor(() => expect(editor).toHaveTextContent("Here are a few days that work for me:"));
   const text = editor.textContent ?? "";
   expect(text.indexOf("Here is what I have")).toBe(0);
-  expect(text.indexOf("Here is what I have")).toBeLessThan(text.indexOf(String(new Date(soonStart).getFullYear())));
+  expect(text.match(/anytime from/g)).toHaveLength(2);
   expect(screen.getByRole("dialog", { name: "Reply Message" })).toBe(composer);
+  fireEvent.click(within(composer).getByRole("button", { name: "Save and Close Draft" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ offeredTimes: boundaries })));
 });
 
 it("finds times in a conversation's context panel with its account's availability profile", async () => {

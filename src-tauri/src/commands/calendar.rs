@@ -1858,14 +1858,18 @@ pub(crate) async fn find_availability_with(
         unchecked,
         errors,
     } = coverage;
-    // Times offered in other conversations stay candidates, marked and
-    // ranked after the unheld ones; a hold problem never stops the search.
-    let holds = database
-        .held_slots(request.thread_id.as_deref())
-        .unwrap_or_else(|error| {
+    // A flexible offer commits the whole interval, so its search needs to
+    // know which parts have already been offered. Exact slots can still be
+    // shown with their existing best-effort hold labels.
+    let holds = database.held_slots(request.thread_id.as_deref());
+    let holds = if request.flexible_windows {
+        holds?
+    } else {
+        holds.unwrap_or_else(|error| {
             log::warn!(target: "offered_holds", "offered-time holds could not be read: {error}");
             Vec::new()
-        });
+        })
+    };
     let candidates = availability::find_candidates_for(
         &request.range_start,
         &request.range_end,

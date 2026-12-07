@@ -107,14 +107,21 @@ fn an_immediate_send_holds_each_offered_time_once_with_its_recipients() {
         &db,
         Some("stan-thread"),
         "Stan Smith <stan@example.com>, Ana <ANA@example.com>, stan@example.com",
-        vec![lunch(3), lunch(4)],
+        vec![
+            OfferedTime {
+                start: "2099-12-03T16:30:00Z".into(),
+                end: "2099-12-03T19:00:00Z".into(),
+            },
+            lunch(4),
+        ],
     );
     assert!(all(&db).is_empty(), "a queued message holds nothing");
     deliver(&db, &id, "provider-1");
     let holds = db.conversation_offered_holds(&thread).unwrap();
     assert_eq!(holds.len(), 2);
     let hold = &holds[0];
-    assert_eq!(hold.start, "2099-12-03T17:00:00Z");
+    assert_eq!(hold.start, "2099-12-03T16:30:00Z");
+    assert_eq!(hold.end, "2099-12-03T19:00:00Z");
     assert_eq!(hold.thread_id.as_deref(), Some("stan-thread"));
     assert_eq!(hold.sent_message_id, None);
     assert_eq!(

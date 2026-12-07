@@ -209,11 +209,12 @@ describe("ComposeContext", () => {
     await waitFor(() => expect(mailClient.findAvailability).toHaveBeenCalledWith(expect.objectContaining({
       preferences: expect.objectContaining({ defaultDurationMinutes: 30 }),
       maxPerDay: SLOTS_PER_DAY,
+      flexibleWindows: true,
     })));
-    fireEvent.click(await within(section).findByRole("button", { name: /^Insert \d+ Times$/ }));
+    fireEvent.click(await within(section).findByRole("button", { name: /^Insert \d+ Windows$/ }));
     expect(props.onInsertTimes).toHaveBeenCalledWith([
-      expect.objectContaining({ start: first }),
-      expect.objectContaining({ start: second }),
+      expect.objectContaining({ start: first, end: soonAt(1, 30), window: "zoned" }),
+      expect.objectContaining({ start: second, end: soonAt(2, 30), window: "zoned" }),
     ]);
     expect(within(section).queryByRole("button", { name: /Draft Reply/ })).not.toBeInTheDocument();
     // Open times are only offered; booking waits for the recipient to pick one.
@@ -372,7 +373,12 @@ describe("Find Times with AI", () => {
       { weekday: 4, start: "13:00", end: "17:00" },
       { weekday: 5, start: "13:00", end: "17:00" },
     ]);
-    expect(await within(section()).findByRole("button", { name: "Insert 1 Time" })).toBeInTheDocument();
+    expect(await within(section()).findByRole("button", { name: "Insert 1 Window" })).toBeInTheDocument();
+    const specific = within(section()).getByRole("button", { name: "Specific Times" });
+    fireEvent.click(specific);
+    expect(specific).toHaveAttribute("aria-pressed", "true");
+    expect(await within(section()).findByRole("button", { name: "Insert 1 Time" })).toBeEnabled();
+    expect(vi.mocked(mailClient.findAvailability).mock.lastCall?.[0].flexibleWindows).toBeUndefined();
   });
 
   it("adjusts the search on screen, preserving its meeting type and chip changes, from the user's words", async () => {
@@ -450,7 +456,7 @@ describe("Find Times with AI", () => {
 
     vi.mocked(mailClient.findTimes).mockResolvedValue(search);
     fireEvent.click(within(section()).getByRole("button", { name: "Re-read" }));
-    fireEvent.click(await within(section()).findByRole("button", { name: "Insert 1 Time" }));
+    fireEvent.click(await within(section()).findByRole("button", { name: "Insert 1 Window" }));
     expect(onInsertTimes).toHaveBeenCalledOnce();
     // The times land in the draft, which is not news to read again.
     view.rerender(<AvailabilitySection {...props} draft={{ ...typed, body: `${typed.body}\n- Thu, Jan 9 · 1:00 – 1:30 PM` }} />);
@@ -518,7 +524,7 @@ describe("Find Times with AI", () => {
     await waitFor(() => expect(mailClient.findTimes).toHaveBeenCalledWith(expect.objectContaining({ sourceMessageId: "message-9", draftText: "" }), "openai", "gpt-4o", null, "message-9"));
     expect(await within(section()).findByRole("heading", { name: "Availability" })).toBeInTheDocument();
     expect(section()).not.toHaveClass("context-ai-launcher");
-    fireEvent.click(await within(section()).findByRole("button", { name: "Draft Reply With 1 Time" }));
+    fireEvent.click(await within(section()).findByRole("button", { name: "Draft Reply With 1 Window" }));
     expect(onInsertTimes).toHaveBeenCalledOnce();
   });
 

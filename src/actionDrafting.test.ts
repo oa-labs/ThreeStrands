@@ -2,6 +2,26 @@ import { describe, expect, it } from "vitest";
 import { formatAvailabilityText, formatConfirmationText } from "./actionDrafting";
 
 describe("formatAvailabilityText", () => {
+  it("lists all local lunch windows in conversational wording without a duration or timezone", () => {
+    const text = formatAvailabilityText([
+      { start: "2099-01-12T16:30:00Z", end: "2099-01-12T19:00:00Z", status: "verified", window: "local" },
+      { start: "2099-01-20T17:00:00Z", end: "2099-01-20T18:15:00Z", status: "verified", window: "local" },
+    ], "America/New_York");
+
+    expect(text).toBe([
+      "Here are a few days that work for me:",
+      "",
+      "- Monday, January 12 · anytime from 11:30am to 2pm",
+      "- Tuesday, January 20 · anytime from 12pm to 1:15pm",
+    ].join("\n"));
+  });
+
+  it("includes the timezone when shared local time is uncertain", () => {
+    expect(formatAvailabilityText([
+      { start: "2099-01-12T16:30:00Z", end: "2099-01-12T19:00:00Z", status: "verified", window: "zoned" },
+    ], "America/New_York")).toContain("anytime from 11:30am to 2pm EST");
+  });
+
   it("preserves every selected instant and includes the timezone label", () => {
     const text = formatAvailabilityText([
       { start: "2026-09-22T13:00:00Z", end: "2026-09-22T13:30:00Z", status: "verified" },
