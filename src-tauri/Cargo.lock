@@ -6335,6 +6335,7 @@ dependencies = [
  "fontdb",
  "futures",
  "gethostname",
+ "hmac",
  "imagesize",
  "iroh-car",
  "jiff 0.2.38",

@@ -3,14 +3,10 @@
 //! branches on a provider name: presets that fill in an endpoint and
 //! region live in the Settings UI only.
 //!
-//! Requests are signed with `rusty-s3` (sans-IO SigV4 presigning) and sent
-//! over the app's own `reqwest` client, so this adapter keeps the same
+//! Requests use SigV4 authorization headers and the app's own `reqwest`
+//! client, so this adapter keeps the same
 //! origin validation, no-redirect policy, and typed error mapping as the
 //! IPFS RPC adapter.
-//!
-//! Presigned URLs carry the signature and any session token in the query
-//! string, so a URL must never reach an error message or log line: every
-//! `reqwest::Error` goes through [`map_reqwest_error`], which strips it.
 //!
 //! Object layout beneath the configured bucket and optional prefix mirrors
 //! the sync folder's corpus exactly, so a user can copy a folder corpus
@@ -47,11 +43,11 @@ use threestrands_sync_transport::{
 use crate::endpoint_origin::{is_loopback_host, EndpointOrigin};
 use crate::transport_limits::{read_capped, read_error_body, MAX_OBJECT_BYTES};
 
+mod listing;
+mod signing;
+
 const CORPUS_DIR_NAME: &str = "threestrands-sync";
 const SCAN_PAGE_SIZE: usize = 500;
-/// Long enough for an 8 MiB upload to start on a slow link; S3 checks
-/// expiry when a request begins, not when its body finishes.
-const PRESIGN_EXPIRY: Duration = Duration::from_secs(120);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PREFIX_CHARS: usize = 256;
@@ -248,7 +244,11 @@ fn validate_credentials(credentials: &S3Credentials) -> Result<rusty_s3::Credent
         .map(str::trim)
         .filter(|token| !token.is_empty());
     let printable = |value: &str| value.chars().all(|c| c.is_ascii_graphic());
-    if key.is_empty() || key.len() > MAX_ACCESS_KEY_CHARS || !printable(key) || key.contains('/') {
+    if key.is_empty()
+        || key.len() > MAX_ACCESS_KEY_CHARS
+        || !printable(key)
+        || key.contains(['/', ','])
+    {
         return Err(
             "Access key ID is missing or contains characters an access key never has".to_string(),
         );
@@ -322,8 +322,8 @@ fn map_status_error(status: reqwest::StatusCode, body: &str) -> TransportError {
 }
 
 /// Every reqwest failure that reaches here is network-level (timeout,
-/// refused or reset connection, truncated body). The URL is stripped first:
-/// a presigned URL carries the request signature and any session token.
+/// refused or reset connection, truncated body). Strip the URL to keep
+/// private endpoint and object paths out of errors.
 fn map_reqwest_error(error: reqwest::Error) -> TransportError {
     TransportError::Transient(error.without_url().to_string())
 }
@@ -465,8 +465,7 @@ impl S3Transport {
         let client = crate::http_client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
-            // Never follow a redirect: a redirected presigned request would
-            // hand its signature to whatever origin the server named.
+            // Credentials are scoped to the configured endpoint.
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| TransportError::Permanent(error.without_url().to_string()))?;
@@ -507,9 +506,8 @@ impl S3Transport {
         (shard == &name[..2]).then(|| Cid(name.to_string()))
     }
 
-    /// Sends one presigned request. `Err` here means no HTTP response was
-    /// received (or the server tried to redirect); HTTP error statuses are
-    /// returned as `Ok` for the caller to interpret.
+    /// Signs and sends one request. A redirect is returned as an error.
+    /// The caller interprets other HTTP statuses.
     async fn send(
         &self,
         method: reqwest::Method,
@@ -517,10 +515,22 @@ impl S3Transport {
         headers: &[(&'static str, String)],
         body: Option<Vec<u8>>,
     ) -> Result<reqwest::Response, TransportError> {
-        let mut request = self.client.request(method, url);
+        let mut request_headers = reqwest::header::HeaderMap::new();
         for (name, value) in headers {
-            request = request.header(*name, value);
+            let value = reqwest::header::HeaderValue::from_str(value)
+                .map_err(|_| TransportError::Permanent("Invalid S3 request header".to_owned()))?;
+            request_headers.insert(*name, value);
         }
+        let request_headers = signing::sign_headers(
+            &method,
+            &url,
+            &self.credentials,
+            self.bucket.region(),
+            jiff::Timestamp::now(),
+            request_headers,
+            body.as_deref().unwrap_or_default(),
+        )?;
+        let mut request = self.client.request(method, url).headers(request_headers);
         if let Some(body) = body {
             request = request.body(body);
         }
@@ -558,25 +568,17 @@ impl S3Transport {
         // honors: the server rejects a body corrupted in transit. Reads are
         // verified independently by CID.
         let md5 = base64::engine::general_purpose::STANDARD.encode(Md5::digest(bytes));
-        let mut action = self.bucket.put_object(Some(&self.credentials), key);
-        action.headers_mut().insert("content-md5", md5.clone());
         let mut headers = vec![
             ("content-md5", md5),
             ("content-type", content_type.to_owned()),
         ];
         if let Some(value) = cache_control {
-            action
-                .headers_mut()
-                .insert("content-type", content_type.to_owned());
-            action
-                .headers_mut()
-                .insert("cache-control", value.to_owned());
             headers.push(("cache-control", value.to_owned()));
         }
         let response = self
             .send(
                 reqwest::Method::PUT,
-                action.sign(PRESIGN_EXPIRY),
+                self.object_url(key)?,
                 &headers,
                 Some(bytes.to_vec()),
             )
@@ -587,12 +589,15 @@ impl S3Transport {
         Ok(())
     }
 
+    fn object_url(&self, key: &str) -> Result<url::Url, TransportError> {
+        self.bucket
+            .object_url(key)
+            .map_err(|_| TransportError::Permanent("Invalid S3 object path".to_owned()))
+    }
+
     /// Fetches one key with a hard size cap. `NotFound` for a missing key.
     pub(crate) async fn get_key(&self, key: &str) -> Result<Vec<u8>, TransportError> {
-        let url = self
-            .bucket
-            .get_object(Some(&self.credentials), key)
-            .sign(PRESIGN_EXPIRY);
+        let url = self.object_url(key)?;
         let mut response = self.send(reqwest::Method::GET, url, &[], None).await?;
         let status = response.status();
         if !status.is_success() {
@@ -606,10 +611,7 @@ impl S3Transport {
     }
 
     async fn delete_key(&self, key: &str) -> Result<(), TransportError> {
-        let url = self
-            .bucket
-            .delete_object(Some(&self.credentials), key)
-            .sign(PRESIGN_EXPIRY);
+        let url = self.object_url(key)?;
         let response = self.send(reqwest::Method::DELETE, url, &[], None).await?;
         let status = response.status();
         if status.is_success() {
@@ -624,6 +626,18 @@ impl S3Transport {
         Err(map_status_error(status, &body))
     }
 
+    fn list_url(&self, prefix: &str, start_after: Option<&str>, max_keys: usize) -> url::Url {
+        let mut action = self.bucket.list_objects_v2(None);
+        action.with_prefix(prefix);
+        action.with_max_keys(max_keys);
+        if let Some(start_after) = start_after {
+            action.with_start_after(start_after);
+        }
+        let mut url = self.bucket.base_url().clone();
+        signing::set_query(&mut url, action.query_mut().iter());
+        url
+    }
+
     /// One `ListObjectsV2` page under `prefix`, resuming after
     /// `start_after`. Returns the raw keys with sizes and whether more
     /// pages remain.
@@ -633,23 +647,13 @@ impl S3Transport {
         start_after: Option<&str>,
         max_keys: usize,
     ) -> Result<(Vec<(String, u64)>, bool), TransportError> {
-        let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
-        action.with_prefix(prefix);
-        action.with_max_keys(max_keys);
-        if let Some(start_after) = start_after {
-            action.with_start_after(start_after);
-        }
-        let url = action.sign(PRESIGN_EXPIRY);
+        let url = self.list_url(prefix, start_after, max_keys);
         let response = self.send(reqwest::Method::GET, url, &[], None).await?;
         if !response.status().is_success() {
             return Err(Self::error_from(response).await);
         }
         let body = response.text().await.map_err(map_reqwest_error)?;
-        let parsed = rusty_s3::actions::ListObjectsV2::parse_response(&body).map_err(|_| {
-            TransportError::Corruption(
-                "the storage server returned an unreadable object listing".to_string(),
-            )
-        })?;
+        let parsed = listing::parse_response(&body)?;
         let truncated = parsed.next_continuation_token.is_some();
         let keys = parsed
             .contents
@@ -717,13 +721,8 @@ impl S3Transport {
     pub async fn probe(&self) -> S3ProbeReport {
         let mut report = S3ProbeReport::default();
 
-        let mut list = self.bucket.list_objects_v2(Some(&self.credentials));
-        list.with_prefix(format!("{}/", self.root));
-        list.with_max_keys(1);
-        let response = match self
-            .send(reqwest::Method::GET, list.sign(PRESIGN_EXPIRY), &[], None)
-            .await
-        {
+        let url = self.list_url(&format!("{}/", self.root), None, 1);
+        let response = match self.send(reqwest::Method::GET, url, &[], None).await {
             Ok(response) => response,
             Err(error) => {
                 report.error = Some(error.to_string());
@@ -775,18 +774,8 @@ impl S3Transport {
     /// `Suspended` bucket stops creating new versions. `None` if the key
     /// may not read the setting or the server doesn't implement it.
     async fn versioning_enabled(&self) -> Option<bool> {
-        let url = rusty_s3::signing::sign(
-            &jiff::Timestamp::now(),
-            rusty_s3::Method::Get,
-            self.bucket.base_url().clone(),
-            self.credentials.key(),
-            self.credentials.secret(),
-            self.credentials.token(),
-            self.bucket.region(),
-            PRESIGN_EXPIRY.as_secs(),
-            std::iter::once(("versioning", "")),
-            std::iter::empty(),
-        );
+        let mut url = self.bucket.base_url().clone();
+        signing::set_query(&mut url, std::iter::once(("versioning", "")));
         let response = self.send(reqwest::Method::GET, url, &[], None).await.ok()?;
         if !response.status().is_success() {
             return None;
@@ -1185,7 +1174,7 @@ mod config_tests {
 /// A minimal, in-memory, S3-compatible server implementing exactly the
 /// subset this adapter uses — path-style `PUT`/`GET`/`DELETE` object,
 /// `ListObjectsV2`, and `GetBucketVersioning` — with fault injection. It
-/// recomputes every request's SigV4 presigned signature from the
+/// recomputes every request's SigV4 header signature from the
 /// configured credentials, so a wrong secret or a mangled signed header
 /// fails exactly as it would against a real service.
 #[cfg(test)]
@@ -1307,77 +1296,76 @@ pub(crate) mod fake_server {
             .map(|(_, value)| value.as_str())
     }
 
-    /// Recomputes the presigned SigV4 signature with the server's own copy
-    /// of the credentials and compares it to the one the client sent.
     fn verify_signature(
         state: &ServerState,
         addr: std::net::SocketAddr,
         method: &Method,
         uri: &Uri,
         headers: &HeaderMap,
+        body: &[u8],
     ) -> bool {
-        let pairs = query_pairs(uri);
-        let (Some(date), Some(signature), Some(credential), Some(expires), Some(signed_headers)) = (
-            query_one(&pairs, "X-Amz-Date"),
-            query_one(&pairs, "X-Amz-Signature"),
-            query_one(&pairs, "X-Amz-Credential"),
-            query_one(&pairs, "X-Amz-Expires"),
-            query_one(&pairs, "X-Amz-SignedHeaders"),
-        ) else {
+        let header = |name| headers.get(name).and_then(|value| value.to_str().ok());
+        let (Some(date), Some(authorization)) = (header("x-amz-date"), header("authorization"))
+        else {
             return false;
         };
-        if !credential.starts_with(&format!("{ACCESS_KEY}/")) {
+        if query_pairs(uri)
+            .iter()
+            .any(|(key, _)| key.starts_with("X-Amz-"))
+            || header("x-amz-security-token") != state.session_token.as_deref()
+            || header("host") != Some(addr.to_string().as_str())
+            || header("x-amz-content-sha256") != Some(crate::signatures::sha256_hex(body).as_str())
+        {
             return false;
         }
-        if query_one(&pairs, "X-Amz-Security-Token") != state.session_token.as_deref() {
-            return false;
-        }
-        // SigV4 dates are UTC with a literal `Z`, not a parseable offset.
+
         let Ok(timestamp) = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", date)
             .and_then(|datetime| datetime.to_zoned(jiff::tz::TimeZone::UTC))
             .map(|zoned| zoned.timestamp())
         else {
             return false;
         };
-        let rusty_method = match *method {
-            Method::GET => rusty_s3::Method::Get,
-            Method::PUT => rusty_s3::Method::Put,
-            Method::DELETE => rusty_s3::Method::Delete,
-            _ => return false,
+        let Some((_, signature_fields)) = authorization.split_once(",SignedHeaders=") else {
+            return false;
         };
-        let other_query: Vec<(String, String)> = pairs
-            .iter()
-            .filter(|(key, _)| !key.starts_with("X-Amz-"))
-            .cloned()
-            .collect();
-        let mut header_values = Vec::new();
-        for name in signed_headers.split(';').filter(|name| *name != "host") {
-            let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) else {
+        let Some((signed_names, _)) = signature_fields.split_once(",Signature=") else {
+            return false;
+        };
+        let mut signed_headers = HeaderMap::new();
+        for name in signed_names.split(';') {
+            let Ok(name) = axum::http::HeaderName::from_bytes(name.as_bytes()) else {
                 return false;
             };
-            header_values.push((name.to_string(), value.to_string()));
+            let Some(value) = headers.get(&name) else {
+                return false;
+            };
+            signed_headers.insert(name, value.clone());
         }
-        let url = url::Url::parse(&format!("http://{addr}{}", uri.path())).unwrap();
-        let expected = rusty_s3::signing::sign(
-            &timestamp,
-            rusty_method,
-            url,
-            ACCESS_KEY,
-            SECRET_KEY,
-            state.session_token.as_deref(),
+        // Uploaded content metadata must be covered by the authorization.
+        if ["content-md5", "content-type", "cache-control"]
+            .iter()
+            .any(|name| headers.contains_key(*name) && !signed_headers.contains_key(*name))
+        {
+            return false;
+        }
+
+        let Ok(url) = url::Url::parse(&format!("http://{addr}{uri}")) else {
+            return false;
+        };
+        let credentials = match &state.session_token {
+            Some(token) => rusty_s3::Credentials::new_with_token(ACCESS_KEY, SECRET_KEY, token),
+            None => rusty_s3::Credentials::new(ACCESS_KEY, SECRET_KEY),
+        };
+        super::signing::sign_headers(
+            method,
+            &url,
+            &credentials,
             REGION,
-            expires.parse().unwrap_or(0),
-            other_query
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-            header_values
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        );
-        expected
-            .query_pairs()
-            .find(|(key, _)| key == "X-Amz-Signature")
-            .is_some_and(|(_, value)| value == signature)
+            timestamp,
+            signed_headers,
+            body,
+        )
+        .is_ok_and(|expected| expected.get("authorization") == headers.get("authorization"))
     }
 
     /// Shared per-request gatekeeping: counts the request, applies
@@ -1389,10 +1377,19 @@ pub(crate) mod fake_server {
         method: &Method,
         uri: &Uri,
         headers: &HeaderMap,
+        body: &[u8],
     ) -> Result<(), Response> {
         guard.faults.requests += 1;
         let extra = if guard.faults.echo_request_in_errors {
-            format!("<CanonicalRequest>{uri}</CanonicalRequest>")
+            format!(
+                "<CanonicalRequest>{uri} {:?} {:?}</CanonicalRequest>",
+                headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok()),
+                headers
+                    .get("x-amz-security-token")
+                    .and_then(|value| value.to_str().ok()),
+            )
         } else {
             String::new()
         };
@@ -1415,7 +1412,7 @@ pub(crate) mod fake_server {
                 return Err(s3_error(status, code, &extra));
             }
         }
-        if !verify_signature(guard, addr, method, uri, headers) {
+        if !verify_signature(guard, addr, method, uri, headers, body) {
             return Err(s3_error(
                 StatusCode::FORBIDDEN,
                 "SignatureDoesNotMatch",
@@ -1434,7 +1431,7 @@ pub(crate) mod fake_server {
     ) -> Response {
         let mut guard = state.lock().unwrap();
         let addr = guard.addr.expect("address recorded at spawn");
-        if let Err(response) = gate(&mut guard, addr, &method, &uri, &headers) {
+        if let Err(response) = gate(&mut guard, addr, &method, &uri, &headers, &[]) {
             return response;
         }
         if bucket != BUCKET {
@@ -1490,7 +1487,7 @@ pub(crate) mod fake_server {
     ) -> Response {
         let mut guard = state.lock().unwrap();
         let addr = guard.addr.expect("address recorded at spawn");
-        if let Err(response) = gate(&mut guard, addr, &method, &uri, &headers) {
+        if let Err(response) = gate(&mut guard, addr, &method, &uri, &headers, &body) {
             return response;
         }
         if bucket != BUCKET {
@@ -1600,12 +1597,9 @@ mod transport_tests {
     /// Asserts nothing secret or signature-bearing leaked into `text`.
     fn assert_no_secrets(text: &str, token: Option<&str>) {
         assert!(!text.contains(SECRET_KEY), "secret leaked: {text}");
+        assert!(!text.contains("Signature="), "signature leaked: {text}");
         assert!(
-            !text.contains("X-Amz-Signature"),
-            "signature leaked: {text}"
-        );
-        assert!(
-            !text.contains("X-Amz-Credential"),
+            !text.contains("Credential="),
             "credential scope leaked: {text}"
         );
         if let Some(token) = token {
@@ -1719,7 +1713,7 @@ mod transport_tests {
     }
 
     #[tokio::test]
-    async fn network_errors_strip_the_presigned_url() {
+    async fn network_errors_strip_the_endpoint_url() {
         // Bind then drop a listener so the port is closed.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
