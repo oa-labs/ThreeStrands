@@ -503,7 +503,7 @@ describe("conversation brief", () => {
       const schedule = within(panel).getByRole("group", { name: "Schedule" });
       expect(within(schedule).queryByRole("button", { name: "Add to Calendar" })).not.toBeInTheDocument();
       fireEvent.click(within(schedule).getByRole("button", { name: "Choose a Time in Availability" }));
-      expect(option).toHaveFocus();
+      await waitFor(() => expect(option).toHaveFocus());
 
       fireEvent.click(option);
       fireEvent.click(within(offered).getByRole("button", { name: "Accept & Add to Calendar" }));
@@ -706,7 +706,11 @@ describe("conversation brief", () => {
       fireEvent.keyDown(input, { key: "Enter" });
 
       expect(await within(panel).findByRole("button", { name: "Show in Availability" })).toBeInTheDocument();
-      const times = await within(panel).findByRole("group", { name: "Open times" });
+      // The answer updates the conversation's one Availability card; the chat keeps no card of its own.
+      const availability = await within(panel).findByRole("region", { name: "Availability" });
+      expect(within(availability).getByText("From your question in Chat.")).toBeInTheDocument();
+      const times = await within(availability).findByRole("group", { name: "Open times" });
+      expect(within(panel).getAllByRole("group", { name: "Open times" })).toHaveLength(1);
       expect(within(times).getAllByRole("button")).toHaveLength(1);
       expect(find).toHaveBeenCalledWith(expect.objectContaining({ rangeStart, rangeEnd: searchedRange({ kind: "range", start: rangeStart, end: rangeEnd }).end, maxPerDay: SLOTS_PER_DAY, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }) }));
     });

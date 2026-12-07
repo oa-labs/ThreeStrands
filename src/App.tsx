@@ -121,7 +121,7 @@ import { MessageCard } from "./MessageCard";
 import { OpenedCalendarDialog } from "./OpenedCalendarDialog";
 import { PanelResizeHandle, useInboxWidth } from "./PanelResizeHandle";
 import { messagesWithQueuedReplies, queuedMessage } from "./queuedReplies";
-import { AVAILABILITY_SECTION_ID, AvailabilitySection } from "./RecipientSections";
+import { AvailabilitySection, focusAvailabilitySection } from "./RecipientSections";
 import { ensureMeetingSession, readSchedulingSession, seedFromChat, startSchedulingSession, threadSessionKey, useSchedulingSession } from "./schedulingSession";
 import { offersFindTimes, suggestedSearch } from "./scheduling";
 import { recordRecentSearch } from "./recentSearches";
@@ -595,8 +595,6 @@ export function App() {
   );
   const latestMessage = visibleDetail?.messages.at(-1) ?? null;
   const invitationMessage = visibleDetail ? latestInvitationMessage(visibleDetail) : null;
-  const invitationSession = useSchedulingSession(visibleDetail ? threadSessionKey(visibleDetail.thread.id) : null);
-  const showInvitationAvailability = Boolean(invitationMessage && invitationSession);
   const canUnsubscribe = Boolean(latestMessage?.unsubscribe?.methods.length);
   const unsubscribeMessage = visibleDetail?.messages.find((message) => message.id === unsubscribeMessageId) ?? null;
   // Profiles chosen for one conversation or draft, kept until the app quits.
@@ -624,6 +622,7 @@ export function App() {
   // The open conversation's account chooses which availability profile its cards use, unless one was chosen for it.
   const threadProfileKey = `thread:${visibleDetail?.thread.id ?? ""}`;
   const threadAvailability = availabilityFor(visibleDetail?.thread.accountId, chosenProfiles[threadProfileKey]);
+  // The open conversation's shared search; once there is one, Availability always shows it.
   const threadSession = useSchedulingSession(visibleDetail ? threadSessionKey(visibleDetail.thread.id) : null);
   const intelligence = useThreadIntelligence({
     accounts, selected, visibleDetail, isThreadMailbox, autoReadDelaySeconds,
@@ -1965,9 +1964,6 @@ export function App() {
                       calendarConnected,
                       preferences: threadAvailability,
                       threadId: visibleDetail.thread.id,
-                      ai: aiDraftAvailable,
-                      intoDraft: Boolean(composerBelongsToVisibleThread && correspondence.liveDraft),
-                      onReplyWithTimes: draftAvailabilityReply,
                       onOpenCalendarSettings: () => openSettingsAt("calendarAccounts"),
                     } : undefined}
                     index={index}
@@ -2176,7 +2172,7 @@ export function App() {
       {mailInView && !showSampleInbox && !scheduleShown && !composingApart ? (
         <ErrorBoundary area="the context panel" variant="side" resetKey={selectedId}>
         <ContextPanel
-          hasProposedTimes={Boolean(offeredTimes?.times.length || offeredTimesError || threadSession?.source.kind === "chat")}
+          hasProposedTimes={Boolean(offeredTimes?.times.length || offeredTimesError || threadSession)}
           detail={visibleDetail}
           onboarding={gettingStartedInlineInContext ? renderGettingStartedPanel(threads.length > 0) : null}
           idle={inboxZero ? (
@@ -2204,7 +2200,7 @@ export function App() {
           onOpenContact={(id) => navigateFromSidebar(() => contactCardActions.onOpenContact(id))}
           onShowMessage={showMessage}
           onShowLink={showMessageLink}
-          availability={calendarConnected && visibleDetail && (!invitationMessage || showInvitationAvailability) ? (
+          availability={calendarConnected && visibleDetail && (!invitationMessage || threadSession) ? (
             // While reading, Find Times reads the conversation, and choosing times starts a reply.
             <AvailabilitySection
               // A new message offers Re-read rather than starting the conversation's search over.
@@ -2341,13 +2337,7 @@ export function App() {
                   if (!alreadyShown) {
                     startSchedulingSession(key, seedFromChat(availability, entryId, new Date(), threadAvailability.defaultDurationMinutes));
                   }
-                  const section = document.getElementById(AVAILABILITY_SECTION_ID);
-                  section?.scrollIntoView?.({ block: "nearest" });
-                  const focusTarget = section?.querySelector<HTMLElement>("button, input, select") ?? section;
-                  if (focusTarget) {
-                    if (focusTarget === section && "hasAttribute" in focusTarget && !focusTarget.hasAttribute("tabindex")) focusTarget.setAttribute("tabindex", "-1");
-                    focusTarget.focus?.({ preventScroll: true });
-                  }
+                  focusAvailabilitySection();
                 };
                 return (
                   <div className="thread-chat-availability-note">

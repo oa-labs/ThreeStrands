@@ -24,7 +24,7 @@ const preferences: AvailabilityPreferences = {
   timeZone: "America/New_York", workingWindows: [], defaultDurationMinutes: 30, slotIncrementMinutes: 30, driveTimeBufferMinutes: 0,
 };
 function props() {
-  return { message, calendarConnected: true, preferences, threadId: message.threadId, ai: false, intoDraft: false, onReplyWithTimes: vi.fn(), onOpenCalendarSettings: vi.fn() };
+  return { message, calendarConnected: true, preferences, threadId: message.threadId, onOpenCalendarSettings: vi.fn() };
 }
 
 function InvitationCard({ message, ...invitationActions }: ReturnType<typeof props>) {

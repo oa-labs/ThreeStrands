@@ -1,7 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { invokeAi } from "./aiRequests";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
@@ -740,7 +740,7 @@ describe("ThreadAssist", () => {
     expect(onAddToCalendar).toHaveBeenCalledWith(1, meeting, { kind: "specific", start: new Date(meeting.normalizedStart!).toISOString(), end: new Date(meeting.normalizedEnd!).toISOString() });
   });
 
-  it("points a meeting still to be agreed at the offered times instead of adding it without a time", () => {
+  it("points a meeting still to be agreed at the offered times instead of adding it without a time", async () => {
     const day = new Date(Date.now() + 4 * 86_400_000);
     const meeting: ActionProposal = {
       type: "meeting", intent: "schedule", title: "Meeting with Carolyn", participants: ["carolyn@example.com"], location: "Alloy26",
@@ -762,7 +762,7 @@ describe("ThreadAssist", () => {
       expect(within(pointer).queryByText(/Time not set/)).not.toBeInTheDocument();
       expect(within(pointer).queryByRole("button", { name: "Add to Calendar" })).not.toBeInTheDocument();
       fireEvent.click(within(pointer).getByRole("button", { name: "Choose a Time in Availability" }));
-      expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus();
+      await waitFor(() => expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus());
       // Remind Me stays in ⋯: the offered times can still be answered later.
       const meetingCard = pointer.closest("article") as HTMLElement;
       fireEvent.click(within(meetingCard).getByRole("button", { name: "More actions" }));
@@ -1123,7 +1123,7 @@ describe("ThreadAssist", () => {
       return target;
     };
 
-    it("starts the session once for a range meeting, focuses Availability, and lets a second meeting take over", () => {
+    it("starts the session once for a range meeting, focuses Availability, and lets a second meeting take over", async () => {
       const first = rangeMeeting("Planning");
       const second = rangeMeeting("Planning review");
       const onFindTimes = seeding();
@@ -1133,7 +1133,7 @@ describe("ThreadAssist", () => {
         const [firstButton, secondButton] = screen.getAllByRole("button", { name: "Find Times" });
         fireEvent.click(firstButton);
         expect(onFindTimes).toHaveBeenCalledWith(first);
-        expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus();
+        await waitFor(() => expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus());
         const started = readSchedulingSession(threadSessionKey(detail.thread.id));
         expect(started).toMatchObject({ revision: 1, source: { kind: "suggestion", proposalKey: meetingProposalKey(first) }, meeting: { proposalKey: meetingProposalKey(first) } });
         expect(started?.plan.query?.kind).toBe("range");
@@ -1145,7 +1145,7 @@ describe("ThreadAssist", () => {
         fireEvent.click(secondButton);
         const takeover = readSchedulingSession(threadSessionKey(detail.thread.id));
         expect(takeover).toMatchObject({ revision: 2, source: { kind: "suggestion", proposalKey: meetingProposalKey(second) } });
-        expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus();
+        await waitFor(() => expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus());
       } finally { target.remove(); }
     });
 
@@ -1179,7 +1179,7 @@ describe("ThreadAssist", () => {
         render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [meeting] }, scheduling: { calendarConnected: true, threadId: detail.thread.id } })} />);
         expect(await screen.findByText("You’re free")).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Find Other Times" }));
-        expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus();
+        await waitFor(() => expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus());
         const session = readSchedulingSession(threadSessionKey(detail.thread.id));
         expect(session).toMatchObject({ source: { kind: "suggestion", proposalKey: meetingProposalKey(meeting) } });
         expect(session?.plan.query?.kind).toBe("range");
@@ -1202,7 +1202,7 @@ describe("ThreadAssist", () => {
         render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [meeting] }, scheduling: { calendarConnected: true, threadId: detail.thread.id } })} />);
         expect(await screen.findByText("That time has already passed.")).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Find New Times" }));
-        expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus();
+        await waitFor(() => expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus());
         const session = readSchedulingSession(threadSessionKey(detail.thread.id));
         expect(session?.plan.query?.kind).toBe("range");
         expect(session?.plan.durationMinutes).toBe(30);

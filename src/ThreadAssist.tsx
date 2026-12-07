@@ -19,7 +19,7 @@ import { isSummaryStale } from "./threadPresentation";
 import { ICON_SIZE } from "./iconSizes";
 import { ContextSectionHeader, useRememberedCollapse } from "./ContextSections";
 import { latestInvitationMessage, withoutInvitationMeetings } from "./calendarInvitations";
-import { AVAILABILITY_SECTION_ID } from "./RecipientSections";
+import { focusAvailabilitySection } from "./RecipientSections";
 import { formatDue } from "./taskViews";
 
 export const THREAD_ASSIST_ID = "thread-assist";
@@ -337,13 +337,8 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
     </summary>
     <blockquote>{proposal.evidence.excerpt}</blockquote>{source ? <small>{source}</small> : null}
   </details>;
-  // Brings the offered times into view and puts focus on the first one that can be chosen.
-  const showOfferedTimes = () => {
-    const section = document.getElementById(AVAILABILITY_SECTION_ID);
-    section?.scrollIntoView?.({ block: "nearest" });
-    const first = section?.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)') ?? section?.querySelector<HTMLElement>("select, button");
-    first?.focus();
-  };
+  // Brings the shared times into view and puts focus on the first one that can be chosen.
+  const showOfferedTimes = focusAvailabilitySection;
   // The app starts this meeting's session in Availability (unless it is
   // already showing); this card brings that card into view.
   const findTimes = () => {

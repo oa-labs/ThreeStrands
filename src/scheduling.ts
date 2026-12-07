@@ -169,9 +169,6 @@ export function offersFindTimes({ replying, suggestionsAvailable, loading }: {
   replying: boolean;
   suggestionsAvailable: boolean;
   loading: boolean;
-  // Kept for backwards compatibility; now ignored since one card replaces the hide/show rules.
-  requested?: boolean;
-  proposals?: ActionProposal[];
 }): boolean {
   if (replying || !suggestionsAvailable) return true;
   // Held back while suggestions are read, so it doesn't show and then vanish.

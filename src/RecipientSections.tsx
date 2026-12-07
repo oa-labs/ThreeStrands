@@ -30,6 +30,19 @@ const shownOffers = new WeakSet<OfferedTimes>();
 export const AVAILABILITY_SECTION_ID = "availability-section";
 
 /**
+ * Brings the Availability card into view and focuses its first choice. It
+ * waits a frame: starting a search is what makes the full card appear.
+ */
+export function focusAvailabilitySection() {
+  window.requestAnimationFrame(() => {
+    const section = document.getElementById(AVAILABILITY_SECTION_ID);
+    section?.scrollIntoView?.({ block: "nearest" });
+    const first = section?.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)') ?? section?.querySelector<HTMLElement>("select, button");
+    first?.focus();
+  });
+}
+
+/**
  * Open times from the calendar, inserted into the draft at the caret. The
  * first Find Times reuses a meeting suggestion's date range when the
  * conversation already has one. Otherwise, with AI, it reads the

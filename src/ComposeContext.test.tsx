@@ -510,11 +510,7 @@ describe("Find Times with AI", () => {
     vi.mocked(mailClient.findTimes).mockResolvedValue(search);
     const onInsertTimes = vi.fn();
     const reading = { sourceId: "message-9", subject: "Zoom meeting to Review Interview Process for Elder Nominees", body: "" };
-    const offered = offersFindTimes({ replying: false, suggestionsAvailable: true, requested: true, loading: false, proposals: [{
-      type: "task", kind: "action", title: "Reply to Dennis Reilly with your availability for the CRT Zoom meeting",
-      notes: null, dueKind: "none", dueValue: null, timeZone: null, repeatIntervalDays: null, confidence: 0.9,
-      evidence: { sourceMessageId: reading.sourceId, excerpt: "Please send your availability." },
-    }] });
+    const offered = offersFindTimes({ replying: false, suggestionsAvailable: true, loading: false });
     render(<AvailabilitySection compact offered={offered} intoDraft={false} preferences={preferences} ai draft={reading} onInsertTimes={onInsertTimes} onOpenCalendarSettings={vi.fn()} />);
     expect(section()).toHaveClass("context-ai-launcher");
     expect(within(section()).queryByRole("heading")).not.toBeInTheDocument();
