@@ -194,6 +194,14 @@ describe("form controls", () => {
     expect(button.get("box-sizing")).toBe("border-box");
   });
 
+  it("top-aligns meeting agenda source checkboxes with their title over the generic centered dialog check", () => {
+    // The generic dialog rule centers the box; the source row must outrank it so a two-line source keeps its box on the title.
+    expect(value(".modal-form .modal-form-check", "align-items")).toBe("center");
+    expect(value(".modal-form .meeting-prep-source-item", "align-items")).toBe("flex-start");
+    expect(value(".modal-form .meeting-prep-source-item input[type=\"checkbox\"]", "margin-top"))
+      .toBe(value(".meeting-prep-brief-check input[type=\"checkbox\"]", "margin")!.split(" ")[0]);
+  });
+
   it("keeps note details aligned with the checklist rows", () => {
     expect(value(".note-item .context-row-main", "padding-block")).toBeDefined();
     expect(value(".note-item .context-row-control", "margin-top")).toBe(value(".note-item .context-row-main", "padding-block"));
