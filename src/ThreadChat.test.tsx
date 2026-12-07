@@ -353,4 +353,27 @@ describe("ThreadChat", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
     expect(onRetry).toHaveBeenCalled();
   });
+
+  it("shows a Show in Availability action for an answer that asked for times", () => {
+    const onShow = vi.fn();
+    const renderAvailability = vi.fn((availability: unknown, entryId: string) => (
+      <div>
+        <p>Times are shown in Availability above.</p>
+        <button type="button" onClick={() => onShow(entryId)}>Show in Availability</button>
+      </div>
+    ));
+    const availability = { rangeStart: "2027-01-11T05:00:00Z", rangeEnd: "2027-01-16T05:00:00Z", durationMinutes: null, weekdays: [1], dayStart: "09:00", dayEnd: "17:00" };
+    render(<ThreadChat {...props({ entries: [answer({ id: "a1", availability })], renderAvailability })} />);
+    expect(renderAvailability).toHaveBeenCalledWith(availability, "a1");
+    expect(screen.getByText(/shown in.*Availability/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show in Availability" }));
+    expect(onShow).toHaveBeenCalledWith("a1");
+  });
+
+  it("does not show the action for an answer without availability", () => {
+    const renderAvailability = vi.fn(() => <div>should not show</div>);
+    render(<ThreadChat {...props({ entries: [answer()], renderAvailability })} />);
+    expect(renderAvailability).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Show in Availability" })).not.toBeInTheDocument();
+  });
 });

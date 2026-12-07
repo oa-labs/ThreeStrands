@@ -671,13 +671,15 @@ describe("conversation brief", () => {
       fireEvent.change(input, { target: { value: "When am I free Thursday afternoon?" } });
       fireEvent.keyDown(input, { key: "Enter" });
 
+      // The answer points to the Availability card, and the card narrows to Thursday afternoons.
+      expect(await within(panel).findByRole("button", { name: "Show in Availability" })).toBeInTheDocument();
       await waitFor(() => expect(find).toHaveBeenCalled());
       const windows = find.mock.calls[0][0].preferences.workingWindows;
       expect(windows.length).toBeGreaterThan(0);
       expect(windows.every((window) => window.weekday === 4 && window.start >= "12:00")).toBe(true);
-      // The chat box adjusts these times, so the answer adds no second text field.
       expect(await within(panel).findByRole("button", { name: "Afternoons" })).toHaveAttribute("aria-pressed", "true");
-      expect(within(panel).queryByRole("textbox", { name: "Adjust times" })).not.toBeInTheDocument();
+      // Availability adjusts in words when Find Times AI is on.
+      expect(await within(panel).findByRole("textbox", { name: "Adjust times" })).toBeInTheDocument();
     });
 
     it("shows open times from the calendar when a chat answer asks for them", async () => {
@@ -703,6 +705,7 @@ describe("conversation brief", () => {
       fireEvent.change(input, { target: { value: "When am I free next week?" } });
       fireEvent.keyDown(input, { key: "Enter" });
 
+      expect(await within(panel).findByRole("button", { name: "Show in Availability" })).toBeInTheDocument();
       const times = await within(panel).findByRole("group", { name: "Open times" });
       expect(within(times).getAllByRole("button")).toHaveLength(1);
       expect(find).toHaveBeenCalledWith(expect.objectContaining({ rangeStart, rangeEnd: searchedRange({ kind: "range", start: rangeStart, end: rangeEnd }).end, maxPerDay: SLOTS_PER_DAY, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }) }));
