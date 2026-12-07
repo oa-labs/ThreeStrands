@@ -197,7 +197,8 @@ describe("invitation card responses", () => {
       expect(session?.plan.query?.kind).toBe("range");
       // The inline FindTimesCard is gone; the times live in the Availability section.
       expect(screen.queryByRole("button", { name: /Draft Reply With/ })).not.toBeInTheDocument();
-      expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus();
+      // Focus waits a frame, since the section only appears once the session exists.
+      await waitFor(() => expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus());
     } finally { target.remove(); }
   });
 

@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { CalendarResponseControls } from "./CalendarResponseControls";
 import { calendarEventRange, isCancelledInvitation } from "./calendarInvitations";
 import { mailClient } from "./data/client";
-import type { AvailabilityPreferences, CalendarEventPreview, ScheduleEvent } from "./domain";
+import type { AvailabilityCandidate, AvailabilityPreferences, CalendarEventPreview, ScheduleEvent } from "./domain";
 import { errorMessage } from "./errors";
 import { refreshScheduleCache, scheduleCacheGeneration, subscribeScheduleCache } from "./calendarScheduleCache";
 import { AVAILABILITY_SECTION_ID } from "./RecipientSections";
@@ -15,13 +15,13 @@ export type InvitationActions = {
   threadId: string;
   ai: boolean;
   intoDraft: boolean;
-  onReplyWithTimes(candidates: import("./domain").AvailabilityCandidate[], sourceMessageId: string): void;
+  onReplyWithTimes(candidates: AvailabilityCandidate[], sourceMessageId: string): void;
   onOpenCalendarSettings(): void;
 };
 
 type Lookup = { kind: "checking" } | { kind: "found"; event: ScheduleEvent } | { kind: "missing" } | { kind: "error"; message: string };
 
-export function InvitationResponse({ invitation, sourceMessageId, ...props }: InvitationActions & { invitation: CalendarEventPreview; sourceMessageId: string }) {
+export function InvitationResponse({ invitation, ...props }: InvitationActions & { invitation: CalendarEventPreview; sourceMessageId: string }) {
   const { calendarConnected, preferences, threadId, onOpenCalendarSettings } = props;
   const [lookup, setLookup] = useState<Lookup>({ kind: "checking" });
   const [attempt, setAttempt] = useState(0);
@@ -43,10 +43,13 @@ export function InvitationResponse({ invitation, sourceMessageId, ...props }: In
     const duration = event && !event.allDay ? (Date.parse(event.end) - Date.parse(event.start)) / 60_000
       : range && !invitation.allDay ? (range.end.getTime() - range.start.getTime()) / 60_000 : null;
     startSchedulingSession(threadSessionKey(threadId), seedFromInvitation(duration, new Date(), preferences.defaultDurationMinutes));
-    const section = document.getElementById(AVAILABILITY_SECTION_ID);
-    section?.scrollIntoView?.({ block: "nearest" });
-    const target = section?.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)') ?? section?.querySelector<HTMLElement>("select, button");
-    target?.focus();
+    // The section appears for an invitation only once the session exists, so look for it after that render.
+    window.requestAnimationFrame(() => {
+      const section = document.getElementById(AVAILABILITY_SECTION_ID);
+      section?.scrollIntoView?.({ block: "nearest" });
+      const target = section?.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)') ?? section?.querySelector<HTMLElement>("select, button");
+      target?.focus();
+    });
   };
   const response = () => {
     if (cancelled) return <p className="context-status">This event was cancelled.</p>;
