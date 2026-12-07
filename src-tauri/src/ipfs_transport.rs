@@ -92,11 +92,118 @@ fn is_not_found_error(status: reqwest::StatusCode, body: &str) -> bool {
 /// meaningful HTTP status codes for auth/quota.
 fn map_status_error(status: reqwest::StatusCode, body: &str) -> TransportError {
     let message = kubo_error_message(body).unwrap_or_else(|| format!("HTTP {status}"));
+    rpc_error_with_message(status, message)
+}
+
+fn rpc_error_with_message(status: reqwest::StatusCode, message: String) -> TransportError {
     match status.as_u16() {
         401 | 403 => TransportError::Authentication(message),
         429 => TransportError::Quota(message),
         500..=599 => TransportError::Transient(message),
         _ => TransportError::Permanent(message),
+    }
+}
+
+/// Provider errors can echo request parameters or content. Keep fixed
+/// descriptions for recognized rejection reasons and never surface raw text.
+fn filebase_rejection(body: &str) -> Option<&'static str> {
+    let error: Value = serde_json::from_str(body).ok()?;
+    if error
+        .get("detail")
+        .and_then(Value::as_array)
+        .is_some_and(|fields| {
+            fields.iter().any(|field| {
+                matches!(
+                    field.get("type").and_then(Value::as_str),
+                    Some("missing" | "value_error.missing")
+                )
+            })
+        })
+    {
+        return Some("Filebase reported a missing request field");
+    }
+    for field in ["Message", "message", "error", "detail"] {
+        let Some(message) = error.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        let message = message.to_ascii_lowercase();
+        if (message.contains("ipns") || message.contains("name limit"))
+            && (message.contains("limit") || message.contains("quota"))
+        {
+            return Some("Filebase reported an IPNS name limit");
+        }
+        if message.contains("bucket")
+            && (message.contains("not found") || message.contains("does not exist"))
+        {
+            return Some("Filebase could not find the publishing bucket");
+        }
+        if message.contains("invalid car") || message.contains("malformed car") {
+            return Some("Filebase rejected the uploaded IPFS archive");
+        }
+    }
+    None
+}
+
+struct RpcFailure {
+    status: reqwest::StatusCode,
+    ray: Option<String>,
+    body: String,
+}
+
+impl RpcFailure {
+    async fn read(response: reqwest::Response) -> Self {
+        let status = response.status();
+        // Cloudflare Ray IDs are fixed-format correlation IDs. Arbitrary
+        // provider headers, response bodies, and query parameters stay out of logs.
+        let ray = response
+            .headers()
+            .get("cf-ray")
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| {
+                value.split_once('-').is_some_and(|(hex, region)| {
+                    hex.len() == 16
+                        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && region.len() == 3
+                        && region.bytes().all(|byte| byte.is_ascii_uppercase())
+                })
+            })
+            .map(str::to_owned);
+        let body = read_error_body(response).await;
+        Self { status, ray, body }
+    }
+
+    fn into_error(
+        self,
+        method: &str,
+        filebase_publishing: bool,
+        token: Option<&str>,
+    ) -> TransportError {
+        if !filebase_publishing {
+            return map_status_error(self.status, &self.body);
+        }
+        let mut message = format!("Filebase {method}: HTTP {}", self.status);
+        if let Some(reason) = filebase_rejection(&self.body) {
+            message.push_str(". ");
+            message.push_str(reason);
+        }
+        if let Some(ray) = self.ray.as_deref().filter(|ray| Some(*ray) != token) {
+            message.push_str(" (Ray ID ");
+            message.push_str(ray);
+            message.push(')');
+        }
+        log::warn!("{message}");
+        rpc_error_with_message(self.status, message)
+    }
+
+    fn is_absent_pin(&self, filebase_publishing: bool) -> bool {
+        if !filebase_publishing {
+            return is_not_pinned_error(&self.body);
+        }
+        !matches!(self.status.as_u16(), 401 | 403)
+            && kubo_error_message(&self.body).is_some_and(|message| {
+                let message = message.to_ascii_lowercase();
+                message.contains("not pinned") || message.contains("pin not found")
+            })
     }
 }
 
@@ -167,6 +274,7 @@ pub struct IpfsRpcTransport {
     client: reqwest::Client,
     token: Option<String>,
     sync_space_id: Vec<u8>,
+    filebase_publishing: bool,
 }
 
 impl IpfsRpcTransport {
@@ -194,6 +302,7 @@ impl IpfsRpcTransport {
             client,
             token,
             sync_space_id: sync_space_id.to_vec(),
+            filebase_publishing: false,
         })
     }
 
@@ -278,12 +387,14 @@ impl IpfsRpcTransport {
                 "Enter a valid Filebase bucket token.".into(),
             ));
         }
-        Self::new(
+        let mut transport = Self::new(
             "note-publishing",
             FILEBASE_RPC_URL,
             Some(token.to_owned()),
             &[],
-        )
+        )?;
+        transport.filebase_publishing = true;
+        Ok(transport)
     }
 
     pub(crate) async fn import_pinned_car(
@@ -301,9 +412,11 @@ impl IpfsRpcTransport {
             .post_multipart("dag/import", &[("pin-roots", "true")], form)
             .await?;
         if !response.status().is_success() {
-            let status = response.status();
-            let body = read_error_body(response).await;
-            return Err(map_status_error(status, &body));
+            return Err(RpcFailure::read(response).await.into_error(
+                "dag/import",
+                self.filebase_publishing,
+                self.token.as_deref(),
+            ));
         }
         let mut response = response;
         let body = read_capped(
@@ -337,9 +450,11 @@ impl IpfsRpcTransport {
     ) -> Result<T, TransportError> {
         let mut response = self.post(method, query).await?;
         if !response.status().is_success() {
-            let status = response.status();
-            // Provider error strings on this path can reflect arbitrary input.
-            return Err(map_status_error(status, ""));
+            return Err(RpcFailure::read(response).await.into_error(
+                method,
+                true,
+                self.token.as_deref(),
+            ));
         }
         let body = read_capped(&mut response, 1024 * 1024, "Filebase RPC reply").await?;
         serde_json::from_slice(&body).map_err(|_| {
@@ -402,7 +517,11 @@ impl IpfsRpcTransport {
     pub(crate) async fn remove_ipns_key(&self, label: &str) -> Result<(), TransportError> {
         let response = self.post("key/rm", &[("arg", label)]).await?;
         if !response.status().is_success() {
-            return Err(map_status_error(response.status(), ""));
+            return Err(RpcFailure::read(response).await.into_error(
+                "key/rm",
+                true,
+                self.token.as_deref(),
+            ));
         }
         Ok(())
     }
@@ -448,12 +567,11 @@ impl IpfsRpcTransport {
                 })?;
             return Ok(keys.contains_key(cid));
         }
-        let status = response.status();
-        let body = read_error_body(response).await;
-        if is_not_pinned_error(&body) {
+        let failure = RpcFailure::read(response).await;
+        if failure.is_absent_pin(self.filebase_publishing) {
             return Ok(false);
         }
-        Err(map_status_error(status, &body))
+        Err(failure.into_error("pin/ls", self.filebase_publishing, self.token.as_deref()))
     }
 
     async fn list_pinned_cids(&self) -> Result<Vec<String>, TransportError> {
@@ -655,12 +773,15 @@ impl SyncTransport for IpfsRpcTransport {
     async fn delete_object(&self, cid: &TransportCid) -> Result<(), TransportError> {
         let response = self.post("pin/rm", &[("arg", &cid.0)]).await?;
         if !response.status().is_success() {
-            let status = response.status();
-            let body = read_error_body(response).await;
-            if is_not_pinned_error(&body) {
+            let failure = RpcFailure::read(response).await;
+            if failure.is_absent_pin(self.filebase_publishing) {
                 return Ok(());
             }
-            return Err(map_status_error(status, &body));
+            return Err(failure.into_error(
+                "pin/rm",
+                self.filebase_publishing,
+                self.token.as_deref(),
+            ));
         }
         if self.pin_status(&cid.0).await? {
             return Err(TransportError::Transient(
@@ -1191,6 +1312,70 @@ mod transport_tests {
 
     fn open(server: &FakeKuboServer, instance_id: &str) -> IpfsRpcTransport {
         IpfsRpcTransport::new(instance_id, &server.base_url(), None, b"space").unwrap()
+    }
+
+    #[tokio::test]
+    async fn filebase_422_reports_the_rpc_operation_without_exposing_the_reply() {
+        use axum::http::StatusCode;
+        use axum::routing::post;
+
+        let app = axum::Router::new().route(
+            "/api/v0/{*method}",
+            post(|| async {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    [("cf-ray", "0123456789abcdef-IAD")],
+                    axum::Json(serde_json::json!({
+                        "detail": [{"type": "missing", "input": "synthetic secret"}],
+                        "Message": "private provider detail"
+                    })),
+                )
+            }),
+        );
+        let (origin, _) = crate::test_util::serve(app).await;
+        let mut transport =
+            IpfsRpcTransport::new("test", &origin, Some("synthetic secret".into()), &[]).unwrap();
+        transport.filebase_publishing = true;
+        for (method, error) in [
+            (
+                "key/gen",
+                transport.create_ipns_key("test-label").await.unwrap_err(),
+            ),
+            (
+                "dag/import",
+                transport
+                    .import_pinned_car("test-cid", Vec::new())
+                    .await
+                    .unwrap_err(),
+            ),
+            (
+                "pin/ls",
+                transport.pin_status("test-cid").await.unwrap_err(),
+            ),
+            (
+                "pin/rm",
+                transport.unpin_publication("test-cid").await.unwrap_err(),
+            ),
+            (
+                "name/publish",
+                transport
+                    .point_ipns_key("test-label", "test-name", "test-cid")
+                    .await
+                    .unwrap_err(),
+            ),
+        ] {
+            assert!(matches!(error, TransportError::Permanent(_)));
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!("Filebase {method}: HTTP 422")),
+                "{message}"
+            );
+            assert!(message.contains("missing request field"));
+            assert!(message.contains("0123456789abcdef-IAD"));
+            assert!(!message.contains("synthetic secret"));
+            assert!(!message.contains("private provider detail"));
+            assert!(!message.contains("test-cid"));
+        }
     }
 
     #[tokio::test]
