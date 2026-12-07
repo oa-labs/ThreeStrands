@@ -174,7 +174,7 @@ the VM. So, in the VM, these rules replace the merge and cleanup rules above:
   final summary so the developer can reset it from the host; still never run
   `git reset` in the primary checkout.
 - In the final summary, list each branch that's waiting to land, along with its
-  `land` command.
+  `land` command, each as an easily copyable line.
 
 ## Testing
 
