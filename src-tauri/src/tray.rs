@@ -248,7 +248,7 @@ fn next_recording_countdown(
                 .is_none_or(|active_ref| !same_event_ref(active_ref, &meeting.event_ref))
     })?;
     let until = next.start.duration_since(now_sys).unwrap_or_default();
-    if until > policy::TRAY_TITLE_WINDOW {
+    if until > policy::TRAY_RECORDING_NEXT_WINDOW {
         return None;
     }
     let timing = format_until(until.as_secs().div_ceil(60));
@@ -256,15 +256,15 @@ fn next_recording_countdown(
         TrayNextMeetingTitle::Off => None,
         TrayNextMeetingTitle::TimeOnly => Some(format!("Next {timing}")),
         TrayNextMeetingTitle::TitleAndTime => Some(format!(
-            "{} {timing}",
+            "Next: {} {timing}",
             short_title_max(&next.title, policy::TRAY_RECORDING_TITLE_MAX_CHARS)
         )),
     }
 }
 
 /// Optional status text shown next to the macOS menu bar icon: the live
-/// elapsed timer (with stop cue or imminent next meeting) while recording or
-/// paused, or the next active/imminent meeting while idle or transcribing.
+/// elapsed timer (with stop cue, or the next meeting labeled `Next` once it
+/// is about to start) while recording or paused, or the next active/imminent meeting while idle or transcribing.
 pub fn tray_title<Tz: chrono::TimeZone>(
     status: &RecordingStatus,
     settings: &RecordingSettings,
@@ -2273,7 +2273,7 @@ mod tests {
         let active_and_soon = vec![active[0].clone(), soon[0].clone()];
         assert_eq!(
             tray_title(&live, &defaults, None, &active_and_soon, now).as_deref(),
-            Some("12:34 · Quarterly… in 12m")
+            Some("12:34 · Next: Quarterly… in 12m")
         );
         assert_eq!(
             tray_title(&live, &time_only, None, &active_and_soon, now).as_deref(),
@@ -2286,6 +2286,87 @@ mod tests {
         assert_eq!(
             tray_title(&live, &tray_hidden_meetings, None, &active_and_soon, now).as_deref(),
             Some("12:34")
+        );
+
+        // While recording, the next meeting appears only once it starts within
+        // the wrap-up window, even though idle shows it up to two hours ahead.
+        let starting_at = |start: &str| {
+            vec![
+                active[0].clone(),
+                meeting_at(
+                    "m5",
+                    "Design Review",
+                    start,
+                    "2026-11-27T11:00:00-05:00",
+                    None,
+                    None,
+                    false,
+                ),
+            ]
+        };
+        assert_eq!(
+            tray_title(
+                &live,
+                &defaults,
+                None,
+                &starting_at("2026-11-27T10:14:00-05:00"),
+                now
+            )
+            .as_deref(),
+            Some("12:34 · Next: Design Review in 14m")
+        );
+        assert_eq!(
+            tray_title(
+                &live,
+                &defaults,
+                None,
+                &starting_at("2026-11-27T10:15:00-05:00"),
+                now
+            )
+            .as_deref(),
+            Some("12:34 · Next: Design Review in 15m")
+        );
+        assert_eq!(
+            tray_title(
+                &live,
+                &defaults,
+                None,
+                &starting_at("2026-11-27T10:15:01-05:00"),
+                now
+            )
+            .as_deref(),
+            Some("12:34")
+        );
+        assert_eq!(
+            tray_title(
+                &live,
+                &time_only,
+                None,
+                &starting_at("2026-11-27T10:15:01-05:00"),
+                now
+            )
+            .as_deref(),
+            Some("12:34")
+        );
+        let active_and_later = vec![active[0].clone(), in_90[0].clone()];
+        assert_eq!(
+            tray_title(&live, &defaults, None, &active_and_later, now).as_deref(),
+            Some("12:34")
+        );
+        assert_eq!(
+            tray_title(
+                &recording(RecordingPhase::Paused, TrackRunState::Active),
+                &defaults,
+                None,
+                &active_and_later,
+                now
+            )
+            .as_deref(),
+            Some("Paused · 12:34")
+        );
+        assert_eq!(
+            tray_title(&idle(), &defaults, None, &in_90, now).as_deref(),
+            Some("Design Review · in 1h 30m")
         );
 
         // Still recording nudge takes precedence over next meeting during active recording.
@@ -2305,7 +2386,7 @@ mod tests {
         );
         assert_eq!(
             tray_title(&paused, &defaults, None, &active_and_soon, now).as_deref(),
-            Some("Paused · 12:34 · Quarterly… in 12m")
+            Some("Paused · 12:34 · Next: Quarterly… in 12m")
         );
 
         // Post-stop transcription skips the meeting just recorded (if stopped early) and shows the next one.

@@ -96,6 +96,9 @@ pub const MAX_TRAY_MEETINGS: usize = 6;
 pub const MAX_TRAY_OFFERS: usize = 6;
 /// How far before a meeting starts its countdown may appear in the macOS menu bar.
 pub const TRAY_TITLE_WINDOW: Duration = Duration::from_secs(2 * 60 * 60);
+/// How far before the next meeting starts its countdown may appear beside an
+/// active recording timer, so it shows only when it's time to wrap up.
+pub const TRAY_RECORDING_NEXT_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// Maximum characters for a meeting title in the macOS menu bar text.
 pub const TRAY_TITLE_MAX_CHARS: usize = 22;
 /// Maximum characters for an upcoming meeting title shown beside an active recording timer.
