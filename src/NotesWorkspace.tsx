@@ -19,7 +19,7 @@ import { escapeDismissPending } from "./useEscapeDismiss";
 import { useWorkspaceCommands } from "./workspaceCommands";
 import { PanelResizeHandle, useNoteListWidth } from "./PanelResizeHandle";
 import { WorkspaceContextRail } from "./WorkspaceContextRail";
-import { ContextRow, ContextSection, ContextSectionHeader } from "./ContextSections";
+import { ContextRow, ContextSection } from "./ContextSections";
 import { NoteChecklistSection } from "./NoteChecklistSection";
 import { InlineConfirm } from "./InlineConfirm";
 import { NoteEditor, type NoteEditorHandle, type NoteLinkSuggestion } from "./NoteEditor";
@@ -767,9 +767,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         <NotesDayCalendar selected={daily ? target.date : null} today={today.date} onSelect={selectDay} revision={searchRevision} reveal={dayChosen} />
         {daily && calendars?.length && onOpenEvent ? <CalendarAgenda key={target.date} today={parseCalendarDate(target.date) ?? new Date()} day="chosen" id="notes-agenda" calendarFilterKey="notes-agenda" showDate={false}
           calendars={calendars} onOpenEvent={onOpenEvent} onAddNote={onAddNote} onPrepare={renderMeetingPreparation && !inTrash ? openAgendaPreparation : undefined} onVisibleEventsChange={handleVisibleAgendaEvents} /> : null}
-        <ContextSectionHeader title="Note Details" />
         {entityDocument?.warning ? <p role="alert" className="form-error">{entityDocument.warning}</p> : null}
-        {entityLinks.length || !readOnly ? <ContextSection id="note-links" title="Links" count={entityLinks.length || undefined}
+        {entityLinks.length || !readOnly ? <ContextSection id="note-links" className="note-links" title="Links" count={entityLinks.length || undefined}
           closing={!entityLinks.length ? <div className="note-links-empty">
             <button type="button" className="btn-link" aria-describedby={linkHintId} onClick={() => setLinkPicker(true)}><span className="context-row-glyph" aria-hidden="true"><Plus size={ICON_SIZE.sm} /></span>Add link</button>
             <span id={linkHintId} hidden>Link to a contact, conversation, task, or event</span>
@@ -802,7 +801,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         {entityDocument?.noteId === noteId && entityDocument?.items.length && !inTrash ? <NoteChecklistSection key={noteId} items={entityDocument.items}
           disabled={readOnly || busy || !entityItemsCurrent} onChange={(item, patch) => void act(async () => { await changeNoteItem(noteId!, item.id, editor.note!.updatedAt, patch); })} /> : null}
         {editor.note && links?.noteId === editor.note.id ? <>
-          {links.links.backlinks.length ? <ContextSection id="notes-backlinks" title="Backlinks" count={links.links.backlinks.length}
+          {links.links.backlinks.length ? <ContextSection id="notes-backlinks" className="note-backlinks" title="Backlinks" count={links.links.backlinks.length}
             rows={links.links.backlinks.map((link, index) => <ContextRow key={`${link.noteId}-${index}`} icon={<NotebookText size={ICON_SIZE.sm} />}
               title={noteLabel(link)} detail={link.context} onActivate={() => select(summaryTarget({ id: link.noteId, dailyDate: link.dailyDate }))} />)} /> : null}
           {links.links.unlinked.length && !inTrash ? <ContextSection id="notes-unlinked" title="Unlinked" count={links.links.unlinked.length}
@@ -826,11 +825,13 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
             </label>
             <span id={excludeAiHintId} hidden>Excludes this note from AI meeting preparation and other AI requests; local search and reading are unaffected.</span>
           </div> : null}
-          <dl className="notes-details">
-            <div><dt>Created</dt><dd><time dateTime={editor.note.createdAt} title={exactTime(editor.note.createdAt)}>{formatTime(editor.note.createdAt)}</time></dd></div>
-            {Date.parse(editor.note.updatedAt) !== Date.parse(editor.note.createdAt) ? <div><dt>Updated</dt><dd><time dateTime={editor.note.updatedAt} title={exactTime(editor.note.updatedAt)}>{formatTime(editor.note.updatedAt)}</time></dd></div> : null}
-            {editor.note.trashedAt ? <div><dt>Trashed</dt><dd><time dateTime={editor.note.trashedAt} title={exactTime(editor.note.trashedAt)}>{formatTime(editor.note.trashedAt)}</time></dd></div> : null}
-          </dl>
+          <footer className="notes-timestamps">
+            <dl className="notes-details">
+              <div><dt>Created</dt><dd><time dateTime={editor.note.createdAt} title={exactTime(editor.note.createdAt)}>{formatTime(editor.note.createdAt)}</time></dd></div>
+              {Date.parse(editor.note.updatedAt) !== Date.parse(editor.note.createdAt) ? <div><dt>Updated</dt><dd><time dateTime={editor.note.updatedAt} title={exactTime(editor.note.updatedAt)}>{formatTime(editor.note.updatedAt)}</time></dd></div> : null}
+              {editor.note.trashedAt ? <div><dt>Trashed</dt><dd><time dateTime={editor.note.trashedAt} title={exactTime(editor.note.trashedAt)}>{formatTime(editor.note.trashedAt)}</time></dd></div> : null}
+            </dl>
+          </footer>
         </> : <p className="context-status">{daily ? "This day's note starts when you write in it." : "Select a note to see its details."}</p>}
         </>}
       </WorkspaceContextRail>

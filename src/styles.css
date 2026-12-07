@@ -4531,8 +4531,8 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .notes-stale-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .notes-editor-pane > .context-status, .notes-editor-pane > .form-error { margin: 0; }
 .notes-workspace .workspace-context-rail { font-size: var(--text-body); line-height: var(--leading-normal); }
-.notes-workspace .workspace-context-rail > .context-section-header:first-child { margin-bottom: var(--space-1); }
 .notes-workspace .workspace-context-rail > .context-section { padding-block: var(--space-2); border-bottom: 0; }
+.notes-workspace .workspace-context-rail > .note-links:has(> div[hidden]) + .note-backlinks { padding-block-start: 0; }
 .note-links-empty { padding: var(--space-1) var(--context-row-inset); }
 .note-links-empty > .btn-link { display: flex; align-items: baseline; text-align: left; font-size: var(--text-secondary); }
 .note-links-empty .context-row-glyph { align-self: center; }
@@ -4548,7 +4548,8 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .notes-ai-exclusion { padding: var(--space-2) var(--context-row-inset) 0 calc(var(--context-row-inset) + var(--context-glyph-column)); }
 .notes-ai-exclusion-toggle { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--secondary); font-size: var(--text-meta); cursor: pointer; }
 .notes-ai-exclusion-toggle input[type="checkbox"] { width: var(--check-size); height: var(--check-size); margin: 0; accent-color: var(--accent); cursor: pointer; }
-.notes-details { display: grid; gap: var(--space-1); margin: 0; padding: var(--space-2) 0 0 calc(var(--context-row-inset) + var(--context-glyph-column)); color: var(--muted); font-size: var(--text-meta); }
+.notes-timestamps { flex: none; margin-block-start: auto; padding-block-start: var(--space-3); }
+.notes-details { display: grid; gap: var(--space-1); margin: 0; padding: var(--space-2) var(--context-row-inset) 0 calc(var(--context-row-inset) + var(--context-glyph-column)); border-block-start: 1px solid var(--border); color: var(--muted); font-size: var(--text-meta); }
 .notes-details > div { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: baseline; gap: var(--space-2); }
 .notes-details dt { color: var(--muted); font-size: var(--text-meta); }
 .notes-details dd { min-width: 0; margin: 0; }

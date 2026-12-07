@@ -407,7 +407,7 @@ describe("Notes workspace", () => {
     expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(`${note.body}\nMy preparation notes`);
     expect(within(panel).getByText("Team sync")).toBeInTheDocument();
     fireEvent.click(within(panel).getByRole("button", { name: "Close preparation" }));
-    expect(screen.getByRole("heading", { name: "Note Details" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Links" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Meeting preparation" })).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Prepare Meeting: Team sync" })).toHaveFocus());
 
@@ -440,11 +440,11 @@ describe("Notes workspace", () => {
     expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(note.body);
   });
 
-  it("uses no icon in Note Details and a single action to link an empty note", async () => {
+  it("shows a single action to link an empty note without an umbrella heading", async () => {
     render(<NotesWorkspace />);
     await screen.findByRole("button", { name: /^Today/ });
     const rail = within(screen.getByRole("complementary", { name: "Note context" }));
-    expect(rail.getByRole("heading", { name: "Note Details" }).querySelector('[aria-hidden="true"] svg')).toBeNull();
+    expect(rail.queryByRole("heading", { name: "Note Details" })).not.toBeInTheDocument();
     const links = within(rail.getByRole("region", { name: "Links" }));
     expect(links.getByRole("heading", { name: "Links" })).toBeInTheDocument();
     const add = links.getByRole("button", { name: "Add link" });
@@ -461,6 +461,8 @@ describe("Notes workspace", () => {
     const rail = within(screen.getByRole("complementary", { name: "Note context" }));
     expect(rail.queryByRole("region", { name: "Links" })).not.toBeInTheDocument();
     expect(rail.queryByRole("button", { name: "Add link" })).not.toBeInTheDocument();
+    expect(rail.getByText("Trashed").closest("footer")).toBe(rail.getByText("Created").closest("footer"));
+    expect(rail.getByText("Trashed").nextElementSibling?.querySelector("time")).toHaveAttribute("datetime", "2026-11-01T20:33:00Z");
   });
 
   it.each([false, true])("keeps timestamps in the footer and shows Updated only for a changed note (%s)", async (changed) => {
@@ -471,8 +473,10 @@ describe("Notes workspace", () => {
     render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title));
     const rail = screen.getByRole("complementary", { name: "Note context" });
-    const footer = rail.querySelector(".notes-details")!;
+    const footer = rail.querySelector("footer")!;
     expect(rail.lastElementChild).toBe(footer);
+    expect(footer).not.toContainElement(within(rail).getByRole("checkbox", { name: "Exclude from AI" }));
+    expect(within(footer).queryByText("Trashed")).not.toBeInTheDocument();
     expect(footer.querySelector("time")).toHaveAttribute("datetime", createdAt);
     expect(footer.querySelector("time")).toHaveAttribute("title", formatDateTime(new Date(createdAt)));
     expect(within(footer as HTMLElement).queryByText("Updated") !== null).toBe(changed);
@@ -1106,7 +1110,15 @@ describe("Notes workspace", () => {
       const linking = await mailClient.createNote(uniqueTitle("Spoke"), `Intro\nTalked about [[${target.title.toUpperCase()}]] today`);
       const meeting = await mailClient.createNote(uniqueTitle("Meeting line"), `- [3:00 pm](threestrands:event/%7B%22id%22%3A%22e%22%7D) met with [Dana](threestrands:contact/%7B%7D) for [[${target.title}|the hub]]`);
       await openNote(target.id);
-      const section = within(await rail().findByRole("region", { name: /Backlinks/ }));
+      const backlinks = await rail().findByRole("region", { name: /Backlinks/ });
+      const links = rail().getByRole("region", { name: "Links" });
+      const toggle = within(links).getByRole("button", { name: "Links" });
+      expect(links.nextElementSibling).toBe(backlinks);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      fireEvent.click(toggle);
+      expect(links.querySelector(":scope > div[hidden]")).toBeInTheDocument();
+      expect(backlinks).toBeVisible();
+      const section = within(backlinks);
       expect(await section.findByRole("button", { name: new RegExp(meeting.title) })).toHaveTextContent(/3:00 pm met with Dana for the hub$/);
       const row = section.getByRole("button", { name: new RegExp(linking.title) });
       expect(row).toHaveTextContent(`Talked about ${target.title.toUpperCase()} today`);
@@ -1451,7 +1463,7 @@ describe("Notes workspace", () => {
       await waitFor(() => expect(links.getByText("Marketing Power Hour")).toBeInTheDocument());
       expect(links.queryByRole("button", { name: /^Prepare Meeting:/ })).not.toBeInTheDocument();
     });
-    it("toggles per-note Exclude from AI in Note Details", async () => {
+    it("toggles per-note Exclude from AI in Note context", async () => {
       const note = await mailClient.createNote(uniqueTitle("Private note"), "Sensitive details");
       render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
       await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title));
