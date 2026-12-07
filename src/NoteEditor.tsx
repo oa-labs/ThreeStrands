@@ -1,5 +1,6 @@
 import { notePreview } from "./notePreview";
 import { cleanPastedHtml } from "./notePasteHtml";
+import { normalizeNotePaste } from "./notePasteMarkdown";
 import { fromEditorMarkdown, toEditorMarkdown } from "./noteEntities";
 import "@meowdown/core/style.css";
 import "@meowdown/react/style.css";
@@ -187,22 +188,38 @@ export function NoteEditor({ ref, noteKey, value, label, placeholder, readOnly =
       const base = view?.someProp("nodeViews", (nodes) => nodes.list);
       if (!view || !base) return;
       const original = view.props.nodeViews;
+      const originalPaste = view.props.handlePaste;
       // Label controls inside the node view that owns them. Mutating rendered
       // editor DOM from an observer would race ProseMirror's reconciliation.
-      view.setProps({ nodeViews: { ...original, list: (node, ...args) => {
-        const rendered = base(node, ...args);
-        const decorate = (current: typeof node) => {
-          if (!(rendered.dom instanceof HTMLElement)) return;
-          const checkbox = rendered.dom.querySelector<HTMLInputElement>(':scope > .list-marker input[type="checkbox"]');
-          if (!checkbox || current.attrs.kind !== "task") return;
-          checkbox.setAttribute("aria-label", `${current.attrs.marker === "+" ? "Task" : "Checklist"}: ${notePreview(current.firstChild?.textContent ?? "")}`);
-          checkbox.tabIndex = readOnly ? -1 : 0;
-          checkbox.disabled = readOnly;
-        };
-        decorate(node);
-        return { ...rendered, update: (next, ...rest) => { if (!rendered.update?.(next, ...rest)) return false; decorate(next); return true; } };
-      } } });
-      dispose = () => { if (!view.isDestroyed) view.setProps({ nodeViews: original }); };
+      view.setProps({
+        handlePaste: (target, event, slice) => {
+          if (originalPaste?.(target, event, slice)) return true;
+          const clipboard = event.clipboardData;
+          if (readOnly || plainPaste.current || !clipboard || clipboard.files.length || target.state.selection.$from.parent.type.spec.code) return false;
+          const html = clipboard.getData("text/html");
+          if (html.includes("data-meowdown") || (html.includes("data-pm-slice") && html.includes("md-mark"))) return false;
+          // Work on the parsed clipboard so both Markdown text and converted
+          // HTML get the same treatment without redoing Meowdown's conversion.
+          const normalized = normalizeNotePaste(slice);
+          if (normalized === slice) return false;
+          target.dispatch(target.state.tr.replaceSelection(normalized).scrollIntoView().setMeta("paste", true).setMeta("uiEvent", "paste"));
+          return true;
+        },
+        nodeViews: { ...original, list: (node, ...args) => {
+          const rendered = base(node, ...args);
+          const decorate = (current: typeof node) => {
+            if (!(rendered.dom instanceof HTMLElement)) return;
+            const checkbox = rendered.dom.querySelector<HTMLInputElement>(':scope > .list-marker input[type="checkbox"]');
+            if (!checkbox || current.attrs.kind !== "task") return;
+            checkbox.setAttribute("aria-label", `${current.attrs.marker === "+" ? "Task" : "Checklist"}: ${notePreview(current.firstChild?.textContent ?? "")}`);
+            checkbox.tabIndex = readOnly ? -1 : 0;
+            checkbox.disabled = readOnly;
+          };
+          decorate(node);
+          return { ...rendered, update: (next, ...rest) => { if (!rendered.update?.(next, ...rest)) return false; decorate(next); return true; } };
+        } },
+      });
+      dispose = () => { if (!view.isDestroyed) view.setProps({ nodeViews: original, handlePaste: originalPaste }); };
 
     }, 0);
     return () => { window.clearTimeout(timer); dispose?.(); };
