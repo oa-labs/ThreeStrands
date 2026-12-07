@@ -46,13 +46,16 @@ describe("scheduling sessions", () => {
     const again = ensureMeetingSession(key, meeting(), identity, now, 30);
     expect(again.revision).toBe(1);
     expect(readSchedulingSession(key)?.adjustments.shift).toBe(2);
+    // An AI adjustment keeps the meeting, so asking again keeps the adjusted search too.
+    replaceSchedulingSearch(key, { plan: seedComingWeek(now, 30).plan, reason: "First week of January.", source: { kind: "findTimes" } });
+    expect(ensureMeetingSession(key, meeting(), identity, now, 30)).toMatchObject({ revision: 2, reason: "First week of January." });
     // A different meeting replaces the search and bumps the revision.
     const second = meeting({ title: "Planning review", searchRangeStart: "2027-01-11T05:00:00Z", searchRangeEnd: "2027-01-16T05:00:00Z" });
     const takeover = ensureMeetingSession(key, second, { ...identity, title: second.title }, now, 30);
-    expect(takeover).toMatchObject({ revision: 2, source: { kind: "suggestion", proposalKey: meetingProposalKey(second) }, meeting: { proposalKey: meetingProposalKey(second) } });
+    expect(takeover).toMatchObject({ revision: 3, source: { kind: "suggestion", proposalKey: meetingProposalKey(second) }, meeting: { proposalKey: meetingProposalKey(second) } });
     // Starting from elsewhere replaces the meeting's search.
     startSchedulingSession(key, seedComingWeek(now, 30));
-    expect(ensureMeetingSession(key, meeting(), identity, now, 30).revision).toBe(4);
+    expect(ensureMeetingSession(key, meeting(), identity, now, 30).revision).toBe(5);
   });
 
   it("keys conversations and new messages apart", () => {

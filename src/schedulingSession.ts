@@ -12,10 +12,10 @@ import {
   ANY_TIME, clampMeetingMinutes, defaultLength, lookaheadRange, meetingProposalKey, planChatAvailability, planMeeting, planTimeSearch,
   type DayBounds, type SchedulePlan, type ScheduleQuery,
 } from "./scheduling";
+import { readLocalStorage, writeLocalStorage } from "./useLocalStorageState";
 
 /** The key identifying a meeting suggestion; also in scheduling.ts for the search finder. */
 export { meetingProposalKey } from "./scheduling";
-import { readLocalStorage, writeLocalStorage } from "./useLocalStorageState";
 
 /** Most sessions kept at once; the least recently used is dropped first. */
 export const MAX_SCHEDULING_SESSIONS = 50;
@@ -110,15 +110,15 @@ export function readSchedulingSession(key: SchedulingSessionKey): SchedulingSess
 }
 
 /**
- * Starts the session for a meeting suggestion unless it already shows that
- * meeting's search: pressing a suggestion's Find Times twice, or pressing it
- * after Availability started it, changes nothing; any other meeting takes
- * the session over. Callers show the Availability card either way.
+ * Starts the session for a meeting suggestion unless it is already about that
+ * meeting: pressing a suggestion's Find Times twice, after Availability
+ * started it, or after adjusting its times changes nothing; any other meeting
+ * takes the session over. Callers show the Availability card either way.
  */
 export function ensureMeetingSession(key: SchedulingSessionKey, proposal: MeetingProposal, identity: EventIdentity, now: Date, defaultDurationMinutes: number): SchedulingSession {
   const proposalKey = meetingProposalKey(proposal);
   const current = sessions.get(key);
-  if (current?.source.kind === "suggestion" && current.source.proposalKey === proposalKey) return current;
+  if (current && (current.meeting?.proposalKey === proposalKey || (current.source.kind === "suggestion" && current.source.proposalKey === proposalKey))) return current;
   return startSchedulingSession(key, seedFromMeeting(proposal, proposalKey, identity, now, defaultDurationMinutes));
 }
 

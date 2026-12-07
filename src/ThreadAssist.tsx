@@ -357,7 +357,11 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
     const seed = seedFromMeeting(meeting, meetingProposalKey(meeting), meetingIdentity, new Date(), scheduling.preferences.defaultDurationMinutes);
     const day = new Date(fromDay);
     day.setHours(0, 0, 0, 0);
-    startSchedulingSession(threadSessionKey(threadId), { ...seed, plan: { ...seed.plan, query: lookaheadRange(new Date(Math.max(day.getTime(), Date.now()))) } });
+    startSchedulingSession(threadSessionKey(threadId), {
+      ...seed,
+      plan: { ...seed.plan, query: lookaheadRange(new Date(Math.max(day.getTime(), Date.now()))) },
+      reason: "Other times for this meeting in your usual hours.",
+    });
     showOfferedTimes();
   } : undefined;
   // Not an AI request: the reminder is reviewed like any other suggested task.
