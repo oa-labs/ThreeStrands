@@ -148,8 +148,8 @@ Enter it under **Filebase Bucket Token**. The default gateway is
 [ipfs.filebase.io](https://ipfs.filebase.io). You can also use your own public
 HTTPS gateway if it serves IPNS links.
 
-Click **Publish Note** (the globe in the note header), review the preview, and
-select any files you want readers to download. Private note and app links appear
+Click **Publish Note** (the globe in the note header), review the sharing details,
+and select any files you want readers to download. Private note and app links appear
 as text. Images in the note appear as their descriptions, and selected image
 files are available as downloads. Hidden YAML metadata stays private.
 

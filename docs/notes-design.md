@@ -515,7 +515,8 @@ version at least two weeks old.
 
 ## Public note snapshots
 
-**Publish Note** previews one saved revision and publishes only after confirmation.
+**Publish Note** publishes one saved revision after confirmation and preserves
+line breaks in its rendered HTML.
 The HTML object, including the selected downloads, lives under a dedicated
 publishing prefix. The device records its stable URL independently of the source
 note so unpublishing stays available after the source is deleted. A publishing

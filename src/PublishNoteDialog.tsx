@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Modal } from "./AppChrome";
 import { errorMessage } from "./errors";
 import { InlineConfirm } from "./InlineConfirm";
-import { renderInactivePublishingPreview, renderPublishedNoteBody } from "./notePublishing";
+import { renderPublishedNoteBody } from "./notePublishing";
 import { notePublishingClient, type PublishingPreview } from "./notePublishingClient";
 import { formatAttachmentSize } from "./threadPresentation";
 
@@ -14,8 +14,6 @@ export function PublishNoteDialog({ preview, onClose, onOpenSettings }: {
 }) {
   const { note, destination, attachments, maxAttachmentBytes, maxAttachments } = preview;
   const filebase = destination?.provider === "filebase";
-  const bodyHtml = useMemo(() => renderPublishedNoteBody(note.body), [note.body]);
-  const inactivePreview = useMemo(() => renderInactivePublishingPreview(bodyHtml), [bodyHtml]);
   const [selected, setSelected] = useState<string[]>([]);
   const [publication, setPublication] = useState(preview.publication);
   const [confirmRemoval, setConfirmRemoval] = useState(false);
@@ -36,7 +34,8 @@ export function PublishNoteDialog({ preview, onClose, onOpenSettings }: {
     setRemoved(false);
     try {
       setPublication(await notePublishingClient.publish({
-        noteId: note.id, expectedUpdatedAt: note.updatedAt, destination, bodyHtml, attachmentIds: selected,
+        noteId: note.id, expectedUpdatedAt: note.updatedAt, destination,
+        bodyHtml: renderPublishedNoteBody(note.body), attachmentIds: selected,
       }));
     } catch (reason) {
       setError(errorMessage(reason));
@@ -69,14 +68,11 @@ export function PublishNoteDialog({ preview, onClose, onOpenSettings }: {
 
   return <Modal title="Publish Note" initialFocusRef={closeButton} dismissible={!busy} onClose={onClose}>
     <div className="modal-form">
+      <p className="context-status"><strong>{title}</strong></p>
       <p className="context-status">{destination
         ? <>Anyone with the link can read this copy. Changes to the note stay private until you publish again.</>
         : <>Set up a publishing destination in Settings → Notes.</>}</p>
       {filebase ? <p className="context-status">IPFS copies can stay available on other nodes after you unpublish. Updates and removals can take time to reach gateways.</p> : null}
-      <section className="note-publishing-preview" aria-label="Public note preview">
-        <h2>{title}</h2>
-        <div dangerouslySetInnerHTML={{ __html: inactivePreview }} />
-      </section>
       {destination && attachments.length > 0 ? <fieldset className="note-publishing-attachments" disabled={Boolean(busy)}>
         <legend>Include attachments</legend>
         {attachments.map((file) => <label className="modal-form-check" key={file.id}>

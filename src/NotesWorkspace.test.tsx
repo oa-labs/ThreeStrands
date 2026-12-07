@@ -47,7 +47,7 @@ const noteList = () => within(screen.getByRole("list", { name: "Notes" }));
 describe("Notes workspace", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.mocked(replicatedSyncConflicts).mockResolvedValue([]); localStorage.clear(); });
 
-  it("saves an unfinished note before preview and publishes only the confirmed snapshot", async () => {
+  it("saves an unfinished note before confirmation and publishes only the confirmed snapshot", async () => {
     const note = await mailClient.createNote(uniqueTitle("Public recipe"), "Original draft");
     const destination = {
       storage: { endpoint: "https://objects.example.org", region: "auto", bucket: "test-bucket", prefix: "notes", pathStyle: true },
@@ -70,7 +70,8 @@ describe("Notes workspace", () => {
 
     const dialog = within(await screen.findByRole("dialog", { name: "Publish Note" }));
     expect(preview).toHaveBeenCalledWith(note.id);
-    expect(dialog.getByRole("region", { name: "Public note preview" })).toHaveTextContent("New revision reference");
+    expect(dialog.getByText(note.title)).toBeInTheDocument();
+    expect(dialog.queryByText("New revision")).not.toBeInTheDocument();
     expect(publish).not.toHaveBeenCalled();
     const attachment = dialog.getByRole("checkbox", { name: /recipe.txt/ });
     expect(attachment).not.toBeChecked();

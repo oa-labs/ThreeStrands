@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderInactivePublishingPreview, renderPublishedNoteBody } from "./notePublishing";
+import { renderPublishedNoteBody } from "./notePublishing";
 
 describe("public note rendering", () => {
   it("preserves Markdown formatting and shows record links without their destinations", () => {
@@ -22,7 +22,23 @@ describe("public note rendering", () => {
     expect(html).toContain("☐ Mix");
     expect(html).toContain("<code>[[Example code]]</code>");
     expect(html).not.toMatch(/Local recipes|threestrands:|attachment:|href="\/file"/);
-    expect(renderInactivePublishingPreview(html)).not.toContain("href=");
+  });
+
+  it("keeps authored lines, explicit breaks, and paragraph boundaries", () => {
+    const html = renderPublishedNoteBody([
+      "**Garden:** North plot",
+      "**Crop:** Peas",
+      "**Status:** Planted  ",
+      "Water after lunch\\",
+      "Check the soil",
+      "",
+      "Next visit on Friday.",
+    ].join("\r\n"));
+    expect(html).toContain(
+      "<p><strong>Garden:</strong> North plot<br><strong>Crop:</strong> Peas<br>"
+      + "<strong>Status:</strong> Planted<br>Water after lunch<br>Check the soil</p>",
+    );
+    expect(html).toContain("<p>Next visit on Friday.</p>");
   });
 
   it("excludes private metadata, embedded images, and active HTML", () => {

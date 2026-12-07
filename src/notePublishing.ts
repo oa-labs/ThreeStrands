@@ -10,6 +10,8 @@ function escapeHtml(text: string): string {
 }
 
 const parser = new Marked({
+  gfm: true,
+  breaks: true,
   renderer: {
     html: () => "",
     image({ text }) {
@@ -54,7 +56,7 @@ const ALLOWED_TAGS = [
   "hr", "li", "ol", "p", "pre", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul",
 ];
 
-/** The fragment shown for approval and sent to storage. Any visible label
+/** The fragment sent to public storage. Any visible label
  * can be published, while private destinations and image sources stay local. */
 export function renderPublishedNoteBody(markdown: string): string {
   const body = markdown.replace(/\r\n?/g, "\n").replace(FRONTMATTER, "");
@@ -64,8 +66,4 @@ export function renderPublishedNoteBody(markdown: string): string {
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,
   });
-}
-
-export function renderInactivePublishingPreview(html: string): string {
-  return DOMPurify.sanitize(html, { ALLOWED_TAGS, ALLOWED_ATTR: ["start", "align"] });
 }
