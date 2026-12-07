@@ -335,6 +335,44 @@ describe("NoteEditor", () => {
       Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] });
       Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() });
     });
+    it.each([
+      ["text/plain", "**Location:** Observatory\\\n**Time:** Sunset"],
+      ["text/html", "<p><strong>Location:</strong> Observatory<br><strong>Time:</strong> Sunset</p>"],
+    ])("keeps line breaks and bold labels when pasting %s", async (type, content) => {
+      const { box, ref, onChange } = await editorFor("Replace me\n");
+      act(() => ref.current!.focus());
+      fireEvent.keyDown(box, { key: "a", ctrlKey: true });
+      fireEvent.paste(box, { clipboardData: { files: [], types: [type], getData: (format: string) => format === type ? content : "" } });
+      const expected = "**Location:** Observatory  \n**Time:** Sunset\n";
+      expect(ref.current!.markdown()).toBe(expected);
+      expect(onChange).toHaveBeenLastCalledWith(expected);
+      expect(box.querySelectorAll("strong")).toHaveLength(2);
+      expect(box.querySelector("p")?.textContent).toBe(expected.trimEnd());
+      fireEvent.keyDown(box, { key: "z", ctrlKey: true });
+      expect(ref.current!.markdown()).toBe("Replace me\n");
+    });
+
+    it("preserves escaped backslashes and code while normalizing Markdown hard breaks", async () => {
+      const { box, ref } = await editorFor("");
+      act(() => ref.current!.focus());
+      const text = [
+        "**First\\",
+        "Second**",
+        "Escaped\\\\",
+        "End of paragraph",
+        "",
+        "`Inline\\",
+        "code`",
+        "",
+        "```sh",
+        "echo first \\",
+        "  second",
+        "```",
+      ].join("\n");
+      fireEvent.paste(box, { clipboardData: { files: [], types: ["text/plain"], getData: (format: string) => format === "text/plain" ? text : "" } });
+      expect(ref.current!.markdown()).toBe(text.replace("First\\\n", "First  \n") + "\n");
+    });
+
     it("keeps document blocks and inline formatting from Google Docs clipboard HTML", async () => {
       const { box, ref, onChange } = await editorFor("Replace me\n");
       act(() => ref.current!.focus());
