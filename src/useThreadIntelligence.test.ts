@@ -5,6 +5,7 @@ import type { ChatAttachmentOption } from "./chatAttachments";
 import { mailClient } from "./data/client";
 import type { Account, ThreadDetail } from "./domain";
 import { proactiveDwellMs } from "./proactiveBrief";
+import { readSchedulingSession, threadSessionKey } from "./schedulingSession";
 import { DEFAULT_AVAILABILITY_PREFERENCES } from "./settings";
 import { useThreadIntelligence } from "./useThreadIntelligence";
 
@@ -408,6 +409,58 @@ describe("useThreadIntelligence", () => {
       const { result } = renderIntelligence({ detail: welcome });
       await act(() => result.current.askThread("What does threestrands-shortcuts.txt say?", false, null, []));
       expect(threadChat).toHaveBeenLastCalledWith(expect.objectContaining({ attachments: [] }), "openai", expect.any(String), null);
+    });
+
+    it("starts the scheduling session once when a chat answer asks for availability, and not again on reopen", async () => {
+      const availability = {
+        rangeStart: "2027-01-11T05:00:00Z", rangeEnd: "2027-01-16T05:00:00Z", durationMinutes: null, weekdays: [], dayStart: null, dayEnd: null,
+      };
+      vi.spyOn(mailClient, "threadChat").mockResolvedValue({
+        answer: "Found times for next week.",
+        analysis: { proposals: [], hiddenCount: 0 },
+        replyDraft: null,
+        sources: [],
+        searched: [],
+        attachments: [],
+        availability,
+      } as never);
+      const { result, rerender } = renderIntelligence({ detail: welcome, summary: false });
+      const key = threadSessionKey("welcome");
+      expect(readSchedulingSession(key)).toBeNull();
+
+      await act(() => result.current.askThread("Find times for next week", false, null, []));
+      const session = readSchedulingSession(key);
+      expect(session).toMatchObject({ source: { kind: "chat" }, reason: "From your question in Chat.", plan: { durationMinutes: 30 } });
+      const firstEntryId = (session?.source as { entryId: string }).entryId;
+      const answers = (result.current.chatByThread.welcome ?? []).filter((entry) => entry.role === "assistant");
+      expect(answers[0]).toMatchObject({ id: firstEntryId, availability });
+      const firstRevision = session?.revision;
+
+      // Reopening the same conversation does not re-apply the old answer.
+      rerender({ detail: welcome, summary: false });
+      expect(readSchedulingSession(key)?.revision).toBe(firstRevision);
+      expect(readSchedulingSession(key)?.source).toEqual({ kind: "chat", entryId: firstEntryId });
+
+      // A second availability answer replaces the search.
+      const secondAvailability = { ...availability, rangeStart: "2027-01-18T05:00:00Z", rangeEnd: "2027-01-23T05:00:00Z" };
+      vi.mocked(mailClient.threadChat).mockResolvedValueOnce({
+        answer: "Found other times.",
+        analysis: { proposals: [], hiddenCount: 0 },
+        replyDraft: null,
+        sources: [],
+        searched: [],
+        attachments: [],
+        availability: secondAvailability,
+      } as never);
+      await act(() => result.current.askThread("Find other times", false, null, []));
+      expect(readSchedulingSession(key)).toMatchObject({ revision: (firstRevision ?? 0) + 1, source: { kind: "chat" } });
+    });
+
+    it("does not start a session when a chat answer asks for no availability", async () => {
+      vi.spyOn(mailClient, "threadChat").mockResolvedValue(chatReply("No times needed.") as never);
+      const { result } = renderIntelligence({ detail: welcome, summary: false });
+      await act(() => result.current.askThread("Summarize", false, null, []));
+      expect(readSchedulingSession(threadSessionKey("welcome"))).toBeNull();
     });
   });
 });

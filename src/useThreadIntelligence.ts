@@ -6,6 +6,7 @@ import type { Account, ActionProposal, OfferedTimes, ScheduleEvent, SummaryResul
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { endsWithOwnMessage, hasEmailedBefore, proactiveBriefSender, proactiveDwellMs } from "./proactiveBrief";
 import { describeAnalysisError } from "./ThreadAssist";
+import { seedFromChat, startSchedulingSession, threadSessionKey } from "./schedulingSession";
 import { sharedChatAttachments, type ChatEntry } from "./ThreadChat";
 import { isSummaryStale } from "./threadPresentation";
 import type { useAiAvailability } from "./useAiAvailability";
@@ -324,6 +325,9 @@ export function useThreadIntelligence({
         chatSuggestionOrigins.current.set(proposal, { threadId, entryId: answer.id });
       }
       setChatByThread((current) => ({ ...current, [threadId]: [...(current[threadId] ?? []), answer] }));
+      if (answer.availability) {
+        startSchedulingSession(threadSessionKey(threadId), seedFromChat(answer.availability, answer.id, new Date(), availabilityPreferences.defaultDurationMinutes));
+      }
     } catch (error) {
       setChatByThread((current) => ({ ...current, [threadId]: (current[threadId] ?? []).filter((entry) => entry.id !== questionEntry.id) }));
       setChatFailures((current) => ({ ...current, [threadId]: { message: describeAnalysisError(errorMessage(error)).summary, question, searchMailbox, searchCurrentAccountOnly, attachments } }));
@@ -334,7 +338,7 @@ export function useThreadIntelligence({
         return next;
       });
     }
-  }, [actionProposalKey, aiActionAvailable, availabilityPreferences.timeZone, chatByThread, chatPendingThreads, visibleDetail]);
+  }, [actionProposalKey, aiActionAvailable, availabilityPreferences.defaultDurationMinutes, availabilityPreferences.timeZone, chatByThread, chatPendingThreads, visibleDetail]);
 
   // An edited suggestion is a new object; remember the one it replaced, back
   // to the copy the provider returned, so the saved copy can still be matched.

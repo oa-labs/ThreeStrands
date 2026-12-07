@@ -119,8 +119,8 @@ export function ThreadChat({
   onShowSuggestions(): void;
   onOpenCalendarEvent?(event: ScheduleEvent): void;
   onOpenSettings(): void;
-  /** Shows open times for an answer that asked for them. */
-  renderAvailability?(availability: ChatAvailability): ReactNode;
+  /** Shows open times for an answer that asked for them; entryId lets App re-apply that answer's search. */
+  renderAvailability?(availability: ChatAvailability, entryId: string): ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -287,7 +287,7 @@ export function ThreadChat({
       ) : (
         <div key={entry.id} className="thread-chat-answer">
           <p>{entry.content}</p>
-          {entry.availability && renderAvailability ? renderAvailability(entry.availability) : null}
+          {entry.availability && renderAvailability ? renderAvailability(entry.availability, entry.id) : null}
           {entry.replyDraft ? <div className="thread-chat-draft">
             <pre>{entry.replyDraft}</pre>
             <button type="button" className="btn btn-sm" onClick={() => onUseReply(entry.replyDraft!)}>Use as Reply</button>
