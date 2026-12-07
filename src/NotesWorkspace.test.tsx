@@ -1132,13 +1132,8 @@ describe("Notes workspace", () => {
       expect(screen.getByRole("textbox", { name: "Note text" })).toHaveAttribute("readonly");
       expect(screen.getByRole("textbox", { name: "Title" })).toHaveAttribute("readonly");
 
-      fireEvent.click(banner.getByRole("button", { name: "Compare" }));
-      const changes = within(screen.getByRole("list", { name: /Changes from this version/ }));
-      expect(changes.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-        " line one",
-        "Only in this version: −mine",
-        "Only from Work laptop: +theirs",
-      ]);
+      expect(banner.getByRole("region", { name: "Changed passages in the shown version" })).toHaveTextContent("mine");
+      expect(banner.getByRole("region", { name: "Changed passages from Work laptop" })).toHaveTextContent("theirs");
       expect(banner.getByRole("button", { name: "Hide Comparison" })).toHaveAttribute("aria-expanded", "true");
     });
 
@@ -1152,7 +1147,7 @@ describe("Notes workspace", () => {
       const { note, conflicts, banner } = await conflictedNote();
       await waitFor(() => expect(screen.getByRole("region", { name: "Note conflict" })).toHaveTextContent("Work laptop"));
       const create = vi.spyOn(mailClient, "createNote");
-      fireEvent.click(banner.getByRole("button", { name: "Keep Both" }));
+      fireEvent.click(banner.getByRole("button", { name: "Save Other Version as a Copy" }));
       await waitFor(() => expect(replicatedSyncResolveConflict).toHaveBeenCalledWith(conflicts[0], conflicts[0]!.candidates[0]));
       expect(create).toHaveBeenCalledWith(`${note.title} (from Work laptop)`, "line one\ntheirs");
       expect(create.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(replicatedSyncResolveConflict).mock.invocationCallOrder.at(-1)!);
@@ -1165,7 +1160,7 @@ describe("Notes workspace", () => {
       await waitFor(() => expect(screen.getByRole("region", { name: "Note conflict" })).toHaveTextContent("Work laptop"));
       const taken = await mailClient.createNote(`${long.slice(0, 200 - " (from Work laptop)".length).trimEnd()} (from Work laptop)`, "");
       const create = vi.spyOn(mailClient, "createNote");
-      fireEvent.click(within(screen.getByRole("region", { name: "Note conflict" })).getByRole("button", { name: "Keep Both" }));
+      fireEvent.click(within(screen.getByRole("region", { name: "Note conflict" })).getByRole("button", { name: "Save Other Version as a Copy" }));
       await waitFor(() => expect(replicatedSyncResolveConflict).toHaveBeenCalledWith(conflicts[0], conflicts[0]!.candidates[0]));
       expect(create).toHaveBeenCalledTimes(1);
       const [name] = create.mock.calls[0]!;
@@ -1179,9 +1174,9 @@ describe("Notes workspace", () => {
       await waitFor(() => expect(screen.getByRole("region", { name: "Note conflict" })).toHaveTextContent("Work laptop"));
       const create = vi.spyOn(mailClient, "createNote");
       vi.mocked(replicatedSyncResolveConflict).mockRejectedValueOnce(new Error("Sync is busy"));
-      fireEvent.click(banner.getByRole("button", { name: "Keep Both" }));
+      fireEvent.click(banner.getByRole("button", { name: "Save Other Version as a Copy" }));
       expect(await banner.findByRole("alert")).toHaveTextContent("Sync is busy");
-      fireEvent.click(banner.getByRole("button", { name: "Keep Both" }));
+      fireEvent.click(banner.getByRole("button", { name: "Save Other Version as a Copy" }));
       await waitFor(() => expect(vi.mocked(replicatedSyncResolveConflict).mock.calls.filter(([conflict]) => conflict === conflicts[0])).toHaveLength(2));
       expect(create).toHaveBeenCalledTimes(1);
       expect(banner.queryByRole("alert")).not.toBeInTheDocument();

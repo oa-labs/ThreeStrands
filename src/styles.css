@@ -4545,11 +4545,29 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .notes-conflict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .notes-conflict-pick { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-secondary); }
 .notes-conflict-compare { display: grid; gap: var(--space-2); }
-.notes-diff { max-height: 320px; margin: 0; padding: var(--space-2) 0; overflow: auto; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--background); font-family: var(--font-mono); font-size: var(--text-meta); line-height: var(--leading-normal); }
-.notes-diff li { padding-inline: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.notes-diff-mark { display: inline-block; width: 2ch; color: var(--muted); }
-.notes-diff-removed { background: color-mix(in srgb, var(--error) 12%, transparent); }
-.notes-diff-added { background: color-mix(in srgb, var(--success) 12%, transparent); }
+.notes-conflict > h3 { margin: 0; font-size: var(--text-reading); }
+.notes-conflict-toggle { justify-self: start; }
+.notes-conflict-passages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--space-2);
+  max-height: 320px;
+  overflow: auto;
+}
+.notes-conflict-passages > section {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  overflow-wrap: anywhere;
+}
+.notes-conflict-passages h4 { margin: 0 0 var(--space-2); font-size: var(--text-secondary); }
+.notes-conflict-excerpt + .notes-conflict-excerpt { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border); }
+.notes-conflict-excerpt > :first-child { margin-top: 0; }
+.notes-conflict-excerpt > :last-child { margin-bottom: 0; }
+.notes-conflict-excerpt pre { white-space: pre-wrap; }
+.notes-conflict-excerpt table { width: 100%; table-layout: fixed; }
 .sync-note-conflict { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; }
 .sync-note-conflict p { margin: 0; }
 .notes-save-status { flex: none; margin: 0; color: var(--muted); font-size: var(--text-meta); white-space: nowrap; }
