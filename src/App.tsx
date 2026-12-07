@@ -123,6 +123,7 @@ import { OpenedCalendarDialog } from "./OpenedCalendarDialog";
 import { PanelResizeHandle, useInboxWidth } from "./PanelResizeHandle";
 import { messagesWithQueuedReplies, queuedMessage } from "./queuedReplies";
 import { AvailabilitySection } from "./RecipientSections";
+import { threadSessionKey } from "./schedulingSession";
 import { offersFindTimes, planChatAvailability, suggestedSearch } from "./scheduling";
 import { recordRecentSearch } from "./recentSearches";
 import { MailSearch } from "./MailSearch";
@@ -2203,8 +2204,10 @@ export function App() {
           availability={calendarConnected && visibleDetail && !invitationMessage ? (
             // While reading, Find Times reads the conversation, and choosing times starts a reply.
             <AvailabilitySection
-              key={`${visibleDetail.thread.id}:${visibleDetail.thread.lastMessageAt}`}
+              // A new message offers Re-read rather than starting the conversation's search over.
+              key={visibleDetail.thread.id}
               threadId={visibleDetail.thread.id}
+              sessionKey={threadSessionKey(visibleDetail.thread.id)}
               compact
               offeredTimes={offeredTimes}
               offeredSender={(() => {

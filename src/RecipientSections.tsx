@@ -1,7 +1,7 @@
 import { AiCancelButton } from "./AiRequestControls";
 // Sections about the people a draft is going to, shared by a new message's panel and a reply's.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { draftRecipients } from "./composeChecks";
 import { isPersonalMailDomain } from "./contactContext";
 import { CalendarClock, ContactRound, Sparkles } from "lucide-react";
@@ -11,25 +11,20 @@ import { ContextSectionHeader } from "./ContextSections";
 import { errorMessage } from "./errors";
 import { askFindTimes, FindTimesCard, type FindTimesContext } from "./FindTimesCard";
 import type { ScheduleSlot } from "./MeetingScheduler";
-import { defaultLength, lookaheadRange, planTimeSearch, type SchedulePlan, type SuggestedSearch } from "./scheduling";
+import type { SuggestedSearch } from "./scheduling";
+import {
+  clearSchedulingSession, draftSessionKey, readSchedulingSession, replaceSchedulingSearch, seedComingWeek, seedFromOfferedTimes, seedFromTimeSearch,
+  setSchedulingCoworkers, setSchedulingReadFrom, startSchedulingSession, useSchedulingSession, type SchedulingSeed, type SchedulingSessionKey,
+} from "./schedulingSession";
 import { ICON_SIZE } from "./iconSizes";
-
-type FindTimesState = {
-  /** Each search remounts the card. */
-  key: number;
-  plan: SchedulePlan;
-  /** Why these days; null for the plain coming-week search. */
-  reason: string | null;
-  /** Shown when AI could not read the conversation and the coming week is used instead. */
-  fallback: string | null;
-  /** The conversation and draft the search was based on, so Re-read is offered only once they change. */
-  readFrom: string;
-};
 
 /** What Find Times reads, compared to tell whether reading again could find anything new. */
 function readKey(context: FindTimesContext): string {
   return JSON.stringify([context.sourceMessageId, context.draftSubject.trim(), context.draftText.trim()]);
 }
+
+/** Offers already shown, so returning to a conversation keeps what the user did with them since. */
+const shownOffers = new WeakSet<OfferedTimes>();
 
 /** Lets a meeting suggestion point the reader at the times offered here. */
 export const AVAILABILITY_SECTION_ID = "availability-section";
@@ -43,7 +38,7 @@ export const AVAILABILITY_SECTION_ID = "availability-section";
  * changed, Re-read reads them afresh; before that it could only repeat the
  * same search, so it is not offered. The provider never sees the calendar.
  */
-export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], suggest, intoDraft = true, compact = false, offered = true, offeredTimes = null, offeredSender = null, offeredTimesError = null, onRetryOfferedTimes, onInsertTimes, onAcceptTime, onOpenCalendarSettings, threadId }: {
+export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], suggest, intoDraft = true, compact = false, offered = true, offeredTimes = null, offeredSender = null, offeredTimesError = null, onRetryOfferedTimes, onInsertTimes, onAcceptTime, onOpenCalendarSettings, threadId, sessionKey }: {
   preferences: AvailabilityPreferences;
   /** Draft Assist is on and an AI provider is ready. */
   ai: boolean;
@@ -73,11 +68,19 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
   onInsertTimes(candidates: AvailabilityCandidate[]): void;
   /** The conversation the times are for, when reading one; see MeetingScheduler. */
   threadId?: string;
+  /**
+   * The scheduling session the section shows: the conversation's, or a new
+   * message's. Without one, the section keeps a session of its own.
+   */
+  sessionKey?: SchedulingSessionKey;
   /** Takes one of the times the conversation offered, when not writing a draft. */
   onAcceptTime?(slot: ScheduleSlot): void;
   onOpenCalendarSettings(): void;
 }) {
-  const [search, setSearch] = useState<FindTimesState | null>(null);
+  const instanceId = useId();
+  const key = sessionKey ?? draftSessionKey(`section${instanceId}`);
+  // The search shown, shared with every other place scheduling this conversation or message starts.
+  const search = useSchedulingSession(key);
   const [readError, setReadError] = useState<string | null>(null);
   const sender = (draft.from || draft.account || "").toLowerCase();
   const domain = sender.split("@")[1];
@@ -85,9 +88,16 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
     .filter((recipient) => recipient.email.split("@")[1] === domain) : [];
   // Drop removed recipients immediately; adding them again requires opting in again.
   const scope = `${draft.id ?? draft.sourceId ?? ""}|${draft.account ?? ""}|${sender}`;
-  const [included, setIncluded] = useState<{ scope: string; emails: string[] }>({ scope, emails: [] });
-  const emails = included.scope === scope ? included.emails.filter((email) => coworkers.some((person) => person.email === email)) : [];
-  if (included.scope !== scope || included.emails.length !== emails.length) setIncluded({ scope, emails });
+  const kept = search?.coworkers ?? [];
+  const emails = kept.filter((email) => coworkers.some((person) => person.email === email));
+  const coworkerScope = useRef(scope);
+  useEffect(() => {
+    // Another sending identity starts with nobody opted in.
+    const switched = coworkerScope.current !== scope;
+    coworkerScope.current = scope;
+    if (switched && kept.length) setSchedulingCoworkers(key, []);
+    else if (emails.length !== kept.length) setSchedulingCoworkers(key, emails);
+  });
   const [reading, setReading] = useState(false);
   // Only the latest request may update the card.
   const latest = useRef(0);
@@ -100,34 +110,36 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
     draftText: draftRef.current.body,
   });
 
-  const show = (plan: SchedulePlan, reason: string | null, fallback: string | null, readFrom: string) =>
-    setSearch((previous) => ({ key: (previous?.key ?? 0) + 1, plan, reason, fallback, readFrom }));
+  // A first search starts the session; reading again replaces its search for the same meeting.
+  const show = (seed: SchedulingSeed) => {
+    if (readSchedulingSession(key)) replaceSchedulingSearch(key, { plan: seed.plan, reason: seed.reason, fallback: seed.fallback ?? null, source: seed.source, readFrom: seed.readFrom ?? null });
+    else startSchedulingSession(key, seed);
+  };
   // Times this card inserted are not news to read again; the draft's next change is taken as the insertion.
   const inserting = useRef(false);
   const currentRead = readKey({ sourceMessageId: draft.sourceId, draftSubject: draft.subject, draftText: draft.body });
-  if (search && search.readFrom !== currentRead && inserting.current) {
+  useEffect(() => {
+    if (!inserting.current || !search || search.readFrom === currentRead) return;
     inserting.current = false;
-    setSearch({ ...search, readFrom: currentRead });
-  }
-  const [seenOffer, setSeenOffer] = useState<OfferedTimes | null>(null);
+    setSchedulingReadFrom(key, currentRead);
+  }, [currentRead, search, key]);
+  // Each offer is shown once: coming back to the conversation keeps whatever the user did since.
+  const [seenOffer, setSeenOffer] = useState<OfferedTimes | null>(() => offeredTimes && shownOffers.has(offeredTimes) ? offeredTimes : null);
   useEffect(() => {
     if (!offeredTimes && seenOffer) {
       setSeenOffer(null);
-      setSearch((previous) => previous?.plan.proposedTimes === seenOffer.times ? null : previous);
+      const current = readSchedulingSession(key);
+      if (current?.source.kind === "offered" && current.source.sourceMessageId === seenOffer.sourceMessageId) clearSchedulingSession(key);
       return;
     }
     if (!offeredTimes || !offeredTimes.times.length || offeredTimes === seenOffer) return;
-    const duration = offeredTimes.times[0].durationMinutes;
-    const stated = duration && offeredTimes.times.every((time) => time.durationMinutes === duration) ? duration : null;
-    const durationMinutes = stated ?? preferences.defaultDurationMinutes;
     setSeenOffer(offeredTimes);
+    if (shownOffers.has(offeredTimes)) return;
+    shownOffers.add(offeredTimes);
     ++latest.current;
     setReading(false);
-    setSearch((previous) => ({ key: (previous?.key ?? 0) + 1,
-      plan: { query: null, proposedTimes: offeredTimes.times, durationMinutes, ...defaultLength(stated), timeZoneAssumed: false },
-      reason: "Times offered in this conversation.", fallback: null, readFrom: readKey(context()) }));
-  }, [offeredTimes, seenOffer, preferences.defaultDurationMinutes]);
-  const comingWeek = (): SchedulePlan => ({ query: lookaheadRange(new Date()), durationMinutes: preferences.defaultDurationMinutes, durationIsDefault: true, timeZoneAssumed: false });
+    startSchedulingSession(key, seedFromOfferedTimes(offeredTimes, preferences.defaultDurationMinutes, readKey(context())));
+  }, [offeredTimes, seenOffer, preferences.defaultDurationMinutes, key]);
 
   const findTimes = async () => {
     setReadError(null);
@@ -141,11 +153,11 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
     }
     const suggested = search ? null : suggest?.() ?? null;
     if (suggested) {
-      show(suggested.plan, suggested.reason, null, readKey(context()));
+      show({ plan: suggested.plan, reason: suggested.reason, source: { kind: "suggestion", proposalKey: "suggested" }, readFrom: readKey(context()) });
       return;
     }
     if (!ai) {
-      show(comingWeek(), null, null, readKey(context()));
+      show(seedComingWeek(new Date(), preferences.defaultDurationMinutes, null, readKey(context())));
       return;
     }
     setReading(true);
@@ -153,11 +165,11 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
     const asked = context();
     try {
       const result = await askFindTimes(asked, preferences.timeZone, null);
-      if (request === latest.current) show(planTimeSearch(result, new Date(), preferences.defaultDurationMinutes), result.reason, null, readKey(asked));
+      if (request === latest.current) show(seedFromTimeSearch(result, readKey(asked), new Date(), preferences.defaultDurationMinutes));
     } catch (reason) {
       if (request === latest.current) {
         if (offeredTimesError) setReadError(`${errorMessage(reason)} No proposed times were checked.`);
-        else show(comingWeek(), null, `${errorMessage(reason)} Showing the coming week instead.`, readKey(asked));
+        else show(seedComingWeek(new Date(), preferences.defaultDurationMinutes, `${errorMessage(reason)} Showing the coming week instead.`, readKey(asked)));
       }
     } finally {
       if (request === latest.current) setReading(false);
@@ -176,7 +188,8 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
     </button>
   );
   // Reading the same conversation and draft again would repeat the same search, so Re-read waits for a change.
-  const reread = ai && search && !search.fallback && search.readFrom !== currentRead
+  // A search that started without reading (from Chat, or a suggestion's card) is changed with Adjust instead.
+  const reread = ai && search && !search.fallback && search.readFrom !== null && search.readFrom !== currentRead
     ? <button type="button" className="btn-link find-times-reread" title="Read the conversation and your draft again for when to meet" onClick={() => void findTimes()}>
       <Sparkles size={ICON_SIZE.xs} aria-hidden="true" />Re-read
     </button>
@@ -204,15 +217,13 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
           <legend>Include coworkers</legend>
           {coworkers.map((person) => <label key={person.email}>
             <input type="checkbox" checked={emails.includes(person.email)} onChange={(event) => {
-              setIncluded({ scope, emails: event.target.checked ? [...emails, person.email] : emails.filter((email) => email !== person.email) });
+              setSchedulingCoworkers(key, event.target.checked ? [...emails, person.email] : emails.filter((email) => email !== person.email));
             }} />
             <span>{person.name ? `${person.name} (${person.email})` : person.email}</span>
           </label>)}
         </fieldset> : null}
         <FindTimesCard requestOwner={draft.id ?? draft.sourceId}
-          key={search.key}
-          plan={search.plan}
-          reason={search.reason}
+          sessionKey={key}
           reasonAction={reread}
           preferences={preferences}
           calendarConnected

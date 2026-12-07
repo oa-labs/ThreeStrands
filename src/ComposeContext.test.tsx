@@ -4,6 +4,7 @@ import { ComposeContext, ReplyChecks } from "./ComposeContext";
 import { AvailabilitySection, PersonSummary } from "./RecipientSections";
 import { mailClient } from "./data/client";
 import { offersFindTimes, searchedRange, SLOTS_PER_DAY } from "./scheduling";
+import { draftSessionKey, readSchedulingSession, seedComingWeek, startSchedulingSession, threadSessionKey } from "./schedulingSession";
 import { saveAiProvider } from "./aiSettings";
 import type { Draft } from "./correspondence";
 import type { Account, AvailabilityPreferences, ContactActivity, ContactProfile, ContactSuggestion } from "./domain";
@@ -561,6 +562,72 @@ describe("Find Times with AI", () => {
     expect(await within(section()).findByText("Second look.")).toBeInTheDocument();
     expect(mailClient.findTimes).toHaveBeenCalledTimes(2);
     expect(vi.mocked(mailClient.findTimes).mock.calls[1][0]).toEqual(expect.objectContaining({ instruction: null, current: null }));
+  });
+});
+
+describe("Availability on the scheduling session", () => {
+  const day = 86_400_000;
+  const search = {
+    rangeStart: new Date(Date.now() + 3 * day).toISOString(),
+    rangeEnd: new Date(Date.now() + 10 * day).toISOString(),
+    durationMinutes: null, weekdays: [], dayStart: null, dayEnd: null,
+    reason: "Ann asked to meet next week.",
+  };
+  const reply: Draft = { ...draft, mode: "reply", sourceId: "message-9", threadId: "thread-9", to: "ann@partner.com", subject: "Re: Planning", body: "" };
+  const key = threadSessionKey("thread-9");
+  const props = { preferences, ai: true, draft: reply, sessionKey: key, onInsertTimes: vi.fn(), onOpenCalendarSettings: vi.fn() };
+
+  beforeEach(() => {
+    saveAiProvider("openai");
+    vi.mocked(mailClient.findTimes).mockResolvedValue(search);
+    vi.mocked(mailClient.findAvailability).mockResolvedValue({
+      candidates: [{ start: search.rangeStart, end: new Date(Date.parse(search.rangeStart) + 1_800_000).toISOString(), status: "verified" }],
+      checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
+    });
+  });
+  afterEach(() => { cleanup(); vi.clearAllMocks(); vi.mocked(mailClient.findTimes).mockReset(); });
+
+  it("keeps the search and its adjustments when the section is shown again", async () => {
+    const view = render(<AvailabilitySection {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Find Times" }));
+    expect(await screen.findByText(search.reason)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Mornings" }));
+    view.unmount();
+
+    render(<AvailabilitySection {...props} />);
+    expect(screen.getByText(search.reason)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Mornings" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: "Find Times" })).not.toBeInTheDocument();
+    expect(mailClient.findTimes).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Re-read after a new message instead of starting over", async () => {
+    const view = render(<AvailabilitySection {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Find Times" }));
+    expect(await screen.findByText(search.reason)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Re-read" })).not.toBeInTheDocument();
+    view.rerender(<AvailabilitySection {...props} draft={{ ...reply, sourceId: "message-10" }} />);
+    expect(screen.getByText(search.reason)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Re-read" })).toBeInTheDocument();
+  });
+
+  it("shows a search started elsewhere in full, without Re-read for a search nothing read", async () => {
+    startSchedulingSession(key, { ...seedComingWeek(new Date(), 30), reason: "From your question in Chat." });
+    render(<AvailabilitySection {...props} compact offered={false} />);
+    expect(screen.getByRole("region", { name: "Availability" })).toBeInTheDocument();
+    expect(screen.getByText("From your question in Chat.")).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "Open times" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Re-read" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a new message's search under the draft, and a reply's under its conversation", async () => {
+    const newMessage = renderPanel({ calendarConnected: true, findTimesAi: true, draft: { ...draft, threadId: null } });
+    fireEvent.click(within(screen.getByRole("region", { name: "Availability" })).getByRole("button", { name: "Find Times" }));
+    await waitFor(() => expect(readSchedulingSession(draftSessionKey(draft.id))).not.toBeNull());
+    newMessage.unmount();
+    renderPanel({ calendarConnected: true, findTimesAi: true, draft: reply });
+    fireEvent.click(within(screen.getByRole("region", { name: "Availability" })).getByRole("button", { name: "Find Times" }));
+    await waitFor(() => expect(readSchedulingSession(key)).not.toBeNull());
   });
 });
 
