@@ -123,7 +123,7 @@ import { OpenedCalendarDialog } from "./OpenedCalendarDialog";
 import { PanelResizeHandle, useInboxWidth } from "./PanelResizeHandle";
 import { messagesWithQueuedReplies, queuedMessage } from "./queuedReplies";
 import { AvailabilitySection } from "./RecipientSections";
-import { threadSessionKey } from "./schedulingSession";
+import { ensureMeetingSession, threadSessionKey } from "./schedulingSession";
 import { offersFindTimes, planChatAvailability, suggestedSearch } from "./scheduling";
 import { recordRecentSearch } from "./recentSearches";
 import { MailSearch } from "./MailSearch";
@@ -135,7 +135,7 @@ import type { SettingsSection } from "./settingsPanelTypes";
 import { readSettingsSection, saveSettingsSection } from "./settingsNavigation";
 import { TaskEditorDialog } from "./TaskEditorDialog";
 import { TaskSidebar, type TaskWorkspaceSnapshot } from "./TaskSidebar";
-import { THREAD_ASSIST_ID, THREAD_SUGGESTIONS_ID, ThreadAssist } from "./ThreadAssist";
+import { conversationPeople, THREAD_ASSIST_ID, THREAD_SUGGESTIONS_ID, ThreadAssist } from "./ThreadAssist";
 import { latestInvitationMessage } from "./calendarInvitations";
 import { useInvitationEvent } from "./useInvitationEvent";
 import { InvitationDay } from "./InvitationDay";
@@ -2290,6 +2290,16 @@ export function App() {
                   },
                   actionProposalSource ? { from: actionProposalSource, proposal } : null,
                 ),
+                onFindTimes: (proposal) => {
+                  if (!visibleDetail) return;
+                  ensureMeetingSession(
+                    threadSessionKey(visibleDetail.thread.id),
+                    proposal,
+                    { title: proposal.title, location: proposal.location, sourceMessageId: proposal.evidence.sourceMessageId, people: conversationPeople(visibleDetail.messages, accounts.map((account) => account.email)) },
+                    new Date(),
+                    threadAvailability.defaultDurationMinutes,
+                  );
+                },
               }}
               loading={actionAnalysisLoading}
               upcoming={proactivePending}
