@@ -4335,7 +4335,8 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .meeting-prep-sources-list { display: grid; gap: var(--space-2-5); max-height: 22rem; overflow-y: auto; padding-right: var(--space-1); }
 .meeting-prep-source-group { display: grid; gap: var(--space-1-5); margin: 0; padding: 0; border: 0; }
 .meeting-prep-source-group legend { margin-bottom: var(--space-1); }
-.meeting-prep-source-item { align-items: flex-start; }
+.modal-form .meeting-prep-source-item { align-items: flex-start; }
+.modal-form .meeting-prep-source-item input[type="checkbox"] { margin-top: var(--space-0-5); }
 .meeting-prep-source-item.is-excluded { opacity: var(--opacity-dimmed); }
 .meeting-prep-source-body { display: grid; gap: var(--space-0-5); min-width: 0; }
 .meeting-prep-source-title { color: var(--text); font-size: var(--text-body); line-height: var(--leading-snug); overflow-wrap: anywhere; }
