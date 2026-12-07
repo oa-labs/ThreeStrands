@@ -24,7 +24,12 @@
 //! The inviter's clock is the one enforced; the joiner's expiry check is a
 //! courtesy. Only the inviting device can admit.
 
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+
+use futures::stream::{self, FuturesUnordered, StreamExt};
 
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
@@ -50,7 +55,7 @@ use crate::db::{
     rfc3339_from_ms, Database, DatabaseError, JoinCodeEnrollmentCommit, JoinCodeRosterEntry,
 };
 use crate::replicated_sync::{
-    decode_id, encode_id, x25519_public_bytes, DeviceIdentity, LocalKeys,
+    decode_id, encode_id, x25519_public_bytes, ConfiguredTransport, DeviceIdentity, LocalKeys,
 };
 use crate::sync_connectors::{
     Connector, ConnectorCredentials, FolderConfig, TransportConfig, TransportSecrets, FOLDER_KIND,
@@ -209,16 +214,122 @@ async fn delete_everywhere(transports: &[Arc<dyn SyncTransport>], cid: &str) {
 
 // ================================== Create ===================================
 
+struct InvitationPublication {
+    database: Arc<Database>,
+    cid: TransportCid,
+    bytes: Vec<u8>,
+    expires_at_ms: i64,
+    foreground_complete: AtomicBool,
+}
+
+#[derive(PartialEq, Eq)]
+enum InvitationAvailability {
+    Available,
+    Closed,
+    Unknown,
+}
+
+struct InvitationCopy {
+    name: String,
+    transport: Option<Arc<dyn SyncTransport>>,
+    result: Result<(), TransportError>,
+}
+
+impl InvitationPublication {
+    fn availability(&self) -> InvitationAvailability {
+        if crate::sync_policy::now_ms() > self.expires_at_ms {
+            return InvitationAvailability::Closed;
+        }
+        // A redeemed invitation stays available until expiry so other
+        // devices can verify the redemption.
+        match self.database.has_publishable_invitation(&self.cid.0) {
+            Ok(true) => InvitationAvailability::Available,
+            Ok(false) => InvitationAvailability::Closed,
+            Err(error) => {
+                log::warn!(target: "replicated_sync", "checking whether an invitation is still open failed: {error}");
+                InvitationAvailability::Unknown
+            }
+        }
+    }
+
+    async fn put(&self, transport: &dyn SyncTransport) -> Result<(), TransportError> {
+        transport
+            .put_object(&self.cid, &self.bytes)
+            .await
+            .map(|_| ())
+    }
+
+    async fn first_attempt(
+        self: Arc<Self>,
+        name: String,
+        open: impl Future<Output = Option<Arc<dyn SyncTransport>>>,
+    ) -> InvitationCopy {
+        let transport = open.await.filter(|_| {
+            !self.foreground_complete.load(Ordering::Acquire)
+                || self.availability() == InvitationAvailability::Available
+        });
+        let result = match &transport {
+            Some(transport) => self.put(transport.as_ref()).await,
+            None => Err(TransportError::Permanent("Connector unavailable".into())),
+        };
+        InvitationCopy {
+            name,
+            transport,
+            result,
+        }
+    }
+
+    async fn finish_copy(&self, copy: InvitationCopy) {
+        let Some(transport) = copy.transport else {
+            return;
+        };
+        let mut result = copy.result;
+        let mut attempts = 0;
+        loop {
+            match self.availability() {
+                // Cancellation, expiry, or leaving can race a PUT that is
+                // already in flight. Remove the copy after that PUT settles.
+                InvitationAvailability::Closed => {
+                    let _ = transport.delete_object(&self.cid).await;
+                    return;
+                }
+                InvitationAvailability::Unknown => return,
+                InvitationAvailability::Available => {}
+            }
+            if !matches!(result, Err(ref error) if error.is_retryable()) {
+                return;
+            }
+            attempts += 1;
+            let retry_delay = crate::backoff::retry_delay_secs(attempts) as u64;
+            let remaining_ms = self
+                .expires_at_ms
+                .saturating_sub(crate::sync_policy::now_ms())
+                .saturating_add(1)
+                .max(0) as u64;
+            tokio::time::sleep(
+                Duration::from_secs(retry_delay).min(Duration::from_millis(remaining_ms)),
+            )
+            .await;
+            if self.availability() == InvitationAvailability::Available {
+                result = self.put(transport.as_ref()).await;
+            }
+        }
+    }
+}
+
 /// Creates a join code for `choices`, valid for `expires_in_hours`.
-pub(crate) async fn create_join_code(
-    database: &Database,
+pub(crate) async fn create_join_code<F>(
+    database: &Arc<Database>,
     identity: &DeviceIdentity,
     keys: &LocalKeys,
-    transports: &[Arc<dyn SyncTransport>],
     choices: &[JoinCodeConnectorChoice],
     expires_in_hours: u32,
     now_ms: i64,
-) -> EnrollmentResult<String> {
+    open_transport: impl Fn(ConfiguredTransport) -> F,
+) -> EnrollmentResult<String>
+where
+    F: Future<Output = Option<Arc<dyn SyncTransport>>> + Send + 'static,
+{
     if !(MIN_JOIN_CODE_HOURS..=MAX_JOIN_CODE_HOURS).contains(&expires_in_hours) {
         return Err(EnrollmentError::Invalid(format!(
             "A join code can last from {MIN_JOIN_CODE_HOURS} hour to {} days",
@@ -282,9 +393,8 @@ pub(crate) async fn create_join_code(
     let mut code = JoinCode {
         version: JOIN_CODE_VERSION,
         invite_secret: ByteBuf::from(secret.to_vec()),
-        // Placeholder until the invitation is published: validating the
-        // code first means nothing is published for a code that can't be
-        // encoded (too many connectors, oversized fields).
+        // Placeholder until the invitation is signed: validating the
+        // code first catches oversized fields before generating the invitation keys.
         invitation_cid: compute_cid(b"placeholder"),
         inviter_name: database.self_device_name(identity)?,
         expires_at_ms,
@@ -320,25 +430,90 @@ pub(crate) async fn create_join_code(
     let signed = sign_invitation(&identity.signing_key, invitation)?;
     let bytes = encode_signed_invitation(&signed)?;
     let cid = compute_cid(&bytes);
-    let accepted = put_everywhere(transports, &cid, &bytes).await;
-    if !accepted.iter().any(|id| selected_ids.contains(id)) {
-        delete_everywhere(transports, &cid).await;
-        return Err(EnrollmentError::PublishFailed(
-            "Couldn't save the invitation to any of the chosen connectors. Check that they're reachable, then try again.",
-        ));
-    }
-    database.mark_control_object_seen(&cid, "invitation")?;
-    database.record_outgoing_invitation(
-        &cid,
-        &encode_id(identity.device_id.as_bytes()),
-        &code.inviter_name,
-        &invite_signing_key.verifying_key().to_bytes(),
-        now_ms,
+    code.invitation_cid = cid.clone();
+    let encoded = encode_join_code(&code)?;
+    let publication = Arc::new(InvitationPublication {
+        database: Arc::clone(database),
+        cid: TransportCid(cid.clone()),
+        bytes,
         expires_at_ms,
-    )?;
+        foreground_complete: AtomicBool::new(false),
+    });
+    let mut selected = FuturesUnordered::new();
+    let remaining = FuturesUnordered::new();
+    for row in rows {
+        let is_selected = selected_ids.contains(&row.instance_id);
+        if !is_selected && !row.enabled {
+            continue;
+        }
+        let name = row
+            .config()
+            .map(|config| {
+                config
+                    .label()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| config.location())
+            })
+            .unwrap_or_else(|| row.instance_id.clone());
+        let attempt = Arc::clone(&publication).first_attempt(name, open_transport(row));
+        if is_selected {
+            selected.push(attempt);
+        } else {
+            remaining.push(attempt);
+        }
+    }
 
-    code.invitation_cid = cid;
-    Ok(encode_join_code(&code)?)
+    let mut completed = Vec::new();
+    while let Some(copy) = selected.next().await {
+        if copy.result.is_err() {
+            completed.push(copy);
+            continue;
+        }
+        let recorded = database.record_outgoing_invitation(
+            &cid,
+            &encode_id(identity.device_id.as_bytes()),
+            &code.inviter_name,
+            &invite_signing_key.verifying_key().to_bytes(),
+            now_ms,
+            expires_at_ms,
+        );
+        let committed = recorded.is_ok();
+        if !committed {
+            // Without a local record, undo this write as well.
+            completed.push(copy);
+        }
+        publication
+            .foreground_complete
+            .store(true, Ordering::Release);
+        // Keep polling already-started writes so their final result can
+        // be cleaned up if this invitation closes before they finish.
+        let pending = stream::select(selected, stream::iter(completed));
+        tokio::spawn(async move {
+            if committed {
+                stream::select(pending, remaining)
+                    .for_each_concurrent(None, |copy| publication.finish_copy(copy))
+                    .await;
+            } else {
+                pending
+                    .for_each_concurrent(None, |copy| publication.finish_copy(copy))
+                    .await;
+            }
+        });
+        recorded?;
+        return Ok(encoded);
+    }
+
+    // A failed request can have saved the object before its response was
+    // lost. Clean up every attempted location even if none confirmed it.
+    let failures = completed
+        .iter()
+        .map(|copy| copy.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    stream::iter(completed)
+        .for_each_concurrent(None, |copy| publication.finish_copy(copy))
+        .await;
+    Err(EnrollmentError::InvitationPublishFailed(failures))
 }
 
 // ================================== Preview ==================================

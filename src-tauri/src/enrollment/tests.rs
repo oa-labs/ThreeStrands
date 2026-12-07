@@ -3830,12 +3830,113 @@ fn snippet_payload(id: &str, name: &str) -> serde_json::Value {
 /// fake server), with an explicit clock.
 mod join_code_flows {
     use super::*;
-    use crate::replicated_sync::build_configured_transports;
+    use crate::replicated_sync::{
+        build_configured_transports, build_transport_from_row, ConfiguredTransport,
+    };
     use threestrands_sync_envelope::{
         decode_join_code, decode_signed_invitation, encode_join_code, encode_signed_invitation,
         encode_signed_invitation_redemption, invite_ed25519_signing_key, invite_x25519_secret,
-        sign_invitation, sign_invitation_redemption, Invitation, InvitationRedemption, SigningKey,
+        sign_invitation, sign_invitation_redemption, Invitation, InvitationRedemption,
+        SignedDeviceHead, SigningKey,
     };
+
+    use std::time::Duration;
+    use threestrands_sync_transport::{
+        HeadLocator, ObjectLocator, ScanPage, TransportCapabilities, TransportError,
+        TransportHealth, TransportInstanceId,
+    };
+    use tokio::sync::Notify;
+
+    /// Lets tests stop an invitation write after it has started without slowing
+    /// down rotations, redemptions, or the test clock.
+    struct PausedInvitationTransport {
+        store: FakeTransport,
+        started: Notify,
+        release: Notify,
+        saved: Notify,
+        removed: Notify,
+    }
+
+    impl PausedInvitationTransport {
+        fn new(id: &str) -> Self {
+            Self {
+                store: FakeTransport::new(id),
+                started: Notify::new(),
+                release: Notify::new(),
+                saved: Notify::new(),
+                removed: Notify::new(),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SyncTransport for PausedInvitationTransport {
+        fn instance_id(&self) -> TransportInstanceId {
+            self.store.instance_id()
+        }
+
+        fn capabilities(&self) -> TransportCapabilities {
+            self.store.capabilities()
+        }
+
+        async fn put_object(
+            &self,
+            cid: &TransportCid,
+            bytes: &[u8],
+        ) -> Result<ObjectLocator, TransportError> {
+            if decode_signed_invitation(bytes).is_err() {
+                return self.store.put_object(cid, bytes).await;
+            }
+            self.started.notify_one();
+            self.release.notified().await;
+            let result = self.store.put_object(cid, bytes).await;
+            if result.is_ok() {
+                self.saved.notify_one();
+            }
+            result
+        }
+
+        async fn get_object(&self, cid: &TransportCid) -> Result<Vec<u8>, TransportError> {
+            self.store.get_object(cid).await
+        }
+
+        async fn publish_head(
+            &self,
+            head: &SignedDeviceHead,
+        ) -> Result<HeadLocator, TransportError> {
+            self.store.publish_head(head).await
+        }
+
+        async fn resolve_heads(
+            &self,
+            known: &[HeadLocator],
+        ) -> Result<Vec<SignedDeviceHead>, TransportError> {
+            self.store.resolve_heads(known).await
+        }
+
+        async fn scan(&self, cursor: Option<&str>) -> Result<Option<ScanPage>, TransportError> {
+            self.store.scan(cursor).await
+        }
+
+        async fn delete_object(&self, cid: &TransportCid) -> Result<(), TransportError> {
+            let existed = self.store.get_object(cid).await.is_ok();
+            self.store.delete_object(cid).await?;
+            if existed {
+                self.removed.notify_one();
+            }
+            Ok(())
+        }
+
+        async fn health(&self) -> Result<TransportHealth, TransportError> {
+            self.store.health().await
+        }
+    }
+
+    async fn within_deadline<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), future)
+            .await
+            .expect("invitation operation stalled")
+    }
 
     fn folder_choice(folder: &crate::test_util::TempDir, index: usize) -> JoinFolderChoice {
         JoinFolderChoice {
@@ -3845,14 +3946,14 @@ mod join_code_flows {
     }
 
     struct Device {
-        database: Database,
+        database: Arc<Database>,
         identity: DeviceIdentity,
         epoch_keys: FakeEpochKeyStore,
     }
 
     impl Device {
         fn new() -> Self {
-            let database = Database::open_memory();
+            let database = Arc::new(Database::open_memory());
             let identity = test_identity(&database);
             Self {
                 database,
@@ -3967,15 +4068,19 @@ mod join_code_flows {
         (a, c)
     }
 
+    async fn open_transport(row: ConfiguredTransport) -> Option<Arc<dyn SyncTransport>> {
+        build_transport_from_row(&row).await
+    }
+
     async fn create(a: &Device, now: i64) -> String {
         create_join_code(
             &a.database,
             &a.identity,
             &a.keys(),
-            &a.transports().await,
             &[choice("folder-a", true)],
             24,
             now,
+            open_transport,
         )
         .await
         .unwrap()
@@ -4737,23 +4842,223 @@ mod join_code_flows {
     }
 
     #[tokio::test]
+    async fn a_join_code_is_ready_while_other_connectors_are_still_writing() {
+        let folder = crate::test_util::TempDir::named("join-code-concurrent");
+        let (a, _c) = group(&folder).await;
+        for id in ["slow-selected", "unchecked"] {
+            a.database.add_folder_transport(id, folder.path()).unwrap();
+        }
+        let slow = Arc::new(PausedInvitationTransport::new("slow-selected"));
+        let unchecked = Arc::new(PausedInvitationTransport::new("unchecked"));
+        let fast = Arc::new(FakeTransport::new("folder-a"));
+
+        let code = within_deadline(create_join_code(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &[choice("slow-selected", false), choice("folder-a", false)],
+            1,
+            now_ms(),
+            |row| {
+                let slow = slow.clone();
+                let unchecked = unchecked.clone();
+                let fast = fast.clone();
+                async move {
+                    let transport: Arc<dyn SyncTransport> = match row.instance_id.as_str() {
+                        "slow-selected" => slow,
+                        "unchecked" => unchecked,
+                        _ => {
+                            // The fast connector can only open after the slow
+                            // selected write has started.
+                            slow.started.notified().await;
+                            fast
+                        }
+                    };
+                    Some(transport)
+                }
+            },
+        ))
+        .await
+        .unwrap();
+        let code = decode_join_code(&code).unwrap();
+        let cid = TransportCid(code.invitation_cid.clone());
+        let bytes = fast.get_object(&cid).await.unwrap();
+        assert_eq!(code.connectors.len(), 2);
+        assert_eq!(
+            a.database.outstanding_join_codes().unwrap()[0].status,
+            "open"
+        );
+        assert!(a.database.seen_control_object(&cid.0).unwrap());
+
+        within_deadline(unchecked.started.notified()).await;
+        for transport in [&slow, &unchecked] {
+            assert_eq!(
+                transport.get_object(&cid).await,
+                Err(TransportError::NotFound)
+            );
+            transport.release.notify_one();
+            within_deadline(transport.saved.notified()).await;
+            assert_eq!(transport.get_object(&cid).await.unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_invitation_write_is_removed_after_cancellation_or_expiry() {
+        for expire in [false, true] {
+            let folder = crate::test_util::TempDir::named("join-code-late-write");
+            let (a, _c) = group(&folder).await;
+            a.database
+                .add_folder_transport("slow-mirror", folder.path())
+                .unwrap();
+            let slow = Arc::new(PausedInvitationTransport::new("slow-mirror"));
+            let fast = Arc::new(FakeTransport::new("folder-a"));
+            let now = now_ms();
+            let code = within_deadline(create_join_code(
+                &a.database,
+                &a.identity,
+                &a.keys(),
+                &[choice("folder-a", false)],
+                1,
+                now,
+                |row| {
+                    let transport: Arc<dyn SyncTransport> = if row.instance_id == "slow-mirror" {
+                        slow.clone()
+                    } else {
+                        fast.clone()
+                    };
+                    std::future::ready(Some(transport))
+                },
+            ))
+            .await
+            .unwrap();
+            let code = decode_join_code(&code).unwrap();
+            within_deadline(slow.started.notified()).await;
+
+            let transports: Vec<Arc<dyn SyncTransport>> = vec![fast.clone(), slow.clone()];
+            if expire {
+                process_join_codes(
+                    &a.database,
+                    &a.identity,
+                    &a.keys(),
+                    &a.epoch_keys,
+                    &transports,
+                    code.expires_at_ms + 1,
+                )
+                .await
+                .unwrap();
+            } else {
+                cancel_join_code(
+                    &a.database,
+                    &a.identity,
+                    &a.keys(),
+                    &a.epoch_keys,
+                    &transports,
+                    &code.invitation_cid,
+                )
+                .await
+                .unwrap();
+            }
+
+            slow.release.notify_one();
+            within_deadline(slow.removed.notified()).await;
+            let cid = TransportCid(code.invitation_cid);
+            assert_eq!(slow.get_object(&cid).await, Err(TransportError::NotFound));
+            assert_eq!(fast.get_object(&cid).await, Err(TransportError::NotFound));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_background_write_retries_while_the_code_is_open() {
+        let folder = crate::test_util::TempDir::named("join-code-retry");
+        let (a, _c) = group(&folder).await;
+        a.database
+            .add_folder_transport("retry-mirror", folder.path())
+            .unwrap();
+        let mirror = Arc::new(PausedInvitationTransport::new("retry-mirror"));
+        mirror.store.inject_transient_outage(1);
+        let fast = Arc::new(FakeTransport::new("folder-a"));
+        let code = within_deadline(create_join_code(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &[choice("folder-a", false)],
+            1,
+            now_ms(),
+            |row| {
+                let transport: Arc<dyn SyncTransport> = if row.instance_id == "retry-mirror" {
+                    mirror.clone()
+                } else {
+                    fast.clone()
+                };
+                std::future::ready(Some(transport))
+            },
+        ))
+        .await
+        .unwrap();
+        within_deadline(mirror.started.notified()).await;
+        tokio::time::pause();
+        mirror.release.notify_one();
+        let retry_delay = Duration::from_secs(crate::backoff::retry_delay_secs(1) as u64);
+        tokio::time::timeout(
+            retry_delay + Duration::from_secs(5),
+            mirror.started.notified(),
+        )
+        .await
+        .expect("background copy was not retried");
+        mirror.release.notify_one();
+        within_deadline(mirror.saved.notified()).await;
+        let cid = TransportCid(decode_join_code(&code).unwrap().invitation_cid);
+        assert_eq!(mirror.get_object(&cid).await, fast.get_object(&cid).await);
+    }
+
+    #[tokio::test]
+    async fn failed_selected_connectors_do_not_create_an_invitation_on_unchecked_storage() {
+        let folder = crate::test_util::TempDir::named("join-code-failed-selection");
+        let (a, _c) = group(&folder).await;
+        a.database
+            .add_folder_transport("unchecked", folder.path())
+            .unwrap();
+        let fast = Arc::new(FakeTransport::new("folder-a"));
+        fast.set_authentication_failure(true);
+        let error = create_join_code(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &[choice("folder-a", false)],
+            1,
+            now_ms(),
+            |row| {
+                let fast = fast.clone();
+                async move {
+                    assert_eq!(row.instance_id, "folder-a");
+                    Some(fast as Arc<dyn SyncTransport>)
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, EnrollmentError::InvitationPublishFailed(names) if names.contains("join-code-failed-selection"))
+        );
+        assert!(a.database.outstanding_join_codes().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn creating_a_code_validates_lifetime_and_connectors() {
         let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
         let now = now_ms();
-        let transports = a.transports().await;
         let create_for = |hours: u32, choices: Vec<JoinCodeConnectorChoice>| {
-            let transports = transports.clone();
             let a = &a;
             async move {
                 create_join_code(
                     &a.database,
                     &a.identity,
                     &a.keys(),
-                    &transports,
                     &choices,
                     hours,
                     now,
+                    open_transport,
                 )
                 .await
             }
@@ -4850,10 +5155,10 @@ mod join_code_flows {
             &a.database,
             &a.identity,
             &a.keys(),
-            &a.transports().await,
             &[choice(&a_connector, true)],
             1,
             now,
+            open_transport,
         )
         .await
         .unwrap();
@@ -4931,10 +5236,10 @@ mod join_code_flows {
             &a.database,
             &a.identity,
             &a.keys(),
-            &a.transports().await,
             &[choice(&a_connector, false)],
             1,
             now,
+            open_transport,
         )
         .await
         .unwrap();
@@ -5167,10 +5472,10 @@ mod join_code_flows {
             &a.database,
             &a.identity,
             &a.keys(),
-            &a.transports().await,
             &[choice(&a_connector, false)],
             1,
             now,
+            open_transport,
         )
         .await
         .unwrap();
@@ -5465,10 +5770,10 @@ mod join_code_flows {
             &a.database,
             &a.identity,
             &a.keys(),
-            &a.transports().await,
             &[choice("folder-a", true)],
             MIN_JOIN_CODE_HOURS,
             created_at,
+            open_transport,
         )
         .await
         .unwrap();

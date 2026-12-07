@@ -40,6 +40,8 @@ pub enum EnrollmentError {
     /// No transport accepted an object that had to be published.
     #[error("{0}")]
     PublishFailed(&'static str),
+    #[error("Couldn't save the invitation to any chosen connector ({0}). Check that they're reachable, then try again.")]
+    InvitationPublishFailed(String),
 
     // ------------------------- Envelopes and key material ---------------------
     /// Signing, encoding, or decoding a control object failed.
