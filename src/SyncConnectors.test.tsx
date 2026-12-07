@@ -416,13 +416,28 @@ describe("connector cards", () => {
 });
 
 describe("adding another connector", () => {
-  it("explains redundancy and returns to the list afterwards", () => {
+  it("keeps Cancel in the setup panel on both steps and returns to the connector list", () => {
     render(<Harness>{(operation) => <ConnectorList transports={[s3Status]} operation={operation} refresh={refresh} />}</Harness>);
     expect(screen.queryByRole("group", { name: "Connector type" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add another connector" }));
-    expect(screen.getByText(/keeps your devices syncing if one provider is down/)).toBeInTheDocument();
-    expect(screen.getByRole("group", { name: "Connector type" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const panel = within(screen.getByRole("group", { name: "Add another connector" }));
+    expect(panel.getByText(/keeps your devices syncing if one provider is down/)).toBeInTheDocument();
+    const cancel = panel.getByRole("button", { name: "Cancel" });
+    const folderChoice = () => within(panel.getByRole("group", { name: "Connector type" })).getByRole("button", { name: /^Shared folder/ });
+
+    fireEvent.click(folderChoice());
+    expect(panel.getByRole("group", { name: "Add Shared folder" })).toBeInTheDocument();
+    expect(panel.getByRole("button", { name: "Cancel" })).toBe(cancel);
+    fireEvent.click(panel.getByRole("button", { name: /Back/ }));
+    fireEvent.click(folderChoice());
+    fireEvent.click(cancel);
+
+    expect(screen.queryByRole("group", { name: "Add another connector" })).not.toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Connectors" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add another connector" }));
+    const reopenedPanel = within(screen.getByRole("group", { name: "Add another connector" }));
+    expect(reopenedPanel.getByRole("group", { name: "Connector type" })).toBeInTheDocument();
+    fireEvent.click(reopenedPanel.getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("button", { name: "Add another connector" })).toBeInTheDocument();
   });
 });
