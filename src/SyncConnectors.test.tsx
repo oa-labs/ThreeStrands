@@ -303,9 +303,10 @@ describe("connector cards", () => {
     return screen.getByRole("listitem");
   }
 
-  it("shows the kind and falls back to the location when unnamed", () => {
+  it("leads with the S3 bucket name when the connector is unnamed", () => {
     const card = renderCard(s3Status);
-    expect(within(card).getByText(s3Status.location, { selector: "strong" })).toBeInTheDocument();
+    expect(within(card).getByText("sync-bucket", { selector: "strong" })).toBeInTheDocument();
+    expect(within(card).getByText(s3Status.location)).toBeInTheDocument();
     expect(within(card).getByText("S3 storage")).toBeInTheDocument();
     cleanup();
     const named = renderCard({ ...s3Status, label: "Team bucket" });
@@ -367,21 +368,50 @@ describe("connector cards", () => {
     expect(within(folder).queryByRole("button", { name: "Replace credentials…" })).not.toBeInTheDocument();
   });
 
-  it("words the disconnect confirmation per kind", async () => {
-    vi.mocked(sync.replicatedSyncRemoveTransport).mockResolvedValue(undefined);
-    const s3 = renderCard(s3Status);
-    fireEvent.click(within(s3).getByRole("button", { name: "Disconnect…" }));
-    const confirm = within(s3).getByRole("group", { name: "Disconnect connector confirmation" });
-    expect(confirm).toHaveTextContent(`removes this group’s encrypted files from ${s3Status.location}`);
-    expect(confirm).toHaveTextContent(/old versions stay/);
-    fireEvent.click(within(confirm).getByRole("button", { name: "Delete files and disconnect" }));
-    await waitFor(() => expect(sync.replicatedSyncRemoveTransport).toHaveBeenCalledWith("s3-1", true));
-    cleanup();
+  it("lets users back out of S3 deletion and disconnect without deleting files", async () => {
+    vi.mocked(sync.replicatedSyncRemoveTransport).mockResolvedValueOnce(undefined);
+    const card = within(renderCard(s3Status));
+    fireEvent.click(card.getByRole("button", { name: "Disconnect…" }));
+    let confirm = within(card.getByRole("group", { name: "Disconnect connector confirmation" }));
+    expect(card.queryByRole("button", { name: "Disconnect…" })).not.toBeInTheDocument();
+    expect(confirm.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(confirm.getByText(/encrypted sync files will stay there/)).toBeInTheDocument();
+    fireEvent.click(confirm.getByRole("button", { name: "Delete files first…" }));
+    const remove = within(card.getByRole("group", { name: "Delete sync files confirmation" }));
+    const back = remove.getByRole("button", { name: "Back" });
+    expect(back).toHaveFocus();
+    expect(remove.getByText(/lifecycle rules remove them/)).toBeInTheDocument();
+    expect(sync.replicatedSyncRemoveTransport).not.toHaveBeenCalled();
 
+    fireEvent.click(back);
+    confirm = within(card.getByRole("group", { name: "Disconnect connector confirmation" }));
+    fireEvent.click(confirm.getByRole("button", { name: "Cancel" }));
+    const trigger = card.getByRole("button", { name: "Disconnect…" });
+    expect(trigger).toHaveFocus();
+    fireEvent.click(trigger);
+    fireEvent.click(card.getByRole("button", { name: "Disconnect and keep files" }));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(sync.replicatedSyncRemoveTransport).toHaveBeenCalledExactlyOnceWith("s3-1", false);
+  });
+
+  it("explains why IPFS files stay with the provider", () => {
     const ipfs = renderCard({ ...s3Status, kind: "ipfs_rpc", location: "https://rpc.filebase.io", supportsDeleteData: false });
     fireEvent.click(within(ipfs).getByRole("button", { name: "Disconnect…" }));
-    expect(within(ipfs).getByText(/Pinned objects remain with the provider/)).toBeInTheDocument();
-    expect(within(ipfs).queryByRole("button", { name: "Delete files and disconnect" })).not.toBeInTheDocument();
+    expect(within(ipfs).getByText(/Pinned objects will stay with the provider/)).toBeInTheDocument();
+    expect(within(ipfs).queryByRole("button", { name: /Delete files/ })).not.toBeInTheDocument();
+  });
+
+  it("shows a deletion failure on the connector and lets users try again", async () => {
+    vi.mocked(sync.replicatedSyncRemoveTransport).mockRejectedValueOnce(new Error("Access denied"));
+    const card = within(renderCard(s3Status));
+    fireEvent.click(card.getByRole("button", { name: "Disconnect…" }));
+    fireEvent.click(card.getByRole("button", { name: "Delete files first…" }));
+    fireEvent.click(card.getByRole("button", { name: "Delete remote files and disconnect" }));
+
+    expect(await card.findByRole("alert")).toHaveTextContent("Couldn’t finish deleting files and disconnecting. Access denied");
+    expect(card.queryByText("Deleting files and disconnecting…")).not.toBeInTheDocument();
+    expect(card.getByRole("button", { name: "Disconnect…" })).toBeEnabled();
+    expect(refresh).not.toHaveBeenCalled();
   });
 });
 

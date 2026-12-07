@@ -3505,6 +3505,11 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .settings-field textarea[aria-invalid="true"] { border-color: var(--error); }
 .recovery-phrase-feedback-attention { color: var(--error); }
 .sync-location-attention .sync-location-health { color: var(--warning); font-weight: var(--weight-semibold); }
+.sync-connector-card .account-card-row { flex-wrap: wrap; }
+.sync-connector-card .account-card-identity { flex-basis: 12em; overflow-wrap: anywhere; }
+.sync-connector-card .account-card-email { white-space: normal; }
+.sync-connector-card .settings-inline-confirm-actions .btn { min-height: var(--control-h); height: auto; white-space: normal; }
+.sync-connector-card .settings-inline-confirm-detail p + p { margin-top: var(--space-2); }
 .sync-join-code-panel { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); width: 100%; padding: var(--space-3) var(--space-4); border: 1px solid var(--primary-border); border-radius: var(--radius-md); }
 .sync-join-code-panel h4 { margin: 0; }
 .sync-setup-divider { width: 100%; padding-top: var(--space-1); }

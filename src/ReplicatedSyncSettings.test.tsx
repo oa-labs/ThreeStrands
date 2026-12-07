@@ -407,10 +407,43 @@ describe("enrolled overview", () => {
 
     const [folderCard, ipfsCard] = within(await screen.findByRole("list", { name: "Connectors" })).getAllByRole("listitem");
     fireEvent.click(within(folderCard!).getByRole("button", { name: "Disconnect…" }));
-    expect(within(folderCard!).getByRole("button", { name: "Delete files and disconnect" })).toBeInTheDocument();
+    expect(within(folderCard!).getByRole("button", { name: "Delete files first…" })).toBeInTheDocument();
 
     fireEvent.click(within(ipfsCard!).getByRole("button", { name: "Disconnect…" }));
-    expect(within(ipfsCard!).getByRole("button", { name: "Disconnect and keep data" })).toBeInTheDocument();
+    expect(within(ipfsCard!).getByRole("button", { name: "Disconnect and keep files" })).toBeInTheDocument();
+  });
+
+  it("shows S3 deletion in progress until the connector disappears", async () => {
+    const s3: sync.ReplicatedSyncTransportStatus = {
+      ...folder,
+      instanceId: "s3-1",
+      kind: "s3",
+      location: "https://s3.example.com · sync-bucket",
+    };
+    setUp({ status: enrolled, transports: [s3] });
+    let finishDeleting!: () => void;
+    vi.mocked(sync.replicatedSyncRemoveTransport).mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishDeleting = resolve;
+    }));
+    render(<ReplicatedSyncSettings />);
+
+    fireEvent.click(await screen.findByText("Connectors (1)"));
+    const card = within(within(screen.getByRole("list", { name: "Connectors" })).getByRole("listitem"));
+    expect(card.getByText("Up to date")).toBeInTheDocument();
+    fireEvent.click(card.getByRole("button", { name: "Disconnect…" }));
+    fireEvent.click(card.getByRole("button", { name: "Delete files first…" }));
+    fireEvent.click(card.getByRole("button", { name: "Delete remote files and disconnect" }));
+
+    expect(sync.replicatedSyncRemoveTransport).toHaveBeenCalledExactlyOnceWith("s3-1", true);
+    expect(card.getByRole("status")).toHaveTextContent("Deleting files and disconnecting…");
+    expect(card.queryByText("Up to date")).not.toBeInTheDocument();
+    expect(card.queryByRole("button", { name: "Edit…" })).not.toBeInTheDocument();
+    expect(screen.getByText("Connectors (1)")).toBeInTheDocument();
+
+    vi.mocked(sync.replicatedSyncStatus).mockResolvedValue([]);
+    finishDeleting();
+    expect(await screen.findByText("Connectors (0)")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Connectors" })).not.toBeInTheDocument();
   });
 
   it("shows the waiting-for-admission banner above the sync status after joining with a code", async () => {

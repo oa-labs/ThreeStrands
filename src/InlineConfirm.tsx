@@ -16,6 +16,7 @@ export function InlineConfirm({
   disabled = false,
   stacked = false,
   focusCancel = false,
+  tone = "danger",
 }: {
   ariaLabel: string;
   /** The question being confirmed, shown above `children` as the explanation. */
@@ -29,13 +30,14 @@ export function InlineConfirm({
   stacked?: boolean;
   /** Starts keyboard focus on the safe choice so Enter or Space never confirms by accident. */
   focusCancel?: boolean;
+  tone?: "danger" | "neutral";
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (focusCancel) cancelRef.current?.focus();
   }, [focusCancel]);
   return (
-    <div className={`settings-inline-confirm notice--error${stacked ? " settings-inline-confirm--stacked" : ""}`} role="group" aria-label={ariaLabel}>
+    <div className={`settings-inline-confirm${tone === "danger" ? " notice--error" : ""}${stacked ? " settings-inline-confirm--stacked" : ""}`} role="group" aria-label={ariaLabel}>
       {title ? (
         <div className="settings-inline-confirm-text">
           <p className="settings-inline-confirm-title">{title}</p>

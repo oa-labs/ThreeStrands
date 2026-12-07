@@ -1,5 +1,5 @@
 import { formatDiagnosticDateTime } from "./dateFormatting";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   replicatedSyncAddFolder,
   replicatedSyncAddIpfsRpc,
@@ -446,17 +446,6 @@ export function ConnectorPicker({ operation, refresh, onDone }: { operation: Ope
   );
 }
 
-function disconnectExplanation(transport: ReplicatedSyncTransportStatus): string {
-  switch (transport.kind) {
-    case "s3":
-      return `“Delete files” removes this group’s encrypted files from ${transport.location}. If the bucket keeps versions, old versions stay until its lifecycle rules remove them.`;
-    case "ipfs_rpc":
-      return "Pinned objects remain with the provider until you remove them there.";
-    default:
-      return "You can keep the encrypted files for another device or delete this device’s copy.";
-  }
-}
-
 function ReplaceCredentials({
   transport,
   operation,
@@ -513,36 +502,75 @@ function ReplaceCredentials({
 
 export function ConnectorCard({ transport, operation, refresh }: { transport: ReplicatedSyncTransportStatus; operation: Operation; refresh(): Promise<void> }) {
   const { busy, actFor } = operation;
-  const [panel, setPanel] = useState<"none" | "edit" | "credentials" | "disconnect">("none");
+  const [panel, setPanel] = useState<"none" | "edit" | "credentials" | "disconnect" | "delete">("none");
   const [name, setName] = useState(transport.label ?? "");
+  const disconnectButton = useRef<HTMLButtonElement>(null);
+  const restoreDisconnectFocus = useRef(false);
   const nameId = useId();
   const health = describeTransportHealth(transport);
   const key = `transport:${transport.instanceId}`;
+  const disconnectKey = `disconnect:${transport.instanceId}`;
+  const deleteKey = `delete-connector-files:${transport.instanceId}`;
+  const disconnecting = operation.pending === disconnectKey || operation.pending === deleteKey;
+  const removalError = operation.errorKey === disconnectKey || operation.errorKey === deleteKey ? operation.error : null;
+  const confirmingRemoval = panel === "disconnect" || panel === "delete";
+  const s3 = transport.kind === "s3";
+  const nameFallback = s3 ? transport.s3Config?.bucket : undefined;
+  const title = transport.label?.trim() || nameFallback || transport.location;
+  const storage = s3 ? "this bucket" : transport.kind === "folder" ? "this folder" : "this endpoint";
+  const deleteLabel = s3 ? "Delete remote files and disconnect" : "Delete sync files and disconnect";
   const hasCredentials = transport.kind === "s3" || transport.kind === "ipfs_rpc";
 
+  useLayoutEffect(() => {
+    if (panel === "none" && restoreDisconnectFocus.current) {
+      restoreDisconnectFocus.current = false;
+      disconnectButton.current?.focus();
+    }
+  }, [panel]);
+
+  const disconnect = (deleteFiles: boolean) => {
+    setPanel("none");
+    actFor(deleteFiles ? deleteKey : disconnectKey, () => replicatedSyncRemoveTransport(transport.instanceId, deleteFiles));
+  };
+
   return (
-    <li className={`account-card sync-location-${health.tone}`}>
+    <li className={`account-card sync-connector-card sync-location-${disconnecting ? "ok" : health.tone}`}>
       <div className="account-card-row">
         <div className="account-card-identity">
-          <strong>{connectorDisplayName(transport)}</strong>
+          <strong>{title}</strong>
+          {title !== transport.location ? <span className="account-card-email">{transport.location}</span> : null}
           <span className="account-card-email">
-            <span className="sync-kind-badge">{connectorKindLabel(transport.kind)}</span> · <span className="sync-location-health">{health.label}</span>
-            {transport.storageBytes != null ? ` · ${formatStorageEstimate(transport.storageBytes)}` : ""}
+            <span className="sync-kind-badge">{connectorKindLabel(transport.kind)}</span>
+            {!disconnecting && !removalError ? <> · <span className="sync-location-health">{health.label}</span></> : null}
+            {!disconnecting && transport.storageBytes != null ? ` · ${formatStorageEstimate(transport.storageBytes)}` : ""}
           </span>
-          {transport.label?.trim() ? <span className="account-card-email">{transport.location}</span> : null}
-          {health.detail ? <span className="account-card-email">{health.detail}</span> : null}
-          {!transport.headDiscovery ? (
+          {!disconnecting && health.detail ? <span className="account-card-email">{health.detail}</span> : null}
+          {!disconnecting && !transport.headDiscovery ? (
             <span className="account-card-email">Storage only: other devices can’t discover new changes through this connector on its own.</span>
           ) : null}
-          {transport.lastSuccessAt ? <span className="account-card-email">Last synced {formatDiagnosticDateTime(new Date(transport.lastSuccessAt))}</span> : null}
+          {!disconnecting && transport.lastSuccessAt ? <span className="account-card-email">Last synced {formatDiagnosticDateTime(new Date(transport.lastSuccessAt))}</span> : null}
         </div>
-        <button type="button" className="btn" disabled={busy} aria-expanded={panel === "edit"} onClick={() => { setName(transport.label ?? ""); setPanel("edit"); }}>
-          Edit…
-        </button>
-        <button type="button" className="btn btn-danger" disabled={busy} aria-expanded={panel === "disconnect"} onClick={() => setPanel("disconnect")}>
-          Disconnect…
-        </button>
+        {!confirmingRemoval && !disconnecting ? (
+          <div className="settings-inline-confirm-actions">
+            <button type="button" className="btn" disabled={busy} aria-expanded={panel === "edit"} onClick={() => { setName(transport.label ?? ""); setPanel("edit"); }}>
+              Edit…
+            </button>
+            <button ref={disconnectButton} type="button" className="btn" disabled={busy} onClick={() => setPanel("disconnect")}>
+              Disconnect…
+            </button>
+          </div>
+        ) : null}
       </div>
+      {disconnecting ? (
+        <p role="status" className="settings-hint">
+          {operation.pending === deleteKey ? "Deleting files and disconnecting…" : "Disconnecting…"}
+        </p>
+      ) : null}
+      {removalError ? (
+        <p role="alert" className="settings-inline-status">
+          {operation.errorKey === deleteKey ? "Couldn’t finish deleting files and disconnecting." : "Couldn’t disconnect."} {removalError}
+        </p>
+      ) : null}
       {panel === "edit" ? (
         <form
           className="settings-inline-panel"
@@ -555,7 +583,7 @@ export function ConnectorCard({ transport, operation, refresh }: { transport: Re
         >
           <label className="settings-field" htmlFor={nameId}>
             <span>Name</span>
-            <input id={nameId} type="text" maxLength={MAX_CONNECTOR_LABEL_CHARS} placeholder={transport.location} value={name} disabled={busy} autoFocus onChange={(event) => setName(event.target.value)} />
+            <input id={nameId} type="text" maxLength={MAX_CONNECTOR_LABEL_CHARS} placeholder={nameFallback ?? transport.location} value={name} disabled={busy} autoFocus onChange={(event) => setName(event.target.value)} />
           </label>
           <span className="settings-inline-confirm-actions">
             {hasCredentials ? <button className="btn" type="button" disabled={busy} onClick={() => setPanel("credentials")}>Replace credentials…</button> : null}
@@ -568,15 +596,42 @@ export function ConnectorCard({ transport, operation, refresh }: { transport: Re
       {panel === "disconnect" ? (
         <InlineConfirm
           ariaLabel="Disconnect connector confirmation"
+          title={s3 ? "Disconnect this S3 bucket?" : "Disconnect this connector?"}
           cancelLabel="Cancel"
-          onCancel={() => setPanel("none")}
+          onCancel={() => {
+            restoreDisconnectFocus.current = true;
+            setPanel("none");
+          }}
           disabled={busy}
+          tone="neutral"
+          stacked
+          focusCancel
           actions={[
-            { label: "Disconnect and keep data", onClick: () => { setPanel("none"); actFor(key, () => replicatedSyncRemoveTransport(transport.instanceId, false)); } },
-            ...(transport.supportsDeleteData ? [{ label: "Delete files and disconnect", className: "btn-danger", onClick: () => { setPanel("none"); actFor(key, () => replicatedSyncRemoveTransport(transport.instanceId, true)); } }] : []),
+            ...(transport.supportsDeleteData ? [{ label: "Delete files first…", onClick: () => setPanel("delete") }] : []),
+            { label: "Disconnect and keep files", className: "btn-primary", onClick: () => disconnect(false) },
           ]}
         >
-          <strong>Stop syncing through this connector?</strong><br />{disconnectExplanation(transport)}
+          This device will stop syncing through {storage}. Your data stays on this device. {transport.kind === "ipfs_rpc"
+            ? "Pinned objects will stay with the provider."
+            : "The encrypted sync files will stay there for other devices that use it."}
+        </InlineConfirm>
+      ) : null}
+      {panel === "delete" ? (
+        <InlineConfirm
+          ariaLabel="Delete sync files confirmation"
+          title={s3 ? "Delete this group’s remote sync files?" : "Delete this group’s sync files from the folder?"}
+          cancelLabel="Back"
+          onCancel={() => setPanel("disconnect")}
+          disabled={busy}
+          stacked
+          focusCancel
+          actions={[{ label: deleteLabel, className: "btn-danger", onClick: () => disconnect(true) }]}
+        >
+          <p>
+            This deletes the group’s encrypted sync files from {storage} and disconnects this device. The data in this app stays on this device.
+            {" "}{s3 ? "Other devices using this bucket may lose access to those sync files." : "Your folder-sync app may also remove these files from other devices."}
+          </p>
+          {s3 ? <p>If the bucket keeps older versions, those versions may remain until the bucket’s lifecycle rules remove them.</p> : null}
         </InlineConfirm>
       ) : null}
       <InlineStatus operation={operation} for={key} />
