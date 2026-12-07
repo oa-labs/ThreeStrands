@@ -16,6 +16,23 @@ describe("formatAvailabilityText", () => {
     ].join("\n"));
   });
 
+  it("says anytime only for windows longer than the meeting", () => {
+    const text = formatAvailabilityText([
+      { start: "2099-01-20T16:30:00Z", end: "2099-01-20T19:00:00Z", status: "verified", window: "local", meetingMinutes: 60 },
+      { start: "2099-01-21T17:00:00Z", end: "2099-01-21T18:00:00Z", status: "verified", window: "local", meetingMinutes: 60 },
+      { start: "2099-01-22T17:00:00Z", end: "2099-01-22T18:05:00Z", status: "verified", window: "local", meetingMinutes: 60 },
+    ], "America/New_York");
+
+    expect(text.split("\n").slice(2)).toEqual([
+      "- Tuesday, January 20 · anytime from 11:30am to 2pm",
+      "- Wednesday, January 21 · 12pm to 1pm",
+      "- Thursday, January 22 · anytime from 12pm to 1:05pm",
+    ]);
+    expect(formatAvailabilityText([
+      { start: "2099-01-21T17:00:00Z", end: "2099-01-21T18:00:00Z", status: "verified", window: "zoned", meetingMinutes: 60 },
+    ], "America/New_York")).toContain("· 12pm to 1pm EST");
+  });
+
   it("includes the timezone when shared local time is uncertain", () => {
     expect(formatAvailabilityText([
       { start: "2099-01-12T16:30:00Z", end: "2099-01-12T19:00:00Z", status: "verified", window: "zoned" },

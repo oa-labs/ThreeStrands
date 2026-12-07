@@ -24,7 +24,9 @@ function formatWindowText(candidates: AvailabilityCandidate[], timeZone: string)
     const crossesClockChange = startZone !== endZone;
     const from = crossesClockChange ? `${shortTime(start)} ${startZone}` : shortTime(start);
     const to = candidate.window === "zoned" || crossesClockChange ? `${shortTime(end)} ${endZone}` : shortTime(end);
-    return `- ${day} · anytime from ${from} to ${to}`;
+    // A window only as long as the meeting is one time, not a choice within it.
+    const flexible = !candidate.meetingMinutes || end.getTime() - start.getTime() > candidate.meetingMinutes * 60_000;
+    return `- ${day} · ${flexible ? "anytime from " : ""}${from} to ${to}`;
   });
   const heading = days.size === 1 ? "Here’s a day that works for me:" : "Here are a few days that work for me:";
   return `${heading}\n\n${lines.join("\n")}`;

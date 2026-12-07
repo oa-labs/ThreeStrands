@@ -342,16 +342,22 @@ pub fn find_candidates_for(
     Ok(kept)
 }
 
-// Round inward so the minute shown in the reply is within verified availability.
+/// Where a flexible window may start: offered windows begin on the quarter
+/// hour, not the minute an earlier event ends (11:55 becomes 12:00).
+const WINDOW_START_ALIGNMENT_MINUTES: i64 = 15;
+
+// Round inward so the times shown in the reply are within verified
+// availability. Every time zone in use is offset from UTC by a whole number of
+// quarter hours, so a quarter hour in UTC is one in local time too.
 fn shareable_window(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     duration: Duration,
 ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let minute = Duration::minutes(1);
-    let floor = start.duration_trunc(minute).ok()?;
-    let start = if floor < start { floor + minute } else { floor };
-    let end = end.duration_trunc(minute).ok()?;
+    let step = Duration::minutes(WINDOW_START_ALIGNMENT_MINUTES);
+    let floor = start.duration_trunc(step).ok()?;
+    let start = if floor < start { floor + step } else { floor };
+    let end = end.duration_trunc(Duration::minutes(1)).ok()?;
     (end - start >= duration).then_some((start, end))
 }
 
@@ -545,13 +551,69 @@ mod tests {
             [
                 ("2099-09-21T15:30:00+00:00", "2099-09-21T18:00:00+00:00"),
                 ("2099-09-22T15:30:00+00:00", "2099-09-22T16:35:00+00:00"),
-                ("2099-09-22T16:55:00+00:00", "2099-09-22T18:00:00+00:00"),
+                // Free from 12:54:30 after the buffer; the window starts at 1:00.
+                ("2099-09-22T17:00:00+00:00", "2099-09-22T18:00:00+00:00"),
                 ("2099-09-23T15:30:00+00:00", "2099-09-23T17:00:00+00:00"),
             ]
         );
         assert!(found
             .iter()
             .all(|candidate| candidate.status == "verified" && candidate.held_by.is_empty()));
+    }
+
+    #[test]
+    fn flexible_windows_start_on_the_quarter_hour_after_an_event() {
+        let mut preferences = preferences();
+        preferences.working_windows = (1..=2)
+            .map(|weekday| AvailabilityWindow {
+                weekday,
+                start: "11:00".into(),
+                end: "14:00".into(),
+            })
+            .collect();
+        preferences.default_duration_minutes = 60;
+        // New York (UTC-4). Monday's event ends at 11:55, Tuesday's at 12:05
+        // with the next at 1:10.
+        let busy = [
+            BusyInterval {
+                start: "2099-09-21T15:00:00Z".into(),
+                end: "2099-09-21T15:55:00Z".into(),
+            },
+            BusyInterval {
+                start: "2099-09-22T15:00:00Z".into(),
+                end: "2099-09-22T16:05:00Z".into(),
+            },
+            BusyInterval {
+                start: "2099-09-22T17:10:00Z".into(),
+                end: "2099-09-22T18:00:00Z".into(),
+            },
+        ];
+        let found = find_candidates_for(
+            "2099-09-21T04:00:00Z",
+            "2099-09-23T04:00:00Z",
+            &preferences,
+            &busy,
+            1,
+            1,
+            Some(3),
+            false,
+            true,
+            &[],
+        )
+        .unwrap();
+        let windows: Vec<_> = found
+            .iter()
+            .map(|candidate| (candidate.start.as_str(), candidate.end.as_str()))
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                // 12:00 to 2:00, not 11:55.
+                ("2099-09-21T16:00:00+00:00", "2099-09-21T18:00:00+00:00"),
+                // Tuesday's 12:05 to 1:10 gap starts at 12:15, leaving less
+                // than the hour, and the rest of the day is busy.
+            ]
+        );
     }
 
     #[test]

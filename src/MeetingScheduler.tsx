@@ -678,7 +678,7 @@ export function MeetingScheduler({
           const label = flexibleWindows ? "Window" : "Time";
           const countLabel = chosen.length === 0 ? `${label}s` : `${chosen.length} ${label}${chosen.length === 1 ? "" : "s"}`;
           const reply = () => onReplyWithTimes(flexibleWindows
-            ? chosen.map((candidate) => ({ ...candidate, window: inPerson ? "local" : "zoned" }))
+            ? chosen.map((candidate) => ({ ...candidate, window: inPerson ? "local" : "zoned", meetingMinutes: durationMinutes }))
             : chosen);
           return <div className="meeting-scheduler-actions">
             <button type="button" className="btn btn-sm btn-primary" disabled={chosen.length === 0 || (flexibleWindows && (checkingWindows || !state.verified))} onClick={reply}>{intoDraft ? "Insert" : "Draft Reply With"} {countLabel}</button>

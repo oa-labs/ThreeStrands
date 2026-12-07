@@ -2137,7 +2137,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
           }
           const openings: typeof candidates = [];
           const add = (start: number, end: number) => {
-            const from = Math.ceil(start / 60_000) * 60_000;
+            // Windows start on the quarter hour, as the native search does.
+            const from = Math.ceil(start / 900_000) * 900_000;
             const to = Math.floor(end / 60_000) * 60_000;
             if (to - from >= defaultDurationMinutes * 60_000) openings.push({ start: new Date(from).toISOString(), end: new Date(to).toISOString(), status });
           };

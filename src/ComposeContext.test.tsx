@@ -213,8 +213,9 @@ describe("ComposeContext", () => {
     })));
     fireEvent.click(await within(section).findByRole("button", { name: /^Insert \d+ Windows$/ }));
     expect(props.onInsertTimes).toHaveBeenCalledWith([
-      expect.objectContaining({ start: first, end: soonAt(1, 30), window: "zoned" }),
-      expect.objectContaining({ start: second, end: soonAt(2, 30), window: "zoned" }),
+      // Each window carries the meeting length, so one no longer than it reads as a plain time.
+      expect.objectContaining({ start: first, end: soonAt(1, 30), window: "zoned", meetingMinutes: 30 }),
+      expect.objectContaining({ start: second, end: soonAt(2, 30), window: "zoned", meetingMinutes: 30 }),
     ]);
     expect(within(section).queryByRole("button", { name: /Draft Reply/ })).not.toBeInTheDocument();
     // Open times are only offered; booking waits for the recipient to pick one.

@@ -290,6 +290,8 @@ export type AvailabilityCandidate = {
   status: "verified" | "partiallyChecked" | "unverified";
   /** Flexible offer wording, assigned when the user selects windows to share. */
   window?: "local" | "zoned";
+  /** The meeting's length, so a window no longer than it reads as a plain time range. */
+  meetingMinutes?: number;
   /** Other conversations this time was already offered in, while the offer is held. */
   heldBy?: HeldBy[];
 };
