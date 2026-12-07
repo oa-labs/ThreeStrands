@@ -843,8 +843,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
           <footer className="notes-timestamps">
             <dl className="notes-details">
               <div><dt>Created</dt><dd><time dateTime={editor.note.createdAt} title={exactTime(editor.note.createdAt)}>{formatTime(editor.note.createdAt)}</time></dd></div>
-              {Date.parse(editor.note.updatedAt) !== Date.parse(editor.note.createdAt) ? <div><dt>Updated</dt><dd><time dateTime={editor.note.updatedAt} title={exactTime(editor.note.updatedAt)}>{formatTime(editor.note.updatedAt)}</time></dd></div> : null}
-              {editor.note.trashedAt ? <div className="notes-detail-trashed"><dt>Trashed</dt><dd><time dateTime={editor.note.trashedAt} title={exactTime(editor.note.trashedAt)}>{formatTime(editor.note.trashedAt)}</time></dd></div> : null}
+              {Date.parse(editor.note.updatedAt) !== Date.parse(editor.note.createdAt) ? <div><dt>- Updated</dt><dd><time dateTime={editor.note.updatedAt} title={exactTime(editor.note.updatedAt)}>{formatTime(editor.note.updatedAt)}</time></dd></div> : null}
+              {editor.note.trashedAt ? <div className="notes-detail-trashed"><dt>- Trashed</dt><dd><time dateTime={editor.note.trashedAt} title={exactTime(editor.note.trashedAt)}>{formatTime(editor.note.trashedAt)}</time></dd></div> : null}
             </dl>
           </footer>
         </> : <p className="context-status">{daily ? "This day's note starts when you write in it." : "Select a note to see its details."}</p>}
