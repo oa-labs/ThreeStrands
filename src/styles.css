@@ -3433,6 +3433,21 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .settings-item-control select { width: auto; }
 .settings-item-control input[type="number"] { width: 64px; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background-color: var(--input); font-size: var(--text-body); }
 .settings-radio-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--text-body); }
+.settings-radio-list { display: grid; width: 100%; gap: var(--space-3); }
+.settings-radio-option {
+  display: grid;
+  grid-template-columns: var(--check-size) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-0-5) var(--space-2);
+  font-size: var(--text-body);
+}
+.settings-radio-option input {
+  width: var(--check-size);
+  height: var(--check-size);
+  margin: 0;
+  accent-color: var(--accent);
+}
+.settings-radio-option .settings-hint { grid-column: 2; line-height: var(--leading-normal); }
 .import-account-choices { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; margin: 0; padding: var(--space-2) var(--space-2-5); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .import-account-choices legend { padding: 0 var(--space-1); color: var(--muted); font-size: var(--text-secondary); }
 .import-account-choices > p { margin: 0; }

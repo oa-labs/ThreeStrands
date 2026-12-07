@@ -296,7 +296,7 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
   const allAccountIds = accounts.map((a) => a.email);
 
   return (
-    <section className="settings-section wide-label-settings" aria-label="Connected Assistants">
+    <section className="settings-section" aria-label="Connected Assistants">
       <h3>Allow Assistants on This Computer</h3>
 
       <label className="settings-switch">
@@ -323,28 +323,30 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
         <p className="form-error" role="alert">{loadError}</p>
       ) : null}
 
-      <h3>Access Level</h3>
-      <div className="settings-radio-row" role="radiogroup" aria-label="Access Level" aria-describedby="mcp-access-hint">
+      <h3 id="mcp-access-heading">Access Level</h3>
+      <p className="settings-hint" id="mcp-access-hint">
+        Choose what assistants may do. You can change this any time; new sessions use the new level.
+      </p>
+      <div className="settings-radio-list" role="radiogroup" aria-labelledby="mcp-access-heading" aria-describedby="mcp-access-hint">
         {ACCESS_LEVELS.map((level) => (
-          <label key={level.value} className="settings-radio">
+          <label key={level.value} className="settings-radio-option">
             <input
               type="radio"
               name="mcp-access-level"
               value={level.value}
+              aria-labelledby={`mcp-access-${level.value}-label`}
+              aria-describedby={`mcp-access-${level.value}-hint`}
               checked={accessLevel === level.value}
               disabled={!enabled || busy !== null}
               onChange={() => settings && void saveSettings({ ...settings, accessLevel: level.value })}
             />
-            <span>{level.label}</span>
-            <span className="settings-hint settings-field-detail" id={`mcp-access-${level.value}-hint`}>
+            <span id={`mcp-access-${level.value}-label`}>{level.label}</span>
+            <span className="settings-hint" id={`mcp-access-${level.value}-hint`}>
               {level.description}
             </span>
           </label>
         ))}
       </div>
-      <span className="settings-hint" id="mcp-access-hint">
-        Choose what assistants may do. You can change this any time; new sessions use the new level.
-      </span>
       <p className="settings-hint" aria-live="polite">
         Current level: {accessLevelLabel(accessLevel)}
       </p>

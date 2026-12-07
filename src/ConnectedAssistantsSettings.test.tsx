@@ -107,15 +107,16 @@ describe("connected assistants settings", () => {
     ).toBeInTheDocument();
   });
 
-  it("gives the access level radio group an accessible description", async () => {
+  it("labels the access level group and describes each option separately", async () => {
     installMocks({ settings: { ...baseSettings, enabled: true } });
     render(<SettingsHarness initialSection="connectedAssistants" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const group = within(dialog).getByRole("radiogroup", { name: "Access Level" });
     expect(group).toHaveAccessibleDescription(/Choose what assistants may do/);
-    expect(within(group).getByRole("radio", { name: /Read Only/ })).toBeInTheDocument();
-    expect(within(group).getByRole("radio", { name: /Read and Organize/ })).toBeInTheDocument();
-    expect(within(group).getByRole("radio", { name: /Read, Organize, and Send/ })).toBeInTheDocument();
+    expect(within(group).getByRole("radio", { name: "Read Only" })).toHaveAccessibleDescription();
+    expect(within(group).getByRole("radio", { name: "Read and Organize" })).toHaveAccessibleDescription();
+    expect(within(group).getByRole("radio", { name: "Read, Organize, and Send with Approval" }))
+      .toHaveAccessibleDescription(/always opens the approval sheet in ThreeStrands/);
   });
 
   it("shows connected clients with decision and Disconnect and Forget buttons", async () => {
