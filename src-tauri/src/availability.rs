@@ -1,5 +1,6 @@
 use chrono::{
-    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc,
+    DateTime, Datelike, Duration, DurationRound, LocalResult, NaiveDate, NaiveDateTime, NaiveTime,
+    TimeZone, Utc,
 };
 use chrono_tz::Tz;
 
@@ -169,6 +170,7 @@ pub fn find_candidates(
         total_calendar_count,
         max_per_day,
         false,
+        false,
         &[],
     )
 }
@@ -202,6 +204,7 @@ pub fn find_candidates_for(
     total_calendar_count: usize,
     max_per_day: Option<usize>,
     in_person: bool,
+    flexible_windows: bool,
     holds: &[HeldSlot],
 ) -> Result<Vec<AvailabilityCandidate>, String> {
     let padding = meeting_padding(in_person, preferences.drive_time_buffer_minutes);
@@ -225,12 +228,66 @@ pub fn find_candidates_for(
     let duration = Duration::minutes(preferences.default_duration_minutes as i64);
     let increment = Duration::minutes(preferences.slot_increment_minutes as i64);
     let now = Utc::now();
+    let blocked = if flexible_windows {
+        let mut blocked: Vec<_> = busy
+            .iter()
+            .filter_map(|interval| {
+                let start = parse_range(&interval.start).ok()?;
+                let end = parse_range(&interval.end).ok()?;
+                (end > start).then(|| (start - padding, end + padding))
+            })
+            .chain(holds.iter().map(|hold| (hold.start, hold.end)))
+            .collect();
+        blocked.sort_unstable();
+        blocked
+    } else {
+        Vec::new()
+    };
+    let status = if total_calendar_count == 0 {
+        "unverified"
+    } else if checked_calendar_count == total_calendar_count {
+        "verified"
+    } else {
+        "partiallyChecked"
+    };
+    let candidate = |start: DateTime<Utc>, end: DateTime<Utc>| AvailabilityCandidate {
+        start: start.to_rfc3339(),
+        end: end.to_rfc3339(),
+        status: status.to_string(),
+        held_by: held_by(start, end, holds),
+    };
 
     // Without a per-day limit the earliest slots fill the cap, so stop early.
     while date <= last_date && (max_per_day.is_some() || total < MAX_CANDIDATES) {
         let weekday = date.weekday().num_days_from_sunday() as u8;
         let mut candidates = Vec::new();
         for (start, end) in merged_windows(preferences, weekday)? {
+            if flexible_windows {
+                let Some(window_start) = local_datetime(zone, date, start) else {
+                    continue;
+                };
+                let Some(window_end) = local_datetime(zone, date, end) else {
+                    continue;
+                };
+                let mut cursor = window_start.max(range_start).max(now);
+                let end = window_end.min(range_end);
+                for &(blocked_start, blocked_end) in &blocked {
+                    if blocked_end <= cursor {
+                        continue;
+                    }
+                    if blocked_start >= end {
+                        break;
+                    }
+                    if let Some((start, end)) = shareable_window(cursor, blocked_start, duration) {
+                        candidates.push(candidate(start, end));
+                    }
+                    cursor = blocked_end;
+                }
+                if let Some((start, end)) = shareable_window(cursor, end, duration) {
+                    candidates.push(candidate(start, end));
+                }
+                continue;
+            }
             let mut cursor = start;
             while cursor + duration <= end {
                 let Some(slot_start) = local_datetime(zone, date, cursor) else {
@@ -246,19 +303,7 @@ pub fn find_candidates_for(
                     && slot_start > now
                     && !busy_overlaps(slot_start - padding, slot_end + padding, busy)
                 {
-                    let status = if total_calendar_count == 0 {
-                        "unverified"
-                    } else if checked_calendar_count == total_calendar_count {
-                        "verified"
-                    } else {
-                        "partiallyChecked"
-                    };
-                    candidates.push(AvailabilityCandidate {
-                        start: slot_start.to_rfc3339(),
-                        end: slot_end.to_rfc3339(),
-                        status: status.to_string(),
-                        held_by: held_by(slot_start, slot_end, holds),
-                    });
+                    candidates.push(candidate(slot_start, slot_end));
                 }
                 cursor += increment;
             }
@@ -289,6 +334,19 @@ pub fn find_candidates_for(
             .unwrap_or_default()
     });
     Ok(kept)
+}
+
+// Round inward so the minute shown in the reply is within verified availability.
+fn shareable_window(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    duration: Duration,
+) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let minute = Duration::minutes(1);
+    let floor = start.duration_trunc(minute).ok()?;
+    let start = if floor < start { floor + minute } else { floor };
+    let end = end.duration_trunc(minute).ok()?;
+    (end - start >= duration).then_some((start, end))
 }
 
 pub fn check_time(
@@ -443,6 +501,54 @@ mod tests {
     }
 
     #[test]
+    fn flexible_lunch_windows_keep_full_days_and_split_around_conflicts_and_holds() {
+        let mut preferences = preferences();
+        preferences.working_windows = (1..=4)
+            .map(|weekday| AvailabilityWindow {
+                weekday,
+                start: "11:30".into(),
+                end: "14:00".into(),
+            })
+            .collect();
+        preferences.default_duration_minutes = 60;
+        preferences.drive_time_buffer_minutes = 5;
+        let busy = [BusyInterval {
+            start: "2099-09-22T16:40:00Z".into(),
+            end: "2099-09-22T16:49:30Z".into(),
+        }];
+        let holds = [held("2099-09-23T17:00:00Z", "2099-09-23T18:00:00Z", "ana")];
+        let found = find_candidates_for(
+            "2099-09-21T04:00:00Z",
+            "2099-09-24T16:29:30Z",
+            &preferences,
+            &busy,
+            1,
+            1,
+            Some(3),
+            true,
+            true,
+            &holds,
+        )
+        .unwrap();
+        let windows: Vec<_> = found
+            .iter()
+            .map(|candidate| (candidate.start.as_str(), candidate.end.as_str()))
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                ("2099-09-21T15:30:00+00:00", "2099-09-21T18:00:00+00:00"),
+                ("2099-09-22T15:30:00+00:00", "2099-09-22T16:35:00+00:00"),
+                ("2099-09-22T16:55:00+00:00", "2099-09-22T18:00:00+00:00"),
+                ("2099-09-23T15:30:00+00:00", "2099-09-23T17:00:00+00:00"),
+            ]
+        );
+        assert!(found
+            .iter()
+            .all(|candidate| candidate.status == "verified" && candidate.held_by.is_empty()));
+    }
+
+    #[test]
     fn an_in_person_slot_keeps_the_drive_time_buffer_beside_any_busy_interval() {
         let mut preferences = preferences();
         preferences.drive_time_buffer_minutes = 30;
@@ -462,6 +568,7 @@ mod tests {
                 1,
                 None,
                 in_person,
+                false,
                 &[],
             )
             .unwrap()
@@ -495,6 +602,7 @@ mod tests {
             1,
             None,
             true,
+            false,
             &[],
         )
         .unwrap();
@@ -716,6 +824,7 @@ mod tests {
                 1,
                 1,
                 per_day,
+                false,
                 false,
                 &holds,
             )

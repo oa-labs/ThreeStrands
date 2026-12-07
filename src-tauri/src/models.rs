@@ -354,6 +354,9 @@ pub struct FindAvailabilityRequest {
     /// beside every busy interval, not only beside events with a location.
     #[serde(default)]
     pub in_person: bool,
+    /// Returns continuous free windows long enough for the requested duration.
+    #[serde(default)]
+    pub flexible_windows: bool,
     /// The conversation the search is for. Its own offered times are not
     /// marked as held.
     #[serde(default)]

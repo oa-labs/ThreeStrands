@@ -1151,6 +1151,7 @@ async fn find_availability(context: &ToolContext, arguments: Option<JsonObject>)
             drive_time_buffer_minutes: buffer,
         },
         max_per_day: None,
+        flexible_windows: false,
         in_person: input.in_person.unwrap_or(false),
         thread_id: None,
     };

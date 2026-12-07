@@ -1875,6 +1875,7 @@ pub(crate) async fn find_availability_with(
         total,
         request.max_per_day,
         request.in_person,
+        request.flexible_windows,
         &holds,
     )?;
     Ok(models::AvailabilityResult {
