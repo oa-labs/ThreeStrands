@@ -1,6 +1,6 @@
 import { CALENDAR_AVAILABILITY_CHANGED } from "./calendarAvailability";
 import { CalendarCheck, CalendarPlus, ChevronLeft, ChevronRight, CircleCheck, CircleAlert, RotateCcw } from "lucide-react";
-import { type ReactNode, useContext, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { type ReactNode, type SetStateAction, useContext, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { useStableValue } from "./useStableValue";
 import { availabilityKey, readAvailability, rememberAvailabilityView, sameAvailability, storeAvailability, type AvailabilityView } from "./availabilityCache";
 import { IN_PERSON_MEETING_TYPES, type AvailabilityCandidate, type AvailabilityPreferences, type AvailabilityResult, type CoworkerCalendars, type OfferedTimeHold, type ProposedTimeCheck, type ReleaseOfferedHoldsRequest, type ScheduleEvent } from "./domain";
@@ -17,6 +17,10 @@ import {
 } from "./scheduling";
 import { ICON_SIZE } from "./iconSizes";
 import { MoreActionsMenu, type MoreAction } from "./MoreActionsMenu";
+import {
+  adjustSchedulingSession, readSchedulingSession, selectInSchedulingSession, useSchedulingSession,
+  type SchedulingAdjustments, type SchedulingSession, type SchedulingSessionKey,
+} from "./schedulingSession";
 
 export type ScheduleSlot = Pick<AvailabilityCandidate, "start" | "end">;
 /** All-day and time-unspecified additions carry inclusive local `YYYY-MM-DD` days. */
@@ -99,6 +103,28 @@ function formatDay(date: string): string {
   return new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" }).format(new Date(year, month - 1, day));
 }
 
+/** One adjustment to a search: the session's when the card has one, otherwise the card's own. */
+function useAdjustment<K extends keyof SchedulingAdjustments>(
+  session: SchedulingSession | null,
+  sessionKey: SchedulingSessionKey | undefined,
+  field: K,
+  initial: SchedulingAdjustments[K],
+) {
+  const [local, setLocal] = useState(initial);
+  const value = session ? session.adjustments[field] : local;
+  const set = useCallback((update: SetStateAction<SchedulingAdjustments[K]>) => {
+    const current = sessionKey ? readSchedulingSession(sessionKey) : null;
+    if (!current || !sessionKey) {
+      setLocal(update);
+      return;
+    }
+    const previous = current.adjustments[field];
+    const next = typeof update === "function" ? (update as (value: SchedulingAdjustments[K]) => SchedulingAdjustments[K])(previous) : update;
+    adjustSchedulingSession(sessionKey, { [field]: next } as Partial<SchedulingAdjustments>);
+  }, [sessionKey, field]);
+  return [value, set] as const;
+}
+
 /** Whether a timed schedule event overlaps the slot. */
 function overlaps(event: ScheduleEvent, slot: ScheduleSlot): boolean {
   return !event.allDay && Date.parse(event.start) < Date.parse(slot.end) && Date.parse(event.end) > Date.parse(slot.start);
@@ -175,6 +201,7 @@ export function MeetingScheduler({
   onOpenCalendarSettings,
   onSearchChange,
   adjustInput,
+  onFindOtherTimes,
   coworkers: latestCoworkers,
   identity: latestIdentity,
   onOpenCalendarEvent,
@@ -185,6 +212,7 @@ export function MeetingScheduler({
   intoDraft = false,
   offerFormat,
   threadId,
+  sessionKey,
 }: {
   plan: SchedulePlan;
   preferences: AvailabilityPreferences;
@@ -201,6 +229,12 @@ export function MeetingScheduler({
   onSearchChange?(search: EffectiveSearch): void;
   /** Shown with the adjustment chips, for example a field to adjust with AI. */
   adjustInput?: ReactNode;
+  /**
+   * Sends "Find Other Times" and "Find New Times" to the shared scheduling
+   * session, instead of replacing the times here. Called with the shown time
+   * or instant, as an ISO string; without it the times change in place.
+   */
+  onFindOtherTimes?(fromDay: string): void;
   coworkers?: CoworkerCalendars;
   /** What the event is called and where, to recognize it already on the calendar. */
   identity?: EventIdentity;
@@ -219,6 +253,12 @@ export function MeetingScheduler({
    * as held, and the card shows and releases the times it holds.
    */
   threadId?: string;
+  /**
+   * The scheduling session the card shows. Its adjustments and ticked times
+   * live there, so they outlast the card; the caller passes the session's
+   * plan and remounts the card when its revision changes.
+   */
+  sessionKey?: SchedulingSessionKey;
 }) {
   // Searches computed from "now" differ on every render. A date-only
   // invitation names an explicit day and follows any change to that day.
@@ -233,14 +273,15 @@ export function MeetingScheduler({
   // A length nothing stated follows the availability profile in use, until the user picks one.
   const flexibleWindows = offerFormat?.flexibleWindows ?? false;
   const [checkingWindows, setCheckingWindows] = useState(false);
-  const [chosenLength, setChosenLength] = useState<number | null>(null);
+  const session = useSchedulingSession(sessionKey ?? null);
+  const [chosenLength, setChosenLength] = useAdjustment(session, sessionKey, "chosenLength", null);
   const durationMinutes = chosenLength ?? (plan.durationIsDefault ? preferences.defaultDurationMinutes : plan.durationMinutes);
   // "Find Other Times" replaces a conflicting exact time with a search.
-  const [override, setOverride] = useState<ScheduleQuery | null>(null);
+  const [override, setOverride] = useAdjustment(session, sessionKey, "override", null as ScheduleQuery | null);
   const baseQuery = override ?? plan.query;
   // Adjustments to a range search: part of the day, and ranges later or earlier.
-  const [bounds, setBounds] = useState<DayBounds>(plan.bounds ?? ANY_TIME);
-  const [shift, setShift] = useState(0);
+  const [bounds, setBounds] = useAdjustment(session, sessionKey, "bounds", (plan.bounds ?? ANY_TIME) as DayBounds);
+  const [shift, setShift] = useAdjustment(session, sessionKey, "shift", 0);
   // A shifted range is rebuilt on each render; effects follow the times it covers.
   const query = useStableValue(baseQuery?.kind === "range" && shift !== 0 ? shiftedRange(baseQuery, shift) : baseQuery, sameQuery);
   const [visibleCount, setVisibleCount] = useState(SUGGESTED_SLOT_COUNT);
@@ -300,7 +341,9 @@ export function MeetingScheduler({
   const inPerson = plan.meetingType ? IN_PERSON_MEETING_TYPES[plan.meetingType] : false;
   const run = useCallback(async (target: ScheduleQuery, isCurrent: () => boolean) => {
     // Shows a range's times, keeping the user's choices among them where they still apply.
-    const showRange = (result: AvailabilityResult, view: AvailabilityView | null, keepCurrent: boolean) => {
+    const showRange = (result: AvailabilityResult, cachedView: AvailabilityView | null, keepCurrent: boolean) => {
+      // The session's ticks outlast the cache, which only keeps them for a few minutes.
+      const view = (sessionKey ? readSchedulingSession(sessionKey)?.selection : null) ?? cachedView;
       // Times past the range are only for Show More; a range with none of its own shows the empty state.
       const inRange = result.candidates.some((candidate) => Date.parse(candidate.start) < Date.parse(target.end));
       const candidates = inRange ? spreadAcrossDays(result.candidates, timeZone, SUGGESTED_SLOT_COUNT, target.end) : [];
@@ -376,14 +419,21 @@ export function MeetingScheduler({
     } finally {
       if (isCurrent()) setCheckingWindows(false);
     }
-  }, [bounds, coworkers, identity, durationMinutes, flexibleWindows, inPerson, preferences, timeZone, threadId]);
+  }, [bounds, coworkers, identity, durationMinutes, flexibleWindows, inPerson, preferences, timeZone, threadId, sessionKey]);
 
   // The user's choices among the shown times outlast the card.
   useEffect(() => {
     if (state.phase === "range" && rangeKey.current) {
-      rememberAvailabilityView(rangeKey.current, { selected: [...selected], previewing, visibleCount });
+      const view = { selected: [...selected], previewing, visibleCount };
+      rememberAvailabilityView(rangeKey.current, view);
+      if (sessionKey) {
+        const kept = readSchedulingSession(sessionKey)?.selection;
+        if (!kept || kept.previewing !== view.previewing || kept.visibleCount !== view.visibleCount || kept.selected.join("|") !== view.selected.join("|")) {
+          selectInSchedulingSession(sessionKey, view);
+        }
+      }
     }
-  }, [state, selected, previewing, visibleCount]);
+  }, [state, selected, previewing, visibleCount, sessionKey]);
 
   // A newly checked exact time opens its day; collapsing is kept for that same time.
   const specificSlotKey = query?.kind === "specific" ? `${query.start}|${query.end}` : null;
@@ -482,7 +532,13 @@ export function MeetingScheduler({
     {holdError ? <p className="meeting-scheduler-note" role="alert">{holdError}</p> : null}
   </> : null;
 
+  // Other times go to the shared session when the caller owns one; otherwise
+  // they replace the times here, from that day forward.
   const findOtherTimes = (start: string) => {
+    if (onFindOtherTimes) {
+      onFindOtherTimes(start);
+      return;
+    }
     const day = new Date(start);
     day.setHours(0, 0, 0, 0);
     setOverride(lookaheadRange(new Date(Math.max(day.getTime(), Date.now()))));
@@ -562,7 +618,7 @@ export function MeetingScheduler({
     return <div className="meeting-scheduler" role="group" aria-label="Schedule">
       <p className="context-status">{announced ? "This event has already happened." : "That time has already passed."}</p>
       {announced ? null : <div className="meeting-scheduler-actions">
-        <button type="button" className="btn btn-sm" onClick={() => setOverride(lookaheadRange(new Date()))}>Find New Times</button>
+        <button type="button" className="btn btn-sm" onClick={() => findOtherTimes(new Date().toISOString())}>Find New Times</button>
       </div>}
     </div>;
   }

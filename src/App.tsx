@@ -117,13 +117,13 @@ import { ImageLightbox } from "./ImageLightbox";
 import { LabelManager } from "./LabelManager";
 import { conversationLabelGroups, formatLabelName, labelCapabilities } from "./labels";
 import { MeetingProposalDialog } from "./MeetingProposalDialog";
-import { FindTimesCard } from "./FindTimesCard";
 import { MessageCard } from "./MessageCard";
 import { OpenedCalendarDialog } from "./OpenedCalendarDialog";
 import { PanelResizeHandle, useInboxWidth } from "./PanelResizeHandle";
 import { messagesWithQueuedReplies, queuedMessage } from "./queuedReplies";
-import { AvailabilitySection } from "./RecipientSections";
-import { offersFindTimes, planChatAvailability, suggestedSearch } from "./scheduling";
+import { AvailabilitySection, focusAvailabilitySection } from "./RecipientSections";
+import { ensureMeetingSession, readSchedulingSession, seedFromChat, startSchedulingSession, threadSessionKey, useSchedulingSession } from "./schedulingSession";
+import { offersFindTimes, suggestedSearch } from "./scheduling";
 import { recordRecentSearch } from "./recentSearches";
 import { MailSearch } from "./MailSearch";
 import type { SavedSearch } from "./savedSearches";
@@ -134,7 +134,7 @@ import type { SettingsSection } from "./settingsPanelTypes";
 import { readSettingsSection, saveSettingsSection } from "./settingsNavigation";
 import { TaskEditorDialog } from "./TaskEditorDialog";
 import { TaskSidebar, type TaskWorkspaceSnapshot } from "./TaskSidebar";
-import { THREAD_ASSIST_ID, THREAD_SUGGESTIONS_ID, ThreadAssist } from "./ThreadAssist";
+import { conversationPeople, THREAD_ASSIST_ID, THREAD_SUGGESTIONS_ID, ThreadAssist } from "./ThreadAssist";
 import { latestInvitationMessage } from "./calendarInvitations";
 import { useInvitationEvent } from "./useInvitationEvent";
 import { InvitationDay } from "./InvitationDay";
@@ -622,6 +622,8 @@ export function App() {
   // The open conversation's account chooses which availability profile its cards use, unless one was chosen for it.
   const threadProfileKey = `thread:${visibleDetail?.thread.id ?? ""}`;
   const threadAvailability = availabilityFor(visibleDetail?.thread.accountId, chosenProfiles[threadProfileKey]);
+  // The open conversation's shared search; once there is one, Availability always shows it.
+  const threadSession = useSchedulingSession(visibleDetail ? threadSessionKey(visibleDetail.thread.id) : null);
   const intelligence = useThreadIntelligence({
     accounts, selected, visibleDetail, isThreadMailbox, autoReadDelaySeconds,
     availabilityPreferences, applyThreadSummary, aiProactive, aiSummaryAvailable,
@@ -1961,9 +1963,7 @@ export function App() {
                     invitationActions={message.id === invitationMessage?.id ? {
                       calendarConnected,
                       preferences: threadAvailability,
-                      ai: aiDraftAvailable,
-                      intoDraft: Boolean(composerBelongsToVisibleThread && correspondence.liveDraft),
-                      onReplyWithTimes: draftAvailabilityReply,
+                      threadId: visibleDetail.thread.id,
                       onOpenCalendarSettings: () => openSettingsAt("calendarAccounts"),
                     } : undefined}
                     index={index}
@@ -2172,7 +2172,7 @@ export function App() {
       {mailInView && !showSampleInbox && !scheduleShown && !composingApart ? (
         <ErrorBoundary area="the context panel" variant="side" resetKey={selectedId}>
         <ContextPanel
-          hasProposedTimes={Boolean(offeredTimes?.times.length || offeredTimesError)}
+          hasProposedTimes={Boolean(offeredTimes?.times.length || offeredTimesError || threadSession)}
           detail={visibleDetail}
           onboarding={gettingStartedInlineInContext ? renderGettingStartedPanel(threads.length > 0) : null}
           idle={inboxZero ? (
@@ -2200,11 +2200,13 @@ export function App() {
           onOpenContact={(id) => navigateFromSidebar(() => contactCardActions.onOpenContact(id))}
           onShowMessage={showMessage}
           onShowLink={showMessageLink}
-          availability={calendarConnected && visibleDetail && !invitationMessage ? (
+          availability={calendarConnected && visibleDetail && (!invitationMessage || threadSession) ? (
             // While reading, Find Times reads the conversation, and choosing times starts a reply.
             <AvailabilitySection
-              key={`${visibleDetail.thread.id}:${visibleDetail.thread.lastMessageAt}`}
+              // A new message offers Re-read rather than starting the conversation's search over.
+              key={visibleDetail.thread.id}
               threadId={visibleDetail.thread.id}
+              sessionKey={threadSessionKey(visibleDetail.thread.id)}
               compact
               offeredTimes={offeredTimes}
               offeredSender={(() => {
@@ -2225,10 +2227,8 @@ export function App() {
               offered={offersFindTimes({
                 replying: Boolean(composerBelongsToVisibleThread && correspondence.liveDraft),
                 suggestionsAvailable: aiActionAvailable,
-                requested: actionAnalysisRequested,
                 // A proactive brief on its way counts as reading, so Find Times doesn't show and then vanish.
                 loading: actionAnalysisLoading || proactivePending,
-                proposals: actionProposals,
               })}
               suggest={() => suggestedSearch(actionProposals, new Date(), threadAvailability.defaultDurationMinutes)}
               onInsertTimes={(candidates) => draftAvailabilityReply(candidates, offeredTimes?.sourceMessageId)}
@@ -2287,6 +2287,16 @@ export function App() {
                   },
                   actionProposalSource ? { from: actionProposalSource, proposal } : null,
                 ),
+                onFindTimes: (proposal) => {
+                  if (!visibleDetail) return;
+                  ensureMeetingSession(
+                    threadSessionKey(visibleDetail.thread.id),
+                    proposal,
+                    { title: proposal.title, location: proposal.location, sourceMessageId: proposal.evidence.sourceMessageId, people: conversationPeople(visibleDetail.messages, accounts.map((account) => account.email)) },
+                    new Date(),
+                    threadAvailability.defaultDurationMinutes,
+                  );
+                },
               }}
               loading={actionAnalysisLoading}
               upcoming={proactivePending}
@@ -2319,16 +2329,23 @@ export function App() {
               onShowSuggestions={() => (document.getElementById(THREAD_SUGGESTIONS_ID) ?? document.getElementById(THREAD_ASSIST_ID))?.scrollIntoView?.({ block: "nearest" })}
               onOpenCalendarEvent={(event) => openCalendarView(eventDate(event), event)}
               onOpenSettings={() => openSettingsAt("ai")}
-              renderAvailability={(availability) => (
-                <FindTimesCard
-                  key={[availability.rangeStart, availability.rangeEnd, availability.durationMinutes, availability.weekdays.join(","), availability.dayStart, availability.dayEnd].join("|")}
-                  plan={planChatAvailability(availability, new Date(), threadAvailability.defaultDurationMinutes)}
-                  {...meetingScheduling}
-                  // A follow-up question adjusts these times; the chat box is already the place to type.
-                  ai={null}
-                  onAddToCalendar={(slot) => addMeetingToCalendar(slot, { title: visibleDetail.thread.subject, participants: [], excerpt: null }, null)}
-                />
-              )}
+              renderAvailability={(availability, entryId) => {
+                const handleShow = () => {
+                  const key = threadSessionKey(visibleDetail.thread.id);
+                  const current = readSchedulingSession(key);
+                  const alreadyShown = current?.source.kind === "chat" && current.source.entryId === entryId;
+                  if (!alreadyShown) {
+                    startSchedulingSession(key, seedFromChat(availability, entryId, new Date(), threadAvailability.defaultDurationMinutes));
+                  }
+                  focusAvailabilitySection();
+                };
+                return (
+                  <div className="thread-chat-availability-note">
+                    <p className="context-status">Times for this question are shown in <strong>Availability</strong> above.</p>
+                    <button type="button" className="btn-link context-link-button" onClick={handleShow}>Show in Availability</button>
+                  </div>
+                );
+              }}
             />
           ) : null}
           related={(person, meetingPeople) => visibleDetail ? <>

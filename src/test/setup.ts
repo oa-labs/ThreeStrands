@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, configure } from "@testing-library/react";
 import { afterEach } from "vitest";
 import { clearAvailabilityCache } from "../availabilityCache";
+import { clearSchedulingSessions } from "../schedulingSession";
 
 // The full App mounts lazily and does a lot on first render; on a busy CI
 // runner its first screen can take longer than Testing Library's 1 s default
@@ -16,6 +17,8 @@ afterEach(() => {
   cleanup();
   // Found times are kept between cards; each test finds its own.
   clearAvailabilityCache();
+  // Scheduling sessions last until the app quits; each test starts its own.
+  clearSchedulingSessions();
   // The app persists view, selection and layout choices; none may carry into
   // the next test, whatever order the tests run in.
   sessionStorage.clear();

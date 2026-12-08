@@ -4,6 +4,8 @@ import { CalendarAttachmentGroup } from "./CalendarAttachment";
 import { mailClient } from "./data/client";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import type { AvailabilityPreferences, CalendarEventPreview, Message, ScheduleEvent } from "./domain";
+import { clearSchedulingSessions, readSchedulingSession, threadSessionKey } from "./schedulingSession";
+import { AVAILABILITY_SECTION_ID } from "./RecipientSections";
 
 const invitation: CalendarEventPreview = {
   uid: "building-tours@example.com", title: "Building Tours", start: "2030-01-08T18:00:00Z", end: "2030-01-08T20:00:00Z",
@@ -22,22 +24,23 @@ const preferences: AvailabilityPreferences = {
   timeZone: "America/New_York", workingWindows: [], defaultDurationMinutes: 30, slotIncrementMinutes: 30, driveTimeBufferMinutes: 0,
 };
 function props() {
-  return { message, calendarConnected: true, preferences, ai: false, intoDraft: false, onReplyWithTimes: vi.fn(), onOpenCalendarSettings: vi.fn() };
+  return { message, calendarConnected: true, preferences, threadId: message.threadId, onOpenCalendarSettings: vi.fn() };
 }
 
 function InvitationCard({ message, ...invitationActions }: ReturnType<typeof props>) {
-  return <CalendarAttachmentGroup messageId={message.id} attachments={message.attachments} invitationActions={invitationActions} onError={vi.fn()} />;
+  return <CalendarAttachmentGroup messageId={message.id} threadId={message.threadId} attachments={message.attachments} invitationActions={invitationActions} onError={vi.fn()} />;
 }
 
 describe("invitation card responses", () => {
   beforeEach(() => {
     clearScheduleCache();
+    clearSchedulingSessions();
     vi.spyOn(mailClient, "previewCalendarAttachment").mockResolvedValue({ events: [invitation], truncated: false });
     vi.spyOn(mailClient, "findCalendarInvitation").mockResolvedValue(event);
     vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [event], errors: [] });
     vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { vi.restoreAllMocks(); clearSchedulingSessions(); document.body.innerHTML = ""; });
 
   it.each(["needsAction", null, undefined] as const)("shows a quiet unanswered status for %s", async (responseStatus) => {
     vi.mocked(mailClient.findCalendarInvitation).mockResolvedValue({ ...event, responseStatus });
@@ -177,19 +180,26 @@ describe("invitation card responses", () => {
     expect(screen.queryByText(/Conflicts with/)).not.toBeInTheDocument();
   });
 
-  it("uses the invitation's duration to find alternatives and passes its source to the reply draft", async () => {
-    // Inside the coming week that is searched.
-    const soon = Math.floor(Date.now() / 1000) * 1000 + 86_400_000;
-    const candidate = { start: new Date(soon).toISOString(), end: new Date(soon + 2 * 3_600_000).toISOString(), status: "verified" as const };
-    vi.mocked(mailClient.findAvailability).mockResolvedValue({ candidates: [candidate], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
-    const callbacks = props();
-    render(<InvitationCard {...callbacks} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Suggest a different time" }));
-    const draft = await screen.findByRole("button", { name: "Draft Reply With 1 Time" });
-    expect(mailClient.findAvailability).toHaveBeenCalledWith(expect.objectContaining({ preferences: expect.objectContaining({ defaultDurationMinutes: 120 }) }));
-    fireEvent.click(draft);
-    expect(callbacks.onReplyWithTimes).toHaveBeenCalledWith([candidate], message.id);
-    expect(screen.queryByRole("button", { name: "Add to Calendar" })).not.toBeInTheDocument();
+  it("starts a session for the conversation and focuses the Availability section when Suggest a different time is pressed", async () => {
+    const target = document.createElement("section");
+    target.id = AVAILABILITY_SECTION_ID;
+    target.innerHTML = '<input type="checkbox" disabled aria-label="past"><input type="checkbox" aria-label="first open">';
+    document.body.append(target);
+    try {
+      const callbacks = props();
+      render(<InvitationCard {...callbacks} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Suggest a different time" }));
+      // The session is started with the invitation's duration (120 minutes in this fixture).
+      const session = readSchedulingSession(threadSessionKey(message.threadId));
+      expect(session).not.toBeNull();
+      expect(session?.source).toEqual({ kind: "invitation" });
+      expect(session?.plan.durationMinutes).toBe(120);
+      expect(session?.plan.query?.kind).toBe("range");
+      // The inline FindTimesCard is gone; the times live in the Availability section.
+      expect(screen.queryByRole("button", { name: /Draft Reply With/ })).not.toBeInTheDocument();
+      // Focus waits a frame, since the section only appears once the session exists.
+      await waitFor(() => expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus());
+    } finally { target.remove(); }
   });
 
   it("shows a recoverable calendar lookup failure without add or response actions", async () => {

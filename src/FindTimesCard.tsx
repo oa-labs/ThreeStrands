@@ -14,6 +14,7 @@ import { ICON_SIZE } from "./iconSizes";
 import type { MoreAction } from "./MoreActionsMenu";
 import { MeetingScheduler, type CalendarAddition, type EffectiveSearch, type ScheduleSlot } from "./MeetingScheduler";
 import { FIND_TIMES_INSTRUCTION_MAX_CHARS, lookaheadRange, planTimeSearch, type SchedulePlan } from "./scheduling";
+import { replaceSchedulingSearch, useOfferFormat, useSchedulingSession, type SchedulingSessionKey, type SchedulingSource } from "./schedulingSession";
 
 /** What Find Times shares with the AI provider: a conversation, a draft, or both. Never the calendar. */
 export type FindTimesContext = {
@@ -43,15 +44,18 @@ export function askFindTimes(
 /**
  * Open times for a plan, with the chips to adjust them and, when Find Times
  * AI is on, a field to adjust them in words. An adjustment replaces the plan
- * and its reason; the card's caller keeps its own plan unchanged.
+ * and its reason; the card's caller keeps its own plan unchanged. Given a
+ * scheduling session, the card shows the session's search instead, and an
+ * adjustment replaces the session's search so every place showing it follows.
  */
 export function FindTimesCard({
   requestOwner, plan, reason = null, reasonAction = null, preferences, calendarConnected, ai, intoDraft, flexibleOffers,
   onAddToCalendar, onReplyWithTimes, onAcceptTime, onConfirmTime, onOpenCalendarSettings, identity, onOpenCalendarEvent,
-  onMatchChange, matchedActions, moreActions, extraActions, coworkers, sender, threadId,
+  onMatchChange, matchedActions, moreActions, extraActions, coworkers, sender, threadId, sessionKey, onFindOtherTimes,
 }: {
   requestOwner?: string | null;
-  plan: SchedulePlan;
+  /** The search to show; a session's own search takes its place. */
+  plan?: SchedulePlan;
   /** Why these days were chosen, shown above the times. */
   reason?: string | null;
   /** Shown at the end of the reason, such as a way to read the conversation again. */
@@ -82,15 +86,31 @@ export function FindTimesCard({
   extraActions?: ReactNode;
   /** The conversation the times are for; see MeetingScheduler. */
   threadId?: string;
+  /** The scheduling session whose search the card shows and adjusts. */
+  sessionKey?: SchedulingSessionKey;
+  /**
+   * Sends "Find Other Times" and "Find New Times" to the shared scheduling
+   * session, instead of replacing the times here; see MeetingScheduler.
+   */
+  onFindOtherTimes?(fromDay: string): void;
 }) {
+  const session = useSchedulingSession(sessionKey ?? null);
   const [adjusted, setAdjusted] = useState<{ key: number; plan: SchedulePlan; reason: string } | null>(null);
-  const [flexibleWindows, setFlexibleWindows] = useState(true);
+  // The user's last choice of format, in every card.
+  const [offerFormat, setOfferFormat] = useOfferFormat();
+  const flexibleWindows = offerFormat === "windows";
   const [instruction, setInstruction] = useState("");
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
   // The search on screen, including chip adjustments, sent back with the user's words.
   const shown = useRef<EffectiveSearch | null>(null);
-  const shownReason = adjusted?.reason ?? reason;
+  const shownReason = session ? session.reason : adjusted?.reason ?? reason;
+  const basePlan = session ? session.plan : adjusted?.plan ?? plan;
+  // A new search replaces the session's when there is one, so every card showing it follows.
+  const replaceSearch = (next: SchedulePlan, nextReason: string, source: SchedulingSource) => {
+    if (session && sessionKey) replaceSchedulingSearch(sessionKey, { plan: next, reason: nextReason, source });
+    else setAdjusted((previous) => ({ key: (previous?.key ?? 0) + 1, plan: next, reason: nextReason }));
+  };
 
   const adjust = async () => {
     const text = instruction.trim();
@@ -105,12 +125,12 @@ export function FindTimesCard({
           rangeStart: current.query.start,
           rangeEnd: current.query.end,
           durationMinutes: current.durationMinutes,
-          meetingType: (adjusted?.plan ?? plan).meetingType ?? null,
+          meetingType: basePlan?.meetingType ?? null,
           ...current.bounds,
           reason: shownReason ?? "The days shown.",
         },
       });
-      setAdjusted((previous) => ({ key: (previous?.key ?? 0) + 1, plan: planTimeSearch(result, new Date(), preferences.defaultDurationMinutes), reason: result.reason }));
+      replaceSearch(planTimeSearch(result, new Date(), preferences.defaultDurationMinutes), result.reason, { kind: "findTimes" });
       setInstruction("");
     } catch (reason) {
       setError(errorMessage(reason));
@@ -136,37 +156,40 @@ export function FindTimesCard({
     {error ? <p className="context-status" role="alert">{error}</p> : null}
   </> : null;
 
-  const effectivePlan = adjusted?.plan ?? plan;
+  const effectivePlan = basePlan;
+  if (!effectivePlan) return null;
   if (effectivePlan.proposedTimes?.length) return <>
     {shownReason || reasonAction ? <p className="find-times-reason">{shownReason}{shownReason && reasonAction ? " " : null}{reasonAction}</p> : null}
     <ProposedTimesCard times={effectivePlan.proposedTimes} preferences={preferences} sender={sender} calendarConnected={calendarConnected}
       intoDraft={intoDraft} onReplyWithTimes={onReplyWithTimes} onAcceptTime={onAcceptTime} onOpenCalendarSettings={onOpenCalendarSettings}
-      onFindOtherTimes={() => setAdjusted((previous) => ({ key: (previous?.key ?? 0) + 1,
-        plan: { query: lookaheadRange(new Date()), meetingType: effectivePlan.meetingType, durationMinutes: effectivePlan.durationMinutes, durationIsDefault: effectivePlan.durationIsDefault, timeZoneAssumed: false },
-        reason: "Finding other times in your usual hours." }))} />
+      onFindOtherTimes={() => replaceSearch(
+        { query: lookaheadRange(new Date()), meetingType: effectivePlan.meetingType, durationMinutes: effectivePlan.durationMinutes, durationIsDefault: effectivePlan.durationIsDefault, timeZoneAssumed: false },
+        "Finding other times in your usual hours.", { kind: "comingWeek" })} />
   </>;
 
   return <>
     {shownReason || reasonAction ? <p className="find-times-reason">{shownReason}{shownReason && reasonAction ? " " : null}{reasonAction}</p> : null}
     <MeetingScheduler
-      key={adjusted?.key ?? 0}
-      plan={adjusted?.plan ?? plan}
+      key={session ? `session-${session.revision}` : adjusted?.key ?? 0}
+      plan={effectivePlan}
       preferences={preferences}
       calendarConnected={calendarConnected}
       intoDraft={intoDraft}
-      offerFormat={flexibleOffers ? { flexibleWindows, onChange: setFlexibleWindows } : undefined}
+      offerFormat={flexibleOffers ? { flexibleWindows, onChange: (windows) => setOfferFormat(windows ? "windows" : "times") } : undefined}
       coworkers={coworkers}
       onAddToCalendar={onAddToCalendar}
       onReplyWithTimes={onReplyWithTimes}
       onConfirmTime={onConfirmTime}
       onOpenCalendarSettings={onOpenCalendarSettings}
-      identity={identity}
+      identity={identity ?? session?.meeting?.identity}
       onOpenCalendarEvent={onOpenCalendarEvent}
       onMatchChange={onMatchChange}
       matchedActions={matchedActions}
       moreActions={moreActions}
       extraActions={extraActions}
       threadId={threadId}
+      sessionKey={session ? sessionKey : undefined}
+      onFindOtherTimes={onFindOtherTimes}
       onSearchChange={(effective) => { shown.current = effective; }}
       adjustInput={adjustInput}
     />

@@ -5,6 +5,7 @@ import type { Account, AvailabilityCandidate, ContactGroupRecipients, Availabili
 import { composeChecks, draftRecipients, knownAddressMap, type ComposeCheck, type KnownCorrespondents } from "./composeChecks";
 import { ContactFilesSection, ContextSection, RecentEmailsSection } from "./ContextSections";
 import { AvailabilitySection, PersonSummary } from "./RecipientSections";
+import { draftSessionKey, threadSessionKey } from "./schedulingSession";
 import { isColleagueAddress, KNOWN_ADDRESS_LIMIT } from "./contactContext";
 import { ThreadTasks } from "./ThreadTasks";
 import { ContactMeetings } from "./ContactMeetings";
@@ -221,6 +222,8 @@ export function ComposeContext({
       )}
       {calendarConnected ? (
         <AvailabilitySection
+          // A reply shares its conversation's search; a new message has its own.
+          sessionKey={draft.threadId ? threadSessionKey(draft.threadId) : draftSessionKey(draft.id)}
           preferences={preferences}
           ai={findTimesAi}
           draft={draft}

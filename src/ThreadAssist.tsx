@@ -8,7 +8,8 @@ import type { ActionProposal, AvailabilityCandidate, AvailabilityPreferences, Me
 import type { CalendarAddition, ScheduleSlot } from "./MeetingScheduler";
 import { FindTimesCard } from "./FindTimesCard";
 import { MoreActionsMenu } from "./MoreActionsMenu";
-import { planMeeting } from "./scheduling";
+import { lookaheadRange, meetingProposalKey, planMeeting } from "./scheduling";
+import { seedFromMeeting, startSchedulingSession, threadSessionKey } from "./schedulingSession";
 import { safeWebUrl } from "./calendarTime";
 import { meetingBookingUrl } from "./meetingBooking";
 import { EventLocation } from "./EventLocation";
@@ -18,7 +19,7 @@ import { isSummaryStale } from "./threadPresentation";
 import { ICON_SIZE } from "./iconSizes";
 import { ContextSectionHeader, useRememberedCollapse } from "./ContextSections";
 import { latestInvitationMessage, withoutInvitationMeetings } from "./calendarInvitations";
-import { AVAILABILITY_SECTION_ID } from "./RecipientSections";
+import { focusAvailabilitySection } from "./RecipientSections";
 import { formatDue } from "./taskViews";
 
 export const THREAD_ASSIST_ID = "thread-assist";
@@ -81,6 +82,12 @@ export type ThreadAssistProps = {
     onReplyWithTimes(slots: AvailabilityCandidate[]): void;
     onConfirmTime(slot: ScheduleSlot): void;
     onOpenCalendarSettings(): void;
+    /**
+     * Starts the conversation's shared scheduling session for a meeting still
+     * to be arranged over a range; the Availability card shows its times.
+     * The app owns the session, so this card only asks and focuses.
+     */
+    onFindTimes?(proposal: MeetingProposal): void;
     /** Opens the calendar event a suggestion is already on the calendar as. */
     onOpenCalendarEvent?(event: ScheduleEvent): void;
     /**
@@ -314,6 +321,12 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
   const dismiss = <button type="button" className="btn btn-sm" onClick={() => suggestions.onDiscard(index)}>Dismiss</button>;
   const where = proposal.type === "meeting" ? meetingPlace(proposal.location, matchedEvent?.conferenceUrl) : null;
   const people = proposal.type === "meeting" ? participantsText(proposal.participants, ownEmails, ownNames) : "";
+  const meeting = proposal.type === "meeting" ? proposal : null;
+  const meetingIdentity = meeting ? { title: meeting.title, location: meeting.location, sourceMessageId: meeting.evidence.sourceMessageId, people: conversation } : undefined;
+  const suggestionPlan = meeting ? planMeeting(meeting, new Date(), scheduling.preferences.defaultDurationMinutes) : null;
+  // A meeting still to be arranged over a range searches in Availability,
+  // not here; checked times (exact, announced, dated, undated) stay.
+  const isRangeMeeting = Boolean(meeting && meeting.intent === "schedule" && suggestionPlan?.query?.kind === "range" && !scheduling.offeredTimesShown);
   // The email's own words, quoted so they read as what was asked rather than as a description.
   // Punctuation-only AI placeholders carry no timing; keep the evidence under its generic label.
   const quote = proposal.type === "meeting" && !matched && /[\p{L}\p{N}]/u.test(proposal.rawTimeLanguage) ? proposal.rawTimeLanguage : null;
@@ -324,13 +337,28 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
     </summary>
     <blockquote>{proposal.evidence.excerpt}</blockquote>{source ? <small>{source}</small> : null}
   </details>;
-  // Brings the offered times into view and puts focus on the first one that can be chosen.
-  const showOfferedTimes = () => {
-    const section = document.getElementById(AVAILABILITY_SECTION_ID);
-    section?.scrollIntoView?.({ block: "nearest" });
-    const first = section?.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)') ?? section?.querySelector<HTMLElement>("select, button");
-    first?.focus();
+  // Brings the shared times into view and puts focus on the first one that can be chosen.
+  const showOfferedTimes = focusAvailabilitySection;
+  // The app starts this meeting's session in Availability (unless it is
+  // already showing); this card brings that card into view.
+  const findTimes = () => {
+    if (meeting) scheduling.onFindTimes?.(meeting);
+    showOfferedTimes();
   };
+  // Other times for a checked meeting search from that day forward in the
+  // shared session, keeping the meeting's length, instead of in place.
+  const threadId = scheduling.threadId;
+  const onFindOtherTimes = meeting && meetingIdentity && threadId ? (fromDay: string) => {
+    const seed = seedFromMeeting(meeting, meetingProposalKey(meeting), meetingIdentity, new Date(), scheduling.preferences.defaultDurationMinutes);
+    const day = new Date(fromDay);
+    day.setHours(0, 0, 0, 0);
+    startSchedulingSession(threadSessionKey(threadId), {
+      ...seed,
+      plan: { ...seed.plan, query: lookaheadRange(new Date(Math.max(day.getTime(), Date.now()))) },
+      reason: "Other times for this meeting in your usual hours.",
+    });
+    showOfferedTimes();
+  } : undefined;
   // Not an AI request: the reminder is reviewed like any other suggested task.
   // A less common choice than offering times, so it waits in the ⋯ menu with Edit and Dismiss.
   const remind = proposal.type === "meeting" && proposal.intent === "schedule"
@@ -370,7 +398,11 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
       <button type="button" className="btn btn-sm" aria-expanded={offerOwnTimes} aria-controls={schedulerId} onClick={() => setOfferOwnTimes((shown) => !shown)}>Offer my own times</button>
     </div> : null}
     {proposal.type === "meeting" ? <div id={schedulerId} hidden={Boolean(bookingUrl) && !offerOwnTimes}>
-    {proposal.type === "meeting" && proposal.intent === "schedule" && scheduling.offeredTimesShown ? <div className="meeting-scheduler" role="group" aria-label="Schedule">
+    {isRangeMeeting ? <div className="meeting-scheduler" role="group" aria-label="Schedule">
+      <div className="meeting-scheduler-actions">
+        <button type="button" className="btn btn-sm btn-primary" onClick={findTimes}>Find Times</button>
+      </div>
+    </div> : proposal.type === "meeting" && proposal.intent === "schedule" && scheduling.offeredTimesShown ? <div className="meeting-scheduler" role="group" aria-label="Schedule">
       <p className="context-status">The email offers times for this meeting.</p>
       <div className="meeting-scheduler-actions">
         <button type="button" className="btn btn-sm btn-primary" onClick={showOfferedTimes}>Choose a Time in Availability</button>
@@ -386,10 +418,11 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
       onReplyWithTimes={scheduling.onReplyWithTimes}
       onConfirmTime={scheduling.onConfirmTime}
       onOpenCalendarSettings={scheduling.onOpenCalendarSettings}
-      identity={{ title: proposal.title, location: proposal.location, sourceMessageId: proposal.evidence.sourceMessageId, people: conversation }}
+      identity={meetingIdentity}
       onOpenCalendarEvent={scheduling.onOpenCalendarEvent}
       onMatchChange={setMatchedEvent}
       threadId={scheduling.threadId}
+      onFindOtherTimes={onFindOtherTimes}
       matchedActions={dismiss}
       moreActions={[{ label: "Edit", onSelect: edit }]}
     /> : null}

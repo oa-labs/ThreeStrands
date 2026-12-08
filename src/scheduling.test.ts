@@ -137,6 +137,8 @@ describe("reusing a meeting suggestion's search", () => {
     expect(found).toEqual({
       plan: { query: { kind: "range", start: "2026-10-05T04:00:00.000Z", end: "2026-10-12T04:00:00.000Z" }, durationMinutes: 45, timeZoneAssumed: false },
       reason: "From the suggested meeting: “next week”.",
+      // The same key the suggestion's own Find Times starts its session with.
+      proposalKey: JSON.stringify(["m1", "Kickoff", "2026-10-05T04:00:00Z", "2026-10-12T04:00:00Z"]),
     });
     expect(suggestedSearch([meeting({ ...nextWeek, rawTimeLanguage: "  " })], now, 30)?.reason).toBe("From the suggested meeting.");
   });
@@ -293,40 +295,18 @@ describe("adjusting open-time searches", () => {
 });
 
 describe("offering Find Times while reading", () => {
-  const task = {
-    type: "task" as const, kind: "action" as const, title: "Send deck", notes: null, dueKind: "none" as const, dueValue: null,
-    timeZone: null, repeatIntervalDays: null, confidence: 0.9, evidence: { sourceMessageId: "m1", excerpt: "deck" },
-  };
-  const read = { replying: false, suggestionsAvailable: true, requested: true, loading: false };
+  const read = { replying: false, suggestionsAvailable: true, loading: false };
 
-  it("offers it until suggestions have run, and whenever they can't", () => {
-    expect(offersFindTimes({ ...read, requested: false, proposals: [] })).toBe(true);
-    expect(offersFindTimes({ ...read, suggestionsAvailable: false, proposals: [] })).toBe(true);
+  it("is offered when replying or when suggestions can't run, otherwise it stays offered (contract change: meeting proposals no longer hide it)", () => {
+    expect(offersFindTimes({ ...read, replying: true })).toBe(true);
+    expect(offersFindTimes({ ...read, suggestionsAvailable: false })).toBe(true);
+    // Contract change: before, a meeting still to be arranged hid Find Times because its card already offered times.
+    expect(offersFindTimes({ ...read })).toBe(true);
   });
 
-  it("keeps it for tasks once suggestions ran, but not beside a meeting card that already offers times", () => {
-    expect(offersFindTimes({ ...read, proposals: [] })).toBe(false);
-    expect(offersFindTimes({ ...read, proposals: [task] })).toBe(true);
-    expect(offersFindTimes({ ...read, proposals: [meeting({ intent: "attend" })] })).toBe(false);
-    expect(offersFindTimes({ ...read, proposals: [task, meeting({ intent: "attend" })] })).toBe(true);
-    expect(offersFindTimes({ ...read, proposals: [meeting()] })).toBe(false);
-    expect(offersFindTimes({ ...read, proposals: [task, meeting()] })).toBe(false);
-  });
-
-  it("offers it when an availability request is classified only as a reply task", () => {
-    const availabilityTask = {
-      ...task,
-      title: "Reply to Dennis Reilly with your availability for the CRT Zoom meeting",
-      evidence: { sourceMessageId: "m1", excerpt: "Please let me know when you are available." },
-    };
-    expect(offersFindTimes({ ...read, proposals: [availabilityTask] })).toBe(true);
-    // The title may be localized or phrased differently; no keyword matching is needed.
-    expect(offersFindTimes({ ...read, proposals: [{ ...availabilityTask, title: "Respond with times that work" }] })).toBe(true);
-  });
-
-  it("holds it back while suggestions are read, and always offers it in a reply", () => {
-    expect(offersFindTimes({ ...read, requested: false, loading: true, proposals: [] })).toBe(false);
-    expect(offersFindTimes({ ...read, replying: true, proposals: [] })).toBe(true);
-    expect(offersFindTimes({ ...read, replying: true, loading: true, proposals: [] })).toBe(true);
+  it("holds it back while suggestions are read (no-flash guard), unless replying", () => {
+    expect(offersFindTimes({ ...read, loading: true })).toBe(false);
+    expect(offersFindTimes({ ...read, replying: true, loading: true })).toBe(true);
+    expect(offersFindTimes({ ...read, suggestionsAvailable: false, loading: true })).toBe(true);
   });
 });
