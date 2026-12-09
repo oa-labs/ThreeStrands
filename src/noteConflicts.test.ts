@@ -10,16 +10,17 @@ const conflict = (field: string, values: [string, unknown][], entityId = "n1", e
 });
 
 describe("note conflicts", () => {
-  it("groups the fields a note version shows by note", () => {
+  it("groups conflicts that can be resolved in the note panes", () => {
     const grouped = noteConflictsById([
       conflict("body", [["a", "x"], ["b", "y"]]),
       conflict("title", [["a", "Plan"], ["b", "Plans"]]),
       conflict("body", [["a", "x"], ["b", "y"]], "n2"),
+      conflict("starred", [["a", true], ["b", false]]),
       conflict("createdAt", [["a", "1"], ["b", "2"]]),
       conflict("title", [["a", "x"], ["b", "y"]], "t1", "task"),
     ]);
     expect([...grouped.keys()]).toEqual(["n1", "n2"]);
-    expect(grouped.get("n1")!.map((item) => item.field)).toEqual(["body", "title"]);
+    expect(grouped.get("n1")!.map((item) => item.field)).toEqual(["body", "title", "starred"]);
   });
 
   it("builds each other device's version from its values and the shown ones", () => {

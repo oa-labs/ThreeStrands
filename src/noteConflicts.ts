@@ -26,12 +26,11 @@ const fromDevice = (conflict: FrontierConflict, deviceId: string) => [...conflic
 
 const isNoteField = (field: string): field is NoteField => (NOTE_FIELDS as readonly string[]).includes(field);
 
-/** Field conflicts on notes, grouped by note id. Conflicts on fields a note
- * version doesn't show are left to Settings. */
+/** Conflicts that the note panes can resolve, grouped by note id. */
 export function noteConflictsById(conflicts: FrontierConflict[]): Map<string, FrontierConflict[]> {
   const byNote = new Map<string, FrontierConflict[]>();
   for (const conflict of conflicts) {
-    if (conflict.entityType !== "note" || !isNoteField(conflict.field)) continue;
+    if (conflict.entityType !== "note" || !(isNoteField(conflict.field) || conflict.field === "starred")) continue;
     byNote.set(conflict.entityId, [...(byNote.get(conflict.entityId) ?? []), conflict]);
   }
   return byNote;

@@ -31,6 +31,7 @@ import { notePublishingClient, type PublishingPreview } from "./notePublishingCl
 import { NoteCleanupDialog } from "./NoteCleanupDialog";
 import { NewNoteDialog } from "./NewNoteDialog";
 import { NoteConflictBanner } from "./NoteConflictBanner";
+import { NoteStarConflict } from "./NoteStarConflict";
 import { noteConflictsById } from "./noteConflicts";
 import { noteTargetKey, parseNoteTargetKey, readLastNoteTarget, todayTarget, writeLastNoteTarget, type NoteTarget } from "./noteDrafts";
 import { readNotesSearchState, writeNotesSearchState, type NotesListView } from "./noteSearchState";
@@ -236,12 +237,16 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const loadTrash = useCallback(() => {
     return mailClient.listTrashedNotes(TRASH_LIMIT).then((notes) => { setTrashed(notes); setListError(null); return true; }, (reason) => { setListError(errorMessage(reason)); return false; });
   }, []);
+  const conflictLoadVersion = useRef(0);
   const loadConflicts = useCallback(() => {
+    const version = ++conflictLoadVersion.current;
     return replicatedSyncConflicts().then((found) => {
       const byNote = noteConflictsById(found);
-      setConflicts(byNote);
-      // Device names are only needed to describe a conflict.
-      if (byNote.size) void replicatedSyncDeviceRoster().then(setRoster, logBackgroundFailure("Sync device names"));
+      if (version === conflictLoadVersion.current) {
+        setConflicts(byNote);
+        if (byNote.size) void replicatedSyncDeviceRoster().then(setRoster, logBackgroundFailure("Sync device names"));
+      }
+      return byNote;
     }, logBackgroundFailure("Note conflicts"));
   }, []);
   const showSaved = useCallback((note: Note) => {
@@ -382,6 +387,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const excludeAiHintId = useId();
   const inTrash = Boolean(editor.note?.trashed);
   const noteConflicts = editor.note ? conflicts.get(editor.note.id) ?? [] : [];
+  const starConflict = noteConflicts.find(({ field }) => field === "starred");
+  const versionConflicts = noteConflicts.filter(({ field }) => field !== "starred");
 
   const list: Row[] = hits
     ? hits.map((hit) => ({ key: hit.id, target: summaryTarget(hit), title: noteLabel(hit), detail: <NoteMatchSnippet text={hit.matchSnippet} />, trashed: hit.trashed, starred: hit.starred }))
@@ -440,7 +447,14 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   });
   const toggleStar = (id: string) => act(async () => {
     // The native mutation changes only the star, so unfinished titles and text stay put.
-    await mailClient.setNoteStarred(id, !starredIds.has(id));
+    try {
+      await mailClient.setNoteStarred(id, !starredIds.has(id));
+    } catch (reason) {
+      const current = await loadConflicts();
+      if (!current || !current.get(id)?.some(({ field }) => field === "starred")) throw reason;
+      if (openNoteId.current !== id) throw new Error("Open the note to choose whether to keep it starred.", { cause: reason });
+      return;
+    }
     setSearchRevision((value) => value + 1);
     await Promise.all([loadStarred(), loadRecent()]);
   });
@@ -554,7 +568,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
 
   const stale = editor.saveState.kind === "stale" ? editor.saveState : null;
   const daily = target.kind === "daily";
-  const readOnly = Boolean(stale) || editor.loading || inTrash || noteConflicts.length > 0;
+  const readOnly = Boolean(stale) || editor.loading || inTrash || versionConflicts.length > 0;
   const preparationVisible = Boolean(preparing?.noteId === selectedKey && !inTrash && renderMeetingPreparation && railVisible);
   useLayoutEffect(() => {
     onPreparationVisibilityChange?.(preparationVisible);
@@ -595,7 +609,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     "notes.previous": () => moveSelection(-1),
     "notes.new": () => setCreating(true),
     "notes.search": openSearch,
-    "notes.star": () => { if (editor.note && !inTrash && !readOnly) void toggleStar(editor.note.id); },
+    "notes.star": () => { if (editor.note && !inTrash && !readOnly && !starConflict) void toggleStar(editor.note.id); },
     ...(canCycleViews ? { "notes.nextView": () => cycleList(1), "notes.previousView": () => cycleList(-1) } : {}),
     "notes.trash": () => void moveToTrash(),
     "notes.link": () => { if (!readOnly) setLinkPicker(true); },
@@ -723,7 +737,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
             </button>
             {!row.trashed ? <button type="button" data-mailbox-tab-shortcut className={`btn-icon btn-icon-sm notes-list-star${starredIds.has(row.key) ? " starred" : ""}`}
               aria-label={starredIds.has(row.key) ? "Unstar" : "Star"} title={`${starredIds.has(row.key) ? "Unstar" : "Star"} ${row.title}`} aria-pressed={starredIds.has(row.key)}
-              disabled={busy || (row.key === todayKey && !recent.some((note) => note.id === row.key))}
+              disabled={busy || conflicts.get(row.key)?.some(({ field }) => field === "starred") || (row.key === todayKey && !recent.some((note) => note.id === row.key))}
               onClick={() => void toggleStar(row.key)}><Star size={ICON_SIZE.sm} fill={starredIds.has(row.key) ? "currentColor" : "none"} aria-hidden="true" /></button> : null}
           </div>)}
         </div>
@@ -756,10 +770,11 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
                 <button type="button" className="btn" onClick={editor.takeTheirs}>{stale.current && !stale.current.trashed ? "Use Other Version" : "Discard My Text"}</button>
               </div>
             </div> : null}
-            {editor.note && !stale && noteConflicts.length ? <NoteConflictBanner key={editor.note.id} note={editor.note} title={editorTitle} conflicts={noteConflicts} roster={roster}
+            {editor.note && !stale && versionConflicts.length ? <NoteConflictBanner key={editor.note.id} note={editor.note} title={editorTitle} conflicts={versionConflicts} roster={roster}
               onResolved={reloadAll}
               onKeptBoth={showSaved} /> : null}
-            {inTrash && !noteConflicts.length ? <div className="notes-trashed" role="region" aria-label="Note in Trash">
+            {starConflict ? <NoteStarConflict key={`star:${starConflict.entityId}`} conflict={starConflict} onResolved={reloadAll} /> : null}
+            {inTrash && !versionConflicts.length ? <div className="notes-trashed" role="region" aria-label="Note in Trash">
               <p>This note is in Trash. Restore it to edit it.</p>
               <div className="notes-stale-actions">
                 <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void restore()}><RotateCcw size={ICON_SIZE.md} aria-hidden="true" />Restore</button>
@@ -792,7 +807,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
                 onClick={() => setCleanup({ key: selectedKey, source: editor.text.body })}><Broom size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
               {editor.note && !inTrash ? <button type="button" className={`btn btn-icon${starredIds.has(editor.note.id) ? " starred" : ""}`}
                 aria-label={starredIds.has(editor.note.id) ? "Unstar Note" : "Star Note"} aria-pressed={starredIds.has(editor.note.id)}
-                title={`Star note (${formatShortcut("s")})`} aria-keyshortcuts="s" disabled={busy || readOnly} onClick={() => void toggleStar(editor.note!.id)}><Star size={ICON_SIZE.lg} fill={starredIds.has(editor.note.id) ? "currentColor" : "none"} aria-hidden="true" /></button> : null}
+                title={`Star note (${formatShortcut("s")})`} aria-keyshortcuts="s" disabled={busy || readOnly || Boolean(starConflict)} onClick={() => void toggleStar(editor.note!.id)}><Star size={ICON_SIZE.lg} fill={starredIds.has(editor.note.id) ? "currentColor" : "none"} aria-hidden="true" /></button> : null}
               {editor.note && !inTrash && notePublishingClient.available() ? <button type="button" className="btn btn-icon" title="Publish Note" aria-label="Publish Note"
                 disabled={busy || readOnly} onClick={() => void openPublishingPreview()}><Globe size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
               {editor.note && !inTrash ? <button type="button" className="btn btn-icon" title={`Move to Trash (${formatShortcut("#")})`} aria-label={`Move to Trash (${formatShortcut("#")})`} aria-keyshortcuts="#" disabled={busy || Boolean(stale)} onClick={() => void moveToTrash()}><Trash2 size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
