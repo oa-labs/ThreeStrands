@@ -200,7 +200,7 @@ Treat existing tests as the current product contract.
   `cargo test <module-or-test-name>` in the relevant Rust workspace.
   Before handoff, run the broader suites required below. Read the summary
   and failing cases first, and open more source or logs as needed.
-  
+
 When a test fails:
 1. If this task did not mean to change that behavior, fix the implementation.
 2. If this task did change the contract, update the test to the new contract and
@@ -227,16 +227,41 @@ its wording. Finding elements by role and accessible name is still preferred.
 
 Run `pnpm test` for frontend changes. Run `cargo test` in `src-tauri` for Rust
 changes, and `cargo test --workspace` at the repository root when a change
-touches `crates/` (mail parsing lives in `crates/mail-mime`). Run `pnpm test:e2e` when the change touches compose, triage, or email
-rendering.
+touches `crates/` (mail parsing lives in `crates/mail-mime`).
 
 Before committing Rust changes, run `cargo fmt --all` at the repository root
 and `cargo fmt --all --manifest-path src-tauri/Cargo.toml`; CI rejects
 unformatted code.
 
-Do not start the dev server, click through the UI, take screenshots, or use a
-browser to judge look and feel. Ship the change with automated coverage and
-leave hands-on UI verification to the developer.
+### Browser tests
+
+- For compose, triage, or email rendering changes, start with the affected
+  Playwright specs. Choose the relevant browser project with `--project` and
+  use `--grep` to select the affected workflows. Add `--list` to confirm which
+  cases a filter selects without launching the browser. For example:
+
+  ```sh
+  pnpm test:e2e tests/e2e/read-triage.spec.ts --project=chromium --grep 'recent email subjects'
+  ```
+
+- Focused browser coverage is enough for a scoped change when it exercises
+  the affected workflows and browser engines. Include the relevant WebKit
+  project for behavior that depends on the macOS web view. Run the full
+  `pnpm test:e2e` suite when a shared change has broad or uncertain effects,
+  or when the developer asks for a full run. Report the scope you ran.
+- Group related specs in one invocation to share server startup. After a
+  failure, rerun the affected test by name, or use `--last-failed` with the
+  same Playwright output directory. Compare suspected baseline failures with
+  the same focused filters on the base commit.
+- Let Playwright manage its test server. On a shared VM, prefer running the
+  full frontend and browser suites one at a time, and avoid overlapping
+  Playwright runs that use the same port. The default local configuration can
+  reuse an existing server, so concurrent runs from different worktrees need
+  separate ports. Limit `--workers` when the VM is already busy.
+
+Leave hands-on UI verification to the developer. Do not start the dev server
+manually, click through the UI, take screenshots, or use a browser to judge
+look and feel.
 
 ## Dependencies
 
