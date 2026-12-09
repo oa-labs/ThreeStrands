@@ -3,6 +3,8 @@
 base_branch = "master"
 worktree_root = "../dispatch-worktrees"
 land_command = "tart-vm mac land"
+# Conditional gates (cargo fmt, supply-chain, affected Playwright specs) are
+# in AGENTS.md (Testing); validate is the unconditional baseline.
 validate = ["pnpm test", "cargo test --manifest-path src-tauri/Cargo.toml"]
 changelog_check = "node --test scripts/changelog.test.mjs"
 beads = true

@@ -177,7 +177,7 @@ review it, especially changes to `pnpm-lock.yaml`, `Cargo.lock`, and
 
 #### Landing work from the VM
 
-Follow the [Tart VM rules](AGENTS.md#in-the-tart-vm) when preparing a branch.
+Follow the [Tart VM rules](AGENTS.md#in-the-tart-vm-origin-under-sourceshost) when preparing a branch.
 The shared Cargo target directory and disabled incremental builds conserve VM
 disk space. The test runner override bypasses the repository's signing runner
 because it cannot sign test binaries in the VM.

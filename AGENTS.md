@@ -6,7 +6,7 @@ Before planning in Beads, delegating, or working as a delegated agent, read the
 [agent workflow runbook](docs/agent-workflow.md) for this project's worker
 commands and sandbox settings.
 
-## In the Tart VM
+## In the Tart VM (`origin` under `~/Source/.host/`)
 
 - Read [Landing work from the VM](DEVELOPERS.md#landing-work-from-the-vm)
   before starting work there.
