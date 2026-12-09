@@ -3,7 +3,7 @@
 base_branch = "master"
 worktree_root = "../dispatch-worktrees"
 land_command = "tart-vm mac land"
-validate = ["pnpm test", "cargo test --manifest-path src-tauri/Cargo.toml"]
+validate = ["pnpm test", "pnpm lint", "pnpm exec tsc --noEmit", "pnpm exec tsc --noEmit -p site", "cargo test --manifest-path src-tauri/Cargo.toml", "cargo test --workspace"]
 changelog_check = "node --test scripts/changelog.test.mjs"
 beads = true
 workers = ["muse", "opencode"]

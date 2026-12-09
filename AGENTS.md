@@ -62,9 +62,11 @@ promise (security, data retention, settings transfer). For help text, check
 that it is attached with `toHaveAccessibleDescription()` rather than repeating
 its wording. Finding elements by role and accessible name is still preferred.
 
-Run `pnpm test` for frontend changes. Run `cargo test` in `src-tauri` for Rust
-changes, and `cargo test --workspace` at the repository root when a change
-touches `crates/` (mail parsing lives in `crates/mail-mime`).
+Before handoff, run every `validate` command in `agents.toml`: the frontend
+tests, lint, both type checks, and the Rust tests in `src-tauri` and at the
+repository root (mail parsing lives in `crates/mail-mime`). CI runs these only
+on pull requests, so a branch landed with `tart-vm mac land` gets no other
+check.
 
 Before committing Rust changes, run `cargo fmt --all` at the repository root
 and `cargo fmt --all --manifest-path src-tauri/Cargo.toml`; CI rejects
