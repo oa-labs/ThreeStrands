@@ -39,7 +39,15 @@ export const MEETING_SUMMARY_PRESETS: readonly MeetingSummaryPreset[] = [
 ];
 
 const listeners = new Set<() => void>();
-let snapshot: string | null = null;
+let snapshot: string | undefined;
+
+/** Replicated Sync distinguishes an intentional reset from older unmarked blanks. */
+export const USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS = { useDefault: true } as const;
+
+export function isDefaultMeetingSummaryInstructions(value: unknown): value is typeof USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS {
+  return typeof value === "object" && value !== null && "useDefault" in value
+    && value.useDefault === true && Object.keys(value).length === 1;
+}
 
 function withinLimit(value: string, limit: number): boolean {
   return [...value].length <= limit;
@@ -56,19 +64,27 @@ export function sanitizeMeetingSummaryInstructions(value: unknown): string {
   return value.replace(/\r\n/g, "\n");
 }
 
-export function readMeetingSummaryInstructions(): string {
+/** An empty stored string represents an explicit choice to use the default. */
+export function readStoredMeetingSummaryInstructions(): string | undefined {
   try {
-    return sanitizeMeetingSummaryInstructions(localStorage.getItem(MEETING_SUMMARY_INSTRUCTIONS_KEY));
+    const stored = localStorage.getItem(MEETING_SUMMARY_INSTRUCTIONS_KEY);
+    return stored === "" ? stored : sanitizeMeetingSummaryInstructions(stored) || undefined;
   } catch {
-    return "";
+    return snapshot;
   }
 }
 
+export function readMeetingSummaryInstructions(): string {
+  return readStoredMeetingSummaryInstructions() ?? "";
+}
+
 /** Replaces the stored summary instructions (used by Settings, transfer import, and sync). */
-export function saveMeetingSummaryInstructions(value: unknown): void {
-  snapshot = sanitizeMeetingSummaryInstructions(value);
+export function saveMeetingSummaryInstructions(value: unknown, { explicitDefault = false } = {}): void {
+  const instructions = sanitizeMeetingSummaryInstructions(value);
+  const cleared = explicitDefault && typeof value === "string" && !value.trim();
+  snapshot = cleared ? "" : instructions || undefined;
   try {
-    if (snapshot) localStorage.setItem(MEETING_SUMMARY_INSTRUCTIONS_KEY, snapshot);
+    if (snapshot !== undefined) localStorage.setItem(MEETING_SUMMARY_INSTRUCTIONS_KEY, snapshot);
     else localStorage.removeItem(MEETING_SUMMARY_INSTRUCTIONS_KEY);
   } catch {
     // Instructions still apply in memory for this session when storage is unavailable.
@@ -82,12 +98,13 @@ function subscribe(listener: () => void) {
 }
 
 function getSnapshot(): string {
-  return snapshot ??= readMeetingSummaryInstructions();
+  snapshot ??= readStoredMeetingSummaryInstructions();
+  return snapshot ?? "";
 }
 
 /** Re-reads storage on next access; for tests that seed or clear it directly. */
 export function resetMeetingSummaryInstructionsForTests(): void {
-  snapshot = null;
+  snapshot = undefined;
   listeners.forEach((listener) => listener());
 }
 

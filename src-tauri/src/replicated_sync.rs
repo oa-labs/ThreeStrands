@@ -5677,6 +5677,136 @@ mod frontier_conflict_tests {
             .any(|conflict| conflict.entity_id == "s1" && conflict.field == "name"));
     }
 
+    const MEETING_INSTRUCTIONS: &str = "meetingSummaryInstructions";
+
+    #[test]
+    fn meeting_summary_instructions_ignore_legacy_unset_candidates() {
+        for legacy in [None, Some(Value::Null), Some(json!("")), Some(json!(" \n"))] {
+            let db = Database::open_memory();
+            db.set_beta_features_enabled(true).unwrap();
+            db.update_synced_preferences(json!({"fontFamily": "system"}))
+                .unwrap();
+            let base = db.load_replica_state().unwrap();
+            let custom = Some(json!("Summarize the decision and owners."));
+            for (device, lamport, value) in [
+                (1, 2, custom.clone()),
+                (2, 3, custom.clone()),
+                (3, 4, legacy.clone()),
+            ] {
+                let mut peer = base.clone();
+                peer.write(
+                    [device; 16],
+                    lamport,
+                    EntityType::Preferences,
+                    "portable",
+                    [(MEETING_INSTRUCTIONS.to_owned(), value)],
+                );
+                let touched = db.merge_replica_state(&peer).unwrap();
+                db.materialize_touched_entities(&touched).unwrap();
+            }
+            assert_eq!(
+                db.resolve_field_winner(EntityType::Preferences, "portable", MEETING_INSTRUCTIONS)
+                    .unwrap(),
+                custom
+            );
+            assert!(db.list_frontier_conflicts().unwrap().is_empty());
+
+            // A previous build might have already projected the newer blank.
+            db.store_synced_preferences(
+                &json!({"fontFamily": "system", MEETING_INSTRUCTIONS: legacy}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                db.synced_preferences().unwrap().unwrap()[MEETING_INSTRUCTIONS],
+                custom.clone().unwrap()
+            );
+            assert!(!db
+                .update_synced_preferences(json!({MEETING_INSTRUCTIONS: custom}))
+                .unwrap());
+            assert!(db
+                .update_synced_preferences(
+                    json!({"fontFamily": "Georgia", MEETING_INSTRUCTIONS: ""})
+                )
+                .unwrap());
+            assert!(db.list_frontier_conflicts().unwrap().is_empty());
+            assert_eq!(
+                db.synced_preferences().unwrap().unwrap()[MEETING_INSTRUCTIONS],
+                custom.unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn meeting_summary_clear_replaces_the_value_it_has_seen() {
+        let db = Database::open_memory();
+        db.set_beta_features_enabled(true).unwrap();
+        db.update_synced_preferences(json!({MEETING_INSTRUCTIONS: "List follow-ups."}))
+            .unwrap();
+        let old = db.load_replica_state().unwrap();
+        let clear = json!({MEETING_INSTRUCTIONS: {"useDefault": true}});
+        assert!(db.update_synced_preferences(clear.clone()).unwrap());
+        assert!(db.merge_replica_state(&old).unwrap().is_empty());
+
+        let peer = Database::open_memory();
+        for snapshot in [old, db.load_replica_state().unwrap()] {
+            let touched = peer.merge_replica_state(&snapshot).unwrap();
+            peer.materialize_touched_entities(&touched).unwrap();
+        }
+        assert_eq!(peer.synced_preferences().unwrap(), Some(clear));
+        assert!(peer.list_frontier_conflicts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn meeting_summary_conflict_offers_each_distinct_edit_and_the_explicit_clear() {
+        let db = Database::open_memory();
+        db.set_beta_features_enabled(true).unwrap();
+        db.update_synced_preferences(json!({MEETING_INSTRUCTIONS: "List follow-ups."}))
+            .unwrap();
+        let base = db.load_replica_state().unwrap();
+        let clear = json!({"useDefault": true});
+        db.update_synced_preferences(json!({MEETING_INSTRUCTIONS: clear}))
+            .unwrap();
+        let custom = json!("Group decisions by topic.");
+        for (device, value) in [(1, custom.clone()), (2, custom.clone()), (3, json!(""))] {
+            let mut peer = base.clone();
+            peer.write(
+                [device; 16],
+                10,
+                EntityType::Preferences,
+                "portable",
+                [(MEETING_INSTRUCTIONS.to_owned(), Some(value))],
+            );
+            let touched = db.merge_replica_state(&peer).unwrap();
+            db.materialize_touched_entities(&touched).unwrap();
+        }
+        let conflicts = db.list_frontier_conflicts().unwrap();
+        assert_eq!(conflicts.len(), 1);
+        let conflict = &conflicts[0];
+        assert_eq!(conflict.field, MEETING_INSTRUCTIONS);
+        assert_eq!(conflict.candidates.len(), 2);
+        assert!(conflict
+            .candidates
+            .iter()
+            .any(|candidate| candidate.value.as_ref() == Some(&custom)));
+        let default = conflict
+            .candidates
+            .iter()
+            .find(|candidate| candidate.value.as_ref() == Some(&clear))
+            .unwrap();
+        db.resolve_frontier_conflict(
+            EntityType::Preferences,
+            "portable",
+            MEETING_INSTRUCTIONS,
+            &default.operation_id,
+        )
+        .unwrap();
+        assert_eq!(
+            db.synced_preferences().unwrap().unwrap()[MEETING_INSTRUCTIONS],
+            clear
+        );
+        assert!(db.list_frontier_conflicts().unwrap().is_empty());
+    }
+
     #[test]
     fn task_null_and_absent_optional_values_are_not_reported_as_conflicts() {
         let database = Database::open_memory();

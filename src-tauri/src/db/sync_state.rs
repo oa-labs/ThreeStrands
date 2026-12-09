@@ -28,6 +28,9 @@ use threestrands_sync_envelope::{
 };
 
 use super::replicated_sync::ensure_space_and_device;
+use super::synced_preferences::{
+    is_meeting_summary_choice, meeting_summary_winner, MEETING_SUMMARY_INSTRUCTIONS,
+};
 use super::{serialization_error, Database, DatabaseError, DbResult};
 use crate::replicated_sync::{decode_id, encode_id, FrontierConflict, FrontierConflictCandidate};
 
@@ -475,6 +478,9 @@ impl Database {
         entity_id: &str,
         field: &str,
     ) -> DbResult<Option<Value>> {
+        if is_portable_meeting_summary_field(entity_type.as_str(), entity_id, field) {
+            return self.with_connection(meeting_summary_winner);
+        }
         let winner: Option<Option<String>> = self.with_connection(|connection| {
             Ok(connection
                 .query_row(
@@ -536,12 +542,21 @@ impl Database {
                         value: value.map(|json| serde_json::from_str(&json)).transpose().map_err(serialization_error)?,
                     });
                 }
+                if is_portable_meeting_summary_field(&entity_type, &entity_id, &field) {
+                    let mut seen = BTreeSet::new();
+                    resolved.retain(|candidate| {
+                        candidate.value.as_ref().is_some_and(|value| {
+                            is_meeting_summary_choice(value) && seen.insert(value.to_string())
+                        })
+                    });
+                }
+                let Some(first) = resolved.first() else { continue };
                 if resolved.iter().all(|candidate| {
                     same_frontier_value(
                         entity_type.as_str(),
                         &field,
                         &candidate.value,
-                        &resolved[0].value,
+                        &first.value,
                     )
                 }) {
                     continue;
@@ -591,6 +606,11 @@ impl Database {
                 serde_json::from_str(&json).map_err(serialization_error)?,
             );
         }
+        if is_portable_meeting_summary_field(entity_type.as_str(), entity_id, field)
+            && !payload.get(field).is_some_and(is_meeting_summary_choice)
+        {
+            return Err(DatabaseError::invalid("That conflict choice is invalid"));
+        }
         self.record_replicated_write(
             entity_type,
             entity_id,
@@ -621,6 +641,12 @@ impl Database {
             )?)
         })
     }
+}
+
+fn is_portable_meeting_summary_field(entity_type: &str, entity_id: &str, field: &str) -> bool {
+    entity_type == EntityType::Preferences.as_str()
+        && entity_id == "portable"
+        && field == MEETING_SUMMARY_INSTRUCTIONS
 }
 
 /// Both `None` (from older/partial writes or CBOR-decoded null on the wire)

@@ -11,6 +11,7 @@ import {
   readMeetingSummaryInstructions,
   resetMeetingSummaryInstructionsForTests,
   saveMeetingSummaryInstructions,
+  USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS,
 } from "./meetingSummaryInstructions";
 import { readAvailabilityPreferences, readAvailabilityPreferencesFor, readAvailabilityProfiles, saveAvailabilityProfiles } from "./settings";
 import type { AvailabilityProfiles } from "./domain";
@@ -93,7 +94,6 @@ describe("synced preferences data boundary", () => {
       "markReadOnOpen",
       "markReadOnSnooze",
       "markReadOnTrash",
-      "meetingSummaryInstructions",
       "showStarredInbox",
       "showTotalInboxCount",
       "snoozeReturnsUnread",
@@ -224,6 +224,46 @@ describe("synced preferences data boundary", () => {
     vi.mocked(invoke).mockResolvedValue({ autoReadDelaySeconds: 4 });
     await pullSyncedPreferences();
     expect(readMeetingSummaryInstructions()).toBe("Executive brief only.");
+  });
+
+  it("ignores legacy unset instructions without turning them into an explicit reset", async () => {
+    vi.mocked(invoke).mockResolvedValue({ meetingSummaryInstructions: "" });
+    await pullSyncedPreferences();
+    await queuePortablePreferencesAndWait();
+    expect(queuedPreferences()).not.toHaveProperty("meetingSummaryInstructions");
+
+    saveMeetingSummaryInstructions("Group open questions by owner.");
+    vi.mocked(invoke).mockResolvedValue({ meetingSummaryInstructions: null });
+    await pullSyncedPreferences();
+    expect(readMeetingSummaryInstructions()).toBe("Group open questions by owner.");
+  });
+
+  it("applies an explicit remote reset and retains it after reloading the preference", async () => {
+    saveMeetingSummaryInstructions("List decisions in order.");
+    vi.mocked(invoke).mockResolvedValue({ meetingSummaryInstructions: USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS });
+    await pullSyncedPreferences();
+    expect(readMeetingSummaryInstructions()).toBe("");
+
+    resetMeetingSummaryInstructionsForTests();
+    vi.mocked(invoke).mockResolvedValue({ autoReadDelaySeconds: 4 });
+    await pullSyncedPreferences();
+    await queuePortablePreferencesAndWait();
+    expect(queuedPreferences().meetingSummaryInstructions).toEqual(USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS);
+  });
+
+  it("keeps a reset chosen while synced preferences are being read", async () => {
+    let finishPull!: (preferences: unknown) => void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise((resolve) => {
+      finishPull = resolve;
+    }));
+    const pull = pullSyncedPreferences();
+    saveMeetingSummaryInstructions("", { explicitDefault: true });
+    finishPull({ meetingSummaryInstructions: "List open questions." });
+
+    await pull;
+    expect(readMeetingSummaryInstructions()).toBe("");
+    await queuePortablePreferencesAndWait();
+    expect(queuedPreferences().meetingSummaryInstructions).toEqual(USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS);
   });
 
   it("queues availability profiles with the default profile's hours for devices without profiles", () => {
