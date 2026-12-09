@@ -1137,6 +1137,38 @@ describe("Notes workspace", () => {
       expect(banner.getByRole("button", { name: "Hide Comparison" })).toHaveAttribute("aria-expanded", "true");
     });
 
+    it("offers star choices when unstar discovers a conflict, and keeps the note open and editable", async () => {
+      const note = await mailClient.createNote(uniqueTitle("Garden plan"), "Plant peas");
+      await mailClient.setNoteStarred(note.id, true);
+      const starConflict = conflictOn(note.id, "starred", [["self", true], ["laptop", false]]);
+      const setStarred = vi.spyOn(mailClient, "setNoteStarred").mockImplementationOnce(async () => {
+        vi.mocked(replicatedSyncConflicts).mockResolvedValue([starConflict]);
+        throw new Error("This note was also changed on another device. Choose which version to keep before editing it.");
+      });
+      const resolve = vi.mocked(replicatedSyncResolveConflict);
+      resolve.mockImplementationOnce(async () => {
+        await mailClient.setNoteStarred(note.id, false);
+        vi.mocked(replicatedSyncConflicts).mockResolvedValue([]);
+      });
+
+      render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Unstar Note" }));
+
+      const banner = within(await screen.findByRole("region", { name: "Note star conflict" }));
+      expect(setStarred).toHaveBeenCalledWith(note.id, false);
+      expect(banner.getByRole("button", { name: "Keep Starred" })).toBeEnabled();
+      expect(screen.getByRole("textbox", { name: "Title" })).not.toHaveAttribute("readonly");
+      expect(screen.getByRole("textbox", { name: "Note text" })).not.toHaveAttribute("readonly");
+      expect(screen.queryByText(/Choose which version to keep before editing it/)).not.toBeInTheDocument();
+      fireEvent.click(banner.getByRole("button", { name: "Keep Unstarred" }));
+
+      await waitFor(() => expect(screen.getByRole("button", { name: "Star Note" })).toBeEnabled());
+      expect(resolve).toHaveBeenCalledWith(starConflict, starConflict.candidates[1]);
+      expect(screen.queryByRole("region", { name: "Note star conflict" })).not.toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title);
+      expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(note.body);
+    });
+
     it("keeps the other version by choosing its value for each field", async () => {
       const { conflicts, banner } = await conflictedNote();
       fireEvent.click(banner.getByRole("button", { name: "Use Other Version" }));

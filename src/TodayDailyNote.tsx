@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
 import { NoteConflictBanner } from "./NoteConflictBanner";
+import { NoteStarConflict } from "./NoteStarConflict";
 import { useNoteEditor } from "./useNoteEditor";
 import { useNoteSyntaxMode } from "./noteSyntaxMode";
 import { noteFiles } from "./noteAttachments";
@@ -61,7 +62,9 @@ export function TodayDailyNote({ ref, date, active, refreshKey, onLeave, onOpenN
   useNoteChanges(reload);
   useEffect(() => { if (!active) void flush(); }, [active, flush]);
   const stale = editor.saveState.kind === "stale" ? editor.saveState : null;
-  const readOnly = editor.loading || Boolean(editor.loadError || editor.note?.trashed || stale || conflictError) || conflicts === null || conflicts.length > 0;
+  const starConflict = conflicts?.find(({ field }) => field === "starred");
+  const versionConflicts = conflicts?.filter(({ field }) => field !== "starred") ?? [];
+  const readOnly = editor.loading || Boolean(editor.loadError || editor.note?.trashed || stale || conflictError) || conflicts === null || versionConflicts.length > 0;
   const leave = () => { void flush(); onLeave(); };
   const act = async (action: () => Promise<void> | void) => {
     setActionError(null);
@@ -102,8 +105,9 @@ export function TodayDailyNote({ ref, date, active, refreshKey, onLeave, onOpenN
         <button type="button" className="btn" onClick={editor.takeTheirs}>{stale.current && !stale.current.trashed ? "Use Other Version" : "Discard My Text"}</button>
       </div>
     </div> : null}
-    {editor.note && !stale && Boolean(conflicts?.length) ? <NoteConflictBanner key={noteId} note={editor.note} title={formatNoteDate(date)} conflicts={conflicts!} roster={roster}
+    {editor.note && !stale && versionConflicts.length > 0 ? <NoteConflictBanner key={noteId} note={editor.note} title={formatNoteDate(date)} conflicts={versionConflicts} roster={roster}
       onResolved={() => { void notesChanged(noteId); void reload(); }} onKeptBoth={() => { void notesChanged(noteId); }} /> : null}
+    {starConflict?.entityId === noteId ? <NoteStarConflict key={`star:${noteId}`} conflict={starConflict} onResolved={reload} /> : null}
     {!editor.loadError ? <NoteEditor ref={body} noteKey={noteId} value={editor.text.body} label="Daily Note Text" placeholder="Write about the day" mode={syntax} readOnly={readOnly} files={files}
       onChange={(value) => editor.edit({ body: value })} onLeave={leave}
       onSearchLinks={searchLinks} onSearchEntities={searchEntities}

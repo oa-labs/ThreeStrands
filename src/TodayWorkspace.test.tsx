@@ -323,6 +323,32 @@ describe("TodayWorkspace", () => {
       expect(within(banner).getByRole("button", { name: "Save Other Version as a Copy" })).toBeEnabled();
     });
 
+    it("resolves a star conflict separately from a daily note's text conflict", async () => {
+      const sync = await import("./replicatedSync");
+      const entityId = `daily:${localDate(0)}`;
+      const star = { entityType: "note", entityId, field: "starred", candidates: [
+        { operationId: "self:1", deviceId: "self", value: false },
+        { operationId: "laptop:1", deviceId: "laptop", value: true },
+      ] };
+      const text = { entityType: "note", entityId, field: "body", candidates: [
+        { operationId: "self:2", deviceId: "self", value: `Notes for ${localDate(0)}` },
+        { operationId: "laptop:2", deviceId: "laptop", value: "Bring a book" },
+      ] };
+      vi.spyOn(sync, "replicatedSyncDeviceRoster").mockResolvedValue([]);
+      const listConflicts = vi.spyOn(sync, "replicatedSyncConflicts").mockResolvedValue([star, text]);
+      const resolve = vi.spyOn(sync, "replicatedSyncResolveConflict").mockImplementation(async () => {
+        listConflicts.mockResolvedValue([text]);
+      });
+
+      renderToday(); choose("Daily Note");
+      const banner = await screen.findByRole("region", { name: "Note star conflict" });
+      fireEvent.click(within(banner).getByRole("button", { name: "Keep Starred" }));
+      await waitFor(() => expect(banner).not.toBeInTheDocument());
+      expect(resolve.mock.calls).toEqual([[star, star.candidates[1]]]);
+      expect(screen.getByRole("region", { name: "Note conflict" })).toHaveTextContent("Bring a book");
+      expect(box()).toHaveAttribute("readonly");
+    });
+
     it("does not allow editing a note in Trash or one whose conflict check failed", async () => {
       vi.mocked(mailClient.getDailyNote).mockResolvedValue({ ...note(`daily:${localDate(0)}`), trashed: true });
       renderToday(); choose("Daily Note");
