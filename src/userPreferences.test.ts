@@ -92,6 +92,7 @@ describe("exportable preferences", () => {
         defaultDurationMinutes: 30,
         slotIncrementMinutes: 15,
         driveTimeBufferMinutes: 30,
+        minimumNoticeMinutes: 120,
       },
       availabilityProfiles: {
         defaultProfile: { id: "default", name: "Work" },

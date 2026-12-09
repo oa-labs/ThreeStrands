@@ -21,7 +21,7 @@ const message: Message = {
   attachments: [{ id: "invite", filename: "invite.ics", mimeType: "text/calendar; method=REQUEST", size: 512 }],
 };
 const preferences: AvailabilityPreferences = {
-  timeZone: "America/New_York", workingWindows: [], defaultDurationMinutes: 30, slotIncrementMinutes: 30, driveTimeBufferMinutes: 0,
+  timeZone: "America/New_York", workingWindows: [], defaultDurationMinutes: 30, slotIncrementMinutes: 30, driveTimeBufferMinutes: 0, minimumNoticeMinutes: 60,
 };
 function props() {
   return { message, calendarConnected: true, preferences, threadId: message.threadId, onOpenCalendarSettings: vi.fn() };

@@ -2,6 +2,7 @@ import { filterThreadsByMessageFilters } from "../messageFilters";
 import { collapseQuotedHistoryText } from "../quotedHistory";
 import { createDemoInboxAgents } from "./demoInboxAgents";
 import { previewScheduleChoices } from "../scheduleTimes";
+import { earliestMeetingSuggestion } from "../scheduling";
 import { isHolidayCalendar } from "../calendarAvailability";
 import type { FindAvailabilityRequest, RecordingSettings } from "../domain";
 import type { CreatedScheduleEvent, SentInRange } from "../domain";
@@ -2105,6 +2106,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const perDay = new Map<string, number>();
       const busy = demoBusyIntervals(request.preferences.driveTimeBufferMinutes);
       const now = Date.now();
+      const earliest = earliestMeetingSuggestion(request.preferences.minimumNoticeMinutes, now);
       // Times offered in other conversations stay candidates, marked as held.
       const holds = demoActiveHolds().filter((hold) => hold.threadId !== request.threadId);
       const status = total > 0 ? (request.coworkers?.emails.length ? "partiallyChecked" : "verified") : "unverified";
@@ -2146,7 +2148,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
             const lower = instant(dayKey, window.start);
             const upper = instant(dayKey, window.end);
             if (lower === undefined || upper === undefined) continue;
-            let cursor = Math.max(lower, start.getTime(), now);
+            let cursor = Math.max(lower, start.getTime(), earliest);
             const limit = Math.min(upper, end.getTime());
             for (const [blockedStart, blockedEnd] of blocked) {
               if (blockedEnd <= cursor) continue;
@@ -2172,7 +2174,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         };
         const fits = request.preferences.workingWindows.some((window) => window.weekday === weekday
           && minutes >= clock(window.start) && minutes + request.preferences.defaultDurationMinutes <= clock(window.end));
-        if (!fits || cursor.getTime() <= now) continue;
+        if (!fits || cursor.getTime() <= now || cursor.getTime() < earliest) continue;
         const slotEnd = new Date(cursor.getTime() + request.preferences.defaultDurationMinutes * 60_000);
         if (busy.some(([busyStart, busyEnd]) => busyStart < slotEnd.getTime() && busyEnd > cursor.getTime())) continue;
         const day = cursor.toDateString();

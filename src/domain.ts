@@ -226,6 +226,7 @@ export type AvailabilityPreferences = {
   defaultDurationMinutes: number;
   slotIncrementMinutes: number;
   driveTimeBufferMinutes: number;
+  minimumNoticeMinutes: number;
 };
 
 /** Meeting purposes that can select explicitly configured hours. */

@@ -14,6 +14,7 @@ const basePreferences: AvailabilityPreferences = {
   defaultDurationMinutes: 30,
   slotIncrementMinutes: 15,
   driveTimeBufferMinutes: 0,
+  minimumNoticeMinutes: 60,
 };
 
 function renderSettings(initial: AvailabilityPreferences = basePreferences) {
@@ -86,6 +87,17 @@ describe("AvailabilitySettings working hours", () => {
     fireEvent.change(duration, { target: { value: "75" } });
     expect(latest.current.defaultDurationMinutes).toBe(75);
     expect(duration).toHaveValue("75");
+  });
+
+  it("sets minimum notice once for every profile", () => {
+    const latest = renderWithProfiles();
+    const notice = within(screen.getByRole("region", { name: "Shared Settings" })).getByRole("combobox", { name: "Minimum Notice" });
+    expect(notice).toHaveAccessibleDescription(/Shared by every profile/);
+    expect(notice).toHaveValue("60");
+    fireEvent.change(notice, { target: { value: "1440" } });
+    fireEvent.click(screen.getByRole("button", { name: "Church" }));
+    expect(notice).toHaveValue("1440");
+    expect(latest.preferences.minimumNoticeMinutes).toBe(1440);
   });
 
   it("sets the drive time buffer under Shared Settings, described as shared and by what it reserves", () => {

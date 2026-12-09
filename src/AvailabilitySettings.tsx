@@ -8,6 +8,7 @@ import {
   DEFAULT_AVAILABILITY_PROFILES,
   DRIVE_TIME_BUFFER_OPTIONS,
   DEFAULT_MEETING_DURATION_OPTIONS,
+  MAX_MINIMUM_NOTICE_MINUTES,
   MAX_AVAILABILITY_PROFILE_NAME_CHARS,
   MAX_AVAILABILITY_PROFILES,
   MAX_WORKING_WINDOWS_PER_DAY,
@@ -16,6 +17,17 @@ import {
 } from "./settings";
 
 const LAST_MINUTE = 23 * 60 + 59;
+const MINIMUM_NOTICE_OPTIONS = new Map([
+  [0, "None"],
+  [15, "15 minutes"],
+  [30, "30 minutes"],
+  [60, "1 hour"],
+  [120, "2 hours"],
+  [240, "4 hours"],
+  [1440, "1 day"],
+  [2880, "2 days"],
+  [MAX_MINIMUM_NOTICE_MINUTES, "1 week"],
+]);
 
 function clockMinutes(value: string): number {
   const [hour, minute] = value.split(":").map(Number);
@@ -207,6 +219,7 @@ export function AvailabilityProfilesSettings({
 
   const sharedHintId = useId();
   const driveHintId = useId();
+  const noticeHintId = useId();
   const profilesHintId = useId();
   const editorHeadingId = useId();
   const sharedHeadingId = useId();
@@ -470,6 +483,14 @@ export function AvailabilityProfilesSettings({
           </select>
         </label>
         <p className="settings-hint" id={driveHintId}>Reserve this much time before and after timed calendar events with a location, and around in-person meetings such as lunch, when checking or suggesting meeting times.</p>
+        <label className="settings-field settings-field-inline settings-field-fixed">
+          <span>Minimum Notice</span>
+          <select value={preferences.minimumNoticeMinutes} aria-describedby={`${sharedHintId} ${noticeHintId}`} onChange={(event) => onChange({ ...preferences, minimumNoticeMinutes: Number(event.target.value) })}>
+            {[...new Set([...MINIMUM_NOTICE_OPTIONS.keys(), preferences.minimumNoticeMinutes])].sort((left, right) => left - right)
+              .map((value) => <option key={value} value={value}>{MINIMUM_NOTICE_OPTIONS.get(value) ?? `${value} minutes`}</option>)}
+          </select>
+        </label>
+        <p className="settings-hint" id={noticeHintId}>Find Times offers specific times and flexible windows that start at least this far in the future.</p>
         <label className="settings-field settings-field-inline settings-field-fixed"><span>Slot Increment</span><select value={preferences.slotIncrementMinutes} aria-describedby={sharedHintId} onChange={(event) => onChange({ ...preferences, slotIncrementMinutes: Number(event.target.value) })}>{[5, 10, 15, 30, 60].map((value) => <option key={value} value={value}>{value} Minutes</option>)}</select></label>
       </section>
     </section>

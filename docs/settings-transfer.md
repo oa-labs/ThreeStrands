@@ -95,12 +95,9 @@ cannot be preserved under the existing version, bump the format version
 intentionally and continue to import earlier versions. Cover every schema
 change with a regression test that imports an export from the preceding schema.
 
-Availability preferences gained `minimumNoticeMinutes` under format version 5,
-between 0 and 10080 minutes with a default of `60`. New exports always write
-it. Imports of earlier exports that omit it, including frozen v5 fixtures,
-default to `60`, and the nested availability object ignores unknown keys, so
-an export from this build still imports into earlier builds. Generated meeting
-times respect this notice, but exact proposed-time checks never do.
+Availability preferences include `minimumNoticeMinutes`, with a range of
+0 to 10,080 minutes. Earlier exports get the default of 60 minutes. The
+nested availability object ignores unknown keys when read by earlier builds.
 
 Optional v5 fields include `aiFastModel` (0.53), `emailMinimumFontSize`
 (0.56, defaulting to `0`), birthdays and Keep in Touch (0.67), calendar colors

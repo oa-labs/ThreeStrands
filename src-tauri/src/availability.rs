@@ -41,15 +41,6 @@ pub(crate) fn validate_drive_time_buffer(minutes: u32) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn validate_minimum_notice(minutes: u32) -> Result<(), String> {
-    if minutes > MAX_MINIMUM_NOTICE_MINUTES {
-        return Err(format!(
-            "Minimum notice must be between 0 and {MAX_MINIMUM_NOTICE_MINUTES} minutes"
-        ));
-    }
-    Ok(())
-}
-
 /// Include events outside the requested range whose drive time reaches it.
 pub(crate) fn buffered_range(
     start: &str,
@@ -74,7 +65,11 @@ pub(crate) fn buffered_range(
 
 pub(crate) fn validate_preferences(preferences: &AvailabilityPreferences) -> Result<Tz, String> {
     validate_drive_time_buffer(preferences.drive_time_buffer_minutes)?;
-    validate_minimum_notice(preferences.minimum_notice_minutes)?;
+    if preferences.minimum_notice_minutes > MAX_MINIMUM_NOTICE_MINUTES {
+        return Err(format!(
+            "Minimum notice must be between 0 and {MAX_MINIMUM_NOTICE_MINUTES} minutes"
+        ));
+    }
     let zone = preferences
         .time_zone
         .parse::<Tz>()
@@ -206,6 +201,7 @@ fn held_by(start: DateTime<Utc>, end: DateTime<Utc>, holds: &[HeldSlot]) -> Vec<
 /// stays a candidate and says who it was offered to. When a day has more
 /// slots than `max_per_day`, its unheld slots are kept ahead of its held
 /// ones; the kept slots still come back in time order.
+#[allow(clippy::too_many_arguments)]
 pub fn find_candidates_for(
     range_start: &str,
     range_end: &str,
@@ -262,6 +258,11 @@ fn find_candidates_at(
         return Err("Availability range must end after it starts".to_string());
     }
     let zone = validate_preferences(preferences)?;
+    let cutoff = now + Duration::minutes(i64::from(preferences.minimum_notice_minutes));
+    let range_start = range_start.max(cutoff);
+    if range_start >= range_end {
+        return Ok(Vec::new());
+    }
     let first_date = range_start.with_timezone(&zone).date_naive();
     let last_date = range_end.with_timezone(&zone).date_naive();
     let mut date = first_date;
@@ -269,19 +270,6 @@ fn find_candidates_at(
     let mut total = 0;
     let duration = Duration::minutes(preferences.default_duration_minutes as i64);
     let increment = Duration::minutes(preferences.slot_increment_minutes as i64);
-    // Newly generated times may not start earlier than now plus the minimum
-    // notice. A positive notice allows a slot exactly on the cutoff; a zero
-    // notice keeps the old behaviour of only offering times after now.
-    let minimum_notice = preferences.minimum_notice_minutes;
-    let cutoff = now + Duration::minutes(i64::from(minimum_notice));
-    let after_notice = |start: DateTime<Utc>| {
-        if minimum_notice > 0 {
-            start >= cutoff
-        } else {
-            start > now
-        }
-    };
-    let earliest_start = if minimum_notice > 0 { cutoff } else { now };
     let blocked = if flexible_windows {
         let mut blocked: Vec<_> = busy
             .iter()
@@ -329,7 +317,7 @@ fn find_candidates_at(
                 let Some(window_end) = local_datetime(zone, date, end) else {
                     continue;
                 };
-                let mut cursor = window_start.max(range_start).max(earliest_start);
+                let mut cursor = window_start.max(range_start);
                 let end = window_end.min(range_end);
                 for &(blocked_start, blocked_end) in &blocked {
                     if blocked_end <= cursor {
@@ -360,7 +348,7 @@ fn find_candidates_at(
                 };
                 if slot_start >= range_start
                     && slot_end <= range_end
-                    && after_notice(slot_start)
+                    && slot_start > now
                     && !busy_overlaps(slot_start - padding, slot_end + padding, busy)
                 {
                     candidates.push(candidate(slot_start, slot_end));

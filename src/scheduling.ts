@@ -20,6 +20,11 @@ export const MAX_MEETING_MINUTES = 720;
 
 const DAY_MS = 86_400_000;
 
+/** Earliest start Find Times may offer, as a timestamp independent of timezone. */
+export function earliestMeetingSuggestion(minimumNoticeMinutes: number, now = Date.now()): number {
+  return now + minimumNoticeMinutes * 60_000;
+}
+
 /**
  * What to check on the calendar: one exact time, or a range to search for
  * open times. `null` means the proposed time or range has already passed,

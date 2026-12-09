@@ -1065,6 +1065,31 @@ test("the composer uses one From picker for a multi-identity account and records
 });
 
 
+for (const noNotice of [false, true]) {
+  test(`Find Times at 9:55 ${noNotice ? "allows a 10 a.m. window with no minimum notice" : "gives one hour of notice by default"}`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-12-09T14:55:00Z"));
+    await page.goto("/");
+    await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("button", { name: "Profiles", exact: true }).click();
+    const notice = settings.getByRole("combobox", { name: "Minimum Notice" });
+    await expect(notice).toHaveValue("60");
+    if (noNotice) await notice.selectOption("0");
+    await settings.getByRole("button", { name: "Calendar Accounts", exact: true }).click();
+    await connectCalendar(settings);
+    await settings.getByRole("button", { name: "Close", exact: true }).click();
+
+    await page.getByRole("button", { name: "New Message (c)" }).click();
+    const composer = page.getByRole("dialog", { name: "New Message" });
+    await composer.getByRole("textbox", { name: "To", exact: true }).fill("client@outside.org");
+    await composer.getByRole("textbox", { name: "Subject" }).fill("Find a time together");
+    const availability = page.getByRole("complementary", { name: "Compose context" }).getByRole("region", { name: "Availability" });
+    await availability.getByRole("button", { name: "Find Times", exact: true }).click();
+    await expect(availability.getByRole("checkbox", { name: new RegExp(`Include Wed, Dec 9.*${noNotice ? "10" : "11"}:00`) })).toBeChecked();
+    if (!noNotice) await expect(availability.getByRole("checkbox", { name: /Include Wed, Dec 9.*10:00/ })).toHaveCount(0);
+  });
+}
+
 test("Find Times includes selected coworkers and marks their inaccessible calendars", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();

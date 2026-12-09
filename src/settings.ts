@@ -1,5 +1,5 @@
 import { EMAIL_ZOOM, parseEmailZoom, parseEmailMinimumFontSize, parseEmailTextColors, type EmailTextColors } from "./emailRenderingPolicy";
-import { MEETING_TYPES, type MeetingType, type AvailabilityProfile, type AvailabilityProfiles } from "./domain";
+import { MEETING_TYPES, type MeetingType, type AvailabilityPreferences, type AvailabilityProfile, type AvailabilityProfiles } from "./domain";
 
 const SHOW_STARRED_INBOX_KEY = "threestrands.settings.showStarredInbox";
 export function readShowStarredInbox(): boolean {
@@ -132,18 +132,15 @@ const MAX_ACCOUNT_ID_LENGTH = 320;
 
 export const DEFAULT_LOAD_REMOTE_IMAGES = false;
 
-export type AvailabilityPreferencesSetting = {
-  timeZone: string;
-  workingWindows: { weekday: number; start: string; end: string }[];
-  defaultDurationMinutes: number;
-  slotIncrementMinutes: number;
-  driveTimeBufferMinutes: number;
-};
+export type AvailabilityPreferencesSetting = AvailabilityPreferences;
 
 /** Slots one weekday can hold, such as a morning and an afternoon. */
 export const MAX_WORKING_WINDOWS_PER_DAY = 4;
 /** Matches MAX_DRIVE_TIME_BUFFER_MINUTES in the native availability policy. */
 export const MAX_DRIVE_TIME_BUFFER_MINUTES = 120;
+/** Matches the default and limit in the native availability policy. */
+export const DEFAULT_MINIMUM_NOTICE_MINUTES = 60;
+export const MAX_MINIMUM_NOTICE_MINUTES = 7 * 24 * 60;
 export const DEFAULT_MEETING_DURATION_OPTIONS = [15, 30, 45, 60, 75, 90, 120];
 export const DRIVE_TIME_BUFFER_OPTIONS = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 /** Matches `MAX_WORKING_WINDOWS` in src-tauri/src/availability.rs. */
@@ -157,6 +154,7 @@ export const DEFAULT_AVAILABILITY_PREFERENCES: AvailabilityPreferencesSetting = 
   defaultDurationMinutes: 30,
   slotIncrementMinutes: 15,
   driveTimeBufferMinutes: 0,
+  minimumNoticeMinutes: DEFAULT_MINIMUM_NOTICE_MINUTES,
 };
 
 const AVAILABILITY_PREFERENCES_KEY = "threestrands.settings.availabilityPreferences";
@@ -169,6 +167,8 @@ function validAvailabilityPreferences(value: unknown): value is AvailabilityPref
   if (!Number.isInteger(candidate.defaultDurationMinutes) || !DEFAULT_MEETING_DURATION_OPTIONS.includes(candidate.defaultDurationMinutes as number)) return false;
   if (!Number.isInteger(candidate.slotIncrementMinutes) || ![5, 10, 15, 30, 60].includes(candidate.slotIncrementMinutes as number)) return false;
   if (!Number.isInteger(candidate.driveTimeBufferMinutes) || (candidate.driveTimeBufferMinutes as number) < 0 || (candidate.driveTimeBufferMinutes as number) > MAX_DRIVE_TIME_BUFFER_MINUTES) return false;
+  if (typeof candidate.minimumNoticeMinutes !== "number" || !Number.isInteger(candidate.minimumNoticeMinutes)
+    || candidate.minimumNoticeMinutes < 0 || candidate.minimumNoticeMinutes > MAX_MINIMUM_NOTICE_MINUTES) return false;
   return candidate.workingWindows.every((window) => {
     if (typeof window !== "object" || window === null) return false;
     const item = window as Record<string, unknown>;
@@ -192,17 +192,14 @@ export function readAvailabilityPreferences(): AvailabilityPreferencesSetting {
     // A blocked or corrupted storage backend should not prevent app startup.
   }
   return {
-    timeZone: DEFAULT_AVAILABILITY_PREFERENCES.timeZone,
+    ...DEFAULT_AVAILABILITY_PREFERENCES,
     workingWindows: DEFAULT_AVAILABILITY_PREFERENCES.workingWindows.map((window) => ({ ...window })),
-    defaultDurationMinutes: DEFAULT_AVAILABILITY_PREFERENCES.defaultDurationMinutes,
-    slotIncrementMinutes: DEFAULT_AVAILABILITY_PREFERENCES.slotIncrementMinutes,
-    driveTimeBufferMinutes: 0,
   };
 }
 
 function normalizeAvailabilityPreferences(value: unknown): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
-  return { driveTimeBufferMinutes: 0, ...value };
+  return { driveTimeBufferMinutes: 0, minimumNoticeMinutes: DEFAULT_MINIMUM_NOTICE_MINUTES, ...value };
 }
 
 export function saveAvailabilityPreferences(value: AvailabilityPreferencesSetting): AvailabilityPreferencesSetting {
@@ -302,8 +299,7 @@ function validAvailabilityProfiles(value: unknown): value is AvailabilityProfile
   if (new Set(named.map((profile) => (profile.name as string).toLowerCase())).size !== named.length) return false;
   // Each profile's hours obey the same rules as the default hours.
   if (!(others as AvailabilityProfile[]).every((profile) => validAvailabilityPreferences({
-    timeZone: "UTC",
-    slotIncrementMinutes: DEFAULT_AVAILABILITY_PREFERENCES.slotIncrementMinutes,
+    ...DEFAULT_AVAILABILITY_PREFERENCES,
     workingWindows: profile.workingWindows,
     defaultDurationMinutes: profile.defaultDurationMinutes,
     driveTimeBufferMinutes: legacyProfileDriveTime(profile) ?? 0,
@@ -387,7 +383,7 @@ export function meetingAvailabilityProfileId(
 
 /**
  * The preferences a search uses with one profile: its hours and length with
- * the shared timezone, slot increment, and drive time buffer. The default profile,
+ * the shared timezone, slot increment, drive time buffer, and minimum notice. The default profile,
  * or an unknown id, returns `preferences` itself.
  */
 export function availabilityWithProfile(
@@ -398,11 +394,9 @@ export function availabilityWithProfile(
   const profile = profiles.otherProfiles.find((candidate) => candidate.id === profileId);
   if (!profile) return preferences;
   return {
-    timeZone: preferences.timeZone,
+    ...preferences,
     workingWindows: profile.workingWindows,
     defaultDurationMinutes: profile.defaultDurationMinutes,
-    slotIncrementMinutes: preferences.slotIncrementMinutes,
-    driveTimeBufferMinutes: preferences.driveTimeBufferMinutes,
   };
 }
 

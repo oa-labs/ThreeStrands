@@ -25,6 +25,7 @@ const preferences: AvailabilityPreferences = {
   defaultDurationMinutes: 30,
   slotIncrementMinutes: 30,
   driveTimeBufferMinutes: 0,
+  minimumNoticeMinutes: 60,
 };
 const ann: ContactProfile = contactProfile({
   id: "contact:ann", displayName: "Ann Lee", role: "CTO", company: "Partner Co",

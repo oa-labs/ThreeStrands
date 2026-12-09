@@ -12,7 +12,7 @@ import { SlotDayToggle } from "./SlotDayToggle";
 import { AvailabilityProfileChoiceContext, AvailabilityProfileSelect } from "./AvailabilityProfileChoice";
 import { errorMessage } from "./errors";
 import {
-  AFTERNOONS, ANY_TIME, lookaheadRange, MORNINGS, searchedRange, shiftedRange, slotKey, SLOTS_PER_DAY, spreadAcrossDays, SUGGESTED_SLOT_COUNT,
+  AFTERNOONS, ANY_TIME, earliestMeetingSuggestion, lookaheadRange, MORNINGS, searchedRange, shiftedRange, slotKey, SLOTS_PER_DAY, spreadAcrossDays, SUGGESTED_SLOT_COUNT,
   windowsWithin, type DayBounds, type SchedulePlan, type ScheduleQuery,
 } from "./scheduling";
 import { ICON_SIZE } from "./iconSizes";
@@ -340,6 +340,10 @@ export function MeetingScheduler({
   const rangeKey = useRef<string | null>(null);
   const inPerson = plan.meetingType ? IN_PERSON_MEETING_TYPES[plan.meetingType] : false;
   const run = useCallback(async (target: ScheduleQuery, isCurrent: () => boolean) => {
+    const eligibleAvailability = (result: AvailabilityResult): AvailabilityResult => {
+      const earliest = earliestMeetingSuggestion(preferences.minimumNoticeMinutes);
+      return { ...result, candidates: result.candidates.filter((candidate) => Date.parse(candidate.start) >= earliest) };
+    };
     // Shows a range's times, keeping the user's choices among them where they still apply.
     const showRange = (result: AvailabilityResult, cachedView: AvailabilityView | null, keepCurrent: boolean) => {
       // The session's ticks outlast the cache, which only keeps them for a few minutes.
@@ -405,14 +409,16 @@ export function MeetingScheduler({
         rangeKey.current = key;
         // Times found moments ago show at once while the calendar is checked again.
         const cached = readAvailability(key);
-        if (cached) showRange(cached.result, cached.view, false);
+        const cachedEligible = cached ? eligibleAvailability(cached.result) : null;
+        if (cachedEligible) showRange(cachedEligible, cached?.view ?? null, false);
         else setState({ phase: "loading" });
         if (flexibleWindows) setCheckingWindows(true);
         const result = await mailClient.findAvailability(request);
         storeAvailability(key, result);
         if (!isCurrent()) return;
-        if (cached && sameAvailability(cached.result, result)) return;
-        showRange(result, null, cached !== null);
+        const eligible = eligibleAvailability(result);
+        if (cachedEligible && sameAvailability(cachedEligible, eligible)) return;
+        showRange(eligible, null, cached !== null);
       }
     } catch (reason) {
       if (isCurrent()) setState({ phase: "error", message: errorMessage(reason) });
@@ -733,9 +739,16 @@ export function MeetingScheduler({
           // The count follows each checkbox, so the times above read as the button's choice.
           const label = flexibleWindows ? "Window" : "Time";
           const countLabel = chosen.length === 0 ? `${label}s` : `${chosen.length} ${label}${chosen.length === 1 ? "" : "s"}`;
-          const reply = () => onReplyWithTimes(flexibleWindows
-            ? chosen.map((candidate) => ({ ...candidate, window: inPerson ? "local" : "zoned", meetingMinutes: durationMinutes }))
-            : chosen);
+          const reply = () => {
+            const earliest = earliestMeetingSuggestion(preferences.minimumNoticeMinutes);
+            if (chosen.some((candidate) => Date.parse(candidate.start) < earliest)) {
+              setAttempt((value) => value + 1);
+              return;
+            }
+            onReplyWithTimes(flexibleWindows
+              ? chosen.map((candidate) => ({ ...candidate, window: inPerson ? "local" : "zoned", meetingMinutes: durationMinutes }))
+              : chosen);
+          };
           return <div className="meeting-scheduler-actions">
             <button type="button" className="btn btn-sm btn-primary" disabled={chosen.length === 0 || (flexibleWindows && (checkingWindows || !state.verified))} onClick={reply}>{intoDraft ? "Insert" : "Draft Reply With"} {countLabel}</button>
             {visibleCount < state.candidates.length

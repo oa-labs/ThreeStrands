@@ -82,6 +82,7 @@ describe("settings import navigation", () => {
           defaultDurationMinutes: 30,
           slotIncrementMinutes: 15,
           driveTimeBufferMinutes: 0,
+          minimumNoticeMinutes: 120,
         },
       },
       accountCount: 2,
@@ -119,6 +120,8 @@ describe("settings import navigation", () => {
     expect(previewSettingsImport).toHaveBeenCalledWith("password123");
     expect(applySettingsImport).toHaveBeenCalledWith([]);
     expect(localStorage.getItem("threestrands.settings.emailZoom")).toBe("125");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Profiles" }));
+    expect(within(dialog).getByRole("combobox", { name: "Minimum Notice" })).toHaveValue("120");
     expect(document.documentElement).toHaveAttribute("data-theme", "dark");
     expect(document.documentElement).toHaveAttribute("data-accent", "rose");
   });

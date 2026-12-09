@@ -18,6 +18,7 @@ const preferences: AvailabilityPreferences = {
   defaultDurationMinutes: 30,
   slotIncrementMinutes: 30,
   driveTimeBufferMinutes: 0,
+  minimumNoticeMinutes: 60,
 };
 const later = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
 const specific: SchedulePlan = { query: { kind: "specific", start: later(26), end: later(26.5) }, durationMinutes: 30, timeZoneAssumed: false };
@@ -41,6 +42,43 @@ describe("MeetingScheduler", () => {
   const NOW = "2026-09-29T14:00:00.000Z";
   const pinClock = () => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(NOW)); };
   const at = (iso: string, hours: number) => new Date(Date.parse(iso) + hours * 3_600_000).toISOString();
+
+  it("checks stale selections before inserting and hides them when restoring the search", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const clock = "2026-12-09T14:55:00Z";
+    vi.setSystemTime(new Date(clock));
+    const plan: SchedulePlan = {
+      query: { kind: "range", start: clock, end: at(clock, 24) },
+      durationMinutes: 30, timeZoneAssumed: false,
+    };
+    const opening = (start: string): AvailabilityCandidate => ({ start, end: at(start, 0.5), status: "verified" });
+    const near = opening("2026-12-09T15:00:00Z");
+    const next = opening("2026-12-09T16:00:00Z");
+    const later = opening("2026-12-09T17:00:00Z");
+    const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({
+      candidates: [near, next, later], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
+    });
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    const handlers = renderScheduler(plan, { intoDraft: true, preferences: { ...preferences, minimumNoticeMinutes: 60 } });
+
+    const insert = await screen.findByRole("button", { name: "Insert 2 Times" });
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({ preferences: expect.objectContaining({ minimumNoticeMinutes: 60 }) }));
+    expect(screen.queryByRole("checkbox", { name: /10:00/ })).not.toBeInTheDocument();
+
+    vi.setSystemTime(new Date("2026-12-09T15:01:00Z"));
+    fireEvent.click(insert);
+    expect(handlers.onReplyWithTimes).not.toHaveBeenCalled();
+    await waitFor(() => expect(find).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("button", { name: "Insert 1 Time" })).toBeEnabled();
+    expect(screen.queryByRole("checkbox", { name: /11:00/ })).not.toBeInTheDocument();
+
+    cleanup();
+    // The cached backend response still contains the stale times.
+    find.mockImplementationOnce(() => new Promise(() => {}));
+    renderScheduler(plan);
+    expect(await screen.findAllByRole("checkbox", { name: /Include/ })).toHaveLength(1);
+    expect(screen.getByRole("checkbox", { name: /12:00/ })).toBeChecked();
+  });
 
   it("uses the drive time setting for exact checks and alternative time suggestions", async () => {
     const check = vi.spyOn(mailClient, "checkProposedTime").mockResolvedValue({ status: "conflicting", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });

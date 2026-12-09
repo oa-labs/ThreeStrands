@@ -12,6 +12,7 @@ import {
   readAvailabilityProfiles,
   saveAvailabilityProfiles,
   MAX_DRIVE_TIME_BUFFER_MINUTES,
+  MAX_MINIMUM_NOTICE_MINUTES,
   DEFAULT_AUTO_READ_DELAY_SECONDS,
   DEFAULT_FONT_FAMILY,
   DEFAULT_LOAD_REMOTE_IMAGES,
@@ -53,10 +54,24 @@ describe("availability preferences", () => {
     expect(readAvailabilityPreferences()).toEqual(next);
   });
 
-  it("restores old preferences without losing working hours and defaults drive time to none", () => {
-    const { driveTimeBufferMinutes: _buffer, ...previous } = { ...DEFAULT_AVAILABILITY_PREFERENCES, timeZone: "Asia/Tokyo", workingWindows: [] };
+  it("restores old working hours and defaults to no drive time and one hour of notice", () => {
+    const { driveTimeBufferMinutes: _buffer, minimumNoticeMinutes: _notice, ...previous } = {
+      ...DEFAULT_AVAILABILITY_PREFERENCES, timeZone: "Asia/Tokyo", workingWindows: [],
+    };
     localStorage.setItem("threestrands.settings.availabilityPreferences", JSON.stringify(previous));
-    expect(readAvailabilityPreferences()).toEqual({ ...previous, driveTimeBufferMinutes: 0 });
+    expect(readAvailabilityPreferences()).toEqual({ ...previous, driveTimeBufferMinutes: 0, minimumNoticeMinutes: 60 });
+  });
+
+  it("persists valid notice including zero and rejects invalid values", () => {
+    for (const minimumNoticeMinutes of [30, MAX_MINIMUM_NOTICE_MINUTES, 0]) {
+      const next = { ...DEFAULT_AVAILABILITY_PREFERENCES, minimumNoticeMinutes };
+      expect(saveAvailabilityPreferences(next)).toEqual(next);
+      expect(readAvailabilityPreferences()).toEqual(next);
+    }
+    const saved = readAvailabilityPreferences();
+    for (const minimumNoticeMinutes of [-1, 1.5, MAX_MINIMUM_NOTICE_MINUTES + 1, NaN]) {
+      expect(saveAvailabilityPreferences({ ...saved, minimumNoticeMinutes })).toEqual(saved);
+    }
   });
 
   it("persists drive time and rejects values outside its supported range", () => {
@@ -109,7 +124,7 @@ describe("availability profiles", () => {
 
   afterEach(() => localStorage.clear());
 
-  const work = { ...DEFAULT_AVAILABILITY_PREFERENCES, timeZone: "America/Chicago", slotIncrementMinutes: 30 };
+  const work = { ...DEFAULT_AVAILABILITY_PREFERENCES, timeZone: "America/Chicago", slotIncrementMinutes: 30, minimumNoticeMinutes: 120 };
   const church = { id: "church", name: "Church", workingWindows: [{ weekday: 2, start: "18:30", end: "21:00" }], defaultDurationMinutes: 60 };
   const withChurch = { ...DEFAULT_AVAILABILITY_PROFILES, otherProfiles: [church], accountDefaults: { "home@example.com": "church" } };
   const named = (count: number, name = (index: number) => `Profile ${index}`) => ({
@@ -166,7 +181,7 @@ describe("availability profiles", () => {
     expect(readAvailabilityPreferencesFor("home@example.com").defaultDurationMinutes).toBe(75);
   });
 
-  it("gives an account its profile's hours with the shared timezone and slot increment", () => {
+  it("gives an account its profile's hours and the shared preferences", () => {
     saveAvailabilityPreferences(work);
     saveAvailabilityProfiles(withChurch);
     expect(readAvailabilityPreferencesFor("Home@Example.com")).toEqual({
@@ -175,6 +190,7 @@ describe("availability profiles", () => {
       workingWindows: church.workingWindows,
       defaultDurationMinutes: 60,
       driveTimeBufferMinutes: work.driveTimeBufferMinutes,
+      minimumNoticeMinutes: 120,
     });
     expect(readAvailabilityPreferencesFor("work@example.com")).toEqual(work);
     expect(readAvailabilityPreferencesFor(null)).toEqual(work);
