@@ -1346,6 +1346,7 @@ mod meeting_availability_tests {
                 default_duration_minutes: 30,
                 slot_increment_minutes: 15,
                 drive_time_buffer_minutes: 0,
+                minimum_notice_minutes: 60,
             },
         }
     }

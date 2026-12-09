@@ -292,6 +292,14 @@ fn default_proposal_due_kind() -> String {
     "none".to_string()
 }
 
+/// Newly generated availability must start at least this far ahead of now.
+/// Exports before this setting import at the default.
+pub(crate) const DEFAULT_MINIMUM_NOTICE_MINUTES: u32 = 60;
+
+fn default_minimum_notice_minutes() -> u32 {
+    DEFAULT_MINIMUM_NOTICE_MINUTES
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ActionProposal {
@@ -330,6 +338,12 @@ pub struct AvailabilityPreferences {
     /// Older settings exports and replicas have no drive-time buffer.
     #[serde(default)]
     pub drive_time_buffer_minutes: u32,
+    /// Earliest a newly generated slot or flexible window may start, in
+    /// minutes ahead of now. Exports before this setting omit it and import
+    /// at the default; new exports always write it. The nested struct does
+    /// not deny unknown fields, so earlier builds still import the export.
+    #[serde(default = "default_minimum_notice_minutes")]
+    pub minimum_notice_minutes: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]

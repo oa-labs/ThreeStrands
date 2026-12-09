@@ -21,6 +21,8 @@ fn parse_clock(value: &str) -> Result<NaiveTime, String> {
 /// Most working-hour windows across the week: four per day.
 pub(crate) const MAX_WORKING_WINDOWS: usize = 28;
 pub(crate) const MAX_DRIVE_TIME_BUFFER_MINUTES: u32 = 120;
+/// One week, matching `MAX_MINIMUM_NOTICE_MINUTES` in src/settings.ts.
+pub(crate) const MAX_MINIMUM_NOTICE_MINUTES: u32 = 7 * 24 * 60;
 /// Matches `MAX_AVAILABILITY_PROFILES` in src/settings.ts; counts the default profile.
 pub(crate) const MAX_AVAILABILITY_PROFILES: usize = 8;
 /// Matches `MAX_AVAILABILITY_PROFILE_NAME_CHARS` in src/settings.ts.
@@ -34,6 +36,15 @@ pub(crate) fn validate_drive_time_buffer(minutes: u32) -> Result<(), String> {
     if minutes > MAX_DRIVE_TIME_BUFFER_MINUTES {
         return Err(format!(
             "Drive time buffer must be between 0 and {MAX_DRIVE_TIME_BUFFER_MINUTES} minutes"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_minimum_notice(minutes: u32) -> Result<(), String> {
+    if minutes > MAX_MINIMUM_NOTICE_MINUTES {
+        return Err(format!(
+            "Minimum notice must be between 0 and {MAX_MINIMUM_NOTICE_MINUTES} minutes"
         ));
     }
     Ok(())
@@ -63,6 +74,7 @@ pub(crate) fn buffered_range(
 
 pub(crate) fn validate_preferences(preferences: &AvailabilityPreferences) -> Result<Tz, String> {
     validate_drive_time_buffer(preferences.drive_time_buffer_minutes)?;
+    validate_minimum_notice(preferences.minimum_notice_minutes)?;
     let zone = preferences
         .time_zone
         .parse::<Tz>()
@@ -194,7 +206,6 @@ fn held_by(start: DateTime<Utc>, end: DateTime<Utc>, holds: &[HeldSlot]) -> Vec<
 /// stays a candidate and says who it was offered to. When a day has more
 /// slots than `max_per_day`, its unheld slots are kept ahead of its held
 /// ones; the kept slots still come back in time order.
-#[allow(clippy::too_many_arguments)]
 pub fn find_candidates_for(
     range_start: &str,
     range_end: &str,
@@ -206,6 +217,37 @@ pub fn find_candidates_for(
     in_person: bool,
     flexible_windows: bool,
     holds: &[HeldSlot],
+) -> Result<Vec<AvailabilityCandidate>, String> {
+    find_candidates_at(
+        range_start,
+        range_end,
+        preferences,
+        busy,
+        checked_calendar_count,
+        total_calendar_count,
+        max_per_day,
+        in_person,
+        flexible_windows,
+        holds,
+        Utc::now(),
+    )
+}
+
+/// `find_candidates_for` with the current time injected so the notice cutoff
+/// can be checked against a fixed clock.
+#[allow(clippy::too_many_arguments)]
+fn find_candidates_at(
+    range_start: &str,
+    range_end: &str,
+    preferences: &AvailabilityPreferences,
+    busy: &[BusyInterval],
+    checked_calendar_count: usize,
+    total_calendar_count: usize,
+    max_per_day: Option<usize>,
+    in_person: bool,
+    flexible_windows: bool,
+    holds: &[HeldSlot],
+    now: DateTime<Utc>,
 ) -> Result<Vec<AvailabilityCandidate>, String> {
     let padding = meeting_padding(in_person, preferences.drive_time_buffer_minutes);
     if max_per_day.is_some_and(|limit| !(1..=MAX_CANDIDATES).contains(&limit)) {
@@ -227,7 +269,19 @@ pub fn find_candidates_for(
     let mut total = 0;
     let duration = Duration::minutes(preferences.default_duration_minutes as i64);
     let increment = Duration::minutes(preferences.slot_increment_minutes as i64);
-    let now = Utc::now();
+    // Newly generated times may not start earlier than now plus the minimum
+    // notice. A positive notice allows a slot exactly on the cutoff; a zero
+    // notice keeps the old behaviour of only offering times after now.
+    let minimum_notice = preferences.minimum_notice_minutes;
+    let cutoff = now + Duration::minutes(i64::from(minimum_notice));
+    let after_notice = |start: DateTime<Utc>| {
+        if minimum_notice > 0 {
+            start >= cutoff
+        } else {
+            start > now
+        }
+    };
+    let earliest_start = if minimum_notice > 0 { cutoff } else { now };
     let blocked = if flexible_windows {
         let mut blocked: Vec<_> = busy
             .iter()
@@ -275,7 +329,7 @@ pub fn find_candidates_for(
                 let Some(window_end) = local_datetime(zone, date, end) else {
                     continue;
                 };
-                let mut cursor = window_start.max(range_start).max(now);
+                let mut cursor = window_start.max(range_start).max(earliest_start);
                 let end = window_end.min(range_end);
                 for &(blocked_start, blocked_end) in &blocked {
                     if blocked_end <= cursor {
@@ -306,7 +360,7 @@ pub fn find_candidates_for(
                 };
                 if slot_start >= range_start
                     && slot_end <= range_end
-                    && slot_start > now
+                    && after_notice(slot_start)
                     && !busy_overlaps(slot_start - padding, slot_end + padding, busy)
                 {
                     candidates.push(candidate(slot_start, slot_end));
@@ -420,6 +474,7 @@ mod tests {
             default_duration_minutes: 30,
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 0,
+            minimum_notice_minutes: 60,
         }
     }
 
@@ -446,6 +501,140 @@ mod tests {
                 "2099-09-22T00:15:00+00:00".into()
             )
         );
+    }
+
+    fn instant(value: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn minimum_notice_limits_are_validated() {
+        for minutes in [0, 15, MAX_MINIMUM_NOTICE_MINUTES] {
+            let mut prefs = preferences();
+            prefs.minimum_notice_minutes = minutes;
+            assert!(validate_preferences(&prefs).is_ok(), "{minutes}");
+        }
+        let mut prefs = preferences();
+        prefs.minimum_notice_minutes = MAX_MINIMUM_NOTICE_MINUTES + 1;
+        assert!(validate_preferences(&prefs).is_err());
+        assert!(find_candidates(
+            "2099-09-21T04:00:00Z",
+            "2099-09-22T04:00:00Z",
+            &prefs,
+            &[],
+            1,
+            1,
+            None,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn generated_slots_start_after_the_minimum_notice_before_ranking() {
+        let mut prefs = preferences();
+        prefs.time_zone = "UTC".into();
+        prefs.working_windows = vec![window(1, "09:00", "12:00")];
+        let mut starts = |notice: u32| {
+            prefs.minimum_notice_minutes = notice;
+            find_candidates_at(
+                "2099-09-21T09:55:00Z",
+                "2099-09-21T12:00:00Z",
+                &prefs,
+                &[],
+                1,
+                1,
+                None,
+                false,
+                false,
+                &[],
+                instant("2099-09-21T09:55:00Z"),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|candidate| candidate.start)
+            .collect::<Vec<_>>()
+        };
+        // At 9:55 the default hour of notice must not offer 10:00.
+        assert_eq!(
+            starts(crate::models::DEFAULT_MINIMUM_NOTICE_MINUTES),
+            vec!["2099-09-21T11:00:00+00:00", "2099-09-21T11:30:00+00:00"]
+        );
+        // A configured shorter notice brings 10:30 back, still not 10:00.
+        assert_eq!(
+            starts(30),
+            vec![
+                "2099-09-21T10:30:00+00:00",
+                "2099-09-21T11:00:00+00:00",
+                "2099-09-21T11:30:00+00:00"
+            ]
+        );
+        // Zero notice restores offering any time after now.
+        assert_eq!(starts(0)[0], "2099-09-21T10:00:00+00:00");
+    }
+
+    #[test]
+    fn a_slot_exactly_on_the_notice_cutoff_is_offered() {
+        let mut prefs = preferences();
+        prefs.time_zone = "UTC".into();
+        prefs.working_windows = vec![window(1, "09:00", "12:00")];
+        prefs.default_duration_minutes = 5;
+        prefs.slot_increment_minutes = 5;
+        prefs.minimum_notice_minutes = 60;
+        let starts = find_candidates_at(
+            "2099-09-21T09:55:00Z",
+            "2099-09-21T12:00:00Z",
+            &prefs,
+            &[],
+            1,
+            1,
+            None,
+            false,
+            false,
+            &[],
+            instant("2099-09-21T09:55:00Z"),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|candidate| candidate.start)
+        .collect::<Vec<_>>();
+        // 10:55 is exactly 60 minutes after 9:55, so it is allowed; 10:50 is not.
+        assert_eq!(starts[0], "2099-09-21T10:55:00+00:00");
+        assert!(!starts
+            .iter()
+            .any(|start| start == "2099-09-21T10:50:00+00:00"));
+    }
+
+    #[test]
+    fn flexible_windows_start_after_the_minimum_notice() {
+        let mut prefs = preferences();
+        prefs.time_zone = "UTC".into();
+        prefs.working_windows = vec![window(1, "09:00", "12:00")];
+        let mut starts = |notice: u32| {
+            prefs.minimum_notice_minutes = notice;
+            find_candidates_at(
+                "2099-09-21T09:55:00Z",
+                "2099-09-21T12:00:00Z",
+                &prefs,
+                &[],
+                1,
+                1,
+                None,
+                false,
+                true,
+                &[],
+                instant("2099-09-21T09:55:00Z"),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|candidate| candidate.start)
+            .collect::<Vec<_>>()
+        };
+        // The window would align to 10:00, but an hour of notice pushes its
+        // first shared window past the cutoff.
+        assert_eq!(starts(60), vec!["2099-09-21T11:00:00+00:00"]);
+        assert_eq!(starts(0)[0], "2099-09-21T10:00:00+00:00");
     }
 
     #[test]

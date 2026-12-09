@@ -317,6 +317,7 @@ fn default_availability_preferences() -> AvailabilityPreferences {
         default_duration_minutes: 30,
         slot_increment_minutes: 15,
         drive_time_buffer_minutes: 0,
+        minimum_notice_minutes: crate::models::DEFAULT_MINIMUM_NOTICE_MINUTES,
     }
 }
 
@@ -480,6 +481,7 @@ fn validate_availability_profiles(
             default_duration_minutes: profile.default_duration_minutes,
             slot_increment_minutes: shared.slot_increment_minutes,
             drive_time_buffer_minutes: profile.drive_time_buffer_minutes,
+            minimum_notice_minutes: shared.minimum_notice_minutes,
         })
         .map_err(|_| invalid())?;
     }
@@ -2417,6 +2419,7 @@ mod tests {
     /// - `v5-0.170`: last export before writing profiles (0.171.0).
     /// - `v5-0.181`: last export before availability profiles (0.182.0).
     /// - `v5-0.211`: last export before blocked senders (0.211.0).
+    /// - `v5-0.214`: last export before minimum meeting notice (0.214.2).
     /// - `v5-current`: what this build exports. The only fixture with a
     ///   regenerate helper (`regenerate_current_settings_transfer_fixture`).
     ///
@@ -2461,6 +2464,8 @@ mod tests {
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.181.dispatch-settings");
         pub(super) const V5_0_211: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.211.dispatch-settings");
+        pub(super) const V5_0_214: &[u8] =
+            include_bytes!("../tests/fixtures/settings-transfer/v5-0.214.dispatch-settings");
         pub(super) const V5_0_132: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.132.dispatch-settings");
         pub(super) const V5_CURRENT: &[u8] =
@@ -3060,6 +3065,7 @@ mod tests {
                     default_duration_minutes: 25,
                     slot_increment_minutes: 5,
                     drive_time_buffer_minutes: 30,
+                    minimum_notice_minutes: 60,
                 },
                 calendar_colors: CalendarColors::from([
                     (
@@ -3947,8 +3953,43 @@ mod tests {
         assert_eq!(availability.time_zone, "Asia/Tokyo");
         assert_eq!(availability.working_windows[0].start, "07:00");
         assert_eq!(
+            availability.minimum_notice_minutes,
+            crate::models::DEFAULT_MINIMUM_NOTICE_MINUTES,
+            "this export predates the setting"
+        );
+        assert_eq!(
             result.preferences.writing_profiles,
             current_fixture_payload().preferences.writing_profiles
+        );
+    }
+
+    #[test]
+    fn frozen_v5_0_214_export_imports_without_minimum_notice() {
+        assert_eq!(envelope_version(fixtures::V5_0_214), VERSION);
+        let (_, result) = import_fixture(fixtures::V5_0_214);
+        result.preferences.validate().unwrap();
+        assert_eq!(
+            result
+                .preferences
+                .availability_preferences
+                .minimum_notice_minutes,
+            crate::models::DEFAULT_MINIMUM_NOTICE_MINUTES,
+            "the last export before the setting omits it"
+        );
+        // Everything else in the preceding export still round-trips.
+        let expected = &current_fixture_payload()
+            .preferences
+            .availability_preferences;
+        let actual = &result.preferences.availability_preferences;
+        assert_eq!(actual.time_zone, expected.time_zone);
+        assert_eq!(actual.working_windows.len(), expected.working_windows.len());
+        assert_eq!(
+            actual.default_duration_minutes,
+            expected.default_duration_minutes
+        );
+        assert_eq!(
+            actual.drive_time_buffer_minutes,
+            expected.drive_time_buffer_minutes
         );
     }
 
@@ -4997,6 +5038,33 @@ mod tests {
         assert!(is_secret_name("preferences.openaiApiKey"));
         assert!(is_secret_name("oauth_Token"));
         assert!(is_secret_name("clientSecret"));
+    }
+
+    #[test]
+    fn an_export_without_minimum_notice_defaults_to_an_hour_and_bounds_apply() {
+        let mut serialized = serde_json::to_value(current_fixture_payload().preferences).unwrap();
+        serialized["availabilityPreferences"]
+            .as_object_mut()
+            .unwrap()
+            .remove("minimumNoticeMinutes");
+        let restored: TransferPreferences = serde_json::from_value(serialized.clone()).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(
+            restored.availability_preferences.minimum_notice_minutes,
+            crate::models::DEFAULT_MINIMUM_NOTICE_MINUTES
+        );
+        // A newer export carries the field, and the limit is enforced here.
+        serialized["availabilityPreferences"]["minimumNoticeMinutes"] = serde_json::json!(120);
+        let restored: TransferPreferences = serde_json::from_value(serialized.clone()).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(
+            restored.availability_preferences.minimum_notice_minutes,
+            120
+        );
+        serialized["availabilityPreferences"]["minimumNoticeMinutes"] =
+            serde_json::json!(crate::availability::MAX_MINIMUM_NOTICE_MINUTES + 1);
+        let restored: TransferPreferences = serde_json::from_value(serialized).unwrap();
+        assert!(restored.validate().is_err());
     }
 
     #[test]

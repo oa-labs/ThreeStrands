@@ -95,6 +95,13 @@ cannot be preserved under the existing version, bump the format version
 intentionally and continue to import earlier versions. Cover every schema
 change with a regression test that imports an export from the preceding schema.
 
+Availability preferences gained `minimumNoticeMinutes` under format version 5,
+between 0 and 10080 minutes with a default of `60`. New exports always write
+it. Imports of earlier exports that omit it, including frozen v5 fixtures,
+default to `60`, and the nested availability object ignores unknown keys, so
+an export from this build still imports into earlier builds. Generated meeting
+times respect this notice, but exact proposed-time checks never do.
+
 Optional v5 fields include `aiFastModel` (0.53), `emailMinimumFontSize`
 (0.56, defaulting to `0`), birthdays and Keep in Touch (0.67), calendar colors
 (0.73), contact groups (0.79), account `nickname` (0.102.0), `emailZoom`
@@ -105,7 +112,7 @@ toggles (`markReadOnArchive`, `markReadOnOpen`, `markReadOnTrash`,
 `markReadOnSnooze`, `snoozeReturnsUnread`, `afterTriage`), and AI toggles
 (`proactiveBriefs`, `threadChat`, `meetingAssistance`). Frozen fixtures under
 `src-tauri/tests/fixtures/settings-transfer/` (`v5-0.101`, `v5-0.121`,
-`v5-0.132`, `v5-0.140`, `v5-0.170`, `v5-0.181`, and `v5-0.211`) cover preceding
-schemas alongside v1–v4 fixtures. CSV/vCard interchange, profile merging,
+`v5-0.132`, `v5-0.140`, `v5-0.170`, `v5-0.181`, `v5-0.211`, and `v5-0.214`)
+cover preceding schemas alongside v1–v4 fixtures. CSV/vCard interchange, profile merging,
 and device-local suggestion suppression in 0.83.0 do not change this
 encrypted format.

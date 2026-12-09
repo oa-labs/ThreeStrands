@@ -1149,6 +1149,8 @@ async fn find_availability(context: &ToolContext, arguments: Option<JsonObject>)
             default_duration_minutes: duration,
             slot_increment_minutes: increment,
             drive_time_buffer_minutes: buffer,
+            // The tool takes no notice input; generated slots use the default.
+            minimum_notice_minutes: crate::models::DEFAULT_MINIMUM_NOTICE_MINUTES,
         },
         max_per_day: None,
         flexible_windows: false,

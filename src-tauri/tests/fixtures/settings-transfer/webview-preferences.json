@@ -44,7 +44,8 @@
     ],
     "defaultDurationMinutes": 30,
     "slotIncrementMinutes": 15,
-    "driveTimeBufferMinutes": 30
+    "driveTimeBufferMinutes": 30,
+    "minimumNoticeMinutes": 60
   },
   "availabilityProfiles": {
     "defaultProfile": {

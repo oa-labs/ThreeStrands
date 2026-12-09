@@ -3615,6 +3615,7 @@ mod tests {
             default_duration_minutes: 30,
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 0,
+            minimum_notice_minutes: 60,
         };
         let slots = crate::availability::find_candidates(
             "2099-09-21T00:00:00Z",
@@ -3668,6 +3669,7 @@ mod tests {
             default_duration_minutes: 30,
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 30,
+            minimum_notice_minutes: 60,
         };
         let slots = crate::availability::find_candidates(
             "2099-09-21T17:00:00Z",
@@ -3895,6 +3897,7 @@ mod tests {
             default_duration_minutes: 30,
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 0,
+            minimum_notice_minutes: 60,
         };
         let candidates = crate::availability::find_candidates(
             "2099-09-21T00:00:00Z",

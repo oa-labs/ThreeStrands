@@ -232,6 +232,7 @@ mod tests {
             default_duration_minutes: 30,
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 0,
+            minimum_notice_minutes: 60,
         }
     }
     fn option(local: &str) -> ProposedTime {
