@@ -2412,8 +2412,12 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .context-collapsible > div > .context-link-button { margin-left:calc(var(--context-row-inset) + var(--context-glyph-column)); }
 .context-section-note { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--space-1) var(--space-2); margin:0 0 var(--space-1-5); color:var(--muted); font-size:var(--text-meta); line-height:var(--leading-normal); }
 .context-file-base { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-/* Compose context: the panel while writing a message outside the open conversation. */
-/* A bulk sender's decisions: quiet links under the rows, so they never outrank the open message. */
+.context-section-disclosure { display:flex; align-items:center; width:100%; min-height:var(--control-h); margin-top:var(--space-1); padding:var(--space-1-5) var(--context-row-inset); border:0; border-top:1px solid var(--border); border-end-start-radius:var(--radius-sm); border-end-end-radius:var(--radius-sm); color:var(--accent); background:transparent; font:inherit; font-size:var(--text-control); text-align:start; cursor:pointer; }
+.context-section-disclosure:hover { background:var(--hover); }
+.context-history > .context-section-header { position:relative; }
+.context-history .more-actions { position:static; }
+.context-history .more-actions-menu { right:var(--context-row-inset); max-width:calc(100% - 2 * var(--context-row-inset)); box-sizing:border-box; }
+.context-history .context-section-note { justify-content:flex-start; margin-inline-end:var(--context-row-inset); overflow-wrap:anywhere; }
 .context-sender-actions { display:flex; flex-wrap:wrap; align-items:baseline; gap:var(--space-1) var(--space-3); margin:var(--space-1-5) 0 0 calc(var(--context-row-inset) + var(--context-glyph-column)); }
 .context-sender-state { color:var(--muted); font-size:var(--text-control); }
 .context-row-warning .context-row-glyph { color:var(--warning); }

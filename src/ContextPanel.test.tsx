@@ -601,7 +601,12 @@ describe("ContextPanel",()=>{
       expect(within(row).getByRole("region",{name:"Availability"})).toBeInTheDocument();
     });
 
-    it("lists the sender's mail in Recent emails with quiet decision links at the bottom",async()=>{
+    function openSenderActions(section:HTMLElement){
+      fireEvent.click(within(section).getByRole("button",{name:"Sender actions"}));
+      return within(section).getByRole("menu",{name:"Sender actions"});
+    }
+
+    it("lists the sender's mail in Recent emails with sender actions in the header",async()=>{
       const sender=actions();
       renderPanel({detail:newsDetail(),sender,assist:<section aria-label="Brief">brief</section>,related:()=><section aria-label="Conversation tasks">tasks</section>});
       const panel=screen.getByRole("complementary",{name:"Conversation context"});
@@ -616,28 +621,57 @@ describe("ContextPanel",()=>{
       // The open conversation is not listed again under its own sender.
       expectContextRows(from);
       expect([...from.querySelectorAll(".context-row-title")].map((title)=>title.textContent)).toEqual(["Last week"]);
-      // The decisions are links after the rows, never full buttons.
-      const decisions=from.querySelector(".context-sender-actions");
-      expect(decisions).toBe(from.querySelector(":scope > div")?.lastElementChild);
-      for(const control of decisions!.querySelectorAll("button")){
-        expect(control).toHaveClass("btn-link");
-        expect(control).not.toHaveClass("btn");
-      }
-      fireEvent.click(within(from).getByRole("button",{name:"Unsubscribe"}));
+      const trigger=within(from.querySelector("header")!).getByRole("button",{name:"Sender actions"});
+      expect(trigger).toHaveAttribute("aria-expanded","false");
+      expect(within(from).queryByRole("menu")).not.toBeInTheDocument();
+      fireEvent.keyDown(trigger,{key:"ArrowDown"});
+      const archive=within(from).getByRole("menuitem",{name:"Archive 3 conversations in Inbox"});
+      expect(archive).toHaveFocus();
+      fireEvent.keyDown(archive,{key:"Escape"});
+      expect(trigger).toHaveFocus();
+      expect(within(from).queryByRole("menu")).not.toBeInTheDocument();
+
+      fireEvent.click(within(openSenderActions(from)).getByRole("menuitem",{name:"Unsubscribe"}));
       expect(sender.onUnsubscribe).toHaveBeenCalled();
-      fireEvent.click(within(from).getByRole("button",{name:"New Split…"}));
+      fireEvent.click(within(openSenderActions(from)).getByRole("menuitem",{name:"New Split…"}));
       expect(sender.onNewSplit).toHaveBeenCalledWith({accountId:"you@example.com",email:news,name:"Launch News"});
-      fireEvent.click(within(from).getByRole("button",{name:"Archive 3 in Inbox"}));
+      fireEvent.click(within(openSenderActions(from)).getByRole("menuitem",{name:"Archive 3 conversations in Inbox"}));
       expect(sender.onArchiveThreads).toHaveBeenCalledWith(["news-3","news-2","news-1"]);
-      expect(within(from).queryByRole("button",{name:/^Archive/})).not.toBeInTheDocument();
+      expect(within(openSenderActions(from)).queryByRole("menuitem",{name:/^Archive/})).not.toBeInTheDocument();
+    });
+
+    it("expands and collapses email history from its own footer",async()=>{
+      vi.mocked(mailClient.senderHistory).mockResolvedValue({
+        ...history,
+        threads:Array.from({length:5},(_,index)=>({
+          threadId:`past-${index}`,subject:`Earlier issue ${index}`,snippet:"Newsletter recap",sentAt:`2026-09-0${5-index}T09:00:00Z`,
+        })),
+      });
+      const onOpenThread=vi.fn();
+      renderPanel({detail:newsDetail(),sender:actions(),onOpenThread});
+      const historySection=await screen.findByRole("region",{name:"Recent emails"});
+      expectContextRows(historySection);
+      const section=within(historySection);
+      const more=section.getByRole("button",{name:"Show 2 more emails"});
+      expect(more).toHaveAttribute("aria-expanded","false");
+      expect(section.queryByRole("button",{name:/Earlier issue 4/})).not.toBeInTheDocument();
+      fireEvent.click(more);
+      const fewer=section.getByRole("button",{name:"Show fewer emails"});
+      expect(fewer).toBe(more);
+      expect(fewer).toHaveAttribute("aria-expanded","true");
+      fireEvent.click(section.getByRole("button",{name:/Earlier issue 4/}));
+      expect(onOpenThread).toHaveBeenCalledWith("past-4");
+      fireEvent.click(fewer);
+      expect(section.queryByRole("button",{name:/Earlier issue 4/})).not.toBeInTheDocument();
     });
 
     it("treats the Updates or Promotions category as bulk mail without an unsubscribe option",async()=>{
       for(const label of ["CATEGORY_UPDATES","CATEGORY_PROMOTIONS"]){
         renderPanel({detail:newsDetail({labels:["INBOX",label],unsubscribe:false}),sender:actions({onUnsubscribe:undefined})});
         const from=await screen.findByRole("region",{name:"Recent emails"});
-        expect(within(from).getByRole("button",{name:"Mute…"})).toBeInTheDocument();
-        expect(within(from).queryByRole("button",{name:"Unsubscribe"})).not.toBeInTheDocument();
+        const menu=within(openSenderActions(from));
+        expect(menu.getByRole("menuitem",{name:"Mute…"})).toBeInTheDocument();
+        expect(menu.queryByRole("menuitem",{name:"Unsubscribe"})).not.toBeInTheDocument();
         cleanup();
       }
     });
@@ -647,14 +681,14 @@ describe("ContextPanel",()=>{
       renderPanel({detail:newsDetail(),sender:actions({splits:[split]})});
       const from=await screen.findByRole("region",{name:"Recent emails"});
       expect(from).toHaveTextContent("Sorted into Launch");
-      expect(within(from).queryByRole("button",{name:"New Split…"})).not.toBeInTheDocument();
+      expect(within(openSenderActions(from)).queryByRole("menuitem",{name:"New Split…"})).not.toBeInTheDocument();
     });
 
     it("offers Mute with the Inbox conversations to archive, and Unmute once muted",async()=>{
       const sender=actions();
       renderPanel({detail:newsDetail(),sender});
       const from=await screen.findByRole("region",{name:"Recent emails"});
-      fireEvent.click(within(from).getByRole("button",{name:"Mute…"}));
+      fireEvent.click(within(openSenderActions(from)).getByRole("menuitem",{name:"Mute…"}));
       expect(sender.onMute).toHaveBeenCalledWith({accountId:"you@example.com",email:news,name:"Launch News"},["news-3","news-2","news-1"]);
       cleanup();
 
@@ -662,9 +696,10 @@ describe("ContextPanel",()=>{
       const muted=actions({rules:[rule]});
       renderPanel({detail:newsDetail(),sender:muted});
       const mutedSection=await screen.findByRole("region",{name:"Recent emails"});
-      expect(within(mutedSection).getByRole("button",{name:"Unmute"})).toHaveAttribute("title","Muted, with everyone at launch.example");
-      expect(within(mutedSection).queryByRole("button",{name:"Mute…"})).not.toBeInTheDocument();
-      fireEvent.click(within(mutedSection).getByRole("button",{name:"Unmute"}));
+      expect(within(mutedSection).getByText("Muted")).toHaveAttribute("title","Muted, with everyone at launch.example");
+      const menu=within(openSenderActions(mutedSection));
+      expect(menu.queryByRole("menuitem",{name:"Mute…"})).not.toBeInTheDocument();
+      fireEvent.click(menu.getByRole("menuitem",{name:"Unmute"}));
       expect(muted.onUnmute).toHaveBeenCalledWith(rule);
     });
 
@@ -686,8 +721,9 @@ describe("ContextPanel",()=>{
       const sender=actions();
       renderPanel({detail:newsDetail(),sender});
       const recent=await screen.findByRole("region",{name:"Recent emails"});
-      expect(within(recent).queryByRole("button",{name:/^Archive/})).not.toBeInTheDocument();
-      fireEvent.click(within(recent).getByRole("button",{name:"Mute…"}));
+      const menu=within(openSenderActions(recent));
+      expect(menu.queryByRole("menuitem",{name:/^Archive/})).not.toBeInTheDocument();
+      fireEvent.click(menu.getByRole("menuitem",{name:"Mute…"}));
       expect(sender.onMute).toHaveBeenCalledWith({accountId:"you@example.com",email:news,name:"Launch News"},[]);
     });
 
@@ -697,7 +733,7 @@ describe("ContextPanel",()=>{
       await personLoaded(bob.id);
       await waitFor(()=>expect(mailClient.messageTrust).toHaveBeenCalledWith("2"));
       expect(screen.queryByRole("region",{name:TRUST_TITLES})).not.toBeInTheDocument();
-      expect(document.querySelector(".context-sender-actions")).toBeNull();
+      expect(screen.queryByRole("button",{name:"Sender actions"})).not.toBeInTheDocument();
       expect(mailClient.senderHistory).not.toHaveBeenCalled();
       cleanup();
 

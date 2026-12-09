@@ -4,7 +4,8 @@ import { ChevronDown, ChevronRight, Eye, Globe, Link2, Mail, Reply, Shield, Shie
 import type { Message, MessageTrust, SenderFamiliarity, SenderHistory, SenderRule, SplitInbox } from "./domain";
 import { parseAddress } from "./emailAddress";
 import { mailClient } from "./data/client";
-import { ContextRow, ContextSection } from "./ContextSections";
+import { ContextRow, ContextSection, RecentEmailsSection, type RecentEmailItem } from "./ContextSections";
+import { MoreActionsMenu, type MoreAction } from "./MoreActionsMenu";
 import { HoverTooltip } from "./AppChrome";
 import { ICON_SIZE } from "./iconSizes";
 import type { PriorThreadText } from "./quotedHistory";
@@ -58,16 +59,13 @@ export function useSenderHistory(target: SenderTarget | null, threadId: string) 
   return { history: settled ? state.history : null, settled };
 }
 
-/**
- * What to do about a bulk sender, as quiet links under Recent emails:
- * unsubscribe, archive what is still in the Inbox, mute the sender so sync
- * archives their new mail, or give the sender a split. A mute or split that
- * already covers the sender replaces its link with the current state.
- */
-export function SenderDecisions({ target, history, actions }: {
+/** Recent emails with account-scoped actions and current status for a bulk sender. */
+export function SenderRecentEmails({ target, history, actions, items, onOpenThread }: {
   target: SenderTarget;
   history: SenderHistory | null;
   actions: SenderActions;
+  items: RecentEmailItem[];
+  onOpenThread(id: string): void;
 }) {
   const { accountId, email } = target;
   // Hides Archive once used; the panel remounts this for the next conversation.
@@ -75,23 +73,31 @@ export function SenderDecisions({ target, history, actions }: {
   const split = matchingSplit(actions.splits, accountId, email);
   const rule = matchingRule(actions.rules, accountId, email);
   const inbox = archived || !history ? [] : history.inboxThreadIds;
-  // Archiving one conversation is the reader's own Archive; this is for the rest.
-  const canArchive = inbox.length > 1;
+  const menuActions: MoreAction[] = [];
+  // A single conversation can be archived from the reader.
+  if (inbox.length > 1) {
+    menuActions.push({
+      label: `Archive ${inbox.length} conversations in Inbox`,
+      onSelect: () => { setArchived(true); actions.onArchiveThreads(inbox); },
+    });
+  }
+  menuActions.push(rule
+    ? { label: "Unmute", onSelect: () => actions.onUnmute(rule) }
+    : { label: "Mute…", onSelect: () => actions.onMute(target, inbox) });
+  if (!split) menuActions.push({ label: "New Split…", onSelect: () => actions.onNewSplit(target) });
+  if (actions.onUnsubscribe) menuActions.push({ label: "Unsubscribe", onSelect: actions.onUnsubscribe });
+
   return (
-    <div className="context-sender-actions">
-      {actions.onUnsubscribe ? <button type="button" className="btn-link" onClick={actions.onUnsubscribe}>Unsubscribe</button> : null}
-      {canArchive ? (
-        <button type="button" className="btn-link" onClick={() => { setArchived(true); actions.onArchiveThreads(inbox); }}>
-          Archive {inbox.length} in Inbox
-        </button>
-      ) : null}
-      {rule
-        ? <button type="button" className="btn-link" title={rule.matchKind === "domain" ? `Muted, with everyone at ${rule.matchValue}` : "Muted"} onClick={() => actions.onUnmute(rule)}>Unmute</button>
-        : <button type="button" className="btn-link" onClick={() => actions.onMute(target, inbox)}>Mute…</button>}
-      {split
-        ? <span className="context-sender-state">Sorted into {split.name}</span>
-        : <button type="button" className="btn-link" onClick={() => actions.onNewSplit(target)}>New Split…</button>}
-    </div>
+    <RecentEmailsSection
+      items={items}
+      onOpenThread={onOpenThread}
+      showMoreInFooter
+      actions={<MoreActionsMenu label="Sender actions" actions={menuActions} compact />}
+      note={rule || split ? <>
+        {rule ? <span title={rule.matchKind === "domain" ? `Muted, with everyone at ${rule.matchValue}` : undefined}>Muted</span> : null}
+        {split ? <span>Sorted into {split.name}</span> : null}
+      </> : null}
+    />
   );
 }
 

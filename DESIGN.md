@@ -116,16 +116,15 @@ it. Trust joins the conversation group, after tasks and meetings: the
 receiving server's verdict from the topmost Authentication-Results header, a
 Reply-To at another organization, links whose text names a different site
 than they open, the sites the links open, and tracking images. Other
-conversations show Trust only when one of its warnings applies. Sender ("From
-<address>") comes first in the person group while the selected participant is
-that sender. It reads the account's stored messages directly, because contact
-history leaves automated mail out. Its note gives the volume, any cadence, how
-much is read, and when the user last wrote, or names the split that already
-takes the sender's mail. Its rows are the sender's other conversations. Its
-decisions are buttons between the note and the rows: **Unsubscribe** opens the
-existing confirmation, **Archive N in Inbox** archives every Inbox conversation
-from the sender (including ones the list has not loaded) with Undo, **Mute…**
-opens a dialog that mutes the address, or an organization's whole domain, in
+conversations show Trust only when one of its warnings applies. **Recent emails**
+includes the sender's other conversations while the selected participant is
+that sender. It reads the account's stored messages directly because contact
+history leaves automated mail out. Existing mute and split status appears
+above the history. The heading's **Sender actions** menu offers bulk sender
+controls. **Unsubscribe** opens the existing confirmation. **Archive N
+conversations in Inbox** archives every Inbox conversation from the sender
+(including ones the list has not loaded) with Undo. **Mute…** opens a dialog
+that mutes the address, or an organization's whole domain, in
 the conversation's account, with "also archive the N already in your Inbox"
 checked by default, and **New Split…** opens a dialog that matches the address
 or domain. A mute is a server change that keeps happening, so it always passes
@@ -139,7 +138,9 @@ Every list row in the context panel is a `ContextRow`: a glyph column that
 lines up with the section headers' chevrons (a checkbox, a type icon, or empty),
 then the title with the row's date at the end of that line, then one detail
 line, then any trailing action. Section labels, notes, and "Show more" links
-start at the same text edge as row titles. A task's date slot shows its due
+start at the same text edge as row titles. In the conversation sidebar,
+**Show more emails** spans the width of the Recent emails section and has a
+divider above it. A task's date slot shows its due
 date as "Due …". Do not hand-build a row in a section. A section's heading
 count is the number of rows it lists; "Others at" counts conversations, and
 its names line covers the people.

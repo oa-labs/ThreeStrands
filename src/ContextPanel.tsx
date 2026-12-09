@@ -8,7 +8,7 @@ import { isColleagueAddress } from "./contactContext";
 import { messagePerson } from "./readingMessage";
 import { parseAddress } from "./emailAddress";
 import { logBackgroundFailure } from "./errors";
-import { SenderDecisions, TrustSection, useSenderHistory, type SenderActions, type SenderTarget } from "./SenderSections";
+import { SenderRecentEmails, TrustSection, useSenderHistory, type SenderActions, type SenderTarget } from "./SenderSections";
 import { bulkMessage, latestInbound, type TrustLink } from "./senderSignals";
 import { threadTextIndex } from "./threadTextIndex";
 
@@ -253,13 +253,16 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
       {senderTarget && sender ? (
         // Waits for the sender's mail so the rows arrive together.
         senderHistory.settled ? (
-          <RecentEmailsSection
+          <SenderRecentEmails
+            key={detail?.thread.id}
+            target={senderTarget}
+            history={senderHistory.history}
+            actions={sender}
             items={recentEmails}
             onOpenThread={onOpenThread}
-            closing={<SenderDecisions key={detail?.thread.id} target={senderTarget} history={senderHistory.history} actions={sender} />}
           />
         ) : null
-      ) : person && recentEmails.length > 0 ? <RecentEmailsSection items={recentEmails} onOpenThread={onOpenThread} /> : null}
+      ) : person && recentEmails.length > 0 ? <RecentEmailsSection items={recentEmails} onOpenThread={onOpenThread} showMoreInFooter /> : null}
       {person ? <ContactFilesSection key={person.contactId} contactId={person.contactId} onShowMessage={showMessage} /> : null}
       {error ? <p className="contacts-error" role="alert">{error}</p> : null}
       {detail && chat ? <div className="context-chat-dock">{chat(person)}</div> : null}

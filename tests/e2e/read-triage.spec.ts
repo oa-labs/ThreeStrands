@@ -214,7 +214,7 @@ test("keeps meeting titles and recent email subjects on one line in the context 
     meetings.innerHTML = header("Upcoming meetings") + "<div>" + row({ icon: '<svg width="14" height="14"></svg>', title: "Momentum Prep Call - EO Pittsburgh - Week 7 and 8 ".repeat(3), date: "Mon, Oct 5", detail: `<span class="context-meeting-details">with ${"Beth Goldstein ".repeat(8)}</span><span class="context-meeting-response"> · Going</span>`, extra: "context-meeting" }) + "</div>";
     const history = document.createElement("section");
     history.className = "context-section context-collapsible context-history";
-    history.innerHTML = header("Recent emails") + '<div><p class="context-section-note"><span>Sep 28 – Oct 7</span></p>' + row({ title: "Invitation: Call with Jody and McKenzie on Tuesday ".repeat(3), date: "Sep 21", detail: "beth@example.com" }) + '<button class="btn-link context-link-button">Show 2 more</button></div>';
+    history.innerHTML = header("Recent emails") + '<div><p class="context-section-note"><span>Sep 28 – Oct 7</span></p>' + row({ title: "Invitation: Call with Jody and McKenzie on Tuesday ".repeat(3), date: "Sep 21", detail: "beth@example.com" }) + '<button class="context-section-disclosure"><span class="context-row-glyph"><svg width="12" height="12"></svg></span><span>Show 2 more emails</span></button></div>';
     const tasks = document.createElement("section");
     tasks.className = "context-section context-collapsible context-tasks";
     tasks.innerHTML = header("Tasks") + "<div>" + row({ control: '<input type="checkbox" class="context-task-checkbox">', title: "Email the sync errors", date: "Due Tomorrow", detail: "Re: Data quality" }) + "</div>";
@@ -243,11 +243,15 @@ test("keeps meeting titles and recent email subjects on one line in the context 
       labels: [meetings, history, tasks].map((section) => left(section.querySelector(".context-section-toggle > span:last-child")!)),
       rows: [meetings, history, tasks].map((section) => left(section.querySelector(".context-row-title")!)),
       note: left(history.querySelector(".context-section-note")!),
-      link: left(history.querySelector(".context-link-button")!),
+      disclosureText: left(history.querySelector(".context-section-disclosure > span:last-child")!),
     };
+    const footer = history.querySelector(".context-section-disclosure")!;
+    const footerBounds = footer.getBoundingClientRect();
+    const historyBounds = history.getBoundingClientRect();
+    const footerInsets = { left: footerBounds.left - historyBounds.left, right: historyBounds.right - footerBounds.right };
     const meta = meetings.querySelector<HTMLElement>(".context-row-detail")!;
     const response = meetings.querySelector<HTMLElement>(".context-meeting-response")!;
-    return { titles, dates, edges, metaWhiteSpace: getComputedStyle(meta).whiteSpace, metaHeight: meta.clientHeight, responseHeight: response.clientHeight, responseRight: response.getBoundingClientRect().right, metaRight: meta.getBoundingClientRect().right };
+    return { titles, dates, edges, footerInsets, metaWhiteSpace: getComputedStyle(meta).whiteSpace, metaHeight: meta.clientHeight, responseHeight: response.clientHeight, responseRight: response.getBoundingClientRect().right, metaRight: meta.getBoundingClientRect().right };
   });
 
   for (const title of layout.titles) {
@@ -264,9 +268,11 @@ test("keeps meeting titles and recent email subjects on one line in the context 
   expect(layout.metaHeight).toBeLessThanOrEqual(layout.responseHeight + 1);
   expect(layout.responseRight).toBeLessThanOrEqual(layout.metaRight + 1);
 
-  // One text edge: section labels, row titles (with an icon, no glyph, or a checkbox), notes, and links.
+  // Section labels, row titles, notes, and disclosure text share the same left edge.
   const edge = layout.edges.labels[0];
-  for (const value of [...layout.edges.labels, ...layout.edges.rows, layout.edges.note, layout.edges.link]) expect(Math.abs(value - edge)).toBeLessThanOrEqual(0.5);
+  for (const value of [...layout.edges.labels, ...layout.edges.rows, layout.edges.note, layout.edges.disclosureText]) expect(Math.abs(value - edge)).toBeLessThanOrEqual(0.5);
+  expect(layout.footerInsets.left).toBeCloseTo(0);
+  expect(layout.footerInsets.right).toBeCloseTo(0);
   // The date always ends the title line, at the row's right edge.
   for (const date of layout.dates) {
     expect(date.dateTop).toBeGreaterThanOrEqual(date.titleTop - 1);

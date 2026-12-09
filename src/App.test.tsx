@@ -701,8 +701,9 @@ describe("bulk sender decisions in the context panel", () => {
     const sender = await within(panel).findByRole("region", { name: "Recent emails" });
     expect(within(panel).getByRole("region", { name: "Sender checks" })).toBeInTheDocument();
 
+    fireEvent.click(within(sender).getByRole("button", { name: "Sender actions" }));
     await act(async () => {
-      within(sender).getByRole("button", { name: "Archive 3 in Inbox" }).click();
+      within(sender).getByRole("menuitem", { name: "Archive 3 conversations in Inbox" }).click();
     });
     await waitFor(() => expect(mutateThreads).toHaveBeenCalledWith([
       { kind: "archive", threadId: "welcome", value: true },
@@ -756,8 +757,9 @@ describe("bulk sender decisions in the context panel", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
     const sender = await screen.findByRole("region", { name: "Recent emails" });
+    fireEvent.click(within(sender).getByRole("button", { name: "Sender actions" }));
     await act(async () => {
-      within(sender).getByRole("button", { name: "Mute…" }).click();
+      within(sender).getByRole("menuitem", { name: "Mute…" }).click();
     });
     const dialog = await screen.findByRole("dialog", { name: "Mute Sender" });
     const email = within(dialog).getByRole("option", { name: /^Address / }).textContent!.replace(/^Address /, "");
@@ -788,8 +790,9 @@ describe("bulk sender decisions in the context panel", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
     const sender = await screen.findByRole("region", { name: "Recent emails" });
+    fireEvent.click(within(sender).getByRole("button", { name: "Sender actions" }));
     await act(async () => {
-      within(sender).getByRole("button", { name: "Mute…" }).click();
+      within(sender).getByRole("menuitem", { name: "Mute…" }).click();
     });
     const dialog = await screen.findByRole("dialog", { name: "Mute Sender" });
     // Keep this conversation open by leaving the Inbox as it is.
@@ -799,8 +802,9 @@ describe("bulk sender decisions in the context panel", () => {
       within(dialog).getByRole("button", { name: "Mute Sender" }).click();
     });
     const muted = await screen.findByRole("region", { name: "Recent emails" });
-    const unmute = await within(muted).findByRole("button", { name: "Unmute" });
-    expect(unmute).toHaveAttribute("title", "Muted");
+    expect(await within(muted).findByText("Muted", { exact: true })).toBeInTheDocument();
+    fireEvent.click(within(muted).getByRole("button", { name: "Sender actions" }));
+    const unmute = within(muted).getByRole("menuitem", { name: "Unmute" });
     await act(async () => {
       unmute.click();
     });
@@ -813,8 +817,9 @@ describe("bulk sender decisions in the context panel", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
     const sender = await screen.findByRole("region", { name: "Recent emails" });
+    fireEvent.click(within(sender).getByRole("button", { name: "Sender actions" }));
     await act(async () => {
-      within(sender).getByRole("button", { name: "New Split…" }).click();
+      within(sender).getByRole("menuitem", { name: "New Split…" }).click();
     });
     const dialog = await screen.findByRole("dialog", { name: "New Split" });
     expect(create).not.toHaveBeenCalled();

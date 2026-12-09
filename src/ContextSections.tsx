@@ -176,7 +176,7 @@ export function ContextRow({ as: Element = "div", icon, control, title, date, da
  * and whose rows stop at a few with "Show more" (only when two or more would be hidden), so stacked sections stay
  * scannable instead of pushing everything else down.
  */
-export function ContextSection({ sectionRef, busy, status, id, title, label, count, actions, note, rows, limit = CONTEXT_SECTION_ROWS, footer, closing, className, defaultCollapsed = false }: {
+export function ContextSection({ sectionRef, busy, status, id, title, label, count, actions, note, rows, limit = CONTEXT_SECTION_ROWS, disclosureNoun, footer, closing, className, defaultCollapsed = false }: {
   sectionRef?: RefObject<HTMLElement | null>;
   busy?: boolean;
   status?: ReactNode;
@@ -193,6 +193,8 @@ export function ContextSection({ sectionRef, busy, status, id, title, label, cou
   rows: ReactNode[];
   /** How many rows show before "Show more". */
   limit?: number;
+  /** Names the rows in a full-width disclosure footer. */
+  disclosureNoun?: string;
   /** Shown under the rows once they are all visible, such as "Load older". */
   footer?: ReactNode;
   /** Always shown last, under the rows and any "Show more", such as a section's decisions. */
@@ -215,8 +217,18 @@ export function ContextSection({ sectionRef, busy, status, id, title, label, cou
         {note ? <p className="context-section-note">{note}</p> : null}
         {expanded || hidden <= 0 ? rows : rows.slice(0, limit)}
         {hidden > 0 ? (
-          <button type="button" className="btn-link context-link-button" onClick={() => setExpanded(!expanded)}>
-            {expanded ? "Show fewer" : `Show ${hidden} more`}
+          <button
+            type="button"
+            className={disclosureNoun ? "context-section-disclosure" : "btn-link context-link-button"}
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {disclosureNoun ? (
+              <span className="context-row-glyph" aria-hidden="true">
+                {expanded ? <ChevronDown size={ICON_SIZE.xs} /> : <ChevronRight size={ICON_SIZE.xs} />}
+              </span>
+            ) : null}
+            <span>{expanded ? "Show fewer" : `Show ${hidden} more`}{disclosureNoun ? ` ${disclosureNoun}` : null}</span>
           </button>
         ) : null}
         {footer && (expanded || hidden <= 0) ? footer : null}
@@ -370,17 +382,18 @@ const recentEmailIcons = {
  * automatic replies follow what the person wrote and read muted. Invitation
  * answers and automatic replies get their own glyphs. Subjects drop their
  * reply and forward markers. The panel's person header says whom the emails
- * are with. For a bulk sender, the panel adds the sender's mail and their
- * decisions as `closing`.
+ * are with. For a bulk sender, the panel adds sender actions to the header.
  */
-export function RecentEmailsSection({ items, onOpenThread, limit, onLoadOlder, closing }: {
+export function RecentEmailsSection({ items, onOpenThread, limit, onLoadOlder, actions, note, closing, showMoreInFooter }: {
   items: RecentEmailItem[];
   onOpenThread(id: string): void;
   limit?: number;
   /** Fetches the next page; offered once every loaded row is showing. */
   onLoadOlder?(): void;
-  /** Shown under the rows, such as a bulk sender's decisions. */
+  actions?: ReactNode;
+  note?: ReactNode;
   closing?: ReactNode;
+  showMoreInFooter?: boolean;
 }) {
   const kinds = items.map((item) => ({ item, kind: recentEmailKind(item.subject) }));
   const ranked = [...kinds.filter(({ kind }) => kind !== "automatic"), ...kinds.filter(({ kind }) => kind === "automatic")];
@@ -392,7 +405,10 @@ export function RecentEmailsSection({ items, onOpenThread, limit, onLoadOlder, c
       count={items.length}
       limit={limit}
       footer={onLoadOlder ? <button type="button" className="btn-link context-link-button" onClick={onLoadOlder}>Load older emails</button> : undefined}
+      actions={actions}
+      note={note}
       closing={closing}
+      disclosureNoun={showMoreInFooter ? "emails" : undefined}
       rows={ranked.map(({ item, kind }) => {
         // The section is about one person, so the row shows what was said rather than their address.
         const snippet = decodeHtmlEntities(item.snippet).replace(/\s+/g, " ").trim();
