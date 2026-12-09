@@ -1,10 +1,5 @@
 # Agent workflow
 
-Dispatch-specific details for delegation, review, and worker sandboxing. The
-shared workflow rules are installed globally from
-`tart-vm/agent-rules/AGENTS.md`; this project's parameters are in
-[`agents.toml`](../agents.toml).
-
 ## Delegation and review
 
 Use Muse for self-contained subtasks, with opencode as a fallback.

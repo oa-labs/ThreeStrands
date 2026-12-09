@@ -1,18 +1,12 @@
 # Agent guidance
 
-The shared workflow rules are installed globally by `tart-vm` (see
-`tart-vm/agent-rules/AGENTS.md`): multi-agent orchestration, worktree
-discipline, landing from the Tart VM, worker sandboxing, and testing
-philosophy. This file covers what is specific to dispatch; workflow parameters
-are in [`agents.toml`](agents.toml).
+Workflow parameters are in [`agents.toml`](agents.toml).
 
 Before planning in Beads, delegating, or working as a delegated agent, read the
 [agent workflow runbook](docs/agent-workflow.md) for this project's worker
 commands and sandbox settings.
 
 ## In the Tart VM
-
-The shared rules cover landing and cleanup. Dispatch-specific build settings:
 
 - Read [Landing work from the VM](DEVELOPERS.md#landing-work-from-the-vm)
   before starting work there.
@@ -132,9 +126,8 @@ regression tests.
 
 ## Handling outside data
 
-The shared workflow's outside-data rule is a hard requirement here: never
-`panic!`, `unwrap`, `expect`, `assert!`, or index unchecked on data from the
-wire, a connector, another device, an enrollment request, or a file the user
+Never `panic!`, `unwrap`, `expect`, `assert!`, or index unchecked on data from
+the wire, a connector, another device, an enrollment request, or a file the user
 opened. Return an error, or `None` when callers can't tell the reasons apart,
 and test the refusal at the boundary.
 
