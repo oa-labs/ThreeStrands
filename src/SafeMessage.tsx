@@ -169,7 +169,7 @@ body[data-tone="muted"] { color: var(--muted); }
    white-space rules still win. */
 :where(pre) { max-width: 100%; overflow-x: auto; white-space: pre-wrap; }
 :where(code) { font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; }
-:where(hr) { border: 0; border-top: 1px solid var(--border); }
+:where(hr) { max-width: 100%; border: 0; border-top: 1px solid var(--border); }
 :where(table) { max-width: 100%; }
 :where(.email-root) { max-width: 100%; overflow-wrap: break-word; }
 /* Reserves room for the reader's quoted-history toggle, which the parent
@@ -473,19 +473,30 @@ export function sanitizeMessageHtml(html: string): string {
       if (safeColor.test(value)) element.setAttribute("bgcolor", value);
       else element.removeAttribute("bgcolor");
     }
-    if (tag === "img" && !declarations.some((declaration) => declaration.property === "min-width")) {
-      const cssWidth = declarations.find((declaration) => declaration.property === "width")?.value ?? null;
-      const minWidth = preservedImageMinWidth(cssWidth, element.getAttribute("width"));
-      if (minWidth !== null) declarations.push({ property: "min-width", value: minWidth, important: false });
-    }
     if (tag === "img") {
+      const declaredValue = (property: string) => declarations.find((declaration) => declaration.property === property)?.value ?? null;
+      const cssWidth = declaredValue("width");
+      const widthAttribute = element.getAttribute("width");
+      if (!declaredValue("min-width")) {
+        const minWidth = preservedImageMinWidth(cssWidth, widthAttribute);
+        if (minWidth !== null) declarations.push({ property: "min-width", value: minWidth, important: false });
+      }
+      // A sender's inline cap replaces the responsive fallback. Keep both
+      // constraints where the declared width does not already fit. Only
+      // sanitized lengths enter the expression, which adds no resource
+      // or interaction capability.
+      const maxWidth = declarations.find((declaration) => declaration.property === "max-width");
+      const declaredWidth = cssWidth ?? widthAttribute ?? "";
+      const widthFits = declaredWidth.endsWith("%") && Number.parseFloat(declaredWidth) <= 100;
+      if (!widthFits && maxWidth && !["0", "0px", "none", "auto"].includes(maxWidth.value)) {
+        maxWidth.value = `min(100%, ${maxWidth.value})`;
+      }
       // A fixed pixel height survives the frame's `max-width: 100%`
       // fallback, so an image narrowed to fit its cell or the pane would be
       // squashed. Derive the height from the declared box's ratio instead:
       // the same size when there is room, proportional when it shrinks.
       // Box-model geometry only; it fetches nothing and adds no capability.
-      const declaredValue = (property: string) => declarations.find((declaration) => declaration.property === property)?.value ?? null;
-      const ratio = declaredImageAspectRatio(declaredValue("width"), element.getAttribute("width"), declaredValue("height"), element.getAttribute("height"));
+      const ratio = declaredImageAspectRatio(cssWidth, widthAttribute, declaredValue("height"), element.getAttribute("height"));
       if (ratio !== null) {
         const height = declarations.find((declaration) => declaration.property === "height");
         if (height) height.value = "auto";

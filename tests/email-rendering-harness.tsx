@@ -38,6 +38,12 @@ const FIXTURE_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQ
 const HIGH_DENSITY_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAYUlEQVRYhe2UoREAQRDCaBZPCXR+38B7VkTgmUxATt/laF3AFAwEO/fMjCQQ7Nw1c9SBYE9G6wKmYCDYuWdmJIFg566Zow4EezJaFzAFA8HOPTMjCQQ7d80cdSDYuW9/+QCA/o3TkqJslQAAAABJRU5ErkJggg==";
 const HIGH_DENSITY_WIDE_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAAAoCAYAAABpYH0BAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAlUlEQVRoge2WsQkDQRDEvlnnKuE6l3vwg4cDBduAkNh5Phy78zODJ3jnlUABJIAuK8pAAmgGcu8SKGECaAayT7GECaBrm3oiBNC1Uc0YAuhN15AmgGYg+xRLmAC6tqknQgBdG9WMIYDedA1pAmgGsk+xhAmga5t6IgTQtVHNGALoTdeQJoBmIPsUS5gAurapJ8L/AX4BU6kbtJ6s/gIAAAAASUVORK5CYII=";
 const resolveFixtureImage = async (url: string) => {
+  if (url === "cid:sample-plan") {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1508;
+    canvas.height = 754;
+    return canvas.toDataURL();
+  }
   if (url === "https://example.com/height-only.png") return HIGH_DENSITY_ICON;
   if (url === "https://example.com/height-only-wide.png") return HIGH_DENSITY_WIDE_ICON;
   return FIXTURE_IMAGE;

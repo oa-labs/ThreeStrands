@@ -944,6 +944,24 @@ describe("SafeMessage", () => {
     expect(container.querySelector("td")?.getAttribute("style")).toBeNull();
   });
 
+  it("bounds inline image caps without admitting sender math functions or URLs", () => {
+    const sanitized = sanitizeMessageHtml(`
+      <img src="cid:sample" style="max-width:500px !important">
+      <img src="https://example.com/unsafe.png" style="max-width:min(90%, 500px);width:url(https://tracker.invalid/pixel)">
+      <img src="cid:hidden" style="max-width:0">
+    `);
+    const doc = new DOMParser().parseFromString(sanitized, "text/html");
+    const [image, unsafe, hidden] = doc.querySelectorAll("img");
+
+    expect(image.getAttribute("style")).toBe("max-width: min(100%, 500px) !important");
+    expect(image.getAttribute("src")).toBeNull();
+    expect(image.getAttribute("data-blocked-src")).toBe("cid:sample");
+    expect(unsafe.getAttribute("style")).toBeNull();
+    expect(unsafe.getAttribute("src")).toBeNull();
+    expect(sanitized).not.toContain("tracker.invalid");
+    expect(hidden.style.maxWidth).toBe("0px");
+  });
+
   it("derives no aspect ratio from unsafe or out-of-policy image dimensions", () => {
     const sanitized = sanitizeMessageHtml(`
       <img alt="a" src="https://example.com/a.png" width="calc(100vw)" height="100">

@@ -366,6 +366,20 @@ export const emailRenderingFixtures = {
     </tr></table>
   `,
   heroInFlow: `<div style="padding:0 16px"><img src="https://example.com/banner.png" alt="banner" width="600"></div>`,
+  intrinsicImageWithSenderCap: `
+    <div style="font-size:12pt">The revised floor plan is below.<br>
+      <img src="cid:sample-plan" alt="Sample floor plan" style="max-width:1508px">
+    </div>
+    <div style="font-size:11pt">Please review it before our training session.</div>
+  `,
+  declaredImageWithSenderCap: `
+    <section style="padding:0 16px">
+      <p style="font-size:10px">Preview of the new exhibit.</p>
+      <img src="https://example.com/exhibit.png" alt="Sample exhibit" width="900" height="450" style="max-width:500px !important">
+      <p style="font-size:12px">The exhibit opens on Friday.</p>
+      <hr style="width:1047.609375px;display:inline-block">
+    </section>
+  `,
   // A whole message sent as preformatted text: long lines must wrap at the
   // pane edge rather than run past it.
   preformattedInFixedTable: `
