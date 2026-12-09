@@ -9,7 +9,61 @@ use serde_json::{json, Value};
 use threestrands_sync_protocol::EntityType;
 
 use super::{serialization_error, Database, DbResult};
-use crate::error_text::display;
+use crate::recording::policy::MAX_RECAP_INSTRUCTIONS_CHARS;
+
+pub(super) const MEETING_SUMMARY_INSTRUCTIONS: &str = "meetingSummaryInstructions";
+
+/// Older clients also wrote blank defaults when this preference was unset.
+/// Only custom text and the explicit default marker carry a choice.
+pub(super) fn is_meeting_summary_choice(value: &Value) -> bool {
+    match value {
+        Value::String(text) => {
+            !text.trim().is_empty() && text.chars().count() <= MAX_RECAP_INSTRUCTIONS_CHARS
+        }
+        Value::Object(marker) => {
+            marker.len() == 1 && marker.get("useDefault") == Some(&Value::Bool(true))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn meeting_summary_winner(connection: &Connection) -> DbResult<Option<Value>> {
+    let mut statement = connection.prepare(
+        "SELECT value FROM sync_values
+         WHERE entity_type='preferences' AND entity_id='portable' AND field=?1
+           AND value IS NOT NULL
+         ORDER BY lamport DESC, device_id DESC, counter DESC",
+    )?;
+    let mut rows = statement.query([MEETING_SUMMARY_INSTRUCTIONS])?;
+    while let Some(row) = rows.next()? {
+        let value = serde_json::from_str(&row.get::<_, String>(0)?).map_err(serialization_error)?;
+        if is_meeting_summary_choice(&value) {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
+fn repair_legacy_meeting_summary_default(
+    connection: &Connection,
+    preferences: &mut Value,
+) -> DbResult<()> {
+    let Some(object) = preferences.as_object_mut() else {
+        return Ok(());
+    };
+    // Only repair an ambiguous default that an older build projected.
+    // For normal edits retain the last materialized value as the baseline.
+    if object
+        .get(MEETING_SUMMARY_INSTRUCTIONS)
+        .is_some_and(|value| !is_meeting_summary_choice(value))
+    {
+        match meeting_summary_winner(connection)? {
+            Some(value) => object.insert(MEETING_SUMMARY_INSTRUCTIONS.to_owned(), value),
+            None => object.remove(MEETING_SUMMARY_INSTRUCTIONS),
+        };
+    }
+    Ok(())
+}
 
 /// Replaces the stored portable preferences with `value`.
 fn write_synced_preferences(connection: &Connection, value: &str) -> DbResult<()> {
@@ -30,24 +84,26 @@ impl Database {
     /// The most recently materialized portable preferences, if any device
     /// has synchronized them yet.
     pub fn synced_preferences(&self) -> Result<Option<Value>, String> {
-        let value = self.with_connection(|connection| {
-            Ok(connection
+        self.with_connection(|connection| {
+            let value = connection
                 .query_row(
                     "SELECT value FROM synced_preferences WHERE key='portable'",
                     [],
                     |row| row.get::<_, String>(0),
                 )
-                .optional()?)
-        })?;
-        let Some(value) = value else { return Ok(None) };
-        let mut preferences: Value = serde_json::from_str(&value).map_err(display)?;
-        if let Some(object) = preferences.as_object_mut() {
-            object.retain(|key, _| !key.starts_with("deviceName:"));
-            if object.is_empty() {
-                return Ok(None);
+                .optional()?;
+            let Some(value) = value else { return Ok(None) };
+            let mut preferences = serde_json::from_str(&value).map_err(serialization_error)?;
+            repair_legacy_meeting_summary_default(connection, &mut preferences)?;
+            if let Some(object) = preferences.as_object_mut() {
+                object.retain(|key, _| !key.starts_with("deviceName:"));
+                if object.is_empty() {
+                    return Ok(None);
+                }
             }
-        }
-        Ok(Some(preferences))
+            Ok(Some(preferences))
+        })
+        .map_err(String::from)
     }
 
     /// Saves a local portable preference edit. The replica and the snapshot
@@ -55,9 +111,15 @@ impl Database {
     /// cannot be undone by reading the preceding materialized preferences.
     /// Returns whether a replica write was needed.
     pub fn update_synced_preferences(&self, preferences: Value) -> Result<bool, String> {
-        let incoming = preferences
-            .as_object()
-            .ok_or_else(|| "Synced preferences must be an object".to_string())?;
+        let Value::Object(mut incoming) = preferences else {
+            return Err("Synced preferences must be an object".to_string());
+        };
+        if incoming
+            .get(MEETING_SUMMARY_INSTRUCTIONS)
+            .is_some_and(|value| !is_meeting_summary_choice(value))
+        {
+            incoming.remove(MEETING_SUMMARY_INSTRUCTIONS);
+        }
         if !self.replicated_sync_active()? {
             return Ok(false);
         }
@@ -67,11 +129,12 @@ impl Database {
                 [],
                 |row| row.get(0),
             ).optional()?;
-            let current: Value = stored
+            let mut current: Value = stored
                 .map(|value| serde_json::from_str(&value))
                 .transpose()
                 .map_err(serialization_error)?
                 .unwrap_or_else(|| json!({}));
+            repair_legacy_meeting_summary_default(tx, &mut current)?;
             let has_synced_record: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sync_values WHERE entity_type='preferences' AND entity_id='portable')",
                 [],
@@ -85,15 +148,15 @@ impl Database {
             if fields.is_empty() {
                 return Ok(false);
             }
-            // This is an explicit local edit, even if another thread is
-            // projecting remote entities. It must not be silently suppressed.
-            crate::db::sync_state::record_replicated_write_in_transaction(
-                tx, EntityType::Preferences, "portable", &fields, &preferences,
-            )?;
             // Retain native-owned device names and fields from newer clients
             // that this frontend does not include in its portable allowlist.
             let mut updated = current.as_object().cloned().unwrap_or_default();
             updated.extend(incoming.clone());
+            // This is an explicit local edit, even if another thread is
+            // projecting remote entities. It must not be silently suppressed.
+            crate::db::sync_state::record_replicated_write_in_transaction(
+                tx, EntityType::Preferences, "portable", &fields, &Value::Object(incoming),
+            )?;
             write_synced_preferences(tx, &Value::Object(updated).to_string())?;
             Ok(true)
         })
