@@ -1,6 +1,6 @@
 # Agent guidance
 
-## Multi-Agent Orchestration
+## Multi-agent orchestration
 
 These rules apply when an orchestrator hands work to a worker. When the
 developer runs any agent directly, that agent plays both roles: it plans with
@@ -8,7 +8,7 @@ Beads if the task has several steps, implements it, and follows **Working
 tree** below.
 
 The **Working tree** and **In the tart VM** rules always take precedence over
-this section.
+this section, except where **Workers run sandboxed** overrides them for workers.
 
 ### Roles
 - **Orchestrator (`claude`, `agy`, `codex`):** Architecture, task decomposition,
@@ -19,7 +19,7 @@ this section.
   worker does not create worktrees, merge branches, write changelog entries, or
   update Beads (see **Workers run sandboxed**).
 
-### Task Tracking (`bd` / Beads)
+### Task tracking (`bd` / Beads)
 - Track all multi-step features in Beads (`bd`). Never use interactive commands like `bd edit`.
 - **Decompose (Orchestrator):**
   1. Create an epic for the feature: `bd create "<Feature title>" -t epic -p 1 --json`
@@ -42,7 +42,7 @@ this section.
      is not evidence for the broken crate.
   7. If a subtask adds a crate or package, follow **Dependencies** before
      dispatching it.
-- **Execute (Worker or Orchestrator):**
+- **Execute (Worker or Orchestrator; only the Orchestrator writes Beads):**
   1. Check unblocked tasks: `bd ready --json`
   2. Claim a task before touching files: `bd update <id> --claim`. A Muse or
      opencode worker can't write Beads, so the orchestrator claims for it.
@@ -53,9 +53,9 @@ this section.
      with `bd close <id> --reason "<summary>"`. A Muse or opencode worker puts
      that summary in its final message instead, and the orchestrator records it.
 
-### Delegation & Review Loop (Orchestrator)
+### Delegation & review loop (Orchestrator)
 - **Skip delegation** for changes under ~50 lines or tightly coupled core refactors—implement directly.
-- **Delegate to Muse or opencode** for self-contained subtasks:
+- **Delegate to Muse, use opencode as a fallback** for self-contained subtasks:
   1. Create the feature's worktree and branch once, as **Working tree**
      describes (in the VM, run `git fetch origin` and branch from
      `origin/master`).
@@ -85,19 +85,17 @@ this section.
 
 ### Workers run sandboxed
 
-Muse runs inside an OS sandbox that can write only its worktree, `/tmp`, and
-`$TMPDIR`, and has no loopback sockets. opencode has no OS sandbox, so start it
-inside the worktree with permissions scoped to that worktree. Either way:
+Muse and opencode each run inside an OS sandbox that can write only its
+worktree, `/tmp`, and `$TMPDIR`, and has no loopback sockets:
 - A worker builds with `CARGO_TARGET_DIR=/tmp/cargo-target` (one shared
   directory, not one per worktree) and `CARGO_INCREMENTAL=0`. This replaces the
   shared-target rule in **In the tart VM** for workers only. The VM's hourly
   cargo-target trim job clears this directory past its size limit.
 - A worker can't write the Beads database, which lives in the primary checkout.
   It puts its summary in its final message and the orchestrator records it.
-- A Muse worker's test failure that is `PermissionDenied` at a socket bind is
-  a sandbox artifact, not a regression; for an opencode worker, treat it as a
-  real failure. The orchestrator runs the full suites in the VM before
-  accepting a branch.
+- A worker's test failure that is `PermissionDenied` at a socket bind is a
+  sandbox artifact, not a regression. The orchestrator runs the full suites in
+  the VM before accepting a branch.
 - Don't widen the sandbox to get around this. `--workspace` on a parent
   directory or `--disable-sandbox` would expose the primary checkout and
   `~/Source/.host`, the VM's origin, and `--sandbox-network enabled` opens all
@@ -119,7 +117,9 @@ The rules below still apply, including no `git stash`, `checkout`, or `reset`.
 
 - Do not run `git stash`, `git checkout`, `git reset`, or other commands that
   rewrite files in the primary checkout.
-- Run tests and changelog edits inside the worktree.
+- Run tests and changelog edits inside the worktree. A changelog entry that
+  accompanies a code change does not qualify for the documentation-only
+  exception above.
 - Merge into the primary checkout only when the developer asks. Before merging,
   check the primary checkout's status and report any files another agent has
   also changed.
@@ -136,7 +136,7 @@ runs `tart-vm mac land <branch>` on the host. `land` signs copies of the
 branch's commits and lands them on the host's `master`. It fast-forwards when
 the branch includes `master`, and otherwise makes a signed merge commit if the
 two merge without conflicts. Then it removes the branch and its worktree from
-the VM. So, in the VM, these rules replace the merge and cleanup rules above:
+the VM. So, in the VM, the merge and cleanup rules below replace the ones above:
 
 - Start each task from fresh commits: run `git fetch origin`, then create the
   worktree on a new branch from `origin/master`, not the local `master`.
