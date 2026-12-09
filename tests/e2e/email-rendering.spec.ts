@@ -588,6 +588,38 @@ test.describe("email rendering fixtures", () => {
     });
   }
 
+  for (const { fixture, alt, caption, cap } of [
+    { fixture: "intrinsicImageWithSenderCap", alt: "Sample floor plan", caption: "Please review it before our training session.", cap: 1508 },
+    { fixture: "declaredImageWithSenderCap", alt: "Sample exhibit", caption: "The exhibit opens on Friday.", cap: 500 },
+  ]) {
+    test(`${fixture} fits the reader without shrinking text when the image loads`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 900 });
+      await openRenderingFixture(page, `/tests/email-rendering.html?theme=light&images&fixture=${fixture}&minimumFontSize=18&zoom=100`);
+      const frame = page.locator("iframe.message-body");
+      const image = frame.contentFrame().getByAltText(alt);
+      const text = frame.contentFrame().getByText(caption);
+      await expect(image).toHaveAttribute("src", /^data:image\//);
+      await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+
+      for (const width of [390, 1200]) {
+        await page.setViewportSize({ width, height: 900 });
+        const availableWidth = (await frame.boundingBox())!.width;
+        await expect.poll(() => text.evaluate((element) => {
+          const view = element.ownerDocument.defaultView!;
+          return parseFloat(view.getComputedStyle(element).fontSize) * Number(element.ownerDocument.body.style.zoom);
+        })).toBe(18);
+        await expect.poll(() => frame.evaluate((element: HTMLIFrameElement) => {
+          const root = element.contentDocument!.documentElement;
+          return root.scrollWidth - root.clientWidth;
+        })).toBeLessThanOrEqual(0);
+        const box = (await image.boundingBox())!;
+        expect(box.width).toBeLessThanOrEqual(Math.min(cap, availableWidth));
+        expect(box.width / box.height).toBeCloseTo(2, 1);
+        if (cap < availableWidth) expect(box.width).toBe(cap);
+      }
+    });
+  }
+
   for (const { fixture, alt, declaredWidth, declaredHeight } of [
     { fixture: "wideBoxInNarrowCell", alt: "wide box", declaredWidth: 400, declaredHeight: 100 },
     { fixture: "wideBoxInNarrowFlow", alt: "wide flow", declaredWidth: 300, declaredHeight: 100 },
