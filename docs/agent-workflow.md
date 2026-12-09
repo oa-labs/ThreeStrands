@@ -1,72 +1,16 @@
 # Agent workflow
 
-Use this runbook to plan and track work in Beads and to delegate and review
-worker subtasks. Follow the [worktree rules](../AGENTS.md#working-tree) and
-[Tart VM rules](../AGENTS.md#in-the-tart-vm). The worker sandbox settings below
-specify the build environment for delegated work.
-
-## Roles
-
-- The orchestrator (`claude`, `agy`, `codex`) owns architecture, task
-  decomposition, dependency setup, code review, branch integration, and the
-  feature's changelog entry.
-- The worker (`muse` or `opencode`) implements one bead (feature code,
-  boilerplate, migrations, unit tests) in its assigned worktree. A
-  worker does not create worktrees, merge branches, write changelog entries, or
-  update Beads (see [Workers run sandboxed](#workers-run-sandboxed)).
-
-## Task tracking with Beads
-
-Avoid interactive commands such as `bd edit`.
-
-- **Plan the work (orchestrator).**
-
-  1. Create an epic for the feature:
-     `bd create "<Feature title>" -t epic -p 1 --json`
-  2. Create atomic subtasks (1–3 files each) with acceptance criteria:
-     `bd create "<Subtask>" --parent <epic-id> --json`
-  3. Wire dependencies so blocked tasks stay out of the queue:
-     `bd dep add <blocked-id> <blocker-id>`
-  4. Put the design contract in the epic's description: the goal, decisions the
-     developer has made, data and wire formats, names, dependencies, test
-     expectations, and workflow constraints. Each subtask names the files it
-     owns and its acceptance check, and tells the worker to read the epic with
-     `bd show <epic-id>`. Record corrections as bead notes
-     (`bd update <id> --append-notes`), not by re-briefing in the prompt.
-  5. State anything that changes (the next migration number, a protocol or
-     schema version, a count) as an instruction to look it up, such as "use the
-     next free migration number", never as a literal. A worker that finds a
-     literal in a bead that doesn't match the code follows the code and says so.
-  6. Each subtask branch must leave the workspace building with its tests
-     passing. If a subtask removes or changes an API, keep the old one until the
-     subtask that moves its callers lands. Otherwise the bead names which crate
-     stays broken and which later bead owns the fix, and a green run elsewhere
-     is not evidence for the broken crate.
-  7. If a subtask adds a crate or package, follow the
-     [dependency rules](../AGENTS.md#dependencies) before dispatching it.
-
-- **Execute the work (worker or orchestrator).** Only the orchestrator writes Beads.
-
-  1. Check unblocked tasks: `bd ready --json`
-  2. Claim a task before touching files: `bd update <id> --claim` (the
-     orchestrator does this for a Muse or opencode worker).
-  3. If a blocker or side-bug is discovered, log it instead of expanding scope:
-     `bd create "<Issue>" -t bug --deps discovered-from:<id> --json`
-  4. Commit the work on the task's branch, then record a concise summary of
-     changes and test results: `bd update <id> --append-notes "<summary>"`.
-     A worker leaves the bead open and puts its summary in its final message;
-     the orchestrator records it and closes the bead after review with
-     `bd close <id> --reason "<summary>"`.
+Dispatch-specific details for delegation, review, and worker sandboxing. The
+shared workflow rules are installed globally from
+`tart-vm/agent-rules/AGENTS.md`; this project's parameters are in
+[`agents.toml`](../agents.toml).
 
 ## Delegation and review
 
-The [root orchestration rules](../AGENTS.md#multi-agent-orchestration) determine
-when to delegate. Use Muse for self-contained subtasks, with opencode as a
-fallback.
+Use Muse for self-contained subtasks, with opencode as a fallback.
 
-1. Create the feature's worktree and branch once using the
-   [worktree rules](../AGENTS.md#working-tree). In the VM, run
-   `git fetch origin` and branch from `origin/master`.
+1. Create the feature worktree and branch as the shared rules describe. In the
+   VM, run `git fetch origin` and branch from `origin/master`.
 2. For each subtask, create a worktree on a branch from the feature branch:
    `git worktree add ../dispatch-worktrees/<id> -b <id> <feature-branch>`.
    Branch names contain no `/`, since changelog files are named after them.
@@ -81,15 +25,14 @@ fallback.
    the relevant tests yourself. Run the full suites in the VM before you
    accept the branch. Record the worker's summary as a bead note.
 5. Fix any architectural or edge-case issues, merge `<id>` into the feature
-   branch from the feature's worktree, and close the bead. Subtask
-   worktrees and branches are never landed: check
+   branch from the feature's worktree, and close the bead. Subtask worktrees
+   and branches are never landed: check
    `git merge-base --is-ancestor <id> <feature-branch>`, then
-   `git worktree remove` the worktree and `git branch -D <id>` (`-d`
-   refuses, because the merge is not in `master`). A worker must not report
-   a subtask branch as waiting to land.
-6. Add the feature's single changelog entry, then hand over the feature
-   branch using the [worktree rules](../AGENTS.md#working-tree) and
-   [Tart VM rules](../AGENTS.md#in-the-tart-vm).
+   `git worktree remove` the worktree and `git branch -D <id>` (`-d` refuses,
+   because the merge is not in `master`). A worker must not report a subtask
+   branch as waiting to land.
+6. Add the feature's single changelog entry, then hand over the feature branch
+   as the shared rules describe.
 
 ## Workers run sandboxed
 
@@ -98,8 +41,8 @@ worktree, `/tmp`, and `$TMPDIR`, and has no loopback sockets.
 
 - A worker builds with `CARGO_TARGET_DIR=/tmp/cargo-target` (one shared
   directory, not one per worktree) and `CARGO_INCREMENTAL=0`. This replaces the
-  [Tart VM shared-target rule](../AGENTS.md#in-the-tart-vm) for workers. The
-  VM's hourly cargo-target trim job clears this directory past its size limit.
+  VM's shared-target rule for workers. The VM's hourly cargo-target trim job
+  clears this directory past its size limit.
 - A worker can't write the Beads database, which lives in the primary
   checkout; it reports its summary in its final message instead.
 - A worker's test failure that is `PermissionDenied` at a socket bind is a
