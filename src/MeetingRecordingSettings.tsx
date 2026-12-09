@@ -1052,7 +1052,7 @@ export function MeetingSummarySettings({ aiConfigured = true, onOpenAiSettings, 
     const edit = pendingRef.current;
     if (edit === null) return;
     pendingRef.current = null;
-    saveMeetingSummaryInstructions(edit);
+    saveMeetingSummaryInstructions(edit, { explicitDefault: true });
     onChangeRef.current?.();
   }, []);
 
@@ -1065,7 +1065,7 @@ export function MeetingSummarySettings({ aiConfigured = true, onOpenAiSettings, 
   const applyPreset = (instructions: string) => {
     pendingRef.current = null;
     setDraft(instructions);
-    saveMeetingSummaryInstructions(instructions);
+    saveMeetingSummaryInstructions(instructions, { explicitDefault: true });
     onChangeRef.current?.();
   };
 

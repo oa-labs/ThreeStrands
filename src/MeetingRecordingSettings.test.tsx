@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import type { AudioInputDevice, RecordingCapabilities, RecordingSettings, TranscriptionModelStatus } from "./domain";
-import { MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS, readMeetingSummaryInstructions, resetMeetingSummaryInstructionsForTests } from "./meetingSummaryInstructions";
+import { MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS, readMeetingSummaryInstructions, readStoredMeetingSummaryInstructions, resetMeetingSummaryInstructionsForTests } from "./meetingSummaryInstructions";
 import { CUSTOM_VOCAB_MAX_TERM_CHARS, CUSTOM_VOCAB_MAX_TERMS } from "./recordingPolicy";
 import type { RecordingEvents } from "./recordingEvents";
 import { MeetingRecordingSettings, MeetingSummarySettings, MeetingTranscriptionSettings } from "./MeetingRecordingSettings";
@@ -683,6 +683,7 @@ describe("MeetingSummarySettings", () => {
     const field = screen.getByRole("textbox", { name: "Custom Summary Instructions" });
     expect(field).toHaveAttribute("maxlength", String(MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS));
     expect(field).toHaveAccessibleDescription();
+    expect(readStoredMeetingSummaryInstructions()).toBeUndefined();
 
     fireEvent.click(screen.getByRole("button", { name: "Executive Brief" }));
     expect(field).not.toHaveValue("");
@@ -695,5 +696,10 @@ describe("MeetingSummarySettings", () => {
     expect(onChange).toHaveBeenCalledTimes(2);
     expect(readMeetingSummaryInstructions()).toBe("Focus on owners and risks.");
     expect(screen.getByText(`26 / ${MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS.toLocaleString()}`)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Default" }));
+    expect(field).toHaveValue("");
+    expect(readStoredMeetingSummaryInstructions()).toBe("");
+    expect(onChange).toHaveBeenCalledTimes(3);
   });
 });

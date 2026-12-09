@@ -1,5 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { applyExportablePreferences, readExportablePreferences, type ExportablePreferences } from "./userPreferences";
+import {
+  isDefaultMeetingSummaryInstructions,
+  readStoredMeetingSummaryInstructions,
+  sanitizeMeetingSummaryInstructions,
+  USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS,
+} from "./meetingSummaryInstructions";
+
+type SyncedPreferences = Omit<Partial<ExportablePreferences>, "meetingSummaryInstructions"> & {
+  meetingSummaryInstructions?: unknown;
+};
 
 function isDesktop(): boolean {
   return "__TAURI_INTERNALS__" in window;
@@ -30,13 +40,19 @@ export async function queuePortablePreferencesAndWait(): Promise<void> {
     emailMinimumFontSize: _deviceEmailMinimumFontSize,
     emailZoom: _deviceEmailZoom,
     emailTextColors: _deviceEmailTextColors,
+    meetingSummaryInstructions: _exportedMeetingSummaryInstructions,
     ...preferences
   } = readExportablePreferences();
+  const instructions = readStoredMeetingSummaryInstructions();
+  const replicatedInstructions = instructions === "" ? USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS : instructions;
+  const payload = replicatedInstructions === undefined
+    ? preferences
+    : { ...preferences, meetingSummaryInstructions: replicatedInstructions };
   const earlierWrites = [...pendingWrites];
   const write = (async () => {
     // Keep rapid setting changes in the order the user made them.
     if (earlierWrites.length) await Promise.allSettled(earlierWrites);
-    await invoke<void>("update_synced_preferences", { preferences });
+    await invoke<void>("update_synced_preferences", { preferences: payload });
   })();
   pendingWrites.add(write);
   try {
@@ -53,12 +69,15 @@ export async function pullSyncedPreferences(): Promise<boolean> {
   // Read after that write, so the pull cannot restore the previous value.
   while (pendingWrites.size) await Promise.allSettled([...pendingWrites]);
   const beforePull = readExportablePreferences();
+  const instructionsBeforePull = readStoredMeetingSummaryInstructions();
   // Older replicas may still contain appearance fields and selectedAccountId.
   // Keep them local even when reading a preference record produced by an
   // earlier version.
-  const preferences = await invoke<Partial<ExportablePreferences> | null>("synced_preferences");
-  if (!preferences) return false;
+  const synced = await invoke<SyncedPreferences | null>("synced_preferences");
+  if (!synced) return false;
+  const { meetingSummaryInstructions: syncedInstructions, ...preferences } = synced;
   const local = readExportablePreferences();
+  const localInstructions = readStoredMeetingSummaryInstructions();
   // A settings edit can happen while the native read is in flight. Preserve
   // those newer local values instead of applying the snapshot that started
   // before the edit (for example, turning Contact Enrichment back off).
@@ -82,6 +101,13 @@ export async function pullSyncedPreferences(): Promise<boolean> {
     merged.aiFeatures = { ...local.aiFeatures, ...preferences.aiFeatures };
   }
   for (const key of changedDuringPull) Object.assign(merged, { [key]: local[key] });
-  applyExportablePreferences(merged);
+  const instructions = isDefaultMeetingSummaryInstructions(syncedInstructions)
+    ? ""
+    : sanitizeMeetingSummaryInstructions(syncedInstructions) || undefined;
+  // The exported text reads as empty for both unset and explicitly cleared.
+  merged.meetingSummaryInstructions = localInstructions === instructionsBeforePull
+    ? instructions ?? localInstructions
+    : localInstructions;
+  applyExportablePreferences(merged, { explicitMeetingSummaryDefault: true });
   return true;
 }

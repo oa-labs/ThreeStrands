@@ -173,7 +173,10 @@ export function readExportablePreferences(): ExportablePreferences {
   };
 }
 
-export function applyExportablePreferences(preferences: ExportablePreferences): void {
+export function applyExportablePreferences(
+  preferences: ExportablePreferences,
+  { explicitMeetingSummaryDefault = false } = {},
+): void {
   saveShowStarredInbox(preferences.showStarredInbox ?? true);
   saveTheme(preferences.theme);
   saveAccent(preferences.accent);
@@ -211,7 +214,7 @@ export function applyExportablePreferences(preferences: ExportablePreferences): 
   // Absent from exports made before writing profiles, or with none written.
   saveWritingProfiles(preferences.writingProfiles ?? {});
   // Absent from exports made before custom meeting summary instructions, or when empty.
-  saveMeetingSummaryInstructions(preferences.meetingSummaryInstructions ?? "");
+  saveMeetingSummaryInstructions(preferences.meetingSummaryInstructions, { explicitDefault: explicitMeetingSummaryDefault });
 }
 
 export async function exportSettings(password: string): Promise<string | null> {

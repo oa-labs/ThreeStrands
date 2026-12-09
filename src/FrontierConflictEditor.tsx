@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { isDefaultMeetingSummaryInstructions } from "./meetingSummaryInstructions";
 
 export type FrontierCandidate = {
   operationId: string;
@@ -14,15 +15,8 @@ export type FrontierConflict = {
 };
 
 /**
- * Resolves a field-level conflict from the replicated-sync operation graph:
- * an N-way choice among every operation still in the field's frontier,
- * one per concurrent writer that actually raced. Resolving picks one candidate's value; the caller emits
- * the resulting operation with `parents` set to the entire current
- * frontier, per the sync protocol's conflict-resolution contract.
- *
- * Not yet wired to a live backend command: no transport can produce a
- * multi-device conflict until a later phase. This component is ready for
- * that phase to hand real conflicts to.
+ * Presents the choices supplied by Replicated Sync. The selected operation
+ * identifies the value to keep when resolving the field.
  */
 export function FrontierConflictEditor({
   conflict,
@@ -33,11 +27,13 @@ export function FrontierConflictEditor({
   disabled: boolean;
   onResolve(chosen: FrontierCandidate): void;
 }) {
-  const [selectedOperationId, setSelectedOperationId] = useState(conflict.candidates[0]?.operationId);
-  const resolve = () => {
-    const chosen = conflict.candidates.find((candidate) => candidate.operationId === selectedOperationId);
-    if (chosen) onResolve(chosen);
-  };
+  const isMeetingSummary = conflict.entityType === "preferences" && conflict.entityId === "portable"
+    && conflict.field === "meetingSummaryInstructions";
+  // After a sync the same summary value can be represented by another device.
+  const choiceKey = (candidate: FrontierCandidate) => isMeetingSummary ? JSON.stringify(candidate.value) : candidate.operationId;
+  const first = conflict.candidates[0];
+  const [selectedKey, setSelectedKey] = useState(() => first && choiceKey(first));
+  const selected = conflict.candidates.find((candidate) => choiceKey(candidate) === selectedKey);
   return (
     <div className="notice accounts-config-notice frontier-conflict-editor">
       <strong>{conflict.entityType.replaceAll("_", " ")} conflict: {conflict.field}</strong>
@@ -48,14 +44,16 @@ export function FrontierConflictEditor({
             <input
               type="radio"
               name={`${conflict.entityId}-${conflict.field}`}
-              checked={selectedOperationId === candidate.operationId}
-              onChange={() => setSelectedOperationId(candidate.operationId)}
+              checked={selected === candidate}
+              onChange={() => setSelectedKey(choiceKey(candidate))}
             />
-            <span>Device {candidate.deviceId.slice(0, 8)}: {JSON.stringify(candidate.value)}</span>
+            <span>{isMeetingSummary && isDefaultMeetingSummaryInstructions(candidate.value)
+              ? "Use default instructions"
+              : `Device ${candidate.deviceId.slice(0, 8)}: ${JSON.stringify(candidate.value)}`}</span>
           </label>
         ))}
       </fieldset>
-      <button type="button" className="btn btn-primary" disabled={disabled || !selectedOperationId} onClick={resolve}>
+      <button type="button" className="btn btn-primary" disabled={disabled || !selected} onClick={() => selected && onResolve(selected)}>
         Resolve conflict
       </button>
     </div>
