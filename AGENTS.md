@@ -2,10 +2,9 @@
 
 ## Multi-agent orchestration
 
-These rules apply when an orchestrator hands work to a worker. When the
-developer runs any agent directly, that agent plays both roles: it plans with
-Beads if the task has several steps, implements it, and follows **Working
-tree** below.
+These rules apply when an orchestrator hands work to a worker. An agent the
+developer runs directly plays both roles: it plans with Beads for multi-step
+tasks, implements them, and follows **Working tree** below.
 
 The **Working tree** and **In the tart VM** rules always take precedence over
 this section, except where **Workers run sandboxed** overrides them for workers.
@@ -20,11 +19,15 @@ this section, except where **Workers run sandboxed** overrides them for workers.
   update Beads (see **Workers run sandboxed**).
 
 ### Task tracking (`bd` / Beads)
-- Track all multi-step features in Beads (`bd`). Never use interactive commands like `bd edit`.
+- Track all multi-step features in Beads (`bd`). Never use interactive
+  commands like `bd edit`.
 - **Decompose (Orchestrator):**
-  1. Create an epic for the feature: `bd create "<Feature title>" -t epic -p 1 --json`
-  2. Create atomic subtasks (1–3 files each) with acceptance criteria: `bd create "<Subtask>" --parent <epic-id> --json`
-  3. Wire dependencies so blocked tasks stay out of the queue: `bd dep add <blocked-id> <blocker-id>`
+  1. Create an epic for the feature:
+     `bd create "<Feature title>" -t epic -p 1 --json`
+  2. Create atomic subtasks (1–3 files each) with acceptance criteria:
+     `bd create "<Subtask>" --parent <epic-id> --json`
+  3. Wire dependencies so blocked tasks stay out of the queue:
+     `bd dep add <blocked-id> <blocker-id>`
   4. Put the design contract in the epic's description: the goal, decisions the
      developer has made, data and wire formats, names, dependencies, test
      expectations, and workflow constraints. Each subtask names the files it
@@ -44,17 +47,19 @@ this section, except where **Workers run sandboxed** overrides them for workers.
      dispatching it.
 - **Execute (Worker or Orchestrator; only the Orchestrator writes Beads):**
   1. Check unblocked tasks: `bd ready --json`
-  2. Claim a task before touching files: `bd update <id> --claim`. A Muse or
-     opencode worker can't write Beads, so the orchestrator claims for it.
-  3. If a blocker or side-bug is discovered, log it instead of expanding scope: `bd create "<Issue>" -t bug --deps discovered-from:<id> --json`
+  2. Claim a task before touching files: `bd update <id> --claim` (the
+     orchestrator does this for a Muse or opencode worker).
+  3. If a blocker or side-bug is discovered, log it instead of expanding scope:
+     `bd create "<Issue>" -t bug --deps discovered-from:<id> --json`
   4. Commit the work on the task's branch, then record a concise summary of
      changes and test results: `bd update <id> --append-notes "<summary>"`.
-     A worker leaves the bead open; the orchestrator closes it after review
-     with `bd close <id> --reason "<summary>"`. A Muse or opencode worker puts
-     that summary in its final message instead, and the orchestrator records it.
+     A worker leaves the bead open and puts its summary in its final message;
+     the orchestrator records it and closes the bead after review with
+     `bd close <id> --reason "<summary>"`.
 
 ### Delegation & review loop (Orchestrator)
-- **Skip delegation** for changes under ~50 lines or tightly coupled core refactors—implement directly.
+- **Skip delegation** for changes under ~50 lines or tightly coupled core
+  refactors—implement directly.
 - **Delegate to Muse, use opencode as a fallback** for self-contained subtasks:
   1. Create the feature's worktree and branch once, as **Working tree**
      describes (in the VM, run `git fetch origin` and branch from
@@ -81,7 +86,7 @@ this section, except where **Workers run sandboxed** overrides them for workers.
      refuses, because the merge is not in `master`). A worker must not report
      a subtask branch as waiting to land.
   6. Add the feature's single changelog entry, then hand over the feature
-     branch as **Working tree** and **In the tart VM** describe.
+     branch as described in **Working tree** and **In the tart VM**.
 
 ### Workers run sandboxed
 
@@ -91,16 +96,15 @@ worktree, `/tmp`, and `$TMPDIR`, and has no loopback sockets:
   directory, not one per worktree) and `CARGO_INCREMENTAL=0`. This replaces the
   shared-target rule in **In the tart VM** for workers only. The VM's hourly
   cargo-target trim job clears this directory past its size limit.
-- A worker can't write the Beads database, which lives in the primary checkout.
-  It puts its summary in its final message and the orchestrator records it.
+- A worker can't write the Beads database, which lives in the primary
+  checkout; it reports its summary in its final message instead.
 - A worker's test failure that is `PermissionDenied` at a socket bind is a
-  sandbox artifact, not a regression. The orchestrator runs the full suites in
-  the VM before accepting a branch.
+  sandbox artifact, not a regression.
 - Don't widen the sandbox to get around this. `--workspace` on a parent
   directory or `--disable-sandbox` would expose the primary checkout and
-  `~/Source/.host`, the VM's origin, and `--sandbox-network enabled` opens all
-  network access, not just loopback. For opencode, keep its permissions
-  worktree-scoped and never run it from the primary checkout.
+  `~/Source/.host` (the VM's origin). `--sandbox-network enabled` opens all
+  network access, not just loopback. For opencode, also keep its permissions
+  worktree-scoped, and never run it from the primary checkout.
 
 ## Working tree
 
@@ -113,12 +117,12 @@ primary checkout at the same time. If you were started inside a task worktree
 Exception: documentation-only changes and small bug fixes may be made directly
 in the primary checkout. Touch only the files the change needs, check the
 checkout's status first, and leave any other agent's uncommitted edits alone.
-The rules below still apply, including no `git stash`, `checkout`, or `reset`.
+The rules below still apply.
 
 - Do not run `git stash`, `git checkout`, `git reset`, or other commands that
   rewrite files in the primary checkout.
-- Run tests and changelog edits inside the worktree. A changelog entry that
-  accompanies a code change does not qualify for the documentation-only
+- Run tests and make changelog edits inside the worktree. A changelog entry
+  that accompanies a code change does not qualify for the documentation-only
   exception above.
 - Merge into the primary checkout only when the developer asks. Before merging,
   check the primary checkout's status and report any files another agent has
@@ -133,10 +137,10 @@ The rules below still apply, including no `git stash`, `checkout`, or `reset`.
 You're in the developer's tart VM when `git remote get-url origin` is a path
 under `~/Source/.host/`. There, work reaches `master` only when the developer
 runs `tart-vm mac land <branch>` on the host. `land` signs copies of the
-branch's commits and lands them on the host's `master`. It fast-forwards when
-the branch includes `master`, and otherwise makes a signed merge commit if the
-two merge without conflicts. Then it removes the branch and its worktree from
-the VM. So, in the VM, the merge and cleanup rules below replace the ones above:
+branch's commits, lands them on the host's `master` (fast-forwarding when the
+branch includes `master`, otherwise a signed merge commit if the two merge
+without conflicts), and removes the branch and its worktree from the VM. So,
+in the VM, the merge and cleanup rules below replace the ones above:
 
 - Start each task from fresh commits: run `git fetch origin`, then create the
   worktree on a new branch from `origin/master`, not the local `master`.
@@ -148,7 +152,7 @@ the VM. So, in the VM, the merge and cleanup rules below replace the ones above:
 - Leave the worktree and branch in place once the work is ready; `land` removes
   them. Remove them yourself only when the developer drops the work. This is
   about the feature branch: a subtask branch is merged into it and removed, as
-  **Delegation & Review Loop** describes.
+  **Delegation & review loop** describes.
 - Don't rebase or merge just because the branch is behind `origin/master`;
   `land` merges branches that don't conflict.
 - Run cargo from a worktree with
@@ -178,12 +182,13 @@ the VM. So, in the VM, the merge and cleanup rules below replace the ones above:
   `origin/master` (for example after a host-side amend), mention it in the
   final summary so the developer can reset it from the host; still never run
   `git reset` in the primary checkout.
-- In the final summary, list each branch that's waiting to land, along with its
-  `land` command, each as an easily copyable line.
+- In the final summary, list each branch waiting to land with its `land`
+  command on its own line, ready to copy.
 
 ## Testing
 
-Agents own the automated test suite. The developer owns looking at the running app.
+Agents own the automated test suite; the developer owns hands-on verification
+of the running app.
 
 Treat existing tests as the current product contract.
 
@@ -267,45 +272,65 @@ look and feel.
 
 When a change adds or updates an npm package or Rust crate, follow
 [Dependency safety](DEVELOPERS.md#dependency-safety) and run `cargo vet` and
-`cargo deny` in the affected workspace. Do not relax `pnpm-workspace.yaml`
-policies, add `cargo vet` exemptions or certifications, or ignore advisories
-to get a change through; name the package and version in the summary and let
-the developer decide.
+`cargo deny` in the affected workspace.
 
 Before handing over a branch that touches any `Cargo.toml`, `Cargo.lock`,
-`supply-chain/`, `src-tauri/supply-chain/`, or `deny.toml`, run `pnpm
-supply-chain`. It runs the same four `cargo vet` and `cargo deny` checks as CI,
-plus a check that no locked crate version is under 7 days old. It takes
-seconds and fetches the pinned tools on first use; run it on any branch you
-like. If a check also fails on `origin/master` (try it in a temporary
-detached worktree, not the primary checkout), the failure isn't the branch's:
-report it in the summary and don't fix it there. Unvetted crates and advisories
-are always reported to the developer, never certified, exempted, or ignored by
-an agent. The same goes for a crate that is too new: never add an exclusion to
-`supply-chain-release-age.json` or downgrade the crate. Report the crate and
-version and let the developer decide.
+`supply-chain/`, `src-tauri/supply-chain/`, or `deny.toml`, run
+`pnpm supply-chain`. It runs the same four `cargo vet` and `cargo deny` checks
+as CI, plus a check that no locked crate version is under 7 days old. It takes
+seconds and fetches the pinned tools on first use, so run it on any branch. If
+a check also fails on `origin/master` (try a temporary detached worktree, not
+the primary checkout), the failure isn't the branch's: report it and don't fix
+it there.
 
-When a decomposition adds a crate or package, the orchestrator adds it in the
-feature worktree and runs `pnpm supply-chain` before dispatching the subtask,
-and asks the developer about any unvetted crate then, not at handoff. Workers
-still never add exemptions.
+Never relax `pnpm-workspace.yaml` policies, add `cargo vet` exemptions or
+certifications, ignore an advisory, add an exclusion to
+`supply-chain-release-age.json`, or downgrade a crate. Name the package and
+version in the summary and let the developer decide. When a decomposition adds
+a crate or package, the orchestrator adds it in the feature worktree, runs
+`pnpm supply-chain`, and asks the developer about any unvetted crate before
+dispatching the subtask.
 
 ## Settings transfer compatibility
 
-Treat the encrypted settings export as a persistent, cross-version format. Do not remove a field, add a required field, or change a field's meaning under the existing format version without a backward-compatible default or migration. If compatibility cannot be preserved, bump the format version intentionally and keep support for importing earlier versions. Every transfer schema change must include regression coverage for exports produced by the preceding schema.
+Treat the encrypted settings export as a persistent, cross-version format. Do
+not remove a field, add a required field, or change a field's meaning under the
+existing format version without a backward-compatible default or migration. If
+compatibility cannot be preserved, bump the format version intentionally and
+keep support for importing earlier versions. Cover every transfer schema
+change with regression tests for exports produced by the preceding schema.
 
 ## Email rendering
 
-ThreeStrands renders untrusted sender HTML inside a sandboxed, CSP-scoped iframe. Keep that trust boundary intact, but treat safe sender-authored structure as the source of truth.
+ThreeStrands renders untrusted sender HTML inside a sandboxed, CSP-scoped
+iframe. Keep that trust boundary intact, but treat safe sender-authored
+structure as the source of truth.
 
-- Do not remove markup solely because it is empty, whitespace-only, or visually redundant. Sanitization removes unsafe capabilities, not layout structure.
-- Never branch on a sender, domain, brand, provider class, provider ID, or one captured template. A compatibility fix must express a provider-neutral rendering or security invariant and include at least two structurally different fixtures.
-- Add CSS properties by complete capability family (typography, box model, table, flex/flow, visibility, or cosmetic). Document why the family cannot fetch resources, execute code, escape the iframe, or create an unsafe interaction.
-- Put every numeric limit in `src/emailRenderingPolicy.ts`. Use the shared parser and test below-limit, exact-limit, and above-limit behavior. Do not silently clamp values in component code.
-- Keep iframe fallback CSS low-specificity and non-invasive. It must not override author CSS or HTML presentational attributes such as table cell spacing.
-- Quote folding must use semantic, conservative evidence. Provider-specific selectors are prohibited in production quote detection; uncertain quoted content stays visible.
-- Any remote image or background URL must remain behind the existing native proxy and blocked-source flow. Do not admit CSS URLs through a new path.
-- Rendering changes require security-negative tests and visual or fixture-based regression coverage. If a provider-specific exception appears unavoidable, stop and document the invariant and review need instead of adding it silently.
+- Do not remove markup solely because it is empty, whitespace-only, or visually
+  redundant. Sanitization removes unsafe capabilities, not layout structure.
+- Never branch on a sender, domain, brand, provider class, provider ID, or one
+  captured template. A compatibility fix must express a provider-neutral
+  rendering or security invariant and include at least two structurally
+  different fixtures.
+- Add CSS properties by complete capability family (typography, box model,
+  table, flex/flow, visibility, or cosmetic). Document why the family cannot
+  fetch resources, execute code, escape the iframe, or create an unsafe
+  interaction.
+- Put every numeric limit in `src/emailRenderingPolicy.ts`. Use the shared
+  parser and test below-limit, exact-limit, and above-limit behavior. Do not
+  silently clamp values in component code.
+- Keep iframe fallback CSS low-specificity and non-invasive. It must not
+  override author CSS or HTML presentational attributes such as table cell
+  spacing.
+- Quote folding must use semantic, conservative evidence. Provider-specific
+  selectors are prohibited in production quote detection; uncertain quoted
+  content stays visible.
+- Any remote image or background URL must remain behind the existing native
+  proxy and blocked-source flow. Do not admit CSS URLs through a new path.
+- Rendering changes require security-negative tests and visual or
+  fixture-based regression coverage. If a provider-specific exception appears
+  unavoidable, stop and document the invariant and review need instead of
+  adding it silently.
 
 ## Handling outside data
 
