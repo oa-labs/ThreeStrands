@@ -88,7 +88,13 @@ an incorrect password or damaged file without applying an import. Unknown
 fields, unsupported values or versions, invalid limits, and oversized files
 are rejected before SQLite changes.
 
-Fields added under the same version require backward-compatible defaults.
+Under the same format version, removing a field, adding a required field, or
+changing a field's meaning requires a backward-compatible default or migration.
+Give added fields defaults so earlier exports still import. If compatibility
+cannot be preserved under the existing version, bump the format version
+intentionally and continue to import earlier versions. Cover every schema
+change with a regression test that imports an export from the preceding schema.
+
 Optional v5 fields include `aiFastModel` (0.53), `emailMinimumFontSize`
 (0.56, defaulting to `0`), birthdays and Keep in Touch (0.67), calendar colors
 (0.73), contact groups (0.79), account `nickname` (0.102.0), `emailZoom`
@@ -100,7 +106,6 @@ toggles (`markReadOnArchive`, `markReadOnOpen`, `markReadOnTrash`,
 (`proactiveBriefs`, `threadChat`, `meetingAssistance`). Frozen fixtures under
 `src-tauri/tests/fixtures/settings-transfer/` (`v5-0.101`, `v5-0.121`,
 `v5-0.132`, `v5-0.140`, `v5-0.170`, `v5-0.181`, and `v5-0.211`) cover preceding
-schemas alongside v1–v4 fixtures. Incompatible changes require an intentional
-version bump and continued import support for earlier versions. CSV/vCard
-interchange, profile merging, and device-local suggestion suppression in
-0.83.0 do not change this encrypted format.
+schemas alongside v1–v4 fixtures. CSV/vCard interchange, profile merging,
+and device-local suggestion suppression in 0.83.0 do not change this
+encrypted format.

@@ -2,6 +2,34 @@
 
 ThreeStrands treats every message body as untrusted HTML. `SafeMessage` sanitizes structure and capabilities, resolves remote images through the native proxy, then renders the result in a sandboxed iframe with a restrictive CSP. Links are intercepted and opened by the native opener.
 
+## Rules for rendering changes
+
+- Preserve safe sender-authored layout, including empty, whitespace-only, and
+  visually redundant markup. Keep iframe fallback CSS low-specificity so
+  sender styles and HTML presentational attributes such as table cell spacing
+  take precedence.
+- Express compatibility fixes as provider-neutral rendering or security
+  rules. Cover each with at least two structurally different fixtures. Never
+  branch on a sender, domain, brand, provider class or ID, or a captured
+  template. If a provider-specific exception appears unavoidable, stop and
+  document the invariant and the review it needs.
+- Add CSS properties as complete safe capability families, such as typography
+  or table layout. Document why the family cannot fetch resources, execute
+  code, escape the iframe, or create an unsafe interaction.
+- Put all numeric limits in `src/emailRenderingPolicy.ts`. Use the shared
+  parser and test below, at, and above each changed limit. Keep clamping out
+  of component code.
+- Fold quotes only on conservative semantic evidence. Leave uncertain
+  content visible and keep provider-specific selectors out of quote detection.
+- Keep remote image and background URLs behind the existing native proxy
+  and blocked-source flow. Do not admit CSS URLs through a new path.
+- Cover rendering changes with security-negative tests and visual or
+  fixture-based regression tests. For policy changes, include structurally
+  distinct fixtures, numeric-boundary tests, and visual coverage at narrow
+  and wide widths in light and dark themes.
+
+## Rendering pipeline
+
 The pipeline has deliberately separate stages: structural sanitization removes unsafe nodes and attributes while preserving harmless structure; CSS sanitization applies the shared typed policy; remote-resource gating parks image URLs until the proxy resolves them; quote folding selects only high-confidence semantic boundaries; isolated rendering applies the iframe CSP and document-height containment. A stage may enforce its boundary, but does not perform visual cleanup belonging to another stage.
 
 The renderer is sender-fidelity-first inside that boundary. Safe layout is preserved; the sanitizer does not delete empty elements or rewrite table structure merely to impose ThreeStrands spacing. Legacy layout wrappers such as `<center>` and `<section>` are kept for the same reason: they carry no capability, and templates often center their outermost table with `<center>` alone. Fallback CSS is deliberately low-specificity so inline sender CSS and HTML presentational attributes win.
@@ -35,8 +63,6 @@ Attributions and header clusters also require meaningful quoted prose after them
 Folding requires `foldScoreThreshold` (four) points. When the boundary line begins one or more wrapper elements, the cut moves before the outermost wrapper so the visible copy does not end in an empty blockquote or rule. A lone trailing blockquote (3) and a mid-message header cluster without a rule or complete fields (3) stay visible. Ambiguous content remains visible and can be expanded when folded. All folding limits are in `EMAIL_QUOTE_FOLDING_LIMITS`. This is visual normalization, not a security decision: the security stages still sanitize and contain the complete message.
 
 The reader's fold toggle stays outside the message document. After sanitization, ThreeStrands inserts one empty `span[data-quoted-history-fold]` marker where the visible part ends, in both the folded and expanded documents. The iframe stylesheet gives that span a fixed height to make room, and the parent places the toggle over it. The toggle therefore stays in the same place when the quoted part is shown and can fold it again. Sanitization drops sender data attributes, and folding removes any existing marker attribute before inserting its own, so sender markup cannot supply or move the marker.
-
-When changing this policy, add structurally distinct fixtures, security-negative cases, numeric-boundary tests, and visual coverage at narrow/wide widths and light/dark themes. Do not encode a sender-specific workaround in production logic.
 
 ## Reader minimum font size
 

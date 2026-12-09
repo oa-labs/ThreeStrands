@@ -2,8 +2,8 @@
 
 This guide covers building, testing, and releasing ThreeStrands from source.
 For what the app does and how to install it, see the [README](README.md).
-Agent and contributor rules (testing, email rendering, settings transfer, and
-versioning) are in [`AGENTS.md`](AGENTS.md).
+Start with the repository rules in [`AGENTS.md`](AGENTS.md). It links to
+feature policies and the [agent workflow runbook](docs/agent-workflow.md).
 
 The detailed product definition, architecture, and delivery roadmap are in
 [`PLAN.MD`](PLAN.MD).
@@ -45,8 +45,8 @@ dependencies. To run a subset, pass a file path or name filter, for example
 
 CI runs `pnpm lint` and the TypeScript checks on every pull request, along
 with the unit and Rust tests. It does not run `pnpm test:e2e`: the Playwright
-suite is a local check. Run it before handing over any change to compose,
-triage, or email rendering.
+suite is a local check. See [Running browser tests](#running-browser-tests)
+for coverage and commands.
 
 Rust code is formatted with `rustfmt`, and CI rejects unformatted code. The
 root workspace excludes `src-tauri`, so format both:
@@ -59,6 +59,25 @@ cargo fmt --all --manifest-path src-tauri/Cargo.toml
 Linux release packages are built in the repository's reproducible Ubuntu
 devcontainer. It produces x86-64 Debian, RPM, and AppImage artifacts whether
 the host is Linux or Apple Silicon. See the [Linux build guide](docs/linux-builds.md).
+
+### Running browser tests
+
+Follow the [browser coverage rules](AGENTS.md#browser-tests). Select the
+affected spec, use `--project` for the browser engine, and use `--grep` for the
+workflow. Add `--list` to see the selected cases without launching a browser.
+
+```sh
+pnpm test:e2e tests/e2e/read-triage.spec.ts --project=chromium --grep 'recent email subjects'
+```
+
+- Group related specs in one invocation to share server startup. After a
+  failure, rerun the affected test by name, or use `--last-failed` with the
+  same Playwright output directory. Compare suspected baseline failures with
+  the same focused filters on the base commit.
+- On a shared VM, prefer running the full frontend and browser suites one at
+  a time. Avoid overlapping Playwright runs that use the same port. The default
+  local configuration can reuse an existing server, so use separate ports for
+  concurrent runs from different worktrees. Limit `--workers` when the VM is busy.
 
 ## Dependency safety
 
@@ -155,6 +174,36 @@ they open your real mailbox, settings, and keychain items. Test inside the VM
 unless you mean to do that. Before running a VM-made branch on the host,
 review it, especially changes to `pnpm-lock.yaml`, `Cargo.lock`, and
 `supply-chain/`.
+
+#### Landing work from the VM
+
+Follow the [Tart VM rules](AGENTS.md#in-the-tart-vm) when preparing a branch.
+The shared Cargo target directory and disabled incremental builds conserve VM
+disk space. The test runner override bypasses the repository's signing runner
+because it cannot sign test binaries in the VM.
+
+From the host, the developer runs `tart-vm mac land <branch>`. It signs
+copies of the branch's commits, fast-forwards the host's `master` when
+possible, or makes a signed merge commit if the branches merge cleanly. It
+then removes the branch and worktree from the VM.
+
+- Leave a clean worktree for landing. Remove temporary symlinks such as
+  `node_modules` and check `git status --short`. Landing refuses untracked
+  files.
+- A branch behind `origin/master` can land if it merges cleanly.
+- If `land` reports conflicts, run `git fetch origin` in the branch's worktree
+  and merge or rebase `origin/master` into it. Resolve the conflicts yourself,
+  rerun the tests affected by the conflicting files and by the combined
+  changes, and ask the developer to run `land` again. If `land` says some of
+  the branch's commits have already landed, rebase it onto `origin/master`,
+  which drops them. The developer may need to run `tart-vm mac sync` first, so
+  that `origin/master` has their latest commits.
+- After fetching at task start, look for branches whose changes have landed.
+  For task branches with commits of their own, `git cherry origin/master <branch>`
+  should show no `+` lines when the changes are present. Remove the worktree
+  with `git worktree remove` and then delete the branch. If removal refuses
+  because of uncommitted changes, keep the worktree and report it. The developer
+  can also run `tart-vm mac prune` from the host.
 
 If `tart-vm mac land` or `tart-vm mac prune` reports that the VM's `master`
 has unlanded commits and was not updated (for example after amending or

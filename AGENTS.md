@@ -2,109 +2,14 @@
 
 ## Multi-agent orchestration
 
-These rules apply when an orchestrator hands work to a worker. An agent the
-developer runs directly plays both roles: it plans with Beads for multi-step
-tasks, implements them, and follows **Working tree** below.
+An agent the developer runs directly handles orchestration and implementation.
+Use Beads for multi-step tasks and claim each bead before editing. Implement
+changes under about 50 lines or tightly coupled core refactors directly.
+Delegate other self-contained subtasks.
 
-The **Working tree** and **In the tart VM** rules always take precedence over
-this section, except where **Workers run sandboxed** overrides them for workers.
-
-### Roles
-- **Orchestrator (`claude`, `agy`, `codex`):** Architecture, task decomposition,
-  dependency setup, code review, integrating workers' branches, and the
-  feature's changelog entry.
-- **Worker (`muse` or `opencode`):** Implements one bead (feature code,
-  boilerplate, migrations, unit tests) in the worktree it was started in. A
-  worker does not create worktrees, merge branches, write changelog entries, or
-  update Beads (see **Workers run sandboxed**).
-
-### Task tracking (`bd` / Beads)
-- Track all multi-step features in Beads (`bd`). Never use interactive
-  commands like `bd edit`.
-- **Decompose (Orchestrator):**
-  1. Create an epic for the feature:
-     `bd create "<Feature title>" -t epic -p 1 --json`
-  2. Create atomic subtasks (1–3 files each) with acceptance criteria:
-     `bd create "<Subtask>" --parent <epic-id> --json`
-  3. Wire dependencies so blocked tasks stay out of the queue:
-     `bd dep add <blocked-id> <blocker-id>`
-  4. Put the design contract in the epic's description: the goal, decisions the
-     developer has made, data and wire formats, names, dependencies, test
-     expectations, and workflow constraints. Each subtask names the files it
-     owns and its acceptance check, and tells the worker to read the epic with
-     `bd show <epic-id>`. Record corrections as bead notes
-     (`bd update <id> --append-notes`), not by re-briefing in the prompt.
-  5. State anything that changes (the next migration number, a protocol or
-     schema version, a count) as an instruction to look it up, such as "use the
-     next free migration number", never as a literal. A worker that finds a
-     literal in a bead that doesn't match the code follows the code and says so.
-  6. Each subtask branch must leave the workspace building with its tests
-     passing. If a subtask removes or changes an API, keep the old one until the
-     subtask that moves its callers lands. Otherwise the bead names which crate
-     stays broken and which later bead owns the fix, and a green run elsewhere
-     is not evidence for the broken crate.
-  7. If a subtask adds a crate or package, follow **Dependencies** before
-     dispatching it.
-- **Execute (Worker or Orchestrator; only the Orchestrator writes Beads):**
-  1. Check unblocked tasks: `bd ready --json`
-  2. Claim a task before touching files: `bd update <id> --claim` (the
-     orchestrator does this for a Muse or opencode worker).
-  3. If a blocker or side-bug is discovered, log it instead of expanding scope:
-     `bd create "<Issue>" -t bug --deps discovered-from:<id> --json`
-  4. Commit the work on the task's branch, then record a concise summary of
-     changes and test results: `bd update <id> --append-notes "<summary>"`.
-     A worker leaves the bead open and puts its summary in its final message;
-     the orchestrator records it and closes the bead after review with
-     `bd close <id> --reason "<summary>"`.
-
-### Delegation & review loop (Orchestrator)
-- **Skip delegation** for changes under ~50 lines or tightly coupled core
-  refactors—implement directly.
-- **Delegate to Muse, use opencode as a fallback** for self-contained subtasks:
-  1. Create the feature's worktree and branch once, as **Working tree**
-     describes (in the VM, run `git fetch origin` and branch from
-     `origin/master`).
-  2. For each subtask, create a worktree on a branch from the feature branch:
-     `git worktree add ../dispatch-worktrees/<id> -b <id> <feature-branch>`.
-     Branch names contain no `/`, since changelog files are named after them.
-     Use absolute paths in later commands: `../dispatch-worktrees/...` resolves
-     differently from the primary checkout and from a worktree.
-  3. Claim the bead for the worker (`bd update <id> --claim`), then invoke the
-     worker headless inside that worktree with Muse:
-     `muse exec --trust-workspace --disable-approval "Implement bead <id> in this worktree: read the design with bd show <epic-id> and bd show <id>, run the relevant tests, commit, and put your summary in your final message."`
-     or with opencode:
-     `opencode run --auto "Implement bead <id> in this worktree: read the design with bd show <epic-id> and bd show <id>, run the relevant tests, commit, and put your summary in your final message."`
-  4. Review `git -C ../dispatch-worktrees/<id> diff <feature-branch>` and run
-     the relevant tests yourself. Run the full suites in the VM before you
-     accept the branch (see **Workers run sandboxed**), and record the
-     worker's summary as a bead note.
-  5. Fix any architectural or edge-case issues, merge `<id>` into the feature
-     branch from the feature's worktree, and close the bead. Subtask
-     worktrees and branches are never landed: check
-     `git merge-base --is-ancestor <id> <feature-branch>`, then
-     `git worktree remove` the worktree and `git branch -D <id>` (`-d`
-     refuses, because the merge is not in `master`). A worker must not report
-     a subtask branch as waiting to land.
-  6. Add the feature's single changelog entry, then hand over the feature
-     branch as described in **Working tree** and **In the tart VM**.
-
-### Workers run sandboxed
-
-Muse and opencode each run inside an OS sandbox that can write only its
-worktree, `/tmp`, and `$TMPDIR`, and has no loopback sockets:
-- A worker builds with `CARGO_TARGET_DIR=/tmp/cargo-target` (one shared
-  directory, not one per worktree) and `CARGO_INCREMENTAL=0`. This replaces the
-  shared-target rule in **In the tart VM** for workers only. The VM's hourly
-  cargo-target trim job clears this directory past its size limit.
-- A worker can't write the Beads database, which lives in the primary
-  checkout; it reports its summary in its final message instead.
-- A worker's test failure that is `PermissionDenied` at a socket bind is a
-  sandbox artifact, not a regression.
-- Don't widen the sandbox to get around this. `--workspace` on a parent
-  directory or `--disable-sandbox` would expose the primary checkout and
-  `~/Source/.host` (the VM's origin). `--sandbox-network enabled` opens all
-  network access, not just loopback. For opencode, also keep its permissions
-  worktree-scoped, and never run it from the primary checkout.
+Before planning in Beads, delegating, or working as a delegated agent, read the
+[agent workflow](docs/agent-workflow.md). Follow the worktree and Tart VM rules
+below, including the runbook's worker sandbox settings when applicable.
 
 ## Working tree
 
@@ -134,56 +39,25 @@ The rules below still apply.
 
 ### In the tart VM
 
-You're in the developer's tart VM when `git remote get-url origin` is a path
-under `~/Source/.host/`. There, work reaches `master` only when the developer
-runs `tart-vm mac land <branch>` on the host. `land` signs copies of the
-branch's commits, lands them on the host's `master` (fast-forwarding when the
-branch includes `master`, otherwise a signed merge commit if the two merge
-without conflicts), and removes the branch and its worktree from the VM. So,
-in the VM, the merge and cleanup rules below replace the ones above:
+A Git origin under `~/Source/.host/` identifies the developer's Tart VM.
+Read [Landing work from the VM](DEVELOPERS.md#landing-work-from-the-vm)
+before starting work there.
 
-- Start each task from fresh commits: run `git fetch origin`, then create the
-  worktree on a new branch from `origin/master`, not the local `master`.
-- Never merge into the VM's `master`, even when the developer asks you to merge
-  or says "merge the worktree". Commits merged there never reach the host. When
-  the work is committed and ready, tell the developer to run
-  `tart-vm mac land <branch>` on the host. Pushing is disabled in the VM, so
-  don't try it.
-- Leave the worktree and branch in place once the work is ready; `land` removes
-  them. Remove them yourself only when the developer drops the work. This is
-  about the feature branch: a subtask branch is merged into it and removed, as
-  **Delegation & review loop** describes.
-- Don't rebase or merge just because the branch is behind `origin/master`;
-  `land` merges branches that don't conflict.
+- Run `git fetch origin`, check for landed worktrees as described in the
+  landing guide, and branch from `origin/master`.
+- Leave the ready feature branch and its clean worktree in place for the
+  developer to land from the host. Never merge into the VM's `master` or
+  push from the VM. Remove a pending feature worktree only if the developer
+  drops the work.
 - Run cargo from a worktree with
-  `CARGO_TARGET_DIR=~/Source/.cargo-target CARGO_INCREMENTAL=0`, and add
-  `CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=env` for `cargo test` in
-  `src-tauri`. A per-worktree target dir or incremental cache fills the VM's
-  disk, and the repository's signing runner can't sign in the VM. Set these on
-  the command line only; don't change `.cargo/config.toml`. Muse and opencode
-  workers are the exception; see **Workers run sandboxed**.
-- `land` refuses a branch with untracked files. If you symlinked `node_modules`
-  into a worktree to run tests, remove the symlink before handing the branch
-  over (`git status --short` should be clean).
-- If `land` reports conflicts, run `git fetch origin` in the branch's worktree
-  and merge or rebase `origin/master` into it. Resolve the conflicts yourself,
-  rerun the tests affected by the conflicting files and by the combined
-  changes, and ask the developer to run `land` again. If `land` says some of
-  the branch's commits have already landed, rebase it onto `origin/master`,
-  which drops them. The developer may need to run `tart-vm mac sync` first, so
-  that `origin/master` has their latest commits.
-- At the start of a task, after `git fetch origin`, look for leftovers. A branch
-  has fully landed when `git cherry origin/master <branch>` prints no `+` lines
-  and the branch has commits of its own. Remove its worktree and the branch. Use
-  `git worktree remove` without `--force`. If it refuses because of
-  uncommitted changes, keep the worktree and tell the developer. The developer
-  can also run `tart-vm mac prune` from the host to do the same cleanup.
-- If `git fetch origin` shows the VM's primary `master` has diverged from
-  `origin/master` (for example after a host-side amend), mention it in the
-  final summary so the developer can reset it from the host; still never run
-  `git reset` in the primary checkout.
-- In the final summary, list each branch waiting to land with its `land`
-  command on its own line, ready to copy.
+  `CARGO_TARGET_DIR=~/Source/.cargo-target CARGO_INCREMENTAL=0`. For
+  `cargo test` in `src-tauri`, also set
+  `CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=env`. Set these on the command line
+  and leave `.cargo/config.toml` alone. Delegated workers use the
+  [sandbox build settings](docs/agent-workflow.md#workers-run-sandboxed).
+- Report any divergence between the VM's primary `master` and
+  `origin/master`. In the final summary, put `tart-vm mac land <branch>` on
+  its own line for each branch waiting to land.
 
 ## Testing
 
@@ -240,33 +114,17 @@ unformatted code.
 
 ### Browser tests
 
-- For compose, triage, or email rendering changes, start with the affected
-  Playwright specs. Choose the relevant browser project with `--project` and
-  use `--grep` to select the affected workflows. Add `--list` to confirm which
-  cases a filter selects without launching the browser. For example:
+Run affected Playwright specs for compose, triage, and email rendering changes.
+Focused coverage must exercise the affected workflows and browser engines.
+Include WebKit for behavior that depends on the macOS web view. Run the full
+`pnpm test:e2e` suite for shared changes with broad or uncertain effects or
+when the developer requests it. Report the scope you ran.
 
-  ```sh
-  pnpm test:e2e tests/e2e/read-triage.spec.ts --project=chromium --grep 'recent email subjects'
-  ```
-
-- Focused browser coverage is enough for a scoped change when it exercises
-  the affected workflows and browser engines. Include the relevant WebKit
-  project for behavior that depends on the macOS web view. Run the full
-  `pnpm test:e2e` suite when a shared change has broad or uncertain effects,
-  or when the developer asks for a full run. Report the scope you ran.
-- Group related specs in one invocation to share server startup. After a
-  failure, rerun the affected test by name, or use `--last-failed` with the
-  same Playwright output directory. Compare suspected baseline failures with
-  the same focused filters on the base commit.
-- Let Playwright manage its test server. On a shared VM, prefer running the
-  full frontend and browser suites one at a time, and avoid overlapping
-  Playwright runs that use the same port. The default local configuration can
-  reuse an existing server, so concurrent runs from different worktrees need
-  separate ports. Limit `--workers` when the VM is already busy.
-
-Leave hands-on UI verification to the developer. Do not start the dev server
-manually, click through the UI, take screenshots, or use a browser to judge
-look and feel.
+Let Playwright manage its test server. Leave hands-on UI verification to the
+developer. Do not start the dev server manually, click through the UI, take
+screenshots, or use a browser to judge look and feel. See
+[Running browser tests](DEVELOPERS.md#running-browser-tests) for commands and
+reruns.
 
 ## Dependencies
 
@@ -293,44 +151,20 @@ dispatching the subtask.
 
 ## Settings transfer compatibility
 
-Treat the encrypted settings export as a persistent, cross-version format. Do
-not remove a field, add a required field, or change a field's meaning under the
-existing format version without a backward-compatible default or migration. If
-compatibility cannot be preserved, bump the format version intentionally and
-keep support for importing earlier versions. Cover every transfer schema
-change with regression tests for exports produced by the preceding schema.
+Before changing exported settings or the import path, read
+[Format and compatibility](docs/settings-transfer.md#format-and-compatibility).
+Preserve compatibility with existing exports. Cover every schema change with
+regression tests for exports produced by the preceding schema.
 
 ## Email rendering
 
-ThreeStrands renders untrusted sender HTML inside a sandboxed, CSP-scoped
-iframe. Keep that trust boundary intact, but treat safe sender-authored
-structure as the source of truth.
-
-- Do not remove markup solely because it is empty, whitespace-only, or visually
-  redundant. Sanitization removes unsafe capabilities, not layout structure.
-- Never branch on a sender, domain, brand, provider class, provider ID, or one
-  captured template. A compatibility fix must express a provider-neutral
-  rendering or security invariant and include at least two structurally
-  different fixtures.
-- Add CSS properties by complete capability family (typography, box model,
-  table, flex/flow, visibility, or cosmetic). Document why the family cannot
-  fetch resources, execute code, escape the iframe, or create an unsafe
-  interaction.
-- Put every numeric limit in `src/emailRenderingPolicy.ts`. Use the shared
-  parser and test below-limit, exact-limit, and above-limit behavior. Do not
-  silently clamp values in component code.
-- Keep iframe fallback CSS low-specificity and non-invasive. It must not
-  override author CSS or HTML presentational attributes such as table cell
-  spacing.
-- Quote folding must use semantic, conservative evidence. Provider-specific
-  selectors are prohibited in production quote detection; uncertain quoted
-  content stays visible.
-- Any remote image or background URL must remain behind the existing native
-  proxy and blocked-source flow. Do not admit CSS URLs through a new path.
-- Rendering changes require security-negative tests and visual or
-  fixture-based regression coverage. If a provider-specific exception appears
-  unavoidable, stop and document the invariant and review need instead of
-  adding it silently.
+Read the [email rendering policy](docs/email-rendering-policy.md) before
+changing rendering, sanitization, quote folding, or image loading. Preserve
+safe sender-authored structure, keep untrusted HTML in the restrictive,
+CSP-scoped sandboxed iframe, and keep remote images and backgrounds behind
+the native proxy and blocked-source flow. Use provider-neutral fixes and
+cover rendering changes with security-negative and visual or fixture-based
+regression tests.
 
 ## Handling outside data
 
@@ -352,24 +186,7 @@ summary so the developer can release it with `--major`.
 
 ## Changelog
 
-`CHANGELOG.md` feeds GitHub release notes and the website's changelog page, so
-users read it. Whenever a task changes the shipped application in a way users
-can notice, add a new file in `changes/`, named after the task's branch (for
-example `changes/starred-inbox-tab.md`). See `changes/README.md` for the
-format. Do not add entries to `CHANGELOG.md` itself.
-
-- Use `### New`, `### Improved`, or `### Fixed`, in that order. The group
-  sets the release's version: any **New** entry makes it a minor release, so
-  use **New** only for new functionality, not for improvements to an existing
-  feature. Never write a `##` heading.
-- Write one or two plain sentences for someone who uses the app, not someone
-  who reads the code: what they can now do, or what no longer goes wrong. Name
-  features as the UI does (**Settings → Mail Accounts**). No file names,
-  components, schema versions, phases, or ticket language.
-- Add to an existing entry about the same feature rather than adding a near
-  duplicate, whether it is in another `changes/` file or under
-  `## Unreleased` in `CHANGELOG.md`. Skip changes users cannot notice:
-  refactors, tests, internal hardening, and development tooling.
-- Run `node --test scripts/changelog.test.mjs` after editing; it rejects any
-  other structure.
-
+For user-visible changes, follow the
+[pending changelog entry guide](changes/README.md).
+Add a branch-named entry in `changes/` or update an existing entry for the
+same feature. Run `node --test scripts/changelog.test.mjs` after editing.
