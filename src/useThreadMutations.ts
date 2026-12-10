@@ -21,6 +21,8 @@ import type { Notice } from "./useNotice";
 import type { useTriageSession } from "./useTriageSession";
 import { SENDER_RULES_CHANGED } from "./useSenderRules";
 
+type ThreadMutationResult = CommandResult & { succeededIds: string[] };
+
 type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useMailboxThreads>, "loadThreadsRef" | "queryRef" | "setThreads" | "topUpThreads"> & {
   threads: Thread[];
   detail: ThreadDetail | null;
@@ -73,11 +75,11 @@ export function useThreadMutations({
    * the loaded list count; `includeUnloaded` also reaches ones the list has
    * not paged in, such as every Inbox conversation from one sender.
    */
-  const mutateIds = useCallback(async (ids: string[], template: MutationTemplate, options?: { includeUnloaded?: boolean }): Promise<CommandResult> => {
+  const mutateIds = useCallback(async (ids: string[], template: MutationTemplate, options?: { includeUnloaded?: boolean }): Promise<ThreadMutationResult> => {
     const targetIds = options?.includeUnloaded
       ? [...new Set(ids)]
       : ids.filter((id) => threads.some((thread) => thread.id === id));
-    if (targetIds.length === 0) return {};
+    if (targetIds.length === 0) return { succeededIds: [] };
     if (template.kind === "read" && !template.value && selectedId && targetIds.includes(selectedId)) {
       autoReadSuppressedForId.current = selectedId;
     }
@@ -277,7 +279,7 @@ export function useThreadMutations({
 
     if (succeededIds.length === 0) {
       setNotice({ message: "Change could not be saved" });
-      return {};
+      return { succeededIds };
     }
 
     const labelName = template.kind === "label" ? template.labelName : undefined;
@@ -297,6 +299,7 @@ export function useThreadMutations({
     let restoreEventsRecorded = false;
 
     return {
+      succeededIds,
       message,
       undoKind: template.kind === "archive" && template.value ? "archive" : undefined,
       undoAction: async () => {

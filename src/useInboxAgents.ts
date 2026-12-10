@@ -91,7 +91,7 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
     void mailClient.syncInboxAgentAiConfig(readCurrentAiRunConfig()).catch(() => {});
   }, [settingsOpen]);
 
-  const mutate = useCallback(async (op: () => Promise<InboxAgentsSnapshot | void>, after?: () => void) => {
+  const mutate = useCallback(async (op: () => Promise<InboxAgentsSnapshot | void>) => {
     if (mutating.current) return false;
     mutating.current = true;
     sequence.current++;
@@ -103,8 +103,6 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
       if (result) {
         setSnapshot(result);
         setLoaded(true);
-      } else {
-        after?.();
       }
       return true;
     } catch (reason) {
@@ -144,13 +142,20 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
     [accountId, mutate],
   );
 
+  const resolveProposals = useCallback(
+    (ids: string[], state: Extract<ProposalState, "accepted" | "dismissed">) =>
+      mutate(async () => {
+        for (const id of ids) {
+          await mailClient.resolveInboxAgentProposal(id, state);
+          setSnapshot((curr) => ({ ...curr, proposals: curr.proposals.filter((p) => p.id !== id) }));
+        }
+      }),
+    [mutate],
+  );
   const resolveProposal = useCallback(
     (id: string, state: Extract<ProposalState, "accepted" | "dismissed">) =>
-      mutate(
-        () => mailClient.resolveInboxAgentProposal(id, state),
-        () => setSnapshot((curr) => ({ ...curr, proposals: curr.proposals.filter((p) => p.id !== id) })),
-      ),
-    [mutate],
+      resolveProposals([id], state),
+    [resolveProposals],
   );
 
   const proposalsByThread = useMemo(() => {
@@ -180,6 +185,7 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
     runAgent,
     runEnabled,
     resolveProposal,
+    resolveProposals,
     proposalsForThread,
   };
 }

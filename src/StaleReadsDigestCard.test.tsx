@@ -106,6 +106,7 @@ function controllerFor(snapshot: InboxAgentsSnapshot): InboxAgentsController {
     updateConfig: vi.fn().mockResolvedValue(true),
     runAgent: vi.fn().mockResolvedValue(true),
     runEnabled: vi.fn().mockResolvedValue(true),
+    resolveProposals: vi.fn().mockResolvedValue(true),
     resolveProposal: vi.fn().mockResolvedValue(true),
     proposalsForThread: (tid) => snapshot.proposals.filter((p) => p.threadId === tid),
   };

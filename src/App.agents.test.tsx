@@ -1,13 +1,59 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { mailClient } from "./data/client";
+import type { InboxAgentProposal } from "./domain";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
 describe("Inbox Assistants wiring", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it("keeps the suggestion pending during and after a failed archive, then retries with the saved note", async () => {
+    const start = "2026-11-01T00:00:00Z";
+    const proposal: InboxAgentProposal = {
+      id: "summary-proposal", agentId: "stale_reads", accountId: "reader@example.com",
+      threadId: "summary-source", threadRevision: start, threadSubject: "Trail Report",
+      threadSender: "trail@example.com", threadLastReceivedAt: start, threadSnippet: "Bridge repaired",
+      threadUnread: false, threadStarred: false, kind: "archive_with_summary", state: "pending",
+      headline: "Trail maintenance update", reason: "Older informational mail",
+      payload: { summary: "The bridge reopened.", noteTitle: "Trail Report Summary", suggestSaveToNote: true },
+      evidence: [], createdAt: 100, updatedAt: 100,
+    };
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue({
+      runnerEnabled: true, agents: [], activeRuns: [], proposals: [proposal],
+    });
+    const accept = vi.spyOn(mailClient, "resolveInboxAgentProposal").mockResolvedValue(undefined);
+    vi.spyOn(mailClient, "findNoteByTitle").mockResolvedValue(null);
+    const create = vi.spyOn(mailClient, "createNote").mockResolvedValue({
+      id: "summary-note", title: "Trail Report Summary", body: "The bridge reopened.",
+      dailyDate: null, createdAt: start, updatedAt: start, trashed: false, trashedAt: null,
+    });
+    let rejectArchive!: (reason: Error) => void;
+    const pending = new Promise<void>((_resolve, reject) => { rejectArchive = reject; });
+    const archive = vi.spyOn(mailClient, "mutateThreads")
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(undefined);
+
+    render(<App />);
+    await screen.findByRole("region", { name: "Inbox" });
+    fireEvent.keyDown(window, { key: "7" });
+    const save = await screen.findByRole("button", { name: /Save to Notes? & Archive/i });
+    fireEvent.click(save);
+    await waitFor(() => expect(archive).toHaveBeenCalledOnce());
+    expect(accept).not.toHaveBeenCalled();
+
+    await act(async () => { rejectArchive(new Error("Archive failed")); });
+    expect(await screen.findByText("Saved summary to note, but the conversation could not be archived")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Note" })).toBeInTheDocument();
+    expect(accept).not.toHaveBeenCalled();
+
+    fireEvent.click(save);
+    expect(await screen.findByText("Saved summary to note and archived")).toBeInTheDocument();
+    expect(create).toHaveBeenCalledOnce();
+    expect(accept).toHaveBeenCalledExactlyOnceWith(proposal.id, "accepted");
+  });
 
   it("opens Agents with shortcut 7, runs an assistant, surfaces suggestions in Mail context, and opens a reply draft for review", async () => {
     const createTask = vi.spyOn(mailClient, "createTask");

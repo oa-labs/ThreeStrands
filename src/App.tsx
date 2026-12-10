@@ -450,7 +450,7 @@ export function App() {
   };
   const inboxAgents = useInboxAgents(activeAccountId, settingsOpen);
   const mcpApprovals = useMcpApprovals();
-  const resolveInboxProposal = inboxAgents.resolveProposal;
+  const { resolveProposal: resolveInboxProposal, resolveProposals: resolveInboxProposals } = inboxAgents;
   const { openTaskThreadIds, taskRevision, setTaskRevision, refreshTaskIndicators } = useTaskIndicators(activeAccountId);
   const senderRuleCatalog = useSenderRules();
   // A linked send finishes its task natively once the message leaves.
@@ -1036,24 +1036,78 @@ export function App() {
     },
   }), [splitInboxCatalog.splitInboxes, senderRuleCatalog, canUnsubscribe, executeById, executeCommand, mutateIds, setNotice]);
 
-  const archiveAssistantProposals = useCallback(async (proposals: InboxAgentProposal[]) => {
-    if (proposals.length === 0) return;
+  const assistantArchiveInProgress = useRef(false);
+  // Keep the saved note available when the archive or proposal update needs a retry.
+  const savedAssistantNotes = useRef(new Map<string, string>());
+  const archiveAssistantProposals = useCallback(async (
+    proposals: InboxAgentProposal[],
+    { threadIds = proposals.map((p) => p.threadId), summary }: {
+      threadIds?: string[];
+      summary?: InboxAgentProposal;
+    } = {},
+  ) => {
+    if (proposals.length === 0 || assistantArchiveInProgress.current) return;
+    assistantArchiveInProgress.current = true;
+    let noteId: string | undefined;
     try {
-      const threadIds = [...new Set(proposals.map((p) => p.threadId))];
-      await executeCommand({
+      if (summary) {
+        noteId = savedAssistantNotes.current.get(summary.id);
+        if (!noteId) {
+          let base = (summary.payload.noteTitle || summary.threadSubject || "Email summary")
+            .replace(/[[\]|]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 100);
+          if (!base || /^\d{4}-\d{2}-\d{2}$/.test(base)) base = `Summary - ${base || "Email"}`;
+          let title = base;
+          let copy = 1;
+          while (await mailClient.findNoteByTitle(title)) title = `${base} (${++copy})`;
+          const link = markdownEntityLink(summary.threadSubject || "Source conversation", {
+            version: 1,
+            kind: "conversation",
+            id: summary.threadId,
+            account: summary.accountId,
+          });
+          const note = await mailClient.createNote(title, `${formatProposalNoteBody(summary)}\n\nSource: ${link}\n`);
+          noteId = note.id;
+          savedAssistantNotes.current.set(summary.id, noteId);
+          void notesChanged(noteId).catch(logBackgroundFailure("Saved summary note refresh"));
+        }
+      }
+
+      const ids = [...new Set(threadIds)];
+      const result = await executeCommand({
         id: "agents.archiveProposals",
         title: "Archive",
         keys: [],
         group: "Triage",
         enabled: () => true,
-        run: () => mutateIds(threadIds, { kind: "archive", value: true }, { includeUnloaded: true }),
+        run: () => mutateIds(ids, { kind: "archive", value: true }, { includeUnloaded: true }),
         undo: undoResult,
       });
-      await Promise.all(proposals.map((p) => inboxAgents.resolveProposal(p.id, "accepted")));
+      const archived = ids.length > 0 && result?.succeededIds.length === ids.length;
+      const accepted = archived && await resolveInboxProposals(
+        [...new Set(proposals.map((p) => p.id))], "accepted",
+      );
+      if (accepted) proposals.forEach((p) => savedAssistantNotes.current.delete(p.id));
+
+      const savedId = noteId;
+      if (savedId) {
+        setNotice({
+          message: accepted ? "Saved summary to note and archived"
+            : archived ? "Saved summary and archived, but the suggestion could not be updated"
+              : "Saved summary to note, but the conversation could not be archived",
+          action: { label: "Open Note", run: () => openNote(savedId) },
+        });
+      } else if (archived && !accepted) {
+        setNotice({ message: "Archived, but suggestions could not be updated" });
+      }
     } catch (reason) {
       setNotice({ message: errorMessage(reason) });
+    } finally {
+      assistantArchiveInProgress.current = false;
     }
-  }, [executeCommand, inboxAgents, mutateIds, setNotice]);
+  }, [executeCommand, resolveInboxProposals, mutateIds, openNote, setNotice]);
 
   const senderHygiene = useMemo<SenderHygieneHandlers>(() => {
     const targetOf = (p: InboxAgentProposal): SenderTarget => {
@@ -1071,56 +1125,14 @@ export function App() {
       onMute: (p) => setMuteTarget({ target: targetOf(p), inboxThreadIds: p.payload.inboxThreadIds ?? [p.threadId], proposalId: p.id }),
       onNewSplit: (p) => { setSplitProposalId(p.id); setSplitTarget(targetOf(p)); },
       onArchiveAll: (p) => {
-        const ids = p.payload.inboxThreadIds ?? [p.threadId];
-        void (async () => {
-          try {
-            await executeCommand({
-              id: "agents.archiveSenderThreads",
-              title: "Archive",
-              keys: [],
-              group: "Triage",
-              enabled: () => true,
-              run: () => mutateIds(ids, { kind: "archive", value: true }, { includeUnloaded: true }),
-              undo: undoResult,
-            });
-            await resolveInboxProposal(p.id, "accepted");
-          } catch (reason) {
-            setNotice({ message: errorMessage(reason) });
-          }
-        })();
+        void archiveAssistantProposals([p], { threadIds: p.payload.inboxThreadIds ?? [p.threadId] });
       },
     };
-  }, [splitInboxCatalog.splitInboxes, jumpToThread, executeCommand, mutateIds, setNotice, resolveInboxProposal]);
+  }, [splitInboxCatalog.splitInboxes, jumpToThread, archiveAssistantProposals]);
 
-  const saveProposalToNoteAndArchive = useCallback(async (proposal: InboxAgentProposal) => {
-    try {
-      let base = (proposal.payload.noteTitle || proposal.threadSubject || "Email summary")
-        .replace(/[[\]|]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 100);
-      if (!base || /^\d{4}-\d{2}-\d{2}$/.test(base)) base = `Summary - ${base || "Email"}`;
-      let title = base;
-      let copy = 1;
-      while (await mailClient.findNoteByTitle(title)) title = `${base} (${++copy})`;
-      const link = markdownEntityLink(proposal.threadSubject || "Source conversation", {
-        version: 1,
-        kind: "conversation",
-        id: proposal.threadId,
-        account: proposal.accountId,
-      });
-      const summary = formatProposalNoteBody(proposal);
-      const note = await mailClient.createNote(title, `${summary}\n\nSource: ${link}\n`);
-      await notesChanged(note.id);
-      await archiveAssistantProposals([proposal]);
-      setNotice({
-        message: "Saved summary to note and archived",
-        action: { label: "Open Note", run: () => openNote(note.id) },
-      });
-    } catch (reason) {
-      setNotice({ message: errorMessage(reason) });
-    }
-  }, [archiveAssistantProposals, openNote, setNotice]);
+  const saveProposalToNoteAndArchive = (proposal: InboxAgentProposal) => {
+    void archiveAssistantProposals([proposal], { summary: proposal });
+  };
 
   const createTaskFromProposal = useCallback(async (proposal: InboxAgentProposal) => {
     try {

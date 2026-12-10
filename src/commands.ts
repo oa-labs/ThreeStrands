@@ -184,7 +184,7 @@ export type CommandResult = {
   undoKind?: "archive";
 };
 
-export type Command = {
+export type Command<Result extends CommandResult = CommandResult> = {
   id: string;
   title: string;
   keys: string[];
@@ -192,7 +192,7 @@ export type Command = {
   /** Extra palette search terms for words people reach for that the title doesn't use. */
   keywords?: string[];
   enabled(context: CommandContext): boolean;
-  run(context: CommandContext): Promise<CommandResult>;
+  run(context: CommandContext): Promise<Result>;
   undo?: (result: CommandResult) => Promise<void>;
   /**
    * Whether holding the key repeats the command. Off by default: a one-shot

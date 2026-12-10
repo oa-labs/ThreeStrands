@@ -85,15 +85,15 @@ type Options = {
 };
 
 export function useCommandExecution({ context, accounts, accountSplitInboxes, checkedIds, mutateIds, rememberUndo, setNotice }: Options) {
-  const executeCommand = useCallback((command: Command) => {
-    void command.run(context)
-      .then((result) => {
-        if (!command.undo || !result.undoAction) return;
-        rememberUndo(command, result);
-      })
-      .catch((error: unknown) => {
-        setNotice({ message: errorMessage(error) });
-      });
+  const executeCommand = useCallback(async <Result extends CommandResult>(command: Command<Result>) => {
+    try {
+      const result = await command.run(context);
+      if (command.undo && result.undoAction) rememberUndo(command, result);
+      return result;
+    } catch (error) {
+      setNotice({ message: errorMessage(error) });
+      return undefined;
+    }
   }, [context, rememberUndo, setNotice]);
   const executeById = useCallback((id: string) => {
     const command = commands.find((candidate) => candidate.id === id);

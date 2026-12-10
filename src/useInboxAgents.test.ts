@@ -73,6 +73,21 @@ describe("useInboxAgents", () => {
     expect(mailClient.resolveInboxAgentProposal).toHaveBeenCalledWith("prop-1", "dismissed");
   });
 
+  it("resolves each proposal in an archive batch", async () => {
+    const snapshot = sampleSnapshot();
+    snapshot.proposals.push({ ...snapshot.proposals[0], id: "prop-2" });
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(snapshot);
+    const accept = vi.spyOn(mailClient, "resolveInboxAgentProposal").mockResolvedValue();
+
+    const { result } = renderHook(() => useInboxAgents(null));
+    await waitFor(() => expect(result.current.pendingCount).toBe(2));
+    await act(async () => {
+      expect(await result.current.resolveProposals(["prop-1", "prop-2"], "accepted")).toBe(true);
+    });
+    expect(accept.mock.calls).toEqual([["prop-1", "accepted"], ["prop-2", "accepted"]]);
+    expect(result.current.pendingCount).toBe(0);
+  });
+
   it("toggles runner and runs an assistant", async () => {
     const snap = sampleSnapshot();
     vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(snap);
