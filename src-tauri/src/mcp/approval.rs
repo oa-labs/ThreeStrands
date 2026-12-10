@@ -185,19 +185,25 @@ pub fn new_client_request(
     )
 }
 
-/// Maps a `new_client` decision to the stored client answer. Other kinds
-/// have no stored answer; the command only persists `new_client`. Edit
-/// is only shown for `send`, but maps to `Denied` here so a stray edit
-/// on a client sheet can never allow.
-pub fn client_decision_for(decision: ApprovalDecision) -> McpClientDecision {
+/// Maps a `new_client` decision to the stored client answer, if any.
+/// Approval is no longer stored by name: a client name is only what the
+/// client claims, so it cannot grant later sessions access. Approving
+/// marks the one live session instead (see
+/// [`ApprovalRegistry::mark_session_approved`]). Declining still saves a
+/// denial for the name, which Settings → Connected Assistants can Forget.
+/// Edit is only shown for `send`, but maps to `Denied` here so a stray
+/// edit on a client sheet can never allow.
+pub fn client_decision_for(decision: ApprovalDecision) -> Option<McpClientDecision> {
     match decision {
-        ApprovalDecision::Approved => McpClientDecision::Allowed,
-        ApprovalDecision::Declined | ApprovalDecision::EditInComposer => McpClientDecision::Denied,
+        ApprovalDecision::Approved => None,
+        ApprovalDecision::Declined | ApprovalDecision::EditInComposer => {
+            Some(McpClientDecision::Denied)
+        }
     }
 }
 
 /// One pending approval plus every tool call waiting on it. A second
-/// tool call from the same client joins the same entry instead of
+/// tool call from the same live session joins the same entry instead of
 /// raising a second sheet; `resolve` answers all of its waiters at once.
 struct Pending {
     request: ApprovalRequest,
@@ -251,17 +257,35 @@ impl TakenApproval {
     }
 }
 
+/// Most live sessions remembered as approved at once. The host allows
+/// at most `policy::MAX_CONCURRENT_SESSIONS` sessions, so this bound is
+/// only a backstop against ids whose session ended without a forget;
+/// eviction is fail-safe (that session is asked again).
+const MAX_APPROVED_SESSIONS: usize = 64;
+
+/// Sessions the user has approved, oldest first, bounded by
+/// [`MAX_APPROVED_SESSIONS`]. An id is the server-generated id of one
+/// live connection, never the claimed client name, so approving one
+/// session grants no other session — including a reconnect, or a
+/// second session claiming the same name.
+#[derive(Default)]
+struct ApprovedSessions {
+    order: std::collections::VecDeque<String>,
+    ids: std::collections::HashSet<String>,
+}
+
 /// Pending approvals shared by every session (owned by the host slot).
 /// Entries are removed only by [`ApprovalRegistry::resolve`]: a waiter
 /// that times out leaves its entry in place, so the sheet stays open
 /// and a later decision still records the stored answer. The entry
-/// count is bounded by the number of distinct clients awaiting a
-/// decision, never by the number of tool calls.
+/// count is bounded by the number of distinct sessions and sends
+/// awaiting a decision, never by the number of tool calls.
 pub struct ApprovalRegistry {
     inner: Mutex<HashMap<String, Pending>>,
     timeout: Duration,
     completed: Mutex<SendCompletions>,
     calendar_completed: Mutex<CalendarCompletions>,
+    approved_sessions: Mutex<ApprovedSessions>,
 }
 
 /// Finished send approvals, oldest first, bounded by
@@ -300,6 +324,7 @@ impl ApprovalRegistry {
             timeout,
             completed: Mutex::new(SendCompletions::default()),
             calendar_completed: Mutex::new(CalendarCompletions::default()),
+            approved_sessions: Mutex::new(ApprovedSessions::default()),
         }
     }
 
@@ -316,20 +341,72 @@ impl ApprovalRegistry {
     }
 
     /// The dedupe key for one request: a client prompt is shared by
-    /// every call from that name, while each send or invitation is its
-    /// own approval with its own id.
+    /// every concurrent call from the same live session, while each
+    /// send or invitation is its own approval with its own id. The
+    /// session id is server-generated per connection, so two sessions
+    /// claiming the same client name never share a sheet.
     fn pending_key(request: &ApprovalRequest) -> String {
         match request.kind {
-            ApprovalKind::NewClient => format!("new_client:{}", request.client_name),
+            ApprovalKind::NewClient => format!("new_client:{}", request.session_id),
             _ => format!("request:{}", request.id),
         }
     }
 
+    fn approved_lock(&self) -> MutexGuard<'_, ApprovedSessions> {
+        self.approved_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether this live session was approved. Junk ids read as not
+    /// approved, never a panic.
+    pub fn session_approved(&self, session_id: &str) -> bool {
+        if session_id.trim().is_empty()
+            || session_id.chars().count() > policy::MAX_APPROVAL_ID_CHARS
+        {
+            return false;
+        }
+        self.approved_lock().ids.contains(session_id)
+    }
+
+    /// Marks one live session as approved, so its later tool calls run
+    /// without asking again. Junk ids are ignored. The mark dies with
+    /// the session: disconnect and session end call
+    /// [`ApprovalRegistry::forget_session`], and a reconnect always
+    /// arrives under a new session id.
+    pub fn mark_session_approved(&self, session_id: &str) {
+        if session_id.trim().is_empty()
+            || session_id.chars().count() > policy::MAX_APPROVAL_ID_CHARS
+        {
+            return;
+        }
+        let mut guard = self.approved_lock();
+        if guard.ids.insert(session_id.to_string()) {
+            guard.order.push_back(session_id.to_string());
+        }
+        while guard.order.len() > MAX_APPROVED_SESSIONS {
+            // The queue holds one entry per marked id, so the front is
+            // the id to evict; its session is asked again if it calls.
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.ids.remove(&oldest);
+            }
+        }
+    }
+
+    /// Forgets one session's approval, used when the session ends or is
+    /// disconnected. Junk and unknown ids are a no-op.
+    pub fn forget_session(&self, session_id: &str) {
+        let mut guard = self.approved_lock();
+        if guard.ids.remove(session_id) {
+            guard.order.retain(|id| id != session_id);
+        }
+    }
+
     /// Enrolls `request` and returns the request to show plus the
-    /// receiver to wait on. If an identical client prompt is already
-    /// pending, joins it: the returned request is the existing one and
-    /// the caller shares its outcome. Invalid fields are an error, not
-    /// a panic.
+    /// receiver to wait on. If a client prompt for the same live
+    /// session is already pending, joins it: the returned request is
+    /// the existing one and the caller shares its outcome. Invalid
+    /// fields are an error, not a panic.
     pub fn enroll(
         &self,
         request: ApprovalRequest,
@@ -352,10 +429,10 @@ impl ApprovalRegistry {
         let mut guard = self.lock();
         let key = Self::pending_key(&request);
         if let Some(pending) = guard.get_mut(&key) {
-            // A colliding client name already has a sheet; join it
-            // rather than raising a second one for the same name. This
-            // compares the key, so a send request keyed by id can never
-            // collide with a client key.
+            // This live session already has a sheet; join it rather
+            // than raising a second one. This compares the key, so a
+            // send request keyed by id can never collide with a
+            // client key.
             let shown = pending.request.clone();
             pending.waiters.push(tx);
             return Ok((shown, rx));
@@ -382,6 +459,9 @@ impl ApprovalRegistry {
     pub fn resolve(&self, id: &str, decision: ApprovalDecision) -> Option<ApprovalRequest> {
         let taken = self.take(id)?;
         let request = taken.request.clone();
+        if request.kind == ApprovalKind::NewClient && decision == ApprovalDecision::Approved {
+            self.mark_session_approved(&request.session_id);
+        }
         taken.answer(decision);
         Some(request)
     }
@@ -543,11 +623,15 @@ mod tests {
     use super::*;
 
     fn request(kind: ApprovalKind, client: &str) -> ApprovalRequest {
+        request_in_session(kind, client, "session-1")
+    }
+
+    fn request_in_session(kind: ApprovalKind, client: &str, session_id: &str) -> ApprovalRequest {
         ApprovalRequest::new(
             kind,
             client,
             "1.2.3",
-            "session-1",
+            session_id,
             Some("list_accounts"),
             "Claude Desktop wants to use ThreeStrands",
             "Access level: read_organize. Visible accounts: you@example.com.",
@@ -735,7 +819,7 @@ mod tests {
         );
         assert_eq!(
             client_decision_for(ApprovalDecision::EditInComposer),
-            McpClientDecision::Denied
+            Some(McpClientDecision::Denied)
         );
         let decoded: ApprovalDecision =
             serde_json::from_value(serde_json::json!("edit_in_composer")).unwrap();
@@ -789,18 +873,71 @@ mod tests {
 
     #[test]
     fn decisions_map_to_the_stored_client_answer() {
-        assert_eq!(
-            client_decision_for(ApprovalDecision::Approved),
-            McpClientDecision::Allowed
-        );
+        // Approval stores nothing by name: the live session is marked
+        // instead, so a claimed name can never grant later sessions.
+        assert_eq!(client_decision_for(ApprovalDecision::Approved), None);
         assert_eq!(
             client_decision_for(ApprovalDecision::Declined),
-            McpClientDecision::Denied
+            Some(McpClientDecision::Denied)
         );
     }
 
     #[test]
-    fn second_call_from_the_same_client_joins_the_same_sheet() {
+    fn an_approved_session_is_remembered_only_for_that_session() {
+        let registry = ApprovalRegistry::new();
+        let (shown, _) = registry
+            .enroll(request_in_session(
+                ApprovalKind::NewClient,
+                "Cursor",
+                "session-a",
+            ))
+            .unwrap();
+        assert!(!registry.session_approved("session-a"));
+        registry.resolve(&shown.id, ApprovalDecision::Approved);
+        assert!(registry.session_approved("session-a"));
+        // A second session claiming the same name is not approved.
+        assert!(!registry.session_approved("session-b"));
+        // Declining another session approves nobody.
+        let (other, _) = registry
+            .enroll(request_in_session(
+                ApprovalKind::NewClient,
+                "Cursor",
+                "session-b",
+            ))
+            .unwrap();
+        registry.resolve(&other.id, ApprovalDecision::Declined);
+        assert!(!registry.session_approved("session-b"));
+        // Sends never mark a session.
+        let (send, _) = registry
+            .enroll(request_in_session(
+                ApprovalKind::Send,
+                "Cursor",
+                "session-c",
+            ))
+            .unwrap();
+        registry.resolve(&send.id, ApprovalDecision::Approved);
+        assert!(!registry.session_approved("session-c"));
+        // Disconnect forgets the mark, so a reconnect asks again.
+        registry.forget_session("session-a");
+        assert!(!registry.session_approved("session-a"));
+        // The remembered set is bounded; the oldest mark is evicted
+        // (fail-safe: that session is simply asked again).
+        for index in 0..=MAX_APPROVED_SESSIONS {
+            registry.mark_session_approved(&format!("bounded-{index}"));
+        }
+        assert!(!registry.session_approved("bounded-0"));
+        assert!(registry.session_approved(&format!("bounded-{MAX_APPROVED_SESSIONS}")));
+        // Junk ids never read as approved and never panic.
+        for id in ["", "   ", &"x".repeat(200)] {
+            assert!(!registry.session_approved(id));
+            registry.mark_session_approved(id);
+            registry.forget_session(id);
+            assert!(!registry.session_approved(id));
+        }
+    }
+
+    #[test]
+    fn second_call_from_the_same_session_joins_the_same_sheet() {
         let registry = ApprovalRegistry::new();
         let (shown, _) = registry
             .enroll(request(ApprovalKind::NewClient, "Cursor"))
@@ -812,13 +949,28 @@ mod tests {
         assert_eq!(
             registry.pending().len(),
             1,
-            "one client shares one pending sheet"
+            "one session shares one pending sheet"
         );
-        // A different client gets its own sheet.
-        registry
-            .enroll(request(ApprovalKind::NewClient, "VS Code"))
+        // A different session claiming the same name gets its own
+        // sheet: the name is only a label, never the identity.
+        let (other_session, _) = registry
+            .enroll(request_in_session(
+                ApprovalKind::NewClient,
+                "Cursor",
+                "session-2",
+            ))
             .unwrap();
+        assert_ne!(shown.id, other_session.id);
         assert_eq!(registry.pending().len(), 2);
+        // A different client in another session gets its own sheet too.
+        registry
+            .enroll(request_in_session(
+                ApprovalKind::NewClient,
+                "VS Code",
+                "session-3",
+            ))
+            .unwrap();
+        assert_eq!(registry.pending().len(), 3);
         // Sends are never deduped: each is its own approval.
         let (first, _) = registry
             .enroll(request(ApprovalKind::Send, "Cursor"))
@@ -827,7 +979,7 @@ mod tests {
             .enroll(request(ApprovalKind::Send, "Cursor"))
             .unwrap();
         assert_ne!(first.id, second.id);
-        assert_eq!(registry.pending().len(), 4);
+        assert_eq!(registry.pending().len(), 5);
     }
 
     #[test]
@@ -835,31 +987,55 @@ mod tests {
         let registry = ApprovalRegistry::new();
         for index in 0..policy::MAX_PENDING_APPROVALS - 1 {
             registry
-                .enroll(request(ApprovalKind::NewClient, &format!("Client {index}")))
+                .enroll(request_in_session(
+                    ApprovalKind::NewClient,
+                    &format!("Client {index}"),
+                    &format!("session-{index}"),
+                ))
                 .unwrap();
         }
         // Below the limit: one more fits, reaching it exactly.
         registry
-            .enroll(request(ApprovalKind::NewClient, "Last client"))
+            .enroll(request_in_session(
+                ApprovalKind::NewClient,
+                "Last client",
+                "session-last",
+            ))
             .unwrap();
         assert_eq!(registry.pending().len(), policy::MAX_PENDING_APPROVALS);
         // At the limit: a new sheet is refused, a send included.
         assert!(registry
-            .enroll(request(ApprovalKind::NewClient, "One too many"))
+            .enroll(request_in_session(
+                ApprovalKind::NewClient,
+                "One too many",
+                "session-extra",
+            ))
             .is_err());
         assert!(registry
-            .enroll(request(ApprovalKind::Send, "Client 0"))
+            .enroll(request_in_session(
+                ApprovalKind::Send,
+                "Client 0",
+                "session-0",
+            ))
             .is_err());
         // Joining a sheet that is already open adds no entry, so it works.
         assert!(registry
-            .enroll(request(ApprovalKind::NewClient, "Client 0"))
+            .enroll(request_in_session(
+                ApprovalKind::NewClient,
+                "Client 0",
+                "session-0",
+            ))
             .is_ok());
         assert_eq!(registry.pending().len(), policy::MAX_PENDING_APPROVALS);
         // Deciding one frees a place.
         let first = registry.pending()[0].id.clone();
         registry.resolve(&first, ApprovalDecision::Declined);
         assert!(registry
-            .enroll(request(ApprovalKind::NewClient, "One too many"))
+            .enroll(request_in_session(
+                ApprovalKind::NewClient,
+                "One too many",
+                "session-extra",
+            ))
             .is_ok());
     }
 

@@ -222,9 +222,9 @@ export function McpApprovalSheet({
               </div>
             </dl>
             <p className="settings-hint">
-              Allow records this assistant so it can use ThreeStrands on this computer. Don’t
-              Allow refuses its tool calls until you use Forget in Settings → Connected
-              Assistants.
+              Allow approves this connection only. You will be asked again the next time an
+              assistant connects, even with the same name. Don’t Allow also saves a denial for
+              this name until you use Forget in Settings → Connected Assistants.
             </p>
           </>
         ) : null}

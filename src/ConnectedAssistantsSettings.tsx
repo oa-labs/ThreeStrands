@@ -431,7 +431,7 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
 
       <h3>Connected Clients</h3>
       <p className="settings-hint" id="mcp-clients-hint">
-        Each assistant you approve appears here with its decision. Disconnect closes its live sessions; Forget removes it so the next connection asks again. Client names can be faked, so treat this as a record of who asked, not a security boundary.
+        Client names are only labels for display and the audit log: any program can claim a name, so an approval applies only to that live connection. You will be asked again on every new connection, even with the same name and after Disconnect. Don’t Allow also saves a denial for the name until you choose Forget. Disconnect closes its live sessions now; Forget removes the record and any saved denial.
       </p>
       {clients.length === 0 ? (
         <p className="settings-hint">No assistants have connected yet.</p>
@@ -443,7 +443,7 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
                 <span>
                   <strong>{client.name}</strong>{" "}
                   <span className="settings-hint">
-                    {client.decision === "allowed" ? "Allowed" : client.decision === "denied" ? "Denied" : "Pending"}
+                    {client.decision === "denied" ? "Denied" : "Asks each connection"}
                   </span>
                 </span>
                 <div className="settings-row">
@@ -472,10 +472,10 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
               <span className="settings-hint">
                 First seen {formatTimestamp(client.firstSeenAt)} · Last seen {formatTimestamp(client.lastSeenAt)}
                 <span id={`mcp-disconnect-${client.name.replace(/\W+/g, "-")}-hint`} hidden>
-                  Closes {client.name}’s sessions now.
+                  Closes {client.name}’s live sessions now. The next connection asks for approval again.
                 </span>
                 <span id={`mcp-forget-${client.name.replace(/\W+/g, "-")}-hint`} hidden>
-                  Removes {client.name} so the next connection asks again.
+                  Removes {client.name}’s record and any saved denial, so the next connection asks again.
                 </span>
               </span>
             </div>

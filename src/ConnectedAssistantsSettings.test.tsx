@@ -142,11 +142,16 @@ describe("connected assistants settings", () => {
     // Two elements with Claude Desktop: one for the client list, one for the setup snippet.
     const claudeMatches = await within(dialog).findAllByText("Claude Desktop");
     expect(claudeMatches.length).toBeGreaterThan(0);
-    expect(within(dialog).getByText("Allowed")).toBeInTheDocument();
+    // A remembered "allowed" is shown as asking each connection: the
+    // claimed name grants nothing, so the label must not promise it.
+    expect(within(dialog).getByText("Asks each connection")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Allowed")).toBeNull();
     expect(within(dialog).getByText("Denied")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(/approval applies only to that live connection/);
+    expect(dialog).toHaveTextContent(/asked again on every new connection/);
     expect(
       within(dialog).getByRole("button", { name: "Disconnect Claude Desktop" }),
-    ).toHaveAccessibleDescription();
+    ).toHaveAccessibleDescription(/next connection asks for approval again/);
     expect(
       within(dialog).getByRole("button", { name: "Forget Claude Desktop" }),
     ).toHaveAccessibleDescription();

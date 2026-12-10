@@ -69,7 +69,11 @@ impl Default for McpSettings {
     }
 }
 
-/// The stored answer to "may a client with this name run tools".
+/// A stored answer for a claimed client name. `Denied` is a saved
+/// denial that blocks new sessions using the name until Forget.
+/// `Allowed` is legacy: rows written by older builds still read, but a
+/// stored allow grants no access — approval is per live session,
+/// because any program can claim any name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpClientDecision {
@@ -266,8 +270,10 @@ impl Database {
         })
     }
 
-    /// Records the user's Allow or Don't Allow for `name`, creating the row
-    /// if the client connected and vanished before the user decided.
+    /// Records a saved denial for `name` (the only decision still
+    /// stored by name), creating the row if the client connected and
+    /// vanished before the user decided. Approval is never stored
+    /// here; it marks the live session in memory instead.
     pub fn set_mcp_client_decision(&self, name: &str, decision: McpClientDecision) -> DbResult<()> {
         check_client_name(name)?;
         let now = chrono::Utc::now().to_rfc3339();
