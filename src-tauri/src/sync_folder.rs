@@ -24,14 +24,28 @@
 //! requested CID matches the bytes, including an existing object before
 //! returning idempotent success. Every read also verifies the file's bytes
 //! hash to the filename that named it before returning them.
+//!
+//! The selected folder is an untrusted boundary: a sync service, another
+//! app, or a copied corpus can plant symbolic links (Windows reparse
+//! points) or hard links inside it. All corpus operations therefore go
+//! through the handle-anchored layer in [`anchored`]: on Unix every
+//! component is opened relative to its parent directory handle with
+//! `O_NOFOLLOW`, and files are created, renamed, listed, and removed
+//! relative to directory handles, so no path resolution after the root
+//! handle is opened can escape the selected directory. Windows uses
+//! handle-relative native operations and rejects reparse points before
+//! opening any descendant. Reads are bounded, cleanup only touches
+//! recognized object/head/marker entries, and anything that is a link or
+//! a non-regular file is refused rather than followed.
 
 use crate::transport_validation::sanitize_cid;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use rand::Rng;
 use threestrands_sync_envelope::os_rng;
-use tokio::io::AsyncWriteExt;
 
 use threestrands_sync_envelope::{
     compute_cid, decode_signed_head, encode_signed_head, DeviceId, SignedDeviceHead,
@@ -45,126 +59,573 @@ use crate::transport_limits::MAX_OBJECT_BYTES;
 
 const CORPUS_DIR_NAME: &str = "threestrands-sync";
 const FORMAT_MARKER: &str = "format-v1";
+const OBJECTS_DIR_NAME: &str = "objects";
+const HEADS_DIR_NAME: &str = "heads";
 const SCAN_PAGE_SIZE: usize = 500;
+/// Upper bound on directory entries any corpus walk (scan, size estimate,
+/// delete-all) will visit, so a hostile or corrupted corpus cannot make a
+/// walk run or allocate without limit.
+const MAX_DIRECTORY_ENTRIES: usize = 2_000_000;
+const MAX_TEMP_ATTEMPTS: usize = 16;
 
 pub struct SyncFolderTransport {
     instance_id: TransportInstanceId,
-    /// The `threestrands-sync` directory itself, resolved (canonicalized)
-    /// at construction so every later path is validated against it.
+    /// Canonical path of the `threestrands-sync` directory, used only to
+    /// report `remote_id`s. No filesystem operation resolves through this
+    /// path after [`open`](Self::open); all of them go through `dir`.
     root: PathBuf,
+    /// Handle to the corpus root directory, opened no-follow at
+    /// construction. Every corpus operation is anchored to this handle.
+    dir: Arc<anchored::Dir>,
 }
 
 impl SyncFolderTransport {
     /// Opens (creating if necessary) a sync-folder corpus rooted at
     /// `selected_folder/threestrands-sync`. `selected_folder` must already
     /// exist — this never creates arbitrary ancestor directories, and never
-    /// follows a symlink at that boundary.
+    /// follows a symlink at that boundary or at any level beneath it.
     pub async fn open(
         instance_id: impl Into<String>,
         selected_folder: &Path,
     ) -> Result<Self, TransportError> {
-        let metadata = tokio::fs::symlink_metadata(selected_folder)
-            .await
-            .map_err(io_error)?;
-        if metadata.is_symlink() {
-            return Err(TransportError::Permanent(
-                "the selected sync folder must not itself be a symlink".to_string(),
-            ));
-        }
-        if !metadata.is_dir() {
-            return Err(TransportError::Permanent(
-                "the selected sync folder does not exist".to_string(),
-            ));
-        }
-        let root = selected_folder.join(CORPUS_DIR_NAME);
-        tokio::fs::create_dir_all(root.join("objects"))
-            .await
-            .map_err(io_error)?;
-        tokio::fs::create_dir_all(root.join("heads"))
-            .await
-            .map_err(io_error)?;
-        let marker = root.join(FORMAT_MARKER);
-        if tokio::fs::metadata(&marker).await.is_err() {
-            atomic_write(&root, &marker, b"1").await?;
-        }
-        let root = tokio::fs::canonicalize(&root).await.map_err(io_error)?;
+        let instance_id = TransportInstanceId(instance_id.into());
+        let selected_folder: PathBuf = selected_folder.components().collect();
+        let (dir, root) = run_blocking(move || open_corpus(&selected_folder)).await?;
         Ok(Self {
-            instance_id: TransportInstanceId(instance_id.into()),
+            instance_id,
             root,
+            dir: Arc::new(dir),
         })
     }
 
     fn object_path(&self, cid: &Cid) -> Result<PathBuf, TransportError> {
         let name = sanitize_cid(&cid.0)?;
-        let shard = &name[..2];
-        Ok(self
-            .root
-            .join("objects")
-            .join(shard)
-            .join(format!("{name}.block")))
+        Ok(self.root.join(object_rel_path(name)))
     }
 
     fn head_path(&self, device_id: &DeviceId) -> PathBuf {
-        let tag: String = device_id
-            .as_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        self.root.join("heads").join(format!("{tag}.head"))
+        self.root.join(head_rel_path(device_id))
     }
 
-    /// Removes every validated corpus file beneath this instance's root —
-    /// "delete synchronized data": never follows symlinks, never touches
-    /// anything outside `objects/`, `heads/`, or the format marker, and
-    /// reports rather than swallows a partial failure.
+    /// Removes every recognized corpus file beneath this instance's root —
+    /// the format marker, `heads/<device>.head` files, and
+    /// `objects/<shard>/<cid>.block` files — and nothing else. Links,
+    /// unrecognized names, and nested lookalike directories are left
+    /// untouched rather than followed or deleted, and a partial failure
+    /// is reported rather than swallowed.
     pub async fn delete_all_corpus_data(&self) -> Result<(), TransportError> {
-        let mut errors = Vec::new();
-        for sub in ["objects", "heads"] {
-            if let Err(error) = remove_dir_contents(&self.root.join(sub)).await {
-                errors.push(error.to_string());
-            }
-        }
-        let marker = self.root.join(FORMAT_MARKER);
-        let _ = tokio::fs::remove_file(&marker).await;
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(TransportError::Permanent(format!(
-                "could not delete every corpus file: {}",
-                errors.join("; ")
-            )))
-        }
+        let dir = self.dir.clone();
+        run_blocking(move || delete_all_corpus_data_sync(&dir)).await
     }
 
     /// Total bytes currently stored in this instance's corpus, for the
-    /// Settings UI's storage estimate. Best-effort: an unreadable entry is
-    /// skipped rather than failing the whole estimate.
+    /// Settings UI's storage estimate. Only recognized regular corpus
+    /// files are counted; links and unrecognized entries are skipped.
     pub async fn corpus_size_bytes(&self) -> Result<u64, TransportError> {
-        directory_size(&self.root).await
+        let dir = self.dir.clone();
+        run_blocking(move || corpus_size_sync(&dir)).await
     }
 }
 
-async fn directory_size(dir: &Path) -> Result<u64, TransportError> {
-    let mut total = 0u64;
-    let mut entries = match tokio::fs::read_dir(dir).await {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(io_error(error)),
-    };
-    while let Some(entry) = entries.next_entry().await.map_err(io_error)? {
-        let Ok(file_type) = entry.file_type().await else {
+fn object_rel_path(cid_name: &str) -> PathBuf {
+    Path::new(OBJECTS_DIR_NAME)
+        .join(&cid_name[..2])
+        .join(format!("{cid_name}.block"))
+}
+
+fn head_file_name(device_id: &DeviceId) -> String {
+    let tag: String = device_id
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{tag}.head")
+}
+
+fn head_rel_path(device_id: &DeviceId) -> PathBuf {
+    Path::new(HEADS_DIR_NAME).join(head_file_name(device_id))
+}
+
+async fn run_blocking<T>(
+    work: impl FnOnce() -> Result<T, TransportError> + Send + 'static,
+) -> Result<T, TransportError>
+where
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(work).await.map_err(|error| {
+        TransportError::Transient(format!("corpus operation task failed: {error}"))
+    })?
+}
+
+/// Opens (creating if necessary) the corpus beneath `selected_folder`,
+/// anchored component by component to directory handles. Returns the root
+/// handle plus the canonical display path of the corpus root.
+fn open_corpus(selected_folder: &Path) -> Result<(anchored::Dir, PathBuf), TransportError> {
+    let selected_dir = anchored::Dir::open_dir_path(selected_folder).map_err(|error| {
+        match error.kind() {
+            // Preserve the historical refusal for a missing selection.
+            std::io::ErrorKind::NotFound => {
+                TransportError::Permanent("the selected sync folder does not exist".to_string())
+            }
+            std::io::ErrorKind::PermissionDenied => TransportError::Permanent(error.to_string()),
+            _ => io_error(error),
+        }
+    })?;
+    let root_dir = selected_dir
+        .ensure_child_dir(CORPUS_DIR_NAME)
+        .map_err(io_error)?;
+    root_dir
+        .ensure_child_dir(OBJECTS_DIR_NAME)
+        .map_err(io_error)?;
+    root_dir
+        .ensure_child_dir(HEADS_DIR_NAME)
+        .map_err(io_error)?;
+    match root_dir.child_kind(FORMAT_MARKER).map_err(io_error)? {
+        Some(ChildKind::File { .. }) => {}
+        Some(_) => {
+            return Err(TransportError::Permanent(
+                "the sync folder format marker is not a regular file".to_string(),
+            ));
+        }
+        None => atomic_write_child(&root_dir, FORMAT_MARKER, b"1")?,
+    }
+    // Display path only; no operation after this resolves through it.
+    let root = std::fs::canonicalize(selected_folder.join(CORPUS_DIR_NAME))
+        .unwrap_or_else(|_| selected_folder.join(CORPUS_DIR_NAME));
+    Ok((root_dir, root))
+}
+
+fn required_child_dir(parent: &anchored::Dir, name: &str) -> Result<anchored::Dir, TransportError> {
+    parent
+        .child_dir(name)
+        .map_err(io_error)?
+        .ok_or(TransportError::NotFound)
+}
+
+/// Reads one recognized corpus file, bounded at `MAX_OBJECT_BYTES`.
+/// A link, non-regular file, or hard-linked file at the final component
+/// is reported as absent (`Ok(None)`), matching the historical refusal
+/// to read through one; an oversized file is corruption.
+fn read_recognized_file(
+    dir: &anchored::Dir,
+    name: &str,
+) -> Result<Option<Vec<u8>>, TransportError> {
+    match dir.read_child_file(name, MAX_OBJECT_BYTES) {
+        Ok(bytes) => Ok(bytes),
+        Err(ReadFailure::Refused) => Ok(None),
+        Err(ReadFailure::TooLarge) => Err(TransportError::Corruption(
+            "stored object exceeds the size limit".to_string(),
+        )),
+        Err(ReadFailure::Io(error)) => Err(io_error(error)),
+    }
+}
+
+/// Writes `bytes` to a same-directory unpredictable temporary name,
+/// fsyncs, then atomically renames into place — all relative to the
+/// parent directory handle, so a reader can never observe `final_name`
+/// with partial bytes and the rename can never land outside `dir`. A
+/// pre-existing non-regular entry at `final_name` (link, directory,
+/// special file) is refused rather than replaced.
+fn atomic_write_child(
+    dir: &anchored::Dir,
+    final_name: &str,
+    bytes: &[u8],
+) -> Result<(), TransportError> {
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let temp_name = format!(".tmp-{:016x}-{}", os_rng().next_u64(), std::process::id());
+        let Some(mut temp_file) = dir.create_child_file(&temp_name).map_err(io_error)? else {
             continue;
         };
-        if file_type.is_symlink() {
+        let written = (|| -> std::io::Result<()> {
+            temp_file.write_all(bytes)?;
+            temp_file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(error) = written {
+            let _ = dir.remove_child_file(&temp_name);
+            return Err(io_error(error));
+        }
+        if dir
+            .child_kind(final_name)
+            .map_err(io_error)?
+            .is_some_and(|kind| !matches!(kind, ChildKind::File { links: 1, .. }))
+        {
+            let _ = dir.remove_child_file(&temp_name);
+            return Err(TransportError::Permanent(format!(
+                "refusing to replace the non-regular corpus entry {final_name}"
+            )));
+        }
+        return match dir.rename_child(&temp_name, final_name, &temp_file) {
+            Ok(()) => {
+                let _ = dir.sync();
+                Ok(())
+            }
+            Err(error) => {
+                let _ = dir.remove_child_file(&temp_name);
+                Err(io_error(error))
+            }
+        };
+    }
+    Err(TransportError::Transient(
+        "could not allocate a temporary corpus file name".to_string(),
+    ))
+}
+
+fn put_object_sync(
+    root: &anchored::Dir,
+    cid_name: &str,
+    bytes: &[u8],
+) -> Result<(), TransportError> {
+    let objects = root.ensure_child_dir(OBJECTS_DIR_NAME).map_err(io_error)?;
+    let shard = objects.ensure_child_dir(&cid_name[..2]).map_err(io_error)?;
+    let file_name = format!("{cid_name}.block");
+    match shard.child_kind(&file_name).map_err(io_error)? {
+        Some(ChildKind::File { .. }) => {
+            match shard.read_child_file(&file_name, MAX_OBJECT_BYTES) {
+                Ok(Some(existing)) => {
+                    if compute_cid(&existing) != cid_name || existing != bytes {
+                        return Err(TransportError::Corruption(
+                            "existing object bytes do not match the requested CID".to_string(),
+                        ));
+                    }
+                    Ok(())
+                }
+                // Raced with a removal or a swap to a link: fail closed
+                // rather than overwriting whatever now sits there.
+                Ok(None) => Err(TransportError::Corruption(
+                    "existing object path is not a regular file".to_string(),
+                )),
+                Err(ReadFailure::Refused) => Err(TransportError::Corruption(
+                    "existing object path is not a regular file".to_string(),
+                )),
+                Err(ReadFailure::TooLarge) => Err(TransportError::Corruption(
+                    "stored object exceeds the size limit".to_string(),
+                )),
+                Err(ReadFailure::Io(error)) => Err(io_error(error)),
+            }
+        }
+        Some(_) => Err(TransportError::Corruption(
+            "existing object path is not a regular file".to_string(),
+        )),
+        None => atomic_write_child(&shard, &file_name, bytes),
+    }
+}
+
+fn get_object_sync(root: &anchored::Dir, cid_name: &str) -> Result<Vec<u8>, TransportError> {
+    let objects = required_child_dir(root, OBJECTS_DIR_NAME)?;
+    let shard = required_child_dir(&objects, &cid_name[..2])?;
+    let file_name = format!("{cid_name}.block");
+    let bytes = read_recognized_file(&shard, &file_name)?.ok_or(TransportError::NotFound)?;
+    if compute_cid(&bytes) != cid_name {
+        return Err(TransportError::Corruption(
+            "stored object bytes do not match its filename CID".to_string(),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn publish_head_sync(
+    root: &anchored::Dir,
+    head_name: &str,
+    bytes: &[u8],
+) -> Result<(), TransportError> {
+    let heads = root.ensure_child_dir(HEADS_DIR_NAME).map_err(io_error)?;
+    atomic_write_child(&heads, head_name, bytes)
+}
+
+fn resolve_heads_sync(
+    root: &anchored::Dir,
+    device_ids: &[DeviceId],
+) -> Result<Vec<SignedDeviceHead>, TransportError> {
+    let mut heads = Vec::new();
+    let heads_dir = match root.child_dir(HEADS_DIR_NAME) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return Ok(heads),
+        Err(error) => return Err(io_error(error)),
+    };
+    for device_id in device_ids {
+        let name = head_file_name(device_id);
+        match read_recognized_file(&heads_dir, &name) {
+            Ok(Some(bytes)) => {
+                if let Ok(signed) = decode_signed_head(&bytes) {
+                    heads.push(signed);
+                }
+                // A malformed head file stays pending.
+            }
+            Ok(None) => {}
+            Err(TransportError::Corruption(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(heads)
+}
+
+fn is_recognized_shard(name: &str) -> bool {
+    name.len() == 2 && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn recognized_object_cid(shard: &str, file_name: &str) -> Option<String> {
+    let cid = file_name.strip_suffix(".block")?;
+    if sanitize_cid(cid).is_err() || !cid.starts_with(shard) {
+        return None;
+    }
+    Some(cid.to_string())
+}
+
+fn is_recognized_head_name(file_name: &str) -> bool {
+    match file_name.strip_suffix(".head") {
+        Some(tag) => {
+            tag.len() == 32
+                && tag
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }
+        None => false,
+    }
+}
+
+fn count_entry(visited: &mut usize) -> Result<(), TransportError> {
+    *visited += 1;
+    if *visited > MAX_DIRECTORY_ENTRIES {
+        return Err(TransportError::Corruption(
+            "corpus enumeration exceeds the directory entry limit".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn scan_sync(root: &anchored::Dir, offset: usize) -> Result<Option<ScanPage>, TransportError> {
+    let objects = match root.child_dir(OBJECTS_DIR_NAME) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => {
+            return Ok(Some(ScanPage {
+                objects: Vec::new(),
+                next_cursor: None,
+            }));
+        }
+        Err(error) => return Err(io_error(error)),
+    };
+    let mut cids = Vec::new();
+    let mut visited = 0usize;
+    for (shard_name, kind) in objects.list().map_err(io_error)? {
+        count_entry(&mut visited)?;
+        if kind != ChildKind::Dir || !is_recognized_shard(&shard_name) {
             continue;
         }
-        if file_type.is_dir() {
-            total += Box::pin(directory_size(&entry.path())).await?;
-        } else if let Ok(metadata) = entry.metadata().await {
-            total += metadata.len();
+        // A shard swapped for a link after listing is skipped, never
+        // followed into.
+        let shard = match objects.child_dir(&shard_name) {
+            Ok(Some(dir)) => dir,
+            _ => continue,
+        };
+        let entries = match shard.list() {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for (file_name, kind) in entries {
+            count_entry(&mut visited)?;
+            if matches!(kind, ChildKind::File { links: 1, .. }) {
+                cids.extend(recognized_object_cid(&shard_name, &file_name));
+            }
+        }
+    }
+    cids.sort();
+    cids.dedup();
+    let end = offset.saturating_add(SCAN_PAGE_SIZE).min(cids.len());
+    let page = cids.get(offset..end).unwrap_or_default().to_vec();
+    let next_cursor = if end < cids.len() {
+        Some(end.to_string())
+    } else {
+        None
+    };
+    Ok(Some(ScanPage {
+        objects: page
+            .into_iter()
+            .map(|cid| ObjectLocator {
+                remote_id: None,
+                cid: Cid(cid),
+            })
+            .collect(),
+        next_cursor,
+    }))
+}
+
+fn delete_object_sync(root: &anchored::Dir, cid_name: &str) -> Result<(), TransportError> {
+    // A missing objects/shard directory is already deleted. A linked
+    // one is refused (via `io_error`) without unlinking through it.
+    let objects = match root.child_dir(OBJECTS_DIR_NAME) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return Ok(()),
+        Err(error) => return Err(io_error(error)),
+    };
+    let shard = match objects.child_dir(&cid_name[..2]) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return Ok(()),
+        Err(error) => return Err(io_error(error)),
+    };
+    shard
+        .remove_child_file(&format!("{cid_name}.block"))
+        .map_err(io_error)
+}
+
+fn delete_all_corpus_data_sync(root: &anchored::Dir) -> Result<(), TransportError> {
+    let mut errors = Vec::new();
+    delete_recognized_objects(root, &mut errors);
+    delete_recognized_heads(root, &mut errors);
+    match root.child_kind(FORMAT_MARKER) {
+        Ok(Some(ChildKind::File { .. } | ChildKind::Symlink)) => {
+            // Unlinking the marker name itself never follows a link
+            // planted there; its target is untouched.
+            if let Err(error) = root.remove_link_or_file(FORMAT_MARKER) {
+                errors.push(error.to_string());
+            }
+        }
+        Ok(Some(_)) => errors.push("the format marker is not a regular file".to_string()),
+        Ok(None) => {}
+        Err(error) => errors.push(error.to_string()),
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(TransportError::Permanent(format!(
+            "could not delete every corpus file: {}",
+            errors.join("; ")
+        )))
+    }
+}
+
+fn delete_recognized_objects(root: &anchored::Dir, errors: &mut Vec<String>) {
+    let objects = match root.child_dir(OBJECTS_DIR_NAME) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return,
+        Err(error) => {
+            errors.push(error.to_string());
+            return;
+        }
+    };
+    let entries = match objects.list() {
+        Ok(entries) => entries,
+        Err(error) => {
+            errors.push(error.to_string());
+            return;
+        }
+    };
+    let mut visited = 0usize;
+    for (shard_name, kind) in entries {
+        if count_entry(&mut visited).is_err() {
+            errors.push("corpus enumeration exceeds the directory entry limit".to_string());
+            return;
+        }
+        if kind != ChildKind::Dir || !is_recognized_shard(&shard_name) {
+            continue;
+        }
+        let shard = match objects.child_dir(&shard_name) {
+            Ok(Some(dir)) => dir,
+            _ => continue,
+        };
+        if let Ok(files) = shard.list() {
+            for (file_name, kind) in files {
+                if count_entry(&mut visited).is_err() {
+                    errors.push("corpus enumeration exceeds the directory entry limit".to_string());
+                    return;
+                }
+                if !matches!(kind, ChildKind::File { .. })
+                    || recognized_object_cid(&shard_name, &file_name).is_none()
+                {
+                    continue;
+                }
+                if let Err(error) = shard.remove_child_file(&file_name) {
+                    errors.push(error.to_string());
+                }
+            }
+        }
+        // Best effort: an empty recognized shard directory may go; a
+        // shard still holding unrecognized entries stays with them.
+        let _ = objects.remove_empty_child_dir(&shard_name);
+    }
+}
+
+fn delete_recognized_heads(root: &anchored::Dir, errors: &mut Vec<String>) {
+    let heads = match root.child_dir(HEADS_DIR_NAME) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return,
+        Err(error) => {
+            errors.push(error.to_string());
+            return;
+        }
+    };
+    let entries = match heads.list() {
+        Ok(entries) => entries,
+        Err(error) => {
+            errors.push(error.to_string());
+            return;
+        }
+    };
+    let mut visited = 0usize;
+    for (file_name, kind) in entries {
+        if count_entry(&mut visited).is_err() {
+            errors.push("corpus enumeration exceeds the directory entry limit".to_string());
+            return;
+        }
+        if !matches!(kind, ChildKind::File { .. }) || !is_recognized_head_name(&file_name) {
+            continue;
+        }
+        if let Err(error) = heads.remove_child_file(&file_name) {
+            errors.push(error.to_string());
+        }
+    }
+}
+
+fn corpus_size_sync(root: &anchored::Dir) -> Result<u64, TransportError> {
+    let mut total = 0u64;
+    let mut visited = 0usize;
+    if let Ok(Some(ChildKind::File { len, links: 1 })) = root.child_kind(FORMAT_MARKER) {
+        total = total.saturating_add(len);
+    }
+    if let Some(objects) = optional_child_dir(root, OBJECTS_DIR_NAME)? {
+        for (shard_name, kind) in objects.list().map_err(io_error)? {
+            count_entry(&mut visited)?;
+            if kind != ChildKind::Dir || !is_recognized_shard(&shard_name) {
+                continue;
+            }
+            let Some(shard) = optional_child_dir(&objects, &shard_name)? else {
+                continue;
+            };
+            let entries = match shard.list() {
+                Ok(entries) => entries,
+                Err(_) => continue,
+            };
+            for (file_name, kind) in entries {
+                count_entry(&mut visited)?;
+                if recognized_object_cid(&shard_name, &file_name).is_some() {
+                    total = total.saturating_add(regular_file_len(kind));
+                }
+            }
+        }
+    }
+    if let Some(heads) = optional_child_dir(root, HEADS_DIR_NAME)? {
+        for (file_name, kind) in heads.list().map_err(io_error)? {
+            count_entry(&mut visited)?;
+            if is_recognized_head_name(&file_name) {
+                total = total.saturating_add(regular_file_len(kind));
+            }
         }
     }
     Ok(total)
+}
+
+fn regular_file_len(kind: ChildKind) -> u64 {
+    match kind {
+        ChildKind::File { len, links: 1 } => len,
+        _ => 0,
+    }
+}
+
+fn optional_child_dir(
+    parent: &anchored::Dir,
+    name: &str,
+) -> Result<Option<anchored::Dir>, TransportError> {
+    parent.child_dir(name).map_err(io_error)
 }
 
 #[async_trait]
@@ -192,65 +653,31 @@ impl SyncTransport for SyncFolderTransport {
                 "object bytes do not match the requested CID".to_string(),
             ));
         }
-        let path = self.object_path(cid)?;
-        let dir = path
-            .parent()
-            .expect("object_path always has objects/<shard> as its parent");
-        tokio::fs::create_dir_all(dir).await.map_err(io_error)?;
-        match tokio::fs::symlink_metadata(&path).await {
-            Ok(_) => {
-                let existing = read_regular_file(&path).await?;
-                if existing.len() as u64 > MAX_OBJECT_BYTES
-                    || compute_cid(&existing) != cid.0
-                    || existing != bytes
-                {
-                    return Err(TransportError::Corruption(
-                        "existing object bytes do not match the requested CID".to_string(),
-                    ));
-                }
-                return Ok(ObjectLocator {
-                    cid: cid.clone(),
-                    remote_id: Some(path.display().to_string()),
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(error)),
-        }
-        atomic_write(dir, &path, bytes).await?;
+        let cid_name = sanitize_cid(&cid.0)?.to_string();
+        let bytes = bytes.to_vec();
+        let dir = self.dir.clone();
+        run_blocking(move || put_object_sync(&dir, &cid_name, &bytes)).await?;
         Ok(ObjectLocator {
             cid: cid.clone(),
-            remote_id: Some(path.display().to_string()),
+            remote_id: Some(self.object_path(cid)?.display().to_string()),
         })
     }
 
     async fn get_object(&self, cid: &Cid) -> Result<Vec<u8>, TransportError> {
-        let path = self.object_path(cid)?;
-        let bytes = read_regular_file(&path).await?;
-        if bytes.len() as u64 > MAX_OBJECT_BYTES {
-            return Err(TransportError::Corruption(
-                "stored object exceeds the size limit".to_string(),
-            ));
-        }
-        if compute_cid(&bytes) != cid.0 {
-            return Err(TransportError::Corruption(
-                "stored object bytes do not match its filename CID".to_string(),
-            ));
-        }
-        Ok(bytes)
+        let cid_name = sanitize_cid(&cid.0)?.to_string();
+        let dir = self.dir.clone();
+        run_blocking(move || get_object_sync(&dir, &cid_name)).await
     }
 
     async fn publish_head(&self, head: &SignedDeviceHead) -> Result<HeadLocator, TransportError> {
-        let path = self.head_path(&head.head.device_id);
-        let dir = path
-            .parent()
-            .expect("head_path always has heads/ as its parent");
-        tokio::fs::create_dir_all(dir).await.map_err(io_error)?;
         let bytes = encode_signed_head(head)
             .map_err(|error| TransportError::Permanent(error.to_string()))?;
-        atomic_write(dir, &path, &bytes).await?;
+        let head_name = head_file_name(&head.head.device_id);
+        let dir = self.dir.clone();
+        run_blocking(move || publish_head_sync(&dir, &head_name, &bytes)).await?;
         Ok(HeadLocator {
             device_id: head.head.device_id,
-            remote_id: Some(path.display().to_string()),
+            remote_id: Some(self.head_path(&head.head.device_id).display().to_string()),
         })
     }
 
@@ -258,23 +685,9 @@ impl SyncTransport for SyncFolderTransport {
         &self,
         known: &[HeadLocator],
     ) -> Result<Vec<SignedDeviceHead>, TransportError> {
-        let mut heads = Vec::new();
-        for locator in known {
-            let path = self.head_path(&locator.device_id);
-            match read_regular_file(&path).await {
-                Ok(bytes) => match decode_signed_head(&bytes) {
-                    Ok(signed) => heads.push(signed),
-                    // A malformed or partially hydrated head file stays
-                    // pending rather than failing the whole resolution.
-                    Err(_) => continue,
-                },
-                Err(TransportError::NotFound) => continue,
-                // An oversized head file is as unusable as a malformed one.
-                Err(TransportError::Corruption(_)) => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(heads)
+        let device_ids: Vec<DeviceId> = known.iter().map(|locator| locator.device_id).collect();
+        let dir = self.dir.clone();
+        run_blocking(move || resolve_heads_sync(&dir, &device_ids)).await
     }
 
     async fn scan(&self, cursor: Option<&str>) -> Result<Option<ScanPage>, TransportError> {
@@ -290,162 +703,25 @@ impl SyncTransport for SyncFolderTransport {
                 Err(_) => return Ok(None),
             },
         };
-
-        let mut cids = list_object_cids(&self.root.join("objects")).await?;
-        cids.sort();
-        cids.dedup();
-
-        let end = (offset + SCAN_PAGE_SIZE).min(cids.len());
-        let page = cids.get(offset..end).unwrap_or_default().to_vec();
-        let next_cursor = if end < cids.len() {
-            Some(end.to_string())
-        } else {
-            None
-        };
-        Ok(Some(ScanPage {
-            objects: page
-                .into_iter()
-                .map(|cid| ObjectLocator {
-                    remote_id: None,
-                    cid: Cid(cid),
-                })
-                .collect(),
-            next_cursor,
-        }))
+        let dir = self.dir.clone();
+        run_blocking(move || scan_sync(&dir, offset)).await
     }
 
     async fn delete_object(&self, cid: &Cid) -> Result<(), TransportError> {
-        let path = self.object_path(cid)?;
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(io_error(error)),
-        }
+        let cid_name = sanitize_cid(&cid.0)?.to_string();
+        let dir = self.dir.clone();
+        run_blocking(move || delete_object_sync(&dir, &cid_name)).await
     }
 
     async fn health(&self) -> Result<TransportHealth, TransportError> {
-        match tokio::fs::metadata(&self.root).await {
-            Ok(metadata) if metadata.is_dir() => Ok(TransportHealth::Healthy),
-            _ => Ok(TransportHealth::Unavailable(
+        if self.dir.is_directory() {
+            Ok(TransportHealth::Healthy)
+        } else {
+            Ok(TransportHealth::Unavailable(
                 "the configured folder is missing or inaccessible".to_string(),
-            )),
+            ))
         }
     }
-}
-
-/// Reads one regular file's bytes, refusing a symlink, a directory, or
-/// anything else that isn't plain file data.
-async fn read_regular_file(path: &Path) -> Result<Vec<u8>, TransportError> {
-    let metadata = tokio::fs::symlink_metadata(path).await.map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            TransportError::NotFound
-        } else {
-            io_error(error)
-        }
-    })?;
-    if !metadata.is_file() {
-        // Includes symlinks: `symlink_metadata` never follows them, so a
-        // symlink is reported as "not a file" here rather than resolved.
-        return Err(TransportError::NotFound);
-    }
-    if metadata.len() > MAX_OBJECT_BYTES {
-        return Err(TransportError::Corruption(
-            "stored object exceeds the size limit".to_string(),
-        ));
-    }
-    // The file can grow after the metadata check, so the read is bounded too.
-    let file = tokio::fs::File::open(path).await.map_err(io_error)?;
-    let mut bytes = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(
-        &mut tokio::io::AsyncReadExt::take(file, MAX_OBJECT_BYTES + 1),
-        &mut bytes,
-    )
-    .await
-    .map_err(io_error)?;
-    if bytes.len() as u64 > MAX_OBJECT_BYTES {
-        return Err(TransportError::Corruption(
-            "stored object exceeds the size limit".to_string(),
-        ));
-    }
-    Ok(bytes)
-}
-
-async fn list_object_cids(objects_dir: &Path) -> Result<Vec<String>, TransportError> {
-    let mut cids = Vec::new();
-    let mut shard_entries = match tokio::fs::read_dir(objects_dir).await {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(cids),
-        Err(error) => return Err(io_error(error)),
-    };
-    while let Some(shard_entry) = shard_entries.next_entry().await.map_err(io_error)? {
-        let Ok(file_type) = shard_entry.file_type().await else {
-            continue;
-        };
-        if !file_type.is_dir() {
-            continue;
-        }
-        let mut file_entries = match tokio::fs::read_dir(shard_entry.path()).await {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        while let Some(file_entry) = file_entries.next_entry().await.map_err(io_error)? {
-            let Ok(file_type) = file_entry.file_type().await else {
-                continue;
-            };
-            if !file_type.is_file() {
-                // Ignore symlinks, directories, and any other special file.
-                continue;
-            }
-            let name = file_entry.file_name();
-            let name = name.to_string_lossy();
-            if let Some(cid) = name.strip_suffix(".block") {
-                if sanitize_cid(cid).is_ok() {
-                    cids.push(cid.to_string());
-                }
-            }
-        }
-    }
-    Ok(cids)
-}
-
-async fn remove_dir_contents(dir: &Path) -> std::io::Result<()> {
-    let mut entries = match tokio::fs::read_dir(dir).await {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    while let Some(entry) = entries.next_entry().await? {
-        let file_type = entry.file_type().await?;
-        if file_type.is_symlink() {
-            tokio::fs::remove_file(entry.path()).await?;
-        } else if file_type.is_dir() {
-            Box::pin(remove_dir_contents(&entry.path())).await?;
-            tokio::fs::remove_dir(entry.path()).await?;
-        } else {
-            tokio::fs::remove_file(entry.path()).await?;
-        }
-    }
-    Ok(())
-}
-
-/// Writes to a same-directory unpredictable temporary name, fsyncs, then
-/// atomically renames into place — a reader can never observe `final_path`
-/// with partial bytes.
-async fn atomic_write(dir: &Path, final_path: &Path, bytes: &[u8]) -> Result<(), TransportError> {
-    let suffix = os_rng().next_u64();
-    let temp_path = dir.join(format!(".tmp-{suffix:016x}-{}", std::process::id()));
-    {
-        let mut file = tokio::fs::File::create(&temp_path)
-            .await
-            .map_err(io_error)?;
-        file.write_all(bytes).await.map_err(io_error)?;
-        file.sync_all().await.map_err(io_error)?;
-    }
-    if let Err(error) = tokio::fs::rename(&temp_path, final_path).await {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        return Err(io_error(error));
-    }
-    Ok(())
 }
 
 fn io_error(error: std::io::Error) -> TransportError {
@@ -456,312 +732,27 @@ fn io_error(error: std::io::Error) -> TransportError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_util::TempDir;
-    use threestrands_sync_envelope::os_rng;
-    use threestrands_sync_envelope::{sign_device_head, DeviceHead, SigningKey};
-    use threestrands_sync_transport::conformance;
-    use uuid::Uuid;
-
-    async fn open_transport(folder: &TempDir, instance_id: &str) -> SyncFolderTransport {
-        SyncFolderTransport::open(instance_id, folder.path())
-            .await
-            .unwrap()
-    }
-
-    #[tokio::test]
-    async fn passes_the_shared_conformance_suite() {
-        let folder_a = TempDir::new();
-        let folder_b = TempDir::new();
-        let a = open_transport(&folder_a, "a").await;
-        let b = open_transport(&folder_b, "b").await;
-        conformance::run_all(&a, &b).await;
-    }
-
-    #[tokio::test]
-    async fn a_corpus_copied_byte_for_byte_bootstraps_identically() {
-        let source_folder = TempDir::new();
-        let source = open_transport(&source_folder, "source").await;
-        let bytes = b"hello corpus".to_vec();
-        let cid = Cid::for_bytes(&bytes);
-        source.put_object(&cid, &bytes).await.unwrap();
-
-        let signing_key = SigningKey::generate(&mut os_rng());
-        let head = DeviceHead {
-            sync_space_id: b"space".to_vec(),
-            device_id: DeviceId::from_bytes([3u8; 16]),
-            epoch: 0,
-            state_sequence: 1,
-            state_cid: Some(cid.0.clone()),
-            published_at_ms: 0,
-        };
-        let signed = sign_device_head(&signing_key, head).unwrap();
-        source.publish_head(&signed).await.unwrap();
-
-        // Copy the corpus directory byte-for-byte to a second folder.
-        let target_folder = TempDir::new();
-        copy_dir_recursive(source_folder.path(), target_folder.path()).await;
-        let target = open_transport(&target_folder, "target").await;
-
-        assert_eq!(target.get_object(&cid).await.unwrap(), bytes);
-        let resolved = target
-            .resolve_heads(&[HeadLocator {
-                device_id: DeviceId::from_bytes([3u8; 16]),
-                remote_id: None,
-            }])
-            .await
-            .unwrap();
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0], signed);
-    }
-
-    async fn copy_dir_recursive(from: &Path, to: &Path) {
-        let mut entries = tokio::fs::read_dir(from).await.unwrap();
-        while let Some(entry) = entries.next_entry().await.unwrap() {
-            let file_type = entry.file_type().await.unwrap();
-            let dest = to.join(entry.file_name());
-            if file_type.is_dir() {
-                tokio::fs::create_dir_all(&dest).await.unwrap();
-                Box::pin(copy_dir_recursive(&entry.path(), &dest)).await;
-            } else {
-                tokio::fs::copy(entry.path(), &dest).await.unwrap();
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_corrupted_object_is_reported_and_never_silently_accepted() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        let bytes = b"authentic bytes".to_vec();
-        let cid = Cid::for_bytes(&bytes);
-        transport.put_object(&cid, &bytes).await.unwrap();
-
-        // Corrupt the stored file directly, as a faulty disk or a
-        // mid-write crash outside our own atomic-write path might.
-        let path = transport.object_path(&cid).unwrap();
-        tokio::fs::write(&path, b"tampered bytes!!").await.unwrap();
-
-        let result = transport.get_object(&cid).await;
-        assert_eq!(
-            result,
-            Err(TransportError::Corruption(
-                "stored object bytes do not match its filename CID".to_string()
-            ))
-        );
-        let result = transport.put_object(&cid, &bytes).await;
-        assert_eq!(
-            result,
-            Err(TransportError::Corruption(
-                "existing object bytes do not match the requested CID".to_string()
-            ))
-        );
-    }
-
-    #[tokio::test]
-    async fn put_object_rejects_bytes_that_do_not_match_the_requested_cid() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        let cid = Cid::for_bytes(b"authentic bytes");
-
-        let result = transport.put_object(&cid, b"different bytes").await;
-        assert_eq!(
-            result,
-            Err(TransportError::Permanent(
-                "object bytes do not match the requested CID".to_string()
-            ))
-        );
-    }
-
-    #[tokio::test]
-    async fn a_symlinked_object_file_is_never_read() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        let bytes = b"real target".to_vec();
-        let cid = Cid::for_bytes(&bytes);
-        let real_path = folder.path().join("real-target.bin");
-        tokio::fs::write(&real_path, &bytes).await.unwrap();
-
-        let path = transport.object_path(&cid).unwrap();
-        tokio::fs::create_dir_all(path.parent().unwrap())
-            .await
-            .unwrap();
-        #[cfg(unix)]
-        tokio::fs::symlink(&real_path, &path).await.unwrap();
-        #[cfg(windows)]
-        tokio::fs::symlink_file(&real_path, &path).await.unwrap();
-
-        assert_eq!(
-            transport.get_object(&cid).await,
-            Err(TransportError::NotFound)
-        );
-    }
-
-    #[tokio::test]
-    async fn path_traversal_and_malformed_cids_fail_closed() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        for malformed in ["../../etc/passwd", "..", "", "has spaces", "has/slash", "a"] {
-            let cid = Cid(malformed.to_string());
-            assert!(transport.put_object(&cid, b"x").await.is_err());
-            assert!(
-                transport.get_object(&cid).await.is_err()
-                    || matches!(
-                        transport.get_object(&cid).await,
-                        Err(TransportError::NotFound)
-                    )
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn oversized_objects_are_rejected() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        let bytes = vec![0u8; (MAX_OBJECT_BYTES + 1) as usize];
-        let cid = Cid::for_bytes(&bytes);
-        assert!(matches!(
-            transport.put_object(&cid, &bytes).await,
-            Err(TransportError::Permanent(_))
-        ));
-    }
-
-    /// Writes `len` bytes straight into the object path, as another process
-    /// (or a hostile one) could, and returns the CID they hash to.
-    async fn plant_file(transport: &SyncFolderTransport, len: u64) -> Cid {
-        let bytes = vec![7u8; len as usize];
-        let cid = Cid::for_bytes(&bytes);
-        let path = transport.object_path(&cid).unwrap();
-        tokio::fs::create_dir_all(path.parent().unwrap())
-            .await
-            .unwrap();
-        tokio::fs::write(&path, &bytes).await.unwrap();
-        cid
-    }
-
-    #[tokio::test]
-    async fn reading_a_stored_object_is_capped_below_at_and_above_the_limit() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        for len in [MAX_OBJECT_BYTES - 1, MAX_OBJECT_BYTES] {
-            let cid = plant_file(&transport, len).await;
-            assert_eq!(transport.get_object(&cid).await.unwrap().len() as u64, len);
-        }
-        let cid = plant_file(&transport, MAX_OBJECT_BYTES + 1).await;
-        assert!(matches!(
-            transport.get_object(&cid).await,
-            Err(TransportError::Corruption(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn an_oversized_head_file_is_skipped_rather_than_failing_resolution() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        let device_id = threestrands_sync_envelope::DeviceId::from_bytes([9u8; 16]);
-        let path = transport.head_path(&device_id);
-        tokio::fs::create_dir_all(path.parent().unwrap())
-            .await
-            .unwrap();
-        tokio::fs::write(&path, vec![0u8; (MAX_OBJECT_BYTES + 1) as usize])
-            .await
-            .unwrap();
-        let locator = HeadLocator {
-            device_id,
-            remote_id: None,
-        };
-        assert_eq!(transport.resolve_heads(&[locator]).await.unwrap(), vec![]);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn opening_refuses_a_symlinked_selection() {
-        let real_folder = TempDir::new();
-        let link_path = std::env::temp_dir().join(format!(
-            "threestrands-sync-folder-symlink-{}",
-            Uuid::new_v4()
-        ));
-        tokio::fs::symlink(real_folder.path(), &link_path)
-            .await
-            .unwrap();
-        let result = SyncFolderTransport::open("a", &link_path).await;
-        assert!(result.is_err());
-        let _ = tokio::fs::remove_file(&link_path).await;
-    }
-
-    #[tokio::test]
-    async fn delete_all_corpus_data_removes_only_the_corpus() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        let bytes = b"to be deleted".to_vec();
-        let cid = Cid::for_bytes(&bytes);
-        transport.put_object(&cid, &bytes).await.unwrap();
-
-        // An unrelated file the user has elsewhere in the same selected
-        // folder must survive.
-        let sibling = folder.path().join("unrelated-user-file.txt");
-        tokio::fs::write(&sibling, b"do not touch").await.unwrap();
-
-        transport.delete_all_corpus_data().await.unwrap();
-
-        assert_eq!(
-            transport.get_object(&cid).await,
-            Err(TransportError::NotFound)
-        );
-        assert!(tokio::fs::metadata(&sibling).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn scan_paginates_and_a_stale_cursor_is_reported_as_unrecognized() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        let total = SCAN_PAGE_SIZE + 3;
-        let mut stored = std::collections::BTreeSet::new();
-        for index in 0..total {
-            let bytes = format!("object {index}").into_bytes();
-            let cid = Cid::for_bytes(&bytes);
-            transport.put_object(&cid, &bytes).await.unwrap();
-            stored.insert(cid.0.clone());
-        }
-
-        let first = transport.scan(None).await.unwrap().unwrap();
-        assert_eq!(first.objects.len(), SCAN_PAGE_SIZE);
-        let cursor = first
-            .next_cursor
-            .clone()
-            .expect("a full page must hand back a cursor");
-
-        let second = transport.scan(Some(&cursor)).await.unwrap().unwrap();
-        assert_eq!(second.objects.len(), 3);
-        assert!(
-            second.next_cursor.is_none(),
-            "the final page must not hand back a cursor"
-        );
-
-        let mut seen = std::collections::BTreeSet::new();
-        for locator in first.objects.iter().chain(&second.objects) {
-            assert!(
-                seen.insert(locator.cid.0.clone()),
-                "an object was enumerated twice"
-            );
-        }
-        assert_eq!(seen, stored);
-
-        assert_eq!(transport.scan(Some("not-a-number")).await.unwrap(), None);
-    }
-
-    #[tokio::test]
-    async fn corpus_size_reflects_stored_objects() {
-        let folder = TempDir::new();
-        let transport = open_transport(&folder, "a").await;
-        // A freshly opened corpus already has its one-byte `format-v1`
-        // marker; assert growth relative to that rather than assuming zero.
-        let before = transport.corpus_size_bytes().await.unwrap();
-        let bytes = vec![7u8; 1024];
-        let cid = Cid::for_bytes(&bytes);
-        transport.put_object(&cid, &bytes).await.unwrap();
-        assert!(transport.corpus_size_bytes().await.unwrap() >= before + 1024);
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChildKind {
+    File { len: u64, links: u64 },
+    Dir,
+    Symlink,
+    Other,
 }
+
+enum ReadFailure {
+    Refused,
+    TooLarge,
+    Io(std::io::Error),
+}
+
+#[cfg(unix)]
+#[path = "sync_folder/unix.rs"]
+mod anchored;
+#[cfg(windows)]
+#[path = "sync_folder/windows.rs"]
+mod anchored;
+
+#[cfg(test)]
+#[path = "sync_folder/tests.rs"]
+mod tests;
