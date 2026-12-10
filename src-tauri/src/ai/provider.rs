@@ -959,7 +959,9 @@ fn catalog_price(pricing: &serde_json::Value) -> Option<CatalogPrice> {
 const MAX_CATALOG_PRICE: f64 = 1_000_000.0;
 
 fn ai_client() -> Result<reqwest::Client, String> {
+    // Keep credentials and submitted content at the configured endpoint.
     crate::http_client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .build()
@@ -1257,6 +1259,34 @@ mod tests {
         );
         assert_eq!(headers[3].get("x-api-key").unwrap(), "secret-key");
         assert!(headers[3].get("anthropic-version").is_some());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ai_requests_stop_at_redirects() {
+        use axum::http::{header::LOCATION, StatusCode};
+
+        let app = Router::new()
+            .route(
+                "/start",
+                axum::routing::any(|| async {
+                    (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, "/destination")])
+                }),
+            )
+            .route(
+                "/destination",
+                axum::routing::any(|| async { StatusCode::NO_CONTENT }),
+            );
+        let (base_url, server) = crate::test_util::serve(app).await;
+        let client = ai_client().unwrap();
+        let url = format!("{base_url}/start");
+        for method in [reqwest::Method::GET, reqwest::Method::POST] {
+            let response = client.request(method, &url).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(response.url().path(), "/start");
+            let error = checked(response).await.unwrap_err();
+            assert!(error.retry_after.is_none());
+        }
         server.abort();
     }
 
