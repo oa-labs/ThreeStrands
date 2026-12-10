@@ -12,6 +12,7 @@ export type McpSettings = {
   contactsEnabled: boolean;
 };
 
+/** A stored answer for a claimed name. "allowed" is legacy from before approval became per-connection: it grants no access. "denied" is a saved denial that blocks new sessions with the name until Forget. */
 export type McpClientDecision = "allowed" | "denied";
 
 export type McpClient = {

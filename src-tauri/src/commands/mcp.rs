@@ -257,9 +257,10 @@ pub(crate) async fn mcp_list_pending_approvals(
 }
 
 /// Records the sheet's decision and answers every waiter. For a
-/// `new_client` approval the stored client answer is persisted here too,
-/// so a decision that arrives after its tool call timed out still
-/// records Allow or Don't Allow. For a `send` approval, **Send**
+/// `new_client` approval, **Allow** marks only that live session (so a
+/// decision that arrives after its tool call timed out still lets the
+/// session retry without asking again) and **Don't Allow** persists a
+/// saved denial for the claimed name. For a `send` approval, **Send**
 /// queues the message here (re-checking the draft revision, so an
 /// edited draft voids the approval instead of sending), which keeps a
 /// late decision working after the tool call already timed out. For a
@@ -294,11 +295,18 @@ pub(crate) async fn mcp_resolve_approval(
         }
         ApprovalKind::NewClient => {
             let name = taken.request.client_name.clone();
+            let session_id = taken.request.session_id.clone();
+            if decision == ApprovalDecision::Approved {
+                // Per-session only: nothing is stored by name, so this
+                // approval grants no later connection access.
+                slot.approvals().mark_session_approved(&session_id);
+            }
             taken.answer(decision);
-            let database = state.database.clone();
-            let client_decision = crate::mcp::approval::client_decision_for(decision);
-            run_database_task(move || database.set_mcp_client_decision(&name, client_decision))
-                .await?;
+            if let Some(client_decision) = crate::mcp::approval::client_decision_for(decision) {
+                let database = state.database.clone();
+                run_database_task(move || database.set_mcp_client_decision(&name, client_decision))
+                    .await?;
+            }
         }
         ApprovalKind::CalendarInvitation => {
             let deps = crate::mcp::tools::calendar::CalendarDeps {

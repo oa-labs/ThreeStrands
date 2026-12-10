@@ -401,6 +401,9 @@ pub struct McpHost {
     task: Option<tokio::task::JoinHandle<()>>,
     sessions: Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
     active_sessions: Arc<std::sync::atomic::AtomicUsize>,
+    /// Shared registry, so disconnect and shutdown can forget each
+    /// ended session's approval.
+    approvals: Arc<crate::mcp::approval::ApprovalRegistry>,
 }
 
 #[derive(Debug, Clone)]
@@ -468,6 +471,7 @@ impl McpHost {
         let session_tasks: Arc<std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> =
             Arc::new(std::sync::Mutex::new(HashMap::new()));
 
+        let approvals = base.approvals.clone();
         let sessions_clone = sessions.clone();
         let active_clone = active_sessions.clone();
         let shutdown_clone = shutdown.clone();
@@ -540,6 +544,7 @@ impl McpHost {
             task,
             sessions,
             active_sessions,
+            approvals,
         }
     }
 
@@ -582,6 +587,11 @@ impl McpHost {
                 guard.remove(id);
             }
         }
+        // The approval died with the connection: a reconnect arrives
+        // under a new session id and is asked again either way.
+        for id in &target_ids {
+            self.approvals.forget_session(id);
+        }
         closed
     }
 
@@ -592,7 +602,8 @@ impl McpHost {
     pub async fn shutdown(mut self) {
         self.shutdown.cancel();
         if let Ok(tasks) = self.session_tasks.lock() {
-            for (_, task) in tasks.iter() {
+            for (id, task) in tasks.iter() {
+                self.approvals.forget_session(id);
                 task.abort();
             }
         }
@@ -609,7 +620,8 @@ impl Drop for McpHost {
     fn drop(&mut self) {
         self.shutdown.cancel();
         if let Ok(tasks) = self.session_tasks.lock() {
-            for (_, task) in tasks.iter() {
+            for (id, task) in tasks.iter() {
+                self.approvals.forget_session(id);
                 task.abort();
             }
         }
@@ -839,13 +851,19 @@ async fn handle_connection_with_id(
     // is shut down; shutdown drops this task from the host side,
     // which drops the running service and closes the connection.
     let _ = running.waiting().await;
+    base.approvals.forget_session(&session_id);
     let mut guard = sessions.lock().await;
     guard.remove(&session_id);
 }
 
 /// Client-approval gate (design doc: Client approval). Only tool calls
 /// wait: `initialize`, `tools/list`, and `prompts/list` answer without
-/// one. Returns `None` when the call may proceed, or `Some` error result
+/// one. Approval belongs to the live session, not the claimed client
+/// name: once this session is approved its calls proceed, and every
+/// other session — including a reconnect or another session with the
+/// same name — is asked again. A stored "allowed" answer from before
+/// grants nothing; only a stored denial by name blocks, until Forget.
+/// Returns `None` when the call may proceed, or `Some` error result
 /// when it must refuse (already denied, declined, timed out, or the
 /// check itself failed). Every refusal is audited as `Refused`, except
 /// a failed check, which is audited as `Error`.
@@ -866,6 +884,11 @@ async fn gate_client_approval(context: &ToolContext, tool_name: &str) -> Option<
         return Some(CallToolResult::error(vec![ContentBlock::text(
             "assistant client name is not valid",
         )]));
+    }
+    // This live session was already approved by the user: its calls
+    // proceed without asking again, whatever name it claims now.
+    if context.approvals.session_approved(&context.session_id) {
+        return None;
     }
     let database = context.database.clone();
     let name_for_lookup = client_name.clone();
@@ -889,8 +912,10 @@ async fn gate_client_approval(context: &ToolContext, tool_name: &str) -> Option<
             )]));
         }
     };
+    // A stored "allowed" is deliberately not an arm here: names are
+    // claims, so a remembered allow grants no session access and the
+    // call falls through to the per-session prompt below.
     match stored.and_then(|client| client.decision) {
-        Some(McpClientDecision::Allowed) => None,
         Some(McpClientDecision::Denied) => {
             crate::mcp::audit::record(
                 context,
@@ -907,8 +932,9 @@ async fn gate_client_approval(context: &ToolContext, tool_name: &str) -> Option<
                  with Forget in Settings → Connected Assistants, then try again."
             ))]))
         }
-        None => {
-            // Undecided (or never recorded): the prompt path. A session
+        _ => {
+            // Undecided, never recorded, or remembered as allowed
+            // before: the per-session prompt path. A session
             // whose identity has not settled yet must not raise a sheet
             // for "unknown"; the call is refused and the client retries
             // once `initialize` has been recorded.
@@ -983,14 +1009,16 @@ async fn gate_client_approval(context: &ToolContext, tool_name: &str) -> Option<
             crate::mcp::approval::notify_requested(&context.app_handle, &shown);
             match context.approvals.wait(receiver).await {
                 ApprovalOutcome::Approved => {
-                    persist_client_decision(context, &client_name, McpClientDecision::Allowed)
-                        .await;
+                    // Only this live session is approved; nothing is
+                    // stored by name, so the next connection — even one
+                    // claiming the same name — is asked again.
+                    context.approvals.mark_session_approved(&context.session_id);
                     None
                 }
                 // Edit is only shown for sends, so it never arrives here;
                 // if it did, refuse like a decline.
                 ApprovalOutcome::Edited | ApprovalOutcome::Declined => {
-                    persist_client_decision(context, &client_name, McpClientDecision::Denied).await;
+                    persist_saved_denial(context, &client_name).await;
                     crate::mcp::audit::record(
                         context,
                         tool_name,
@@ -1027,21 +1055,20 @@ async fn gate_client_approval(context: &ToolContext, tool_name: &str) -> Option<
     }
 }
 
-/// Records a client answer after the sheet decided. Best effort: the
+/// Records a saved denial after the sheet decided. Best effort: the
 /// waiter that just got the decision proves it was read, and the Tauri
 /// command persists the same answer on the same path, so a failed write
-/// here must not fail the tool call that was just approved.
-async fn persist_client_decision(
-    context: &ToolContext,
-    client_name: &str,
-    decision: McpClientDecision,
-) {
+/// here must not fail the tool call that was just refused. Approval is
+/// never persisted by name; it marks the live session in memory only.
+async fn persist_saved_denial(context: &ToolContext, client_name: &str) {
     let database = context.database.clone();
     let name = client_name.to_string();
-    if let Err(error) =
-        crate::run_database_task(move || database.set_mcp_client_decision(&name, decision)).await
+    if let Err(error) = crate::run_database_task(move || {
+        database.set_mcp_client_decision(&name, McpClientDecision::Denied)
+    })
+    .await
     {
-        log::warn!(target: "mcp", "could not record client approval: {error}");
+        log::warn!(target: "mcp", "could not record client denial: {error}");
     }
 }
 
@@ -1598,8 +1625,9 @@ mod duplex_tests {
         context: ToolContext,
     }
 
-    /// The reading-tools fixture: an already-allowed client, as in
-    /// production after the user pressed Allow for it.
+    /// The reading-tools fixture: a session the user already approved,
+    /// as in production after Allow for this live connection. Approval
+    /// is per session now, so no stored name decision is involved.
     fn fixture(visible: Option<BTreeSet<String>>, access: McpAccessLevel) -> Fixture {
         let fixture = fixture_with_approvals(
             visible,
@@ -1607,9 +1635,9 @@ mod duplex_tests {
             Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
         );
         fixture
-            .database
-            .set_mcp_client_decision("DuplexTest", crate::db::mcp::McpClientDecision::Allowed)
-            .unwrap();
+            .context
+            .approvals
+            .mark_session_approved(&fixture.context.session_id);
         fixture
     }
 
@@ -2685,6 +2713,8 @@ mod duplex_tests {
             .expect("the tool call hung past Allow")
             .unwrap();
         assert_ok(&result);
+        // Allow approved this live session only: no stored answer by
+        // name is written, so a claimed name can grant nothing later.
         assert_eq!(
             fixture
                 .database
@@ -2692,21 +2722,104 @@ mod duplex_tests {
                 .unwrap()
                 .unwrap()
                 .decision,
-            Some(McpClientDecision::Allowed)
+            None,
+            "approval must not be stored by client name"
         );
+        assert!(registry.session_approved(&fixture.context.session_id));
         let rows = fixture.database.mcp_activity(10).unwrap();
         assert!(rows
             .iter()
             .any(|row| row.tool_name == "list_accounts" && row.outcome == McpActivityOutcome::Ok));
         assert!(registry.pending().is_empty());
-        // Allowed now: the next call runs straight away, no new prompt.
+        // Approved for this session: the next call runs straight
+        // away, no new prompt.
         let next = call_json(&client, "list_accounts", serde_json::json!({})).await;
         assert_ok(&next);
         assert!(
             registry.pending().is_empty(),
-            "an allowed client must not be prompted again"
+            "an approved session must not be prompted again"
         );
         shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_remembered_allow_grants_no_access_to_a_new_session() {
+        // Synthetic regression: a name stored as "allowed" by an older
+        // build (or any other writer) must not let a fresh session run
+        // tools. The gate asks again.
+        let registry = Arc::new(ApprovalRegistry::new());
+        let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganize, registry.clone());
+        fixture
+            .database
+            .set_mcp_client_decision("DuplexTest", McpClientDecision::Allowed)
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let call = spawn_list_accounts(&client);
+        let pending = wait_for_pending(&registry, 1).await;
+        assert_eq!(pending[0].kind, ApprovalKind::NewClient);
+        assert!(
+            !call.is_finished(),
+            "a remembered allow must not run the tool without asking"
+        );
+        registry.resolve(&pending[0].id, ApprovalDecision::Approved);
+        let allowed = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("the tool call hung past Allow")
+            .unwrap();
+        assert_ok(&allowed);
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_session_with_the_same_name_asks_again() {
+        // Disconnect/reconnect and distinct same-name sessions: the
+        // first session is approved, then ends. A new session claiming
+        // the same name is asked again rather than inheriting access.
+        let registry = Arc::new(ApprovalRegistry::new());
+        let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganize, registry.clone());
+        fixture
+            .database
+            .record_mcp_client_seen("DuplexTest")
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let first = spawn_list_accounts(&client);
+        let pending = wait_for_pending(&registry, 1).await;
+        registry.resolve(&pending[0].id, ApprovalDecision::Approved);
+        let first_result = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("the first call hung past Allow")
+            .unwrap();
+        assert_ok(&first_result);
+        assert!(registry.session_approved("duplex-session"));
+        shutdown(client, handle).await;
+        registry.forget_session("duplex-session");
+
+        // Reconnect: a new live session (new server-generated id in
+        // production) with the same claimed name.
+        let mut reconnected = fixture.context.clone();
+        reconnected.session_id = "reconnected-session".to_string();
+        let (handle, client) = duplex(reconnected).await;
+        let second = spawn_list_accounts(&client);
+        let pending = wait_for_pending(&registry, 1).await;
+        assert_eq!(pending[0].kind, ApprovalKind::NewClient);
+        assert_eq!(pending[0].session_id, "reconnected-session");
+        assert!(
+            !second.is_finished(),
+            "the reconnected session must wait for its own approval"
+        );
+        registry.resolve(&pending[0].id, ApprovalDecision::Approved);
+        let second_result = tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .expect("the second call hung past Allow")
+            .unwrap();
+        assert_ok(&second_result);
+        shutdown(client, handle).await;
+
+        // Distinct sessions never share an approval: they enroll
+        // distinct pending approvals (covered at the registry level),
+        // and only the session that was approved is marked.
+        assert!(registry.session_approved("reconnected-session"));
+        assert!(!registry.session_approved("duplex-session"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2862,7 +2975,7 @@ mod duplex_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn concurrent_calls_from_one_client_share_one_approval() {
+    async fn concurrent_calls_from_one_session_share_one_approval() {
         let registry = Arc::new(ApprovalRegistry::new());
         let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganize, registry.clone());
         fixture
@@ -2877,7 +2990,7 @@ mod duplex_tests {
         assert_eq!(
             registry.pending().len(),
             1,
-            "one client shares one pending sheet"
+            "one session shares one pending sheet"
         );
         assert!(!first.is_finished() && !second.is_finished());
         registry.resolve(&registry.pending()[0].id, ApprovalDecision::Approved);
@@ -3724,9 +3837,9 @@ mod duplex_tests {
         ));
         let fixture = fixture_with_approvals(None, McpAccessLevel::ReadOrganizeSend, approvals);
         fixture
-            .database
-            .set_mcp_client_decision("DuplexTest", crate::db::mcp::McpClientDecision::Allowed)
-            .unwrap();
+            .context
+            .approvals
+            .mark_session_approved(&fixture.context.session_id);
         fixture.database.adopt_account(VISIBLE).unwrap();
         seed_draft(&fixture.database, "send-d3", VISIBLE, "friend@example.com");
         let revision = fixture.database.draft("send-d3").unwrap().revision;

@@ -171,9 +171,11 @@ A new Settings section (added to `settingsPanelTypes.ts` and
 - **Calendar, Tasks, Notes, Contacts** toggles. Notes marked
   **Exclude from AI** (`exclude_from_ai`) are never returned, whatever the
   toggle says.
-- **Connected clients**: each client name, whether it is allowed or denied,
-  first and last use, **Disconnect** (closes its sessions), and **Forget**
-  (the next connection asks again). See [Client approval](#client-approval).
+- **Connected clients**: each claimed client name (a display and audit
+  label, never an identity), whether a saved denial is in place, first
+  and last use, **Disconnect** (closes its live sessions), and **Forget**
+  (removes the record and any saved denial). See
+  [Client approval](#client-approval).
 - **Recent activity**: the audit log below, newest first.
 - **Set up a client**: copyable configuration for Claude Desktop, Claude Code,
   Cursor, and VS Code, using the installed executable path. The app does not
@@ -187,27 +189,36 @@ settings export (it is an allowlist; do not add them) and are not replicated.
 
 ### Client approval
 
-The first connection from a client name the app hasn't seen asks the user in
-the app before any tool runs:
+Approval belongs to the live session, not the client name. Every new
+connection asks the user in the app before any tool runs, unless the
+session was already approved (there is no authenticated per-client
+identity to remember instead):
 
 1. The session finishes `initialize` normally, so clients with short
    startup timeouts don't give up. `tools/list` and `prompts/list` answer
    too, so the client can show what it would get.
 2. ThreeStrands raises its window and shows "**Claude Desktop** wants to use
    ThreeStrands", with the access level and visible accounts it would get.
-   The buttons are **Allow** and **Don't Allow**.
+   The buttons are **Allow** and **Don't Allow**. Concurrent tool calls
+   from the same session share one sheet; distinct sessions — including
+   two claiming the same name — each get their own.
 3. A tool call before the user decides waits for the decision, up to the
    approval limit in `mcp/policy.rs`. If time runs out, it returns a tool
-   error asking the user to approve the client in ThreeStrands.
-4. **Allow** records the client in `mcp_clients` and the waiting call
-   proceeds. **Don't Allow** records a denial: every call from that name is
-   refused until the user chooses **Forget** in Settings.
+   error asking the user to approve the connection in ThreeStrands.
+4. **Allow** approves only that live session and stores nothing by name:
+   the waiting call proceeds, later calls in the same session proceed,
+   and the next connection asks again. **Disconnect** ends the approval
+   with the session. **Don't Allow** additionally records a saved denial
+   for the claimed name: new sessions using that name are refused until
+   the user chooses **Forget** in Settings. A stored "allowed" answer
+   written by an older build grants no access.
 
 The client name comes from `clientInfo` and any program running as the user
-can claim any name, so this makes first use visible and gives the user a
-place to say no. It is not a security boundary, and the Settings help text
-says so. When `--launch` starts the app for a new client, the prompt is the
-first thing the user sees.
+can claim any name, so it is kept only for display, audit, and the optional
+saved denial. Approval makes each connection visible and gives the user a
+place to say no. It is not a security boundary against programs running as
+the user, and the Settings help text says so. When `--launch` starts the app
+for a new connection, the prompt is the first thing the user sees.
 
 ### Send approval
 

@@ -36,6 +36,8 @@ describe("McpApprovalSheet", () => {
     expect(dialog).toHaveTextContent("Read and Organize");
     expect(dialog).toHaveTextContent("you@example.com");
     expect(dialog).toHaveTextContent("Forget in Settings → Connected Assistants");
+    expect(dialog).toHaveTextContent("approves this connection only");
+    expect(dialog).toHaveTextContent("asked again the next time an assistant connects");
     outside.remove();
   });
 
