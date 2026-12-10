@@ -40,23 +40,20 @@ test("Today's columns fill the available height and clip the grid to the rounded
   expect(parseFloat(await schedule.evaluate((element) => getComputedStyle(element).borderBottomRightRadius))).toBeGreaterThan(0);
 });
 
-test("completes a starred suggestion through the task form, preserves the email, and reopens the work", async ({ page }) => {
+test("checks off a starred suggestion directly, preserves the email, and reopens the work", async ({ page }) => {
   const today = await openToday(page);
   const inbox = today.getByRole("region", { name: "Planning Inbox", exact: true });
   await inbox.getByRole("tab", { name: "Emails", exact: true }).click();
   const checkbox = inbox.getByRole("checkbox", { name: /^Mark .* Done$/ }).first();
-  const label = await checkbox.getAttribute("aria-label");
+  const label = (await checkbox.getAttribute("aria-label"))!;
+  // The row is named for the email's subject, which the completed task takes as its title.
+  const title = label.replace(/^Mark /, "").replace(/ Done$/, "");
   await checkbox.click();
-  let form = page.getByRole("dialog", { name: "Add Task", exact: true });
-  await expect(form).toBeVisible();
-  await form.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(today.getByRole("checkbox", { name: label! })).not.toBeChecked();
-  await today.getByRole("checkbox", { name: label! }).click();
-  form = page.getByRole("dialog", { name: "Add Task", exact: true });
-  await form.getByRole("textbox", { name: "Task", exact: true }).fill("Review the roadmap");
-  await form.getByRole("button", { name: "Add Task", exact: true }).click();
+  // Checking it off completes the work straight away, without the task form.
+  await expect(page.getByRole("dialog", { name: "Add Task", exact: true })).toHaveCount(0);
   const completed = today.getByRole("region", { name: "Done Today", exact: true });
-  await expect(completed.getByRole("checkbox", { name: "Mark Review the roadmap Not Done" })).toBeChecked();
+  await expect(completed.getByRole("checkbox", { name: `Mark ${title} Not Done` })).toBeChecked();
+  await expect(inbox.getByRole("checkbox", { name: label })).toHaveCount(0);
   const saved = await page.evaluate(async () => {
     const path = "/src/data/client.ts";
     const { mailClient } = await import(path);
@@ -64,14 +61,14 @@ test("completes a starred suggestion through the task form, preserves the email,
   });
   expect(saved.thread.starred).toBe(true);
   expect(saved.thread.archived).toBe(false);
-  expect(saved.tasks.find((task: { title: string }) => task.title === "Review the roadmap")).toMatchObject({ status: "completed", sourceMessageId: expect.any(String) });
+  expect(saved.tasks.find((task: { title: string }) => task.title === title)).toMatchObject({ status: "completed", sourceMessageId: expect.any(String) });
   await page.keyboard.press("1");
   await expect(today).toBeHidden();
   await page.getByRole("button", { name: "Today (0)", exact: true }).click();
-  await expect(completed.getByRole("checkbox", { name: "Mark Review the roadmap Not Done" })).toBeChecked();
-  await completed.getByRole("checkbox", { name: "Mark Review the roadmap Not Done" }).click();
+  await expect(completed.getByRole("checkbox", { name: `Mark ${title} Not Done` })).toBeChecked();
+  await completed.getByRole("checkbox", { name: `Mark ${title} Not Done` }).click();
   await inbox.getByRole("tab", { name: "Tasks", exact: true }).click();
-  await expect(inbox.getByRole("checkbox", { name: "Mark Review the roadmap Done" })).not.toBeChecked();
+  await expect(inbox.getByRole("checkbox", { name: `Mark ${title} Done` })).not.toBeChecked();
 });
 
 test("drags a Planning Inbox item onto the schedule to book a block at the dropped time", async ({ page }) => {

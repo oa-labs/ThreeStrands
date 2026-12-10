@@ -27,6 +27,9 @@ test("opens the Gmail IMAP switch from the account menu with mouse or keyboard",
 
   await actions.press("ArrowDown");
   await page.keyboard.press("End");
+  // Disconnect closes the menu, so End lands on it and the switch item is one step up.
+  await expect(page.getByRole("menuitem", { name: "Disconnect…", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
   await expect(switchItem).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog.getByLabel("App Password")).toBeFocused();
@@ -55,7 +58,7 @@ test("opens Signature Defaults and Sending Addresses from an IMAP account menu w
   await expect(settings.getByLabel("Reply-To (optional)")).toHaveCount(0);
 
   await actions.click();
-  await expect(page.getByRole("menuitem")).toHaveText(["Signature Defaults…", "Sending Addresses…"]);
+  await expect(page.getByRole("menuitem")).toHaveText(["Signature Defaults…", "Sending Addresses…", "Disconnect…"]);
   await page.getByRole("menuitem", { name: "Signature Defaults…", exact: true }).click();
   const signaturesDialog = page.getByRole("dialog", { name: "Default Signatures", exact: true });
   await expect(signaturesDialog).toBeVisible();
@@ -79,6 +82,8 @@ test("opens Signature Defaults and Sending Addresses from an IMAP account menu w
 
   await actions.press("ArrowDown");
   await page.keyboard.press("End");
+  await expect(page.getByRole("menuitem", { name: "Disconnect…", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
   await expect(page.getByRole("menuitem", { name: "Sending Addresses…", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(sendingDialog).toBeVisible();

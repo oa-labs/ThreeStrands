@@ -575,7 +575,8 @@ test("switches accounts from the keyboard and palette, and disconnecting one lea
   await expect(settings).toBeVisible();
   await settings.getByRole("button", { name: "Mail Accounts", exact: true }).click();
   const cardSecond = settings.locator("li", { hasText: "demo-2@example.com" });
-  await cardSecond.getByRole("button", { name: "Disconnect…" }).click();
+  await cardSecond.getByRole("button", { name: "More actions for demo-2@example.com" }).click();
+  await cardSecond.getByRole("menuitem", { name: "Disconnect…" }).click();
   await cardSecond.getByRole("button", { name: "Disconnect this device" }).click();
   await expect(settings.locator(".accounts-list > li")).toHaveCount(1);
   await page.keyboard.press("Escape");
