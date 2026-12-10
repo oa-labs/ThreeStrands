@@ -4604,6 +4604,8 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .notes-details > div { display: flex; align-items: baseline; gap: 0.3em; min-width: 0; }
 .notes-details > .notes-detail-trashed { flex-basis: 100%; justify-content: center; }
 .notes-details dt { color: var(--muted); font-size: var(--text-meta); }
+/* The dash is decoration; keeping it out of the text leaves the label as just "Updated" or "Trashed". */
+.notes-details > div:not(:first-child) > dt::before { content: "- "; content: "- " / ""; }
 .notes-details dd { min-width: 0; margin: 0; }
 .notes-workspace .workspace-context-rail > .context-status { padding-inline: calc(var(--context-row-inset) + var(--context-glyph-column)); }
 .new-note-modal { width: min(var(--dialog-w-sm), calc(100vw - var(--dialog-edge))); }
