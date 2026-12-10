@@ -28,6 +28,17 @@ pub(crate) fn builder() -> reqwest::ClientBuilder {
         .deflate(false)
 }
 
+/// Starts a client for URLs derived from outside content. Proxies may resolve
+/// the destination themselves and bypass the guarded resolver. Each caller
+/// must also validate the initial URL and every permitted redirect because
+/// IP literals bypass DNS.
+pub(crate) fn public_only_builder() -> reqwest::ClientBuilder {
+    builder()
+        .no_proxy()
+        .referer(false)
+        .dns_resolver(crate::net_safety::dns_resolver())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

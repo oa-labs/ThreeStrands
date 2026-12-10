@@ -1,9 +1,8 @@
 //! Shared SSRF defenses for outbound requests to URLs derived from
 //! untrusted content rather than URLs we control ourselves: one-click
-//! unsubscribe ([`crate::unsubscribe`]), the remote image proxy
-//! ([`crate::image_proxy`]), IMAP autodiscovery
-//! ([`crate::provider::imap::discovery`]), and agent research transport
-//! ([`crate::agents::transport`]).
+//! unsubscribe ([`crate::unsubscribe_service`]), the remote image proxy
+//! ([`crate::image_proxy`]), and IMAP autodiscovery
+//! ([`crate::provider::imap::discovery`]).
 //!
 //! A URL string can look like it points at a public host and still resolve
 //! (immediately, or on a later request via DNS rebinding) to a private or
