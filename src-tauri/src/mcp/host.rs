@@ -38,10 +38,16 @@ use crate::mcp::transport::{self, SessionStream};
 const SUN_PATH_LIMIT: usize = 104;
 /// Socket file name inside the data dir and the fallback dirs.
 const SOCKET_NAME: &str = "mcp.sock";
-/// Bound for one preamble line; longer lines are malformed.
+/// Bound for one preamble line; longer lines are malformed. Enforced
+/// while reading (see `read_preamble`), not after a whole line arrives.
 const MAX_PREAMBLE_BYTES: usize = 8 * 1024;
 /// How long the host waits for the preamble before closing the connection.
 const PREAMBLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the host waits for the MCP `initialize` handshake after a
+/// valid preamble before closing the connection. The helper pipes the
+/// client's bytes straight through, so a healthy client initializes
+/// immediately; this only bounds a peer that never does.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One-line helper preamble, sent before any MCP bytes. The host
 /// records it per session but never forwards it to `rmcp`.
@@ -387,6 +393,29 @@ fn ensure_parent_dir(socket_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// One live session's slot in the host's active-session count. Created
+/// at accept, dropped when the session task ends for any reason —
+/// normal completion, handshake failure, or abort from shutdown /
+/// disconnect — so the count the `MAX_CONCURRENT_SESSIONS` gate reads
+/// can never leak upward.
+struct ActiveSessionGuard {
+    active: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ActiveSessionGuard {
+    fn new(active: Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self { active }
+    }
+}
+
+impl Drop for ActiveSessionGuard {
+    fn drop(&mut self) {
+        self.active
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Live host handle. Dropping it (or calling `shutdown`) closes the
 /// listener and drops all sessions.
 pub struct McpHost {
@@ -491,9 +520,13 @@ impl McpHost {
                                     drop(stream);
                                     continue;
                                 }
-                                active_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                // The guard owns the count: its `Drop`
+                                // runs on normal completion and on abort
+                                // (shutdown / disconnect), so an aborted
+                                // session never leaks its slot.
+                                let active_guard =
+                                    ActiveSessionGuard::new(active_clone.clone());
                                 let sessions_task = sessions_clone.clone();
-                                let active_task = active_clone.clone();
                                 let base_task = base.clone();
                                 // We need a session id before the task runs so the
                                 // handle can be keyed by it for `disconnect_client`.
@@ -502,6 +535,7 @@ impl McpHost {
                                 let session_id = uuid::Uuid::new_v4().to_string();
                                 let session_id_task = session_id.clone();
                                 let handle = tokio::spawn(async move {
+                                    let _active_guard = active_guard;
                                     handle_connection_with_id(
                                         stream,
                                         base_task,
@@ -509,7 +543,6 @@ impl McpHost {
                                         session_id_task,
                                     )
                                     .await;
-                                    active_task.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                                 });
                                 // Track live sessions so shutdown and disconnect
                                 // can drop them (closing their sockets); finished
@@ -742,15 +775,46 @@ impl McpHostSlot {
 async fn read_preamble(
     reader: &mut tokio::io::BufReader<tokio::io::ReadHalf<SessionStream>>,
 ) -> Result<Preamble, ()> {
-    let mut buf = Vec::new();
+    // Accumulate at most MAX_PREAMBLE_BYTES while watching for the line
+    // ending, so a peer that never sends `\n` cannot grow the buffer
+    // without bound: the cap is enforced as bytes arrive, not after a
+    // whole line has been read. Bytes past the preamble stay in the
+    // reader for the MCP transport. One timeout bounds the whole read.
     let read = tokio::time::timeout(PREAMBLE_TIMEOUT, async {
-        reader.read_until(b'\n', &mut buf).await
+        let mut buf: Vec<u8> = Vec::new();
+        loop {
+            let available = reader.fill_buf().await.map_err(|_| ())?;
+            if available.is_empty() {
+                break; // EOF: parse whatever arrived (or refuse empty).
+            }
+            match available.iter().position(|byte| *byte == b'\n') {
+                Some(end) => {
+                    let take = end + 1;
+                    if buf.len() + take > MAX_PREAMBLE_BYTES {
+                        return Err(());
+                    }
+                    buf.extend_from_slice(&available[..take]);
+                    reader.consume(take);
+                    break;
+                }
+                None => {
+                    if buf.len() + available.len() > MAX_PREAMBLE_BYTES {
+                        return Err(());
+                    }
+                    let len = available.len();
+                    buf.extend_from_slice(available);
+                    reader.consume(len);
+                }
+            }
+        }
+        Ok::<Vec<u8>, ()>(buf)
     })
     .await;
-    let Ok(Ok(len)) = read else {
-        return Err(());
+    let mut buf = match read {
+        Ok(Ok(buf)) => buf,
+        _ => return Err(()),
     };
-    if len == 0 || len > MAX_PREAMBLE_BYTES {
+    if buf.is_empty() {
         return Err(());
     }
     if buf.last() == Some(&b'\n') {
@@ -804,12 +868,23 @@ async fn handle_connection_with_id(
     // reads from it verbatim.
     let transport = rmcp::transport::async_rw::AsyncRwTransport::new(reader, write_half);
     // `serve_server` performs the `initialize` handshake internally.
-    // A failure (including a client that never sends `initialize`)
-    // just ends the session.
-    let mut running = match rmcp::serve_server(server, transport).await {
-        Ok(r) => r,
-        Err(error) => {
+    // Bound it: a client that sends a valid preamble and then never
+    // sends `initialize` must not hold the session (and its slot in
+    // the active count) forever. On timeout the future is dropped,
+    // which drops the transport and closes the connection.
+    let mut running = match tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        rmcp::serve_server(server, transport),
+    )
+    .await
+    {
+        Ok(Ok(r)) => r,
+        Ok(Err(error)) => {
             log::debug!(target: "mcp", "session {session_id} ended during init: {error}");
+            return;
+        }
+        Err(_elapsed) => {
+            log::debug!(target: "mcp", "session {session_id} handshake timed out");
             return;
         }
     };
@@ -1413,6 +1488,136 @@ mod tests {
         }
         host.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn valid_preamble_json() -> String {
+        serde_json::json!({
+            "protocol_version": "2025-11-25",
+            "helper_exe": "/bin/test"
+        })
+        .to_string()
+    }
+
+    /// A valid preamble padded with trailing spaces to a total line
+    /// length (including the `\n`) of `total_len`.
+    fn padded_preamble(total_len: usize) -> String {
+        let json = valid_preamble_json();
+        let pad = total_len - 1 - json.len();
+        format!("{json}{}\n", " ".repeat(pad))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn preamble_at_the_byte_cap_is_admitted_and_over_it_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = temp_dir("host-preamble-cap");
+        let socket_path = dir.join(SOCKET_NAME);
+        let base = test_base(&dir);
+        base.settings.write().unwrap().enabled = true;
+        let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+        for (total_len, admitted) in [(MAX_PREAMBLE_BYTES, true), (MAX_PREAMBLE_BYTES + 1, false)] {
+            let mut stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+            stream
+                .write_all(padded_preamble(total_len).as_bytes())
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+            let mut buf = [0u8; 1];
+            let read =
+                tokio::time::timeout(Duration::from_millis(300), stream.read(&mut buf)).await;
+            if admitted {
+                assert!(
+                    read.is_err(),
+                    "a preamble of exactly {MAX_PREAMBLE_BYTES} bytes must be admitted"
+                );
+            } else {
+                assert!(
+                    matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+                    "a preamble over {MAX_PREAMBLE_BYTES} bytes must be refused"
+                );
+            }
+        }
+        host.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn oversize_preamble_without_newline_is_refused_while_reading() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = temp_dir("pre-oversize");
+        let socket_path = dir.join(SOCKET_NAME);
+        let base = test_base(&dir);
+        base.settings.write().unwrap().enabled = true;
+        let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+        let mut stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        // Over the cap with no newline at all, then hold the socket
+        // open: the cap must trip as bytes arrive, well before the
+        // preamble timeout would fire.
+        let _ = stream
+            .write_all(&vec![b'a'; MAX_PREAMBLE_BYTES + 4096])
+            .await;
+        let _ = stream.flush().await;
+        let mut buf = [0u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "an over-cap preamble with no newline must be refused while reading"
+        );
+        host.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn handshake_that_never_arrives_is_bounded() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = temp_dir("init-timeout");
+        let socket_path = dir.join(SOCKET_NAME);
+        let base = test_base(&dir);
+        base.settings.write().unwrap().enabled = true;
+        let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+        let mut stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        // Valid preamble, then silence: no `initialize` ever arrives.
+        stream
+            .write_all((valid_preamble_json() + "\n").as_bytes())
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        let mut buf = [0u8; 1];
+        let read = tokio::time::timeout(
+            HANDSHAKE_TIMEOUT + Duration::from_secs(5),
+            stream.read(&mut buf),
+        )
+        .await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "the host must close a session whose handshake never arrives"
+        );
+        host.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn aborted_session_releases_its_active_slot() {
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = active.clone();
+        let handle = tokio::spawn(async move {
+            let _guard = ActiveSessionGuard::new(counter);
+            std::future::pending::<()>().await;
+        });
+        let counted = tokio::time::timeout(Duration::from_secs(2), async {
+            while active.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(counted.is_ok(), "session task never took its slot");
+        assert_eq!(active.load(std::sync::atomic::Ordering::SeqCst), 1);
+        handle.abort();
+        let _ = handle.await;
+        assert_eq!(
+            active.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "an aborted session must release its active slot"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

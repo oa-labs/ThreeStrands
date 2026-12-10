@@ -58,6 +58,23 @@ const MAX_SESSION_TOKEN_CHARS: usize = 8192;
 /// Bounds how much of a provider's error message is surfaced, so a verbose
 /// server can't flood Settings or the transport's `last_error`.
 const MAX_ERROR_MESSAGE_CHARS: usize = 300;
+/// Largest `ListObjectsV2` page read into memory. A compliant page holds
+/// at most 1,000 keys (1,024 bytes each, URL-encoded in the XML), so 8 MiB
+/// is generous headroom that still bounds a hostile endpoint: the body is
+/// streamed against this cap before any XML is parsed.
+const MAX_LIST_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_S3_KEY_BYTES: usize = 1024;
+const MAX_CORPUS_LIST_KEY_BYTES: usize = 32 * 1024 * 1024;
+/// Largest `GetBucketVersioning` reply read. The real document is one
+/// status element; anything bigger is not a versioning answer.
+const MAX_VERSIONING_RESPONSE_BYTES: u64 = 64 * 1024;
+/// Bounds the aggregate work of [`S3Transport::list_all_corpus_keys`]: a
+/// server that always claims truncation must not keep the app fetching
+/// pages and accumulating keys forever. The page cap binds for trickle
+/// listings (one advancing key per page); the key cap binds first for
+/// full pages and keeps the accumulated list's memory bounded.
+const MAX_CORPUS_LIST_PAGES: usize = 1024;
+const MAX_CORPUS_LIST_KEYS: usize = 256 * 1024;
 
 // ================================ Configuration ==============================
 
@@ -590,6 +607,13 @@ impl S3Transport {
     }
 
     fn object_url(&self, key: &str) -> Result<url::Url, TransportError> {
+        // The URL builder normalizes dot segments. Reject them before
+        // signing a request, including keys returned by a listing.
+        if key.starts_with('/') || key.split('/').any(|segment| matches!(segment, "." | "..")) {
+            return Err(TransportError::Permanent(
+                "Invalid S3 object path".to_owned(),
+            ));
+        }
         self.bucket
             .object_url(key)
             .map_err(|_| TransportError::Permanent("Invalid S3 object path".to_owned()))
@@ -648,13 +672,45 @@ impl S3Transport {
         max_keys: usize,
     ) -> Result<(Vec<(String, u64)>, bool), TransportError> {
         let url = self.list_url(prefix, start_after, max_keys);
-        let response = self.send(reqwest::Method::GET, url, &[], None).await?;
+        let mut response = self.send(reqwest::Method::GET, url, &[], None).await?;
         if !response.status().is_success() {
             return Err(Self::error_from(response).await);
         }
-        let body = response.text().await.map_err(map_reqwest_error)?;
-        let parsed = listing::parse_response(&body)?;
+        // Stream the page against its cap before parsing: an unbounded
+        // `text()` would buffer a hostile endpoint's whole reply first.
+        let bytes = read_capped(&mut response, MAX_LIST_RESPONSE_BYTES, "object listing").await?;
+        let body = std::str::from_utf8(&bytes).map_err(|_| {
+            TransportError::Corruption(
+                "the storage server returned an unreadable object listing".to_owned(),
+            )
+        })?;
+        let parsed = listing::parse_response(body)?;
+        if parsed.contents.len() > max_keys {
+            return Err(TransportError::Corruption(
+                "the storage server returned more objects than requested in one listing page"
+                    .to_owned(),
+            ));
+        }
+        if parsed
+            .contents
+            .iter()
+            .any(|content| content.key.len() > MAX_S3_KEY_BYTES)
+        {
+            return Err(TransportError::Corruption(
+                "the storage server returned an oversized object key".to_owned(),
+            ));
+        }
         let truncated = parsed.next_continuation_token.is_some();
+        if truncated
+            && parsed
+                .contents
+                .last()
+                .is_none_or(|last| start_after.is_some_and(|start| last.key.as_str() <= start))
+        {
+            return Err(TransportError::Corruption(
+                "the storage server's object listing did not advance".to_owned(),
+            ));
+        }
         let keys = parsed
             .contents
             .into_iter()
@@ -664,22 +720,44 @@ impl S3Transport {
     }
 
     /// Every key (with its size) under this connector's corpus root.
+    ///
+    /// The paging loop is bounded aggregate work: each truncated page must
+    /// advance the resume key past the previous page's last key, and the
+    /// total pages and keys are capped. A server that repeats a page,
+    /// truncates an empty page, or fabricates advancing keys forever gets
+    /// a `Corruption` error instead of an endless fetch.
     async fn list_all_corpus_keys(&self) -> Result<Vec<(String, u64)>, TransportError> {
         let prefix = format!("{}/", self.root);
         let mut all = Vec::new();
-        let mut start_after: Option<String> = None;
-        loop {
+        let mut key_bytes = 0usize;
+        let mut start_after = None;
+        for _page in 0..MAX_CORPUS_LIST_PAGES {
             let (keys, truncated) = self
                 .list_page(&prefix, start_after.as_deref(), 1000)
                 .await?;
-            let last = keys.last().map(|(key, _)| key.clone());
-            all.extend(keys.into_iter().filter(|(key, _)| key.starts_with(&prefix)));
-            match (truncated, last) {
-                (true, Some(last)) => start_after = Some(last),
-                _ => break,
+            start_after = keys.last().map(|(key, _)| key.clone());
+            for (key, size) in keys.into_iter().filter(|(key, _)| key.starts_with(&prefix)) {
+                key_bytes += key.len();
+                if key_bytes > MAX_CORPUS_LIST_KEY_BYTES {
+                    return Err(TransportError::Corruption(
+                        "the storage server's listing exceeded the aggregate key size limit"
+                            .to_owned(),
+                    ));
+                }
+                all.push((key, size));
+            }
+            if all.len() > MAX_CORPUS_LIST_KEYS {
+                return Err(TransportError::Corruption(format!(
+                    "the storage server listed more than {MAX_CORPUS_LIST_KEYS} corpus objects"
+                )));
+            }
+            if !truncated {
+                return Ok(all);
             }
         }
-        Ok(all)
+        Err(TransportError::Corruption(format!(
+            "the storage server's object listing has more than {MAX_CORPUS_LIST_PAGES} pages"
+        )))
     }
 
     /// Removes every object under this connector's corpus root — "delete
@@ -706,12 +784,14 @@ impl S3Transport {
     /// Total bytes stored under this connector's corpus root, for the
     /// Settings storage estimate.
     pub async fn corpus_size_bytes(&self) -> Result<u64, TransportError> {
+        // Sizes come from the server's XML unchecked; saturate instead of
+        // overflowing (a panic in debug builds) on absurd values.
         Ok(self
             .list_all_corpus_keys()
             .await?
             .iter()
-            .map(|(_, size)| size)
-            .sum())
+            .map(|(_, size)| *size)
+            .fold(0u64, u64::saturating_add))
     }
 
     /// Checks what this key may do: list, then write, read back, and
@@ -776,12 +856,19 @@ impl S3Transport {
     async fn versioning_enabled(&self) -> Option<bool> {
         let mut url = self.bucket.base_url().clone();
         signing::set_query(&mut url, std::iter::once(("versioning", "")));
-        let response = self.send(reqwest::Method::GET, url, &[], None).await.ok()?;
+        let mut response = self.send(reqwest::Method::GET, url, &[], None).await.ok()?;
         if !response.status().is_success() {
             return None;
         }
-        let body = response.text().await.ok()?;
-        Some(xml_element(&body, "Status") == Some("Enabled"))
+        let bytes = read_capped(
+            &mut response,
+            MAX_VERSIONING_RESPONSE_BYTES,
+            "versioning response",
+        )
+        .await
+        .ok()?;
+        let body = std::str::from_utf8(&bytes).ok()?;
+        Some(xml_element(body, "Status") == Some("Enabled"))
     }
 }
 
@@ -1082,6 +1169,15 @@ mod config_tests {
     }
 
     #[test]
+    fn object_paths_refuse_keys_that_the_url_builder_would_normalize() {
+        let transport =
+            S3Transport::new("s3", &config("https://s3.example.com"), &credentials()).unwrap();
+        for key in ["/unrelated", "corpus/./example", "corpus/../unrelated"] {
+            assert!(transport.object_url(key).is_err());
+        }
+    }
+
+    #[test]
     fn object_key_parsing_rejects_anything_but_the_exact_shape() {
         let transport =
             S3Transport::new("s3", &config("https://s3.example.com"), &credentials()).unwrap();
@@ -1212,6 +1308,19 @@ pub(crate) mod fake_server {
         pub echo_request_in_errors: bool,
         /// `GetBucketVersioning` status element; `None` answers 403.
         pub versioning_status: Option<&'static str>,
+        /// The next listing answers with more bytes than the adapter's
+        /// list-page cap.
+        pub oversize_list_next: bool,
+        /// `GetBucketVersioning` answers with more bytes than its cap.
+        pub oversize_versioning: bool,
+        /// Every listing page is the same single key, still truncated.
+        pub stuck_list_page: bool,
+        /// Every listing page fabricates fresh advancing keys, truncated
+        /// forever.
+        pub infinite_list_pages: bool,
+        /// Listing returns one more key than `max-keys` asked for.
+        pub extra_list_keys: bool,
+        pub list_page_count: usize,
         pub requests: usize,
     }
 
@@ -1439,6 +1548,13 @@ pub(crate) mod fake_server {
         }
         let pairs = query_pairs(&uri);
         if query_one(&pairs, "versioning").is_some() {
+            if guard.faults.oversize_versioning {
+                return (
+                    StatusCode::OK,
+                    "a".repeat((super::MAX_VERSIONING_RESPONSE_BYTES + 1) as usize),
+                )
+                    .into_response();
+            }
             return match guard.faults.versioning_status {
                 Some(status) => (
                     StatusCode::OK,
@@ -1456,6 +1572,48 @@ pub(crate) mod fake_server {
         let max_keys: usize = query_one(&pairs, "max-keys")
             .and_then(|value| value.parse().ok())
             .unwrap_or(1000);
+        if guard.faults.oversize_list_next {
+            guard.faults.oversize_list_next = false;
+            return (
+                StatusCode::OK,
+                "a".repeat((super::MAX_LIST_RESPONSE_BYTES + 1) as usize),
+            )
+                .into_response();
+        }
+        let fault_page: Option<(Vec<String>, bool)> = if guard.faults.stuck_list_page {
+            Some((vec![format!("{prefix}stuck")], true))
+        } else if guard.faults.infinite_list_pages {
+            let page = guard.faults.list_page_count;
+            guard.faults.list_page_count += 1;
+            Some((
+                (0..1000)
+                    .map(|index| format!("{prefix}k{:08}", page * 1000 + index))
+                    .collect(),
+                true,
+            ))
+        } else if guard.faults.extra_list_keys {
+            Some((
+                (0..=max_keys)
+                    .map(|index| format!("{prefix}x{index:04}"))
+                    .collect(),
+                false,
+            ))
+        } else {
+            None
+        };
+        if let Some((keys, truncated)) = fault_page {
+            let mut xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"{S3_NS}\"><Name>{BUCKET}</Name><Prefix>{prefix}</Prefix><MaxKeys>{max_keys}</MaxKeys><IsTruncated>{truncated}</IsTruncated>");
+            for key in &keys {
+                xml.push_str(&format!(
+                    "<Contents><Key>{key}</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>&quot;etag&quot;</ETag><Size>1</Size><StorageClass>STANDARD</StorageClass></Contents>"
+                ));
+            }
+            if truncated {
+                xml.push_str("<NextContinuationToken>opaque-token</NextContinuationToken>");
+            }
+            xml.push_str("</ListBucketResult>");
+            return (StatusCode::OK, xml).into_response();
+        }
         let matching: Vec<(&String, &Vec<u8>)> = guard
             .objects
             .iter()
@@ -2040,6 +2198,57 @@ mod transport_tests {
             transport.health().await.unwrap(),
             TransportHealth::Unavailable(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn an_oversize_listing_page_is_refused_before_parsing() {
+        let server = FakeS3Server::spawn().await;
+        server.state().faults.oversize_list_next = true;
+        let error = open(&server, "s3", "").scan(None).await.unwrap_err();
+        assert!(matches!(error, TransportError::Corruption(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_listing_page_with_more_keys_than_requested_is_refused() {
+        let server = FakeS3Server::spawn().await;
+        server.state().faults.extra_list_keys = true;
+        let error = open(&server, "s3", "").scan(None).await.unwrap_err();
+        assert!(matches!(error, TransportError::Corruption(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_does_not_advance_is_refused_instead_of_looping() {
+        let server = FakeS3Server::spawn().await;
+        server.state().faults.stuck_list_page = true;
+        let error = open(&server, "s3", "")
+            .corpus_size_bytes()
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TransportError::Corruption(_)), "{error:?}");
+        // Two pages fetch at most: the repeat is detected on the second.
+        assert!(server.state().faults.requests <= 3);
+    }
+
+    #[tokio::test]
+    async fn an_infinite_listing_is_bounded_by_the_aggregate_key_cap() {
+        let server = FakeS3Server::spawn().await;
+        server.state().faults.infinite_list_pages = true;
+        let error = open(&server, "s3", "")
+            .corpus_size_bytes()
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TransportError::Corruption(_)), "{error:?}");
+        assert!(server.state().faults.list_page_count < MAX_CORPUS_LIST_PAGES);
+    }
+
+    #[tokio::test]
+    async fn an_oversize_versioning_reply_reads_as_unknown() {
+        let server = FakeS3Server::spawn().await;
+        server.state().faults.versioning_status = Some("Enabled");
+        server.state().faults.oversize_versioning = true;
+        let report = open(&server, "s3", "").probe().await;
+        assert!(report.can_list && report.can_write && report.can_read && report.can_delete);
+        assert_eq!(report.versioning_enabled, None);
     }
 
     #[tokio::test]

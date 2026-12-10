@@ -48,6 +48,10 @@ use crate::provider::imap::settings::SecurityMode;
 /// budget. Kept short: discovery is best-effort and must never stall setup.
 const DISCOVERY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCOVERY_REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+/// Largest autoconfig document read into memory. Real ISP autoconfig and
+/// ISPDB documents are a few KiB; 1 MiB is generous headroom that still
+/// bounds a hostile endpoint, streamed against the cap before parsing.
+const MAX_AUTOCONFIG_BYTES: u64 = 1024 * 1024;
 /// The Mozilla ISP database endpoint (HTTPS). Step 3 of the design's order.
 const MOZILLA_ISPDB_BASE: &str = "https://autoconfig.thunderbird.net/v1.1/";
 
@@ -155,12 +159,22 @@ async fn fetch_autoconfig(
     if !allowed_discovery_url(&url) {
         return None;
     }
-    let response = client.get(url).send().await.ok()?;
+    let mut response = client.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let body = response.text().await.ok()?;
-    parse_autoconfig(&body, email, source)
+    // Stream against the cap before parsing: an unbounded `text()` would
+    // buffer a hostile endpoint's whole reply first. Over the cap reads
+    // as "no usable config", like every other fetch failure here.
+    let bytes = crate::transport_limits::read_capped(
+        &mut response,
+        MAX_AUTOCONFIG_BYTES,
+        "autodiscovery response",
+    )
+    .await
+    .ok()?;
+    let body = std::str::from_utf8(&bytes).ok()?;
+    parse_autoconfig(body, email, source)
 }
 
 /// Parse the Thunderbird autoconfig XML schema into a [`DiscoveryResult`].
@@ -486,6 +500,78 @@ mod tests {
         </emailProvider></clientConfig>"#;
         // No TLS server survives, so there is nothing to propose.
         assert!(parse_autoconfig(xml, "x@example.com", "test").is_none());
+    }
+
+    /// A valid autoconfig document padded with an XML comment to exactly
+    /// `target_len` bytes.
+    fn padded_autoconfig(target_len: usize) -> String {
+        let base = format!("<!--{}-->{SAMPLE}", "");
+        assert!(target_len >= base.len());
+        format!("<!--{}-->{SAMPLE}", "a".repeat(target_len - base.len()))
+    }
+
+    /// Serves `body` once over HTTPS at a loopback address the test
+    /// client resolves `discovery.example.com` to, then runs the real
+    /// fetch path against it.
+    async fn fetch_served_autoconfig(body: String) -> Option<DiscoveryResult> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let cert = crate::test_util::self_signed("discovery.example.com");
+        let acceptor = cert.acceptor;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut tls) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                if tls.read_exact(&mut byte).await.is_err() {
+                    return;
+                }
+                request.push(byte[0]);
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = tls.write_all(head.as_bytes()).await;
+            let _ = tls.write_all(body.as_bytes()).await;
+            let _ = tls.shutdown().await;
+        });
+        let client = crate::http_client::builder()
+            .no_proxy()
+            .resolve("discovery.example.com", address)
+            .add_root_certificate(reqwest::Certificate::from_der(&cert.der).unwrap())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let url = format!(
+            "https://discovery.example.com:{}/mail/config-v1.1.xml",
+            address.port()
+        );
+        let result = fetch_autoconfig(&client, &url, "me@example.com", "test").await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+        result
+    }
+
+    #[tokio::test]
+    async fn autoconfig_at_the_response_cap_parses_and_over_it_is_refused() {
+        let cap = MAX_AUTOCONFIG_BYTES as usize;
+        let at_cap = fetch_served_autoconfig(padded_autoconfig(cap))
+            .await
+            .expect("a document at the cap must parse");
+        assert_eq!(at_cap.imap.host, "imap.example.com");
+        assert_eq!(at_cap.smtp.host, "smtp.example.com");
+        assert!(
+            fetch_served_autoconfig(padded_autoconfig(cap + 1))
+                .await
+                .is_none(),
+            "a document over the cap must be refused before parsing"
+        );
     }
 
     #[test]
