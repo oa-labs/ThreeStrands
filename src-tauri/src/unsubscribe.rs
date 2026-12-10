@@ -9,7 +9,7 @@ use reqwest::{header::CONTENT_TYPE, redirect::Policy};
 use url::Url;
 
 use crate::models::{UnsubscribeMethod, UnsubscribeResult, UnsubscribeTarget};
-use crate::net_safety::{self, is_disallowed_url_host};
+use crate::net_safety::is_disallowed_url_host;
 
 const ONE_CLICK_BODY: &str = "List-Unsubscribe=One-Click";
 
@@ -27,8 +27,7 @@ pub async fn execute(
 
 async fn execute_one_click(target: &UnsubscribeTarget) -> Result<UnsubscribeResult, String> {
     let url = validate_https_url(&target.url)?;
-    let client = crate::http_client::builder()
-        .dns_resolver(net_safety::dns_resolver())
+    let client = crate::http_client::public_only_builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(15))
         .build()

@@ -118,8 +118,7 @@ pub async fn discover(email: &str) -> Result<Option<DiscoveryResult>, String> {
 /// the client so redirects are checked too, and `https_only` closes off a
 /// plaintext downgrade.
 fn ssrf_safe_client() -> Result<reqwest::Client, String> {
-    crate::http_client::builder()
-        .dns_resolver(net_safety::dns_resolver())
+    crate::http_client::public_only_builder()
         .https_only(true)
         .redirect(discovery_redirect_policy())
         .connect_timeout(DISCOVERY_CONNECT_TIMEOUT)
