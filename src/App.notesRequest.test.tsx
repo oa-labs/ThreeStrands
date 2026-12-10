@@ -358,6 +358,42 @@ it("reviews follow-through from preparation with Undo, and hands a follow-up to 
   expect(await screen.findByRole("textbox", { name: "Subject" })).toHaveValue("Notes from the review");
 });
 
+it("opens a linked personal task by reading it by id", async () => {
+  localStorage.clear();
+  const task = await mailClient.createTask({
+    accountId: "demo@example.com", threadId: null, sourceMessageId: null, subjectSnapshot: null,
+    title: "Review the launch checklist", notes: null, kind: "action",
+  });
+  const href = noteReferenceHref({ version: 1, kind: "task", id: task.id });
+  const note = await mailClient.createNote("Task link source", `[Task](${href})`);
+  const getTask = vi.spyOn(mailClient, "getTask");
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Notes (4)" }));
+  fireEvent.click(await within(screen.getByRole("list", { name: "Notes" })).findByRole("button", { name: new RegExp(note.title) }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title));
+
+  lastEditorProps.current!.onOpenEntity!(href);
+  await waitFor(() => expect(getTask).toHaveBeenCalledWith(task.id));
+  expect(await screen.findByRole("region", { name: "Tasks" })).toBeInTheDocument();
+  await waitFor(() => expect(within(screen.getByRole("complementary", { name: "Task context" })).getByRole("textbox", { name: "Title" })).toHaveValue(task.title));
+});
+
+it("keeps the note open when a linked personal task is missing", async () => {
+  localStorage.clear();
+  const href = noteReferenceHref({ version: 1, kind: "task", id: "missing-task" });
+  const note = await mailClient.createNote("Missing task link", `[Task](${href})`);
+  vi.spyOn(mailClient, "getTask").mockResolvedValue(null);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Notes (4)" }));
+  fireEvent.click(await within(screen.getByRole("list", { name: "Notes" })).findByRole("button", { name: new RegExp(note.title) }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title));
+
+  lastEditorProps.current!.onOpenEntity!(href);
+  expect(await screen.findByText("Unavailable on this device")).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Tasks" })).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title);
+});
+
 it("prepares the meeting open in Calendar from its details and from the command palette", async () => {
   localStorage.clear();
   clearScheduleCache();

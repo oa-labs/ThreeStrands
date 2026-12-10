@@ -28,6 +28,14 @@ describe("native AI request payloads", () => {
     expect(sent("ai_generate_reply")).toEqual({ control: { requestId: expect.any(String), price: null }, context, instruction: "Decline", provider: "openai", model: "model", endpoint: null, reasoning: "default", profile });
   });
 
+  it("reads one task by id through the native command", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({ id: "task-1", title: "Send the contract" });
+    expect(await client.getTask("task-1")).toEqual({ id: "task-1", title: "Send the contract" });
+    expect(invoke).toHaveBeenLastCalledWith("get_task", { id: "task-1" });
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    expect(await client.getTask("missing-task")).toBeNull();
+  });
+
   it("scopes a mailbox refresh to its account while keeping global refresh available", async () => {
     await client.sync({ accountId: "work@example.com" });
     expect(invoke).toHaveBeenLastCalledWith("sync_account", { accountId: "work@example.com", catchUp: false });
