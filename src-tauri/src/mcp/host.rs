@@ -1516,7 +1516,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn oversize_preamble_without_newline_is_refused_while_reading() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let dir = temp_dir("host-preamble-no-newline");
+        let dir = temp_dir("pre-oversize");
         let socket_path = dir.join(SOCKET_NAME);
         let base = test_base(&dir);
         base.settings.write().unwrap().enabled = true;
@@ -1542,7 +1542,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn handshake_that_never_arrives_is_bounded() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let dir = temp_dir("host-handshake-timeout");
+        let dir = temp_dir("init-timeout");
         let socket_path = dir.join(SOCKET_NAME);
         let base = test_base(&dir);
         base.settings.write().unwrap().enabled = true;
