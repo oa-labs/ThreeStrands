@@ -238,6 +238,17 @@ describe("synced preferences data boundary", () => {
     expect(readMeetingSummaryInstructions()).toBe("Group open questions by owner.");
   });
 
+  it("strips unsupported controls from synced instructions and keeps valid line breaks", async () => {
+    saveMeetingSummaryInstructions("Old instructions.");
+    vi.mocked(invoke).mockResolvedValue({
+      meetingSummaryInstructions: "Lead\r\nwith\u0000decisions.\tTrack owners.",
+    });
+
+    await pullSyncedPreferences();
+
+    expect(readMeetingSummaryInstructions()).toBe("Lead\nwithdecisions.\tTrack owners.");
+  });
+
   it("applies an explicit remote reset and retains it after reloading the preference", async () => {
     saveMeetingSummaryInstructions("List decisions in order.");
     vi.mocked(invoke).mockResolvedValue({ meetingSummaryInstructions: USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS });

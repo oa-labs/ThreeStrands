@@ -315,19 +315,16 @@ pub fn build_recap_payload(request: &MeetingRecapRequest) -> Result<String, Stri
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let summary_instructions = request
-        .summary_instructions
-        .as_deref()
+    let summary_instructions = request.summary_instructions.as_deref();
+    if summary_instructions.is_some_and(|text| !policy::meeting_summary_instructions_valid(text)) {
+        return Err(format!(
+            "Summary instructions must be {} characters or fewer. Use ordinary text, line breaks, and tabs.",
+            policy::MAX_RECAP_INSTRUCTIONS_CHARS
+        ));
+    }
+    let summary_instructions = summary_instructions
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if let Some(instructions) = summary_instructions {
-        if instructions.chars().count() > policy::MAX_RECAP_INSTRUCTIONS_CHARS {
-            return Err(format!(
-                "Summary instructions must be {} characters or fewer.",
-                policy::MAX_RECAP_INSTRUCTIONS_CHARS
-            ));
-        }
-    }
     let own_names = unique_trimmed(&request.own_names);
     let own_emails = unique_trimmed(&request.own_addresses);
     let user_identity = if own_names.is_empty() && own_emails.is_empty() {
@@ -722,9 +719,16 @@ mod tests {
         assert!(MEETING_RECAP_SYSTEM_PROMPT.contains("userIdentity"));
         assert!(MEETING_RECAP_SYSTEM_PROMPT.contains("summaryInstructions"));
 
+        // The recap request uses the same validation as transfer and sync.
+        let control_instructions = MeetingRecapRequest {
+            summary_instructions: Some("\u{85}Lead with decisions.".into()),
+            ..ok_request
+        };
+        assert!(build_recap_payload(&control_instructions).is_err());
+
         let too_long_instructions = MeetingRecapRequest {
             summary_instructions: Some("a".repeat(policy::MAX_RECAP_INSTRUCTIONS_CHARS + 1)),
-            ..ok_request
+            ..control_instructions
         };
         assert!(build_recap_payload(&too_long_instructions).is_err());
 

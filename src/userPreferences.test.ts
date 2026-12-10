@@ -288,6 +288,28 @@ describe("exportable preferences", () => {
     expect(readExportablePreferences().meetingSummaryInstructions).toBe("");
   });
 
+  it("strips unsupported controls from stored instructions before export and keeps an explicit reset", async () => {
+    localStorage.setItem(
+      MEETING_SUMMARY_INSTRUCTIONS_KEY,
+      "Keep\n\tlines\r\nand\u0000stray\u007f\u0085controls",
+    );
+    resetMeetingSummaryInstructionsForTests();
+    vi.mocked(invoke).mockResolvedValueOnce("/tmp/threestrands-settings.dispatch-settings");
+
+    await exportSettings("correct horse battery staple");
+
+    expect(invoke).toHaveBeenCalledWith("export_settings", {
+      preferences: expect.objectContaining({
+        meetingSummaryInstructions: "Keep\n\tlines\nandstraycontrols",
+      }),
+      password: "correct horse battery staple",
+    });
+
+    localStorage.setItem(MEETING_SUMMARY_INSTRUCTIONS_KEY, "");
+    resetMeetingSummaryInstructionsForTests();
+    expect(readExportablePreferences().meetingSummaryInstructions).toBe("");
+  });
+
   it("keeps a custom provider and its endpoint through import and re-export", () => {
     // Settings sync and export read the provider back through readAiProvider,
     // so a custom selection must stay `custom` there; mapping it to anything

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use threestrands_sync_protocol::EntityType;
 
 use super::{serialization_error, Database, DbResult};
-use crate::recording::policy::MAX_RECAP_INSTRUCTIONS_CHARS;
+use crate::recording::policy::meeting_summary_instructions_valid;
 
 pub(super) const MEETING_SUMMARY_INSTRUCTIONS: &str = "meetingSummaryInstructions";
 
@@ -17,9 +17,7 @@ pub(super) const MEETING_SUMMARY_INSTRUCTIONS: &str = "meetingSummaryInstruction
 /// Only custom text and the explicit default marker carry a choice.
 pub(super) fn is_meeting_summary_choice(value: &Value) -> bool {
     match value {
-        Value::String(text) => {
-            !text.trim().is_empty() && text.chars().count() <= MAX_RECAP_INSTRUCTIONS_CHARS
-        }
+        Value::String(text) => !text.trim().is_empty() && meeting_summary_instructions_valid(text),
         Value::Object(marker) => {
             marker.len() == 1 && marker.get("useDefault") == Some(&Value::Bool(true))
         }
