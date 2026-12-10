@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentsWorkspace } from "./AgentsWorkspace";
 import type { Account, InboxAgentProposal, InboxAgentsSnapshot } from "./domain";
 import { InboxAssistantBanner } from "./InboxAssistantBanner";
-import type { InboxAgentsController } from "./useInboxAgents";
+import { mailClient } from "./data/client";
+import { useInboxAgents, type InboxAgentsController } from "./useInboxAgents";
 
 const ACCOUNTS: Account[] = [
   {
@@ -112,15 +113,17 @@ function controllerFor(snapshot: InboxAgentsSnapshot): InboxAgentsController {
   };
 }
 
-function setup(proposals: InboxAgentProposal[]) {
-  const controller = controllerFor(snapshotWith(proposals));
-  const handlers = {
+function workspaceHandlers() {
+  return {
     onOpenThread: vi.fn(),
     onArchiveProposal: vi.fn(),
     onArchiveBatch: vi.fn(),
     onSaveToNoteAndArchive: vi.fn(),
   };
-  render(
+}
+
+function workspace(controller: InboxAgentsController, handlers = workspaceHandlers()) {
+  return (
     <AgentsWorkspace
       controller={controller}
       accounts={ACCOUNTS}
@@ -135,13 +138,24 @@ function setup(proposals: InboxAgentProposal[]) {
       onReviewDraft={vi.fn()}
       onOpenAiSettings={vi.fn()}
       senderHygiene={{ splits: [], onUnsubscribe: vi.fn(), onMute: vi.fn(), onNewSplit: vi.fn(), onArchiveAll: vi.fn() }}
-    />,
+    />
   );
+}
+
+function setup(proposals: InboxAgentProposal[]) {
+  const controller = controllerFor(snapshotWith(proposals));
+  const handlers = workspaceHandlers();
+  render(workspace(controller, handlers));
   return { controller, ...handlers };
 }
 
+function ConnectedWorkspace() {
+  const controller = useInboxAgents(null);
+  return workspace(controller);
+}
+
 describe("Stale Reads Digest in the Agents workspace", () => {
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
   const items = [
     digestItem("d1", "Issue 41", 9),
@@ -205,11 +219,20 @@ describe("Stale Reads Digest in the Agents workspace", () => {
     expect(controller.resolveProposal).toHaveBeenCalledWith("d1", "dismissed");
   });
 
-  it("dismisses every item with Dismiss All", () => {
-    const { controller } = setup(items);
+  it("dismisses the whole digest through one user action and leaves other suggestions pending", async () => {
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(snapshotWith([OTHER, ...items]));
+    const resolve = vi.spyOn(mailClient, "resolveInboxAgentProposal").mockResolvedValue();
+
+    render(<ConnectedWorkspace />);
+    const queue = within(await screen.findByRole("listbox", { name: "Inbox suggestions" }));
+    fireEvent.click(queue.getByRole("option", { name: /Stale Reads Digest/ }));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss All" }));
-    expect(controller.resolveProposal).toHaveBeenCalledTimes(3);
-    for (const id of ["d1", "d2", "d3"]) expect(controller.resolveProposal).toHaveBeenCalledWith(id, "dismissed");
+
+    await waitFor(() => expect(resolve.mock.calls).toEqual([
+      ["d2", "dismissed"], ["d1", "dismissed"], ["d3", "dismissed"],
+    ]));
+    await waitFor(() => expect(queue.queryByRole("option", { name: /Stale Reads Digest/ })).not.toBeInTheDocument());
+    expect(screen.getByRole("option", { name: /Webinar already passed/ })).toBeInTheDocument();
   });
 
   it("treats the digest as one keyboard stop: e and x act on all items, o opens the first", () => {
@@ -228,7 +251,7 @@ describe("Stale Reads Digest in the Agents workspace", () => {
     fireEvent.keyDown(section, { key: "o" });
     expect(onOpenThread).toHaveBeenCalledWith("t-d2");
     fireEvent.keyDown(section, { key: "x" });
-    expect(controller.resolveProposal).toHaveBeenCalledTimes(3);
+    expect(controller.resolveProposals).toHaveBeenCalledExactlyOnceWith(["d2", "d1", "d3"], "dismissed");
   });
 });
 

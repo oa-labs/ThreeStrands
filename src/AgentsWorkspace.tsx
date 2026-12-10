@@ -142,7 +142,7 @@ export function AgentsWorkspace({
   const digestHandlers: DigestHandlers = {
     onArchiveAll: onArchiveBatch,
     onDismissAll: (items) => {
-      for (const item of items) void controller.resolveProposal(item.id, "dismissed");
+      void controller.resolveProposals(items.map((item) => item.id), "dismissed");
     },
     onDismiss: (item) => { void controller.resolveProposal(item.id, "dismissed"); },
     onSaveToNoteAndArchive,

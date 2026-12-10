@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { mailClient } from "./data/client";
@@ -10,7 +10,7 @@ describe("Inbox Assistants wiring", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-  it("keeps the suggestion pending during and after a failed archive, then retries with the saved note", async () => {
+  it("wires Save to Notes & Archive through the shared mail command", async () => {
     const start = "2026-11-01T00:00:00Z";
     const proposal: InboxAgentProposal = {
       id: "summary-proposal", agentId: "stale_reads", accountId: "reader@example.com",
@@ -30,27 +30,15 @@ describe("Inbox Assistants wiring", () => {
       id: "summary-note", title: "Trail Report Summary", body: "The bridge reopened.",
       dailyDate: null, createdAt: start, updatedAt: start, trashed: false, trashedAt: null,
     });
-    let rejectArchive!: (reason: Error) => void;
-    const pending = new Promise<void>((_resolve, reject) => { rejectArchive = reject; });
-    const archive = vi.spyOn(mailClient, "mutateThreads")
-      .mockReturnValueOnce(pending)
-      .mockResolvedValue(undefined);
+    const archive = vi.spyOn(mailClient, "mutateThreads").mockResolvedValue(undefined);
 
     render(<App />);
     await screen.findByRole("region", { name: "Inbox" });
     fireEvent.keyDown(window, { key: "7" });
     const save = await screen.findByRole("button", { name: /Save to Notes? & Archive/i });
     fireEvent.click(save);
-    await waitFor(() => expect(archive).toHaveBeenCalledOnce());
-    expect(accept).not.toHaveBeenCalled();
-
-    await act(async () => { rejectArchive(new Error("Archive failed")); });
-    expect(await screen.findByText("Saved summary to note, but the conversation could not be archived")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Open Note" })).toBeInTheDocument();
-    expect(accept).not.toHaveBeenCalled();
-
-    fireEvent.click(save);
     expect(await screen.findByText("Saved summary to note and archived")).toBeInTheDocument();
+    expect(archive).toHaveBeenCalledExactlyOnceWith([{ kind: "archive", threadId: proposal.threadId, value: true }]);
     expect(create).toHaveBeenCalledOnce();
     expect(accept).toHaveBeenCalledExactlyOnceWith(proposal.id, "accepted");
   });

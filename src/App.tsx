@@ -4,14 +4,14 @@ import { AddToNoteDialog, type AddToNoteSubmission } from "./AddToNoteDialog";
 import { conversationParticipants } from "./conversationParticipants";
 import { snapshotMessageSelection } from "./messageSelection";
 import type { MessageQuote } from "./selectedMessageQuote";
-import { notesChanged, prepareNoteMutation } from "./noteMutations";
+import { prepareNoteMutation } from "./noteMutations";
 import { MeetingNoteDialog } from "./MeetingNoteDialog";
 import { McpApprovalSheet } from "./McpApprovalSheet";
 import { useMcpApprovals } from "./useMcpApprovals";
 import { meetingDate, meetingEventReference, primaryMeetingNote } from "./meetingNoteEntry";
 import { preparationKey } from "./meetingPrep";
 import { MeetingPrepActions } from "./meetingPrepActions";
-import type { InboxAgentProposal, MeetingCommitment } from "./domain";
+import type { MeetingCommitment } from "./domain";
 import { parseAddress } from "./emailAddress";
 import type { MeetingEntry } from "./noteMeetings";
 import { dailyNoteName } from "./noteDates";
@@ -19,7 +19,7 @@ import type { ScheduleEvent, ThreadTask } from "./domain";
 import { markdownEntityLink, parseNoteReference, noteReferenceHref } from "./noteEntities";
 import { NoteBacklinks } from "./NoteEntityContext";
 import { useInboxAgents } from "./useInboxAgents";
-import { formatProposalNoteBody } from "./inboxAssistantCard";
+import { useInboxAssistantActions } from "./useInboxAssistantActions";
 import { InboxAssistantBanner } from "./InboxAssistantBanner";
 import type { Message, Thread } from "./domain";
 import { useSignatures } from "./useSignatures";
@@ -145,7 +145,6 @@ import { threadTextIndex } from "./threadTextIndex";
 import { bulkMessage, latestInbound, type TrustLink } from "./senderSignals";
 import { UnsubscribeConfirm } from "./UnsubscribeConfirm";
 import { SenderSplitDialog } from "./SenderSplitDialog";
-import type { SenderHygieneHandlers } from "./SenderHygieneActions";
 import { MuteSenderDialog } from "./MuteSenderDialog";
 import { useSenderRules } from "./useSenderRules";
 import { describeSenderRule } from "./MutedSendersSettings";
@@ -450,7 +449,7 @@ export function App() {
   };
   const inboxAgents = useInboxAgents(activeAccountId, settingsOpen);
   const mcpApprovals = useMcpApprovals();
-  const { resolveProposal: resolveInboxProposal, resolveProposals: resolveInboxProposals } = inboxAgents;
+  const { resolveProposal: resolveInboxProposal } = inboxAgents;
   const { openTaskThreadIds, taskRevision, setTaskRevision, refreshTaskIndicators } = useTaskIndicators(activeAccountId);
   const senderRuleCatalog = useSenderRules();
   // A linked send finishes its task natively once the message leaves.
@@ -1035,46 +1034,10 @@ export function App() {
     },
   }), [splitInboxCatalog.splitInboxes, senderRuleCatalog, canUnsubscribe, executeById, executeCommand, mutateIds, setNotice]);
 
-  const assistantArchiveInProgress = useRef(false);
-  // Keep the saved note available when the archive or proposal update needs a retry.
-  const savedAssistantNotes = useRef(new Map<string, string>());
-  const archiveAssistantProposals = useCallback(async (
-    proposals: InboxAgentProposal[],
-    { threadIds = proposals.map((p) => p.threadId), summary }: {
-      threadIds?: string[];
-      summary?: InboxAgentProposal;
-    } = {},
-  ) => {
-    if (proposals.length === 0 || assistantArchiveInProgress.current) return;
-    assistantArchiveInProgress.current = true;
-    let noteId: string | undefined;
-    try {
-      if (summary) {
-        noteId = savedAssistantNotes.current.get(summary.id);
-        if (!noteId) {
-          let base = (summary.payload.noteTitle || summary.threadSubject || "Email summary")
-            .replace(/[[\]|]/g, " ")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 100);
-          if (!base || /^\d{4}-\d{2}-\d{2}$/.test(base)) base = `Summary - ${base || "Email"}`;
-          let title = base;
-          let copy = 1;
-          while (await mailClient.findNoteByTitle(title)) title = `${base} (${++copy})`;
-          const link = markdownEntityLink(summary.threadSubject || "Source conversation", {
-            version: 1,
-            kind: "conversation",
-            id: summary.threadId,
-            account: summary.accountId,
-          });
-          const note = await mailClient.createNote(title, `${formatProposalNoteBody(summary)}\n\nSource: ${link}\n`);
-          noteId = note.id;
-          savedAssistantNotes.current.set(summary.id, noteId);
-          void notesChanged(noteId).catch(logBackgroundFailure("Saved summary note refresh"));
-        }
-      }
-
-      const ids = [...new Set(threadIds)];
+  const assistantActions = useInboxAssistantActions({
+    resolveProposal: resolveInboxProposal,
+    resolveProposals: inboxAgents.resolveProposals,
+    archiveThreads: async (ids) => {
       const result = await executeCommand({
         id: "agents.archiveProposals",
         title: "Archive",
@@ -1084,120 +1047,35 @@ export function App() {
         run: () => mutateIds(ids, { kind: "archive", value: true }, { includeUnloaded: true }),
         undo: undoResult,
       });
-      const archived = ids.length > 0 && result?.succeededIds.length === ids.length;
-      const accepted = archived && await resolveInboxProposals(
-        [...new Set(proposals.map((p) => p.id))], "accepted",
-      );
-      if (accepted) proposals.forEach((p) => savedAssistantNotes.current.delete(p.id));
-
-      const savedId = noteId;
-      if (savedId) {
-        setNotice({
-          message: accepted ? "Saved summary to note and archived"
-            : archived ? "Saved summary and archived, but the suggestion could not be updated"
-              : "Saved summary to note, but the conversation could not be archived",
-          action: { label: "Open Note", run: () => openNote(savedId) },
-        });
-      } else if (archived && !accepted) {
-        setNotice({ message: "Archived, but suggestions could not be updated" });
-      }
-    } catch (reason) {
-      setNotice({ message: errorMessage(reason) });
-    } finally {
-      assistantArchiveInProgress.current = false;
-    }
-  }, [executeCommand, resolveInboxProposals, mutateIds, openNote, setNotice]);
-
-  const senderHygiene = useMemo<SenderHygieneHandlers>(() => {
-    const targetOf = (p: InboxAgentProposal): SenderTarget => {
-      const email = p.payload.senderEmail ?? "";
-      return { accountId: p.accountId, email, name: p.payload.senderName ?? email };
-    };
-    return {
-      splits: splitInboxCatalog.splitInboxes,
-      onUnsubscribe: (p) => {
-        if (!p.payload.messageId) return;
-        setUnsubscribeProposalId(p.id);
-        setUnsubscribeMessageId(p.payload.messageId);
-        jumpToThread(p.threadId);
-      },
-      onMute: (p) => setMuteTarget({ target: targetOf(p), inboxThreadIds: p.payload.inboxThreadIds ?? [p.threadId], proposalId: p.id }),
-      onNewSplit: (p) => { setSplitProposalId(p.id); setSplitTarget(targetOf(p)); },
-      onArchiveAll: (p) => {
-        void archiveAssistantProposals([p], { threadIds: p.payload.inboxThreadIds ?? [p.threadId] });
-      },
-    };
-  }, [splitInboxCatalog.splitInboxes, jumpToThread, archiveAssistantProposals]);
-
-  const saveProposalToNoteAndArchive = (proposal: InboxAgentProposal) => {
-    void archiveAssistantProposals([proposal], { summary: proposal });
-  };
-
-  const createTaskFromProposal = useCallback(async (proposal: InboxAgentProposal) => {
-    try {
-      const thread = await mailClient.getThread(proposal.threadId);
-      setTaskEditor({
-        kind: "new",
-        thread,
-        initial: {
-          title:
-            proposal.kind === "archive_with_summary"
-              ? (proposal.headline || proposal.threadSubject)
-              : (proposal.threadSubject || proposal.headline),
-          notes: formatProposalNoteBody(proposal),
-        },
-        onSaved: () => {
-          void inboxAgents.resolveProposal(
-            proposal.id,
-            proposal.kind === "archive_with_summary" ? "accepted" : "dismissed",
-          );
-        },
-      });
-    } catch (reason) {
-      setNotice({ message: errorMessage(reason) });
-    }
-  }, [inboxAgents, setNotice, setTaskEditor]);
-
-  const openAssistantTask = useCallback((id: string) => {
-    void mailClient.getTask(id).then(task => {
-      if (!task) { setNotice({ message: "The personal task is no longer available" }); return; }
-      setRightWorkspace("tasks"); setTaskEditor({ kind: "edit", task });
-    }).catch(reason => setNotice({ message: errorMessage(reason) }));
-  }, [setNotice, setRightWorkspace, setTaskEditor]);
-  const reopenAssistantTask = useCallback(async (proposal: InboxAgentProposal, taskId: string) => {
-    try {
-      await mailClient.setTaskStatus(taskId, "open", "user");
+      return result?.succeededIds;
+    },
+    openNote,
+    openTaskEditor: (editor) => {
+      if (editor.kind === "edit") setRightWorkspace("tasks");
+      setTaskEditor(editor);
+    },
+    tasksChanged: () => {
       setTaskRevision((current) => current + 1);
-      await refreshTaskIndicators();
-      await inboxAgents.resolveProposal(proposal.id, "dismissed");
-      setNotice({
-        message: "Task reopened",
-        action: { label: "Open Task", run: () => openAssistantTask(taskId) },
-      });
-    } catch (reason) {
-      setNotice({ message: errorMessage(reason) });
-    }
-  }, [inboxAgents, openAssistantTask, refreshTaskIndicators, setNotice, setTaskRevision]);
-
-  const reviewProposalDraft = useCallback(async (proposal: InboxAgentProposal, draftText: string) => {
-    try {
-      let messageId = proposal.payload.messageId;
-      if (!messageId) {
-        const detail = await mailClient.getThread(proposal.threadId);
-        messageId = detail.messages.at(-1)?.id;
-      }
-      if (!messageId) {
-        setNotice({ message: "That conversation is no longer available" });
-        return;
-      }
-      if (await correspondence.replyFromOutside(messageId, proposal.accountId, undefined, undefined, undefined, draftText)) {
-        setRightWorkspace(null);
-        await inboxAgents.resolveProposal(proposal.id, "accepted");
-      }
-    } catch (reason) {
-      setNotice({ message: errorMessage(reason) });
-    }
-  }, [correspondence, inboxAgents, setNotice, setRightWorkspace]);
+      return refreshTaskIndicators();
+    },
+    openReplyDraft: async (messageId, accountId, draftText) => {
+      const opened = await correspondence.replyFromOutside(messageId, accountId, undefined, undefined, undefined, draftText);
+      if (opened) setRightWorkspace(null);
+      return Boolean(opened);
+    },
+    setNotice,
+    splits: splitInboxCatalog.splitInboxes,
+    openThread: jumpToThread,
+    openUnsubscribe: (messageId, proposalId) => {
+      setUnsubscribeProposalId(proposalId);
+      setUnsubscribeMessageId(messageId);
+    },
+    openMute: (target, inboxThreadIds, proposalId) => setMuteTarget({ target, inboxThreadIds, proposalId }),
+    openSplit: (target, proposalId) => {
+      setSplitProposalId(proposalId);
+      setSplitTarget(target);
+    },
+  });
 
   // Files lists nothing from spam, so the list re-reads after the change and after Undo.
   const markFileSourceSpam = useCallback((threadId: string) => executeCommand({
@@ -2255,15 +2133,15 @@ export function App() {
             <InboxAssistantBanner
               proposals={inboxAgents.proposalsForThread(visibleDetail.thread.id)}
               busy={inboxAgents.busy}
-              onArchive={(p) => { void archiveAssistantProposals([p]); }}
-              onSaveToNoteAndArchive={(p) => { void saveProposalToNoteAndArchive(p); }}
-              onCreateTask={(p) => { void createTaskFromProposal(p); }}
-              onReopenTask={(p, taskId) => { void reopenAssistantTask(p, taskId); }}
-              onReviewDraft={(p, text) => { void reviewProposalDraft(p, text); }}
+              onArchive={assistantActions.archiveProposal}
+              onSaveToNoteAndArchive={assistantActions.saveProposalToNoteAndArchive}
+              onCreateTask={assistantActions.createTaskFromProposal}
+              onReopenTask={assistantActions.reopenAssistantTask}
+              onReviewDraft={assistantActions.reviewProposalDraft}
               onOpenEvidenceThread={jumpToThread}
-              onOpenEvidenceTask={openAssistantTask}
+              onOpenEvidenceTask={assistantActions.openAssistantTask}
               onDismiss={(p) => { void inboxAgents.resolveProposal(p.id, "dismissed"); }}
-              senderHygiene={senderHygiene}
+              senderHygiene={assistantActions.senderHygiene}
             />
           ) : null}
           assist={visibleDetail && (aiProviderChosen || !gettingStartedInlineInContext) ? (
@@ -2461,7 +2339,27 @@ export function App() {
         onEventCreated={() => void refreshCalendarOptions().catch(logBackgroundFailure("Calendar listing"))}
         onOpenContact={contactCardActions.onOpenContact}
       /></Suspense></ErrorBoundary> : null}
-      {rightWorkspace === "agents" ? <ErrorBoundary area="Agents" variant="side"><Suspense fallback={<p role="status">Loading Inbox Assistants…</p>}><AgentsWorkspace controller={inboxAgents} accounts={accounts} accountId={activeAccountId} onOpenThread={jumpToThread} onOpenTask={openAssistantTask} onArchiveProposal={(p) => { void archiveAssistantProposals([p]); }} onArchiveBatch={(ps) => { void archiveAssistantProposals(ps); }} onSaveToNoteAndArchive={(p) => { void saveProposalToNoteAndArchive(p); }} onCreateTask={(p) => { void createTaskFromProposal(p); }} onReopenTask={(p, taskId) => { void reopenAssistantTask(p, taskId); }} onReviewDraft={(p, text) => { void reviewProposalDraft(p, text); }} onOpenAiSettings={() => openSettingsAt("ai")} senderHygiene={senderHygiene} /></Suspense></ErrorBoundary> : null}
+      {rightWorkspace === "agents" ? (
+        <ErrorBoundary area="Agents" variant="side">
+          <Suspense fallback={<p role="status">Loading Inbox Assistants…</p>}>
+            <AgentsWorkspace
+              controller={inboxAgents}
+              accounts={accounts}
+              accountId={activeAccountId}
+              onOpenThread={jumpToThread}
+              onOpenTask={assistantActions.openAssistantTask}
+              onArchiveProposal={assistantActions.archiveProposal}
+              onArchiveBatch={assistantActions.archiveProposals}
+              onSaveToNoteAndArchive={assistantActions.saveProposalToNoteAndArchive}
+              onCreateTask={assistantActions.createTaskFromProposal}
+              onReopenTask={assistantActions.reopenAssistantTask}
+              onReviewDraft={assistantActions.reviewProposalDraft}
+              onOpenAiSettings={() => openSettingsAt("ai")}
+              senderHygiene={assistantActions.senderHygiene}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
       {rightWorkspace === "notes" ? <ErrorBoundary area="Notes" variant="side"><Suspense fallback={null}><NotesWorkspace request={notesRequest} onRequestConsumed={consumeNotesRequest} refreshKey={syncStatus?.lastSuccessfulSync ?? ""} onOpenContact={contactCardActions.onOpenContact} onOpenEntity={openEntityReference} onReturn={notesReturnMail ? () => { setRightWorkspace(null); setNotesReturnMail(false); } : undefined}
         onOpenPublishingSettings={() => openSettingsAt("notes")} noteFormattingAi={aiDraftAvailable}
         meetingPreparation={notePreparation} onMeetingPreparationChange={setNotePreparation} onPreparationVisibilityChange={setNotePreparationVisible}
