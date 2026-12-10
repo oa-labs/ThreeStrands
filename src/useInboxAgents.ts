@@ -147,7 +147,9 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
       mutate(async () => {
         for (const id of ids) {
           await mailClient.resolveInboxAgentProposal(id, state);
-          setSnapshot((curr) => ({ ...curr, proposals: curr.proposals.filter((p) => p.id !== id) }));
+          if (alive.current) {
+            setSnapshot((curr) => ({ ...curr, proposals: curr.proposals.filter((p) => p.id !== id) }));
+          }
         }
       }),
     [mutate],
