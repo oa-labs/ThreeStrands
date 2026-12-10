@@ -63,6 +63,8 @@ const MAX_ERROR_MESSAGE_CHARS: usize = 300;
 /// is generous headroom that still bounds a hostile endpoint: the body is
 /// streamed against this cap before any XML is parsed.
 const MAX_LIST_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_S3_KEY_BYTES: usize = 1024;
+const MAX_CORPUS_LIST_KEY_BYTES: usize = 32 * 1024 * 1024;
 /// Largest `GetBucketVersioning` reply read. The real document is one
 /// status element; anything bigger is not a versioning answer.
 const MAX_VERSIONING_RESPONSE_BYTES: u64 = 64 * 1024;
@@ -605,6 +607,13 @@ impl S3Transport {
     }
 
     fn object_url(&self, key: &str) -> Result<url::Url, TransportError> {
+        // The URL builder normalizes dot segments. Reject them before
+        // signing a request, including keys returned by a listing.
+        if key.starts_with('/') || key.split('/').any(|segment| matches!(segment, "." | "..")) {
+            return Err(TransportError::Permanent(
+                "Invalid S3 object path".to_owned(),
+            ));
+        }
         self.bucket
             .object_url(key)
             .map_err(|_| TransportError::Permanent("Invalid S3 object path".to_owned()))
@@ -682,7 +691,26 @@ impl S3Transport {
                     .to_owned(),
             ));
         }
+        if parsed
+            .contents
+            .iter()
+            .any(|content| content.key.len() > MAX_S3_KEY_BYTES)
+        {
+            return Err(TransportError::Corruption(
+                "the storage server returned an oversized object key".to_owned(),
+            ));
+        }
         let truncated = parsed.next_continuation_token.is_some();
+        if truncated
+            && parsed
+                .contents
+                .last()
+                .is_none_or(|last| start_after.is_some_and(|start| last.key.as_str() <= start))
+        {
+            return Err(TransportError::Corruption(
+                "the storage server's object listing did not advance".to_owned(),
+            ));
+        }
         let keys = parsed
             .contents
             .into_iter()
@@ -701,13 +729,23 @@ impl S3Transport {
     async fn list_all_corpus_keys(&self) -> Result<Vec<(String, u64)>, TransportError> {
         let prefix = format!("{}/", self.root);
         let mut all = Vec::new();
-        let mut start_after: Option<String> = None;
+        let mut key_bytes = 0usize;
+        let mut start_after = None;
         for _page in 0..MAX_CORPUS_LIST_PAGES {
             let (keys, truncated) = self
                 .list_page(&prefix, start_after.as_deref(), 1000)
                 .await?;
-            let last = keys.last().map(|(key, _)| key.clone());
-            all.extend(keys.into_iter().filter(|(key, _)| key.starts_with(&prefix)));
+            start_after = keys.last().map(|(key, _)| key.clone());
+            for (key, size) in keys.into_iter().filter(|(key, _)| key.starts_with(&prefix)) {
+                key_bytes += key.len();
+                if key_bytes > MAX_CORPUS_LIST_KEY_BYTES {
+                    return Err(TransportError::Corruption(
+                        "the storage server's listing exceeded the aggregate key size limit"
+                            .to_owned(),
+                    ));
+                }
+                all.push((key, size));
+            }
             if all.len() > MAX_CORPUS_LIST_KEYS {
                 return Err(TransportError::Corruption(format!(
                     "the storage server listed more than {MAX_CORPUS_LIST_KEYS} corpus objects"
@@ -715,19 +753,6 @@ impl S3Transport {
             }
             if !truncated {
                 return Ok(all);
-            }
-            match (last, &start_after) {
-                (Some(last), Some(previous)) if last.as_str() <= previous.as_str() => {
-                    return Err(TransportError::Corruption(
-                        "the storage server's object listing did not advance".to_owned(),
-                    ));
-                }
-                (Some(last), _) => start_after = Some(last),
-                (None, _) => {
-                    return Err(TransportError::Corruption(
-                        "the storage server's object listing did not advance".to_owned(),
-                    ));
-                }
             }
         }
         Err(TransportError::Corruption(format!(
@@ -1141,6 +1166,15 @@ mod config_tests {
             .object_key(&cid)
             .unwrap()
             .starts_with("threestrands-sync/objects/"));
+    }
+
+    #[test]
+    fn object_paths_refuse_keys_that_the_url_builder_would_normalize() {
+        let transport =
+            S3Transport::new("s3", &config("https://s3.example.com"), &credentials()).unwrap();
+        for key in ["/unrelated", "corpus/./example", "corpus/../unrelated"] {
+            assert!(transport.object_url(key).is_err());
+        }
     }
 
     #[test]
