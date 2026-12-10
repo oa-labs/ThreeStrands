@@ -36,7 +36,7 @@ fn attachment_metadata_sets_thread_flag_and_round_trips_on_message() {
 }
 
 #[test]
-fn unsubscribe_metadata_is_exposed_and_attempts_are_recorded() {
+fn legacy_unsubscribe_metadata_only_exposes_manual_options_and_records_attempts() {
     let database = database();
     let mut normalized = message(
         "newsletter-message",
@@ -56,12 +56,15 @@ fn unsubscribe_metadata_is_exposed_and_attempts_are_recorded() {
 
     let detail = database.get_thread("work@example.com:newsletter").unwrap();
     let info = detail.messages[0].unsubscribe.as_ref().unwrap();
-    assert_eq!(info.methods.len(), 3);
+    assert!(matches!(
+        info.methods.as_slice(),
+        [UnsubscribeMethod::Mailto, UnsubscribeMethod::Web]
+    ));
     assert_eq!(info.list_id.as_deref(), Some("news.example"));
 
     let target = database.begin_unsubscribe("newsletter-message").unwrap();
-    assert!(matches!(target.method, UnsubscribeMethod::OneClick));
-    assert_eq!(target.url, "https://lists.example/one-click");
+    assert!(matches!(target.method, UnsubscribeMethod::Mailto));
+    assert_eq!(target.url, "mailto:list@example.com?subject=unsubscribe");
     let pending: String = database
         .connection()
         .unwrap()
@@ -74,7 +77,7 @@ fn unsubscribe_metadata_is_exposed_and_attempts_are_recorded() {
     assert_eq!(pending, "pending");
 
     database
-        .finish_unsubscribe(&target.request_id, "succeeded", Some(204), None)
+        .finish_unsubscribe(&target.request_id, "opened", None, None)
         .unwrap();
     let completed: (String, Option<i64>) = database
         .connection()
@@ -85,7 +88,7 @@ fn unsubscribe_metadata_is_exposed_and_attempts_are_recorded() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(completed, ("succeeded".into(), Some(204)));
+    assert_eq!(completed, ("opened".into(), None));
 }
 
 #[test]

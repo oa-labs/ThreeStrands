@@ -56,12 +56,10 @@ impl Database {
                 .and_then(|value| {
                     serde_json::from_str::<UnsubscribeMetadata>(&value).map_err(serialization_error)
                 })?;
-            let (method, url) = if let Some(url) = metadata.one_click_url {
-                (UnsubscribeMethod::OneClick, url)
-            } else if let Some(url) = metadata.mailto_url {
-                (UnsubscribeMethod::Mailto, url)
-            } else if let Some(url) = metadata.web_url {
-                (UnsubscribeMethod::Web, url)
+            let (method, url) = if let Some(url) = metadata.mailto_url.as_deref() {
+                (UnsubscribeMethod::Mailto, url.to_string())
+            } else if let Some(url) = metadata.manual_web_url() {
+                (UnsubscribeMethod::Web, url.to_string())
             } else {
                 return Err(DatabaseError::invalid(
                     "This message has no usable unsubscribe option",

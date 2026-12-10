@@ -35,18 +35,16 @@ pub struct MessageTrust {
     pub reply_to: Option<String>,
 }
 
-/// Reads the trust signals from a stored provider payload. Only the topmost
-/// `Authentication-Results` header counts: it is the one the user's own
-/// receiving server added last, while lower copies arrived with the message
-/// and could have been written by anyone along the way.
+/// Reads sender and reply information from a stored provider payload. The
+/// Gmail and IMAP inputs carry raw message headers without authenticated
+/// provenance for individual results. Only a provider-attested result may
+/// populate `authentication`.
 pub fn message_trust(message: &RawMessage) -> MessageTrust {
     let payload = &message.payload;
     let from_domain = header(payload, "From")
         .map(address_of)
         .map(|address| domain_of(&address))
         .unwrap_or_default();
-    let authentication =
-        header(payload, "Authentication-Results").and_then(authentication_verdicts);
     let reply_to = header(payload, "Reply-To")
         .map(address_of)
         .filter(|address| address.contains('@'))
@@ -55,13 +53,14 @@ pub fn message_trust(message: &RawMessage) -> MessageTrust {
         });
     MessageTrust {
         from_domain,
-        authentication,
+        authentication: None,
         reply_to,
     }
 }
 
 /// Parses one `Authentication-Results` value. Returns None when it reports
 /// no SPF, DKIM, or DMARC result, such as the bare `authserv-id; none`.
+/// Parsing does not establish who wrote the header.
 pub fn authentication_verdicts(value: &str) -> Option<AuthenticationVerdicts> {
     let mut segments = split_results(value).into_iter();
     // The first segment names the server that did the checking.
@@ -346,8 +345,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_topmost_results_header_counts() {
-        // A lower copy travelled with the message and is not trusted.
+    fn raw_results_do_not_authenticate_the_sender() {
+        // Position does not establish where either result came from.
         let trust = message_trust(&raw(&[
             (
                 "Authentication-Results",
@@ -359,7 +358,7 @@ mod tests {
             ),
             ("From", "Bank <alerts@bank.example>"),
         ]));
-        assert_eq!(trust.authentication.unwrap().dmarc.as_deref(), Some("fail"));
+        assert!(trust.authentication.is_none());
         assert_eq!(trust.from_domain, "bank.example");
     }
 
