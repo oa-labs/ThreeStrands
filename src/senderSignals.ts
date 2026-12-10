@@ -314,7 +314,7 @@ function authenticationFinding(trust: MessageTrust): TrustFinding {
   const verdicts = trust.authentication;
   const base = { key: "authentication", kind: "authentication" as const };
   if (!verdicts) {
-    return { ...base, tone: "info", title: "No sender checks", detail: "Your mail server reported no SPF, DKIM, or DMARC result" };
+    return { ...base, tone: "info", title: "No sender checks", detail: "Verified SPF, DKIM, or DMARC results are unavailable for this message" };
   }
   const passed = (["dmarc", "dkim", "spf"] as const).filter((method) => verdicts[method] === "pass").map((method) => METHOD_NAMES[method]);
   if (verdicts.dmarc === "pass") {

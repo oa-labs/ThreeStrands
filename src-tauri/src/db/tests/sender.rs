@@ -167,7 +167,7 @@ fn sender_history_of_an_unknown_or_malformed_address_is_empty() {
 }
 
 #[test]
-fn message_trust_reads_the_stored_headers_and_is_absent_without_them() {
+fn message_trust_reports_sender_details_but_does_not_attest_stored_headers() {
     let database = database();
     let raw = RawMessage {
         id: "signed".into(),
@@ -205,10 +205,7 @@ fn message_trust_reads_the_stored_headers_and_is_absent_without_them() {
 
     let trust = database.message_trust("signed").unwrap().unwrap();
     assert_eq!(trust.from_domain, "launch.example");
-    let verdicts = trust.authentication.unwrap();
-    assert_eq!(verdicts.dmarc.as_deref(), Some("pass"));
-    assert_eq!(verdicts.dkim_domains, vec!["launch.example".to_string()]);
-    assert_eq!(verdicts.spf_domains, vec!["launch.example".to_string()]);
+    assert!(trust.authentication.is_none());
     assert_eq!(trust.reply_to.as_deref(), Some("desk@elsewhere.example"));
 
     assert!(database.message_trust("bare").unwrap().is_none());
@@ -288,7 +285,7 @@ fn sender_feedback_is_explicit_scoped_to_exact_requester_and_account_and_reversi
         pattern.link_origins,
         ["https://help.example", "https://signing.example"]
     );
-    assert!(pattern.authenticated);
+    assert!(!pattern.authenticated);
     assert_eq!(pattern.source_message_id, "original");
 
     // Same Reply-To, different delivery service: return the prior evidence
@@ -417,7 +414,7 @@ fn sender_feedback_without_authentication_never_teaches_a_reusable_pattern() {
 }
 
 #[test]
-fn reconfirming_refreshes_authenticated_trust_but_never_extends_or_downgrades_it() {
+fn unverified_reconfirmation_does_not_extend_a_legacy_authenticated_record() {
     let database = database();
     let (sender, requester) = ("requests@service.example", "ana@partner.example");
     for (id, dmarc) in [("first", "pass"), ("again", "pass"), ("spoofed", "fail")] {
@@ -439,7 +436,7 @@ fn reconfirming_refreshes_authenticated_trust_but_never_extends_or_downgrades_it
         .connection()
         .unwrap()
         .execute(
-            "UPDATE sender_delivery_patterns SET confirmed_at='2020-01-01T00:00:00+00:00'",
+            "UPDATE sender_delivery_patterns SET authenticated=1, confirmed_at='2020-01-01T00:00:00+00:00'",
             [],
         )
         .unwrap();
@@ -453,10 +450,10 @@ fn reconfirming_refreshes_authenticated_trust_but_never_extends_or_downgrades_it
     assert!(unchanged.confirmed_at.starts_with("2020-01-01"));
 
     database.confirm_sender_delivery("again", &origins).unwrap();
-    let renewed = stored(&database);
-    assert!(renewed.authenticated);
-    assert_eq!(renewed.source_message_id, "again");
-    assert!(!renewed.confirmed_at.starts_with("2020-01-01"));
+    let unchanged = stored(&database);
+    assert!(unchanged.authenticated);
+    assert_eq!(unchanged.source_message_id, "first");
+    assert!(unchanged.confirmed_at.starts_with("2020-01-01"));
 }
 
 #[test]
@@ -601,7 +598,7 @@ fn sender_confirmations_sync_atomically_and_forgetting_survives_stale_snapshots(
     let source_record = source.list_sender_confirmations().unwrap().remove(0);
     let peer_record = peer.list_sender_confirmations().unwrap().remove(0);
     assert_eq!(source_record.id, peer_record.id);
-    assert!(source_record.authenticated);
+    assert!(!source_record.authenticated);
     assert!(!peer_record.authenticated);
     sync_feedback(&peer, &source);
     sync_feedback(&source, &peer);
