@@ -2136,6 +2136,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::agents::resolve_inbox_agent_proposal,
         commands::agents::sync_inbox_agent_ai_config,
         commands::tasks::list_tasks,
+        commands::tasks::get_task,
         commands::tasks::create_task,
         commands::tasks::update_task,
         commands::tasks::list_goals,

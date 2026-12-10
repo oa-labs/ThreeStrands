@@ -40,6 +40,23 @@ describe("demoClient recording settings", () => {
   });
 });
 
+describe("demoClient task lookup", () => {
+  it("reads one task by id and reports a missing task as null", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const task = await client.createTask({
+      accountId: "demo@example.com", threadId: null, subjectSnapshot: null,
+      title: "Send the contract", kind: "action",
+    });
+    expect(await client.getTask(task!.id)).toEqual(task);
+    expect(await client.getTask("missing-task")).toBeNull();
+
+    // The lookup is a copy, so editing it cannot change the demo dataset.
+    const found = await client.getTask(task!.id);
+    found!.title = "Changed";
+    expect((await client.getTask(task!.id))?.title).toBe(task!.title);
+  });
+});
+
 describe("demoClient meeting recording", () => {
   const eventRef = { version: 1 as const, kind: "event" as const, id: "evt", account: "me@example.com", calendar: "work" };
 

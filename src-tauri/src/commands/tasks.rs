@@ -17,6 +17,15 @@ pub(crate) async fn list_tasks(
     run_database_task(move || database.list_tasks(account_id.as_deref(), status.as_deref())).await
 }
 
+#[tauri::command]
+pub(crate) async fn get_task(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Option<ThreadTask>> {
+    let database = state.database.clone();
+    run_database_task(move || database.get_task(&id)).await
+}
+
 #[tauri::command(async)]
 pub(crate) fn create_task(
     request: CreateTaskRequest,

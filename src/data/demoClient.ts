@@ -2249,6 +2249,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         .filter((task) => !status || task.status === status)
         .sort((left, right) => (left.dueValue ?? "9999").localeCompare(right.dueValue ?? "9999")));
     },
+    async getTask(id) {
+      return structuredClone(tasks.find((task) => task.id === id) ?? null);
+    },
     async createTask(request: CreateTaskRequest, { completed } = { completed: false }) {
       const thread = request.threadId
         ? threads.find((candidate) => candidate.id === request.threadId)

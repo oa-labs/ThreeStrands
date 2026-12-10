@@ -55,6 +55,56 @@ describe("Inbox Assistants wiring", () => {
     expect(accept).toHaveBeenCalledExactlyOnceWith(proposal.id, "accepted");
   });
 
+  const taskProposal = (taskId: string): InboxAgentProposal => ({
+    id: "p-task",
+    agentId: "resolved_and_expired",
+    accountId: "demo@example.com",
+    threadId: "welcome",
+    threadRevision: "2026-11-15T00:00:00Z",
+    threadSubject: "Trail map update",
+    threadSender: "Alex Example <alex@example.com>",
+    threadLastReceivedAt: "2026-11-15T00:00:00Z",
+    threadSnippet: "Updated trail map attached",
+    threadUnread: true,
+    threadStarred: false,
+    kind: "archive_as_resolved",
+    state: "pending",
+    headline: "Completed task \"Review the checklist\"",
+    reason: "You marked the linked task done after this email arrived.",
+    payload: { resolvedByKind: "task", resolvedById: taskId, taskCompletionSource: "user" },
+    evidence: [{ kind: "task", id: taskId, label: "Review the checklist", excerpt: null }],
+    createdAt: 102,
+    updatedAt: 102,
+  });
+
+  async function showTaskProposal(taskId: string) {
+    const snapshot = await mailClient.getInboxAgentsSnapshot();
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue({ ...snapshot, proposals: [taskProposal(taskId)] });
+    render(<App />);
+    fireEvent.keyDown(window, { key: "7" });
+    const workspace = await screen.findByRole("region", { name: "Inbox Assistants" });
+    fireEvent.click(await within(workspace).findByRole("button", { name: "View Completed Task" }));
+  }
+
+  it("opens a proposal's linked personal task by reading it by id", async () => {
+    const task = await mailClient.createTask({
+      accountId: "demo@example.com", threadId: null, sourceMessageId: null, subjectSnapshot: null,
+      title: "Review the checklist", notes: null, kind: "action",
+    });
+    await mailClient.setTaskStatus(task.id, "completed", "user");
+    const getTask = vi.spyOn(mailClient, "getTask");
+    await showTaskProposal(task.id);
+    await waitFor(() => expect(getTask).toHaveBeenCalledWith(task.id));
+    const editor = await screen.findByRole("dialog", { name: "Edit Task" });
+    expect(within(editor).getByRole("textbox", { name: "Task" })).toHaveValue(task.title);
+  });
+
+  it("reports when a proposal's linked personal task is missing", async () => {
+    vi.spyOn(mailClient, "getTask").mockResolvedValue(null);
+    await showTaskProposal("missing-task");
+    expect(await screen.findByText("The personal task is no longer available")).toBeInTheDocument();
+  });
+
   it("opens Agents with shortcut 7, runs an assistant, surfaces suggestions in Mail context, and opens a reply draft for review", async () => {
     const createTask = vi.spyOn(mailClient, "createTask");
     render(<App />);

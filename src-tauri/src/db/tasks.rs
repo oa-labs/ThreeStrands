@@ -253,6 +253,11 @@ pub(super) fn record_task(
 }
 
 impl Database {
+    /// Reads one task by its indexed id without listing the task table.
+    pub fn get_task(&self, id: &str) -> DbResult<Option<ThreadTask>> {
+        self.with_connection(|connection| task_by_id(connection, id))
+    }
+
     pub fn list_tasks(
         &self,
         account_id: Option<&str>,
@@ -1021,6 +1026,44 @@ mod tests {
             )
             .unwrap();
         database
+    }
+
+    #[test]
+    fn get_task_reads_one_task_by_id_regardless_of_status() {
+        let database = Database::open_memory();
+        let request = |title: &str| CreateTaskRequest {
+            account_id: "account@example.com".into(),
+            thread_id: None,
+            source_message_id: None,
+            subject_snapshot: None,
+            title: title.into(),
+            notes: None,
+            kind: "action".into(),
+            due_kind: "none".into(),
+            due_value: None,
+            time_zone: None,
+            repeat_interval_days: None,
+            evidence_text: None,
+            goal_id: None,
+        };
+        let open = database.create_task(&request("Send the contract")).unwrap();
+        let completed = database.create_task(&request("Draft the agenda")).unwrap();
+        database
+            .set_task_status(&completed.id, "completed", "user")
+            .unwrap();
+
+        assert_eq!(
+            database.get_task(&open.id).unwrap().map(|task| task.title),
+            Some("Send the contract".into())
+        );
+        assert_eq!(
+            database
+                .get_task(&completed.id)
+                .unwrap()
+                .map(|task| task.status),
+            Some("completed".into())
+        );
+        assert!(database.get_task("missing-task").unwrap().is_none());
     }
 
     #[test]

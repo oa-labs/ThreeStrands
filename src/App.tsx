@@ -886,8 +886,7 @@ export function App() {
         openNote(ref.note, ref.id);
       }
       else {
-        const tasks = await mailClient.listTasks();
-        const task = tasks.find((task) => task.id === ref.id);
+        const task = await mailClient.getTask(ref.id);
         if (!task) throw new Error("Unavailable on this device");
         navigation.switchAccount(null);
         setRightWorkspace("tasks");
@@ -1160,8 +1159,7 @@ export function App() {
   }, [inboxAgents, setNotice, setTaskEditor]);
 
   const openAssistantTask = useCallback((id: string) => {
-    void mailClient.listTasks().then(list => {
-      const task = list.find(t => t.id === id);
+    void mailClient.getTask(id).then(task => {
       if (!task) { setNotice({ message: "The personal task is no longer available" }); return; }
       setRightWorkspace("tasks"); setTaskEditor({ kind: "edit", task });
     }).catch(reason => setNotice({ message: errorMessage(reason) }));
