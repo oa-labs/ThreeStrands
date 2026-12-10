@@ -646,6 +646,29 @@ pub const MAX_FOLLOW_THROUGH_SUMMARY_CHARS: usize = 4_000;
 /// Maximum character length for user-authored meeting summary instructions.
 pub const MAX_RECAP_INSTRUCTIONS_CHARS: usize = 2_000;
 
+fn allowed_summary_character(c: char) -> bool {
+    !c.is_control() || matches!(c, '\n' | '\r' | '\t')
+}
+
+/// Strips control characters from text before writing a settings
+/// export. Line breaks and tabs are part of the user's
+/// formatting and survive unchanged, including classic `\r\n` line endings in
+/// exports written by older builds.
+pub fn sanitize_meeting_summary_instructions(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| allowed_summary_character(*c))
+        .collect()
+}
+
+/// The single native validation rule for meeting summary instructions, shared
+/// by settings transfer, synced preference ingestion, and recap requests.
+/// Length is counted in Unicode characters, as in the webview's counter.
+pub fn meeting_summary_instructions_valid(value: &str) -> bool {
+    value.chars().count() <= MAX_RECAP_INSTRUCTIONS_CHARS
+        && value.chars().all(allowed_summary_character)
+}
+
 /// A pinned model file the app may download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelFile {
@@ -744,6 +767,32 @@ mod tests {
         assert!(recap_transcript_fits(MAX_RECAP_TRANSCRIPT_BYTES - 1));
         assert!(recap_transcript_fits(MAX_RECAP_TRANSCRIPT_BYTES));
         assert!(!recap_transcript_fits(MAX_RECAP_TRANSCRIPT_BYTES + 1));
+    }
+
+    #[test]
+    fn meeting_summary_instructions_validation_is_shared_and_narrow() {
+        assert!(meeting_summary_instructions_valid(""));
+        assert!(meeting_summary_instructions_valid("Lead with decisions."));
+        // Line breaks and tabs are valid user formatting, including CRLF in
+        // exports written before the webview normalized them.
+        let multiline = "Overview\r\n\tOwners\nRisks";
+        assert!(meeting_summary_instructions_valid(multiline));
+        assert_eq!(sanitize_meeting_summary_instructions(multiline), multiline);
+
+        assert!(meeting_summary_instructions_valid(
+            &"é".repeat(MAX_RECAP_INSTRUCTIONS_CHARS)
+        ));
+        assert!(!meeting_summary_instructions_valid(
+            &"é".repeat(MAX_RECAP_INSTRUCTIONS_CHARS + 1)
+        ));
+        for invalid in ["Good\n\tBad\u{0}", "Bad\u{7f}", "Bad\u{85}", "Bad\u{1f}"] {
+            assert!(!meeting_summary_instructions_valid(invalid), "{invalid:?}");
+        }
+        // Sanitizing local text removes only the unsupported controls.
+        assert_eq!(
+            sanitize_meeting_summary_instructions("Good\n\tBad\u{0}\u{7f}"),
+            "Good\n\tBad"
+        );
     }
 
     #[test]

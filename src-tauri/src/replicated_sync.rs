@@ -5680,8 +5680,14 @@ mod frontier_conflict_tests {
     const MEETING_INSTRUCTIONS: &str = "meetingSummaryInstructions";
 
     #[test]
-    fn meeting_summary_instructions_ignore_legacy_unset_candidates() {
-        for legacy in [None, Some(Value::Null), Some(json!("")), Some(json!(" \n"))] {
+    fn meeting_summary_instructions_ignore_unset_or_invalid_candidates() {
+        for legacy in [
+            None,
+            Some(Value::Null),
+            Some(json!("")),
+            Some(json!(" \n")),
+            Some(json!("List decisions.\u{0}")),
+        ] {
             let db = Database::open_memory();
             db.set_beta_features_enabled(true).unwrap();
             db.update_synced_preferences(json!({"fontFamily": "system"}))

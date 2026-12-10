@@ -15,6 +15,7 @@ import { InlineConfirm } from "./InlineConfirm";
 import {
   MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS,
   MEETING_SUMMARY_PRESETS,
+  normalizeMeetingSummaryInstructions,
   saveMeetingSummaryInstructions,
   useMeetingSummaryInstructions,
 } from "./meetingSummaryInstructions";
@@ -1110,7 +1111,7 @@ export function MeetingSummarySettings({ aiConfigured = true, onOpenAiSettings, 
           aria-describedby={ids.instructions}
           placeholder="e.g. Lead with key decisions and risks, then group discussion points by topic with concise bullet takeaways."
           onChange={(event) => {
-            const value = event.target.value;
+            const value = normalizeMeetingSummaryInstructions(event.target.value);
             setDraft(value);
             pendingRef.current = value;
           }}

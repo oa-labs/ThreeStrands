@@ -372,7 +372,11 @@ impl TransferPreferences {
             .map_err(|_| "The transfer contains invalid availability preferences".to_string())?;
         validate_calendar_colors(&self.calendar_colors)?;
         validate_writing_profiles(&self.writing_profiles)?;
-        validate_meeting_summary_instructions(&self.meeting_summary_instructions)?;
+        if !crate::recording::policy::meeting_summary_instructions_valid(
+            &self.meeting_summary_instructions,
+        ) {
+            return Err("The transfer contains invalid meeting summary instructions".to_string());
+        }
         validate_availability_profiles(&self.availability_profiles, &self.availability_preferences)
     }
 }
@@ -415,16 +419,14 @@ fn validate_custom_endpoints(
     Ok(())
 }
 
-fn validate_meeting_summary_instructions(instructions: &str) -> Result<(), String> {
-    let invalid = || "The transfer contains invalid meeting summary instructions".to_string();
-    if instructions.chars().count() > crate::recording::policy::MAX_RECAP_INSTRUCTIONS_CHARS
-        || instructions
-            .chars()
-            .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
-    {
-        return Err(invalid());
-    }
-    Ok(())
+/// Earlier builds could store control characters in the local instructions.
+/// Clean local text before validating the export; imported bundles stay strict.
+fn sanitize_local_export_preferences(mut preferences: TransferPreferences) -> TransferPreferences {
+    preferences.meeting_summary_instructions =
+        crate::recording::policy::sanitize_meeting_summary_instructions(
+            &preferences.meeting_summary_instructions,
+        );
+    preferences
 }
 
 fn validate_availability_profiles(
@@ -1275,6 +1277,7 @@ pub fn export(
     preferences: TransferPreferences,
     password: &str,
 ) -> Result<Option<String>, String> {
+    let preferences = sanitize_local_export_preferences(preferences);
     preferences.validate()?;
     validate_password(password)?;
     let payload = build_export_payload(database, preferences)?;
@@ -4274,6 +4277,34 @@ mod tests {
             roundtrip.preferences.meeting_summary_instructions,
             "Overview first.\n\n**Topics**\n- Key risks"
         );
+
+        // Wire compatibility: exports from older builds may carry CRLF line
+        // endings. They remain valid; only unsupported controls are rejected.
+        let mut older_wire = current_fixture_payload();
+        older_wire.preferences.meeting_summary_instructions =
+            "Overview first.\r\n\tKeep the tab".into();
+        older_wire.preferences.validate().unwrap();
+    }
+
+    #[test]
+    fn meeting_summary_export_strips_unsupported_controls_from_local_text() {
+        let mut preferences = current_fixture_payload().preferences;
+        preferences.meeting_summary_instructions = "Keep\n\tlines\u{0}and\u{7f}controls".into();
+        let sanitized = sanitize_local_export_preferences(preferences);
+        assert_eq!(
+            sanitized.meeting_summary_instructions,
+            "Keep\n\tlinesandcontrols"
+        );
+        sanitized.validate().unwrap();
+
+        // An explicit reset stays empty and keeps the field out of the bundle.
+        let mut reset = current_fixture_payload().preferences;
+        reset.meeting_summary_instructions.clear();
+        let sanitized_reset = sanitize_local_export_preferences(reset);
+        assert!(sanitized_reset.meeting_summary_instructions.is_empty());
+        sanitized_reset.validate().unwrap();
+        let serialized = serde_json::to_value(&sanitized_reset).unwrap();
+        assert!(serialized.get("meetingSummaryInstructions").is_none());
     }
 
     #[test]

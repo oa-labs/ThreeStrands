@@ -702,4 +702,18 @@ describe("MeetingSummarySettings", () => {
     expect(readStoredMeetingSummaryInstructions()).toBe("");
     expect(onChange).toHaveBeenCalledTimes(3);
   });
+
+  it("counts and saves only the characters that survive sanitization", async () => {
+    vi.spyOn(mailClient, "recordingSettings").mockResolvedValue(defaults);
+    vi.spyOn(mailClient, "recordingInputDevices").mockResolvedValue([builtInMic]);
+    vi.spyOn(mailClient, "recordingsUsage").mockResolvedValue({ recordings: 0, audioBytes: 0 });
+    vi.spyOn(mailClient, "transcriptionModels").mockResolvedValue([]);
+
+    render(<MeetingSummarySettings />);
+    const field = await screen.findByRole("textbox", { name: "Custom Summary Instructions" });
+    fireEvent.change(field, { target: { value: "ab\u0000cd\té" } });
+    expect(screen.getByText(`6 / ${MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS.toLocaleString()}`)).toBeInTheDocument();
+    fireEvent.blur(field);
+    expect(readMeetingSummaryInstructions()).toBe("abcd\té");
+  });
 });

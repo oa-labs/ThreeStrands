@@ -49,19 +49,29 @@ export function isDefaultMeetingSummaryInstructions(value: unknown): value is ty
     && value.useDefault === true && Object.keys(value).length === 1;
 }
 
-function withinLimit(value: string, limit: number): boolean {
-  return [...value].length <= limit;
+/** Mirrors the controls Rust's shared validator rejects: C0/C1 controls except `\n`, `\r` and `\t`. */
+const UNSUPPORTED_INSTRUCTION_CONTROLS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+
+/**
+ * Strips unsupported controls before storage, sync, or export. Line breaks and
+ * tabs survive, and CRLF is normalized to LF, so text saved by older builds
+ * that carried stray controls can still be exported and applied.
+ */
+export function normalizeMeetingSummaryInstructions(value: string): string {
+  return value.replace(UNSUPPORTED_INSTRUCTION_CONTROLS, "").replace(/\r\n/g, "\n");
 }
 
 /**
- * Normalizes synced or imported summary instructions. Non-strings, whitespace-only
- * text, or values exceeding `MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS` fall back to empty.
+ * Normalizes synced, imported, or locally stored summary instructions. Non-strings,
+ * whitespace-only text, or values exceeding `MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS`
+ * fall back to empty.
  */
 export function sanitizeMeetingSummaryInstructions(value: unknown): string {
   if (typeof value !== "string") return "";
-  if (!value.trim()) return "";
-  if (!withinLimit(value, MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS)) return "";
-  return value.replace(/\r\n/g, "\n");
+  const normalized = normalizeMeetingSummaryInstructions(value);
+  if (!normalized.trim()) return "";
+  if ([...normalized].length > MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS) return "";
+  return normalized;
 }
 
 /** An empty stored string represents an explicit choice to use the default. */
