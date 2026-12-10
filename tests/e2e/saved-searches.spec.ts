@@ -55,7 +55,7 @@ test("shows five deliberate recent searches and keeps Close near the input's rig
   const recent = page.getByRole("listbox", { name: "Recent searches" });
   await expect(recent.getByRole("option")).toHaveText(["query6", "query5", "query4", "query3", "query2"]);
   const box = await page.locator(".search-box").boundingBox();
-  const close = await page.getByRole("button", { name: "Close Search", exact: true }).boundingBox();
+  const close = await page.getByRole("button", { name: /^Close Search\b/ }).boundingBox();
   expect(box).not.toBeNull();
   expect(close).not.toBeNull();
   expect(box!.x + box!.width - close!.x - close!.width).toBeLessThanOrEqual(6);
@@ -122,7 +122,7 @@ test("keeps search controls compact and saved-search actions outside the input",
     const box = (await page.locator(".search-box").boundingBox())!;
     const text = (await input.boundingBox())!;
     const toggle = (await inbox.boundingBox())!;
-    const close = (await page.getByRole("button", { name: "Close Search", exact: true }).boundingBox())!;
+    const close = (await page.getByRole("button", { name: /^Close Search\b/ }).boundingBox())!;
     const save = (await page.getByRole("button", { name: "Save Search", exact: true }).boundingBox())!;
     const manage = (await page.getByRole("button", { name: "Saved Searches", exact: true }).boundingBox())!;
     expect(box.width - text.width).toBeLessThanOrEqual(110);
