@@ -175,6 +175,9 @@ a bottom-right dot while recording, and three progress dots underneath while
 transcribing). Menu items are title-style. The state lines are disabled items:
 
 ```
+Now · Weekly Sync · Join Zoom   ← Upcoming Today; opens the join link
+Join & Record “Weekly Sync”     ← under way or within 10 min, with a join link
+─────────────
 Record “Weekly Sync”            ← only when a meeting is under way or starts within 10 min
 Start Recording                 ← an ad-hoc recording with no meeting
 ─────────────
@@ -189,6 +192,19 @@ Open ThreeStrands
 Settings…
 Quit ThreeStrands
 ```
+
+When **Meeting Recording** is on and nothing is recording, a meeting in the
+**Upcoming Today** list that has a join link and is under way or starts within
+10 minutes gets a **Join & Record “…”** item below its row. It starts the
+recording the same way **Record “…”** does, then opens the join link. Plain
+**Join** only opens the link.
+
+With **Offer to Record Meetings** on, a scheduled meeting also gets a
+notification. For a meeting with a join link it arrives a minute before the
+start ("Meeting starting · Join and record “…”?") with **Join & Record**,
+**Record**, and **Dismiss**. Without a link it arrives at the start ("Meeting
+started · Start recording “…”?") with **Record** and **Dismiss**. Each is
+still a choice the user makes: neither path starts a recording on its own.
 
 The tray menu is a native menu, so its keyboard handling belongs to the OS and
 does not touch the command registry. The first **Start** on a device opens the
