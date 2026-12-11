@@ -96,6 +96,7 @@ const MIGRATIONS: &[Migration] = &[
     (147, to_v147),
     (148, to_v148),
     (149, to_v149),
+    (150, to_v150),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1641,6 +1642,43 @@ fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
     crate::db::notes::rebuild_search_index(tx).map_err(error)
 }
 
+/// A note task's origin (`"ai"` for a task written from an AI-suggested
+/// meeting follow-through item, NULL for the user's own), derived from the
+/// note body like the rest of the row. Existing rows are filled by the
+/// reindex, which also reads legacy tasks nested under a follow-through
+/// line as AI-suggested.
+fn to_v150(tx: &rusqlite::Transaction) -> Result<(), String> {
+    ensure_note_task_origin_column(tx)?;
+    reindex_notes(tx)
+}
+
+/// `note_tasks.origin` (v150), ensured here too because an upgrade through
+/// v106 reindexes notes before v150 runs (see `ensure_note_starred_column`).
+fn ensure_note_task_origin_column(tx: &rusqlite::Transaction) -> Result<(), String> {
+    let table_exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_tasks')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !table_exists {
+        return Ok(());
+    }
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_tasks') WHERE name='origin')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !exists {
+        tx.execute_batch("ALTER TABLE note_tasks ADD COLUMN origin TEXT")
+            .map_err(error)?;
+    }
+    Ok(())
+}
+
 /// The IPFS roots managed for each publication. Existing S3 rows have no pins.
 fn to_v149(tx: &rusqlite::Transaction) -> Result<(), String> {
     let exists: bool = tx.query_row(
@@ -2736,6 +2774,7 @@ fn to_v107(tx: &rusqlite::Transaction) -> Result<(), String> {
 /// without editing a note or publishing a change.
 fn reindex_notes(tx: &rusqlite::Transaction) -> Result<(), String> {
     ensure_note_starred_column(tx)?;
+    ensure_note_task_origin_column(tx)?;
     let ids = {
         let mut q = tx.prepare("SELECT id FROM notes").map_err(error)?;
         let rows = q

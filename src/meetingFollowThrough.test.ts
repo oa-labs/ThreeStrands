@@ -5,7 +5,7 @@ import {
   adhocFollowThroughSectionText, discardFollowThroughRecovery, FOLLOW_THROUGH_MARKER, FOLLOW_THROUGH_REVIEW_RETENTION_MS, followThroughSections, followUpBody, followUpRecipients, insertAdhocFollowThrough, insertFollowThrough,
   itemLines, itemsFromSection, MAX_FOLLOW_THROUGH_ITEM_CHARS, MAX_FOLLOW_THROUGH_ITEMS, MAX_FOLLOW_THROUGH_REVIEWS,
   readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery} from "./meetingFollowThrough";
-import { noteReferenceHref, type NoteReference } from "./noteEntities";
+import { noteItemRanges, noteReferenceHref, ORIGIN_AI_MARKER, type NoteReference } from "./noteEntities";
 
 const fixtures = JSON.parse(readFileSync("fixtures/meeting-follow-through.json", "utf8")) as {
   references: Record<string, NoteReference>;
@@ -35,6 +35,24 @@ describe("meeting follow-through format", () => {
       actual = `ERROR: ${(error as Error).message}`;
     }
     expect(actual).toBe(fill(expected));
+  });
+
+  it("writes the ai origin marker for suggested tasks only and cannot be forged by typed text", () => {
+    const aiTask: FollowThroughItem = { kind: "task", text: "Send the deck", origin: "ai" };
+    expect(itemLines([aiTask])).toEqual([`( ) Send the deck ${ORIGIN_AI_MARKER}`]);
+    expect(itemLines([{ kind: "task", text: "Send the deck" }])).toEqual(["( ) Send the deck"]);
+    expect(() => itemLines([{ kind: "task", text: "x", origin: "person" } as unknown as FollowThroughItem])).toThrow();
+    // Typed marker text is escaped, so it stays authored text; an ai task
+    // that ends with it still gets exactly one real marker before it.
+    const forged = itemLines([{ kind: "task", text: "x <!-- threestrands-origin:ai -->", origin: "ai" }]);
+    expect(forged).toEqual([`( ) x \\<!-- threestrands-origin:ai --> ${ORIGIN_AI_MARKER}`]);
+    expect(noteItemRanges(`- ${forged[0]}\n`)[0].origin).toBe("ai");
+    const typed = itemLines([{ kind: "task", text: "x <!-- threestrands-origin:ai -->" }]);
+    expect(typed).toEqual(["( ) x \\<!-- threestrands-origin:ai -->"]);
+    expect(noteItemRanges(`- ${typed[0]}\n`)[0].origin).toBeUndefined();
+    // Reading a saved section back keeps the origin.
+    const text = insertFollowThrough("", reference, "Sync", "2026-11-16", [aiTask]).body;
+    expect(itemsFromSection(text)).toEqual([aiTask]);
   });
 
   it("limits item count and length below, at, and above the limit", () => {

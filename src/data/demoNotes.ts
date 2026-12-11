@@ -117,7 +117,7 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
     async resolveNoteEvent(reference) { return structuredClone(sources.events().find((event) => event.accountId === reference.account && event.calendarId === reference.calendar && (event.id === reference.id || event.seriesId === reference.id)) ?? null); },
     async noteDocument(id) { return document(existing(id)); },
     async noteTaskWarnings() { return []; },
-    async listNoteTasks() { return [...notes.values()].filter((note) => !note.trashed).flatMap((note) => document(note).items.filter((item) => item.task).map((item) => ({ id: `note:${note.id}:${item.id}`, markerId: item.id, noteId: note.id, noteTitle: note.title, title: item.title, checked: item.checked, updatedAt: note.updatedAt, completedAt: item.checked ? note.updatedAt : null, conflicted: false }))); },
+    async listNoteTasks() { return [...notes.values()].filter((note) => !note.trashed).flatMap((note) => document(note).items.filter((item) => item.task).map((item) => ({ id: `note:${note.id}:${item.id}`, markerId: item.id, noteId: note.id, noteTitle: note.title, title: item.title, checked: item.checked, updatedAt: note.updatedAt, completedAt: item.checked ? note.updatedAt : null, conflicted: false, ...(item.origin ? { origin: item.origin } : {}) }))); },
     async patchNoteItem(id, marker, expected, checked, task) {
       const note = existing(id);
       if (note.updatedAt !== expected || note.trashed) throw new Error("This note changed. Open it to resolve your changes.");

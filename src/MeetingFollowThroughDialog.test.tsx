@@ -78,11 +78,14 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.change(dialog.getByRole("combobox", { name: "Save To" }), { target: { value: "n-sync" } });
     expect(dialog.getByText("Adds at the end of “Sync notes”, linking this meeting.")).toBeInTheDocument();
     expect(dialog.getByLabelText("Insertion preview").textContent).toMatch(/^## Follow-through 2026-11-16: \[Sync\]\(threestrands:event\/.*\) <!-- threestrands-follow-through -->\n\n- Decision: Ship on Friday\n- \[ \] Book the room\n- \[Review the contract\]\(threestrands:task\/.*\)$/);
+    // A task the user types carries no AI origin into the save.
+    fireEvent.click(dialog.getByRole("button", { name: "Add Action" }));
+    fireEvent.change(dialog.getByRole("textbox", { name: "Item 4" }), { target: { value: "Book travel" } });
     fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(save).toHaveBeenCalledWith(reference, { noteId: "n-sync" }, "r9", expect.any(String), {
       date: "2026-11-16", meeting: "Sync",
-      items: [{ kind: "decision", text: "Ship on Friday" }, { kind: "checklist", text: "Book the room" }, { kind: "link", title: "Review the contract", task: { version: 1, kind: "task", id: "task-9" } }],
+      items: [{ kind: "decision", text: "Ship on Friday" }, { kind: "checklist", text: "Book the room" }, { kind: "link", title: "Review the contract", task: { version: 1, kind: "task", id: "task-9" } }, { kind: "task", text: "Book travel" }],
     });
     expect(readFollowThroughRecovery(reference)).toBeNull();
   });
@@ -292,6 +295,11 @@ describe("MeetingFollowThroughDialog", () => {
       recordingId: "rec-1",
       attachTranscript: true,
     }));
+    // Only the suggested task carries the AI origin into the save.
+    const submitted = save.mock.calls.at(-1)![4];
+    expect(submitted.items).toContainEqual({ kind: "task", text: "Send the deck", origin: "ai" });
+    expect(submitted.items).toContainEqual({ kind: "decision", text: "Ship on Friday" });
+    expect(dialog.getByLabelText("Insertion preview").textContent).toContain("( ) Send the deck <!-- threestrands-origin:ai -->");
   });
 
   it("never offers Include My Notes when the meeting's notes are excluded from AI", async () => {

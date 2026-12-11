@@ -4,13 +4,14 @@ import { docToMarkdown, markdownToDoc } from "@meowdown/core";
 import { parsePlan } from "./dailyPlan";
 import { contactNoteReferences, fromEditorMarkdown, toEditorMarkdown, extractNoteEntityLinks, noteItemRanges, noteReferenceHref, noteReferenceKey, noteReferenceSeriesKey, normalizeContactAddress, parseNoteReference, MAX_NOTE_REFERENCE_BYTES } from "./noteEntities";
 
-const fixtures = JSON.parse(readFileSync("fixtures/note-entities.json", "utf8")) as { name: string; body: string; kinds: boolean[]; checked: boolean[] }[];
+const fixtures = JSON.parse(readFileSync("fixtures/note-entities.json", "utf8")) as { name: string; body: string; kinds: boolean[]; checked: boolean[]; origins: (string | null)[] }[];
 const ID = "4ec77948-4813-5e64-93f9-c660ae48947f";
 describe("note entity Markdown contract", () => {
-  it.each(fixtures)("shares the native parser's $name grammar", ({ body, kinds, checked }) => {
+  it.each(fixtures)("shares the native parser's $name grammar", ({ body, kinds, checked, origins }) => {
     const items = noteItemRanges(body);
     expect(items.map((i) => i.task)).toEqual(kinds);
     expect(items.map((i) => i.checked)).toEqual(checked);
+    expect(items.map((i) => i.origin ?? null)).toEqual(origins);
   });
   it("adapts round tasks while retaining square plus lists and ordered prefixes", () => {
     const body = `+ [ ] Shopping\n1. ( ) Proposal <!-- threestrands-task:${ID} -->\n`;
@@ -106,6 +107,7 @@ describe("note entity Markdown contract", () => {
     const T = "<!-- threestrands-task:4ec77948-4813-5e64-93f9-c660ae48947f -->";
     const carried = "<!-- threestrands-plan:carried 2026-11-16 -->", deferred = "<!-- threestrands-plan:deferred 2026-11-20 -->", dropped = "<!-- threestrands-plan:dropped -->";
     const followThrough = "<!-- threestrands-follow-through -->";
+    const origin = "<!-- threestrands-origin:ai -->";
     /** What the editor library writes for `view`: it separates every item of a list holding a block comment. */
     const throughEditor = (view: string) => docToMarkdown(markdownToDoc(view));
     const hidden = (view: string, comment: string) => expect(view).toContain(`\n\n  ${comment}`);
@@ -116,6 +118,8 @@ describe("note entity Markdown contract", () => {
       ["a link item", `- [Report](https://example.com/x) ${deferred}\n`, "  "],
       ["a dropped item", `- Gone ${dropped}\n`, "  "],
       ["a task id then a plan marker", `- ( ) Proposal ${T} ${carried}\n`, "  "],
+      ["an ai origin then a task id", `- ( ) Proposal ${origin} ${T}\n`, "  "],
+      ["an ai origin, a follow-through marker, then a task id", `- ( ) Proposal ${origin} ${followThrough} ${T}\n`, "  "],
       ["an ordered item, indented to its content", `1. First ${carried}\n2. Second\n`, "   "],
       ["a nested item", `- Outer\n  - Inner ${carried}\n`, "    "],
       ["a follow-through section line", `- Follow-through 2026-11-16: [Sync](https://example.com/s) ${followThrough}\n  - Send notes\n`, "  "],
@@ -145,6 +149,8 @@ describe("note entity Markdown contract", () => {
         `- Free <!-- threestrands-plan:dropped now -->\n`,
         `- Free <!-- threestrands-plan:other -->\n`,
         `- Free <!-- threestrands-task:not-a-uuid -->\n`,
+        `- Free <!-- threestrands-origin:person -->\n`,
+        `- ( ) Free \\<!-- threestrands-origin:ai -->\n`,
         `- Free  ${carried}\n`,
         `- Free ${carried} trailing\n`,
         `- <!-- threestrands-plan:dropped -->\n`,
