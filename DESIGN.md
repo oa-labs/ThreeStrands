@@ -11,7 +11,8 @@ The application has three interaction categories:
 
 1. **Read mode** — mailbox, reader, context panel, Tasks, and Calendar. Single-letter
    commands remain active, including when focus is on read-only content.
-2. **Entry mode** — compose, search, command palette, and modal forms. Printable
+2. **Entry mode** — compose, search, command palette, modal forms, and
+   in-place edit modes such as the open note. Printable
    keys belong to the active editor and ordinary application shortcuts are
    suspended.
 3. **Transient navigation** — menus, tooltips, and read-only popovers. These may
@@ -28,22 +29,43 @@ surface.
 
 ## Forms and mutations
 
-Do not place text inputs, textareas, selects, date controls, or content-editable
-regions directly in the mailbox, reader, context panel, Tasks, or Calendar workspace.
-Open a modal form when a user needs to create or edit structured data.
+Entering text is always an explicit mode. The user starts it on purpose, it
+has an explicit `compose` or `modal` shortcut scope while it lasts, and Escape
+leaves it. A read surface never holds a live text field waiting for focus: do
+not place text inputs, textareas, selects, date controls, or content-editable
+regions where a click or stray focus would turn single-key commands into
+typing.
 
-The deliberate exceptions are:
+Two patterns provide entry mode:
 
-- message composition, which is an explicit writing mode, including the
-  optional goal field in the compose panel's Draft Review section;
-- mail search, and the search boxes in Notes and Files, entered explicitly
-  with `/` and exited with Escape;
-- the open note in Notes, an explicit writing mode entered with Enter from
+- **Modal forms**, the default, for creating a record and for occasional
+  structured edits: adding a task, New Contact, or creating or renaming a
+  contact group.
+- **In-place edit modes**, for records that are read far more often than they
+  are written. In read mode the record renders as text. Enter, or clicking a
+  field, starts editing in place with that field focused. Where the record
+  needs an explicit save, `Cmd/Ctrl+Enter` saves. Escape leaves and returns
+  focus to where editing started, and asks first if leaving would discard
+  unsaved changes. Do not bind `e` to start editing: in Mail it archives, and
+  it is used constantly.
+
+The current entry modes are:
+
+- message composition, an in-place writing mode, including the optional goal
+  field in the compose panel's Draft Review section;
+- mail search, and the search boxes in Notes, Files, and Contacts, entered
+  explicitly with `/` and exited with Escape;
+- the open note in Notes, an in-place edit mode entered with Enter from
   the note list or by clicking the note, and left with Escape, which returns
   focus to the list. Today’s Daily Note panel uses the same explicit writing
   mode: Enter while it is shown or clicking the note enters the editor,
   and Escape returns focus to the Daily Note panel. Its editor is a `compose`
   shortcut scope;
+- the Contacts profile, an in-place edit mode entered with Enter on the
+  selected contact or by clicking a field. `Cmd/Ctrl+Enter` saves, and Escape
+  leaves, asking first when there are unsaved changes. Saving applies only
+  inside this mode, so `Cmd/Ctrl+Enter` still sends an open draft;
+- modal forms, such as New Contact and creating or renaming a contact group;
 - the command palette, entered explicitly with its shortcut; and
 - thread chat in the context panel, entered explicitly with `q` or `Mod+J`
   or by clicking its prompt, and exited with Escape.
