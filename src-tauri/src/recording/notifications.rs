@@ -7,7 +7,9 @@
 use super::offers::{RecordingNotification, StopPromptReason};
 
 pub const START_CATEGORY_ID: &str = "recording-start-offer";
+pub const START_JOIN_CATEGORY_ID: &str = "recording-start-join-offer";
 pub const STOP_CATEGORY_ID: &str = "recording-stop-offer";
+pub const ACTION_JOIN_AND_RECORD: &str = "recording-join-and-record";
 pub const ACTION_START_RECORDING: &str = "recording-start";
 pub const ACTION_DISMISS_START: &str = "recording-dismiss";
 pub const ACTION_STOP_RECORDING: &str = "recording-stop";
@@ -20,6 +22,7 @@ const SYSTEM_DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdenti
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotificationResponse {
+    JoinAndRecord { notification_id: String },
     StartRecording { notification_id: String },
     OpenMeeting { notification_id: String },
     DismissStart { notification_id: String },
@@ -47,19 +50,31 @@ pub fn notification_copy(notification: &RecordingNotification) -> (String, Strin
         RecordingNotification::OfferStart {
             title,
             is_scheduled,
+            join_url,
+            before_start,
             ..
         } => {
             let heading = if *is_scheduled {
-                "Meeting started"
+                if *before_start {
+                    "Meeting starting"
+                } else {
+                    "Meeting started"
+                }
             } else {
                 "Call detected"
             };
             let short = short_notification_title(title);
-            (
-                heading.to_string(),
-                format!("Start recording “{short}”?"),
-                START_CATEGORY_ID,
-            )
+            let body = if *is_scheduled && *before_start {
+                format!("Join and record “{short}”?")
+            } else {
+                format!("Start recording “{short}”?")
+            };
+            let category_id = if *is_scheduled && join_url.is_some() {
+                START_JOIN_CATEGORY_ID
+            } else {
+                START_CATEGORY_ID
+            };
+            (heading.to_string(), body, category_id)
         }
         RecordingNotification::OfferStop { title, reason, .. } => {
             let short = short_notification_title(title);
@@ -91,7 +106,10 @@ pub fn parse_notification_action(
     recording_id: Option<&str>,
 ) -> Option<NotificationResponse> {
     match category_id {
-        START_CATEGORY_ID => match action_id {
+        START_CATEGORY_ID | START_JOIN_CATEGORY_ID => match action_id {
+            ACTION_JOIN_AND_RECORD => Some(NotificationResponse::JoinAndRecord {
+                notification_id: notification_id.to_string(),
+            }),
             ACTION_START_RECORDING => Some(NotificationResponse::StartRecording {
                 notification_id: notification_id.to_string(),
             }),
@@ -131,8 +149,8 @@ pub fn parse_notification_action(
 mod mac {
     use super::{
         notification_copy, parse_notification_action, NotificationResponse, ACTION_DISMISS_START,
-        ACTION_KEEP_RECORDING, ACTION_START_RECORDING, ACTION_STOP_RECORDING, START_CATEGORY_ID,
-        STOP_CATEGORY_ID,
+        ACTION_JOIN_AND_RECORD, ACTION_KEEP_RECORDING, ACTION_START_RECORDING,
+        ACTION_STOP_RECORDING, START_CATEGORY_ID, START_JOIN_CATEGORY_ID, STOP_CATEGORY_ID,
     };
     use crate::recording::offers::RecordingNotification;
     use block2::{DynBlock, RcBlock};
@@ -375,18 +393,28 @@ mod mac {
             }
             if let (
                 Some(start_action),
+                Some(join_and_record_action),
                 Some(dismiss_action),
                 Some(stop_action),
                 Some(keep_action),
             ) = (
                 make_action(ACTION_START_RECORDING, "Record"),
+                make_action(ACTION_JOIN_AND_RECORD, "Join & Record"),
                 make_action(ACTION_DISMISS_START, "Dismiss"),
                 make_action(ACTION_STOP_RECORDING, "Stop Recording"),
                 make_action(ACTION_KEEP_RECORDING, "Keep Recording"),
             ) {
                 let mut categories = Vec::new();
-                if let Some(cat) = make_category(START_CATEGORY_ID, &[start_action, dismiss_action])
-                {
+                if let Some(cat) = make_category(
+                    START_CATEGORY_ID,
+                    &[start_action.clone(), dismiss_action.clone()],
+                ) {
+                    categories.push(cat);
+                }
+                if let Some(cat) = make_category(
+                    START_JOIN_CATEGORY_ID,
+                    &[join_and_record_action, start_action, dismiss_action],
+                ) {
                     categories.push(cat);
                 }
                 if let Some(cat) = make_category(STOP_CATEGORY_ID, &[stop_action, keep_action]) {
@@ -519,6 +547,8 @@ mod tests {
             title: "Weekly Sync".into(),
             attendees: Vec::new(),
             is_scheduled: true,
+            join_url: None,
+            before_start: false,
         };
         assert_eq!(
             notification_copy(&scheduled),
@@ -535,6 +565,8 @@ mod tests {
             title: "Zoom Call".into(),
             attendees: Vec::new(),
             is_scheduled: false,
+            join_url: None,
+            before_start: false,
         };
         assert_eq!(
             notification_copy(&unscheduled),
@@ -542,6 +574,44 @@ mod tests {
                 "Call detected".into(),
                 "Start recording “Zoom Call”?".into(),
                 START_CATEGORY_ID
+            )
+        );
+
+        // Scheduled with a join link, before the start: join category and copy.
+        let join_before = RecordingNotification::OfferStart {
+            notification_id: "start:evt-1".into(),
+            event_ref: None,
+            title: "Weekly Sync".into(),
+            attendees: Vec::new(),
+            is_scheduled: true,
+            join_url: Some("https://zoom.us/j/123456".into()),
+            before_start: true,
+        };
+        assert_eq!(
+            notification_copy(&join_before),
+            (
+                "Meeting starting".into(),
+                "Join and record “Weekly Sync”?".into(),
+                START_JOIN_CATEGORY_ID
+            )
+        );
+
+        // Scheduled with a join link, once started: join category, start copy.
+        let join_started = RecordingNotification::OfferStart {
+            notification_id: "start:evt-1".into(),
+            event_ref: None,
+            title: "Weekly Sync".into(),
+            attendees: Vec::new(),
+            is_scheduled: true,
+            join_url: Some("https://zoom.us/j/123456".into()),
+            before_start: false,
+        };
+        assert_eq!(
+            notification_copy(&join_started),
+            (
+                "Meeting started".into(),
+                "Start recording “Weekly Sync”?".into(),
+                START_JOIN_CATEGORY_ID
             )
         );
 
@@ -602,6 +672,62 @@ mod tests {
                 notification_id: "start:evt-1".into()
             })
         );
+        // The join category maps like the start category, plus Join & Record.
+        assert_eq!(
+            parse_notification_action(
+                START_JOIN_CATEGORY_ID,
+                ACTION_JOIN_AND_RECORD,
+                "start:evt-1",
+                None
+            ),
+            Some(NotificationResponse::JoinAndRecord {
+                notification_id: "start:evt-1".into()
+            })
+        );
+        assert_eq!(
+            parse_notification_action(
+                START_JOIN_CATEGORY_ID,
+                ACTION_START_RECORDING,
+                "start:evt-1",
+                None
+            ),
+            Some(NotificationResponse::StartRecording {
+                notification_id: "start:evt-1".into()
+            })
+        );
+        assert_eq!(
+            parse_notification_action(
+                START_JOIN_CATEGORY_ID,
+                ACTION_DISMISS_START,
+                "start:evt-1",
+                None
+            ),
+            Some(NotificationResponse::DismissStart {
+                notification_id: "start:evt-1".into()
+            })
+        );
+        assert_eq!(
+            parse_notification_action(
+                START_JOIN_CATEGORY_ID,
+                SYSTEM_DISMISS_ACTION,
+                "start:evt-1",
+                None
+            ),
+            Some(NotificationResponse::DismissStart {
+                notification_id: "start:evt-1".into()
+            })
+        );
+        assert_eq!(
+            parse_notification_action(
+                START_JOIN_CATEGORY_ID,
+                SYSTEM_DEFAULT_ACTION,
+                "start:evt-1",
+                None
+            ),
+            Some(NotificationResponse::OpenMeeting {
+                notification_id: "start:evt-1".into()
+            })
+        );
         assert_eq!(
             parse_notification_action(
                 STOP_CATEGORY_ID,
@@ -649,6 +775,8 @@ mod tests {
             title: "Test".into(),
             attendees: Vec::new(),
             is_scheduled: true,
+            join_url: None,
+            before_start: false,
         });
         center.dismiss("start:test");
     }

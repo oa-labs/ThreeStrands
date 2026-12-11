@@ -844,6 +844,37 @@ fn emit_tray_command(
     );
 }
 
+/// Starts recording from a start-offer notification exactly like the Record
+/// action: focuses the window when the start consent/reminder applies, then
+/// emits `StartOffer` for the pending offer (or a plain `Start` when there is
+/// none). Returns the taken pending offer, if any.
+fn start_recording_from_notification(
+    app: &tauri::AppHandle,
+    runtime: &crate::recording::runtime::RecordingRuntime,
+    notification_id: &str,
+) -> Option<TrayOffer> {
+    if start_shows_window(&runtime.settings()) {
+        crate::focus_main_window(app);
+    }
+    if let Some(offer) = runtime.take_start_notification(notification_id) {
+        emit_tray_command(
+            app,
+            TrayRequest::StartOffer,
+            None,
+            Some(TrayStartRequest {
+                event_ref: offer.event_ref.clone(),
+                title: offer.title.clone(),
+                attendees: offer.attendees.clone(),
+            }),
+            None,
+        );
+        Some(offer)
+    } else {
+        emit_tray_command(app, TrayRequest::Start, None, None, None);
+        None
+    }
+}
+
 fn handle_notification_response(app: &tauri::AppHandle, response: NotificationResponse) {
     use tauri::Manager;
     let Some(state) = app.try_state::<crate::AppState>() else {
@@ -851,25 +882,24 @@ fn handle_notification_response(app: &tauri::AppHandle, response: NotificationRe
     };
     let runtime = &state.recording;
     match response {
+        NotificationResponse::JoinAndRecord { notification_id } => {
+            let offer = start_recording_from_notification(app, runtime, &notification_id);
+            let join_url = offer
+                .and_then(|offer| offer.join_url)
+                .and_then(|raw| crate::recording::meeting_links::validate_join_url(&raw));
+            match join_url {
+                Some(url) => {
+                    if let Err(error) = open::that(&url) {
+                        log::warn!(target: "recording", "Join & Record: opening join URL failed: {error}");
+                    }
+                }
+                None => {
+                    log::warn!(target: "recording", "Join & Record: missing or invalid join URL for notification {notification_id}");
+                }
+            }
+        }
         NotificationResponse::StartRecording { notification_id } => {
-            if start_shows_window(&runtime.settings()) {
-                crate::focus_main_window(app);
-            }
-            if let Some(offer) = runtime.take_start_notification(&notification_id) {
-                emit_tray_command(
-                    app,
-                    TrayRequest::StartOffer,
-                    None,
-                    Some(TrayStartRequest {
-                        event_ref: offer.event_ref,
-                        title: offer.title,
-                        attendees: offer.attendees,
-                    }),
-                    None,
-                );
-            } else {
-                emit_tray_command(app, TrayRequest::Start, None, None, None);
-            }
+            let _ = start_recording_from_notification(app, runtime, &notification_id);
         }
         NotificationResponse::OpenMeeting { notification_id } => {
             crate::focus_main_window(app);
@@ -1879,6 +1909,7 @@ mod tests {
             title: "Zoom Call".into(),
             attendees: Vec::new(),
             badged: true,
+            join_url: None,
         };
         let offered = tray_menu(
             &idle(),
@@ -1910,12 +1941,14 @@ mod tests {
                 title: "Weekly Sync".into(),
                 attendees: Vec::new(),
                 badged: false,
+                join_url: None,
             },
             TrayOffer {
                 event_ref: None,
                 title: "Design Review".into(),
                 attendees: Vec::new(),
                 badged: false,
+                join_url: None,
             },
         ];
         let multi = tray_menu(
@@ -2125,6 +2158,7 @@ mod tests {
             title: "Weekly Sync".into(),
             attendees: Vec::new(),
             badged: false,
+            join_url: None,
         };
         let menu_on = tray_menu(
             &idle(),

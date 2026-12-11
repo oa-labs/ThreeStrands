@@ -42,6 +42,8 @@ pub struct TrayOffer {
     pub attendees: Vec<String>,
     /// True when a conferencing app or in-meeting browser held the mic past `OFFER_MIC_DELAY`.
     pub badged: bool,
+    /// Validated join link for scheduled meetings; `None` for unscheduled calls.
+    pub join_url: Option<String>,
 }
 
 pub trait MicActivityProbe: Send + Sync {
@@ -348,6 +350,8 @@ pub enum RecordingNotification {
         title: String,
         attendees: Vec<String>,
         is_scheduled: bool,
+        join_url: Option<String>,
+        before_start: bool,
     },
     OfferStop {
         notification_id: String,
@@ -594,11 +598,17 @@ impl OfferEngine {
                     .map(|meeting| {
                         let key = start_offer_key(&meeting.event_ref, meeting.start);
                         let target_key = event_target_key(&meeting.event_ref);
+                        let early_lead = if meeting.join_url.is_some() {
+                            policy::START_OFFER_JOIN_LEAD
+                        } else {
+                            Duration::ZERO
+                        };
                         let in_start_window = meeting.is_meeting
                             && policy::start_offer_notify_window_open(
                                 input.now,
                                 meeting.start,
                                 meeting.end,
+                                early_lead,
                             );
                         let is_dismissed = self.dismissed_start_keys.contains(&key)
                             || self.recorded_event_targets.contains(&target_key);
@@ -613,6 +623,8 @@ impl OfferEngine {
                                     title: meeting.title.clone(),
                                     attendees: meeting.attendees.clone(),
                                     is_scheduled: true,
+                                    join_url: meeting.join_url.clone(),
+                                    before_start: input.now < meeting.start,
                                 });
                             }
                         }
@@ -624,6 +636,7 @@ impl OfferEngine {
                             title: meeting.title.clone(),
                             attendees: meeting.attendees.clone(),
                             badged: mic_badged || (in_start_window && !is_dismissed),
+                            join_url: meeting.join_url.clone(),
                         }
                     })
                     .collect()
@@ -654,6 +667,8 @@ impl OfferEngine {
                                 title: format!("{app_name} Call"),
                                 attendees: Vec::new(),
                                 is_scheduled: false,
+                                join_url: None,
+                                before_start: false,
                             });
                         }
                         if self.active_start_notifications.contains_key(&key) {
@@ -665,6 +680,7 @@ impl OfferEngine {
                         title: format!("{app_name} Call"),
                         attendees: Vec::new(),
                         badged: true,
+                        join_url: None,
                     }]
                 } else {
                     Vec::new()
@@ -892,6 +908,7 @@ mod tests {
             start: t,
             end: t + Duration::from_secs(1800),
             is_meeting: true,
+            join_url: None,
             join_provider: None,
         }
     }
@@ -949,6 +966,7 @@ mod tests {
                 title: "Zoom Call".into(),
                 attendees: Vec::new(),
                 badged: true,
+                join_url: None,
             }]
         );
         assert_eq!(
@@ -959,6 +977,8 @@ mod tests {
                 title: "Zoom Call".into(),
                 attendees: Vec::new(),
                 is_scheduled: false,
+                join_url: None,
+                before_start: false,
             }]
         );
 
@@ -1292,6 +1312,83 @@ mod tests {
         ));
         assert!(!recorded_out.offers[0].badged);
         assert!(recorded_out.notify.is_empty());
+    }
+
+    #[test]
+    fn meeting_with_join_link_notifies_once_from_early_window_through_start() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let mut engine = OfferEngine::new(999);
+        let s = settings(true);
+        let silent_mic = MicActivitySnapshot::default();
+        let mut meeting = scheduled(t0);
+        meeting.join_url = Some("https://zoom.us/j/123456".into());
+
+        // Earlier than the join lead: no notification yet, offer carries the link.
+        let too_early = engine.evaluate(idle_input(
+            t0 - policy::START_OFFER_JOIN_LEAD - Duration::from_secs(1),
+            &s,
+            std::slice::from_ref(&meeting),
+            &silent_mic,
+        ));
+        assert!(too_early.notify.is_empty());
+        assert_eq!(
+            too_early.offers[0].join_url.as_deref(),
+            Some("https://zoom.us/j/123456")
+        );
+
+        // At the join lead boundary: single before-start notification with the link.
+        let early = engine.evaluate(idle_input(
+            t0 - policy::START_OFFER_JOIN_LEAD,
+            &s,
+            std::slice::from_ref(&meeting),
+            &silent_mic,
+        ));
+        assert_eq!(early.notify.len(), 1);
+        match &early.notify[0] {
+            RecordingNotification::OfferStart {
+                title,
+                is_scheduled,
+                join_url,
+                before_start,
+                ..
+            } => {
+                assert_eq!(title, "Weekly Sync");
+                assert!(*is_scheduled);
+                assert_eq!(join_url.as_deref(), Some("https://zoom.us/j/123456"));
+                assert!(*before_start);
+            }
+            other => panic!("unexpected notification: {other:?}"),
+        }
+
+        // Crossing the start does not notify a second time for the same meeting.
+        let at_start = engine.evaluate(idle_input(
+            t0,
+            &s,
+            std::slice::from_ref(&meeting),
+            &silent_mic,
+        ));
+        assert!(at_start.notify.is_empty());
+
+        // A fresh engine first evaluating at/after the start flags before_start = false.
+        let mut late_engine = OfferEngine::new(999);
+        let started = late_engine.evaluate(idle_input(
+            t0 + Duration::from_secs(10),
+            &s,
+            std::slice::from_ref(&meeting),
+            &silent_mic,
+        ));
+        assert_eq!(started.notify.len(), 1);
+        match &started.notify[0] {
+            RecordingNotification::OfferStart {
+                join_url,
+                before_start,
+                ..
+            } => {
+                assert_eq!(join_url.as_deref(), Some("https://zoom.us/j/123456"));
+                assert!(!*before_start);
+            }
+            other => panic!("unexpected notification: {other:?}"),
+        }
     }
 
     #[test]

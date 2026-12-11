@@ -124,6 +124,9 @@ pub const SYSTEM_AUDIO_SUSTAINED_REPORTS: u32 = 3;
 pub const STILL_RECORDING_DISMISS_SNOOZE: Duration = Duration::from_secs(10 * 60);
 /// Window after a scheduled meeting's start during which a proactive start notification fires.
 pub const START_OFFER_NOTIFY_GRACE: Duration = Duration::from_secs(5 * 60);
+/// How long before a scheduled meeting's start the start notification window
+/// opens when the meeting has a join link (so "Join & Record" can fire early).
+pub const START_OFFER_JOIN_LEAD: Duration = Duration::from_secs(60);
 /// Cooldown before notifying again for an unscheduled conferencing call of the same app.
 pub const UNSCHEDULED_OFFER_NOTIFY_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 
@@ -261,10 +264,16 @@ pub fn still_recording_silence_reached(silent_for: Duration, past_event_end: boo
     silent_for >= threshold
 }
 
-pub fn start_offer_notify_window_open(now: SystemTime, start: SystemTime, end: SystemTime) -> bool {
-    now >= start
-        && now < end
-        && now.duration_since(start).unwrap_or_default() <= START_OFFER_NOTIFY_GRACE
+pub fn start_offer_notify_window_open(
+    now: SystemTime,
+    start: SystemTime,
+    end: SystemTime,
+    early_lead: Duration,
+) -> bool {
+    now < end
+        && ((now >= start
+            && now.duration_since(start).unwrap_or_default() <= START_OFFER_NOTIFY_GRACE)
+            || (now < start && start.duration_since(now).unwrap_or_default() <= early_lead))
 }
 
 pub fn still_recording_system_silence_reached(
@@ -1053,21 +1062,83 @@ mod tests {
         // Start notification grace window and stop-nudge snooze.
         let start = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
         let end = start + Duration::from_secs(1800);
-        assert!(!start_offer_notify_window_open(start - ms, start, end));
-        assert!(start_offer_notify_window_open(start, start, end));
+        assert!(!start_offer_notify_window_open(
+            start - ms,
+            start,
+            end,
+            Duration::ZERO
+        ));
+        assert!(start_offer_notify_window_open(
+            start,
+            start,
+            end,
+            Duration::ZERO
+        ));
         assert!(start_offer_notify_window_open(
             start + START_OFFER_NOTIFY_GRACE,
             start,
-            end
+            end,
+            Duration::ZERO
         ));
         assert!(!start_offer_notify_window_open(
             start + START_OFFER_NOTIFY_GRACE + ms,
             start,
-            end
+            end,
+            Duration::ZERO
         ));
-        assert!(!start_offer_notify_window_open(end, start, end));
+        assert!(!start_offer_notify_window_open(
+            end,
+            start,
+            end,
+            Duration::ZERO
+        ));
         let short_end = start + Duration::from_secs(60);
-        assert!(!start_offer_notify_window_open(short_end, start, short_end));
+        assert!(!start_offer_notify_window_open(
+            short_end,
+            start,
+            short_end,
+            Duration::ZERO
+        ));
+
+        // With a join-lead, the window opens START_OFFER_JOIN_LEAD before the
+        // start (inclusive) and stays shut any earlier; the grace end is unchanged.
+        assert!(!start_offer_notify_window_open(
+            start - START_OFFER_JOIN_LEAD - ms,
+            start,
+            end,
+            START_OFFER_JOIN_LEAD
+        ));
+        assert!(start_offer_notify_window_open(
+            start - START_OFFER_JOIN_LEAD,
+            start,
+            end,
+            START_OFFER_JOIN_LEAD
+        ));
+        assert!(start_offer_notify_window_open(
+            start - ms,
+            start,
+            end,
+            START_OFFER_JOIN_LEAD
+        ));
+        assert!(start_offer_notify_window_open(
+            start + START_OFFER_NOTIFY_GRACE,
+            start,
+            end,
+            START_OFFER_JOIN_LEAD
+        ));
+        assert!(!start_offer_notify_window_open(
+            start + START_OFFER_NOTIFY_GRACE + ms,
+            start,
+            end,
+            START_OFFER_JOIN_LEAD
+        ));
+        // Without a join link (zero lead) the window never opens before the start.
+        assert!(!start_offer_notify_window_open(
+            start - START_OFFER_JOIN_LEAD,
+            start,
+            end,
+            Duration::ZERO
+        ));
 
         assert!(stop_nudge_snoozed(STILL_RECORDING_DISMISS_SNOOZE - ms));
         assert!(!stop_nudge_snoozed(STILL_RECORDING_DISMISS_SNOOZE));
