@@ -415,6 +415,19 @@ describe("ContactsWorkspace",()=>{
     await waitFor(()=>expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument());
   });
 
+  it("disables New Contact and New Group while a profile has unsaved edits, like their shortcuts",async()=>{
+    render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+    expect(screen.getByRole("button",{name:"New Contact"})).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Role"),{target:{value:"CEO"}});
+    expect(screen.getByRole("button",{name:"New Contact"})).toBeDisabled();
+    expect(screen.getByRole("button",{name:"New Group"})).toBeDisabled();
+    fireEvent.click(screen.getByRole("button",{name:"Discard"}));
+    expect(screen.getByRole("button",{name:"New Contact"})).toBeEnabled();
+    expect(screen.getByRole("button",{name:"New Group"})).toBeEnabled();
+  });
+
   it("offers Save Contact as a command only while editing",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
     await screen.findByRole("heading",{name:"Jane Doe"});
