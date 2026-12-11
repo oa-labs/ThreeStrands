@@ -2,7 +2,7 @@ import { installTestShortcuts } from "./test/commandContext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ContactGroup, ContactProfile } from "./domain";
-import { ContactsWorkspace } from "./ContactsWorkspace";
+import { ContactsWorkspace, resetStashedEditForTests } from "./ContactsWorkspace";
 import { runWorkspaceCommand, workspaceCommandAvailable } from "./workspaceCommands";
 import { mailClient } from "./data/client";
 import { clearAiApiKey, setAiApiKey } from "./aiSettings";
@@ -34,7 +34,7 @@ describe("ContactsWorkspace",()=>{
   });
   // Enhance With AI needs a key as well as the switch; tests that turn the switch on get one.
   beforeEach(async()=>{await setAiApiKey("test-key");});
-  afterEach(async()=>{cleanup();vi.clearAllMocks();localStorage.clear();await clearAiApiKey();});
+  afterEach(async()=>{cleanup();resetStashedEditForTests();vi.clearAllMocks();localStorage.clear();await clearAiApiKey();});
 
   it("refreshes a connected Mac profile when its source changes", async () => {
     const source = { ...jane, id: "derived:mac:jane" };
@@ -1148,6 +1148,241 @@ describe("ContactsWorkspace",()=>{
       await screen.findByRole("heading",{name:"Newer Person"});
       expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
       expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument();
+      expect(screen.queryByText("Discard unsaved changes?")).not.toBeInTheDocument();
+    });
+
+    const twoContacts=()=>{
+      vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,newerContact]);
+      vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===newerContact.id?newerContact:jane);
+    };
+    const dirtyJane=async()=>{
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+      const name=screen.getByRole("textbox",{name:"Name"});
+      fireEvent.change(name,{target:{value:"Edited Jane"}});
+      return name;
+    };
+    const discardClean=async(fieldElement:HTMLElement)=>{
+      fireEvent.keyDown(fieldElement,{key:"Escape"});
+      fireEvent.click(screen.getByRole("button",{name:"Discard"}));
+    };
+
+    it("asks before switching contacts by row click while dirty; Keep Editing stays, Discard proceeds",async()=>{
+      twoContacts();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      const name=await dirtyJane();
+      fireEvent.click(screen.getByRole("button",{name:/Newer Person/}));
+      expect(screen.getByText("Discard unsaved changes?")).toBeInTheDocument();
+      expect(name).toHaveValue("Edited Jane");
+      fireEvent.click(screen.getByRole("button",{name:"Keep Editing"}));
+      await waitFor(()=>expect(document.activeElement).toBe(name));
+      expect(screen.queryByText("Discard unsaved changes?")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button",{name:/Newer Person/}));
+      expect(screen.getByText("Discard unsaved changes?")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button",{name:"Discard"}));
+      await screen.findByRole("heading",{name:"Newer Person"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+    });
+
+    it("asks before switching contacts with k while dirty, and Discard proceeds",async()=>{
+      twoContacts();
+      installTestShortcuts({focusedPane:"contacts"});
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      const name=await dirtyJane();
+      screen.getByRole("button",{name:/Newer Person/}).focus();
+      fireEvent.keyDown(window,{key:"k"});
+      expect(screen.getByText("Discard unsaved changes?")).toBeInTheDocument();
+      expect(name).toHaveValue("Edited Jane");
+      fireEvent.click(screen.getByRole("button",{name:"Discard"}));
+      await screen.findByRole("heading",{name:"Newer Person"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+    });
+
+    it("asks before entering edit mode on another row with Enter while dirty, and Discard proceeds into edit mode",async()=>{
+      twoContacts();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await dirtyJane();
+      const row=screen.getByRole("button",{name:/Newer Person/});
+      row.focus();
+      fireEvent.keyDown(row,{key:"Enter"});
+      expect(screen.getByText("Discard unsaved changes?")).toBeInTheDocument();
+      expect(screen.getByRole("textbox",{name:"Name"})).toHaveValue("Edited Jane");
+      fireEvent.click(screen.getByRole("button",{name:"Keep Editing"}));
+      await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("textbox",{name:"Name"})));
+      row.focus();
+      fireEvent.keyDown(row,{key:"Enter"});
+      fireEvent.click(screen.getByRole("button",{name:"Discard"}));
+      await waitFor(()=>expect(screen.getByRole("textbox",{name:"Name"})).toHaveValue("Newer Person"));
+      expect(document.activeElement).toBe(screen.getByRole("textbox",{name:"Name"}));
+      expect(row).toHaveAttribute("aria-pressed","true");
+      fireEvent.keyDown(screen.getByRole("textbox",{name:"Name"}),{key:"Escape"});
+      await screen.findByRole("heading",{name:"Newer Person"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+    });
+
+    it("asks before changing the Contacts view while dirty; Discard proceeds",async()=>{
+      twoContacts();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      const name=await dirtyJane();
+      fireEvent.click(screen.getByRole("tab",{name:"Groups"}));
+      expect(screen.getByText("Discard unsaved changes?")).toBeInTheDocument();
+      expect(screen.getByRole("tab",{name:"All Contacts"})).toHaveAttribute("aria-selected","true");
+      expect(name).toHaveValue("Edited Jane");
+      fireEvent.click(screen.getByRole("button",{name:"Keep Editing"}));
+      await waitFor(()=>expect(document.activeElement).toBe(name));
+      fireEvent.click(screen.getByRole("tab",{name:"Groups"}));
+      fireEvent.click(screen.getByRole("button",{name:"Discard"}));
+      await waitFor(()=>expect(screen.getByRole("tab",{name:"Groups"})).toHaveAttribute("aria-selected","true"));
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+    });
+
+    it("keeps the editing contact selected when a search filters it out while dirty",async()=>{
+      vi.mocked(mailClient.listContactProfiles).mockImplementation(async(query?:string)=>[jane,newerContact].filter(item=>(item.displayName??"").toLocaleLowerCase().includes((query??"").trim().toLocaleLowerCase())));
+      vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===newerContact.id?newerContact:jane);
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      const name=await dirtyJane();
+      fireEvent.change(screen.getByLabelText("Search Contacts"),{target:{value:"newer"}});
+      await waitFor(()=>expect(mailClient.listContactProfiles).toHaveBeenCalledWith("newer",500,undefined));
+      expect(name).toHaveValue("Edited Jane");
+      expect(screen.queryByText("Discard unsaved changes?")).not.toBeInTheDocument();
+      expect(screen.getByRole("region",{name:"Save changes"})).toBeVisible();
+      fireEvent.change(screen.getByLabelText("Search Contacts"),{target:{value:""}});
+      await waitFor(()=>expect(screen.getByRole("button",{name:/Jane Doe/})).toHaveAttribute("aria-pressed","true"));
+      expect(name).toHaveValue("Edited Jane");
+      await discardClean(name);
+    });
+
+    it("restores a dirty edit on remount, with revealed fields and active field, without moving focus",async()=>{
+      twoContacts();
+      const first=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await dirtyJane();
+      fireEvent.click(screen.getByRole("button",{name:"Add phone"}));
+      const phone=screen.getByLabelText("Phone");
+      fireEvent.change(phone,{target:{value:"+1 555 0100"}});
+      phone.focus();
+      first.unmount();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await waitFor(()=>expect(screen.getByRole("textbox",{name:"Name"})).toHaveValue("Edited Jane"));
+      expect(screen.getByLabelText("Phone")).toHaveValue("+1 555 0100");
+      expect(screen.getByRole("region",{name:"Save changes"})).toBeVisible();
+      expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+      expect(document.activeElement).toBe(document.body);
+      const restoredPhone=screen.getByLabelText("Phone");
+      fireEvent.keyDown(restoredPhone,{key:"Escape"});
+      fireEvent.click(screen.getByRole("button",{name:"Keep Editing"}));
+      await waitFor(()=>expect(document.activeElement).toBe(restoredPhone));
+      await discardClean(restoredPhone);
+    });
+
+    it("restores nothing on remount after unmounting a clean edit",async()=>{
+      twoContacts();
+      const first=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+      expect(screen.getByRole("textbox",{name:"Name"})).toBeInTheDocument();
+      first.unmount();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+      expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument();
+    });
+
+    it("lets an explicit open request win over the stash, then restores the stash when its contact is next selected",async()=>{
+      twoContacts();
+      const first=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await dirtyJane();
+      first.unmount();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} initialContactId={newerContact.id}/>);
+      await screen.findByRole("heading",{name:"Newer Person"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button",{name:/Jane Doe/}));
+      await waitFor(()=>expect(screen.getByRole("textbox",{name:"Name"})).toHaveValue("Edited Jane"));
+      expect(screen.getByRole("region",{name:"Save changes"})).toBeVisible();
+      await discardClean(screen.getByRole("textbox",{name:"Name"}));
+    });
+
+    it("clears the stash on Save",async()=>{
+      twoContacts();
+      const first=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await dirtyJane();
+      first.unmount();
+      const second=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await waitFor(()=>expect(screen.getByRole("textbox",{name:"Name"})).toHaveValue("Edited Jane"));
+      fireEvent.click(screen.getByRole("button",{name:"Save Contact"}));
+      await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({displayName:"Edited Jane"})));
+      second.unmount();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+    });
+
+    it("clears the stash on Discard",async()=>{
+      twoContacts();
+      const first=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      const name=await dirtyJane();
+      first.unmount();
+      const second=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      const restored=await screen.findByRole("textbox",{name:"Name"});
+      expect(restored).toHaveValue("Edited Jane");
+      await discardClean(restored);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      expect(name).toBeTruthy();
+      second.unmount();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+    });
+
+    it("drops a stashed contact that no longer exists",async()=>{
+      twoContacts();
+      const first=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await dirtyJane();
+      first.unmount();
+      vi.mocked(mailClient.listContactProfiles).mockResolvedValue([newerContact]);
+      vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===newerContact.id?newerContact:null);
+      const second=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      expect(await screen.findByText("Select a contact to see their details")).toBeVisible();
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+      second.unmount();
+      twoContacts();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+    });
+
+    it("keeps a hidden dirty edit when a group member is opened, and restores it on return",async()=>{
+      twoContacts();
+      const board:ContactGroup={id:"group-board",name:"Board",memberIds:[jane.id,newerContact.id],createdAt:"2026-10-01T00:00:00Z",updatedAt:"2026-10-01T00:00:00Z"};
+      vi.mocked(mailClient.listContactGroups).mockResolvedValue([board]);
+      const first=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await dirtyJane();
+      first.unmount();
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} initialView="groups"/>);
+      const members=await screen.findByRole("region",{name:"Members"});
+      fireEvent.click(await within(members).findByRole("button",{name:/Newer Person.*newer@example.com/}));
+      await screen.findByRole("heading",{name:"Newer Person"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+      fireEvent.click(await screen.findByRole("button",{name:/Jane Doe/}));
+      await waitFor(()=>expect(screen.getByRole("textbox",{name:"Name"})).toHaveValue("Edited Jane"));
+      await discardClean(screen.getByRole("textbox",{name:"Name"}));
+    });
+
+    it("reverts an external controlled view change while dirty and asks, then Discard proceeds",async()=>{
+      twoContacts();
+      const onViewChange=vi.fn();
+      const props={onOpenThread:vi.fn(),onSaved:vi.fn(),onViewChange};
+      const {rerender}=render(<ContactsWorkspace {...props} view="all"/>);
+      const name=await dirtyJane();
+      rerender(<ContactsWorkspace {...props} view="groups"/>);
+      expect(onViewChange).toHaveBeenCalledWith("all");
+      rerender(<ContactsWorkspace {...props} view="all"/>);
+      expect(screen.getByText("Discard unsaved changes?")).toBeInTheDocument();
+      expect(name).toHaveValue("Edited Jane");
+      fireEvent.click(screen.getByRole("button",{name:"Discard"}));
+      expect(onViewChange).toHaveBeenCalledWith("groups");
+      rerender(<ContactsWorkspace {...props} view="groups"/>);
+      expect(screen.getByRole("tab",{name:"Groups"})).toHaveAttribute("aria-selected","true");
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
     });
 
     it("creates a contact from the dialog, selects it in read mode, and focuses its row",async()=>{
