@@ -983,7 +983,7 @@ notes belong to a mail account. Existing mail/standalone task storage and
 account filtering retain their meaning.
 
 - Note tasks appear in **All** and **Anytime**, or **Completed**, in list
-  and board layouts, with a **Note · <title/date>** source link. Include
+  and board layouts, and in **Added by Me** unless their origin is `ai`, with a **Note · <title/date>** source link. Include
   them in task counts and existing text search. Account-specific task
   views exclude them; the all-accounts view includes them, even with no
   mail accounts connected. Linking a note to mail does not assign its

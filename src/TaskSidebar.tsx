@@ -25,7 +25,7 @@ import { ContextSectionHeader } from "./ContextSections";
 import { TaskDetailDialog, type TaskDetailDrafts } from "./TaskDetailDialog";
 import { errorMessage } from "./errors";
 import { planBoardRanks } from "./taskBoardRank";
-import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, formatDue, isActiveTaskStatus, isDue, isOverdue, TASK_BOARD_COLUMNS, TASK_VIEWS, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll, type TaskBoardColumn, type TaskView } from "./taskViews";
+import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, formatDue, isActiveTaskStatus, isDue, isOverdue, TASK_BOARD_COLUMNS, isAddedByUser, isAllTasksView, TASK_VIEWS, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll, type TaskBoardColumn, type TaskView } from "./taskViews";
 import { ICON_SIZE } from "./iconSizes";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
 
@@ -257,23 +257,26 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   const filterGoal = goalFilter?.goalId ? goalsById.get(goalFilter.goalId) ?? null : null;
   // The same filtered base the view chips count, so the heading always equals the All chip.
   const openCount = useMemo(() => filteredTasks.filter((task) => taskMatchesView(task, "All", now)).length, [filteredTasks, now]);
-  const sortedTasks = useMemo(() => [...filteredTasks].sort(compareTasksForDisplay), [filteredTasks]);
-  const workspaceGroups = useMemo(() => TASK_VIEWS.filter((name) => name !== "All")
+  // Added by Me is All without the tasks the AI wrote from meeting summaries, done work included.
+  const viewTasks = useMemo(() => view === "Added by Me" ? filteredTasks.filter(isAddedByUser) : filteredTasks, [filteredTasks, view]);
+  const allView = isAllTasksView(view);
+  const sortedTasks = useMemo(() => [...viewTasks].sort(compareTasksForDisplay), [viewTasks]);
+  const workspaceGroups = useMemo(() => TASK_VIEWS.filter((name) => !isAllTasksView(name))
     .map((name) => ({ name, tasks: sortedTasks.filter((task) =>
-      view === "All" ? taskViewForAll(task, now) === name && isActiveTaskStatus(task.status) : name === view && taskMatchesView(task, view, now),
+      allView ? taskViewForAll(task, now) === name && isActiveTaskStatus(task.status) : name === view && taskMatchesView(task, view, now),
     ) }))
-    .filter((group) => group.tasks.length > 0), [now, sortedTasks, view]);
-  const boardSortedTasks = useMemo(() => [...filteredTasks].sort(compareTasksForBoard), [filteredTasks]);
+    .filter((group) => group.tasks.length > 0), [allView, now, sortedTasks, view]);
+  const boardSortedTasks = useMemo(() => [...viewTasks].sort(compareTasksForBoard), [viewTasks]);
   const boardColumns = useMemo(() => TASK_BOARD_COLUMNS.map((name) => ({ name, tasks: boardSortedTasks.filter((task) =>
     taskBoardColumn(task.status) === name
-    && (view === "All" ? showOlderDone || !isStaleCompleted(task) : taskMatchesView(task, view, now)),
-  ) })), [now, showOlderDone, boardSortedTasks, view]);
+    && (allView ? showOlderDone || !isStaleCompleted(task) : taskMatchesView(task, view, now)),
+  ) })), [allView, now, showOlderDone, boardSortedTasks, view]);
   // A date or Waiting filter narrows open work, so the board drops the Done column rather than show it permanently empty.
-  const visibleBoardColumns = view === "All" ? boardColumns : boardColumns.filter((column) => column.name !== "Done");
+  const visibleBoardColumns = allView ? boardColumns : boardColumns.filter((column) => column.name !== "Done");
   const [cardDrag, setCardDrag] = useState<CardDrag | null>(null);
   const [statusMenuTaskId, setStatusMenuTaskId] = useState<string | null>(null);
   const suppressCardClick = useRef(false);
-  const olderDoneCount = useMemo(() => view === "All" ? filteredTasks.filter(isStaleCompleted).length : 0, [filteredTasks, view]);
+  const olderDoneCount = useMemo(() => allView ? viewTasks.filter(isStaleCompleted).length : 0, [allView, viewTasks]);
   const displayedGroups = board ? boardColumns : workspaceGroups;
   const orderedTasks = useMemo(() => displayedGroups.flatMap((group) => group.tasks), [displayedGroups]);
   const selectedTask = orderedTasks.find((task) => task.id === selectedTaskId) ?? null;
@@ -291,7 +294,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     if (!requestedTaskId || loading) return;
     const target = tasks.find((task) => task.id === requestedTaskId);
     if (!target) { setRequestedTaskId(null); setError("Unavailable on this device"); return; }
-    const targetView = board || isActiveTaskStatus(target.status) ? "All" : "Completed";
+    const targetView = board || isActiveTaskStatus(target.status) ? view === "Added by Me" && isAddedByUser(target) ? view : "All" : "Completed";
     if (view !== targetView) { setView(targetView); return; }
     if (!orderedTasks.some((task) => task.id === requestedTaskId)) return;
     setSelectedTaskId(requestedTaskId);
@@ -375,7 +378,8 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   }, [onTasksChanged]);
 
   const startNew = useCallback(() => {
-    setView("All");
+    // A new task is the user's own, so Added by Me still shows it.
+    setView((current) => current === "Added by Me" ? current : "All");
     setError(null);
     setNewTaskTitle("");
     setNewTaskAccountId("");
@@ -394,7 +398,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
       const created = filterGoal ? await onCreateTask(title, filterGoal.accountId, filterGoal.id)
         : accountId ? await onCreateTask(title) : await onCreateTask(title, newTaskAccountId || accountOptions[0]);
       setTasks((current) => [created, ...current]);
-      setView("All");
+      setView((current) => current === "Added by Me" ? current : "All");
       setSelectedTaskId(created.id);
       // The dialog stays open, cleared, for batch entry.
       setNewTaskTitle("");
@@ -765,7 +769,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
             })}
           </nav>
           </div>
-          {!board && !loading && tasks.length > 0 && displayedGroups.length === 0 ? <p className="tasks-status">{view === "All" ? "No open tasks. Add a task or view completed work." : `No tasks in ${view.toLowerCase()}.`}</p> : null}
+          {!board && !loading && tasks.length > 0 && displayedGroups.length === 0 ? <p className="tasks-status">{view === "All" ? "No open tasks. Add a task or view completed work." : view === "Added by Me" ? "No open tasks you added." : `No tasks in ${view.toLowerCase()}.`}</p> : null}
           <PullToRefreshStatus {...pull} />
           {taskList}
           {draggedTask && cardDrag ? <div className="task-drag-preview" aria-hidden="true" style={{ left: cardDrag.x - cardDrag.offsetX, top: cardDrag.y - cardDrag.offsetY, width: cardDrag.width }}>

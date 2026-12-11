@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadTask } from "./domain";
-import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, isCompletedToday, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll } from "./taskViews";
+import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, isAllTasksView, isCompletedToday, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll } from "./taskViews";
 
 const now = new Date(2026, 8, 25, 12, 0);
 const task = (overrides: Partial<ThreadTask> = {}): ThreadTask => ({
@@ -45,6 +45,18 @@ describe("task workspace views", () => {
     expect(taskMatchesView(started, "Today", now)).toBe(true);
     expect(taskMatchesView(started, "Completed", now)).toBe(false);
     expect(taskViewForAll(started, now)).toBe("Today");
+  });
+
+  it("shows the user's open tasks in Added by Me, leaving out tasks the AI wrote from meeting summaries", () => {
+    const noteSource = { id: "note:n:m", markerId: "m", noteId: "n", noteTitle: "Sync", title: "Plan launch", checked: false, updatedAt: "v1", completedAt: null, conflicted: false };
+    expect(taskMatchesView(task(), "Added by Me", now)).toBe(true);
+    expect(taskMatchesView(task({ source: "note", noteSource }), "Added by Me", now)).toBe(true);
+    const fromMeeting = task({ source: "note", noteSource: { ...noteSource, origin: "ai" } });
+    expect(taskMatchesView(fromMeeting, "Added by Me", now)).toBe(false);
+    expect(taskMatchesView(fromMeeting, "All", now)).toBe(true);
+    expect(taskMatchesView(task({ status: "completed" }), "Added by Me", now)).toBe(false);
+    expect(isAllTasksView("Added by Me")).toBe(true);
+    expect(isAllTasksView("Today")).toBe(false);
   });
 
   it("counts a task as completed today only on the local day it was marked done", () => {
