@@ -147,7 +147,7 @@ export function KeepInTouchSection({ profile, onChanged }: { profile: ContactPro
             onChange={(event) => setCustomDays(event.target.value)} />
         </label>
         {modalError}
-        <div className="modal-actions">
+        <div className="modal-form-actions">
           <button type="button" className="btn" disabled={busy} onClick={() => { setCustomOpen(false); closeModalError(); }}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={busy}>Set Frequency</button>
         </div>
@@ -159,7 +159,7 @@ export function KeepInTouchSection({ profile, onChanged }: { profile: ContactPro
       }}>
         <label>Until Date<input ref={snoozeDateRef} type="date" min={dateInputValue(tomorrow)} value={snoozeDate} disabled={busy} onChange={(event) => setSnoozeDate(event.target.value)} /></label>
         {modalError}
-        <div className="modal-actions">
+        <div className="modal-form-actions">
           <button type="button" className="btn" disabled={busy} onClick={() => { setSnoozeOpen(false); closeModalError(); }}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={busy}>Snooze Until Date</button>
         </div>

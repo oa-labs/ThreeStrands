@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ContactGroup, ContactProfile } from "./domain";
 import { ContactsWorkspace } from "./ContactsWorkspace";
-import { runWorkspaceCommand } from "./workspaceCommands";
+import { runWorkspaceCommand, workspaceCommandAvailable } from "./workspaceCommands";
 import { mailClient } from "./data/client";
 import { clearAiApiKey, setAiApiKey } from "./aiSettings";
 import { expectPrimaryActionLast, expectSharedButtons } from "./test/sharedButtons";
@@ -413,6 +413,16 @@ describe("ContactsWorkspace",()=>{
     fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({role:"CEO"})));
     await waitFor(()=>expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument());
+  });
+
+  it("offers Save Contact as a command only while editing",async()=>{
+    render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    expect(workspaceCommandAvailable("contacts.save")).toBe(false);
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+    expect(workspaceCommandAvailable("contacts.save")).toBe(true);
+    fireEvent.click(screen.getByRole("button",{name:"Done"}));
+    expect(workspaceCommandAvailable("contacts.save")).toBe(false);
   });
 
   it("does not offer Save for a favorite change, which saves on its own",async()=>{

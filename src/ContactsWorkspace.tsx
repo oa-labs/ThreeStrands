@@ -259,7 +259,8 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
     "contacts.search": () => requestAnimationFrame(() => searchRef.current?.focus()),
     "contacts.new": () => { if (!busy && !unsaved) startNew(); },
     "contacts.newGroup": () => { if (!busy && !unsaved) startNewGroup(); },
-    "contacts.save": () => { if (!busy && editing && unsaved && view !== "groups") void save(); },
+    // Registered only while editing, so the palette offers Save Contact only then.
+    ...(editing && view !== "groups" ? { "contacts.save": () => { if (!busy && unsaved) void save(); } } : {}),
     "contacts.next": () => contactsNext(),
     "contacts.previous": () => contactsPrevious(),
   });
@@ -374,7 +375,7 @@ function NewContactModal({onClose,onCreated}:{onClose():void;onCreated(saved:Con
       <label><span>Company</span><input value={draft.company??""} disabled={busy} onChange={event=>update("company",event.target.value)}/></label>
       <label><span>Phone</span><input type="tel" value={draft.phone??""} disabled={busy} onChange={event=>update("phone",event.target.value)}/></label>
       {error?<p className="contacts-error" role="alert">{error}</p>:null}
-      <div className="modal-actions"><button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy}>{busy?"Saving…":"Save Contact"}</button></div>
+      <div className="modal-form-actions"><button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy}>{busy?"Saving…":"Save Contact"}</button></div>
     </form>
   </Modal>;
 }
