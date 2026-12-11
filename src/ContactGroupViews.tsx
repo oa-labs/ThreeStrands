@@ -48,12 +48,16 @@ export function ContactGroupList({
   const setCreating = onCreatingChange;
   const [name, setName] = useState("");
   const nameRef = useRef<HTMLInputElement>(null);
+  // The workspace error may be left over from another action; show it only after this dialog submits.
+  const [submitted, setSubmitted] = useState(false);
   const close = () => {
     setCreating(false);
     setName("");
+    setSubmitted(false);
   };
   const submit = async () => {
     if (busy || !name.trim()) return;
+    setSubmitted(true);
     if (await onCreate(name)) close();
   };
   return <>
@@ -68,7 +72,7 @@ export function ContactGroupList({
           disabled={busy}
           onChange={(event) => setName(event.target.value)}
         /></label>
-        {error ? <p className="contacts-error" role="alert">{error}</p> : null}
+        {submitted && error ? <p className="contacts-error" role="alert">{error}</p> : null}
         <div className="modal-form-actions">
           <button type="button" className="btn" disabled={busy} onClick={close}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={busy || !name.trim()}>Create Group</button>
@@ -122,6 +126,8 @@ export function ContactGroupDetail({
   onRemoveMember(contactId: string): Promise<void>;
 }) {
   const [renaming, setRenaming] = useState(false);
+  // As in the New Group dialog: show the workspace error only after this dialog submits.
+  const [renameSubmitted, setRenameSubmitted] = useState(false);
   const [draftName, setDraftName] = useState(group.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -132,6 +138,7 @@ export function ContactGroupDetail({
   const toLine = groupToLine(group, profiles);
   const openRename = () => {
     setDraftName(group.name);
+    setRenameSubmitted(false);
     setRenaming(true);
   };
   const closeRename = () => setRenaming(false);
@@ -141,6 +148,7 @@ export function ContactGroupDetail({
       setRenaming(false);
       return;
     }
+    setRenameSubmitted(true);
     if (await onRename(draftName)) setRenaming(false);
   };
   return <div className="contact-group-detail">
@@ -175,7 +183,7 @@ export function ContactGroupDetail({
           disabled={busy}
           onChange={(event) => setDraftName(event.target.value)}
         /></label>
-        {error ? <p className="contacts-error" role="alert">{error}</p> : null}
+        {renameSubmitted && error ? <p className="contacts-error" role="alert">{error}</p> : null}
         <div className="modal-form-actions">
           <button type="button" className="btn" disabled={busy} onClick={closeRename}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={busy}>Rename</button>

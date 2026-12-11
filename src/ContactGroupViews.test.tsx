@@ -82,6 +82,12 @@ describe("group rename dialog", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("already exists");
   });
 
+  it("does not show an earlier action's error when the dialog opens", () => {
+    render(detail(vi.fn(), "Could not delete the group"));
+    openRename();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("closes without saving when the name is unchanged or blank", async () => {
     const rename = vi.fn().mockResolvedValue(true);
     render(detail(rename));
@@ -132,6 +138,20 @@ describe("new group dialog", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the workspace error only after this dialog submits", async () => {
+    const create = vi.fn().mockResolvedValue(false);
+    const list = (error: string | null) => <ContactGroupList groups={[]} selectedId={null} busy={false} searching={false} creating
+      error={error} onCreatingChange={vi.fn()} onSelect={vi.fn()} onCreate={create} />;
+    const view = render(list("Could not load groups"));
+    const dialog = screen.getByRole("dialog", { name: "New Group" });
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Group Name" }), { target: { value: "Family" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Group" }));
+    await act(async () => {});
+    view.rerender(list("A group named “Family” already exists"));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("already exists");
   });
 });
 
