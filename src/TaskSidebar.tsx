@@ -639,6 +639,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
         </span> : null}
       </button>
     );
+    const noteLink = task.noteSource ? <button type="button" className="btn-link task-card-note" onClick={() => onOpenNote?.(task.noteSource!.noteId, task.noteSource!.markerId)}>Note · {task.noteSource.noteTitle}</button> : null;
     return <article
       id={`task-${task.id}`}
       ref={(node) => { if (node) taskCards.current.set(task.id, node); else taskCards.current.delete(task.id); }}
@@ -651,8 +652,10 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
         setStatusMenuTaskId(task.id);
       } : undefined}
     >
-      {statusMenu ? <div className="task-card-head">{statusMenu}{main}</div> : main}
-      {task.noteSource ? <button type="button" className="btn-link task-card-note" onClick={() => onOpenNote?.(task.noteSource!.noteId, task.noteSource!.markerId)}>Note · {task.noteSource.noteTitle}</button> : null}
+      {board ? <div className="task-card-head">
+        {statusMenu}
+        <div className="task-card-body">{main}{noteLink}</div>
+      </div> : <>{main}{noteLink}</>}
       {board ? followUp ? <div className="task-board-footer">{followUp}</div> : null : <>
         <button type="button" disabled={task.noteSource?.conflicted} className="btn-icon btn-icon-sm task-status-button" aria-label={active ? `Complete ${task.title}` : `Reopen ${task.title}`} onClick={() => void setStatus(task, active ? "completed" : "open")}>
           {active ? <Check size={ICON_SIZE.sm} /> : <RotateCcw size={ICON_SIZE.sm} />}

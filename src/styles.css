@@ -2515,13 +2515,13 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 /* Board cards are the only place a title appears, so let it wrap instead of truncating. */
 .task-board .task-card-main strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-height: var(--leading-snug); white-space: normal; overflow-wrap: anywhere; }
 .task-card-head { display: flex; align-items: flex-start; gap: var(--space-0-5); padding-left: var(--space-1); }
-.task-card-head .task-card-main { padding-left: var(--space-1); }
+.task-card-body { --task-card-text-inset: var(--space-1); display: grid; flex: 1; min-width: 0; }
+.task-card-head .task-card-main { padding-left: var(--task-card-text-inset); }
 .task-status-menu .more-actions-menu { left: 0; right: auto; }
 .task-board-status { margin-top: var(--space-2); color: var(--muted); }
 .task-board-status.task-board-status-in_progress { color: var(--accent); }
 .task-board-footer { display: flex; padding: 0 var(--space-2-5) var(--space-2); }
-/* The note link sits under the title, inset like the footer so it clears the card's edge and bottom border. */
-.task-board .task-card > .task-card-note { align-self: flex-start; max-width: 100%; margin: 0 var(--space-2-5) var(--space-2); }
+.task-card-body > .task-card-note { justify-self: start; margin: 0 var(--space-2-5) var(--space-2) var(--task-card-text-inset); overflow-wrap: anywhere; }
 .task-board-footer .task-follow-up-button { margin: 0; }
 .task-card-main .task-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2-5); width: auto; overflow: visible; }
 .task-card-main .task-card-meta .sr-only { width: 1px; }
