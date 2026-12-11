@@ -593,6 +593,7 @@ pub struct OfferedMeeting {
     pub start: std::time::SystemTime,
     pub end: std::time::SystemTime,
     pub is_meeting: bool,
+    pub join_url: Option<String>,
     pub join_provider: Option<String>,
 }
 
@@ -785,6 +786,7 @@ impl Database {
                 event.description.as_deref(),
             );
             let is_meeting = is_meeting_event(&event, join_link.as_ref());
+            let join_url = join_link.as_ref().map(|link| link.url.clone());
             let join_provider = join_link.and_then(|link| link.provider.map(str::to_string));
             meetings.push(OfferedMeeting {
                 event_ref: event_reference_for(&event),
@@ -793,6 +795,7 @@ impl Database {
                 start,
                 end,
                 is_meeting,
+                join_url,
                 join_provider,
             });
         }

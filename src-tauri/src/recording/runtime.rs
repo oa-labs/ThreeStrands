@@ -584,6 +584,7 @@ impl RecordingRuntime {
                     event_ref,
                     title,
                     attendees,
+                    join_url,
                     ..
                 } = notification
                 {
@@ -594,6 +595,7 @@ impl RecordingRuntime {
                             title: title.clone(),
                             attendees: attendees.clone(),
                             badged: true,
+                            join_url: join_url.clone(),
                         },
                     );
                 }
