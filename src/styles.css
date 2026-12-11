@@ -2147,11 +2147,11 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .contact-identity { display:flex; align-items:center; gap:var(--space-6); min-width:0; }
 .contact-identity > div { display:grid; gap:var(--space-2); min-width:0; }
 .contact-identity input:not([type=file]) { min-width:0; padding:var(--space-1) 0; border:0; color:var(--secondary); background:transparent; font:inherit; }
-.contact-identity input.contact-name-input { color:var(--text); font-size:var(--text-display); font-weight:var(--weight-semibold); }
+.contact-identity .contact-name-input { color:var(--text); font-size:var(--text-display); font-weight:var(--weight-semibold); }
 /* A group's name has no role line beside it, so it takes the whole row up to the actions instead of the input's default width. */
 .contact-group-detail .contact-identity,
 .contact-group-detail .contact-identity > div { flex:1; }
-.contact-group-detail .contact-identity input.contact-name-input { width:100%; text-overflow:ellipsis; }
+.contact-group-detail .contact-identity .contact-name-input { width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .contact-profile-actions { display:flex; align-items:center; gap:var(--space-1-5); }
 .contact-editor-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-4) var(--space-6); margin:var(--space-6) 0; }
 .contact-editor-grid label,.contact-editor-grid .contact-multi-value-field { min-width:0; display:grid; align-content:start; gap:var(--space-1-5); color:var(--muted); }
@@ -2204,8 +2204,6 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .contact-sidebar-links a { color:var(--accent); font-size:var(--text-meta); overflow-wrap:anywhere; text-decoration:underline; text-underline-offset:2px; }
 .contact-sidebar-links a:hover { color:var(--text); }
 .contacts-view-switch { display:grid; grid-template-columns:repeat(3,1fr); margin:0 var(--list-row-inset) var(--space-3); }
-.contact-group-create { display:flex; align-items:center; gap:var(--space-2); margin:0 var(--list-row-inset) var(--space-3); }
-.contact-group-create input { flex:1; min-width:0; height:var(--control-h-sm); box-sizing:border-box; padding:0 var(--space-2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); background:var(--background); font:inherit; }
 .contact-group-members { display:grid; gap:var(--space-1); padding:var(--space-5) 0; border-top:1px solid var(--border); }
 .contact-group-member { display:flex; align-items:center; gap:var(--space-2); }
 .contact-group-member > .contact-list-item { flex:1; min-width:0; }
