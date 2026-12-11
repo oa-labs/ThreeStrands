@@ -36,6 +36,7 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
     JoinMeeting(usize),
+    JoinAndRecordMeeting(usize),
     OpenMeeting(usize),
     RecordOffer(usize),
     Start,
@@ -68,6 +69,9 @@ impl TrayCommand {
     pub fn id(&self) -> Cow<'static, str> {
         match self {
             Self::JoinMeeting(index) => Cow::Owned(format!("recording-tray-join-{index}")),
+            Self::JoinAndRecordMeeting(index) => {
+                Cow::Owned(format!("recording-tray-join-and-record-{index}"))
+            }
             Self::OpenMeeting(index) => Cow::Owned(format!("recording-tray-open-meeting-{index}")),
             Self::RecordOffer(index) => Cow::Owned(format!("recording-tray-record-offer-{index}")),
             Self::Start => Cow::Borrowed("recording-tray-start"),
@@ -86,6 +90,15 @@ impl TrayCommand {
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
+        if let Some(rest) = id.strip_prefix("recording-tray-join-and-record-") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                let index: usize = rest.parse().ok()?;
+                if index < policy::MAX_TRAY_MEETINGS {
+                    return Some(Self::JoinAndRecordMeeting(index));
+                }
+            }
+            return None;
+        }
         if let Some(rest) = id.strip_prefix("recording-tray-join-") {
             if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
                 let index: usize = rest.parse().ok()?;
@@ -433,6 +446,19 @@ pub fn tray_menu<Tz: chrono::TimeZone>(
                 TrayCommand::OpenMeeting(index)
             };
             items.push(action(command, &label));
+            if settings.record_meetings
+                && status.state == RecordingPhase::Idle
+                && meeting.join_url.is_some()
+                && meeting.end > now_sys
+                && (meeting.start <= now_sys
+                    || meeting.start.duration_since(now_sys).unwrap_or_default()
+                        <= policy::OFFER_WINDOW)
+            {
+                items.push(action(
+                    TrayCommand::JoinAndRecordMeeting(index),
+                    &format!("Join & Record “{}”", short_title(&meeting.title)),
+                ));
+            }
         }
     }
     if settings.record_meetings || status.state != RecordingPhase::Idle {
@@ -844,6 +870,46 @@ fn emit_tray_command(
     );
 }
 
+/// Emits `StartOffer` for a meeting, shared by the tray menu and the
+/// start-offer notifications.
+fn emit_start_offer(
+    app: &tauri::AppHandle,
+    event_ref: Option<NoteReference>,
+    title: String,
+    attendees: Vec<String>,
+) {
+    emit_tray_command(
+        app,
+        TrayRequest::StartOffer,
+        None,
+        Some(TrayStartRequest {
+            event_ref,
+            title,
+            attendees,
+        }),
+        None,
+    );
+}
+
+/// Opens a validated join link for **Join & Record**. A missing or invalid
+/// link, or a failed open, only logs a warning: the recording has already
+/// started and stays running.
+fn open_join_url(raw: Option<String>, context: &str) {
+    match raw
+        .as_deref()
+        .and_then(crate::recording::meeting_links::validate_join_url)
+    {
+        Some(url) => {
+            if let Err(error) = open::that(&url) {
+                log::warn!(target: "recording", "Join & Record: opening join URL failed: {error}");
+            }
+        }
+        None => {
+            log::warn!(target: "recording", "Join & Record: missing or invalid join URL for {context}");
+        }
+    }
+}
+
 /// Starts recording from a start-offer notification exactly like the Record
 /// action: focuses the window when the start consent/reminder applies, then
 /// emits `StartOffer` for the pending offer (or a plain `Start` when there is
@@ -857,16 +923,11 @@ fn start_recording_from_notification(
         crate::focus_main_window(app);
     }
     if let Some(offer) = runtime.take_start_notification(notification_id) {
-        emit_tray_command(
+        emit_start_offer(
             app,
-            TrayRequest::StartOffer,
-            None,
-            Some(TrayStartRequest {
-                event_ref: offer.event_ref.clone(),
-                title: offer.title.clone(),
-                attendees: offer.attendees.clone(),
-            }),
-            None,
+            offer.event_ref.clone(),
+            offer.title.clone(),
+            offer.attendees.clone(),
         );
         Some(offer)
     } else {
@@ -884,19 +945,10 @@ fn handle_notification_response(app: &tauri::AppHandle, response: NotificationRe
     match response {
         NotificationResponse::JoinAndRecord { notification_id } => {
             let offer = start_recording_from_notification(app, runtime, &notification_id);
-            let join_url = offer
-                .and_then(|offer| offer.join_url)
-                .and_then(|raw| crate::recording::meeting_links::validate_join_url(&raw));
-            match join_url {
-                Some(url) => {
-                    if let Err(error) = open::that(&url) {
-                        log::warn!(target: "recording", "Join & Record: opening join URL failed: {error}");
-                    }
-                }
-                None => {
-                    log::warn!(target: "recording", "Join & Record: missing or invalid join URL for notification {notification_id}");
-                }
-            }
+            open_join_url(
+                offer.and_then(|offer| offer.join_url),
+                &format!("notification {notification_id}"),
+            );
         }
         NotificationResponse::StartRecording { notification_id } => {
             let _ = start_recording_from_notification(app, runtime, &notification_id);
@@ -1224,6 +1276,24 @@ fn run_command(app: &tauri::AppHandle, command: TrayCommand) {
                 Ok(())
             }
         }
+        TrayCommand::JoinAndRecordMeeting(index) => {
+            // A meeting that has left the list since the menu was built is not
+            // the one the user chose: start nothing rather than guess.
+            let Some(meeting) = runtime.upcoming_meeting(index) else {
+                return;
+            };
+            if start_shows_window(&runtime.settings()) {
+                crate::focus_main_window(app);
+            }
+            emit_start_offer(
+                app,
+                Some(meeting.event_ref),
+                meeting.title,
+                meeting.attendees,
+            );
+            open_join_url(meeting.join_url, &format!("tray meeting {index}"));
+            Ok(())
+        }
         TrayCommand::OpenMeeting(index) => {
             crate::focus_main_window(app);
             let meeting_event = runtime.upcoming_meeting(index).and_then(|meeting| {
@@ -1241,16 +1311,7 @@ fn run_command(app: &tauri::AppHandle, command: TrayCommand) {
                 crate::focus_main_window(app);
             }
             if let Some(offer) = runtime.current_offer(index) {
-                request(
-                    TrayRequest::StartOffer,
-                    None,
-                    Some(TrayStartRequest {
-                        event_ref: offer.event_ref,
-                        title: offer.title,
-                        attendees: offer.attendees,
-                    }),
-                    None,
-                );
+                emit_start_offer(app, offer.event_ref, offer.title, offer.attendees);
             } else {
                 request(TrayRequest::Start, None, None, None);
             }
@@ -1641,6 +1702,10 @@ mod tests {
                 TrayCommand::from_id(TrayCommand::OpenMeeting(i).id().as_ref()),
                 Some(TrayCommand::OpenMeeting(i))
             );
+            assert_eq!(
+                TrayCommand::from_id(TrayCommand::JoinAndRecordMeeting(i).id().as_ref()),
+                Some(TrayCommand::JoinAndRecordMeeting(i))
+            );
         }
         for i in 0..policy::MAX_TRAY_OFFERS {
             assert_eq!(
@@ -1662,7 +1727,22 @@ mod tests {
             )),
             None
         );
+        assert_eq!(
+            TrayCommand::from_id(&format!(
+                "recording-tray-join-and-record-{}",
+                policy::MAX_TRAY_MEETINGS
+            )),
+            None
+        );
         assert_eq!(TrayCommand::from_id("recording-tray-join-+0"), None);
+        assert_eq!(
+            TrayCommand::from_id("recording-tray-join-and-record-+0"),
+            None
+        );
+        assert_eq!(
+            TrayCommand::from_id("recording-tray-join-and-record-"),
+            None
+        );
         assert_eq!(TrayCommand::from_id("recording-tray-open-meeting-99"), None);
         assert_eq!(TrayCommand::from_id("recording-tray-record-offer-+0"), None);
         assert_eq!(TrayCommand::from_id("quit"), None);
@@ -2174,6 +2254,7 @@ mod tests {
             [
                 "[Upcoming Today]",
                 "Now · Weekly Sync · Join Google Meet",
+                "Join & Record “Weekly Sync”",
                 "2:00 PM · Design Review · Join",
                 "3:30 PM · Coffee Chat",
                 "---",
@@ -2184,6 +2265,13 @@ mod tests {
                 "Settings…",
                 "Quit ThreeStrands",
             ]
+        );
+        assert_eq!(
+            menu_on[2],
+            MenuItemModel::Action {
+                command: TrayCommand::JoinAndRecordMeeting(0),
+                label: "Join & Record “Weekly Sync”".into(),
+            }
         );
 
         // Tomorrow fallback uses Tomorrow heading.
@@ -2208,6 +2296,148 @@ mod tests {
                 "Quit ThreeStrands",
             ]
         );
+    }
+
+    #[test]
+    fn join_and_record_appears_only_for_imminent_linked_meetings_while_idle() {
+        let now = fixed_now();
+        let link = Some("https://zoom.us/j/123456");
+        let soon = meeting_at(
+            "soon",
+            "Soon Sync",
+            "2026-11-27T10:05:00-05:00",
+            "2026-11-27T11:00:00-05:00",
+            link,
+            Some("Zoom"),
+            false,
+        );
+        let at_boundary = meeting_at(
+            "boundary",
+            "Boundary Sync",
+            "2026-11-27T10:10:00-05:00",
+            "2026-11-27T11:00:00-05:00",
+            link,
+            Some("Zoom"),
+            false,
+        );
+        let just_outside = meeting_at(
+            "outside",
+            "Outside Sync",
+            "2026-11-27T10:10:01-05:00",
+            "2026-11-27T11:00:00-05:00",
+            link,
+            Some("Zoom"),
+            false,
+        );
+        let live_linked = meeting_at(
+            "live",
+            "Live Sync",
+            "2026-11-27T09:45:00-05:00",
+            "2026-11-27T10:30:00-05:00",
+            link,
+            Some("Zoom"),
+            false,
+        );
+        let live_plain = meeting_at(
+            "plain",
+            "Plain Sync",
+            "2026-11-27T09:45:00-05:00",
+            "2026-11-27T10:30:00-05:00",
+            None,
+            None,
+            false,
+        );
+        let finished = meeting_at(
+            "done",
+            "Done Sync",
+            "2026-11-27T09:00:00-05:00",
+            "2026-11-27T10:00:00-05:00",
+            link,
+            Some("Zoom"),
+            false,
+        );
+        let tomorrow = meeting_at(
+            "tmr",
+            "Tomorrow Sync",
+            "2026-11-28T09:00:00-05:00",
+            "2026-11-28T09:30:00-05:00",
+            link,
+            Some("Zoom"),
+            true,
+        );
+        let has_join_and_record = |menu: &[MenuItemModel]| {
+            labels(menu)
+                .iter()
+                .any(|label| label.starts_with("Join & Record"))
+        };
+
+        // Under way or starting within the offer window (inclusive), with a
+        // link, while recording is on and nothing is recording: the item sits
+        // directly below the meeting's row.
+        for meeting in [&soon, &at_boundary, &live_linked] {
+            let menu = tray_menu(
+                &idle(),
+                &rec_on(),
+                None,
+                &[],
+                &[],
+                std::slice::from_ref(meeting),
+                now,
+            );
+            assert!(has_join_and_record(&menu), "{}", meeting.title);
+            assert_eq!(
+                menu[2],
+                MenuItemModel::Action {
+                    command: TrayCommand::JoinAndRecordMeeting(0),
+                    label: format!("Join & Record “{}”", meeting.title),
+                },
+                "{}",
+                meeting.title
+            );
+        }
+
+        // Outside the window, without a link, already finished, or tomorrow:
+        // no Join & Record item.
+        for meeting in [&just_outside, &live_plain, &finished, &tomorrow] {
+            let menu = tray_menu(
+                &idle(),
+                &rec_on(),
+                None,
+                &[],
+                &[],
+                std::slice::from_ref(meeting),
+                now,
+            );
+            assert!(!has_join_and_record(&menu), "{}", meeting.title);
+        }
+
+        // Meeting Recording off, or something already recording or paused:
+        // no Join & Record item even for a live linked meeting.
+        let rec_off = RecordingSettings::default();
+        assert!(!has_join_and_record(&tray_menu(
+            &idle(),
+            &rec_off,
+            None,
+            &[],
+            &[],
+            std::slice::from_ref(&live_linked),
+            now,
+        )));
+        for state in [RecordingPhase::Recording, RecordingPhase::Paused] {
+            let status = recording(state, TrackRunState::Active);
+            assert!(
+                !has_join_and_record(&tray_menu(
+                    &status,
+                    &rec_on(),
+                    None,
+                    &[],
+                    &[],
+                    std::slice::from_ref(&live_linked),
+                    now,
+                )),
+                "{state:?}"
+            );
+        }
     }
 
     #[test]
