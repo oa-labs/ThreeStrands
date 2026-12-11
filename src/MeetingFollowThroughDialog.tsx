@@ -93,6 +93,14 @@ function splitRecapItems(recap: MeetingRecap): { items: ReviewItem[]; otherActio
   return { items, otherActions };
 }
 
+/** Fills an untouched review with a saved recap; a review the user has
+ * started (a summary or any item) is kept as it is. */
+function withSavedRecap(current: FollowThroughRecovery, recap: MeetingRecap): FollowThroughRecovery {
+  if (current.items.length || current.summary?.trim()) return current;
+  const split = splitRecapItems(recap);
+  return { ...current, summary: recap.summary, items: split.items, otherActions: split.otherActions };
+}
+
 /** The notes a follow-through can be saved to: the ones "This meeting" lists, once each. */
 export function followThroughDestinations(context: MeetingContext | null): MeetingNoteSource[] {
   const seen = new Set<string>();
@@ -161,7 +169,7 @@ export function MeetingFollowThroughDialog({
   const [reviewCtx, setReviewCtx] = useState<RecordingReviewContext | null>(null);
   const [recap, setRecap] = useState<MeetingRecap | null>(null);
   const [includeMyNotes, setIncludeMyNotes] = useState(false);
-  const [summarizing, setSummarizing] = useState(false);
+  const [summarizingHere, setSummarizing] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [rangeStartMin, setRangeStartMin] = useState(0);
   const [rangeEndMin, setRangeEndMin] = useState(() => Math.min(30, Math.max(1, Math.ceil((recording?.durationMs ?? 1_800_000) / 60_000))));
@@ -179,6 +187,12 @@ export function MeetingFollowThroughDialog({
   const [expandedEvidence, setExpandedEvidence] = useState<ReadonlySet<string>>(() => new Set());
   const [showOtherActions, setShowOtherActions] = useState(false);
   const pendingAi = usePendingAiRequests();
+  const activeAiRequest = recording ? pendingAi.find((req) => req.command === "summarize_recording" && req.owner === recording.id) : undefined;
+  // A recap requested elsewhere (Summarize with AI, when a transcription
+  // finishes) shows as in progress here too, and fills the review when done.
+  const summarizingElsewhere = !summarizingHere && Boolean(activeAiRequest);
+  const summarizing = summarizingHere || summarizingElsewhere;
+  const cancelledElsewhere = useRef(false);
   useEffect(() => { if (focusNew) { lastText.current?.focus(); setFocusNew(false); } }, [focusNew]);
   useLayoutEffect(() => {
     if (movedItemId) {
@@ -201,15 +215,10 @@ export function MeetingFollowThroughDialog({
     mailClient.recordingReviewContext(recordingId).then((found) => {
       if (!active) return;
       setReviewCtx(found);
-      if (found.recap) {
-        setRecap(found.recap);
-        if (!dirtyRef.current) {
-          setRecord((current) => {
-            if (current.items.length || current.summary?.trim()) return current;
-            const split = splitRecapItems(found.recap!);
-            return { ...current, summary: found.recap!.summary, items: split.items, otherActions: split.otherActions };
-          });
-        }
+      const saved = found.recap;
+      if (saved) {
+        setRecap(saved);
+        if (!dirtyRef.current) setRecord((current) => withSavedRecap(current, saved));
       }
     }, (reason) => {
       if (active) setAiError(errorMessage(reason));
@@ -223,6 +232,33 @@ export function MeetingFollowThroughDialog({
     }, () => {});
     return () => { active = false; };
   }, [recordingId, restoredAttach]);
+
+  const wasSummarizingElsewhere = useRef(false);
+  useEffect(() => {
+    if (summarizingElsewhere) {
+      wasSummarizingElsewhere.current = true;
+      return;
+    }
+    if (!wasSummarizingElsewhere.current || !recordingId) return;
+    wasSummarizingElsewhere.current = false;
+    const cancelled = cancelledElsewhere.current;
+    cancelledElsewhere.current = false;
+    let active = true;
+    mailClient.recordingReviewContext(recordingId).then((found) => {
+      if (!active) return;
+      setReviewCtx(found);
+      const saved = found.recap;
+      if (saved) {
+        setRecap(saved);
+        if (!dirtyRef.current) setRecord((current) => withSavedRecap(current, saved));
+      } else if (!cancelled) {
+        setAiError("The automatic summary didn't finish. Use Summarize to try again.");
+      }
+    }, (reason) => {
+      if (active) setAiError(errorMessage(reason));
+    });
+    return () => { active = false; };
+  }, [summarizingElsewhere, recordingId]);
 
   const edit = (change: (current: FollowThroughRecovery) => FollowThroughRecovery) => {
     dirtyRef.current = true;
@@ -314,9 +350,10 @@ export function MeetingFollowThroughDialog({
     }
   };
 
-  const activeAiRequest = recording ? pendingAi.find((req) => req.command === "summarize_recording" && req.owner === recording.id) : undefined;
   const cancelSummarize = () => {
-    if (activeAiRequest) void cancelAiRequest(activeAiRequest.requestId);
+    if (!activeAiRequest) return;
+    if (summarizingElsewhere) cancelledElsewhere.current = true;
+    void cancelAiRequest(activeAiRequest.requestId);
   };
 
   const source = context?.thisMeeting.items[sourceIndex];
@@ -490,6 +527,7 @@ export function MeetingFollowThroughDialog({
           value={summaryText}
           maxLength={4000}
           disabled={saving}
+          placeholder={recording && !summarizing ? `Use ${recap || recording.hasRecap ? "Re-summarize" : "Summarize"} to draft this from the transcript, or write your own.` : undefined}
           onChange={(change) => edit((current) => ({ ...current, summary: change.target.value }))}
         />
       </div>

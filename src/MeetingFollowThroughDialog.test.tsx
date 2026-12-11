@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invokeAi } from "./aiRequests";
 import { mailClient } from "./data/client";
 import { saveAiModel, saveAiProvider } from "./aiSettings";
 import type { DraftHandoff, FollowThroughSave, MeetingContext, MeetingRecap, MeetingRecording, MeetingSection, RecordingReviewContext, RecordingSettings, ScheduleEvent } from "./domain";
@@ -8,6 +10,8 @@ import { readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff
 import { resetMeetingSummaryInstructionsForTests, saveMeetingSummaryInstructions } from "./meetingSummaryInstructions";
 import { meetingEventReference } from "./meetingNoteEntry";
 import { expectPrimaryActionLast } from "./test/sharedButtons";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const ME = "me@example.com";
 const event: ScheduleEvent = {
@@ -225,6 +229,8 @@ describe("MeetingFollowThroughDialog", () => {
     const includeNotes = await dialog.findByRole("checkbox", { name: "Include My Notes" });
     expect(includeNotes).not.toBeChecked();
     expect(dialog.getByRole("textbox", { name: "Summary" })).toHaveValue("");
+    // An empty summary points at Summarize rather than looking like there is nothing to summarize.
+    expect(dialog.getByRole("textbox", { name: "Summary" })).toHaveAttribute("placeholder", expect.stringContaining("Summarize"));
 
     fireEvent.click(dialog.getByRole("button", { name: "Summarize" }));
     await waitFor(() => expect(summarize).toHaveBeenCalledWith("rec-1", "openai", "gpt-4o", null, "default", false, null, null));
@@ -294,6 +300,76 @@ describe("MeetingFollowThroughDialog", () => {
     const { dialog } = renderReview({ recording: recording() });
     expect(await dialog.findByText("This meeting's note is excluded from AI.")).toBeInTheDocument();
     expect(dialog.queryByRole("checkbox", { name: "Include My Notes" })).not.toBeInTheDocument();
+  });
+
+  /** Starts a recap request outside the dialog, as Summarize with AI does when
+   * a transcription finishes, and returns a function that lets it finish. */
+  const openRecapRequests: (() => Promise<void>)[] = [];
+  const recapRequestedElsewhere = () => {
+    let release = () => {};
+    vi.mocked(invoke).mockImplementation((command) => command === "summarize_recording"
+      ? new Promise((resolve) => { release = () => resolve(undefined); }) : Promise.resolve());
+    const request = invokeAi("summarize_recording", { id: "rec-1" }, "rec-1");
+    const finish = () => act(async () => { release(); await request; });
+    openRecapRequests.push(finish);
+    return finish;
+  };
+  // A request left pending would show as in progress in every later test.
+  afterEach(async () => { await Promise.all(openRecapRequests.splice(0).map((finish) => finish())); });
+  const quickRecap: MeetingRecap = {
+    summary: "Agreed on the launch plan.",
+    decisions: [{ text: "Launch in March", evidence: [] }],
+    actions: [], openQuestions: [], withheldCount: 0, includedNotes: false, range: null,
+  };
+
+  it("shows Summarizing… while a recap requested elsewhere runs, then fills the review with it", async () => {
+    const finish = recapRequestedElsewhere();
+    const reviewCtx = vi.spyOn(mailClient, "recordingReviewContext").mockResolvedValue(reviewContext());
+    vi.spyOn(mailClient, "recordingSettings").mockResolvedValue(recSettings());
+    const { dialog } = renderReview({ recording: recording() });
+
+    const progress = dialog.getByRole("status");
+    expect(progress).toHaveTextContent("Summarizing…");
+    expect(dialog.queryByRole("button", { name: "Summarize" })).not.toBeInTheDocument();
+    expect(within(progress.parentElement!).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(dialog.getByRole("textbox", { name: "Summary" })).not.toHaveAttribute("placeholder");
+
+    reviewCtx.mockResolvedValue(reviewContext({ recap: quickRecap, recording: recording({ hasRecap: true }) }));
+    await finish();
+
+    await waitFor(() => expect(dialog.getByRole("textbox", { name: "Summary" })).toHaveValue("Agreed on the launch plan."));
+    expect(dialog.getByRole("textbox", { name: "Item 1" })).toHaveValue("Launch in March");
+    expect(dialog.getByRole("button", { name: "Re-summarize" })).toBeInTheDocument();
+    expect(dialog.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("keeps what the user typed while a recap requested elsewhere was running", async () => {
+    const finish = recapRequestedElsewhere();
+    const reviewCtx = vi.spyOn(mailClient, "recordingReviewContext").mockResolvedValue(reviewContext());
+    vi.spyOn(mailClient, "recordingSettings").mockResolvedValue(recSettings());
+    const { dialog } = renderReview({ recording: recording() });
+    await waitFor(() => expect(reviewCtx).toHaveBeenCalledOnce());
+    fireEvent.change(dialog.getByRole("textbox", { name: "Summary" }), { target: { value: "My own notes." } });
+
+    reviewCtx.mockResolvedValue(reviewContext({ recap: quickRecap }));
+    await finish();
+
+    await waitFor(() => expect(reviewCtx).toHaveBeenCalledTimes(2));
+    expect(dialog.getByRole("textbox", { name: "Summary" })).toHaveValue("My own notes.");
+    expect(dialog.queryByRole("textbox", { name: "Item 1" })).not.toBeInTheDocument();
+  });
+
+  it("offers Summarize again when a recap requested elsewhere ends without one", async () => {
+    const finish = recapRequestedElsewhere();
+    vi.spyOn(mailClient, "recordingReviewContext").mockResolvedValue(reviewContext());
+    vi.spyOn(mailClient, "recordingSettings").mockResolvedValue(recSettings());
+    const { dialog } = renderReview({ recording: recording() });
+    expect(dialog.getByRole("status")).toHaveTextContent("Summarizing…");
+
+    await finish();
+
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Summarize");
+    expect(dialog.getByRole("button", { name: "Summarize" })).toBeEnabled();
   });
 
   it("defaults an ad-hoc recording to creating a backlinked meeting note, supports daily-note mode, and lets the user match to today's meetings", async () => {
