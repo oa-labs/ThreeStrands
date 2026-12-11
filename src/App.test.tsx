@@ -1007,11 +1007,11 @@ describe("keyboard-first task and action workspaces", () => {
       await screen.findByRole("region",{name:"Inbox"});
       fireEvent.keyDown(window,{key:"5"});
       fireEvent.click(await screen.findByRole("button",{name:/Z Remembered Contact/}));
-      await screen.findByDisplayValue("Z Remembered Contact");
+      await screen.findByRole("heading",{name:"Z Remembered Contact"});
       fireEvent.keyDown(window,{key:"1"});
       await waitFor(()=>expect(screen.queryByRole("heading",{name:"Contacts"})).not.toBeInTheDocument());
       fireEvent.keyDown(window,{key:"5"});
-      expect(await screen.findByDisplayValue("Z Remembered Contact")).toBeVisible();
+      expect(await screen.findByRole("heading",{name:"Z Remembered Contact"})).toBeVisible();
       expect(await screen.findByRole("button",{name:/Z Remembered Contact/})).toHaveAttribute("aria-pressed","true");
     } finally {
       cleanup();

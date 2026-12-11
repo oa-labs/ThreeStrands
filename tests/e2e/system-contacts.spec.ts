@@ -40,6 +40,8 @@ test("connects a selected Mac address book for browsing and recipient suggestion
   await connection.getByRole("button", { name: "Close", exact: true }).click();
   await contacts.getByRole("textbox", { name: "Search Contacts" }).fill("Ada System");
   await contacts.getByRole("button", { name: /Ada System Contact/ }).click();
+  await expect(contacts.getByRole("heading", { name: "Ada System Contact" })).toBeVisible();
+  await contacts.getByRole("button", { name: "Edit Contact" }).click();
   await expect(contacts.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Ada System Contact");
   await expect(contacts.getByText(/Changes saved here create an independent ThreeStrands profile/)).toBeVisible();
   await page.getByRole("button", { name: "New Message (c)" }).click();

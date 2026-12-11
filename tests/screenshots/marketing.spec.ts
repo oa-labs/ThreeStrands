@@ -340,7 +340,7 @@ const scenes: Scene[] = [
     name: "contacts",
     capture: async (page) => {
       await page.keyboard.press("5");
-      await expect(page.getByRole("textbox", { name: "Name" })).toHaveValue("Priya Natarajan");
+      await expect(page.getByRole("heading", { name: "Priya Natarajan" })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Recent emails" })).toBeVisible();
       await expect(page.getByText("priya.natarajan@harborlight.example", { exact: true })).toBeVisible();
     },

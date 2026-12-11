@@ -1160,10 +1160,13 @@ test("calendar and contacts creation shortcuts stay in their current workspace",
   await page.getByRole("button", { name: "Contacts (5)" }).click();
   await expect(page.getByRole("button", { name: "New Contact", exact: true })).toBeVisible();
   await page.keyboard.press("Shift+n");
-  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  const dialog = page.getByRole("dialog", { name: "New Contact" });
+  await expect(dialog).toBeVisible();
+  const name = dialog.getByRole("textbox", { name: "Name", exact: true });
   await name.fill("Keyboard Contact");
   await name.press("ControlOrMeta+Enter");
-  await expect(page.getByRole("region", { name: "Save changes" })).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Keyboard Contact" })).toBeVisible();
   await page.getByRole("button", { name: "New Group", exact: true }).focus();
   await page.keyboard.press("Shift+g");
   const group = page.getByRole("dialog", { name: "New Group" });
