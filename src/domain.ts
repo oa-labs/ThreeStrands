@@ -1367,7 +1367,8 @@ export type FollowThroughRecord = { noteId: string; title: string; dailyDate: st
 export type FollowThroughState = "reviewed" | "notReviewed" | "unknown";
 /** One reviewed decision or action (`src-tauri/src/meeting_follow_through.rs`). */
 export type FollowThroughItem =
-  | { kind: "decision" | "task" | "checklist" | "action" | "question"; text: string }
+  | { kind: "task"; text: string; origin?: "ai" }
+  | { kind: "decision" | "checklist" | "action" | "question"; text: string }
   | { kind: "link"; task: import("./noteEntities").NoteReference; title: string };
 /** What the user accepted: the review's date, the meeting's name for the section's link, and the items. */
 export type AcceptedFollowThrough = {

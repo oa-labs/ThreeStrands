@@ -362,7 +362,10 @@ export function MeetingFollowThroughDialog({
     ? record.destinationNoteId
     : defaultDestinationId;
   const destination = destinations.find((candidate) => candidate.noteId === effectiveDestinationId) ?? null;
-  const items: FollowThroughItem[] = record.items.map(({ id: _id, suggested: _suggested, evidence: _evidence, owner: _owner, ...item }) => item as FollowThroughItem);
+  // A suggested task carries its AI origin into the saved note.
+  const items: FollowThroughItem[] = record.items.map(({ id: _id, suggested, evidence: _evidence, owner: _owner, ...item }) => (
+    item.kind === "task" && suggested ? { ...item, origin: "ai" as const } : item
+  ) as FollowThroughItem);
   const otherActions = record.otherActions ?? [];
   const filled = items.filter((item) => item.kind === "link" || item.text.trim());
   const summaryText = record.summary ?? "";

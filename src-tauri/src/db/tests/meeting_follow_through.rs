@@ -48,7 +48,10 @@ fn decision(text: &str) -> FollowThroughItem {
 }
 
 fn task(text: &str) -> FollowThroughItem {
-    FollowThroughItem::Task { text: text.into() }
+    FollowThroughItem::Task {
+        text: text.into(),
+        origin: None,
+    }
 }
 
 /// A daily note with the meeting's line and a neighbor's.
@@ -152,6 +155,89 @@ fn saving_nests_one_section_under_the_meeting_line_and_marks_only_that_meeting_r
         Some(DAY)
     );
     assert_eq!(context.follow_through.items[0].note_id, note.id);
+}
+
+#[test]
+fn suggested_tasks_get_the_ai_marker_and_legacy_section_tasks_read_back_as_ai() {
+    let db = database();
+    let note = daily(&db);
+    let ai_task = FollowThroughItem::Task {
+        text: "Send the deck".into(),
+        origin: Some("ai".into()),
+    };
+    let saved = save(&db, &note, OP, vec![ai_task, task("My own follow-up")]).unwrap();
+    // Only the suggested task carries the explicit marker, before its id.
+    assert_eq!(
+        saved
+            .note
+            .body
+            .matches(crate::note_entities::ORIGIN_AI_MARKER)
+            .count(),
+        1
+    );
+    let ai_line = saved
+        .note
+        .body
+        .lines()
+        .find(|line| line.contains("Send the deck"))
+        .unwrap();
+    assert!(
+        ai_line
+            .rfind(crate::note_entities::ORIGIN_AI_MARKER)
+            .unwrap()
+            < ai_line.rfind("<!-- threestrands-task:").unwrap(),
+        "{ai_line}"
+    );
+    let mine_line = saved
+        .note
+        .body
+        .lines()
+        .find(|line| line.contains("My own follow-up"))
+        .unwrap();
+    assert!(
+        !mine_line.contains(crate::note_entities::ORIGIN_AI_MARKER),
+        "{mine_line}"
+    );
+    let tasks = db.list_note_tasks().unwrap();
+    let origin_of = |title: &str| {
+        tasks
+            .iter()
+            .find(|task| task.title == title)
+            .unwrap()
+            .origin
+            .clone()
+    };
+    assert_eq!(origin_of("Send the deck").as_deref(), Some("ai"));
+
+    // A section saved before the marker existed reads back as AI too:
+    // every round task in the section counts, even one typed in the
+    // review dialog.
+    db.create_note(
+        "Legacy",
+        &format!(
+            "- [9:30am]({}) for Sync\n  - Decision: Ship {FOLLOW_THROUGH_MARKER}\n  - ( ) Old task\n",
+            href("evt-1")
+        ),
+    )
+    .unwrap();
+    let tasks = db.list_note_tasks().unwrap();
+    assert_eq!(
+        tasks
+            .iter()
+            .find(|task| task.title == "Old task")
+            .unwrap()
+            .origin
+            .as_deref(),
+        Some("ai")
+    );
+
+    // An ordinary task has no origin, in Rust and in the JSON clients get.
+    db.create_note("Mine", "- ( ) Mine\n").unwrap();
+    let tasks = db.list_note_tasks().unwrap();
+    let mine = tasks.iter().find(|task| task.title == "Mine").unwrap();
+    assert_eq!(mine.origin, None);
+    let json = serde_json::to_value(mine).unwrap();
+    assert!(json.get("origin").is_none(), "{json}");
 }
 
 #[test]

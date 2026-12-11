@@ -46,8 +46,13 @@ pub const FOLLOW_THROUGH_LABEL: &str = "Follow-through";
 pub enum FollowThroughItem {
     /// Written as `Decision: …`, ordinary text.
     Decision { text: String },
-    /// A round task, which Tasks lists.
-    Task { text: String },
+    /// A round task, which Tasks lists. `origin` is `"ai"` when the task
+    /// was AI-suggested in the review dialog; absent for the user's own.
+    Task {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
+    },
     /// A square checklist item, which stays in the note.
     Checklist { text: String },
     /// An action kept as information, such as someone else's commitment:
@@ -116,8 +121,15 @@ pub fn item_lines(items: &[FollowThroughItem]) -> Result<Vec<String>, String> {
                 FollowThroughItem::Decision { text } => {
                     format!("Decision: {}", escape_inline(&checked_text(text)?))
                 }
-                FollowThroughItem::Task { text } => {
-                    format!("( ) {}", escape_inline(&checked_text(text)?))
+                FollowThroughItem::Task { text, origin } => {
+                    let text = escape_inline(&checked_text(text)?);
+                    match origin.as_deref() {
+                        None => format!("( ) {text}"),
+                        Some("ai") => {
+                            format!("( ) {text} {}", crate::note_entities::ORIGIN_AI_MARKER)
+                        }
+                        Some(other) => return Err(format!("Unknown task origin {other:?}.")),
+                    }
                 }
                 FollowThroughItem::Checklist { text } => {
                     format!("[ ] {}", escape_inline(&checked_text(text)?))
@@ -985,9 +997,21 @@ mod tests {
     fn item_text_is_limited_below_at_and_above_the_limit() {
         let at = "a".repeat(MAX_FOLLOW_THROUGH_ITEM_CHARS);
         let above = "a".repeat(MAX_FOLLOW_THROUGH_ITEM_CHARS + 1);
-        assert!(item_lines(&[FollowThroughItem::Task { text: "a".into() }]).is_ok());
-        assert!(item_lines(&[FollowThroughItem::Task { text: at }]).is_ok());
-        assert!(item_lines(&[FollowThroughItem::Task { text: above }]).is_err());
+        assert!(item_lines(&[FollowThroughItem::Task {
+            text: "a".into(),
+            origin: None
+        }])
+        .is_ok());
+        assert!(item_lines(&[FollowThroughItem::Task {
+            text: at,
+            origin: None
+        }])
+        .is_ok());
+        assert!(item_lines(&[FollowThroughItem::Task {
+            text: above,
+            origin: None
+        }])
+        .is_err());
         // Spaces collapse before counting.
         let spaced = format!("{}   ", "a".repeat(MAX_FOLLOW_THROUGH_ITEM_CHARS));
         assert!(item_lines(&[FollowThroughItem::Decision { text: spaced }]).is_ok());
@@ -1025,6 +1049,40 @@ mod tests {
             lines[1],
             "Decision: \\[link\\](threestrands:task/x) second line"
         );
+    }
+
+    #[test]
+    fn ai_origin_writes_the_marker_and_typed_text_cannot_forge_it() {
+        let ai_task = |text: &str| FollowThroughItem::Task {
+            text: text.into(),
+            origin: Some("ai".into()),
+        };
+        let lines = item_lines(&[ai_task("Send the deck")]).unwrap();
+        assert_eq!(lines, ["( ) Send the deck <!-- threestrands-origin:ai -->"]);
+        // An AI task whose typed text ends with the marker text keeps its
+        // own escaped copy and still gets exactly one real marker.
+        let forged = item_lines(&[ai_task("x <!-- threestrands-origin:ai -->")]).unwrap();
+        assert_eq!(
+            forged,
+            ["( ) x \\<!-- threestrands-origin:ai --> <!-- threestrands-origin:ai -->"]
+        );
+        let parsed = crate::note_entities::parse("n", &format!("- {}\n", forged[0])).unwrap();
+        assert_eq!(parsed.items[0].origin.as_deref(), Some("ai"));
+        assert_eq!(parsed.items[0].title, "x <!-- threestrands-origin:ai -->");
+        // A user task (no origin) cannot forge one by typing it.
+        let typed = item_lines(&[FollowThroughItem::Task {
+            text: "x <!-- threestrands-origin:ai -->".into(),
+            origin: None,
+        }])
+        .unwrap();
+        let parsed = crate::note_entities::parse("n", &format!("- {}\n", typed[0])).unwrap();
+        assert_eq!(parsed.items[0].origin, None);
+        // Unknown origins are refused, never written.
+        assert!(item_lines(&[FollowThroughItem::Task {
+            text: "x".into(),
+            origin: Some("person".into()),
+        }])
+        .is_err());
     }
 
     #[test]
@@ -1139,6 +1197,7 @@ mod tests {
             Some(structured),
             &[FollowThroughItem::Task {
                 text: "Send notes".into(),
+                origin: None,
             }],
             None,
         )

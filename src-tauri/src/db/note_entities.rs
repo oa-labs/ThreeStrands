@@ -46,6 +46,10 @@ pub struct NoteTask {
     pub updated_at: String,
     pub completed_at: Option<String>,
     pub conflicted: bool,
+    /// `"ai"` for a task written from an AI-suggested meeting
+    /// follow-through item; absent for the user's own tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,7 +162,7 @@ pub(crate) fn index(tx: &Transaction<'_>, note: &Note) -> DbResult<()> {
                 .flatten()
                 .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
         });
-        tx.execute("INSERT INTO note_tasks(note_id,marker_id,title,checked,completed_at) VALUES (?1,?2,?3,?4,?5)",params![note.id,item.id,item.title,item.checked,completed])?;
+        tx.execute("INSERT INTO note_tasks(note_id,marker_id,title,checked,completed_at,origin) VALUES (?1,?2,?3,?4,?5,?6)",params![note.id,item.id,item.title,item.checked,completed,item.origin])?;
     }
     for (position, link) in parsed.links.iter().enumerate() {
         let target = link.reference.target().map_err(DatabaseError::invalid)?;
@@ -278,9 +282,9 @@ impl Database {
     pub fn list_note_tasks(&self) -> DbResult<Vec<NoteTask>> {
         self.with_connection(|c| {
             let mut q=c.prepare("SELECT t.marker_id,t.note_id,n.title,t.title,t.checked,n.updated_at,t.completed_at,
-                EXISTS(SELECT 1 FROM sync_values WHERE entity_type='note' AND entity_id=n.id GROUP BY field HAVING count(DISTINCT value)>1)
+                EXISTS(SELECT 1 FROM sync_values WHERE entity_type='note' AND entity_id=n.id GROUP BY field HAVING count(DISTINCT value)>1),t.origin
                 FROM note_tasks t JOIN notes n ON n.id=t.note_id WHERE n.trashed=0 ORDER BY t.checked,t.completed_at DESC,t.note_id,t.marker_id")?;
-            let rows = q.query_map([],|r|{let marker:String=r.get(0)?;let note:String=r.get(1)?; Ok(NoteTask{id:format!("note:{note}:{marker}"),marker_id:marker,note_id:note,note_title:r.get(2)?,title:r.get(3)?,checked:r.get(4)?,updated_at:r.get(5)?,completed_at:r.get(6)?,conflicted:r.get(7)?})})?.collect::<Result<Vec<_>,_>>()?;
+            let rows = q.query_map([],|r|{let marker:String=r.get(0)?;let note:String=r.get(1)?; Ok(NoteTask{id:format!("note:{note}:{marker}"),marker_id:marker,note_id:note,note_title:r.get(2)?,title:r.get(3)?,checked:r.get(4)?,updated_at:r.get(5)?,completed_at:r.get(6)?,conflicted:r.get(7)?,origin:r.get(8)?})})?.collect::<Result<Vec<_>,_>>()?;
             Ok(rows)
         })
     }

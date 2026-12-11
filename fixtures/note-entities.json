@@ -13,6 +13,12 @@
       true,
       false,
       true
+    ],
+    "origins": [
+      null,
+      null,
+      null,
+      null
     ]
   },
   {
@@ -27,13 +33,19 @@
       false,
       false,
       true
+    ],
+    "origins": [
+      null,
+      null,
+      null
     ]
   },
   {
     "name": "inert contexts",
     "body": "```md\n- ( ) fenced\n```\n> - ( ) quoted\n    - ( ) indented code\n`- ( ) inline`\n- \\( ) escaped\n- [label](https://example.com)\n- ( ) \n<!--\n- ( ) comment\n-->\n",
     "kinds": [],
-    "checked": []
+    "checked": [],
+    "origins": []
   },
   {
     "name": "prose and Unicode",
@@ -45,6 +57,10 @@
     "checked": [
       false,
       false
+    ],
+    "origins": [
+      null,
+      null
     ]
   },
   {
@@ -55,6 +71,9 @@
     ],
     "checked": [
       false
+    ],
+    "origins": [
+      null
     ]
   },
   {
@@ -67,6 +86,10 @@
     "checked": [
       false,
       false
+    ],
+    "origins": [
+      null,
+      null
     ]
   },
   {
@@ -77,12 +100,134 @@
     ],
     "checked": [
       false
+    ],
+    "origins": [
+      null
     ]
   },
   {
     "name": "nonbreaking space is prose, not list indentation",
     "body": " - ( ) Plain text\n",
     "kinds": [],
-    "checked": []
+    "checked": [],
+    "origins": []
+  },
+  {
+    "name": "ai origin marker before task id",
+    "body": "- ( ) Send deck <!-- threestrands-origin:ai --> <!-- threestrands-task:4ec77948-4813-5e64-93f9-c660ae48947f -->\n- ( ) Mine\n",
+    "kinds": [
+      true,
+      true
+    ],
+    "checked": [
+      false,
+      false
+    ],
+    "origins": [
+      "ai",
+      null
+    ]
+  },
+  {
+    "name": "ai origin marker without task id",
+    "body": "- ( ) Send deck <!-- threestrands-origin:ai -->\n",
+    "kinds": [
+      true
+    ],
+    "checked": [
+      false
+    ],
+    "origins": [
+      "ai"
+    ]
+  },
+  {
+    "name": "unknown and escaped origin markers are authored",
+    "body": "- ( ) One <!-- threestrands-origin:person -->\n- ( ) Two \\<!-- threestrands-origin:ai -->\n- ( ) Three <!-- threestrands-origin:ai --> later\n",
+    "kinds": [
+      true,
+      true,
+      true
+    ],
+    "checked": [
+      false,
+      false,
+      false
+    ],
+    "origins": [
+      null,
+      null,
+      null
+    ]
+  },
+  {
+    "name": "legacy tasks nested in a follow-through list",
+    "body": "- 2:15 PM for Chat <!-- threestrands-follow-through -->\n  - Summary: Done\n  - **Actions**\n    - ( ) Send\n- Other\n  - ( ) Mine\n",
+    "kinds": [
+      true,
+      true
+    ],
+    "checked": [
+      false,
+      false
+    ],
+    "origins": [
+      "ai",
+      null
+    ]
+  },
+  {
+    "name": "legacy tasks sibling to a nested follow-through line",
+    "body": "- [9:30am](https://example.com) for Sync\n  - Decision: Ship <!-- threestrands-follow-through -->\n  - ( ) Send deck\n  - [ ] Room\n- [11am](https://example.com) for Other\n  - ( ) Not ours\n",
+    "kinds": [
+      true,
+      false,
+      true
+    ],
+    "checked": [
+      false,
+      false,
+      false
+    ],
+    "origins": [
+      "ai",
+      null,
+      null
+    ]
+  },
+  {
+    "name": "ai origin followed by the follow-through marker on a nested first item",
+    "body": "- [9:30am](https://example.com) for Sync\n  - ( ) Send deck <!-- threestrands-origin:ai --> <!-- threestrands-follow-through -->\n  - ( ) Mine\n- Other\n  - ( ) Not ours\n",
+    "kinds": [
+      true,
+      true,
+      true
+    ],
+    "checked": [
+      false,
+      false,
+      false
+    ],
+    "origins": [
+      "ai",
+      "ai",
+      null
+    ]
+  },
+  {
+    "name": "legacy tasks in a follow-through heading",
+    "body": "## Follow-through 2026-11-16: [Sync](https://example.com) <!-- threestrands-follow-through -->\n\n### Actions\n\n- ( ) Send\n\n## Next\n\n- ( ) Mine\n",
+    "kinds": [
+      true,
+      true
+    ],
+    "checked": [
+      false,
+      false
+    ],
+    "origins": [
+      "ai",
+      null
+    ]
   }
 ]
