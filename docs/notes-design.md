@@ -948,6 +948,23 @@ Identity is `(noteId, markerId)`, so copying to a different note creates a
 distinct task. Reject malformed marker ids as metadata; do not execute or
 render arbitrary comments or HTML.
 
+**AI origin.** A round task saved from an AI-suggested meeting follow-through
+item also carries the hidden comment `<!-- threestrands-origin:ai -->` on its
+line, placed *before* the task-id comment so the id comment stays last (older
+builds find the id by the exact trailing suffix). Only `ai` is defined; any
+other value, an escaped marker (typed text the follow-through writer escapes
+like any other markup), or a marker that is not trailing metadata is authored
+content, never an origin. Saving, checking, and converting an item preserves
+the marker; the editor keeps it hidden with the other trailing metadata
+comments and round-trips it. The projection records it in `note_tasks.origin`
+(`TEXT`, NULL for the user's own tasks) and Tasks reads it as
+`NoteTaskRecord.origin?: "ai"`, absent for a user's own task. Tasks saved
+before the marker existed count as AI-suggested when they sit in a
+follow-through section — nested under a line carrying
+`<!-- threestrands-follow-through -->`, including a heading section and the
+sibling items of a nested section line — even when the user typed them in the
+review dialog. Square checklist items gain no legacy origin.
+
 Existing unmarked parenthesized tasks must appear without rewriting a note
 on read. Unmarked square checklist items remain excluded.
 Give them deterministic provisional ids derived from note id, first-line
@@ -966,7 +983,7 @@ notes belong to a mail account. Existing mail/standalone task storage and
 account filtering retain their meaning.
 
 - Note tasks appear in **All** and **Anytime**, or **Completed**, in list
-  and board layouts, with a **Note · <title/date>** source link. Include
+  and board layouts, and in **Added by Me** unless their origin is `ai`, with a **Note · <title/date>** source link. Include
   them in task counts and existing text search. Account-specific task
   views exclude them; the all-accounts view includes them, even with no
   mail accounts connected. Linking a note to mail does not assign its

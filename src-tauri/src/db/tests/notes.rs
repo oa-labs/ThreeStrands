@@ -1452,6 +1452,42 @@ fn v103_upgrade_indexes_existing_round_tasks_without_authoring_note_edits() {
 }
 
 #[test]
+fn v150_adds_task_origin_and_reindexes_it_without_editing_notes() {
+    let db = database();
+    let note = db
+        .create_note(
+            "Earlier note",
+            "- 2:15 PM for Chat <!-- threestrands-follow-through -->\n  - ( ) Legacy task\n- ( ) Suggested task <!-- threestrands-origin:ai -->\n- ( ) Mine\n",
+        )
+        .unwrap();
+    {
+        let mut connection = db.test_connection().unwrap();
+        connection
+            .execute_batch("UPDATE note_tasks SET origin=NULL; PRAGMA user_version=149;")
+            .unwrap();
+        crate::schema::migrate(&mut connection).unwrap();
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, crate::schema::LATEST_VERSION);
+    }
+    let loaded = db.get_note(&note.id).unwrap().unwrap();
+    assert_eq!(loaded.updated_at, note.updated_at);
+    assert_eq!(loaded.body, note.body);
+    let origin_of = |title: &str| {
+        db.list_note_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|task| task.title == title)
+            .unwrap()
+            .origin
+    };
+    assert_eq!(origin_of("Legacy task").as_deref(), Some("ai"));
+    assert_eq!(origin_of("Suggested task").as_deref(), Some("ai"));
+    assert_eq!(origin_of("Mine"), None);
+}
+
+#[test]
 fn adding_task_identity_past_the_body_budget_rolls_back_text_and_projection() {
     let db = database();
     let note = db.create_note("Budget", "Kept text").unwrap();

@@ -147,6 +147,11 @@ pub struct NoteItem {
     pub title: String,
     pub checked: bool,
     pub task: bool,
+    /// `"ai"` when the item was written from an AI-suggested meeting
+    /// follow-through item: an explicit origin marker on its line, or a
+    /// round task nested under a follow-through line. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub start: usize,
     pub marker_start: usize,
     pub marker_end: usize,
@@ -167,6 +172,52 @@ pub struct ParsedNote {
     pub items: Vec<NoteItem>,
     pub links: Vec<EntityLink>,
     pub unclosed_fence: bool,
+}
+/// The hidden comment on a task line saved from an AI-suggested meeting
+/// follow-through item, written before the task-id comment so the id
+/// comment stays last. Only `ai` is defined; any other value is authored
+/// content, never an origin.
+pub const ORIGIN_AI_MARKER: &str = "<!-- threestrands-origin:ai -->";
+/// Mirror of `FOLLOW_THROUGH_MARKER` in `meeting_follow_through.rs`.
+const FOLLOW_THROUGH_MARKER: &str = "<!-- threestrands-follow-through -->";
+/// Where a valid `ai` origin marker starts on `line`: at the end of the
+/// line, or just before the task-id comment at `anchor_start`. An escaped
+/// marker (typed text) is authored content, not metadata.
+fn explicit_ai_origin(line: &str, anchor_start: Option<usize>) -> Option<usize> {
+    let end = anchor_start.unwrap_or_else(|| line.len());
+    // A nested section's first item line also carries the follow-through
+    // marker, after the origin marker; allow it (and the id comment,
+    // already excluded by `anchor_start`) to follow the origin marker.
+    let mut trimmed_len = line[..end].trim_end().len();
+    while let Some(before) = line[..trimmed_len].strip_suffix(FOLLOW_THROUGH_MARKER) {
+        trimmed_len = before.trim_end().len();
+    }
+    let start = trimmed_len.checked_sub(ORIGIN_AI_MARKER.len())?;
+    if line[start..trimmed_len] != *ORIGIN_AI_MARKER {
+        return None;
+    }
+    matches!(
+        start.checked_sub(1).and_then(|at| line.as_bytes().get(at)),
+        Some(b' ' | b'\t')
+    )
+    .then_some(start)
+}
+fn heading_level(text: &str) -> Option<usize> {
+    let hashes = text.bytes().take_while(|b| *b == b'#').count();
+    if !(1..=6).contains(&hashes)
+        || !matches!(text.as_bytes().get(hashes), Some(b' ' | b'\t'))
+        || text[hashes..].trim().is_empty()
+    {
+        return None;
+    }
+    Some(hashes)
+}
+fn is_follow_through_line(line: &str, heading: bool, list: bool) -> bool {
+    (heading || list)
+        && line
+            .trim_end()
+            .strip_suffix(FOLLOW_THROUGH_MARKER)
+            .is_some_and(|before| !before.ends_with('\\'))
 }
 const ANCHOR: &str = "<!-- threestrands-task:";
 fn anchor(line: &str) -> Option<(&str, usize)> {
@@ -238,6 +289,13 @@ pub fn parse(note: &str, body: &str) -> Result<ParsedNote, String> {
     let mut used = HashSet::new();
     let mut offset = 0;
     let mut list_stack: Vec<usize> = Vec::new();
+    // Legacy follow-through scope, for tasks written before the explicit
+    // origin marker existed: a list scope stays active down to its floor
+    // indent (its parent list's content column, or its own content column
+    // when it has no list parent), and a heading scope until a heading of
+    // the same or a higher level.
+    let mut follow_list_floor: Option<usize> = None;
+    let mut follow_heading: Option<usize> = None;
     for piece in body.split_inclusive('\n') {
         let line = piece.trim_end_matches(['\r', '\n']);
         let text = line.trim_start_matches([' ', '\t']);
@@ -308,15 +366,32 @@ pub fn parse(note: &str, body: &str) -> Result<ParsedNote, String> {
             offset += piece.len();
             continue;
         }
+        let heading = if quoted || html_comment {
+            None
+        } else {
+            heading_level(text)
+        };
+        if !quoted && !html_comment && !text.is_empty() {
+            if heading.is_some_and(|level| follow_heading.is_some_and(|active| level <= active)) {
+                follow_heading = None;
+            }
+            if follow_list_floor.is_some_and(|floor| indent < floor) {
+                follow_list_floor = None;
+            }
+        }
+        let under_follow_through = follow_heading.is_some() || follow_list_floor.is_some();
+        let parent_col = list_stack.last().copied();
+        let mut content_col = None;
         if let Some(at) = prefix {
-            let content_col = line[..at].chars().fold(0, |column, ch| {
+            let col = line[..at].chars().fold(0, |column, ch| {
                 if ch == '\t' {
                     column + 4 - column % 4
                 } else {
                     column + 1
                 }
             });
-            list_stack.push(content_col);
+            list_stack.push(col);
+            content_col = Some(col);
         }
         if !html_comment && !quoted {
             if let Some(at) = prefix {
@@ -331,8 +406,11 @@ pub fn parse(note: &str, body: &str) -> Result<ParsedNote, String> {
                         {
                             let source = rest[n + 1..].trim();
                             let found = anchor(line);
+                            let explicit_origin =
+                                explicit_ai_origin(line, found.map(|(_, start)| start));
+                            let title_end = explicit_origin.or(found.map(|(_, start)| start));
                             let title_source =
-                                found.map_or(source, |(_, end)| line[at + n + 1..end].trim());
+                                title_end.map_or(source, |end| line[at + n + 1..end].trim());
                             if !title_source.is_empty() {
                                 let count = occurrence.entry(title_source.to_string()).or_default();
                                 let mut id = found
@@ -357,6 +435,11 @@ pub fn parse(note: &str, body: &str) -> Result<ParsedNote, String> {
                                         .join(" "),
                                     checked: matches!(state, "x" | "X"),
                                     task: family == b'(',
+                                    origin: (explicit_origin.is_some()
+                                        || (family == b'('
+                                            && (under_follow_through
+                                                || is_follow_through_line(line, false, true))))
+                                    .then(|| "ai".to_string()),
                                     start: offset,
                                     marker_start: offset + at,
                                     marker_end: offset + at + n + 1,
@@ -367,6 +450,16 @@ pub fn parse(note: &str, body: &str) -> Result<ParsedNote, String> {
                         }
                     }
                 }
+            }
+        }
+        if !quoted && !html_comment {
+            if let Some(level) = heading {
+                if is_follow_through_line(line, true, false) {
+                    follow_heading = Some(level);
+                    follow_list_floor = None;
+                }
+            } else if prefix.is_some() && is_follow_through_line(line, false, true) {
+                follow_list_floor = Some(parent_col.or(content_col).unwrap_or(indent));
             }
         }
         let labels = label_ends(line);
@@ -537,6 +630,16 @@ mod tests {
             assert_eq!(
                 serde_json::json!(parsed.items.iter().map(|i| i.checked).collect::<Vec<_>>()),
                 fixture["checked"],
+                "{}",
+                fixture["name"]
+            );
+            assert_eq!(
+                serde_json::json!(parsed
+                    .items
+                    .iter()
+                    .map(|i| i.origin.clone())
+                    .collect::<Vec<_>>()),
+                fixture["origins"],
                 "{}",
                 fixture["name"]
             );
@@ -861,5 +964,92 @@ mod tests {
         );
         assert_eq!(parsed.links.len(), 1);
         assert_eq!(parsed.links[0].label, "Third link");
+    }
+
+    #[test]
+    fn ai_origin_marker_legacy_nesting_and_forgeries() {
+        let id = "4ec77948-4813-5e64-93f9-c660ae48947f";
+        let ft = "<!-- threestrands-follow-through -->";
+        let ai = ORIGIN_AI_MARKER;
+        let origins = |body: &str| -> Vec<Option<String>> {
+            parse("n", body)
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|item| item.origin)
+                .collect()
+        };
+        let some_ai = || Some("ai".to_string());
+        // Explicit marker, before the id comment so the id stays last.
+        let body = format!("- ( ) AI task {ai} <!-- threestrands-task:{id} -->\n- ( ) Mine\n");
+        let parsed = parse("n", &body).unwrap();
+        assert_eq!(parsed.items[0].origin, some_ai());
+        assert_eq!(parsed.items[0].title, "AI task");
+        assert!(parsed.items[0].persisted);
+        assert_eq!(parsed.items[1].origin, None);
+        // normalize appends the id after the origin marker and keeps both.
+        let normalized = normalize("n", &format!("- ( ) AI task {ai}\n")).unwrap();
+        assert!(
+            normalized.contains(&format!("{ai} <!-- threestrands-task:")),
+            "{normalized}"
+        );
+        assert_eq!(normalize("n", &normalized).unwrap(), normalized);
+        let item = parse("n", &normalized).unwrap().items.remove(0);
+        assert_eq!(item.origin, some_ai());
+        let toggled = patch("n", &normalized, &item.id, Some(true), None).unwrap();
+        let toggled_item = parse("n", &toggled).unwrap().items.remove(0);
+        assert_eq!(toggled_item.origin, some_ai());
+        assert!(toggled_item.checked);
+        assert!(toggled.rfind(ai).unwrap() < toggled.rfind("<!-- threestrands-task:").unwrap());
+        // Unknown values, escaped (typed) markers, and mid-title markers
+        // are authored content, never an origin.
+        assert_eq!(
+            origins(&format!(
+                "- ( ) X <!-- threestrands-origin:person --> <!-- threestrands-task:{id} -->\n"
+            )),
+            [None]
+        );
+        assert_eq!(origins(&format!("- ( ) X \\{ai}\n")), [None]);
+        assert_eq!(
+            origins(&format!("- ( ) X \\{ai} <!-- threestrands-task:{id} -->\n")),
+            [None]
+        );
+        assert_eq!(origins(&format!("- ( ) X {ai} later\n")), [None]);
+        // Legacy: a round task nested under a follow-through line counts
+        // as ai, including sibling items of a nested section line.
+        assert_eq!(
+            origins(&format!(
+                "- [9:30am](https://example.com) for Sync\n  - Decision: Ship {ft}\n  - ( ) Send deck\n  - [ ] Room\n- [11am](https://example.com) for Other\n  - ( ) Not ours\n"
+            )),
+            [some_ai(), None, None]
+        );
+        // Legacy: child tasks of a top-level follow-through line.
+        assert_eq!(
+            origins(&format!(
+                "- 2:15 PM for Chat {ft}\n  - Summary: Done\n  - **Actions**\n    - ( ) Send\n- Other\n  - ( ) Mine\n"
+            )),
+            [some_ai(), None]
+        );
+        // Legacy: tasks in a follow-through heading section, until the
+        // next heading of the same level.
+        assert_eq!(
+            origins(&format!(
+                "## Follow-through 2026-11-16: [Sync](https://example.com) {ft}\n\n### Actions\n\n- ( ) Send\n\n## Next\n\n- ( ) Mine\n"
+            )),
+            [some_ai(), None]
+        );
+        // A round task whose own line carries the follow-through marker
+        // is a nested section's first item, so it counts too; a checklist
+        // gains no legacy origin (an explicit marker on one is still
+        // reported, so converting it back restores the origin).
+        assert_eq!(origins(&format!("- ( ) Send {ft}\n")), [some_ai()]);
+        assert_eq!(origins(&format!("- ( ) Send {ai} {ft}\n")), [some_ai()]);
+        assert_eq!(
+            origins(&format!(
+                "- [9am](https://example.com) for Sync\n  - Decision: Ship {ft}\n  - [ ] Room\n  - ( ) Send\n"
+            )),
+            [None, some_ai()]
+        );
+        assert_eq!(origins(&format!("- [ ] Room {ai}\n")), [some_ai()]);
     }
 }

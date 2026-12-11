@@ -1,6 +1,6 @@
 import type { FollowThroughItem, MeetingContext } from "./domain";
 import { fenceRun, headingEnd, headingLevel, indent, isListItem, itemEnd, lineEnd, lines, occurrenceBlocks } from "./meetingExcerpt";
-import { escapeMarkdownText, FOLLOW_THROUGH_MARKER, extractNoteEntityLinks, normalizeContactAddress, noteReferenceHref, noteReferenceKey, parseNoteReference, type NoteReference } from "./noteEntities";
+import { escapeMarkdownText, FOLLOW_THROUGH_MARKER, ORIGIN_AI_MARKER, extractNoteEntityLinks, normalizeContactAddress, noteReferenceHref, noteReferenceKey, parseNoteReference, type NoteReference } from "./noteEntities";
 import { insertMeetingLine } from "./noteMeetings";
 
 export { FOLLOW_THROUGH_MARKER } from "./noteEntities";
@@ -32,7 +32,10 @@ export function itemLines(items: readonly FollowThroughItem[]): string[] {
   return items.map((item) => {
     switch (item.kind) {
       case "decision": return `Decision: ${escapeMarkdownText(checkedText(item.text))}`;
-      case "task": return `( ) ${escapeMarkdownText(checkedText(item.text))}`;
+      case "task": {
+        if (item.origin !== undefined && item.origin !== "ai") throw new Error(`Unknown task origin ${JSON.stringify(item.origin)}.`);
+        return `( ) ${escapeMarkdownText(checkedText(item.text))}${item.origin === "ai" ? ` ${ORIGIN_AI_MARKER}` : ""}`;
+      }
       case "checklist": return `[ ] ${escapeMarkdownText(checkedText(item.text))}`;
       case "action": return `Action: ${escapeMarkdownText(checkedText(item.text))}`;
       case "question": return `Open question: ${escapeMarkdownText(checkedText(item.text))}`;
@@ -587,11 +590,24 @@ export function itemsFromSection(text: string): FollowThroughItem[] {
   for (const raw of text.split("\n")) {
     const match = /^[ \t]*[-+*][ \t]+(.*)$/.exec(raw);
     if (!match) continue;
-    const line = match[1].replace(/\s*<!--[\s\S]*?-->\s*$/, "").trim();
+    // A valid AI origin marker may sit anywhere in the trailing comment
+    // run (before the task id, or before a follow-through marker); an
+    // escaped one is typed text.
+    let trailing = match[1];
+    let hasOrigin = false;
+    for (;;) {
+      const comment = /[ \t]*<!--[\s\S]*?-->[ \t]*$/.exec(trailing);
+      if (!comment) break;
+      // An escaped comment is typed text, not metadata: stop stripping.
+      if (comment.index > 0 && trailing[comment.index - 1] === "\\") break;
+      if (comment[0].trim() === ORIGIN_AI_MARKER) hasOrigin = true;
+      trailing = trailing.slice(0, comment.index);
+    }
+    const line = trailing.trim();
     const link = /^\[((?:\\.|[^\]\\])*)\]\((threestrands:task\/[^)]+)\)$/.exec(line);
     const linked = link ? parseNoteReference(link[2]) : null;
     if (link && linked) items.push({ kind: "link", task: linked, title: unescape(link[1]) });
-    else if (/^\([ xX]\)\s/.test(line)) items.push({ kind: "task", text: unescape(line.slice(4)) });
+    else if (/^\([ xX]\)\s/.test(line)) items.push(hasOrigin ? { kind: "task", text: unescape(line.slice(4)), origin: "ai" } : { kind: "task", text: unescape(line.slice(4)) });
     else if (/^\[[ xX]\]\s/.test(line)) items.push({ kind: "checklist", text: unescape(line.slice(4)) });
     else if (line.startsWith("Decision: ")) items.push({ kind: "decision", text: unescape(line.slice(10)) });
     else if (line.startsWith("Action: ")) items.push({ kind: "action", text: unescape(line.slice(8)) });

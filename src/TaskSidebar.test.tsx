@@ -107,6 +107,31 @@ describe("TaskSidebar", () => {
     expect(screen.queryByRole("textbox", { name: "Due date" })).not.toBeInTheDocument();
   });
 
+  it("Added by Me leaves out tasks the AI wrote from a meeting summary, on the board and in the list", async () => {
+    vi.spyOn(mailClient, "listTasks").mockResolvedValue([workspaceTask("mine", { title: "Call the landlord" })]);
+    vi.spyOn(mailClient, "listGoals").mockResolvedValue([]);
+    vi.spyOn(mailClient, "noteTaskWarnings").mockResolvedValue([]);
+    const note = { noteId: "meeting", noteTitle: "Marketing Review", checked: false, updatedAt: "v1", completedAt: null, conflicted: false };
+    vi.spyOn(mailClient, "listNoteTasks").mockResolvedValue([
+      { ...note, id: "note:meeting:ai", markerId: "ai", title: "Modify the budget", origin: "ai" },
+      { ...note, id: "note:meeting:typed", markerId: "typed", title: "Book the venue" },
+    ]);
+    render(<TaskSidebar accountId={null} onOpenThread={vi.fn()} />);
+    const views = await screen.findByRole("navigation", { name: "Task views" });
+    const todo = await screen.findByRole("region", { name: "To Do" });
+    await waitFor(() => expect(todo).toHaveTextContent("Modify the budget"));
+    fireEvent.click(within(views).getByRole("button", { name: /^Added by Me/ }));
+    expect(within(views).getByRole("button", { name: /^Added by Me/ })).toHaveAttribute("aria-pressed", "true");
+    expect(todo).not.toHaveTextContent("Modify the budget");
+    expect(todo).toHaveTextContent("Book the venue");
+    expect(todo).toHaveTextContent("Call the landlord");
+    expect(screen.getByRole("region", { name: "Done" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(screen.queryByText("Modify the budget", { selector: "strong" })).not.toBeInTheDocument();
+    expect(screen.getByText("Book the venue", { selector: "strong" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Anytime" })).toBeInTheDocument();
+  });
+
   it("includes note tasks and their warnings under an explicit account scope", async () => {
     vi.spyOn(mailClient, "listTasks").mockResolvedValue([]);
     vi.spyOn(mailClient, "listGoals").mockResolvedValue([]);
@@ -638,7 +663,10 @@ describe("TaskSidebar", () => {
     await screen.findByText("todo-1");
     expect(active()).toBe("All1");
     act(() => ref.current?.cycleView(1));
+    expect(active()).toBe("Added by Me1");
+    act(() => ref.current?.cycleView(1));
     expect(views().getByRole("button", { name: "Overdue" })).toHaveAttribute("aria-pressed", "true");
+    act(() => ref.current?.cycleView(-1));
     act(() => ref.current?.cycleView(-1));
     act(() => ref.current?.cycleView(-1));
     // The board has no Completed view, so cycling back from All wraps to Waiting.

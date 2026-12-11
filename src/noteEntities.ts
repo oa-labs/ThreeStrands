@@ -7,10 +7,10 @@ import type { Note, NoteAttachment, NoteBacklink, ThreadTask } from "./domain";
 export type NoteReference = { version: 1; kind: "conversation" | "task" | "event" | "contact"; id: string; account?: string; calendar?: string; note?: string; contact?: string;
   /** An event occurrence's recurring series, so the link also counts toward that series. */
   series?: string };
-export type NoteItem = { id: string; title: string; checked: boolean; task: boolean; start: number; markerStart: number; markerEnd: number; end: number; persisted: boolean };
+export type NoteItem = { id: string; title: string; checked: boolean; task: boolean; origin?: "ai"; start: number; markerStart: number; markerEnd: number; end: number; persisted: boolean };
 export type EntityLink = { reference: NoteReference; href: string; label: string; context: string; start: number };
 export type NoteDocument = { items: NoteItem[]; links: EntityLink[]; warning: string | null };
-export type NoteTaskRecord = { id: string; markerId: string; noteId: string; noteTitle: string; title: string; checked: boolean; updatedAt: string; completedAt: string | null; conflicted: boolean };
+export type NoteTaskRecord = { id: string; markerId: string; noteId: string; noteTitle: string; title: string; checked: boolean; updatedAt: string; completedAt: string | null; conflicted: boolean; origin?: "ai" };
 /** Where Add to Note writes: a note that exists (or a daily note that may not yet), or a new note. */
 export type AddToNoteTarget = { kind: "note"; id: string } | { kind: "new"; title: string };
 export type NoteCaptureDraft = { body: string; includeSource: boolean };
@@ -228,9 +228,13 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
   const headings: { start: number; end: number }[] = [];
   const headingBlocks: { start: number; end: number; marker: string }[] = [];
   const frontmatterEnd = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(body)?.[0].length ?? 0;
-  const found: { start: number; end: number; markerStart: number; markerEnd: number; textStart: number; task: boolean; checked: boolean; bullet: string; prefix: string; id?: string }[] = [];
+  const found: { start: number; end: number; markerStart: number; markerEnd: number; textStart: number; task: boolean; checked: boolean; bullet: string; prefix: string; id?: string; origin?: "ai" }[] = [];
   let offset = 0, fence: { ch: string; size: number } | null = null, comment = false;
   const listStack: number[] = [];
+  // Legacy follow-through scope; mirrors the native parser. A list scope
+  // stays active down to its floor indent, a heading scope until a
+  // heading of the same or a higher level.
+  let followListFloor: number | null = null, followHeading: number | null = null;
   for (const [index, piece] of pieces.entries()) {
     const line = piece.replace(/[\r\n]+$/, ""), text = line.replace(/^[ \t]*/, ""), indent = indentationColumns(line);
     const startsParagraph = previousBlank;
@@ -259,8 +263,17 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
     const list = /^([ \t]*)([-+*]|\d+[.)])([ \t]+)/.exec(line);
     const code = indent >= baseCol + 4;
     if (code) { offset += piece.length; continue; }
+    const headingMatch = !comment ? /^(#{1,6})[ \t]+\S/.exec(text) : null;
+    const headingLevel = headingMatch ? headingMatch[1].length : null;
+    if (!comment && text) {
+      if (headingLevel !== null && followHeading !== null && headingLevel <= followHeading) followHeading = null;
+      if (followListFloor !== null && indent < followListFloor) followListFloor = null;
+    }
+    const underFollow = followHeading !== null || followListFloor !== null;
+    const parentCol = listStack.length ? listStack[listStack.length - 1] : undefined;
+    let contentCol: number | undefined;
     if (list) {
-      const contentCol = [...list[0]].reduce((column, ch) => ch === "\t" ? column + 4 - column % 4 : column + 1, 0);
+      contentCol = [...list[0]].reduce((column, ch) => ch === "\t" ? column + 4 - column % 4 : column + 1, 0);
       listStack.push(contentCol);
     }
     if (!comment && offset >= frontmatterEnd && baseCol === 0) {
@@ -285,14 +298,28 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
       }
     }
     if (list && !comment) lines.push({ start: offset, end: offset + line.length, prefix: list[0], bullet: list[2] });
+    const selfFollow = Boolean(list) && line.trimEnd().endsWith(FOLLOW_THROUGH_MARKER)
+      && !line.trimEnd().slice(0, -FOLLOW_THROUGH_MARKER.length).endsWith("\\");
     if (list && !comment) {
       const at = list[0].length, rest = line.slice(at);
       const marker = /^(\((?: |x|X)?\)|\[(?: |x|X)?\])([ \t]+)(.+)$/.exec(rest);
       if (marker) {
         const anchor = /<!-- threestrands-task:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) -->$/i.exec(line);
-        const taskText = marker[3].replace(/\s*<!-- threestrands-task:[^\n]* -->$/, "").trim();
-        if (taskText) found.push({ start: offset, end: offset + line.length, markerStart: offset + at, markerEnd: offset + at + marker[1].length, textStart: offset + at + marker[1].length + marker[2].length, task: marker[1][0] === "(", checked: /[xX]/.test(marker[1]), bullet: list[2], prefix: list[0], id: anchor?.[1] });
+        const explicit = explicitAiOrigin(line, anchor?.index);
+        let taskText = marker[3].replace(/\s*<!-- threestrands-task:[^\n]* -->$/, "");
+        if (explicit !== null) taskText = taskText.replace(/[ \t]+<!-- threestrands-origin:ai -->(?:[ \t]+<!-- threestrands-follow-through -->)?$/, "");
+        taskText = taskText.trim();
+        const task = marker[1][0] === "(";
+        if (taskText) found.push({ start: offset, end: offset + line.length, markerStart: offset + at, markerEnd: offset + at + marker[1].length, textStart: offset + at + marker[1].length + marker[2].length, task, checked: /[xX]/.test(marker[1]), bullet: list[2], prefix: list[0], id: anchor?.[1], origin: explicit !== null || (task && (underFollow || selfFollow)) ? "ai" : undefined });
       }
+    }
+    if (!comment && headingLevel !== null) {
+      const trimmed = line.trimEnd();
+      if (trimmed.endsWith(FOLLOW_THROUGH_MARKER) && !trimmed.slice(0, -FOLLOW_THROUGH_MARKER.length).endsWith("\\")) {
+        followHeading = headingLevel; followListFloor = null;
+      }
+    } else if (!comment && list && selfFollow) {
+      followListFloor = parentCol ?? contentCol ?? indent;
     }
     for (let i = 0; i < line.length;) {
       if (comment) { const end = line.indexOf("-->", i); if (end < 0) break; i = end + 3; comment = false; }
@@ -308,6 +335,20 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
 /** Mirrors the native marker in `meeting_follow_through.rs`. */
 const FOLLOW_THROUGH_TAG = "threestrands-follow-through";
 export const FOLLOW_THROUGH_MARKER = `<!-- ${FOLLOW_THROUGH_TAG} -->`;
+/** The hidden comment on a task saved from an AI-suggested follow-through
+ * item, before its task-id comment. Only `ai` is defined. */
+export const ORIGIN_AI_MARKER = "<!-- threestrands-origin:ai -->";
+/** Where a valid `ai` origin marker starts on `line`: at its end (allowing
+ * a follow-through marker after it), or just before the task-id comment at
+ * `anchorIndex`. An escaped marker is authored content. Mirrors
+ * `explicit_ai_origin` in `note_entities.rs`. */
+function explicitAiOrigin(line: string, anchorIndex: number | undefined): number | null {
+  let trimmed = line.slice(0, anchorIndex ?? line.length).trimEnd();
+  while (trimmed.endsWith(FOLLOW_THROUGH_MARKER)) trimmed = trimmed.slice(0, -FOLLOW_THROUGH_MARKER.length).trimEnd();
+  if (!trimmed.endsWith(ORIGIN_AI_MARKER)) return null;
+  const start = trimmed.length - ORIGIN_AI_MARKER.length;
+  return start > 0 && /[ \t]/.test(trimmed[start - 1]) ? start : null;
+}
 const escapedFollowThrough = `\\${FOLLOW_THROUGH_MARKER}`;
 // Distinguish projected heading suffixes from authored standalone comments.
 const followThroughHeadingBlock = `<!-- ${FOLLOW_THROUGH_TAG}:heading -->`;
@@ -317,9 +358,10 @@ const datedRecapHeading = /^## Follow-through \d{4}-\d{2}-\d{2}:/;
 const MARKER_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const MARKER_DATE = "\\d{4}-\\d{2}-\\d{2}";
 /** One inert metadata comment the app writes at the end of a list item: a task
- * id, a plan decision (`daily_plan.rs`), or the follow-through section marker
- * (`meeting_follow_through.rs`). Anything else stays authored content. */
-const MARKER = `<!-- (?:threestrands-task:${MARKER_UUID}|threestrands-plan:(?:carried ${MARKER_DATE}|deferred ${MARKER_DATE}|dropped)|${FOLLOW_THROUGH_TAG}) -->`;
+ * id, a plan decision (`daily_plan.rs`), the follow-through section marker
+ * (`meeting_follow_through.rs`), or an AI task's origin (`note_entities.rs`).
+ * Anything else stays authored content. */
+const MARKER = `<!-- (?:threestrands-task:${MARKER_UUID}|threestrands-plan:(?:carried ${MARKER_DATE}|deferred ${MARKER_DATE}|dropped)|threestrands-origin:ai|${FOLLOW_THROUGH_TAG}) -->`;
 const markerSuffix = new RegExp(`((?: ${MARKER})+)$`, "i");
 const markerBlock = new RegExp(`^(?:\\r?\\n)[ \\t]*(?:\\r?\\n[ \\t]*)?(${MARKER}(?: ${MARKER})*)(?=[ \\t]*(?:\\r?\\n|$))`, "i");
 const planDate = (run: string) => [...run.matchAll(new RegExp(`threestrands-plan:\\w+ (${MARKER_DATE})`, "gi"))].every((m) => !Number.isNaN(Date.parse(`${m[1]}T00:00:00Z`)));

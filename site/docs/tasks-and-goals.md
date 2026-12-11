@@ -29,7 +29,7 @@ Tasks added from notes stay visible even when you are filtering by a single mail
 
 ## Work Through Tasks {#work-through-tasks}
 
-Press <kbd>v</kbd> to switch between **List** and **Board**. The board has To Do, In Progress, and Done columns; drag cards or press <kbd>Option + ↑</kbd>/<kbd>↓</kbd> (<kbd>Alt + ↑</kbd>/<kbd>↓</kbd> on Windows and Linux) to set manual card order. The **Completed** filter is available in **List** view (use **Show N older completed** when needed). Press <kbd>Tab</kbd> and <kbd>Shift + Tab</kbd> to cycle through filters (**All**, **Overdue**, **Today**, **Upcoming**, **Anytime**, **Waiting**, and **Completed** in List), and use the single-row search and filter bar to narrow tasks. The heading shows the count of open tasks.
+Press <kbd>v</kbd> to switch between **List** and **Board**. The board has To Do, In Progress, and Done columns; drag cards or press <kbd>Option + ↑</kbd>/<kbd>↓</kbd> (<kbd>Alt + ↑</kbd>/<kbd>↓</kbd> on Windows and Linux) to set manual card order. The **Completed** filter is available in **List** view (use **Show N older completed** when needed). Press <kbd>Tab</kbd> and <kbd>Shift + Tab</kbd> to cycle through filters (**All**, **Added by Me**, **Overdue**, **Today**, **Upcoming**, **Anytime**, **Waiting**, and **Completed** in List), and use the single-row search and filter bar to narrow tasks. **Added by Me** is **All** without the tasks AI wrote from a meeting recording's summary, so the tasks you made yourself stay in view. The heading shows the count of open tasks.
 
 Use a card's status button or right-click menu to move it between statuses or delete it. Task details save automatically as you edit them. Pull down on the list to refresh it.
 

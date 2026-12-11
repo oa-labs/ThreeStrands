@@ -1,9 +1,9 @@
 import { formatCompactDate } from "./dateFormatting";
 import type { TaskStatus, ThreadTask } from "./domain";
 
-export const TASK_VIEWS = ["All", "Overdue", "Today", "Upcoming", "Anytime", "Waiting", "Completed"] as const;
+export const TASK_VIEWS = ["All", "Added by Me", "Overdue", "Today", "Upcoming", "Anytime", "Waiting", "Completed"] as const;
 export type TaskView = typeof TASK_VIEWS[number];
-type OpenTaskView = Exclude<TaskView, "All" | "Completed">;
+type OpenTaskView = Exclude<TaskView, "All" | "Added by Me" | "Completed">;
 
 export function isActiveTaskStatus(status: TaskStatus): boolean {
   return status === "open" || status === "in_progress";
@@ -105,10 +105,21 @@ export function taskViewForAll(task: ThreadTask, now: Date): OpenTaskView | "Com
   return task.kind === "waiting_for" ? "Waiting" : "Anytime";
 }
 
+/** A task the user made, rather than one the AI wrote from a meeting recording's summary. */
+export function isAddedByUser(task: ThreadTask): boolean {
+  return task.noteSource?.origin !== "ai";
+}
+
+/** All and Added by Me show every open task (Added by Me only the user's own), grouped by due date. */
+export function isAllTasksView(view: TaskView): view is "All" | "Added by Me" {
+  return view === "All" || view === "Added by Me";
+}
+
 export function taskMatchesView(task: ThreadTask, view: TaskView, now: Date): boolean {
   if (view === "Completed") return !isActiveTaskStatus(task.status);
   if (!isActiveTaskStatus(task.status)) return false;
   if (view === "All") return true;
+  if (view === "Added by Me") return isAddedByUser(task);
   if (view === "Waiting") return task.kind === "waiting_for";
   if (view === "Anytime") return !dueView(task, now) && task.kind !== "waiting_for";
   return dueView(task, now) === view;
