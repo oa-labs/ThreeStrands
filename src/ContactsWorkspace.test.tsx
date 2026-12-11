@@ -1593,19 +1593,54 @@ describe("ContactsWorkspace",()=>{
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
       await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.click(screen.getByRole("button",{name:"Select"}));
-      const bulk=screen.getByRole("combobox",{name:"Keep in Touch Frequency"});
+      expect(screen.queryByRole("combobox",{name:"Keep in Touch Frequency"})).not.toBeInTheDocument();
+      const bulk=screen.getByRole("button",{name:"Keep in Touch…"});
       expect(bulk).toBeDisabled();
       fireEvent.click(screen.getByRole("checkbox",{name:"Select Jane Doe"}));
       fireEvent.click(screen.getByRole("checkbox",{name:"Select Newer Person"}));
       expect(screen.getByText("2 selected")).toBeInTheDocument();
+      expect(bulk).toBeEnabled();
       expect(mailClient.getContactProfile).not.toHaveBeenCalledWith(newerContact.id);
-      fireEvent.change(bulk,{target:{value:"30"}});
+      fireEvent.click(bulk);
+      expect(screen.getAllByRole("menuitem").map(item=>item.textContent)).toEqual(["Off","Weekly","Every 2 Weeks","Monthly","Every 2 Months","Quarterly","Every 6 Months","Yearly"]);
+      fireEvent.click(screen.getByRole("menuitem",{name:"Monthly"}));
       await waitFor(()=>expect(mailClient.setKeepInTouch).toHaveBeenCalledWith([jane.id,newerContact.id],30));
       expect(await screen.findByText("Monthly for 2 contacts")).toHaveAttribute("role","status");
       // The open profile was in the batch, so its section shows the new reminder.
       expect(await within(screen.getByRole("region",{name:"Keep in Touch"})).findByRole("button",{name:"Frequency: Monthly"})).toBeInTheDocument();
       expect(screen.queryByRole("checkbox",{name:"Select Jane Doe"})).not.toBeInTheDocument();
       expect(mailClient.listKeepInTouch).toHaveBeenCalledTimes(2);
+    });
+
+    it("asks before discarding unsaved edits when a bulk frequency replaces the open mail-only contact",async()=>{
+      const derived={...jane,id:"derived:jane@example.com"};
+      const saved=withKit(jane,7,localDay(5));
+      vi.mocked(mailClient.listContactProfiles).mockResolvedValue([derived]);
+      vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===saved.id?saved:derived);
+      vi.mocked(mailClient.setKeepInTouch).mockResolvedValue([saved]);
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      fireEvent.change(field("Location"),{target:{value:"Typed but unsaved"}});
+      fireEvent.click(screen.getByRole("button",{name:"Select"}));
+      fireEvent.click(screen.getByRole("checkbox",{name:"Select Jane Doe"}));
+      fireEvent.click(screen.getByRole("button",{name:"Keep in Touch…"}));
+      fireEvent.click(screen.getByRole("menuitem",{name:"Weekly"}));
+      await waitFor(()=>expect(mailClient.setKeepInTouch).toHaveBeenCalledWith([derived.id],7));
+      expect(await screen.findByText("Weekly for 1 contact")).toHaveAttribute("role","status");
+      // The replacement would switch the open contact, so it asks first
+      // instead of silently dropping the edit.
+      expect(await screen.findByText("Discard unsaved changes?")).toBeInTheDocument();
+      expect(field("Location")).toHaveValue("Typed but unsaved");
+      expect(mailClient.getContactProfile).not.toHaveBeenCalledWith(saved.id);
+      fireEvent.click(screen.getByRole("button",{name:"Keep Editing"}));
+      expect(screen.queryByText("Discard unsaved changes?")).not.toBeInTheDocument();
+      expect(field("Location")).toHaveValue("Typed but unsaved");
+      // Discarding through the same confirm then switches to the saved contact.
+      fireEvent.click(screen.getByRole("button",{name:/Jane Doe/}));
+      expect(await screen.findByText("Discard unsaved changes?")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button",{name:"Discard"}));
+      await waitFor(()=>expect(mailClient.getContactProfile).toHaveBeenCalledWith(saved.id));
+      await waitFor(()=>expect(field("Location")).not.toHaveValue("Typed but unsaved"));
     });
 
     it("saves the birthday with the profile form",async()=>{

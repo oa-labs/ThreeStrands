@@ -2226,7 +2226,6 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .contacts-list-toolbar { display:flex; align-items:baseline; justify-content:space-between; gap:var(--space-2); }
 .contacts-select-toggle { margin: 0 var(--space-2) 0 0; }
 .contacts-bulk-bar { display:flex; align-items:center; justify-content:space-between; gap:var(--space-2-5); margin:0 var(--list-row-inset) var(--space-3); padding:var(--space-2) var(--space-2-5); border:1px solid var(--border); border-radius:var(--radius-md); color:var(--muted); background:var(--surface); font-size:var(--text-meta); }
-.contacts-bulk-bar select { height:var(--control-h-sm); font-size:var(--text-control); }
 .contact-list-item.selectable input { flex:0 0 auto; margin:0; accent-color:var(--accent); }
 .contact-list-item.checked { background:color-mix(in srgb,var(--accent) 8%,var(--surface)); }
 .contact-list-item > svg.contact-kit-due { color:var(--error); }

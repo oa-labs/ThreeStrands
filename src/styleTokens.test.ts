@@ -273,9 +273,7 @@ describe("form controls", () => {
     css.walkDecls("font-size", (declaration) => {
       for (const selector of (declaration.parent as Rule).selectors ?? []) if (targetsSelect(selector)) sizes.set(selector, declaration.value);
     });
-    for (const inline of [".compose-from select", ".contacts-bulk-bar select"]) {
-      expect(sizes.get(inline), inline).toBe("var(--text-control)");
-    }
+    expect(sizes.get(".compose-from select"), ".compose-from select").toBe("var(--text-control)");
     for (const [selector, value] of sizes) expect(value, selector).toMatch(/^var\(--text-(body|control)\)$/);
   });
 });
