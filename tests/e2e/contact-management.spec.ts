@@ -53,7 +53,7 @@ test("merges saved people and suppresses suggestions while allowing an explicit 
   await expect(composer.getByRole("button", { name: "Remove other@example.com" })).toBeVisible();
 });
 
-test("Enter edits a contact, Mod+Enter saves, and j moves on afterwards", async ({ page }) => {
+test("Enter edits a contact, Mod+Enter saves, and k moves on afterwards", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Contacts (5)" }).click();
   const contacts = page.getByRole("region", { name: "Contacts", exact: true });
@@ -75,9 +75,10 @@ test("Enter edits a contact, Mod+Enter saves, and j moves on afterwards", async 
   await name.press("ControlOrMeta+Enter");
   await expect(contacts.getByRole("heading", { name: "Renamed Person" })).toBeVisible();
   await expect(contacts.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
-  // Single-key navigation works again after leaving edit mode.
+  // Single-key navigation works again after leaving edit mode. The new
+  // contact sorts last, so move up.
   const renamed = contacts.getByRole("button", { name: /Renamed Person/ });
   await expect(renamed).toHaveAttribute("aria-pressed", "true");
-  await page.keyboard.press("j");
+  await page.keyboard.press("k");
   await expect(renamed).toHaveAttribute("aria-pressed", "false");
 });
