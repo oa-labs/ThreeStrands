@@ -509,7 +509,7 @@ describe("MessageCard", () => {
       expect(screen.queryByRole("region", { name: "Sender checks" })).not.toBeInTheDocument();
       const card = screen.getByRole("group", { name: "Sender details: Be careful" });
       expect(card).toHaveTextContent("Trust will apply to this sending address and its current link destinations for this mail account for a year. Includes replies to person@customer.example.");
-      fireEvent.click(within(card).getByRole("button", { name: "Trust this address for this account" }));
+      fireEvent.click(within(card).getByRole("button", { name: "Trust This Address for This Account" }));
       expect(await screen.findByRole("region", { name: "Sender checks" })).toHaveTextContent("You confirmed this email is legitimate");
       await waitFor(() => expect(screen.queryByRole("button", { name: /^Be careful:/ })).not.toBeInTheDocument());
       expect(screen.queryByRole("button", { name: "Known sender. Show sender details" })).not.toBeInTheDocument();
@@ -525,7 +525,7 @@ describe("MessageCard", () => {
       });
       render(<><MessageCard message={message} isExpanded {...stableProps} subject="Hello" /><TrustSection message={message} subject="Hello" bulk={false} /></>);
       fireEvent.click(await screen.findByRole("button", { name: /^Be careful: Replies go elsewhere/ }));
-      fireEvent.click(within(screen.getByRole("group", { name: "Sender details: Be careful" })).getByRole("button", { name: "Trust this address for this account" }));
+      fireEvent.click(within(screen.getByRole("group", { name: "Sender details: Be careful" })).getByRole("button", { name: "Trust This Address for This Account" }));
       expect(await screen.findByRole("region", { name: "Sender checks" })).toHaveTextContent("You confirmed this email is legitimate");
       expect(error.mock.calls.filter((call) => String(call[0]).includes("two children with the same key"))).toEqual([]);
     });
@@ -541,11 +541,11 @@ describe("MessageCard", () => {
         const refresh = vi.mocked(listen).mock.calls.at(-1)![1] as () => void;
         familiarity.mockResolvedValue({ ...stranger, deliveryPatterns: [{ id: "feedback", senderEmail: "ada@example.com", replyTo: "person@customer.example", linkOrigins: [], authenticated: true, sourceMessageId: message.id, confirmedAt: new Date(Date.now() - 86_400_000).toISOString() }] });
         await act(async () => { refresh(); });
-        await screen.findByRole("button", { name: "Forget confirmation" });
+        await screen.findByRole("button", { name: "Forget Confirmation" });
         familiarity.mockResolvedValue({ ...stranger, deliveryPatterns: [] });
         await act(async () => { refresh(); });
         await screen.findByRole("button", { name: /^Be careful: Replies go elsewhere/ });
-        expect(screen.queryByRole("button", { name: "Forget confirmation" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Forget Confirmation" })).not.toBeInTheDocument();
         unmount(); expect(stop).toHaveBeenCalled();
       } finally {
         delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
@@ -604,7 +604,7 @@ describe("MessageCard", () => {
       render(<MessageCard message={unmatched} isExpanded {...stableProps} subject="Hello" />);
       const banner = await screen.findByRole("note", { name: "Be careful" });
       expect(banner).toHaveTextContent("Name doesn't match the sender");
-      fireEvent.click(within(banner).getByRole("button", { name: "Trust this sender" }));
+      fireEvent.click(within(banner).getByRole("button", { name: "Trust This Sender" }));
       expect(confirm).toHaveBeenCalledWith("m1", ["http://url1106.mailer.example"]);
       await waitFor(() => expect(screen.queryByRole("note", { name: "Be careful" })).not.toBeInTheDocument());
     });
@@ -628,13 +628,47 @@ describe("MessageCard", () => {
       const seen = within(banner).getByText("Previously seen");
       expect(sending.nextElementSibling).toHaveTextContent("hello@example.com");
       expect(seen.nextElementSibling).toHaveTextContent(previous.join(", "));
-      const trustButton = within(banner).getByRole("button", { name: "Trust this sender" });
+      const trustButton = within(banner).getByRole("button", { name: "Trust This Sender" });
       expect(trustButton).toHaveClass("btn");
       expect(trustButton).toHaveAccessibleDescription("Trust will apply to this sending address and its current link destinations for this mail account for a year. Authentication failures and suspicious links still warn.");
       fireEvent.click(trustButton);
       expect(confirm).toHaveBeenCalledWith("m1", []);
       await waitFor(() => expect(screen.queryByRole("note", { name: "Be careful" })).not.toBeInTheDocument());
       expect(screen.queryByRole("button", { name: /^Be careful:/ })).not.toBeInTheDocument();
+    });
+
+    it.each([true, false])("lets an email without authentication be confirmed and forgotten independently of an earlier confirmation (authenticated: %s)", async (authenticated) => {
+      const senderEmail = "notices@signing.example";
+      const original: SenderDeliveryPattern = {
+        id: "earlier", senderEmail, replyTo: null, linkOrigins: [], authenticated,
+        sourceMessageId: "earlier-message", confirmedAt: new Date().toISOString(),
+      };
+      const current: SenderDeliveryPattern = { ...original, id: "current", sourceMessageId: message.id, authenticated: false };
+      let patterns = [original];
+      reads(stranger, { ...verified, fromDomain: "signing.example", authentication: null }).familiarity.mockImplementation(async () => ({
+        ...stranger, nameMatches: ["ada@engines.example"], deliveryPatterns: patterns,
+      }));
+      const confirm = vi.spyOn(mailClient, "confirmSenderDelivery").mockImplementation(async () => { patterns = [original, current]; });
+      const forget = vi.spyOn(mailClient, "forgetSenderDelivery").mockImplementation(async () => { patterns = [original]; });
+      const signed = { ...message, sender: `Ada Lovelace <${senderEmail}>` };
+      render(<><MessageCard message={signed} isExpanded {...stableProps} subject="Please sign" /><TrustSection message={signed} subject="Please sign" bulk={false} /></>);
+
+      const banner = await screen.findByRole("note", { name: "Be careful" });
+      expect(banner).toHaveTextContent("Familiar name, different email address");
+      const confirmButton = within(banner).getByRole("button", { name: "Confirm This Email" });
+      expect(confirmButton).toHaveAccessibleDescription(expect.stringContaining("this email only"));
+      expect(within(banner).queryByRole("button", { name: "Forget Confirmation" })).not.toBeInTheDocument();
+      fireEvent.click(confirmButton);
+      expect(confirm).toHaveBeenCalledWith(message.id, []);
+
+      const checks = await screen.findByRole("region", { name: "Sender checks" });
+      expect(checks).toHaveTextContent("You confirmed this email is legitimate");
+      expect(screen.queryByRole("note", { name: "Be careful" })).not.toBeInTheDocument();
+      const forgetButton = within(checks).getByRole("button", { name: "Forget Confirmation" });
+      expect(forgetButton).toHaveClass("btn", "btn-sm");
+      fireEvent.click(forgetButton);
+      expect(forget).toHaveBeenCalledWith(current.id);
+      expect(await within(await screen.findByRole("note", { name: "Be careful" })).findByRole("button", { name: "Confirm This Email" })).toBeEnabled();
     });
 
     it("offers Mark Spam first in the banner's actions, for the conversation shown, whether or not the warning can be confirmed", async () => {
@@ -649,7 +683,7 @@ describe("MessageCard", () => {
       render(<MessageCard message={{ ...message, sender: "Ada Lovelace <hello@example.com>" }} isExpanded {...stableProps} subject="Hello" onMarkSpam={onMarkSpam} />);
       banner = await screen.findByRole("note", { name: "Be careful" });
       const buttons = within(banner).getAllByRole("button").map((button) => button.textContent);
-      expect(buttons).toEqual(["Mark Spam", "Trust this sender"]);
+      expect(buttons).toEqual(["Mark Spam", "Trust This Sender"]);
     });
 
     it("offers Not spam in place of Mark Spam in the banner when the conversation is in Spam", async () => {
@@ -675,7 +709,7 @@ describe("MessageCard", () => {
       reads({ ...stranger, deliveryPatterns: [] });
       render(<MessageCard message={{ ...message, bodyHtml: lookalikeLink }} isExpanded {...stableProps} subject="Invoice" />);
       const banner = await screen.findByRole("note", { name: "Be careful" });
-      expect(within(banner).queryByRole("button", { name: "Trust this sender" })).not.toBeInTheDocument();
+      expect(within(banner).queryByRole("button", { name: "Trust This Sender" })).not.toBeInTheDocument();
     });
 
     it("keeps the details open on click until clicked again or Escape, and shows a link from them", async () => {
@@ -708,11 +742,11 @@ describe("MessageCard", () => {
       render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
       fireEvent.click(await screen.findByRole("button", { name: /^Be careful: Replies go elsewhere/ }));
       const card = screen.getByRole("group", { name: "Sender details: Be careful" });
-      fireEvent.click(within(card).getByRole("button", { name: "Trust this address for this account" }));
+      fireEvent.click(within(card).getByRole("button", { name: "Trust This Address for This Account" }));
       expect(within(card).getByRole("button", { name: "Saving…" })).toBeDisabled();
       await act(async () => { fail(new Error("Database is locked")); });
       expect(await within(card).findByRole("alert")).toHaveTextContent("Database is locked");
-      expect(within(card).getByRole("button", { name: "Trust this address for this account" })).toBeEnabled();
+      expect(within(card).getByRole("button", { name: "Trust This Address for This Account" })).toBeEnabled();
       expect(screen.queryByText("You confirmed this email is legitimate")).not.toBeInTheDocument();
     });
 
@@ -728,7 +762,7 @@ describe("MessageCard", () => {
       fireEvent.click(toggle);
       expect(within(card).getByText("Sender verified")).toBeVisible();
       // A link warning has nothing to confirm without a requester to remember.
-      expect(within(card).queryByRole("button", { name: "Trust this address for this account" })).not.toBeInTheDocument();
+      expect(within(card).queryByRole("button", { name: "Trust This Address for This Account" })).not.toBeInTheDocument();
     });
 
     it("does not warn about links in the quoted history the reader folds away", async () => {

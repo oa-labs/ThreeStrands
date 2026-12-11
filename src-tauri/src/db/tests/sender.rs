@@ -450,10 +450,30 @@ fn unverified_reconfirmation_does_not_extend_a_legacy_authenticated_record() {
     assert!(unchanged.confirmed_at.starts_with("2020-01-01"));
 
     database.confirm_sender_delivery("again", &origins).unwrap();
-    let unchanged = stored(&database);
-    assert!(unchanged.authenticated);
-    assert_eq!(unchanged.source_message_id, "first");
-    assert!(unchanged.confirmed_at.starts_with("2020-01-01"));
+    let later = database
+        .sender_familiarity("again", sender, "")
+        .unwrap()
+        .delivery_patterns;
+    assert_eq!(later.len(), 2);
+    let message_only = later
+        .iter()
+        .find(|pattern| pattern.source_message_id == "again")
+        .unwrap();
+    assert!(!message_only.authenticated);
+    let reusable = later.iter().find(|pattern| pattern.authenticated).unwrap();
+    assert_eq!(reusable.source_message_id, "first");
+    assert!(reusable.confirmed_at.starts_with("2020-01-01"));
+    let synced = database.list_sender_confirmations().unwrap();
+    assert_eq!(synced.len(), 1);
+    assert_eq!(synced[0].id, reusable.id);
+
+    database.forget_sender_delivery(&message_only.id).unwrap();
+    let after_forget = database
+        .sender_familiarity("again", sender, "")
+        .unwrap()
+        .delivery_patterns;
+    assert_eq!(after_forget.len(), 1);
+    assert_eq!(after_forget[0].id, reusable.id);
 }
 
 #[test]

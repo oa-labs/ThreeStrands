@@ -756,7 +756,7 @@ describe("ContextPanel",()=>{
       expect(checks).toHaveTextContent("You confirmed this email is legitimate");
       expect(checks).toHaveTextContent("Includes replies to requester@customer.example.");
       expect(checks).toHaveTextContent("Authentication failures and suspicious links still warn.");
-      fireEvent.click(within(checks).getByRole("button",{name:"Forget confirmation"}));
+      fireEvent.click(within(checks).getByRole("button",{name:"Forget Confirmation"}));
       await waitFor(()=>expect(screen.queryByRole("region",{name:TRUST_TITLES})).not.toBeInTheDocument());
       expect(mailClient.forgetSenderDelivery).toHaveBeenCalledWith("feedback-1");
     });
@@ -766,7 +766,7 @@ describe("ContextPanel",()=>{
       vi.mocked(mailClient.senderFamiliarity).mockResolvedValue({...unfamiliar,knownDomains:["customer.example"],deliveryPatterns:[]});
       renderPanel();
       const trust=await screen.findByRole("region",{name:"Sender checks"});
-      expect(within(trust).getByRole("button",{name:"Trust this address for this account"})).toBeVisible();
+      expect(within(trust).getByRole("button",{name:"Trust This Address for This Account"})).toBeVisible();
     });
 
     it("leaves a warning, its link, and its details to the reader",async()=>{

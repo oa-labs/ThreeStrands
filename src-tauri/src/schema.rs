@@ -97,6 +97,7 @@ const MIGRATIONS: &[Migration] = &[
     (148, to_v148),
     (149, to_v149),
     (150, to_v150),
+    (151, to_v151),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1642,6 +1643,21 @@ fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
     crate::db::notes::rebuild_search_index(tx).map_err(error)
 }
 
+fn to_v151(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sender_message_confirmations (
+             id TEXT PRIMARY KEY,
+             message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+             sender_email TEXT NOT NULL,
+             reply_to TEXT,
+             link_origins TEXT NOT NULL,
+             confirmed_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS sender_message_confirmations_by_message ON sender_message_confirmations(message_id);",
+    )
+    .map_err(error)
+}
+
 /// A note task's origin (`"ai"` for a task written from an AI-suggested
 /// meeting follow-through item, NULL for the user's own), derived from the
 /// note body like the rest of the row. Existing rows are filled by the
@@ -3153,6 +3169,8 @@ mod tests {
         "index:mcp_activity_by_time",
         "table:note_publications",
         "table:note_publishing_destination",
+        "table:sender_message_confirmations",
+        "index:sender_message_confirmations_by_message",
     ];
 
     #[test]

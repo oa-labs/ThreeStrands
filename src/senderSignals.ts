@@ -264,7 +264,8 @@ export type TrustReport = {
     linkOrigins: string[];
     patterns: SenderDeliveryPattern[];
     matching: SenderDeliveryPattern | null;
-    /** Every link origin here was confirmed in an authenticated request with this sender address and Reply-To. */
+    authenticated: boolean;
+    /** This authenticated message only links to origins confirmed for the same sender and Reply-To. */
     covered: boolean;
     /** Keep the section available for mediated mail and remembered relationships. */
     relevant: boolean;
@@ -521,15 +522,19 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
     const age = Date.parse(pattern.confirmedAt);
     return !Number.isNaN(age) && (now.getTime() - age) / DAY_MS <= DELIVERY_TRUST_DAYS;
   };
-  const exact = patterns?.find((pattern) => pattern.senderEmail === email
+  const exact = patterns?.filter((pattern) => pattern.senderEmail === email
     && pattern.replyTo === replyTo
     && pattern.linkOrigins.length === linkOrigins.length
-    && pattern.linkOrigins.every((origin, index) => origin === linkOrigins[index])) ?? null;
+    && pattern.linkOrigins.every((origin, index) => origin === linkOrigins[index])) ?? [];
   // Trust grows: each confirmation adds its origins for the same sender
   // address and Reply-To. Forgetting a confirmation shrinks the set again.
   // Expired confirmations stop counting, but still make the warning fire so
   // stale trust asks again rather than lapsing silently.
-  const matching = exact && fresh(exact) ? exact : null;
+  const authenticated = trust?.authentication?.dmarc === "pass";
+  const confirmedForMessage = exact.find((pattern) => pattern.sourceMessageId === messageId);
+  const matching = confirmedForMessage && (!authenticated || fresh(confirmedForMessage))
+    ? confirmedForMessage
+    : (authenticated ? exact.find((pattern) => pattern.authenticated && fresh(pattern)) : undefined) ?? null;
   const everConfirmed = patterns?.filter((pattern) => pattern.authenticated
     && pattern.senderEmail === email
     && pattern.replyTo === replyTo) ?? [];
@@ -538,10 +543,10 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   const newOrigins = linkOrigins.filter((origin) => !confirmedOrigins.has(origin));
   const covered = sameIdentity.length > 0 && newOrigins.length === 0;
   const feedback = trust && patterns && email.includes("@") && domain === trust.fromDomain && links.links.length < TRUST_LINK_LIMIT
-    ? { requester, replyTo: trust.replyTo, linkOrigins, patterns, matching, covered, relevant: Boolean(trust.replyTo || patterns.length) }
+    ? { requester, replyTo: trust.replyTo, linkOrigins, patterns, matching, authenticated, covered: covered && authenticated, relevant: Boolean(trust.replyTo || patterns.length) }
     : undefined;
-  const recognizedDelivery = Boolean(feedback && covered && trust?.authentication?.dmarc === "pass");
-  const confirmedMessage = Boolean(feedback && messageId && exact?.sourceMessageId === messageId);
+  const recognizedDelivery = Boolean(feedback?.covered);
+  const confirmedMessage = Boolean(feedback && confirmedForMessage);
   // Confirming a third-party service that sends with Reply-To: requester
   // shouldn't make direct mail from the requester itself look suspicious.
   const delegated = Boolean(replyTo && replyTo !== email);

@@ -15,7 +15,7 @@ const pattern = (id: string, linkOrigins: string[]): SenderDeliveryPattern => ({
 type Feedback = NonNullable<TrustReport["feedback"]>;
 const feedback = (overrides: Partial<Feedback>): Feedback => ({
   requester: "requests@signing.example", replyTo: null, linkOrigins: ["https://a.example"],
-  patterns: [], matching: null, covered: false, relevant: true, ...overrides,
+  patterns: [], matching: null, authenticated: true, covered: false, relevant: true, ...overrides,
 });
 
 describe("SenderFeedback", () => {
@@ -23,9 +23,9 @@ describe("SenderFeedback", () => {
 
   it("offers trust, not forgetting, when the message is not covered", () => {
     render(<SenderFeedback messageId="m" feedback={feedback({ patterns: [pattern("p1", ["https://b.example"])] })} />);
-    expect(screen.getByRole("button", { name: "Trust this address for this account" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Forget confirmation" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Trust this address for this account" })).toHaveAccessibleDescription(expect.stringContaining("a year"));
+    expect(screen.getByRole("button", { name: "Trust This Address for This Account" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Forget Confirmation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Trust This Address for This Account" })).toHaveAccessibleDescription(expect.stringContaining("a year"));
   });
 
   it("offers no trust button when earlier confirmations cover the message, and lets each be forgotten", async () => {
@@ -33,10 +33,10 @@ describe("SenderFeedback", () => {
     const second = pattern("p2", ["https://b.example"]);
     vi.mocked(mailClient.forgetSenderDelivery).mockResolvedValue(undefined);
     render(<SenderFeedback messageId="m" feedback={feedback({ covered: true, patterns: [first, second] })} />);
-    expect(screen.queryByRole("button", { name: "Trust this address for this account" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Forget confirmation" })).not.toBeInTheDocument();
-    expect(screen.getByText("Remembered senders")).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: /Forget confirmation for/ })[1]);
+    expect(screen.queryByRole("button", { name: "Trust This Address for This Account" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Forget Confirmation" })).not.toBeInTheDocument();
+    expect(screen.getByText("Remembered Senders")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: /Forget Confirmation for/ })[1]);
     await waitFor(() => expect(mailClient.forgetSenderDelivery).toHaveBeenCalledWith("p2"));
   });
 });

@@ -129,8 +129,7 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
  * The strongest warnings above the message body, where they can't be missed:
  * a borrowed name, a look-alike sender or link domain, or a risky attachment.
  * Weaker warnings stay on the header badge. A borrowed name can be answered
- * here with the same account-scoped trust action as the badge details,
- * which quiets that warning for this exact delivery.
+ * here with the same confirmation action as the badge details.
  */
 export function TrustBanner({ messageId, report, onShowLink, inSpam, onMarkSpam, onNotSpam }: { messageId: string; report: TrustReport; onShowLink?(link: TrustLink): void } & SpamActions) {
   const strong = strongWarnings(report);

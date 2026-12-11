@@ -260,8 +260,10 @@ export function SenderFeedback({ messageId, feedback, compact = false, inSpam, o
   };
   const matchingId = feedback.matching?.id;
   const scopeId = useId();
-  const scope = `Trust ${matchingId || feedback.covered ? "applies" : "will apply"} to this sending address and its current link destinations for this mail account for a year.${feedback.replyTo ? ` Includes replies to ${feedback.replyTo}.` : ""} Authentication failures and suspicious links still warn.`;
-  const trustLabel = busy ? "Saving…" : compact ? "Trust this sender" : "Trust this address for this account";
+  const scope = feedback.authenticated ? `Trust ${matchingId || feedback.covered ? "applies" : "will apply"} to this sending address and its current link destinations for this mail account for a year.${feedback.replyTo ? ` Includes replies to ${feedback.replyTo}.` : ""} Authentication failures and suspicious links still warn.`
+    : "Confirmation applies to this email only. Authentication failures and suspicious links still warn.";
+  const actionLabel = !feedback.authenticated ? "Confirm This Email" : compact ? "Trust This Sender" : "Trust This Address for This Account";
+  const trustLabel = busy ? "Saving…" : actionLabel;
   const trustButton = <button type="button" className={`btn btn-sm${compact ? "" : " btn-wrap"}`} aria-describedby={scopeId} disabled={busy} onClick={() => { void save(); }}>{trustLabel}</button>;
   return (
     <div className="context-sender-feedback">
@@ -269,14 +271,14 @@ export function SenderFeedback({ messageId, feedback, compact = false, inSpam, o
       <div className="context-sender-actions">
         <SpamActionButton inSpam={inSpam} onMarkSpam={onMarkSpam} onNotSpam={onNotSpam} />
         {matchingId
-          ? <button type="button" className="btn-link" disabled={busy} onClick={() => { void save(matchingId); }}>Forget confirmation</button>
+          ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => { void save(matchingId); }}>Forget Confirmation</button>
           : feedback.covered ? null
-          : compact ? <HoverTooltip label="Trust this sender" hint={scope} hintId={scopeId} placement="bottom">{trustButton}</HoverTooltip> : trustButton}
+          : compact ? <HoverTooltip label={actionLabel} hint={scope} hintId={scopeId} placement="bottom">{trustButton}</HoverTooltip> : trustButton}
       </div>
       {!compact && !matchingId && feedback.patterns.length > 0 ? (
         <details>
-          <summary>Remembered senders</summary>
-          {feedback.patterns.map((pattern) => <div className="context-sender-actions" key={pattern.id}><span>{pattern.senderEmail}</span><button type="button" className="btn-link" disabled={busy} aria-label={`Forget confirmation for ${pattern.senderEmail}`} onClick={() => { void save(pattern.id); }}>Forget</button></div>)}
+          <summary>Remembered Senders</summary>
+          {feedback.patterns.map((pattern) => <div className="context-sender-actions" key={pattern.id}><span>{pattern.senderEmail}</span><button type="button" className="btn btn-sm" disabled={busy} aria-label={`Forget Confirmation for ${pattern.senderEmail}`} onClick={() => { void save(pattern.id); }}>Forget</button></div>)}
         </details>
       ) : null}
       {error ? <p role="alert">Couldn’t save sender feedback: {error}</p> : null}

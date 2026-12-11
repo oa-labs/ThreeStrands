@@ -3,6 +3,68 @@ import { addGmailAccount, connectCalendar, signInWithGoogle } from "./googleOAut
 
 const threadOptions = (page: import("@playwright/test").Page) => page.getByRole("listbox").getByRole("option");
 
+test("confirms and forgets a legitimate new email from the sender warning", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("complementary", { name: "Conversation context" })).toBeVisible();
+  await page.evaluate(async () => {
+    const resources = performance.getEntriesByType("resource");
+    const reactPath = resources.find((entry) => new URL(entry.name).pathname.endsWith("/react.js"))!.name;
+    const domPath = resources.find((entry) => new URL(entry.name).pathname.endsWith("/react-dom_client.js"))!.name;
+    const cardPath = "/src/MessageCard.tsx";
+    const senderPath = "/src/SenderSections.tsx";
+    const clientPath = "/src/data/client.ts";
+    const [{ default: React }, { default: ReactDOM }, { MessageCard }, { TrustSection }, { mailClient }] = await Promise.all([
+      import(reactPath), import(domPath), import(cardPath), import(senderPath), import(clientPath),
+    ]);
+    const fixture = document.createElement("div");
+    fixture.id = "sender-feedback-fixture";
+    document.body.prepend(fixture);
+    const message = {
+      id: "new-message", threadId: "sender-feedback-thread", sender: "Ari Lane <sender@service.example>",
+      recipients: [], attachments: [], bodyHtml: "", bodyText: "Please sign.", sentAt: new Date().toISOString(),
+    };
+    const earlier = {
+      id: "earlier-confirmation", senderEmail: "sender@service.example", replyTo: null, linkOrigins: [],
+      authenticated: true, sourceMessageId: "earlier-message", confirmedAt: new Date().toISOString(),
+    };
+    let patterns = [earlier];
+    mailClient.messageTrust = async () => ({ fromDomain: "service.example", authentication: null, replyTo: null });
+    mailClient.senderFamiliarity = async () => ({
+      sentCount: 0, firstSentAt: null, receivedBefore: true, firstReceivedAt: null, contactName: null,
+      nameMatches: ["ari@studio.example"], knownDomains: [], deliveryPatterns: patterns,
+    });
+    mailClient.confirmSenderDelivery = async () => {
+      patterns = [earlier, { ...earlier, id: "new-confirmation", sourceMessageId: message.id, authenticated: false }];
+    };
+    mailClient.forgetSenderDelivery = async (id: string) => { patterns = patterns.filter((pattern) => pattern.id !== id); };
+    const feedback = { message, subject: "Please sign", bulk: false };
+    const noop = () => {};
+    ReactDOM.createRoot(fixture).render(React.createElement(React.Fragment, null,
+      React.createElement(MessageCard, {
+        ...feedback, index: 0, isLatest: true, isExpanded: true, isActive: true, accounts: [], loadRemoteImages: false,
+        theme: "light", fontScale: 1, fontFamily: "system", onActivate: noop, onToggle: noop, onRegisterNode: noop,
+        onImageClick: noop, onNotice: noop, onMarkSpam: noop,
+      }),
+      React.createElement(TrustSection, feedback),
+    ));
+  });
+  const fixture = page.locator("#sender-feedback-fixture");
+  const banner = fixture.getByRole("note", { name: "Be careful" });
+  const confirm = banner.getByRole("button", { name: "Confirm This Email" });
+  await expect(confirm).toBeVisible();
+  const confirmBox = (await confirm.boundingBox())!;
+  const spamBox = (await banner.getByRole("button", { name: "Mark Spam" }).boundingBox())!;
+  expect(confirmBox.y + confirmBox.height / 2).toBeCloseTo(spamBox.y + spamBox.height / 2);
+
+  await confirm.click();
+  await expect(banner).toHaveCount(0);
+  const forget = fixture.getByRole("button", { name: "Forget Confirmation" });
+  await expect(forget).toHaveCSS("border-top-style", "solid");
+  await expect(forget).toHaveCSS("border-top-width", "1px");
+  await forget.click();
+  await expect(confirm).toBeVisible();
+});
+
 for (const count of [0, 1, 3]) {
   test(`aligns ${count === 0 ? "the Get Brief icon" : count === 1 ? "a brief paragraph" : `${count} brief bullets`}, wrapped text, and the section header with Find Times`, async ({ page }) => {
     await page.goto("/");

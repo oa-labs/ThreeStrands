@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use threestrands_sync_protocol::EntityType;
 use url::Url;
 
+const MESSAGE_CONFIRMATION_PREFIX: &str = "message-confirmation:";
 const MAX_LINK_ORIGINS: usize = threestrands_sync_protocol::MAX_SENDER_CONFIRMATION_ORIGINS;
 
 /// Stable across devices, including confirmations made before sync support.
@@ -150,9 +151,13 @@ impl Database {
         self.with_read_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT id, sender_email, reply_to, link_origins, authenticated, source_message_id, confirmed_at
-                 FROM sender_delivery_patterns WHERE account_id = ?1 AND requester = ?2 ORDER BY confirmed_at DESC, id",
+                 FROM sender_delivery_patterns WHERE account_id = ?1 AND requester = ?2
+                 UNION ALL
+                 SELECT id, sender_email, reply_to, link_origins, 0, message_id, confirmed_at
+                 FROM sender_message_confirmations WHERE message_id = ?3
+                 ORDER BY confirmed_at DESC, id",
             )?;
-            let patterns = statement.query_map(params![identity.account, identity.requester()], |row| {
+            let patterns = statement.query_map(params![identity.account, identity.requester(), message_id], |row| {
                 let origins: String = row.get(3)?;
                 let link_origins = serde_json::from_str(&origins).map_err(|error| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(error)))?;
                 Ok(SenderDeliveryPattern {
@@ -180,16 +185,33 @@ impl Database {
             &identity.sender,
             &origins,
         );
+        let message_confirmation_id = format!("{MESSAGE_CONFIRMATION_PREFIX}{id}:{message_id}");
         let enabled = self.replicated_sync_active()? && !self.is_projecting_remote_operation();
         self.with_transaction(|connection| {
-            connection.execute(
+            let confirmed_at = Utc::now().to_rfc3339();
+            let updated = connection.execute(
                 "INSERT INTO sender_delivery_patterns(id, account_id, requester, sender_email, reply_to, link_origins, authenticated, source_message_id, confirmed_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(account_id, requester, sender_email, link_origins) DO UPDATE SET
                     confirmed_at=excluded.confirmed_at, source_message_id=excluded.source_message_id, authenticated=excluded.authenticated
-                 WHERE excluded.authenticated OR NOT sender_delivery_patterns.authenticated",
-                params![id, identity.account, identity.requester(), identity.sender, identity.reply_to, origins, identity.authenticated, message_id, Utc::now().to_rfc3339()],
+                 WHERE excluded.authenticated OR (
+                     NOT sender_delivery_patterns.authenticated
+                     AND sender_delivery_patterns.source_message_id = excluded.source_message_id
+                 )",
+                params![id, identity.account, identity.requester(), identity.sender, identity.reply_to, origins, identity.authenticated, message_id, confirmed_at],
             )?;
+            if updated == 0 {
+                // A later message without authentication cannot overwrite the
+                // prior evidence. Keep its explicit confirmation on this device.
+                connection.execute(
+                    "INSERT INTO sender_message_confirmations(id, message_id, sender_email, reply_to, link_origins, confirmed_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(id) DO UPDATE SET confirmed_at=excluded.confirmed_at",
+                    params![message_confirmation_id, message_id, identity.sender, identity.reply_to, origins, confirmed_at],
+                )?;
+                return Ok(());
+            }
+            connection.execute("DELETE FROM sender_message_confirmations WHERE id = ?1", [&message_confirmation_id])?;
             if enabled {
                 let record = connection.query_row(&format!("SELECT {COLUMNS} FROM sender_delivery_patterns WHERE id=?1"), [&id], confirmation_from_row)?;
                 let payload = serde_json::json!({"pattern": record});
@@ -200,6 +222,15 @@ impl Database {
     }
 
     pub fn forget_sender_delivery(&self, id: &str) -> DbResult<()> {
+        if id.starts_with(MESSAGE_CONFIRMATION_PREFIX) {
+            return self.with_connection(|connection| {
+                connection.execute(
+                    "DELETE FROM sender_message_confirmations WHERE id = ?1",
+                    [id],
+                )?;
+                Ok(())
+            });
+        }
         let enabled = self.replicated_sync_active()? && !self.is_projecting_remote_operation();
         self.with_transaction(|connection| {
             connection.execute("DELETE FROM sender_delivery_patterns WHERE id = ?1", [id])?;
