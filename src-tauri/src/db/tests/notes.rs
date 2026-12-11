@@ -1460,10 +1460,24 @@ fn v150_adds_task_origin_and_reindexes_it_without_editing_notes() {
             "- 2:15 PM for Chat <!-- threestrands-follow-through -->\n  - ( ) Legacy task\n- ( ) Suggested task <!-- threestrands-origin:ai -->\n- ( ) Mine\n",
         )
         .unwrap();
+    // The old parser's origin-marker probe started at byte 89, inside the
+    // em dash in this synthetic task. Insert it as text already on disk.
+    let unicode_title = format!(
+        "{}—{}",
+        "a".repeat(81),
+        "b".repeat(crate::note_entities::ORIGIN_AI_MARKER.len() - 1)
+    );
+    let legacy_body = format!("{}- ( ) {unicode_title}\n", note.body);
     {
         let mut connection = db.test_connection().unwrap();
         connection
             .execute_batch("UPDATE note_tasks SET origin=NULL; PRAGMA user_version=149;")
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET body=?1 WHERE id=?2",
+                rusqlite::params![legacy_body, note.id],
+            )
             .unwrap();
         crate::schema::migrate(&mut connection).unwrap();
         let version: i64 = connection
@@ -1473,7 +1487,7 @@ fn v150_adds_task_origin_and_reindexes_it_without_editing_notes() {
     }
     let loaded = db.get_note(&note.id).unwrap().unwrap();
     assert_eq!(loaded.updated_at, note.updated_at);
-    assert_eq!(loaded.body, note.body);
+    assert_eq!(loaded.body, legacy_body);
     let origin_of = |title: &str| {
         db.list_note_tasks()
             .unwrap()
@@ -1485,6 +1499,7 @@ fn v150_adds_task_origin_and_reindexes_it_without_editing_notes() {
     assert_eq!(origin_of("Legacy task").as_deref(), Some("ai"));
     assert_eq!(origin_of("Suggested task").as_deref(), Some("ai"));
     assert_eq!(origin_of("Mine"), None);
+    assert_eq!(origin_of(&unicode_title), None);
 }
 
 #[test]

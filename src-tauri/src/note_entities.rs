@@ -184,23 +184,16 @@ const FOLLOW_THROUGH_MARKER: &str = "<!-- threestrands-follow-through -->";
 /// line, or just before the task-id comment at `anchor_start`. An escaped
 /// marker (typed text) is authored content, not metadata.
 fn explicit_ai_origin(line: &str, anchor_start: Option<usize>) -> Option<usize> {
-    let end = anchor_start.unwrap_or_else(|| line.len());
+    let end = anchor_start.unwrap_or(line.len());
     // A nested section's first item line also carries the follow-through
     // marker, after the origin marker; allow it (and the id comment,
     // already excluded by `anchor_start`) to follow the origin marker.
-    let mut trimmed_len = line[..end].trim_end().len();
-    while let Some(before) = line[..trimmed_len].strip_suffix(FOLLOW_THROUGH_MARKER) {
-        trimmed_len = before.trim_end().len();
+    let mut text = line.get(..end)?.trim_end();
+    while let Some(before) = text.strip_suffix(FOLLOW_THROUGH_MARKER) {
+        text = before.trim_end();
     }
-    let start = trimmed_len.checked_sub(ORIGIN_AI_MARKER.len())?;
-    if line[start..trimmed_len] != *ORIGIN_AI_MARKER {
-        return None;
-    }
-    matches!(
-        start.checked_sub(1).and_then(|at| line.as_bytes().get(at)),
-        Some(b' ' | b'\t')
-    )
-    .then_some(start)
+    let before = text.strip_suffix(ORIGIN_AI_MARKER)?;
+    before.ends_with([' ', '\t']).then_some(before.len())
 }
 fn heading_level(text: &str) -> Option<usize> {
     let hashes = text.bytes().take_while(|b| *b == b'#').count();
