@@ -16,13 +16,14 @@ describe("KeepInTouchSection errors", () => {
     const set = vi.spyOn(mailClient, "setKeepInTouch").mockRejectedValueOnce(new Error("Could not save the reminder")).mockResolvedValue([withReminder(30, day(30))]);
     const onChanged = vi.fn();
     render(<KeepInTouchSection profile={jane} onChanged={onChanged} />);
-    const frequency = screen.getByRole("combobox", { name: "Frequency" });
-    fireEvent.change(frequency, { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Frequency: Off" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Monthly" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not save the reminder");
     expect(onChanged).not.toHaveBeenCalled();
     expect(screen.queryByText("Saved")).not.toBeInTheDocument();
-    await waitFor(() => expect(frequency).toBeEnabled());
-    fireEvent.change(frequency, { target: { value: "7" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Frequency: Off" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Frequency: Off" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Weekly" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
     expect(set).toHaveBeenLastCalledWith([jane.id], 7);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -43,6 +44,55 @@ describe("KeepInTouchSection errors", () => {
     expect(onChanged).not.toHaveBeenCalled();
     expect(screen.getByRole("status")).toHaveTextContent(/Overdue since/);
     expect(screen.getByRole("button", { name: label })).toBeEnabled();
+  });
+
+  it("sets a custom frequency from the dialog and shows the choice in the menu button", async () => {
+    const set = vi.spyOn(mailClient, "setKeepInTouch").mockResolvedValue([withReminder(45, day(45))]);
+    const onChanged = vi.fn();
+    const { rerender } = render(<KeepInTouchSection profile={jane} onChanged={onChanged} />);
+    fireEvent.click(screen.getByRole("button", { name: "Frequency: Off" }));
+    expect(screen.getByRole("menuitemradio", { name: "Off" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Custom…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Custom Frequency" });
+    const days = within(dialog).getByRole("spinbutton", { name: "Every N Days" });
+    expect(days).toHaveFocus();
+    fireEvent.change(days, { target: { value: "45" } });
+    fireEvent.submit(within(dialog).getByRole("spinbutton", { name: "Every N Days" }).closest("form")!);
+    await waitFor(() => expect(set).toHaveBeenCalledWith([jane.id], 45));
+    expect(screen.queryByRole("dialog", { name: "Custom Frequency" })).not.toBeInTheDocument();
+    rerender(<KeepInTouchSection profile={withReminder(45, day(45))} onChanged={onChanged} />);
+    expect(screen.getByRole("button", { name: "Frequency: Every 45 Days" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Frequency: Every 45 Days" }));
+    expect(screen.getByRole("menuitemradio", { name: "Custom…" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("cancelling the custom frequency dialog writes nothing", async () => {
+    const set = vi.spyOn(mailClient, "setKeepInTouch").mockResolvedValue([withReminder(45, day(45))]);
+    render(<KeepInTouchSection profile={jane} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Frequency: Off" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Custom…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Custom Frequency" });
+    fireEvent.change(within(dialog).getByRole("spinbutton", { name: "Every N Days" }), { target: { value: "45" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Custom Frequency" })).not.toBeInTheDocument();
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("snoozes until a date chosen in the dialog", async () => {
+    const snooze = vi.spyOn(mailClient, "snoozeKeepInTouch").mockResolvedValue(withReminder(14, day(10)));
+    render(<KeepInTouchSection profile={withReminder(14, day(-2))} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByText("Snooze"));
+    fireEvent.click(screen.getByRole("button", { name: "Until Date…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Snooze Until Date" });
+    const pad = (value: number) => String(value).padStart(2, "0");
+    const future = new Date();
+    future.setDate(future.getDate() + 10);
+    const until = `${future.getFullYear()}-${pad(future.getMonth() + 1)}-${pad(future.getDate())}`;
+    fireEvent.change(within(dialog).getByLabelText("Until Date"), { target: { value: until } });
+    fireEvent.submit(dialog.querySelector("form")!);
+    await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
+    expect(snooze.mock.calls[0][1]).toContain(until);
+    expect(screen.queryByRole("dialog", { name: "Snooze Until Date" })).not.toBeInTheDocument();
   });
 
   it("shows the error when ending a snooze fails", async () => {

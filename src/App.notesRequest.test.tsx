@@ -103,7 +103,7 @@ it("opens a linked contact, lists its note, and returns with Escape preserving t
   const editedBody = `${note.body}\nFollow up on the agenda.`;
   fireEvent.change(screen.getByRole("textbox", { name: "Note text" }), { target: { value: editedBody } });
   lastEditorProps.current!.onOpenEntity!(href);
-  expect(await screen.findByDisplayValue("Pete Linkfollow")).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Pete Linkfollow" })).toBeInTheDocument();
   const notes = await within(await screen.findByRole("complementary", { name: "Contact context" })).findByRole("region", { name: "Notes" });
   expect(within(notes).getByRole("button", { name: /Meeting with Pete/ })).toBeInTheDocument();
 
@@ -112,11 +112,11 @@ it("opens a linked contact, lists its note, and returns with Escape preserving t
   await screen.findByRole("textbox", { name: "Filter Commands" });
   fireEvent.keyDown(window, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "Filter Commands" })).not.toBeInTheDocument());
-  expect(screen.getByDisplayValue("Pete Linkfollow")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Pete Linkfollow" })).toBeInTheDocument();
   const search = screen.getByRole("textbox", { name: "Search Contacts" });
   fireEvent.focus(search);
   fireEvent.keyDown(search, { key: "Escape" });
-  expect(screen.getByDisplayValue("Pete Linkfollow")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Pete Linkfollow" })).toBeInTheDocument();
 
   fireEvent.keyDown(window, { key: "Escape" });
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title));

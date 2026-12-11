@@ -90,7 +90,9 @@ it("opens the sender's editable record in Contacts from the conversation sidebar
   fireEvent.click(within(about).getByRole("button", { name: "Open in Contacts" }));
 
   const details = await screen.findByRole("region", { name: "Contact details" });
-  expect(await within(details).findByDisplayValue(sender.displayName!)).toBe(within(details).getByRole("textbox", { name: "Name" }));
+  expect(await within(details).findByRole("heading", { name: sender.displayName! })).toBeInTheDocument();
+  fireEvent.click(within(details).getByRole("button", { name: "Edit Contact" }));
+  expect(within(details).getByRole("textbox", { name: "Name" })).toHaveValue(sender.displayName!);
   expect(within(details).getByRole("textbox", { name: "Email Addresses" })).toBeEnabled();
   expect(within(details).getByText(email)).toBeInTheDocument();
 
@@ -934,7 +936,7 @@ it("opens archived contact timeline email in All Mail and keeps it selected afte
     render(<App />);
     await screen.findByRole("region", { name: "Inbox" });
     fireEvent.click(screen.getByRole("button", { name: "Contacts (5)" }));
-    await screen.findByDisplayValue("Product Team");
+    await screen.findByRole("heading", { name: "Product Team" });
     fireEvent.click(screen.getByRole("button", { name: /Phase 1: read and triage/ }));
 
     expect(await screen.findByRole("listbox", { name: "All Mail" })).toBeInTheDocument();

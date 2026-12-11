@@ -6,11 +6,12 @@ test("merges saved people and suppresses suggestions while allowing an explicit 
   const contacts = page.getByRole("region", { name: "Contacts", exact: true });
   for (const [name, email] of [["Primary Person", "primary@example.com"], ["Other Person", "other@example.com"]]) {
     await contacts.getByRole("button", { name: "New Contact", exact: true }).click();
-    await contacts.getByRole("textbox", { name: "Name", exact: true }).fill(name);
-    const address = contacts.getByRole("textbox", { name: "Email Addresses", exact: true });
+    const dialog = page.getByRole("dialog", { name: "New Contact" });
+    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+    const address = dialog.getByRole("textbox", { name: "Email Addresses", exact: true });
     await address.fill(email); await address.press("Enter");
-    await contacts.getByRole("button", { name: "Save contact", exact: true }).click();
-    await expect(contacts.getByRole("region", { name: "Save changes" })).not.toBeVisible();
+    await dialog.getByRole("button", { name: "Save Contact", exact: true }).click();
+    await expect(dialog).not.toBeVisible();
   }
   await contacts.getByRole("button", { name: "Select", exact: true }).click();
   await contacts.getByRole("checkbox", { name: "Select Primary Person" }).check();
@@ -26,8 +27,8 @@ test("merges saved people and suppresses suggestions while allowing an explicit 
   await keep.selectOption({ label: "Primary Person — primary@example.com" });
   await merge.getByRole("button", { name: "Merge 2 contacts" }).click();
   await expect(merge).not.toBeVisible();
-  await expect(contacts.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Primary Person");
-  await expect(contacts.getByRole("button", { name: "Copy other@example.com", exact: true })).toBeVisible();
+  await expect(contacts.getByRole("heading", { name: "Primary Person" })).toBeVisible();
+  await expect(contacts.getByText("other@example.com", { exact: true })).toBeVisible();
   await expect(contacts.getByRole("button", { name: /^Other Person/ })).toHaveCount(0);
 
   await contacts.getByRole("button", { name: "Manage Contacts…" }).click();
@@ -50,4 +51,34 @@ test("merges saved people and suppresses suggestions while allowing an explicit 
   await to.press("Escape");
   await to.press("Enter");
   await expect(composer.getByRole("button", { name: "Remove other@example.com" })).toBeVisible();
+});
+
+test("Enter edits a contact, Mod+Enter saves, and k moves on afterwards", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Contacts (5)" }).click();
+  const contacts = page.getByRole("region", { name: "Contacts", exact: true });
+  await contacts.getByRole("button", { name: "New Contact", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New Contact" });
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Keyboard Person");
+  const address = dialog.getByRole("textbox", { name: "Email Addresses", exact: true });
+  await address.fill("keyboard-person@example.com"); await address.press("Enter");
+  await dialog.getByRole("button", { name: "Save Contact", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  // Read mode: no live name field, and the new contact's row is focused.
+  await expect(contacts.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
+  const row = contacts.getByRole("button", { name: /Keyboard Person/ });
+  await expect(row).toBeFocused();
+  await row.press("Enter");
+  const name = contacts.getByRole("textbox", { name: "Name", exact: true });
+  await expect(name).toBeFocused();
+  await name.fill("Renamed Person");
+  await name.press("ControlOrMeta+Enter");
+  await expect(contacts.getByRole("heading", { name: "Renamed Person" })).toBeVisible();
+  await expect(contacts.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
+  // Single-key navigation works again after leaving edit mode. The new
+  // contact sorts last, so move up.
+  const renamed = contacts.getByRole("button", { name: /Renamed Person/ });
+  await expect(renamed).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("k");
+  await expect(renamed).toHaveAttribute("aria-pressed", "false");
 });

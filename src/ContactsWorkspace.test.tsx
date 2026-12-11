@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ContactGroup, ContactProfile } from "./domain";
 import { ContactsWorkspace } from "./ContactsWorkspace";
-import { runWorkspaceCommand } from "./workspaceCommands";
+import { runWorkspaceCommand, workspaceCommandAvailable } from "./workspaceCommands";
 import { mailClient } from "./data/client";
 import { clearAiApiKey, setAiApiKey } from "./aiSettings";
 import { expectPrimaryActionLast, expectSharedButtons } from "./test/sharedButtons";
@@ -14,7 +14,7 @@ vi.mock("./data/client",()=>({mailClient:{rankContactGroupCandidates:vi.fn().moc
 const jane:ContactProfile=contactProfile({id:"contact:jane@example.com",displayName:"Jane Doe",role:"Founder",addresses:["jane@example.com"],sentCount:3,receivedCount:2,lastInteractedAt:"2026-09-20T00:00:00Z"});
 const favoriteContact:ContactProfile={...jane,id:"contact:favorite@example.com",displayName:"Favorite Person",favorite:true,addresses:["favorite@example.com"],lastInteractedAt:"2026-09-10T00:00:00Z"};
 // Empty optional fields start collapsed behind an "Add" button.
-const field=(label:string)=>{const add=screen.queryByRole("button",{name:`Add ${label.toLowerCase()}`});if(add)fireEvent.click(add);return screen.getByLabelText(label);};
+const field=(label:string)=>{const add=screen.queryByRole("button",{name:`Add ${label.toLowerCase()}`});if(add){fireEvent.click(add);return screen.getByLabelText(label);}if(!screen.queryByLabelText(label))fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));return screen.getByLabelText(label);};
 const newerContact:ContactProfile={...jane,id:"contact:newer@example.com",displayName:"Newer Person",addresses:["newer@example.com"],lastInteractedAt:"2026-09-24T00:00:00Z"};
 
 describe("ContactsWorkspace",()=>{
@@ -41,18 +41,20 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([source]);
     vi.mocked(mailClient.getContactProfile).mockResolvedValue(source);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const updated = { ...source, displayName: "Updated on Mac" };
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([updated]);
     vi.mocked(mailClient.getContactProfile).mockResolvedValue(updated);
     fireEvent(window, new Event("threestrands:system-contacts-changed"));
-    expect(await screen.findByDisplayValue("Updated on Mac")).toBeVisible();
+    expect(await screen.findByRole("heading",{name:"Updated on Mac"})).toBeVisible();
     expect(screen.queryByRole("button", { name: "Delete Contact" })).not.toBeInTheDocument();
   });
 
   it("preserves unsaved contact edits during a background Mac refresh", async () => {
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    const name = await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+    const name = screen.getByRole("textbox",{name:"Name"});
     fireEvent.change(name, { target: { value: "My unsaved name" } });
     const calls = vi.mocked(mailClient.getContactProfile).mock.calls.length;
     fireEvent(window, new Event("threestrands:system-contacts-changed"));
@@ -64,19 +66,24 @@ describe("ContactsWorkspace",()=>{
   it("saves from editing fields with Mod+Enter and creates contacts and groups with scoped shortcuts", async () => {
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} />);
     installTestShortcuts({ focusedPane: "contacts" });
-    const name = await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    // Read mode holds no name field. The Edit button enters edit mode, where
+    // the compose scope makes Shift+N typing instead of New Contact.
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+    const name = screen.getByRole("textbox",{name:"Name"});
     fireEvent.change(name, { target: { value: "Edited Jane" } });
     fireEvent.keyDown(name, { key: "N", shiftKey: true });
     expect(name).toHaveValue("Edited Jane");
+    expect(screen.queryByRole("dialog",{name:"New Contact"})).not.toBeInTheDocument();
     fireEvent.keyDown(name, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({ displayName: "Edited Jane" })));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Save changes" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("heading",{name:"Edited Jane"})).toBeInTheDocument());
     fireEvent.keyDown(document.body, { key: "N", shiftKey: true });
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("");
-    expect(screen.getByText("New contact", { exact: true })).toBeInTheDocument();
-    fireEvent.keyDown(document.body, { key: "G", shiftKey: true });
-    expect(screen.getByRole("textbox", { name: "Name" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
+    const dialog = await screen.findByRole("dialog",{name:"New Contact"});
+    expect(within(dialog).getByLabelText("Name")).toHaveValue("");
+    fireEvent.click(within(dialog).getByRole("button",{name:"Cancel"}));
+    expect(screen.queryByRole("dialog",{name:"New Contact"})).not.toBeInTheDocument();
     fireEvent.keyDown(document.body, { key: "G", shiftKey: true });
     expect(await screen.findByRole("textbox", { name: "Group Name" })).toBeInTheDocument();
   });
@@ -90,7 +97,7 @@ describe("ContactsWorkspace",()=>{
       return merged;
     });
     const onSaved=vi.fn();render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={onSaved}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(screen.getByRole("button",{name:"Select"}));
     fireEvent.click(screen.getByRole("checkbox",{name:"Select Jane Doe"}));
     expect(screen.getByRole("button",{name:"Merge…"})).toBeDisabled();
@@ -112,7 +119,7 @@ describe("ContactsWorkspace",()=>{
     const derived={...newerContact,id:"derived:newer@example.com"};
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,derived]);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(screen.getByRole("button",{name:"Select"}));
     fireEvent.click(screen.getByRole("checkbox",{name:"Select Jane Doe"}));
     fireEvent.click(screen.getByRole("checkbox",{name:"Select Newer Person"}));
@@ -123,11 +130,12 @@ describe("ContactsWorkspace",()=>{
   it("preserves profile edits by requiring save or discard before importing or merging",async()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,newerContact]);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(screen.getByRole("button",{name:"Select"}));
     fireEvent.click(screen.getByRole("checkbox",{name:"Select Jane Doe"}));
     fireEvent.click(screen.getByRole("checkbox",{name:"Select Newer Person"}));
     expect(screen.getByRole("button",{name:"Merge…"})).toBeEnabled();
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
     fireEvent.change(screen.getByRole("textbox",{name:"Name"}),{target:{value:"Edited Jane"}});
     expect(screen.getByRole("button",{name:"Merge…"})).toBeDisabled();
     fireEvent.click(screen.getByRole("button",{name:"Manage Contacts…"}));
@@ -139,7 +147,7 @@ describe("ContactsWorkspace",()=>{
 
   it("clears search and returns focus to the selected contact on Escape",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const search=screen.getByRole("textbox",{name:"Search Contacts"});
     search.focus();
     fireEvent.change(search,{target:{value:"jane"}});
@@ -176,7 +184,7 @@ describe("ContactsWorkspace",()=>{
     const onSaved=vi.fn();
     installTestShortcuts({focusedPane:"contacts",focusSearch:()=>runWorkspaceCommand("contacts.search")});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={onSaved}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.keyDown(window,{key:"/"});
     await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("textbox",{name:"Search Contacts"})));
     const search=screen.getByRole("textbox",{name:"Search Contacts"});
@@ -184,7 +192,7 @@ describe("ContactsWorkspace",()=>{
     fireEvent.change(search,{target:{value:"jane"}});
     await waitFor(()=>expect(mailClient.listContactProfiles).toHaveBeenLastCalledWith("jane",500,undefined));
     fireEvent.change(field("Company"),{target:{value:"Acme"}});
-    fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({company:"Acme",addresses:["jane@example.com"]})));
     await waitFor(()=>expect(onSaved).toHaveBeenCalledOnce());
   });
@@ -194,7 +202,7 @@ describe("ContactsWorkspace",()=>{
     Object.defineProperty(window,"innerWidth",{value:1600,configurable:true});
     try{
       const {container}=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       const handle=screen.getByRole("separator",{name:"Resize contact list"});
       expect(handle).toHaveAttribute("aria-controls","contact-list-panel");
       expect(document.getElementById("contact-list-panel")).toHaveAccessibleName("Contact list");
@@ -227,7 +235,7 @@ describe("ContactsWorkspace",()=>{
 
       cleanup();
       const remount=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       const remountedBody=remount.container.querySelector(".contacts-workspace-body") as HTMLElement;
       expect(remountedBody.style.getPropertyValue("--contact-list-width")).toBe("320px");
       fireEvent.dblClick(screen.getByRole("separator",{name:"Resize contact list"}));
@@ -240,7 +248,8 @@ describe("ContactsWorkspace",()=>{
 
   it("edits email addresses as removable badges",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
     const input=screen.getByRole("textbox",{name:"Email Addresses"});
     expect(screen.getByRole("button",{name:"Remove jane@example.com"})).toBeInTheDocument();
     fireEvent.change(input,{target:{value:"jane@work.example.com"}});
@@ -255,13 +264,14 @@ describe("ContactsWorkspace",()=>{
     fireEvent.blur(input);
     fireEvent.click(screen.getByRole("button",{name:"Remove jane@example.com"}));
     fireEvent.keyDown(input,{key:"Backspace"});
-    fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({addresses:["jane@work.example.com","one@example.com","two@example.com"]})));
   });
 
   it("marks the first address primary and saves another as primary on request",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
     // A single address needs no marker.
     expect(screen.queryByText("Primary")).not.toBeInTheDocument();
     const input=screen.getByRole("textbox",{name:"Email Addresses"});
@@ -272,7 +282,7 @@ describe("ContactsWorkspace",()=>{
     fireEvent.click(screen.getByRole("button",{name:"Make jane@work.example.com primary"}));
     expect(screen.getByText("Primary").closest(".recipient-chip")).toHaveTextContent("jane@work.example.com");
     expect(screen.getByRole("region",{name:"Save changes"})).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({addresses:["jane@work.example.com","jane@example.com"]})));
   });
 
@@ -280,7 +290,8 @@ describe("ContactsWorkspace",()=>{
     const writeText=vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
     Object.defineProperty(navigator,"clipboard",{value:{writeText},configurable:true});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
     fireEvent.click(screen.getByRole("button",{name:"Copy jane@example.com"}));
     expect(await screen.findByRole("button",{name:"Copied jane@example.com"})).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith("jane@example.com");
@@ -295,7 +306,8 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([linked]);
     vi.mocked(mailClient.getContactProfile).mockResolvedValue(linked);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
     const input=screen.getByRole("textbox",{name:"Links"});
     expect(screen.getByRole("button",{name:`Remove ${existing}`})).toBeInTheDocument();
 
@@ -310,7 +322,7 @@ describe("ContactsWorkspace",()=>{
     fireEvent.click(screen.getByRole("button",{name:`Remove ${existing}`}));
     fireEvent.change(input,{target:{value:"https://fifth.example/last"}});
     fireEvent.blur(input);
-    fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({links:["https://second.example/a,b;c","https://third.example/one","https://fourth.example/two","https://fifth.example/last"]})));
   });
 
@@ -322,7 +334,8 @@ describe("ContactsWorkspace",()=>{
     const writeText=vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
     Object.defineProperty(navigator,"clipboard",{value:{writeText},configurable:true});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
     fireEvent.click(screen.getByRole("button",{name:`Copy ${link}`}));
     expect(await screen.findByRole("button",{name:`Copied ${link}`})).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith(link);
@@ -333,7 +346,7 @@ describe("ContactsWorkspace",()=>{
 
   it("uses the shared header buttons and segmented view switch",async()=>{
     const {container}=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     expectSharedButtons(container.querySelector(".contacts-header")!);
     expect(screen.getByRole("button",{name:"New Contact"})).toHaveClass("btn");
     expect(screen.getByRole("button",{name:"New Group"})).toHaveClass("btn");
@@ -350,7 +363,7 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.getContactProfile).mockResolvedValue({...jane,sentCount:20,receivedCount:20});
     vi.mocked(mailClient.contactTimeline).mockResolvedValue([{threadId:"work-thread",accountId:"work@example.com",contactEmail:"jane@example.com",subject:"Project",snippet:"Kickoff notes attached",sentAt:"2026-09-20T00:00:00Z",labels:[]}]);
     render(<ContactsWorkspace accountId="work@example.com" onOpenThread={onOpenThread} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     expect(screen.getByText("work@example.com")).toBeInTheDocument();
     expect(mailClient.listContactProfiles).toHaveBeenCalledWith("",500,"work@example.com");
     expect(mailClient.contactTimeline).toHaveBeenCalledWith(jane.id,0,20,"work@example.com");
@@ -367,53 +380,74 @@ describe("ContactsWorkspace",()=>{
     const onSaved=vi.fn();
     vi.mocked(mailClient.saveContactProfile).mockRejectedValueOnce(new Error("Could not save contact"));
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={onSaved}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.change(field("Company"),{target:{value:"Acme"}});
-    fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not save contact");
     expect(screen.getByRole("region",{name:"Save changes"})).toHaveTextContent("Unsaved changes");
+    expect(screen.getByLabelText("Company")).toHaveValue("Acme");
+    expect(screen.getByRole("textbox",{name:"Name"})).toBeInTheDocument();
     expect(onSaved).not.toHaveBeenCalled();
   });
 
   it("offers Save only while profile fields differ from the saved profile",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+    expect(screen.getByRole("region",{name:"Save changes"})).toHaveTextContent("Editing");
+    expect(screen.getByRole("button",{name:/Save Contact/})).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Role"),{target:{value:"CEO"}});
     expect(screen.getByRole("region",{name:"Save changes"})).toHaveTextContent("Unsaved changes");
     fireEvent.change(screen.getByLabelText("Role"),{target:{value:"Founder"}});
-    expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument();
+    expect(screen.getByRole("region",{name:"Save changes"})).toHaveTextContent("Editing");
+    expect(screen.queryByRole("button",{name:"Discard"})).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Role"),{target:{value:"CEO"}});
     fireEvent.click(screen.getByRole("button",{name:"Discard"}));
-    expect(screen.getByLabelText("Role")).toHaveValue("Founder");
+    expect(screen.getByRole("heading",{name:"Jane Doe"})).toBeInTheDocument();
+    expect(screen.getByText("Founder")).toBeInTheDocument();
     expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument();
     expect(mailClient.saveContactProfile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
     fireEvent.change(screen.getByLabelText("Role"),{target:{value:"CEO"}});
-    fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({role:"CEO"})));
     await waitFor(()=>expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument());
+  });
+
+  it("offers Save Contact as a command only while editing",async()=>{
+    render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    expect(workspaceCommandAvailable("contacts.save")).toBe(false);
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+    expect(workspaceCommandAvailable("contacts.save")).toBe(true);
+    fireEvent.click(screen.getByRole("button",{name:"Done"}));
+    expect(workspaceCommandAvailable("contacts.save")).toBe(false);
   });
 
   it("does not offer Save for a favorite change, which saves on its own",async()=>{
     vi.mocked(mailClient.saveContactProfile).mockImplementation(async request=>({...jane,favorite:request.favorite}));
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(screen.getByRole("button",{name:"Favorite Contact"}));
     await waitFor(()=>expect(screen.getByRole("button",{name:"Favorite Contact"})).toHaveAttribute("aria-pressed","true"));
     expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument();
   });
 
-  it("keeps Save available for a new contact and discards it on request",async()=>{
+  it("opens a new contact in a dialog with the create fields and cancels without saving",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(screen.getByRole("button",{name:/New Contact/}));
-    expect(screen.getByRole("region",{name:"Save changes"})).toHaveTextContent("New contact");
-    expectPrimaryActionLast(screen.getByRole("button",{name:"Save contact"}).parentElement!);
-    expect(screen.getByLabelText("Company")).toBeInTheDocument();
-    expect(screen.getByLabelText("Notes")).toBeInTheDocument();
-    expect(screen.queryByRole("button",{name:"Add company"})).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button",{name:"Discard"}));
-    expect(screen.getByText("Select a contact to see their details")).toBeInTheDocument();
+    const dialog=screen.getByRole("dialog",{name:"New Contact"});
+    expect(within(dialog).getByLabelText("Name")).toBeInTheDocument();
+    expect(within(dialog).getByRole("textbox",{name:"Email Addresses"})).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Role")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Company")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Phone")).toBeInTheDocument();
+    expectPrimaryActionLast(within(dialog).getByRole("button",{name:"Save Contact"}).parentElement!);
+    fireEvent.click(within(dialog).getByRole("button",{name:"Cancel"}));
+    expect(screen.queryByRole("dialog",{name:"New Contact"})).not.toBeInTheDocument();
+    expect(screen.getByRole("heading",{name:"Jane Doe"})).toBeInTheDocument();
   });
 
   it("keeps a new contact open when the first list load finishes after New Contact",async()=>{
@@ -421,14 +455,14 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.listContactProfiles).mockImplementationOnce(()=>new Promise(resolve=>{finishLoad=resolve;}));
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
     fireEvent.click(screen.getByRole("button",{name:/New Contact/}));
-    fireEvent.change(screen.getByRole("textbox",{name:"Name"}),{target:{value:"Primary Person"}});
+    const dialog=screen.getByRole("dialog",{name:"New Contact"});
+    fireEvent.change(within(dialog).getByLabelText("Name"),{target:{value:"Primary Person"}});
     await waitFor(()=>expect(mailClient.listContactProfiles).toHaveBeenCalled());
     finishLoad([jane]);
-    await screen.findByText("Jane Doe");
+    await waitFor(()=>expect(mailClient.getContactProfile).toHaveBeenCalledWith(jane.id));
     await new Promise(resolve=>setTimeout(resolve,0));
-    expect(screen.getByRole("region",{name:"Save changes"})).toHaveTextContent("New contact");
-    expect(screen.getByRole("textbox",{name:"Name"})).toHaveValue("Primary Person");
-    expect(mailClient.getContactProfile).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog",{name:"New Contact"})).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Name")).toHaveValue("Primary Person");
   });
 
   it("collapses empty optional fields behind Add buttons and shows filled ones",async()=>{
@@ -436,11 +470,14 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([filled]);
     vi.mocked(mailClient.getContactProfile).mockResolvedValue(filled);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
-    expect(screen.getByLabelText("Company")).toHaveValue("Acme");
-    expect(screen.getByLabelText("Notes")).toHaveValue("Met at the conference");
-    for(const label of ["Phone","Location","Birthday","About"])expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    const details=screen.getByRole("region",{name:"Contact details"});
+    expect(within(details).getByText("Acme")).toBeInTheDocument();
+    expect(within(details).getByText("Met at the conference")).toBeInTheDocument();
+    for(const label of ["Phone","Location","Birthday","About"])expect(screen.queryByText(label,{selector:".contact-read-field-label"})).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Company")).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox",{name:"Links"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
     expect(screen.queryByRole("button",{name:"Add company"})).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button",{name:"Add location"}));
@@ -458,18 +495,18 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([newerContact,jane]);
     vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===jane.id?jane:newerContact);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Newer Person");
+    await screen.findByRole("heading",{name:"Newer Person"});
     fireEvent.click(screen.getByRole("button",{name:"Add about"}));
     expect(screen.getByLabelText("About")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:/Jane Doe/}));
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     expect(screen.queryByLabelText("About")).not.toBeInTheDocument();
   });
 
   it("shows Profile Suggestions only with a provider chosen, and explains a missing key instead of failing on click",async()=>{
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     const {unmount}=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     // The switch alone is not enough: with no provider chosen, the card isn't offered.
     expect(screen.queryByRole("region",{name:"Profile Suggestions"})).not.toBeInTheDocument();
     unmount();
@@ -478,7 +515,7 @@ describe("ContactsWorkspace",()=>{
     await clearAiApiKey();
     const onOpenAiSettings=vi.fn();
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} onOpenAiSettings={onOpenAiSettings}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const card=screen.getByRole("region",{name:"Profile Suggestions"});
     expect(await within(card).findByText("Set up an AI provider and API key in AI settings to fill empty fields from your emails.")).toBeInTheDocument();
     expect(within(card).queryByRole("button",{name:/Enhance With AI/})).not.toBeInTheDocument();
@@ -491,7 +528,7 @@ describe("ContactsWorkspace",()=>{
     localStorage.setItem("threestrands.settings.ai.provider","openai");
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const rail=screen.getByRole("complementary",{name:"Contact context"});
     expect(screen.getByRole("separator",{name:"Resize Contact context"})).toHaveAttribute("aria-controls",rail.id);
     act(()=>runWorkspaceCommand("sidePanel.toggle"));
@@ -513,7 +550,7 @@ describe("ContactsWorkspace",()=>{
     const page=(start:number,count:number)=>Array.from({length:count},(_,index)=>({threadId:`thread-${start+index}`,accountId:"me@example.com",contactEmail:"jane@example.com",subject:`Subject ${start+index}`,snippet:"",sentAt:"2026-09-20T00:00:00Z",labels:[]}));
     vi.mocked(mailClient.contactTimeline).mockImplementation(async(_id,offset)=>offset===0?page(0,20):page(20,2));
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const rail=screen.getByRole("complementary",{name:"Contact context"});
     const suggestions=within(rail).getByRole("region",{name:"Profile Suggestions"});
     const profileHeading=within(suggestions).getByRole("heading",{name:"Profile Suggestions"});
@@ -541,7 +578,7 @@ describe("ContactsWorkspace",()=>{
     const mention={version:1 as const,kind:"contact" as const,id:"jane.doe@work.example",contact:jane.id};
     vi.mocked(mailClient.noteBacklinks).mockImplementation(async reference=>reference.id==="jane.doe@work.example"?[{noteId:"daily:2026-11-10",title:"2026-11-10",dailyDate:"2026-11-10",context:"9:30am met with Jane Doe for Planning",reference:mention}]:[]);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onOpenNote={onOpenNote} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const rail=await screen.findByRole("complementary",{name:"Contact context"});
     const notes=await within(rail).findByRole("region",{name:"Notes"});
     expect(mailClient.noteBacklinks).toHaveBeenCalledWith({version:1,kind:"contact",id:"jane@example.com"});
@@ -556,7 +593,7 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.contactFiles).mockResolvedValue({files:[{threadId:"report-thread",messageId:"report-message",subject:"Report",sentAt:"2026-09-20T00:00:00Z",attachment:{id:"report-pdf",filename:"September.pdf",mimeType:"application/pdf",size:1200,contentId:null,inline:false}}],total:1});
     vi.mocked(mailClient.openAttachment).mockResolvedValue(undefined);
     render(<ContactsWorkspace onOpenThread={onOpenThread} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const rail=screen.getByRole("complementary",{name:"Contact context"});
     const files=await within(rail).findByRole("region",{name:"Files"});
     expect(mailClient.contactFiles).toHaveBeenCalledWith(jane.id,expect.any(Number));
@@ -570,13 +607,13 @@ describe("ContactsWorkspace",()=>{
 
   it("leaves out the rail when there is no history and AI is off",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     expect(screen.queryByRole("complementary",{name:"Contact context"})).not.toBeInTheDocument();
   });
 
   it("shows email volume and the last contact date in the header",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const meta=document.querySelector(".contact-identity-meta");
     expect(meta).toHaveTextContent("3 sent · 2 received");
     expect(meta).toHaveTextContent(/Last contact/);
@@ -585,7 +622,7 @@ describe("ContactsWorkspace",()=>{
   it("groups favorites first and sorts each group by recent activity",async()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,favoriteContact,newerContact]);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const favorites=screen.getByRole("region",{name:"Favorites"});
     const recent=screen.getByRole("region",{name:"Recent contacts"});
     expect(within(favorites).getAllByRole("button").map(button=>button.querySelector(".contact-list-copy strong")?.textContent)).toEqual(["Favorite Person"]);
@@ -597,7 +634,7 @@ describe("ContactsWorkspace",()=>{
     const onSaved=vi.fn();
     vi.mocked(mailClient.saveContactProfile).mockImplementation(async request=>({...jane,favorite:request.favorite}));
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={onSaved}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.change(field("Company"),{target:{value:"Unsaved Company"}});
 
     fireEvent.click(screen.getByRole("button",{name:"Favorite Contact"}));
@@ -623,7 +660,7 @@ describe("ContactsWorkspace",()=>{
       return saved;
     });
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.change(field("Company"),{target:{value:"Unsaved Company"}});
 
     fireEvent.click(screen.getByRole("button",{name:"Favorite Contact"}));
@@ -637,7 +674,7 @@ describe("ContactsWorkspace",()=>{
   it("leaves the favorite unchanged when its immediate save fails",async()=>{
     vi.mocked(mailClient.saveContactProfile).mockRejectedValueOnce(new Error("Could not save favorite"));
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(screen.getByRole("button",{name:"Favorite Contact"}));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not save favorite");
     expect(screen.getByRole("button",{name:"Favorite Contact"})).toHaveAttribute("aria-pressed","false");
@@ -653,26 +690,27 @@ describe("ContactsWorkspace",()=>{
     const props={onOpenThread:vi.fn(),onSaved:vi.fn(),accountId:"work"};
     const first=render(<ContactsWorkspace {...props}/>);
     fireEvent.click(await screen.findByRole("button",{name:/Favorite Person/}));
-    await screen.findByDisplayValue("Favorite Person");
+    await screen.findByRole("heading",{name:"Favorite Person"});
     fireEvent.click(screen.getByRole("tab",{name:/Keep in Touch/}));
     fireEvent.click(await screen.findByRole("button",{name:/Newer Person/}));
-    await screen.findByDisplayValue("Newer Person");
+    await screen.findByRole("heading",{name:"Newer Person"});
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
     fireEvent.change(screen.getByRole("textbox",{name:"Role"}),{target:{value:"Updated role"}});
-    fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({id:newerContact.id,role:"Updated role"})));
     await waitFor(()=>expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument());
     fireEvent.click(screen.getByRole("tab",{name:"All Contacts"}));
-    expect(await screen.findByDisplayValue("Favorite Person")).toBeVisible();
+    expect(await screen.findByRole("heading",{name:"Favorite Person"})).toBeVisible();
     fireEvent.click(screen.getByRole("tab",{name:"Groups"}));
     fireEvent.click(await screen.findByRole("button",{name:/Family.*0 members/}));
     first.unmount();
     const second=render(<ContactsWorkspace {...props} initialView="groups"/>);
     expect(await screen.findByRole("button",{name:/Family.*0 members/})).toHaveAttribute("aria-pressed","true");
     fireEvent.click(screen.getByRole("tab",{name:/Keep in Touch/}));
-    expect(await screen.findByDisplayValue("Newer Person")).toBeVisible();
+    expect(await screen.findByRole("heading",{name:"Newer Person"})).toBeVisible();
     expect(screen.getByRole("button",{name:/Newer Person/})).toHaveAttribute("aria-pressed","true");
     fireEvent.click(screen.getByRole("tab",{name:"All Contacts"}));
-    expect(await screen.findByDisplayValue("Favorite Person")).toBeVisible();
+    expect(await screen.findByRole("heading",{name:"Favorite Person"})).toBeVisible();
     second.unmount();
     render(<ContactsWorkspace {...props} accountId="personal"/>);
     await screen.findByRole("button",{name:/Jane Doe/});
@@ -698,7 +736,7 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,favoriteContact]);
     vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===favoriteContact.id?favoriteContact:jane);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} initialContactId={favoriteContact.id}/>);
-    await screen.findByDisplayValue("Favorite Person");
+    await screen.findByRole("heading",{name:"Favorite Person"});
     const target=screen.getByRole("button",{name:/Favorite Person/});
     expect(target).toHaveAttribute("aria-pressed","true");
   });
@@ -708,14 +746,17 @@ describe("ContactsWorkspace",()=>{
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     vi.mocked(mailClient.enrichContact).mockResolvedValue({suggestions:[{field:"company",value:"Acme",sourceMessageId:"m1",sourceThreadId:"thread-1",excerpt:"I work at Acme."}],messagesReviewed:3,hasMore:false});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     const evidence=(await screen.findByText("I work at Acme.")).closest("article") as HTMLElement;
     expect(within(evidence).getByText("Company")).toBeInTheDocument();
     expect(within(evidence).getByText("From the email")).toBeInTheDocument();
     expect(mailClient.saveContactProfile).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button",{name:"Use suggestion"}));
-    await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({company:"Acme"})));
+    expect(mailClient.saveContactProfile).not.toHaveBeenCalled();
+    expect(field("Company")).toHaveValue("Acme");
+    expect(screen.getByRole("region",{name:"Save changes"})).toHaveTextContent("Unsaved changes");
+    await waitFor(()=>expect(document.activeElement).toBe(screen.getByLabelText("Company")));
     expect(screen.getByRole("button",{name:/Jane Doe/})).toHaveAttribute("aria-pressed","true");
   });
 
@@ -724,7 +765,7 @@ describe("ContactsWorkspace",()=>{
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     vi.mocked(mailClient.enrichContact).mockResolvedValue({suggestions:[{field:"link",value:"https://www.linkedin.com/in/janedoe",sourceMessageId:"m1",sourceThreadId:"thread-1",excerpt:"https://www.linkedin.com/in/janedoe"}],messagesReviewed:3,hasMore:false});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     await screen.findByText("Link");
     expect(screen.getByText("https://www.linkedin.com/in/janedoe")).toBeInTheDocument();
@@ -733,12 +774,12 @@ describe("ContactsWorkspace",()=>{
 
   it("saves a phone number with the profile form and clears it to null",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.change(field("Phone"),{target:{value:"  +1 (555) 234-5678  "}});
-    fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({phone:"+1 (555) 234-5678"})));
     fireEvent.change(field("Phone"),{target:{value:""}});
-    fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenLastCalledWith(expect.objectContaining({phone:null})));
   });
 
@@ -747,13 +788,13 @@ describe("ContactsWorkspace",()=>{
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     vi.mocked(mailClient.enrichContact).mockResolvedValue({suggestions:[{field:"phone",value:"+1 (555) 234-5678",sourceMessageId:"m1",sourceThreadId:"thread-1",excerpt:"You can reach me at +1 (555) 234-5678."}],messagesReviewed:1,hasMore:false});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     const card=(await screen.findByText("You can reach me at +1 (555) 234-5678.")).closest("article") as HTMLElement;
     expect(within(card).getByText("Phone")).toBeInTheDocument();
     expect(within(card).getByText("+1 (555) 234-5678")).toBeInTheDocument();
     fireEvent.click(within(card).getByRole("button",{name:"Use suggestion"}));
-    await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({phone:"+1 (555) 234-5678"})));
+    expect(mailClient.saveContactProfile).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Phone")).toHaveValue("+1 (555) 234-5678");
     expect(screen.queryByRole("button",{name:"Use suggestion"})).not.toBeInTheDocument();
   });
@@ -764,7 +805,7 @@ describe("ContactsWorkspace",()=>{
     localStorage.setItem("threestrands.settings.ai.fastModel","gpt-4o-mini");
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     await waitFor(()=>expect(mailClient.enrichContact).toHaveBeenCalledWith(jane.id,"openai","gpt-4o-mini",null,["company","phone","location","bio","link"],false,undefined,"off"));
   });
@@ -776,7 +817,7 @@ describe("ContactsWorkspace",()=>{
       .mockResolvedValueOnce({suggestions:[{field:"company",value:"Acme",sourceMessageId:"m1",sourceThreadId:"thread-1",excerpt:"I work at Acme."}],messagesReviewed:3,hasMore:true})
       .mockResolvedValueOnce({suggestions:[{field:"location",value:"Boston",sourceMessageId:"m2",sourceThreadId:"thread-2",excerpt:"I live in Boston."}],messagesReviewed:9,hasMore:false});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
 
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     await screen.findByText("I work at Acme.");
@@ -800,7 +841,7 @@ describe("ContactsWorkspace",()=>{
       {field:"company",value:"Acme",sourceMessageId:"m2",sourceThreadId:"thread-2",excerpt:"I work at Acme."},
     ],messagesReviewed:3,hasMore:false});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     const evidence=(await screen.findByText("I work at Acme.")).closest("article") as HTMLElement;
     // Name and Role already hold values, so they are never asked about, and
@@ -816,7 +857,7 @@ describe("ContactsWorkspace",()=>{
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     vi.mocked(mailClient.enrichContact).mockResolvedValue({suggestions:[{field:"company",value:"Acme",sourceMessageId:"m1",sourceThreadId:"thread-1",excerpt:"I work at Acme."}],messagesReviewed:3,hasMore:false});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.change(field("Company"),{target:{value:"Typed Co"}});
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     await screen.findByText("3 emails reviewed");
@@ -832,7 +873,7 @@ describe("ContactsWorkspace",()=>{
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     vi.mocked(mailClient.enrichContact).mockResolvedValue({suggestions:[{field:"company",value:"Acme",sourceMessageId:"m1",sourceThreadId:"thread-1",excerpt:"I work at Acme."}],messagesReviewed:3,hasMore:false});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     await screen.findByText("I work at Acme.");
 
@@ -845,7 +886,8 @@ describe("ContactsWorkspace",()=>{
     fireEvent.change(field("Company"),{target:{value:""}});
     await screen.findByText("I work at Acme.");
     fireEvent.click(screen.getByRole("button",{name:"Use suggestion"}));
-    await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({company:"Acme"})));
+    expect(mailClient.saveContactProfile).not.toHaveBeenCalled();
+    expect(field("Company")).toHaveValue("Acme");
   });
 
   it("says so instead of asking the AI when every field already has a value",async()=>{
@@ -855,7 +897,7 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([filled]);
     vi.mocked(mailClient.getContactProfile).mockResolvedValue(filled);
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const enhance=await screen.findByRole("button",{name:/Enhance With AI/});
     fireEvent.click(enhance);
     expect(await within(enhance.closest("section")!).findByRole("alert")).toHaveTextContent("Every contact field already has a value.");
@@ -867,7 +909,7 @@ describe("ContactsWorkspace",()=>{
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     vi.mocked(mailClient.enrichContact).mockRejectedValueOnce("The AI provider returned invalid contact suggestions");
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     const enhance=await screen.findByRole("button",{name:/Enhance With AI/});
     const section=within(enhance.closest("section")!);
     fireEvent.click(enhance);
@@ -879,7 +921,7 @@ describe("ContactsWorkspace",()=>{
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("stays on a mail-derived person when accepting suggestions saves their profile",async()=>{
+  it("stays on a mail-derived person when accepting suggestions, and saving creates their profile",async()=>{
     localStorage.setItem("threestrands.settings.ai.provider","openai");
     localStorage.setItem("threestrands.settings.ai.features",JSON.stringify({contactEnrichment:true}));
     const derived={...jane,id:"derived:jane@example.com"};
@@ -893,22 +935,28 @@ describe("ContactsWorkspace",()=>{
       {field:"location",value:"Boston",sourceMessageId:"m2",sourceThreadId:"thread-2",excerpt:"I live in Boston."},
     ],messagesReviewed:3,hasMore:false});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} initialContactId={derived.id}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     await screen.findByText("I live in Boston.");
 
     fireEvent.click(screen.getAllByRole("button",{name:"Use suggestion"})[0]);
 
-    await waitFor(()=>expect(screen.getByRole("button",{name:/Jane Doe/})).toHaveAttribute("aria-pressed","true"));
-    await waitFor(()=>expect(mailClient.getContactProfile).toHaveBeenCalledWith(saved.id));
-    expect(screen.getByDisplayValue("Jane Doe")).toBeInTheDocument();
+    // Applying fills the draft in edit mode and saves nothing, so the
+    // mail-derived person stays open under their derived id.
+    expect(mailClient.saveContactProfile).not.toHaveBeenCalled();
+    expect(screen.getByRole("button",{name:/Jane Doe/})).toHaveAttribute("aria-pressed","true");
+    expect(screen.getByRole("textbox",{name:"Name"})).toHaveValue("Jane Doe");
     expect(field("Company")).toHaveValue("Acme");
     expect(screen.getByText("I live in Boston.")).toBeInTheDocument();
-    expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({id:derived.id,company:"Acme"}));
 
     fireEvent.click(screen.getByRole("button",{name:"Use suggestion"}));
-    await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({id:saved.id,company:"Acme",location:"Boston"})));
-    expect(screen.getByDisplayValue("Jane Doe")).toBeInTheDocument();
+    expect(field("Location")).toHaveValue("Boston");
+
+    // Saving the edit creates the saved profile and moves to it.
+    fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
+    await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({id:derived.id,company:"Acme",location:"Boston"})));
+    await waitFor(()=>expect(screen.getByRole("heading",{name:"Jane Doe"})).toBeInTheDocument());
+    await waitFor(()=>expect(screen.getByRole("button",{name:/Jane Doe/})).toHaveAttribute("aria-pressed","true"));
   });
 
   it("keeps an edited contact open when a suggestion removes them from the search results",async()=>{
@@ -920,11 +968,12 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.saveContactProfile).mockImplementation(async request=>{applied=true;return {...jane,...request,id:jane.id};});
     vi.mocked(mailClient.enrichContact).mockResolvedValue({suggestions:[{field:"role",value:"CEO",sourceMessageId:"m1",sourceThreadId:"thread-1",excerpt:"I am the CEO."}],messagesReviewed:3,hasMore:false});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.change(screen.getByRole("textbox",{name:"Search Contacts"}),{target:{value:"Founder"}});
     await waitFor(()=>expect(mailClient.listContactProfiles).toHaveBeenLastCalledWith("Founder",500,undefined));
     // Only a cleared field can be enhanced; accepting the suggestion then
     // changes the term they were searched by.
+    fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
     fireEvent.change(screen.getByLabelText("Role"),{target:{value:""}});
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     await screen.findByText("I am the CEO.");
@@ -938,7 +987,7 @@ describe("ContactsWorkspace",()=>{
 
   it("confirms deletion of a saved profile",async()=>{
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
     fireEvent.click(screen.getByRole("button",{name:"Delete Contact"}));
     fireEvent.click(screen.getByRole("button",{name:"Confirm"}));
     await waitFor(()=>expect(mailClient.deleteContactProfile).toHaveBeenCalledWith(jane.id));
@@ -949,7 +998,7 @@ describe("ContactsWorkspace",()=>{
     vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===favoriteContact.id?favoriteContact:id===newerContact.id?newerContact:jane);
     installTestShortcuts({focusedPane:"contacts"});
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-    await screen.findByDisplayValue("Jane Doe");
+    await screen.findByRole("heading",{name:"Jane Doe"});
 
     const pressed=(name:RegExp)=>expect(screen.getByRole("button",{name})).toHaveAttribute("aria-pressed","true");
     const notPressed=(name:RegExp)=>expect(screen.getByRole("button",{name})).toHaveAttribute("aria-pressed","false");
@@ -959,25 +1008,185 @@ describe("ContactsWorkspace",()=>{
     // the selected profile finishes loading into the editor.
     fireEvent.keyDown(window,{key:"ArrowUp"});
     pressed(/Newer Person/);notPressed(/Jane Doe/);
-    await screen.findByDisplayValue("Newer Person");
+    await screen.findByRole("heading",{name:"Newer Person"});
 
     fireEvent.keyDown(window,{key:"ArrowUp"});
     pressed(/Favorite Person/);notPressed(/Newer Person/);
-    await screen.findByDisplayValue("Favorite Person");
+    await screen.findByRole("heading",{name:"Favorite Person"});
 
     fireEvent.keyDown(window,{key:"ArrowUp"});
     pressed(/Favorite Person/);
-    expect(screen.getByDisplayValue("Favorite Person")).toBeInTheDocument();
+    expect(screen.getByRole("heading",{name:"Favorite Person"})).toBeInTheDocument();
 
     fireEvent.keyDown(window,{key:"ArrowDown"});
     pressed(/Newer Person/);notPressed(/Favorite Person/);
-    await screen.findByDisplayValue("Newer Person");
+    await screen.findByRole("heading",{name:"Newer Person"});
 
     const search=screen.getByRole("textbox",{name:"Search Contacts"});
     search.focus();
     fireEvent.keyDown(search,{key:"ArrowDown"});
     pressed(/Newer Person/);notPressed(/Jane Doe/);
-    expect(screen.getByDisplayValue("Newer Person")).toBeInTheDocument();
+    expect(screen.getByRole("heading",{name:"Newer Person"})).toBeInTheDocument();
+  });
+
+  describe("profile edit mode",()=>{
+    it("renders the profile as text with no form controls, and single-key navigation still works after clicking it",async()=>{
+      vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,newerContact]);
+      vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===newerContact.id?newerContact:jane);
+      installTestShortcuts({focusedPane:"contacts"});
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      const details=screen.getByRole("region",{name:"Contact details"});
+      expect(details.querySelectorAll("input,textarea,select,[contenteditable]")).toHaveLength(0);
+      fireEvent.click(within(details).getByText(/3 sent/));
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+      fireEvent.keyDown(window,{key:"k"});
+      expect(screen.getByRole("button",{name:/Newer Person/})).toHaveAttribute("aria-pressed","true");
+      await screen.findByRole("heading",{name:"Newer Person"});
+    });
+
+    it("enters edit mode from the Edit button, a field click, an Add button, and Enter on a row, focusing the right field",async()=>{
+      const filled={...jane,company:"Acme"};
+      vi.mocked(mailClient.listContactProfiles).mockResolvedValue([filled,newerContact]);
+      vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===newerContact.id?newerContact:filled);
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      const edit=screen.getByRole("button",{name:"Edit Contact"});
+      expect(edit).toHaveAttribute("title","Edit Contact (Enter)");
+      expect(edit).toHaveAttribute("aria-keyshortcuts","Enter");
+      fireEvent.click(edit);
+      expect(document.activeElement).toBe(screen.getByRole("textbox",{name:"Name"}));
+      fireEvent.keyDown(screen.getByRole("textbox",{name:"Name"}),{key:"Escape"});
+      await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("button",{name:"Edit Contact"})));
+      const details=screen.getByRole("region",{name:"Contact details"});
+      fireEvent.click(within(details).getByText("Acme"));
+      expect(document.activeElement).toBe(screen.getByLabelText("Company"));
+      fireEvent.keyDown(screen.getByLabelText("Company"),{key:"Escape"});
+      fireEvent.click(screen.getByRole("button",{name:"Add phone"}));
+      expect(document.activeElement).toBe(screen.getByLabelText("Phone"));
+      fireEvent.keyDown(screen.getByLabelText("Phone"),{key:"Escape"});
+      const row=screen.getByRole("button",{name:/Newer Person/});
+      row.focus();
+      fireEvent.keyDown(row,{key:"Enter"});
+      expect(row).toHaveAttribute("aria-pressed","true");
+      await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("textbox",{name:"Name"})));
+      expect(screen.getByRole("textbox",{name:"Name"})).toHaveValue("Newer Person");
+    });
+
+    it("returns focus to the list row when Escape leaves an edit entered with Enter on the row",async()=>{
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      const row=screen.getByRole("button",{name:/Jane Doe/});
+      row.focus();
+      fireEvent.keyDown(row,{key:"Enter"});
+      const name=screen.getByRole("textbox",{name:"Name"});
+      expect(document.activeElement).toBe(name);
+      fireEvent.keyDown(name,{key:"Escape"});
+      await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("button",{name:/Jane Doe/})));
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+    });
+
+    it("asks before discarding on Escape while dirty; Keep Editing and a second Escape return to the field",async()=>{
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      const details=screen.getByRole("region",{name:"Contact details"});
+      fireEvent.click(within(details).getByText("Founder"));
+      const role=screen.getByLabelText("Role");
+      expect(document.activeElement).toBe(role);
+      fireEvent.change(role,{target:{value:"CEO"}});
+      fireEvent.keyDown(role,{key:"Escape"});
+      expect(screen.getByText("Discard unsaved changes?")).toBeInTheDocument();
+      await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("button",{name:"Keep Editing"})));
+      fireEvent.keyDown(screen.getByRole("button",{name:"Keep Editing"}),{key:"Escape"});
+      expect(screen.queryByText("Discard unsaved changes?")).not.toBeInTheDocument();
+      await waitFor(()=>expect(document.activeElement).toBe(role));
+      expect(role).toHaveValue("CEO");
+      fireEvent.keyDown(role,{key:"Escape"});
+      fireEvent.click(screen.getByRole("button",{name:"Keep Editing"}));
+      await waitFor(()=>expect(document.activeElement).toBe(role));
+      fireEvent.keyDown(role,{key:"Escape"});
+      expect(screen.getByText("Discard unsaved changes?")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button",{name:"Discard"}));
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+      expect(within(details).getByText("Founder")).toBeInTheDocument();
+      await waitFor(()=>expect(document.activeElement).toBe(screen.getByRole("button",{name:"Edit Contact"})));
+    });
+
+    it("saves through contacts.save only inside edit mode",async()=>{
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      act(()=>runWorkspaceCommand("contacts.save"));
+      expect(mailClient.saveContactProfile).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+      fireEvent.change(screen.getByRole("textbox",{name:"Name"}),{target:{value:"Via Command"}});
+      act(()=>runWorkspaceCommand("contacts.save"));
+      await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({displayName:"Via Command"})));
+      await waitFor(()=>expect(screen.getByRole("heading",{name:"Via Command"})).toBeInTheDocument());
+    });
+
+    it("does not send a draft when Mod+Enter saves a contact",async()=>{
+      const sendDraft=vi.fn();
+      installTestShortcuts({focusedPane:"contacts",composerActive:true,sendDraft});
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+      const name=screen.getByRole("textbox",{name:"Name"});
+      fireEvent.change(name,{target:{value:"Edited Jane"}});
+      fireEvent.keyDown(name,{key:"Enter",ctrlKey:true});
+      await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({displayName:"Edited Jane"})));
+      expect(sendDraft).not.toHaveBeenCalled();
+    });
+
+    it("leaves edit mode when another contact is selected while clean",async()=>{
+      vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,newerContact]);
+      vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===newerContact.id?newerContact:jane);
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      fireEvent.click(screen.getByRole("button",{name:"Edit Contact"}));
+      expect(screen.getByRole("textbox",{name:"Name"})).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button",{name:/Newer Person/}));
+      await screen.findByRole("heading",{name:"Newer Person"});
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+      expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument();
+    });
+
+    it("creates a contact from the dialog, selects it in read mode, and focuses its row",async()=>{
+      const created={...jane,id:"contact:created@example.com",displayName:"Created Person",addresses:["created@example.com"],company:null};
+      vi.mocked(mailClient.saveContactProfile).mockImplementation(async request=>({...created,...request,id:created.id}));
+      vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===created.id?created:jane);
+      vi.mocked(mailClient.listContactProfiles).mockImplementation(async()=>[created,jane]);
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Created Person"});
+      fireEvent.click(screen.getByRole("button",{name:/New Contact/}));
+      const dialog=screen.getByRole("dialog",{name:"New Contact"});
+      fireEvent.change(within(dialog).getByLabelText("Name"),{target:{value:"Created Person"}});
+      const address=within(dialog).getByRole("textbox",{name:"Email Addresses"});
+      fireEvent.change(address,{target:{value:"created@example.com"}});
+      fireEvent.keyDown(address,{key:"Enter"});
+      fireEvent.submit(dialog.querySelector("form")!);
+      await waitFor(()=>expect(screen.queryByRole("dialog",{name:"New Contact"})).not.toBeInTheDocument());
+      expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({displayName:"Created Person",addresses:["created@example.com"]}));
+      await waitFor(()=>expect(screen.getByRole("heading",{name:"Created Person"})).toBeInTheDocument());
+      const row=screen.getByRole("button",{name:/Created Person/});
+      expect(row).toHaveAttribute("aria-pressed","true");
+      await waitFor(()=>expect(document.activeElement).toBe(row));
+      expect(screen.queryByRole("textbox",{name:"Name"})).not.toBeInTheDocument();
+    });
+
+    it("keeps the New Contact dialog open with its values when saving fails",async()=>{
+      vi.mocked(mailClient.saveContactProfile).mockRejectedValueOnce(new Error("Could not save the contact"));
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      fireEvent.click(screen.getByRole("button",{name:/New Contact/}));
+      const dialog=screen.getByRole("dialog",{name:"New Contact"});
+      fireEvent.change(within(dialog).getByLabelText("Name"),{target:{value:"Typed Person"}});
+      fireEvent.submit(dialog.querySelector("form")!);
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not save the contact");
+      expect(within(dialog).getByLabelText("Name")).toHaveValue("Typed Person");
+      fireEvent.click(within(dialog).getByRole("button",{name:"Cancel"}));
+      expect(screen.queryByRole("dialog",{name:"New Contact"})).not.toBeInTheDocument();
+      expect(mailClient.saveContactProfile).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("keep in touch",()=>{
@@ -989,10 +1198,11 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.setKeepInTouch).mockResolvedValue([withKit(jane,30,localDay(10))]);
       const onKeepInTouchChanged=vi.fn();
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} onKeepInTouchChanged={onKeepInTouchChanged}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.change(field("Company"),{target:{value:"Unsaved Co"}});
       const section=screen.getByRole("region",{name:"Keep in Touch"});
-      fireEvent.change(within(section).getByRole("combobox",{name:"Frequency"}),{target:{value:"30"}});
+      fireEvent.click(within(section).getByRole("button",{name:"Frequency: Off"}));
+      fireEvent.click(screen.getByRole("menuitemradio",{name:"Monthly"}));
       await waitFor(()=>expect(mailClient.setKeepInTouch).toHaveBeenCalledWith([jane.id],30));
       expect(await within(section).findByText(/Due .* · Last contact/)).toBeInTheDocument();
       expect(onKeepInTouchChanged).toHaveBeenCalled();
@@ -1009,9 +1219,10 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.getContactProfile).mockImplementation(async id=>id===saved.id?saved:derived);
       vi.mocked(mailClient.setKeepInTouch).mockResolvedValue([saved]);
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.change(field("Location"),{target:{value:"Typed but unsaved"}});
-      fireEvent.change(screen.getByRole("combobox",{name:"Frequency"}),{target:{value:"7"}});
+      fireEvent.click(screen.getByRole("button",{name:"Frequency: Off"}));
+      fireEvent.click(screen.getByRole("menuitemradio",{name:"Weekly"}));
       await waitFor(()=>expect(mailClient.getContactProfile).toHaveBeenCalledWith(saved.id));
       expect(mailClient.setKeepInTouch).toHaveBeenCalledWith([derived.id],7);
       expect(field("Location")).toHaveValue("Typed but unsaved");
@@ -1021,18 +1232,21 @@ describe("ContactsWorkspace",()=>{
     it("rejects a custom interval outside 1 to 730 days before calling the backend",async()=>{
       vi.mocked(mailClient.setKeepInTouch).mockResolvedValue([withKit(jane,730,localDay(700))]);
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
-      fireEvent.change(screen.getByRole("combobox",{name:"Frequency"}),{target:{value:"custom"}});
-      const days=await screen.findByRole("spinbutton",{name:"Every N Days"});
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      fireEvent.click(screen.getByRole("button",{name:"Frequency: Off"}));
+      fireEvent.click(screen.getByRole("menuitemradio",{name:"Custom…"}));
+      const dialog=await screen.findByRole("dialog",{name:"Custom Frequency"});
+      const days=within(dialog).getByRole("spinbutton",{name:"Every N Days"});
       for(const invalid of ["0","731"]){
         fireEvent.change(days,{target:{value:invalid}});
-        fireEvent.click(screen.getByRole("button",{name:"Set Frequency"}));
-        expect(await screen.findByRole("alert")).toHaveTextContent("Enter a whole number of days from 1 to 730");
+        fireEvent.submit(dialog.querySelector("form")!);
+        expect(await within(dialog).findByRole("alert")).toHaveTextContent("Enter a whole number of days from 1 to 730");
       }
       expect(mailClient.setKeepInTouch).not.toHaveBeenCalled();
       fireEvent.change(days,{target:{value:"730"}});
-      fireEvent.keyDown(days,{key:"Enter"});
+      fireEvent.submit(dialog.querySelector("form")!);
       await waitFor(()=>expect(mailClient.setKeepInTouch).toHaveBeenCalledWith([jane.id],730));
+      await waitFor(()=>expect(screen.queryByRole("dialog",{name:"Custom Frequency"})).not.toBeInTheDocument());
     });
 
     it("snoozes, ends a snooze, and logs contact outside email",async()=>{
@@ -1066,10 +1280,12 @@ describe("ContactsWorkspace",()=>{
       const section=await screen.findByRole("region",{name:"Keep in Touch"});
       await within(section).findByText(/Due /);
       fireEvent.click(within(section).getByText("Snooze"));
+      fireEvent.click(within(section).getByRole("button",{name:"Until Date…"}));
+      const dialog=await screen.findByRole("dialog",{name:"Snooze Until Date"});
       const pad=(value:number)=>String(value).padStart(2,"0");
-      fireEvent.change(within(section).getByLabelText("Until Date"),{target:{value:`${today.getFullYear()}-${pad(today.getMonth()+1)}-${pad(today.getDate())}`}});
-      fireEvent.click(within(section).getByRole("button",{name:"Snooze Until Date"}));
-      expect(await within(section).findByRole("alert")).toHaveTextContent("Choose a date after today");
+      fireEvent.change(within(dialog).getByLabelText("Until Date"),{target:{value:`${today.getFullYear()}-${pad(today.getMonth()+1)}-${pad(today.getDate())}`}});
+      fireEvent.submit(dialog.querySelector("form")!);
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("Choose a date after today");
       expect(mailClient.snoozeKeepInTouch).not.toHaveBeenCalled();
     });
 
@@ -1081,7 +1297,7 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.listKeepInTouch).mockResolvedValue([overdue,dueToday,later,birthday]);
       vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,overdue]);
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       const tab=screen.getByRole("tab",{name:/Keep in Touch/});
       expect(within(tab).getByLabelText("2 due")).toBeInTheDocument();
       // The All Contacts list flags only the contact whose reminder is due.
@@ -1104,7 +1320,7 @@ describe("ContactsWorkspace",()=>{
     it("lets the owner control the view and reports tab clicks",async()=>{
       const onViewChange=vi.fn();
       const {rerender}=render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} view="all" onViewChange={onViewChange}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.click(screen.getByRole("button",{name:"Select"}));
       fireEvent.click(screen.getByRole("tab",{name:/Keep in Touch/}));
       expect(onViewChange).toHaveBeenCalledWith("keepInTouch");
@@ -1127,7 +1343,7 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,favoriteContact,newerContact]);
       vi.mocked(mailClient.setKeepInTouch).mockImplementation(async(ids,days)=>[jane,newerContact].filter(item=>ids.includes(item.id)).map(item=>withKit(item,days,localDay(20))));
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.click(screen.getByRole("button",{name:"Select"}));
       const bulk=screen.getByRole("combobox",{name:"Keep in Touch Frequency"});
       expect(bulk).toBeDisabled();
@@ -1139,19 +1355,19 @@ describe("ContactsWorkspace",()=>{
       await waitFor(()=>expect(mailClient.setKeepInTouch).toHaveBeenCalledWith([jane.id,newerContact.id],30));
       expect(await screen.findByText("Monthly for 2 contacts")).toHaveAttribute("role","status");
       // The open profile was in the batch, so its section shows the new reminder.
-      expect(await within(screen.getByRole("region",{name:"Keep in Touch"})).findByRole("combobox",{name:"Frequency"})).toHaveValue("30");
+      expect(await within(screen.getByRole("region",{name:"Keep in Touch"})).findByRole("button",{name:"Frequency: Monthly"})).toBeInTheDocument();
       expect(screen.queryByRole("checkbox",{name:"Select Jane Doe"})).not.toBeInTheDocument();
       expect(mailClient.listKeepInTouch).toHaveBeenCalledTimes(2);
     });
 
     it("saves the birthday with the profile form",async()=>{
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.change(field("Birthday"),{target:{value:" 1990-04-02 "}});
-      fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+      fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
       await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({birthday:"1990-04-02"})));
       fireEvent.change(field("Birthday"),{target:{value:""}});
-      fireEvent.click(screen.getByRole("button",{name:/Save contact/}));
+      fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
       await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenLastCalledWith(expect.objectContaining({birthday:null})));
     });
   });
@@ -1203,7 +1419,7 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board]);
       const onViewChange=vi.fn();
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} onViewChange={onViewChange}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       const trigger=screen.getByRole("button",{name:"New Group"});
       act(()=>trigger.focus());
       fireEvent.click(trigger);
@@ -1280,7 +1496,7 @@ describe("ContactsWorkspace",()=>{
       const members=await screen.findByRole("region",{name:"Members"});
       fireEvent.click(await within(members).findByRole("button",{name:/Jane Doe.*jane@example.com/}));
       expect(onViewChange).toHaveBeenCalledWith("all");
-      expect(await screen.findByDisplayValue("Jane Doe")).toHaveAccessibleName("Name");
+      expect(await screen.findByRole("heading",{name:"Jane Doe"})).toBeInTheDocument();
       expect(screen.getByRole("region",{name:"Groups"})).toHaveTextContent("Board");
     });
 
@@ -1487,7 +1703,7 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.addContactGroupMembers).mockResolvedValue(withMembers(board,jane.id));
       vi.mocked(mailClient.removeContactGroupMembers).mockResolvedValue(board);
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       const section=screen.getByRole("region",{name:"Groups"});
       expect(section).toHaveTextContent("Not in any group yet.");
       fireEvent.change(field("Company"),{target:{value:"Unsaved Co"}});
@@ -1506,7 +1722,7 @@ describe("ContactsWorkspace",()=>{
     it("opens a group from a contact's group chip",async()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([withMembers(board,jane.id)]);
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.click(await within(screen.getByRole("region",{name:"Groups"})).findByRole("button",{name:"Board"}));
       expect(await screen.findByRole("heading",{name:"Board"})).toBeInTheDocument();
       expect(screen.getByRole("tab",{name:"Groups"})).toHaveAttribute("aria-selected","true");
@@ -1520,7 +1736,7 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.addContactGroupMembers).mockResolvedValue(withMembers(board,jane.id));
       vi.mocked(mailClient.resolveContactIds).mockResolvedValue({"jane@example.com":jane.id});
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.click(within(screen.getByRole("region",{name:"Groups"})).getByRole("button",{name:"Add to Group"}));
       fireEvent.click(screen.getByRole("option",{name:"Board"}));
       await waitFor(()=>expect(mailClient.addContactGroupMembers).toHaveBeenCalledWith(board.id,[derived.id]));
@@ -1534,7 +1750,7 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board]);
       vi.mocked(mailClient.createContactGroup).mockResolvedValue(clients);
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.click(screen.getByRole("button",{name:"Select"}));
       const addButton=screen.getByRole("button",{name:"Add to Group…"});
       expect(addButton).toBeDisabled();
@@ -1553,7 +1769,7 @@ describe("ContactsWorkspace",()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board]);
       vi.mocked(mailClient.addContactGroupMembers).mockRejectedValue(new Error("A group can have at most 500 members"));
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       fireEvent.click(within(screen.getByRole("region",{name:"Groups"})).getByRole("button",{name:"Add to Group"}));
       fireEvent.click(screen.getByRole("option",{name:"Board"}));
       expect(await screen.findByRole("alert")).toHaveTextContent("at most 500 members");
@@ -1563,7 +1779,7 @@ describe("ContactsWorkspace",()=>{
     it("refreshes group members after deleting a contact",async()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([withMembers(board,jane.id)]);
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
-      await screen.findByDisplayValue("Jane Doe");
+      await screen.findByRole("heading",{name:"Jane Doe"});
       expect(mailClient.listContactGroups).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByRole("button",{name:"Delete Contact"}));
       fireEvent.click(screen.getByRole("button",{name:"Confirm"}));

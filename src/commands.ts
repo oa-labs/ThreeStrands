@@ -245,7 +245,7 @@ export const commands: Command[] = [
   { ...workspaceCommand("calendarSidebar.previousDay", "Previous Day in Schedule", ["-"], "mail"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "mail" && workspaceCommandAvailable("calendarSidebar.previousDay") },
   workspaceCommand("contacts.new", "New Contact", ["Shift+n"], "contacts"),
   workspaceCommand("contacts.newGroup", "New Group", ["Shift+g"], "contacts"),
-  workspaceCommand("contacts.save", "Save Contact", ["Mod+Enter"], "contacts", true),
+  { ...workspaceCommand("contacts.save", "Save Contact", ["Mod+Enter"], "contacts", true), enabled: (c) => c.focusedPane === "contacts" && !c.composerActive && workspaceCommandAvailable("contacts.save") },
   { ...workspaceCommand("contacts.next", "Next Contact", ["j", "ArrowDown"], "contacts"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "contacts" && workspaceCommandAvailable("contacts.next") },
   { ...workspaceCommand("contacts.previous", "Previous Contact", ["k", "ArrowUp"], "contacts"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "contacts" && workspaceCommandAvailable("contacts.previous") },
   workspaceCommand("agents.runAll", "Run Enabled Inbox Assistants", [], "agents"),

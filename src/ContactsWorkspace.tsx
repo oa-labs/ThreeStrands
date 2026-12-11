@@ -3,8 +3,9 @@ import { AiCancelButton } from "./AiRequestControls";
 import { listen } from "@tauri-apps/api/event";
 import { useAiAvailability } from "./useAiAvailability";
 import { useWorkspaceCommands } from "./workspaceCommands";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type TextareaHTMLAttributes } from "react";
-import { CircleAlert, Check, ContactRound, Heart, LoaderCircle, Plus, Search, Sparkles, Trash, UserRound, Users } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { CircleAlert, Check, ContactRound, Heart, LoaderCircle, Pencil, Plus, Search, Sparkles, Trash, UserRound, Users } from "lucide-react";
+import { Modal } from "./AppChrome";
 import { ContactManagement, MergeContactsDialog } from "./ContactManagement";
 import { ContactAddressField, ContactLinksField } from "./ContactAddressField";
 import { mailClient } from "./data/client";
@@ -45,6 +46,7 @@ const formSnapshot = (value:SaveContactRequest) => JSON.stringify([value.display
 // Optional fields stay collapsed to an "Add" button until they hold a value
 // or the user asks for them, so empty inputs don't crowd out real details.
 type OptionalField = "phone"|"company"|"location"|"birthday"|"links"|"bio"|"notes";
+type FocusField = "displayName"|"role"|"addresses"|OptionalField;
 const OPTIONAL_FIELDS:{field:OptionalField;label:string}[] = [{field:"phone",label:"Phone"},{field:"company",label:"Company"},{field:"location",label:"Location"},{field:"birthday",label:"Birthday"},{field:"links",label:"Links"},{field:"bio",label:"About"},{field:"notes",label:"Notes"}];
 const optionalFieldHasValue = (value:Pick<SaveContactRequest,OptionalField>,field:OptionalField) => field==="links"?value.links.length>0:!!(value[field]??"").trim();
 const CONTACT_SUGGESTION_FIELD_LABELS:Record<ContactFieldSuggestion["field"],string> = { displayName:"Name",role:"Role",company:"Company",phone:"Phone",location:"Location",bio:"About",link:"Link" };
@@ -81,20 +83,33 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
   const addressKey=profile?.addresses.join("\n")??"";
   const noteReferences=useMemo(()=>contactNoteReferences(addressKey?addressKey.split("\n"):[]),[addressKey]);
   const noteMentions=useNoteBacklinks(onOpenNote?noteReferences:[]);
-  const [timeline,setTimeline]=useState<ContactTimelineItem[]>([]);const [timelineHasMore,setTimelineHasMore]=useState(false);const [draft,setDraft]=useState<SaveContactRequest>(empty());const [loading,setLoading]=useState(true);const [busy,setBusy]=useState(false);const [error,setError]=useState<string|null>(null);const [adding,setAdding]=useState(false);const [confirmDelete,setConfirmDelete]=useState(false);const [suggestions,setSuggestions]=useState<ContactFieldSuggestion[]>([]);const [enrichNotice,setEnrichNotice]=useState<{text:string;failed:boolean}|null>(null);const [enriching,setEnriching]=useState(false);const [moreEmailsAvailable,setMoreEmailsAvailable]=useState(false);const [emailsReviewed,setEmailsReviewed]=useState(0);const [revealedFields,setRevealedFields]=useState<OptionalField[]>([]);
+  const [timeline,setTimeline]=useState<ContactTimelineItem[]>([]);const [timelineHasMore,setTimelineHasMore]=useState(false);const [draft,setDraft]=useState<SaveContactRequest>(empty());const [loading,setLoading]=useState(true);const [busy,setBusy]=useState(false);const [error,setError]=useState<string|null>(null);const [confirmDelete,setConfirmDelete]=useState(false);const [suggestions,setSuggestions]=useState<ContactFieldSuggestion[]>([]);const [enrichNotice,setEnrichNotice]=useState<{text:string;failed:boolean}|null>(null);const [enriching,setEnriching]=useState(false);const [moreEmailsAvailable,setMoreEmailsAvailable]=useState(false);const [emailsReviewed,setEmailsReviewed]=useState(0);const [revealedFields,setRevealedFields]=useState<OptionalField[]>([]);
   const [groups,setGroups]=useState<ContactGroup[]>([]);const [selectedGroupId,setSelectedGroupId]=useContactsSelection("groups",accountId);const [bookProfiles,setBookProfiles]=useState<ContactProfile[]>([]);const [groupPicker,setGroupPicker]=useState<{contactIds:string[];source:"profile"|"bulk"}|null>(null);const [creatingGroup,setCreatingGroup]=useState(false);
+  // The profile is read text until edit mode is entered on purpose; the mode
+  // is scoped to the contact it was entered for, so selecting another contact
+  // (or saving under a new id) is tracked by id, not by a bare boolean.
+  const [editingForId,setEditingForId]=useState<string|null>(null);
+  const [creating,setCreating]=useState(false);
+  const [confirmingDiscard,setConfirmingDiscard]=useState(false);
+  const [saveError,setSaveError]=useState<string|null>(null);
+  const [focusRequest,setFocusRequest]=useState<{field:FocusField;nonce:number}|null>(null);
   const searchRef=useRef<HTMLInputElement>(null);
   const editorRef=useRef<HTMLDivElement>(null);
-  const focusFieldRef=useRef<OptionalField|null>(null);
   const selectedItemRef=useRef<HTMLButtonElement|null>(null);
+  const editButtonRef=useRef<HTMLButtonElement|null>(null);
+  const keepEditingRef=useRef<HTMLButtonElement|null>(null);
+  const editOriginRef=useRef<"list"|"button">("button");
+  const activeFieldRef=useRef<FocusField>("displayName");
+  const focusNonceRef=useRef(0);
+  const draftRef=useRef<SaveContactRequest>(draft);
+  const focusSelectedRowRef=useRef(false);
   const requestedContactId=useRef(initialContactId);
   const preserveSuggestionsForId=useRef<string|null>(null);
   const preserveDraftForId=useRef<string|null>(null);
   // Profile Suggestions show only with a provider chosen and Contact Enrichment on; without a key they explain the setup left.
   const { aiContactFeatureEnabled: aiEnabled, aiContactAvailable: aiReady } = useAiAvailability(false);
-  const addingRef=useRef(adding);
-  useEffect(()=>{addingRef.current=adding;},[adding]);
-  const load=useCallback(async(keepProfile?:ContactProfile)=>{setLoading(true);setError(null);try{let result=await mailClient.listContactProfiles(query,500,accountId??undefined);const requestedId=requestedContactId.current;if(requestedId&&!query.trim()){requestedContactId.current=null;if(!result.some(item=>item.id===requestedId)){const requestedProfile=await mailClient.getContactProfile(requestedId);if(requestedProfile)result=[requestedProfile,...result];}}if(keepProfile&&!result.some(item=>item.id===keepProfile.id)&&!query.trim())result=[keepProfile,...result];setProfiles(result);if(view==="all")setAllSelectedId(current=>keepProfile?.id??(requestedId&&result.some(item=>item.id===requestedId)?requestedId:current&&result.some(item=>item.id===current)?current:addingRef.current?null:result[0]?.id??null));}catch(reason){setError(errorMessage(reason));}finally{setLoading(false);}},[query,accountId,setAllSelectedId,view]);
+  useEffect(()=>{draftRef.current=draft;},[draft]);
+  const load=useCallback(async(keepProfile?:ContactProfile)=>{setLoading(true);setError(null);try{let result=await mailClient.listContactProfiles(query,500,accountId??undefined);const requestedId=requestedContactId.current;if(requestedId&&!query.trim()){requestedContactId.current=null;if(!result.some(item=>item.id===requestedId)){const requestedProfile=await mailClient.getContactProfile(requestedId);if(requestedProfile)result=[requestedProfile,...result];}}if(keepProfile&&!result.some(item=>item.id===keepProfile.id)&&!query.trim())result=[keepProfile,...result];setProfiles(result);if(view==="all")setAllSelectedId(current=>keepProfile?.id??(requestedId&&result.some(item=>item.id===requestedId)?requestedId:current&&result.some(item=>item.id===current)?current:result[0]?.id??null));}catch(reason){setError(errorMessage(reason));}finally{setLoading(false);}},[query,accountId,setAllSelectedId,view]);
   useEffect(()=>{const timer=setTimeout(()=>void load(),120);return()=>clearTimeout(timer);},[load]);
   // Reminders and birthdays are shared across accounts, like saved profiles.
   const loadKeepInTouch=useCallback(async()=>{try{setKitProfiles(await mailClient.listKeepInTouch());setKitLoaded(true);}catch(reason){setError(errorMessage(reason));}},[]);
@@ -136,9 +151,18 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
   // Bulk selection exists only in All Contacts.
   useEffect(()=>{if(view!=="all"){setSelecting(false);setCheckedIds([]);}},[view]);
   const applyBulkFrequency=async(value:string)=>{if(!value||!checkedIds.length)return;const days=value==="off"?null:Number(value);setBusy(true);setError(null);setBulkNotice(null);try{const updated=await mailClient.setKeepInTouch(checkedIds,days);keepInTouchChanged(updated);setBulkNotice(days===null?`Keep in touch turned off for ${updated.length} ${updated.length===1?"contact":"contacts"}`:`${frequencyLabel(days)} for ${updated.length} ${updated.length===1?"contact":"contacts"}`);stopSelecting();if(selectedId&&!updated.some(item=>item.id===selectedId)){const replaced=updated.find(item=>profile?.addresses.some(address=>item.addresses.includes(address)));if(replaced)setSelectedId(replaced.id);}else if(selectedId){const current=updated.find(item=>item.id===selectedId);if(current)setProfile(current);}}catch(reason){setError(errorMessage(reason));}finally{setBusy(false);}};
-  useEffect(()=>{if(!selectedId){setProfile(null);setTimeline([]);setTimelineHasMore(false);if(!addingRef.current)setDraft(empty());return;}const preserveSuggestions=preserveSuggestionsForId.current===selectedId;preserveSuggestionsForId.current=null;const preserveDraft=preserveDraftForId.current===selectedId;preserveDraftForId.current=null;let active=true;void Promise.all([mailClient.getContactProfile(selectedId),mailClient.contactTimeline(selectedId,0,20,accountId??undefined)]).then(([item,events])=>{if(!active)return;setProfile(item);setTimeline(events);setTimelineHasMore(events.length===20);if(!preserveDraft){setDraft(item?draftFrom(item):empty());setRevealedFields([]);}setAdding(false);if(!preserveSuggestions){setSuggestions([]);setMoreEmailsAvailable(false);setEmailsReviewed(0);setEnrichNotice(null);}}).catch(reason=>{if(active)setError(errorMessage(reason));});return()=>{active=false;};},[selectedId,accountId,profileRevision]);
-  const setField=(field:keyof SaveContactRequest,value:unknown)=>setDraft(current=>({...current,[field]:value}));
-  const save=async()=>{setBusy(true);setError(null);try{const saved=await mailClient.saveContactProfile({...draft,addresses:draft.addresses.map(value=>value.trim()).filter(Boolean),links:draft.links.map(value=>value.trim()).filter(Boolean),phone:draft.phone?.trim()||null,birthday:draft.birthday?.trim()||null});setProfile(saved);setDraft({...saved});setSelectedId(saved.id);setAdding(false);onSaved();await load(saved);void loadKeepInTouch();}catch(reason){setError(errorMessage(reason));}finally{setBusy(false);}};
+  useEffect(()=>{if(!selectedId){setProfile(null);setTimeline([]);setTimelineHasMore(false);const next=empty();setDraft(next);draftRef.current=next;return;}const preserveSuggestions=preserveSuggestionsForId.current===selectedId;preserveSuggestionsForId.current=null;const preserveDraft=preserveDraftForId.current===selectedId;preserveDraftForId.current=null;let active=true;void Promise.all([mailClient.getContactProfile(selectedId),mailClient.contactTimeline(selectedId,0,20,accountId??undefined)]).then(([item,events])=>{if(!active)return;setProfile(item);setTimeline(events);setTimelineHasMore(events.length===20);if(!preserveDraft){const next=item?draftFrom(item):empty();setDraft(next);draftRef.current=next;setRevealedFields([]);}else setEditingForId(current=>current!==null&&current!==selectedId?selectedId:current);if(!preserveSuggestions){setSuggestions([]);setMoreEmailsAvailable(false);setEmailsReviewed(0);setEnrichNotice(null);}}).catch(reason=>{if(active)setError(errorMessage(reason));});return()=>{active=false;};},[selectedId,accountId,profileRevision]);
+  const setField=(field:keyof SaveContactRequest,value:unknown)=>setDraft(current=>{const next={...current,[field]:value};draftRef.current=next;return next;});
+  // Editing is entered on purpose (Enter on a row, the Edit button, a field
+  // click, an Add button, or a suggestion) and left with Escape, Done, Save,
+  // or Discard. Focus returns to the row or the Edit button it started from.
+  const editing=editingForId!==null&&editingForId===selectedId;
+  const requestFocus=(field:FocusField)=>setFocusRequest({field,nonce:++focusNonceRef.current});
+  const restoreEditFocus=()=>{const origin=editOriginRef.current;requestAnimationFrame(()=>{(origin==="list"?selectedItemRef.current:editButtonRef.current)?.focus();});};
+  const enterEdit=(field:FocusField|null,origin:"list"|"button",contactId?:string)=>{const id=contactId??selectedId;if(!id)return;editOriginRef.current=origin;setEditingForId(id);setConfirmingDiscard(false);setSaveError(null);if(field)requestFocus(field);};
+  const exitEdit=()=>{setEditingForId(null);setConfirmingDiscard(false);setSaveError(null);restoreEditFocus();};
+  const selectContact=(id:string|null)=>{setSelectedId(id);setEditingForId(null);setConfirmingDiscard(false);setSaveError(null);setFocusRequest(null);};
+  const save=async()=>{if(busy||!editing)return;const current=draftRef.current;setBusy(true);setSaveError(null);try{const saved=await mailClient.saveContactProfile({...current,addresses:current.addresses.map(value=>value.trim()).filter(Boolean),links:current.links.map(value=>value.trim()).filter(Boolean),phone:current.phone?.trim()||null,birthday:current.birthday?.trim()||null});setProfile(saved);setDraft({...saved});draftRef.current={...saved};setSelectedId(saved.id);setEditingForId(null);setConfirmingDiscard(false);setSaveError(null);restoreEditFocus();onSaved();await load(saved);void loadKeepInTouch();}catch(reason){setSaveError(errorMessage(reason));}finally{setBusy(false);}};
   const toggleFavorite=async()=>{
     if(!profile){setField("favorite",!draft.favorite);return;}
     setBusy(true);setError(null);
@@ -150,35 +174,53 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
       if(saved.id!==selectedId){preserveDraftForId.current=saved.id;preserveSuggestionsForId.current=saved.id;setSelectedId(saved.id);}
     }catch(reason){setError(errorMessage(reason));}finally{setBusy(false);}
   };
-  const discard=()=>{if(adding){setAdding(false);setDraft(empty());return;}if(profile)setDraft(draftFrom(profile));};
-  const revealField=(field:OptionalField)=>{focusFieldRef.current=field;setRevealedFields(current=>current.includes(field)?current:[...current,field]);};
-  // Keep the request until the field renders: a stale run of this effect from
-  // an earlier commit can flush after the click but before the reveal commits.
-  useEffect(()=>{const field=focusFieldRef.current;if(!field)return;const target=editorRef.current?.querySelector<HTMLElement>(`[data-contact-field="${field}"] input,[data-contact-field="${field}"] textarea`);if(!target)return;focusFieldRef.current=null;target.focus();},[revealedFields]);
+  const discard=()=>{if(profile){const next=draftFrom(profile);setDraft(next);draftRef.current=next;}exitEdit();};
+  const revealField=(field:OptionalField)=>{if(!editing)enterEdit(field,"button");else requestFocus(field);setRevealedFields(current=>current.includes(field)?current:[...current,field]);};
+  // Keep the request until the field renders: entering edit mode or revealing
+  // a field commits after the request, and a profile may still be loading.
+  useEffect(()=>{if(!editing||!focusRequest)return;const root=editorRef.current;if(!root)return;const field=focusRequest.field;const target=field==="displayName"?root.querySelector<HTMLElement>(".contact-name-input"):field==="role"?root.querySelector<HTMLElement>('[aria-label="Role"]'):field==="addresses"?root.querySelector<HTMLElement>('[aria-label="Email Addresses"]'):root.querySelector<HTMLElement>(`[data-contact-field="${field}"] input,[data-contact-field="${field}"] textarea`);if(!target)return;setFocusRequest(null);target.focus();},[editing,focusRequest,revealedFields,profile?.id]);
+  useEffect(()=>{if(confirmingDiscard)keepEditingRef.current?.focus();},[confirmingDiscard]);
+  useEffect(()=>{if(!focusSelectedRowRef.current)return;const row=selectedItemRef.current;if(!row)return;focusSelectedRowRef.current=false;row.focus();},[profiles,selectedId]);
   const startNewGroup=()=>{changeView("groups");setCreatingGroup(true);};
-  const startNew=()=>{if(view==="groups")changeView("all");setSelectedId(null);setProfile(null);setDraft(empty());setAdding(true);setConfirmDelete(false);setSuggestions([]);setMoreEmailsAvailable(false);setEmailsReviewed(0);};
-  const deleteProfile=async()=>{if(!profile||profile.id.startsWith("derived:"))return;if(!confirmDelete){setConfirmDelete(true);return;}try{await mailClient.deleteContactProfile(profile.id);setKitProfiles(current=>current.filter(item=>item.id!==profile.id));void loadKeepInTouch();setConfirmDelete(false);setSelectedId(null);setProfile(null);setAdding(false);await load();void loadGroups();}catch(reason){setError(errorMessage(reason));}};
+  const startNew=()=>{if(view==="groups")changeView("all");setCreating(true);};
+  const onNewContactCreated=(saved:ContactProfile)=>{setCreating(false);setEditingForId(null);setConfirmingDiscard(false);setSaveError(null);focusSelectedRowRef.current=true;setSelectedId(saved.id);onSaved();void load(saved);void loadKeepInTouch();};
+  const deleteProfile=async()=>{if(!profile||profile.id.startsWith("derived:"))return;if(!confirmDelete){setConfirmDelete(true);return;}try{await mailClient.deleteContactProfile(profile.id);setKitProfiles(current=>current.filter(item=>item.id!==profile.id));void loadKeepInTouch();setConfirmDelete(false);setSelectedId(null);setProfile(null);setEditingForId(null);await load();void loadGroups();}catch(reason){setError(errorMessage(reason));}};
   const enrich=async(searchMore=false)=>{if(!selectedId)return;const emptyFields=CONTACT_ENRICH_FIELDS.filter(field=>enrichFieldIsEmpty(draft,field));if(!emptyFields.length){setEnrichNotice({text:"Every contact field already has a value.",failed:true});return;}setEnriching(true);setEnrichNotice(null);try{const config=readAiRequestConfig("enhancing a contact","contactEnrichment");const result=await mailClient.enrichContact(selectedId,config.provider,config.model,config.endpoint,emptyFields,searchMore,accountId??undefined,config.reasoning);if(searchMore){setSuggestions(current=>[...current,...result.suggestions.filter(item=>!current.some(existing=>existing.field===item.field&&existing.value===item.value))]);setEmailsReviewed(current=>current+result.messagesReviewed);if(!result.suggestions.length)setEnrichNotice({text:"No additional profile details were found.",failed:false});}else{setSuggestions(result.suggestions);setEmailsReviewed(result.messagesReviewed);if(!result.suggestions.length)setEnrichNotice({text:"No supported profile details were found in the available emails.",failed:false});}setMoreEmailsAvailable(result.hasMore);}catch(reason){setEnrichNotice({text:errorMessage(reason),failed:true});}finally{setEnriching(false);}};
-  const applySuggestion=async(item:ContactFieldSuggestion)=>{if(!enrichFieldIsEmpty(draft,item.field))return;const next={...draft};if(item.field==="link")next.links=[...new Set([...next.links,item.value])];else next[item.field]=item.value;setDraft(next);setBusy(true);try{const saved=await mailClient.saveContactProfile({...next,id:profile?.id??selectedId});setProfile(saved);setDraft({...saved});setSuggestions(current=>current.filter(value=>value!==item));if(saved.id!==selectedId)preserveSuggestionsForId.current=saved.id;setSelectedId(saved.id);await load(saved);}catch(reason){setError(errorMessage(reason));}finally{setBusy(false);}};
+  // A suggestion only fills the draft: it enters edit mode with the value
+  // unsaved and its field focused, and never saves on its own.
+  const applySuggestion=(item:ContactFieldSuggestion)=>{if(!enrichFieldIsEmpty(draft,item.field))return;const next={...draft};if(item.field==="link")next.links=[...new Set([...next.links,item.value])];else next[item.field]=item.value;setDraft(next);draftRef.current=next;const fieldMap:Record<ContactFieldSuggestion["field"],FocusField>={displayName:"displayName",role:"role",company:"company",phone:"phone",location:"location",bio:"bio",link:"links"};if(item.field!=="displayName"&&item.field!=="role")setRevealedFields(current=>current.includes(fieldMap[item.field] as OptionalField)?current:[...current,fieldMap[item.field] as OptionalField]);enterEdit(fieldMap[item.field],"button");};
   const loadOlder=async()=>{if(!selectedId)return;try{const next=await mailClient.contactTimeline(selectedId,timeline.length,20,accountId??undefined);setTimeline(current=>[...current,...next]);setTimelineHasMore(next.length===20);}catch(reason){setError(errorMessage(reason));}};
   const avatar=photoUrl(draft.photoData);const initial=(draft.displayName||draft.addresses[0]||"?").trim().slice(0,1).toLocaleUpperCase();
   const scopedProfile=profiles.find(item=>item.id===profile?.id)??profile;
   const lastContact=scopedProfile&&profile?lastTouchAt({lastInteractedAt:scopedProfile.lastInteractedAt,keepInTouch:profile.keepInTouch}):null;
-  const newContactName = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (!adding) return;
-    const frame = requestAnimationFrame(() => newContactName.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [adding]);
-  const unsaved=adding||(!!profile&&formSnapshot(draft)!==formSnapshot(draftFrom(profile)));
+  const unsaved=!!profile&&formSnapshot(draft)!==formSnapshot(draftFrom(profile));
   useEffect(() => {
     const refresh = () => { if (!unsaved) { void load(); setProfileRevision(value => value + 1); } };
     window.addEventListener("threestrands:system-contacts-changed", refresh);
     const unlisten = "__TAURI_INTERNALS__" in window ? listen("system-contacts-changed", refresh) : null;
     return () => { window.removeEventListener("threestrands:system-contacts-changed", refresh); if (unlisten) void unlisten.then(stop => stop()).catch(() => {}); };
   }, [load, unsaved]);
-  const showField=(field:OptionalField)=>adding||revealedFields.includes(field)||optionalFieldHasValue(draft,field)||(!!profile&&optionalFieldHasValue(draftFrom(profile),field));
+  const showField=(field:OptionalField)=>revealedFields.includes(field)||optionalFieldHasValue(draft,field)||(!!profile&&optionalFieldHasValue(draftFrom(profile),field));
   const hiddenFields=OPTIONAL_FIELDS.filter(item=>!showField(item.field));
+  const trackActiveField=(event:React.FocusEvent<HTMLDivElement>)=>{const target=event.target as HTMLElement;const slot=target.closest<HTMLElement>("[data-contact-field]");if(slot?.dataset.contactField){activeFieldRef.current=slot.dataset.contactField as FocusField;return;}const label=target.getAttribute("aria-label");if(label==="Name")activeFieldRef.current="displayName";else if(label==="Role")activeFieldRef.current="role";else if(label==="Email Addresses")activeFieldRef.current="addresses";};
+  // The compose scope suspends global commands while editing, so the editor
+  // handles its own keys: Mod+Enter saves, Escape leaves (asking first when
+  // dirty). Events from a modal above the editor (portaled, but bubbling
+  // through this tree) are left to that modal.
+  const onProfileKeyDown=(event:React.KeyboardEvent<HTMLDivElement>)=>{
+    const target=event.target as HTMLElement;
+    if(target.closest('[data-shortcut-scope="modal"],[data-shortcut-scope="palette"]'))return;
+    if(!editing){
+      if(event.key==="Enter"&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey&&event.target===event.currentTarget){event.preventDefault();enterEdit("displayName","button");}
+      return;
+    }
+    if((event.metaKey||event.ctrlKey)&&event.key==="Enter"){event.preventDefault();event.stopPropagation();void save();return;}
+    if(event.key!=="Escape")return;
+    event.preventDefault();event.stopPropagation();
+    if(confirmingDiscard){setConfirmingDiscard(false);requestFocus(activeFieldRef.current);return;}
+    if(unsaved){setConfirmingDiscard(true);return;}
+    exitEdit();
+  };
   // Reference material and AI help sit in a rail beside the form, like the
   // context panel beside an open email.
   const sidePanel=useSidePanel({view:"Contacts",panel:contactsSidePanel});
@@ -197,9 +239,9 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
   const dueCount=kitProfiles.filter(item=>isKeepInTouchDue(item)).length;
   const navigableProfiles=useMemo(()=>view==="all"?orderedProfiles:view==="groups"?[]:[...new Map([...kitGroups.reminders.flatMap(group=>group.items),...kitGroups.birthdays].map(item=>[item.id,item])).values()],[view,orderedProfiles,kitGroups]);
   useEffect(()=>{
-    if(view!=="keepInTouch"||!kitLoaded||adding)return;
+    if(view!=="keepInTouch"||!kitLoaded)return;
     setKitSelectedId(current=>current&&kitProfiles.some(item=>item.id===current)?current:navigableProfiles[0]?.id??null);
-  },[view,kitLoaded,kitProfiles,navigableProfiles,adding,setKitSelectedId]);
+  },[view,kitLoaded,kitProfiles,navigableProfiles,setKitSelectedId]);
   // Arrow-key navigation is centralized via workspace commands (contacts.next/previous),
   // not window listeners (DESIGN: central command registry).
   const navigableProfilesRef=useRef(navigableProfiles);navigableProfilesRef.current=navigableProfiles;
@@ -211,22 +253,28 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
   const selectedGroupIdRef=useRef(selectedGroupId);selectedGroupIdRef.current=selectedGroupId;
   const groupsNavActive=view==="groups";
   // Helpers for the centralized workspace commands — kept after the memos so the registry sees live lists.
-  const contactsNext=()=>{ if(groupsNavActive){ const items=visibleGroupsRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedGroupIdRef.current); const next=items[Math.min(items.length-1, idx+1)]; if(next) setSelectedGroupId(next.id); } else { const items=navigableProfilesRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedIdRef.current); const next=items[Math.min(items.length-1, idx+1)]; if(next){ setAdding(false); setSelectedId(next.id);} } };
-  const contactsPrevious=()=>{ if(groupsNavActive){ const items=visibleGroupsRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedGroupIdRef.current); const next=items[Math.max(0, idx-1)]; if(next) setSelectedGroupId(next.id); } else { const items=navigableProfilesRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedIdRef.current); const next=items[Math.max(0, idx-1)]; if(next){ setAdding(false); setSelectedId(next.id);} } };
+  const contactsNext=()=>{ if(groupsNavActive){ const items=visibleGroupsRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedGroupIdRef.current); const next=items[Math.min(items.length-1, idx+1)]; if(next) setSelectedGroupId(next.id); } else { const items=navigableProfilesRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedIdRef.current); const next=items[Math.min(items.length-1, idx+1)]; if(next) selectContact(next.id); } };
+  const contactsPrevious=()=>{ if(groupsNavActive){ const items=visibleGroupsRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedGroupIdRef.current); const next=items[Math.max(0, idx-1)]; if(next) setSelectedGroupId(next.id); } else { const items=navigableProfilesRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedIdRef.current); const next=items[Math.max(0, idx-1)]; if(next) selectContact(next.id); } };
   useWorkspaceCommands({
     "contacts.search": () => requestAnimationFrame(() => searchRef.current?.focus()),
     "contacts.new": () => { if (!busy && !unsaved) startNew(); },
     "contacts.newGroup": () => { if (!busy && !unsaved) startNewGroup(); },
-    "contacts.save": () => { if (!busy && unsaved && view !== "groups") void save(); },
+    // Registered only while editing, so the palette offers Save Contact only then.
+    ...(editing && view !== "groups" ? { "contacts.save": () => { if (!busy && unsaved) void save(); } } : {}),
     "contacts.next": () => contactsNext(),
     "contacts.previous": () => contactsPrevious(),
   });
-  const openContact=(id:string)=>{changeView("all");setAdding(false);setAllSelectedId(id);};
+  const openContact=(id:string)=>{changeView("all");setAllSelectedId(id);setEditingForId(null);setConfirmingDiscard(false);setSaveError(null);setFocusRequest(null);};
   const openGroup=(id:string)=>{changeView("groups");setSelectedGroupId(id);};
   useEffect(()=>{selectedItemRef.current?.scrollIntoView?.({block:"nearest"});},[selectedId]);
   const listSize=useContactListWidth();
+  const readAvatar=profile?photoUrl(profile.photoData):null;
+  const readInitial=profile?(profile.displayName||profile.addresses[0]||"?").trim().slice(0,1).toLocaleUpperCase():"?";
+  // Clicking a read field's value enters edit mode with that field focused.
+  const readField=(label:string,field:FocusField,value:ReactNode,wide=false,multiline=false)=><div key={label} className={`contact-read-field${wide?" wide":""}`} onClick={()=>enterEdit(field,"button")}><span className="contact-read-field-label">{label}</span><span className={`contact-read-field-value${multiline?" multiline":""}`}>{value}</span></div>;
+  const profileActions=<div className="contact-profile-actions">{confirmDelete?<div className="contact-delete-confirm"><span>Delete this profile?</span><button type="button" className="btn btn-sm" onClick={()=>setConfirmDelete(false)}>Cancel</button><button type="button" className="btn btn-sm btn-danger" onClick={()=>void deleteProfile()}>Confirm</button></div>:<><button type="button" className="btn-icon" aria-label="Favorite Contact" aria-pressed={draft.favorite} disabled={busy} onClick={()=>void toggleFavorite()}><Heart size={ICON_SIZE.lg} fill={draft.favorite?"currentColor":"none"}/></button>{!editing?<button ref={editButtonRef} type="button" className="btn-icon" aria-label="Edit Contact" title={`Edit Contact (${formatShortcut("Enter")})`} aria-keyshortcuts="Enter" onClick={()=>enterEdit("displayName","button")}><Pencil size={ICON_SIZE.lg}/></button>:null}{profile&&!profile.id.startsWith("derived:")?<button type="button" className="btn-icon" aria-label="Delete Contact" onClick={()=>void deleteProfile()}><Trash size={ICON_SIZE.lg}/></button>:null}</>}</div>;
   return <section className="contacts-workspace" aria-label="Contacts">
-    {merging?<MergeContactsDialog contacts={profiles.filter(item=>checkedIds.includes(item.id))} onClose={()=>setMerging(false)} onMerged={merged=>{setMerging(false);setProfileRevision(current=>current+1);stopSelecting();setProfile(merged);setDraft(draftFrom(merged));setSelectedId(merged.id);void load(merged);void loadKeepInTouch();void loadGroups();onSaved();}}/>:null}
+    {merging?<MergeContactsDialog contacts={profiles.filter(item=>checkedIds.includes(item.id))} onClose={()=>setMerging(false)} onMerged={merged=>{setMerging(false);setProfileRevision(current=>current+1);stopSelecting();setProfile(merged);setDraft(draftFrom(merged));setEditingForId(null);setSelectedId(merged.id);void load(merged);void loadKeepInTouch();void loadGroups();onSaved();}}/>:null}
     <header className="contacts-header"><div><span className="eyebrow">Address book <AccountScopeChip accountId={accountId}/></span><h1>Contacts</h1></div><div className="contacts-header-actions"><ContactManagement hasUnsavedChanges={unsaved} addresses={profile?.addresses??[]} onChanged={()=>{void load();void loadKeepInTouch();void loadGroups();onSaved();}}/><button type="button" className="btn" title={`New group (${formatShortcut("Shift+g")})`} aria-keyshortcuts="Shift+G" onClick={startNewGroup}><Users size={ICON_SIZE.md}/>New Group</button><button type="button" className="btn" title={`New contact (${formatShortcut("Shift+n")})`} aria-keyshortcuts="Shift+N" onClick={startNew}><Plus size={ICON_SIZE.md}/>New Contact</button></div></header>
     <div className="contacts-workspace-body" style={{ "--contact-list-width": `${listSize.width}px` } as CSSProperties}>
       <div className="contacts-list-pane"><PanelResizeHandle {...listSize} label="Resize contact list" controlsId="contact-list-panel" title="Drag to resize the contact list. Use arrow keys to adjust; double-click to reset."/>
@@ -237,19 +285,21 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
         {selecting?<div className="contacts-bulk-bar"><span>{checkedIds.length} selected</span><select aria-label="Keep in Touch Frequency" value="" disabled={busy||!checkedIds.length} onChange={event=>void applyBulkFrequency(event.target.value)}><option value="" disabled>Keep in Touch…</option>{KEEP_IN_TOUCH_FREQUENCIES.map(item=><option key={item.days} value={item.days}>{item.label}</option>)}<option value="off">Off</option></select><button type="button" className="btn btn-sm" disabled={busy||!checkedIds.length} onClick={()=>setGroupPicker({contactIds:checkedIds,source:"bulk"})}>Add to Group…</button><button type="button" className="btn btn-sm" disabled={busy||unsaved||checkedIds.length<2||checkedIds.length>51||checkedIds.some(id=>id.startsWith("derived:"))} title="Select 2 to 51 saved contacts and save any edits first" onClick={()=>setMerging(true)}>Merge…</button></div>:null}
         {bulkNotice?<p className="contacts-status" role="status">{bulkNotice}</p>:null}
         {loading&&view==="all"?<p className="contacts-status">Loading contacts…</p>:null}{error?<p className="contacts-error" role="alert">{error}</p>:null}
-        {view==="all"?<div className="contacts-list">{favoriteProfiles.length?<section className="contact-list-group" aria-label="Favorites"><h2>Favorites</h2>{favoriteProfiles.map(item=><ContactListItem key={item.id} item={item} selected={selectedId===item.id&&!adding} itemRef={selectedId===item.id&&!adding?selectedItemRef:undefined} checked={selecting?checkedIds.includes(item.id):undefined} onToggleChecked={()=>toggleChecked(item.id)} onSelect={()=>{setAdding(false);setSelectedId(item.id);}}/>)}</section>:null}{recentProfiles.length?<section className="contact-list-group" aria-label="Recent contacts"><h2>Recent</h2>{recentProfiles.map(item=><ContactListItem key={item.id} item={item} selected={selectedId===item.id&&!adding} itemRef={selectedId===item.id&&!adding?selectedItemRef:undefined} checked={selecting?checkedIds.includes(item.id):undefined} onToggleChecked={()=>toggleChecked(item.id)} onSelect={()=>{setAdding(false);setSelectedId(item.id);}}/>)}</section>:null}</div>
+        {view==="all"?<div className="contacts-list">{favoriteProfiles.length?<section className="contact-list-group" aria-label="Favorites"><h2>Favorites</h2>{favoriteProfiles.map(item=><ContactListItem key={item.id} item={item} selected={selectedId===item.id} itemRef={selectedId===item.id?selectedItemRef:undefined} checked={selecting?checkedIds.includes(item.id):undefined} onToggleChecked={()=>toggleChecked(item.id)} onSelect={()=>selectContact(item.id)} onEnter={()=>{selectContact(item.id);enterEdit("displayName","list",item.id);}}/>)}</section>:null}{recentProfiles.length?<section className="contact-list-group" aria-label="Recent contacts"><h2>Recent</h2>{recentProfiles.map(item=><ContactListItem key={item.id} item={item} selected={selectedId===item.id} itemRef={selectedId===item.id?selectedItemRef:undefined} checked={selecting?checkedIds.includes(item.id):undefined} onToggleChecked={()=>toggleChecked(item.id)} onSelect={()=>selectContact(item.id)} onEnter={()=>{selectContact(item.id);enterEdit("displayName","list",item.id);}}/>)}</section>:null}</div>
         :view==="groups"?<ContactGroupList groups={visibleGroups} selectedId={selectedGroupId} busy={busy} searching={!!needle} creating={creatingGroup} error={error} onCreatingChange={setCreatingGroup} onSelect={setSelectedGroupId} onCreate={createGroup}/>
-        :<div className="contacts-list">{kitGroups.reminders.map(group=><section key={group.status} className={`contact-list-group kit-${group.status}`} aria-label={group.label}><h2>{group.label}</h2>{group.items.map(item=><ContactListItem key={item.id} item={item} detail={item.keepInTouch.intervalDays!==null&&item.keepInTouchDueAt?`${frequencyLabel(item.keepInTouch.intervalDays)} · ${describeDue(item.keepInTouchDueAt)}`:undefined} selected={selectedId===item.id&&!adding} itemRef={selectedId===item.id&&!adding?selectedItemRef:undefined} onSelect={()=>{setAdding(false);setSelectedId(item.id);}}/>)}</section>)}{kitGroups.birthdays.length?<section className="contact-list-group" aria-label="Upcoming Birthdays"><h2>Upcoming Birthdays</h2>{kitGroups.birthdays.map(item=><ContactListItem key={item.id} item={item} detail={describeBirthday(item.birthday??"")} showDue={false} selected={selectedId===item.id&&!adding} onSelect={()=>{setAdding(false);setSelectedId(item.id);}}/>)}</section>:null}</div>}
+        :<div className="contacts-list">{kitGroups.reminders.map(group=><section key={group.status} className={`contact-list-group kit-${group.status}`} aria-label={group.label}><h2>{group.label}</h2>{group.items.map(item=><ContactListItem key={item.id} item={item} detail={item.keepInTouch.intervalDays!==null&&item.keepInTouchDueAt?`${frequencyLabel(item.keepInTouch.intervalDays)} · ${describeDue(item.keepInTouchDueAt)}`:undefined} selected={selectedId===item.id} itemRef={selectedId===item.id?selectedItemRef:undefined} onSelect={()=>selectContact(item.id)} onEnter={()=>{selectContact(item.id);enterEdit("displayName","list",item.id);}}/>)}</section>)}{kitGroups.birthdays.length?<section className="contact-list-group" aria-label="Upcoming Birthdays"><h2>Upcoming Birthdays</h2>{kitGroups.birthdays.map(item=><ContactListItem key={item.id} item={item} detail={describeBirthday(item.birthday??"")} showDue={false} selected={selectedId===item.id} onSelect={()=>selectContact(item.id)} onEnter={()=>{selectContact(item.id);enterEdit("displayName","list",item.id);}}/>)}</section>:null}</div>}
         {view==="all"&&!loading&&profiles.length===0?<p className="contacts-empty">No contacts found. People you email will appear here.</p>:null}
         {view==="keepInTouch"&&!kitGroups.reminders.length&&!kitGroups.birthdays.length?<p className="contacts-empty">{needle?"No reminders match this search.":"No keep-in-touch reminders yet. Choose a frequency on a contact, or use Select in All Contacts to set one for several people at once."}</p>:null}
       </aside></div>
       <section className="contact-profile-panel" aria-label="Contact details">
         {view==="groups"?selectedGroup?<div className={`contact-profile-layout has-rail${sidePanel.collapsed?" side-panel-collapsed":""}`} style={railStyle}><div className="contact-profile-main"><div className="contact-profile-column"><ContactGroupDetail key={selectedGroup.id} group={selectedGroup} profiles={bookProfiles} busy={busy} error={error} onOpenContact={openContact} onCompose={onCompose} onRename={name=>renameGroup(selectedGroup.id,name)} onDelete={()=>deleteGroup(selectedGroup.id)} onAddMembers={(contactIds,emails)=>addToGroup(selectedGroup.id,contactIds,emails)} onRemoveMember={contactId=>removeFromGroup(selectedGroup.id,contactId)}/></div></div><SidePanelControls panel={sidePanel} label="Group context" controlsId={CONTACTS_SIDE_PANEL_ID}/><aside id={CONTACTS_SIDE_PANEL_ID} hidden={sidePanel.collapsed} className="contact-context-rail" aria-label="Group context"><GroupRecentEmails key={JSON.stringify([selectedGroup.id,selectedGroup.memberIds,accountId,profileRevision])} groupId={selectedGroup.id} accountId={accountId} onOpenThread={onOpenThread}/></aside></div>
         :<div className="contacts-empty-state"><ContactRound size={ICON_SIZE.display}/><p>{groups.length?"Select a group to see its members":"Create a group to email several people at once"}</p></div>
-        :adding||profile?<div className={`contact-profile-layout${showRail?` has-rail${sidePanel.collapsed?" side-panel-collapsed":""}`:""}`} style={showRail?railStyle:undefined}><div className="contact-profile-main"><div className="contact-profile-column">
-          <div className="contact-profile-top"><div className="contact-identity"><label className="contact-avatar large" title="Contact photo">{avatar?<img src={avatar} alt=""/>:<span>{initial||<UserRound/>}</span>}<input type="file" accept="image/avif,image/gif,image/jpeg,image/png,image/webp" aria-label="Upload Contact Photo" onChange={async event=>{const file=event.target.files?.[0];if(!file)return;try{setField("photoData",await encodePhoto(file));}catch(reason){setError(errorMessage(reason));}}}/></label><div><input ref={newContactName} className="contact-name-input" aria-label="Name" placeholder="Name" value={draft.displayName??""} onChange={event=>setField("displayName",event.target.value)}/><input aria-label="Role" placeholder="Role or title" value={draft.role??""} onChange={event=>setField("role",event.target.value)}/>{scopedProfile?<p className="contact-identity-meta">{[`${scopedProfile.sentCount} sent`,`${scopedProfile.receivedCount} received`,lastContact?`Last contact ${formatKeepInTouchDate(lastContact)}`:null].filter(Boolean).join(" · ")}</p>:null}</div></div>
-            <div className="contact-profile-actions">{confirmDelete?<div className="contact-delete-confirm"><span>Delete this profile?</span><button type="button" className="btn btn-sm" onClick={()=>setConfirmDelete(false)}>Cancel</button><button type="button" className="btn btn-sm btn-danger" onClick={()=>void deleteProfile()}>Confirm</button></div>:<><button type="button" className="btn-icon" aria-label="Favorite Contact" aria-pressed={draft.favorite} disabled={busy} onClick={()=>void toggleFavorite()}><Heart size={ICON_SIZE.lg} fill={draft.favorite?"currentColor":"none"}/></button>{profile&&!profile.id.startsWith("derived:")?<button type="button" className="btn-icon" aria-label="Delete Contact" onClick={()=>void deleteProfile()}><Trash size={ICON_SIZE.lg}/></button>:null}</>}</div></div>
-          <div ref={editorRef} className="contact-editor-grid"><ContactAddressField addresses={draft.addresses} disabled={busy} onChange={addresses=>setField("addresses",addresses)}/>
+        :profile?<div className={`contact-profile-layout${showRail?` has-rail${sidePanel.collapsed?" side-panel-collapsed":""}`:""}`} style={showRail?railStyle:undefined}><div className="contact-profile-main"><div className="contact-profile-column">
+          <div ref={editorRef} data-shortcut-scope={editing?"compose":undefined} tabIndex={-1} onKeyDown={onProfileKeyDown} onFocus={trackActiveField}>
+          {editing?<>
+          <div className="contact-profile-top"><div className="contact-identity"><label className="contact-avatar large" title="Contact photo">{avatar?<img src={avatar} alt=""/>:<span>{initial||<UserRound/>}</span>}<input type="file" accept="image/avif,image/gif,image/jpeg,image/png,image/webp" aria-label="Upload Contact Photo" onChange={async event=>{const file=event.target.files?.[0];if(!file)return;try{setField("photoData",await encodePhoto(file));}catch(reason){setError(errorMessage(reason));}}}/></label><div><input className="contact-name-input" aria-label="Name" placeholder="Name" value={draft.displayName??""} onChange={event=>setField("displayName",event.target.value)}/><input aria-label="Role" placeholder="Role or title" value={draft.role??""} onChange={event=>setField("role",event.target.value)}/>{scopedProfile?<p className="contact-identity-meta">{[`${scopedProfile.sentCount} sent`,`${scopedProfile.receivedCount} received`,lastContact?`Last contact ${formatKeepInTouchDate(lastContact)}`:null].filter(Boolean).join(" · ")}</p>:null}</div></div>
+            {profileActions}</div>
+          <div className="contact-editor-grid"><ContactAddressField addresses={draft.addresses} disabled={busy} onChange={addresses=>setField("addresses",addresses)}/>
             {showField("phone")?<label data-contact-field="phone">Phone<input type="tel" autoComplete="tel" placeholder="+1 (555) 123-4567" maxLength={64} value={draft.phone??""} onChange={event=>setField("phone",event.target.value)}/></label>:null}
             {showField("company")?<label data-contact-field="company">Company<input value={draft.company??""} onChange={event=>setField("company",event.target.value)}/></label>:null}
             {showField("location")?<label data-contact-field="location">Location<input value={draft.location??""} onChange={event=>setField("location",event.target.value)}/></label>:null}
@@ -259,14 +309,34 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
             {showField("notes")?<label data-contact-field="notes" className="wide">Notes<GrowingTextarea value={draft.notes??""} onChange={event=>setField("notes",event.target.value)}/></label>:null}
             {hiddenFields.length?<div className="contact-add-fields">{hiddenFields.map(item=><button type="button" className="btn btn-sm" key={item.field} aria-label={`Add ${item.label.toLocaleLowerCase()}`} onClick={()=>revealField(item.field)}><Plus size={ICON_SIZE.sm}/>{item.label}</button>)}</div>:null}
           </div>
+          </>:<>
+          <div className="contact-profile-top"><div className="contact-identity"><div className="contact-avatar large">{readAvatar?<img src={readAvatar} alt=""/>:<span>{readInitial}</span>}</div><div><h2 className="contact-profile-name" onClick={()=>enterEdit("displayName","button")}>{profile.displayName||profile.addresses[0]}</h2>{profile.role?<p className="contact-read-role" onClick={()=>enterEdit("role","button")}>{profile.role}</p>:null}{scopedProfile?<p className="contact-identity-meta">{[`${scopedProfile.sentCount} sent`,`${scopedProfile.receivedCount} received`,lastContact?`Last contact ${formatKeepInTouchDate(lastContact)}`:null].filter(Boolean).join(" · ")}</p>:null}</div></div>
+            {profileActions}</div>
+          <div className="contact-editor-grid contact-read-grid">
+            {profile.addresses.length?readField("Emails","addresses",<>{profile.addresses.map(address=><span key={address} className="contact-read-address">{address}</span>)}</>):null}
+            {profile.phone?.trim()?readField("Phone","phone",profile.phone):null}
+            {profile.company?.trim()?readField("Company","company",profile.company):null}
+            {profile.location?.trim()?readField("Location","location",profile.location):null}
+            {profile.birthday?.trim()?readField("Birthday","birthday",profile.birthday):null}
+            {profile.links.length?readField("Links","links",<>{profile.links.map(link=><a key={link} href={link} target="_blank" rel="noreferrer" onClick={event=>event.stopPropagation()}>{link}</a>)}</>):null}
+            {profile.bio?.trim()?readField("About","bio",profile.bio,true,true):null}
+            {profile.notes?.trim()?readField("Notes","notes",profile.notes,true,true):null}
+            {hiddenFields.length?<div className="contact-add-fields">{hiddenFields.map(item=><button type="button" className="btn btn-sm" key={item.field} aria-label={`Add ${item.label.toLocaleLowerCase()}`} onClick={()=>revealField(item.field)}><Plus size={ICON_SIZE.sm}/>{item.label}</button>)}</div>:null}
+          </div>
+          </>}
           {profile?<KeepInTouchSection profile={profile} onChanged={onSectionChanged}/>:null}
           {profile?<ContactGroupsSection groups={profileGroups} busy={busy} onOpenGroup={openGroup} onAdd={()=>setGroupPicker({contactIds:[profile.id],source:"profile"})} onRemove={groupId=>removeFromGroup(groupId,profile.id)}/>:null}
-          {profile?.id.startsWith("derived:mac:") ? <p className="settings-hint">From Mac Contacts. Changes saved here create an independent ThreeStrands profile and do not change Apple Contacts.</p> : null}
-          {unsaved?<div className="contact-save-bar" role="region" aria-label="Save changes"><span>{adding?"New contact":"Unsaved changes"}</span><div><button type="button" className="btn" disabled={busy} onClick={discard}>Discard</button><button type="button" className="btn btn-primary" title={`Save contact (${formatShortcut("Mod+Enter")})`} aria-keyshortcuts="Meta+Enter Control+Enter" disabled={busy} onClick={()=>void save()}><Check size={ICON_SIZE.md}/>Save contact</button></div></div>:null}
+          {editing&&profile?.id.startsWith("derived:mac:") ? <p className="settings-hint">From Mac Contacts. Changes saved here create an independent ThreeStrands profile and do not change Apple Contacts.</p> : null}
+          {editing?<div className="contact-save-bar" role="region" aria-label="Save changes">
+            {confirmingDiscard?<><span>Discard unsaved changes?</span><div><button ref={keepEditingRef} type="button" className="btn" onClick={()=>{setConfirmingDiscard(false);requestFocus(activeFieldRef.current);}}>Keep Editing</button><button type="button" className="btn btn-danger" disabled={busy} onClick={discard}>Discard</button></div></>:<>
+            <div className="contact-save-bar-text"><span>{unsaved?"Unsaved changes":"Editing"}</span>{saveError?<span className="contacts-error" role="alert">{saveError}</span>:null}</div>
+            <div>{unsaved?<button type="button" className="btn" disabled={busy} onClick={discard}>Discard</button>:<button type="button" className="btn" disabled={busy} onClick={exitEdit}>Done</button>}<button type="button" className="btn btn-primary" title={`Save Contact (${formatShortcut("Mod+Enter")})`} aria-keyshortcuts="Meta+Enter Control+Enter" disabled={busy||!unsaved} onClick={()=>void save()}><Check size={ICON_SIZE.md}/>Save Contact</button></div></>}
+          </div>:null}
+          </div>
           </div></div>
           {showRail?<SidePanelControls panel={sidePanel} label="Contact context" controlsId={CONTACTS_SIDE_PANEL_ID}/>:null}
           {showRail?<aside id={CONTACTS_SIDE_PANEL_ID} hidden={sidePanel.collapsed} className="contact-context-rail" aria-label="Contact context">
-            {aiEnabled?<ContactEnrichmentCard contactId={selectedId} ready={aiReady} onOpenSettings={onOpenAiSettings} suggestions={visibleSuggestions} notice={enrichNotice} enriching={enriching} emailsReviewed={emailsReviewed} moreAvailable={moreEmailsAvailable} onEnrich={searchMore=>void enrich(searchMore)} onApply={item=>void applySuggestion(item)} onOpenThread={onOpenThread}/>:null}
+            {aiEnabled?<ContactEnrichmentCard contactId={selectedId} ready={aiReady} onOpenSettings={onOpenAiSettings} suggestions={visibleSuggestions} notice={enrichNotice} enriching={enriching} emailsReviewed={emailsReviewed} moreAvailable={moreEmailsAvailable} onEnrich={searchMore=>void enrich(searchMore)} onApply={applySuggestion} onOpenThread={onOpenThread}/>:null}
             {profile?<NoteBacklinkSection rows={noteMentions.rows} error={noteMentions.error} onOpenNote={onOpenNote}/>:null}
             {profile?<ContactFilesSection key={`${profile.id}:${profileRevision}`} contactId={profile.id} onShowMessage={threadId=>onOpenThread(threadId)}/>:null}
             {timeline.length?<RecentEmailsSection items={timeline} limit={CONTACT_RECENT_EMAIL_ROWS} onOpenThread={onOpenThread} onLoadOlder={timelineHasMore?()=>void loadOlder():undefined}/>:null}
@@ -274,18 +344,52 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
         </div>:<div className="contacts-empty-state"><ContactRound size={ICON_SIZE.display}/><p>Select a contact to see their details</p></div>}
       </section>
     </div>
+    {creating?<NewContactModal onClose={()=>setCreating(false)} onCreated={onNewContactCreated}/>:null}
     {groupPicker?<ContactGroupPicker title={groupPicker.source==="bulk"?`Add ${groupPicker.contactIds.length} ${groupPicker.contactIds.length===1?"contact":"contacts"} to a group`:"Add to a group"} groups={groups} currentIds={groups.filter(group=>groupPicker.contactIds.every(id=>group.memberIds.includes(id))).map(group=>group.id)} onPick={groupId=>pickGroup(groupId)} onCreate={name=>pickGroup(null,name)} onClose={()=>setGroupPicker(null)}/>:null}
   </section>;
 }
 
-function ContactListItem({item,selected,itemRef,onSelect,detail,showDue=true,checked,onToggleChecked}:{item:ContactProfile;selected:boolean;itemRef?:{current:HTMLButtonElement|null};onSelect():void;detail?:string;showDue?:boolean;checked?:boolean;onToggleChecked?():void}){
+/** New Contact is a modal form; the saved contact opens in read mode. */
+function NewContactModal({onClose,onCreated}:{onClose():void;onCreated(saved:ContactProfile):void}){
+  const [draft,setDraftState]=useState<SaveContactRequest>(empty());
+  const draftRefLocal=useRef(draft);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState<string|null>(null);
+  const nameRef=useRef<HTMLInputElement>(null);
+  const update=(field:keyof SaveContactRequest,value:unknown)=>setDraftState(current=>{const next={...current,[field]:value};draftRefLocal.current=next;return next;});
+  const submit=async(event?:React.FormEvent)=>{
+    event?.preventDefault();
+    if(busy)return;
+    const current=draftRefLocal.current;
+    setBusy(true);setError(null);
+    try{
+      const saved=await mailClient.saveContactProfile({...current,addresses:current.addresses.map(value=>value.trim()).filter(Boolean),links:[],phone:current.phone?.trim()||null,birthday:null});
+      onCreated(saved);
+    }catch(reason){setError(errorMessage(reason));setBusy(false);}
+  };
+  return <Modal title="New Contact" onClose={onClose} dismissible={!busy} initialFocusRef={nameRef}>
+    <form className="modal-form" onSubmit={event=>void submit(event)} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key==="Enter"){event.preventDefault();event.currentTarget.requestSubmit();}}}>
+      <label><span>Name</span><input ref={nameRef} value={draft.displayName??""} disabled={busy} onChange={event=>update("displayName",event.target.value)}/></label>
+      <ContactAddressField addresses={draft.addresses} disabled={busy} onChange={addresses=>update("addresses",addresses)}/>
+      <label><span>Role</span><input value={draft.role??""} disabled={busy} onChange={event=>update("role",event.target.value)}/></label>
+      <label><span>Company</span><input value={draft.company??""} disabled={busy} onChange={event=>update("company",event.target.value)}/></label>
+      <label><span>Phone</span><input type="tel" value={draft.phone??""} disabled={busy} onChange={event=>update("phone",event.target.value)}/></label>
+      {error?<p className="contacts-error" role="alert">{error}</p>:null}
+      <div className="modal-form-actions"><button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy}>{busy?"Saving…":"Save Contact"}</button></div>
+    </form>
+  </Modal>;
+}
+
+function ContactListItem({item,selected,itemRef,onSelect,onEnter,detail,showDue=true,checked,onToggleChecked}:{item:ContactProfile;selected:boolean;itemRef?:{current:HTMLButtonElement|null};onSelect():void;onEnter?():void;detail?:string;showDue?:boolean;checked?:boolean;onToggleChecked?():void}){
   const avatar=photoUrl(item.photoData);const name=item.displayName||item.addresses[0];
   const due=showDue&&isKeepInTouchDue(item);
   const content=<><span className="contact-avatar small">{avatar?<img src={avatar} alt=""/>:<span>{(item.displayName||item.addresses[0]||"?").slice(0,1).toLocaleUpperCase()}</span>}</span><span className="contact-list-copy"><strong>{name}</strong><small>{detail??(item.company||item.addresses[0])}</small></span>{due?<CircleAlert className="contact-kit-due" size={ICON_SIZE.sm} aria-label="Due to reconnect"/>:null}{item.favorite?<Heart size={ICON_SIZE.sm} fill="currentColor"/>:null}</>;
   // In selection mode a row is a checkbox, so one click never both selects
   // the row for a bulk change and opens the profile.
   if(checked!==undefined)return <label className={`contact-list-item selectable${checked?" checked":""}`}><input type="checkbox" checked={checked} aria-label={`Select ${name}`} onChange={()=>onToggleChecked?.()}/>{content}</label>;
-  return <button ref={itemRef} type="button" data-mailbox-tab-shortcut className={`contact-list-item${selected?" selected":""}`} aria-pressed={selected} onClick={onSelect}>{content}</button>;
+  // Enter on a row selects it and enters edit mode, like the Notes list;
+  // other keys keep native button activation.
+  return <button ref={itemRef} type="button" data-mailbox-tab-shortcut className={`contact-list-item${selected?" selected":""}`} aria-pressed={selected} onClick={onSelect} onKeyDown={event=>{if(event.key!=="Enter"||event.metaKey||event.ctrlKey||event.altKey||event.shiftKey)return;event.preventDefault();onEnter?.();}}>{content}</button>;
 }
 
 // Starts at two lines and grows with its content, so an empty About or Notes
@@ -298,7 +402,8 @@ function GrowingTextarea(props:TextareaHTMLAttributes<HTMLTextAreaElement>){
 
 /**
  * AI profile suggestions, laid out like the Brief card in the email context
- * panel. Nothing is written until the user picks "Use suggestion".
+ * panel. "Use suggestion" only fills the edit-mode draft; nothing is
+ * written until the user saves.
  */
 function ContactEnrichmentCard({contactId,ready,onOpenSettings,suggestions,notice,enriching,emailsReviewed,moreAvailable,onEnrich,onApply,onOpenThread}:{contactId:string|null;ready:boolean;onOpenSettings?():void;suggestions:ContactFieldSuggestion[];notice:{text:string;failed:boolean}|null;enriching:boolean;emailsReviewed:number;moreAvailable:boolean;onEnrich(searchMore:boolean):void;onApply(item:ContactFieldSuggestion):void;onOpenThread(id:string):void}){
   const headingId=useId();
