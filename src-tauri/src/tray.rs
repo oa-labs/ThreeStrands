@@ -1277,23 +1277,21 @@ fn run_command(app: &tauri::AppHandle, command: TrayCommand) {
             }
         }
         TrayCommand::JoinAndRecordMeeting(index) => {
+            // A meeting that has left the list since the menu was built is not
+            // the one the user chose: start nothing rather than guess.
+            let Some(meeting) = runtime.upcoming_meeting(index) else {
+                return;
+            };
             if start_shows_window(&runtime.settings()) {
                 crate::focus_main_window(app);
             }
-            let meeting = runtime.upcoming_meeting(index);
-            match &meeting {
-                Some(meeting) => emit_start_offer(
-                    app,
-                    Some(meeting.event_ref.clone()),
-                    meeting.title.clone(),
-                    meeting.attendees.clone(),
-                ),
-                None => request(TrayRequest::Start, None, None, None),
-            }
-            open_join_url(
-                meeting.and_then(|meeting| meeting.join_url),
-                &format!("tray meeting {index}"),
+            emit_start_offer(
+                app,
+                Some(meeting.event_ref),
+                meeting.title,
+                meeting.attendees,
             );
+            open_join_url(meeting.join_url, &format!("tray meeting {index}"));
             Ok(())
         }
         TrayCommand::OpenMeeting(index) => {
