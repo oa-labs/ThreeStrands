@@ -339,3 +339,36 @@ test("a note's task link selects the exact task and its backlink returns to the 
   await context.getByRole("region", { name: "Notes", exact: true }).getByRole("button", { name: /Task reference source/ }).click();
   await expect(notes.getByRole("textbox", { name: "Title" })).toHaveValue("Task reference source");
 });
+
+test("the note link aligns with a wrapping title on the Tasks board", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await page.goto("/");
+  const taskTitle = "Collect seed samples from the greenhouse and label each tray before the weekend";
+  const noteTitle = "Greenhouse maintenance and seed inventory";
+  await page.evaluate(`import("/src/data/client.ts").then(({ mailClient }) => mailClient.createNote(${JSON.stringify(noteTitle)}, ${JSON.stringify("- ( ) " + taskTitle + "\n")}))`);
+  await page.getByRole("button", { name: "Tasks (3)", exact: true }).click();
+
+  const card = page.getByRole("region", { name: "To Do" }).locator("article").filter({ hasText: taskTitle });
+  const link = card.getByRole("button", { name: `Note · ${noteTitle}` });
+  await expect(link).toBeVisible();
+
+  const layout = await card.evaluate((element) => {
+    const title = element.querySelector("strong")!;
+    const link = element.querySelector(".task-card-note")!;
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    const titleLineCount = range.getClientRects().length;
+    const titleLeft = range.getClientRects()[0].left;
+    range.selectNodeContents(link);
+    return {
+      titleLineCount,
+      leftDifference: Math.abs(range.getClientRects()[0].left - titleLeft),
+      linkBelowTitle: link.getBoundingClientRect().top >= title.getBoundingClientRect().bottom,
+      linkInsideCard: range.getBoundingClientRect().right < element.getBoundingClientRect().right,
+    };
+  });
+  expect(layout.titleLineCount).toBeGreaterThan(1);
+  expect(layout.leftDifference).toBeLessThanOrEqual(1);
+  expect(layout.linkBelowTitle).toBe(true);
+  expect(layout.linkInsideCard).toBe(true);
+});
