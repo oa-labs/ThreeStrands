@@ -1166,7 +1166,8 @@ test("calendar and contacts creation shortcuts stay in their current workspace",
   await expect(page.getByRole("region", { name: "Save changes" })).toHaveCount(0);
   await page.getByRole("button", { name: "New Group", exact: true }).focus();
   await page.keyboard.press("Shift+g");
-  await expect(page.getByRole("textbox", { name: "New Group Name" })).toBeFocused();
+  const group = page.getByRole("dialog", { name: "New Group" });
+  await expect(group.getByRole("textbox", { name: "Group Name" })).toBeFocused();
 });
 
 test("a Brief's offered slots reach calendar checks and a reply without a meeting suggestion", async ({ page }) => {

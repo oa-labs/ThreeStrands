@@ -78,7 +78,7 @@ describe("ContactsWorkspace",()=>{
     expect(screen.getByRole("textbox", { name: "Name" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
     fireEvent.keyDown(document.body, { key: "G", shiftKey: true });
-    expect(await screen.findByRole("textbox", { name: "New Group Name" })).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Group Name" })).toBeInTheDocument();
   });
   it("merges selected saved contacts and refreshes groups, reminders, and the surviving profile",async()=>{
     vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane,newerContact]);
@@ -1177,52 +1177,59 @@ describe("ContactsWorkspace",()=>{
       expect(mailClient.contactGroupTimeline).toHaveBeenCalledTimes(2);
     });
 
-    it("lists groups by name in the Groups view and creates one inline",async()=>{
+    it("lists groups by name in the Groups view and creates one in a dialog",async()=>{
       const family:ContactGroup={...board,id:"group-family",name:"Family"};
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([withMembers(board,jane.id)]);
       vi.mocked(mailClient.createContactGroup).mockResolvedValue(family);
       groupsView();
       expect(await screen.findByRole("button",{name:/Board.*1 member/})).toHaveAttribute("aria-pressed","true");
       expect(screen.getByRole("tab",{name:"Groups"})).toHaveAttribute("aria-selected","true");
-      expect(screen.getByRole("textbox",{name:"Group Name"})).toHaveValue("Board");
+      expect(screen.getByRole("heading",{name:"Board"})).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button",{name:"New Group"}));
-      const name=screen.getByRole("textbox",{name:"New Group Name"});
-      expect(screen.getByRole("button",{name:"Create"})).toBeDisabled();
+      const dialog=screen.getByRole("dialog",{name:"New Group"});
+      const name=within(dialog).getByRole("textbox",{name:"Group Name"});
+      expect(within(dialog).getByRole("button",{name:"Create Group"})).toBeDisabled();
       fireEvent.change(name,{target:{value:"Family"}});
       fireEvent.submit(name);
       await waitFor(()=>expect(mailClient.createContactGroup).toHaveBeenCalledWith("Family"));
       expect(await screen.findByRole("button",{name:/Family.*0 members/})).toHaveAttribute("aria-pressed","true");
-      expect(screen.getByRole("textbox",{name:"Group Name"})).toHaveValue("Family");
-      expect(screen.queryByRole("textbox",{name:"New Group Name"})).not.toBeInTheDocument();
+      expect(screen.getByRole("heading",{name:"Family"})).toBeInTheDocument();
+      expect(screen.queryByRole("dialog",{name:"New Group"})).not.toBeInTheDocument();
       const list=screen.getByRole("region",{name:"Groups"});
       expect(within(list).getAllByRole("button").map(button=>button.querySelector("strong")?.textContent)).toEqual(["Board","Family"]);
     });
 
-    it("opens the Groups view with a name field from the header's New Group, and Escape cancels it",async()=>{
+    it("opens the Groups view with the New Group dialog from the header, and Escape cancels it",async()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board]);
       const onViewChange=vi.fn();
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} onViewChange={onViewChange}/>);
       await screen.findByDisplayValue("Jane Doe");
-      fireEvent.click(screen.getByRole("button",{name:"New Group"}));
+      const trigger=screen.getByRole("button",{name:"New Group"});
+      act(()=>trigger.focus());
+      fireEvent.click(trigger);
       expect(onViewChange).toHaveBeenCalledWith("groups");
-      const name=screen.getByRole("textbox",{name:"New Group Name"});
+      const dialog=screen.getByRole("dialog",{name:"New Group"});
+      const name=within(dialog).getByRole("textbox",{name:"Group Name"});
       expect(name).toHaveFocus();
-      fireEvent.keyDown(name,{key:"Escape"});
-      expect(screen.queryByRole("textbox",{name:"New Group Name"})).not.toBeInTheDocument();
+      fireEvent.keyDown(window,{key:"Escape"});
+      expect(screen.queryByRole("dialog",{name:"New Group"})).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
       expect(screen.getByRole("tab",{name:"Groups"})).toHaveAttribute("aria-selected","true");
     });
 
-    it("keeps the inline form open and reports a duplicate group name",async()=>{
+    it("keeps the dialog open with the typed name and reports a duplicate group name",async()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board]);
       vi.mocked(mailClient.createContactGroup).mockRejectedValue(new Error("A group named “Board” already exists"));
       groupsView();
       await screen.findByRole("button",{name:/Board/});
       fireEvent.click(screen.getByRole("button",{name:"New Group"}));
-      const name=screen.getByRole("textbox",{name:"New Group Name"});
+      const dialog=screen.getByRole("dialog",{name:"New Group"});
+      const name=within(dialog).getByRole("textbox",{name:"Group Name"});
       fireEvent.change(name,{target:{value:"board"}});
       fireEvent.submit(name);
       expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
-      expect(screen.getByRole("textbox",{name:"New Group Name"})).toHaveValue("board");
+      expect(screen.getByRole("dialog",{name:"New Group"})).toBeInTheDocument();
+      expect(within(dialog).getByRole("textbox",{name:"Group Name"})).toHaveValue("board");
     });
 
     it("searches groups by name and explains an empty Groups view",async()=>{
@@ -1411,35 +1418,39 @@ describe("ContactsWorkspace",()=>{
       expect(options.map(option=>option.getAttribute("aria-label"))).toEqual(["Newer Person"]);
     });
 
-    it("saves a group rename and restores the name when the rename fails",async()=>{
+    it("saves a group rename and keeps the typed name in the dialog when it fails",async()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board]);
       vi.mocked(mailClient.renameContactGroup).mockResolvedValueOnce({...board,name:"Directors"}).mockRejectedValueOnce(new Error("A group named “Family” already exists"));
       groupsView();
-      const name=await screen.findByRole("textbox",{name:"Group Name"});
       // The workspace reloads its list on a 120 ms debounce, and that reload clears the error banner when it
       // starts. Let it finish first, or under load it can wipe the rename error this test waits to see.
       await waitFor(()=>expect(mailClient.listContactProfiles).toHaveBeenCalledWith("",500,undefined));
       await act(async()=>{});
-      // Enter-to-blur is covered directly in ContactGroupViews.test.tsx.
+      expect(await screen.findByRole("heading",{name:"Board"})).toBeInTheDocument();
+      // The rename field flow is covered directly in ContactGroupViews.test.tsx.
       // Keep this async workspace test focused on persistence and recovery.
-      await waitFor(() => expect(name).toBeEnabled());
-      act(() => name.focus());
-      await act(async () => {
-        fireEvent.change(name, { target: { value: "Directors" } });
-      });
-      act(() => name.blur());
+      fireEvent.click(screen.getByRole("button",{name:"Rename…"}));
+      const dialog=screen.getByRole("dialog",{name:"Rename Group"});
+      const name=within(dialog).getByRole("textbox",{name:"Group Name"});
+      expect(name).toHaveValue("Board");
+      fireEvent.change(name,{target:{value:"Directors"}});
+      fireEvent.click(within(dialog).getByRole("button",{name:"Rename"}));
       await waitFor(()=>expect(mailClient.renameContactGroup).toHaveBeenCalledWith(board.id,"Directors"));
       expect(await screen.findByRole("button",{name:/Directors/})).toBeInTheDocument();
-      await waitFor(() => expect(name).toBeEnabled());
-      act(() => name.focus());
-      await act(async () => {
-        fireEvent.change(name, { target: { value: "Family" } });
-      });
-      act(() => name.blur());
+      expect(screen.queryByRole("dialog",{name:"Rename Group"})).not.toBeInTheDocument();
+      // A failed rename keeps the dialog open with the typed name and reports why.
+      fireEvent.click(screen.getByRole("button",{name:"Rename…"}));
+      const retry=screen.getByRole("dialog",{name:"Rename Group"});
+      const retryName=within(retry).getByRole("textbox",{name:"Group Name"});
+      expect(retryName).toHaveValue("Directors");
+      fireEvent.change(retryName,{target:{value:"Family"}});
+      fireEvent.click(within(retry).getByRole("button",{name:"Rename"}));
       expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
-      expect(name).toHaveValue("Directors");
+      expect(retryName).toHaveValue("Family");
       // Leaving the name unchanged saves nothing.
-      fireEvent.blur(name);
+      fireEvent.change(retryName,{target:{value:"Directors"}});
+      fireEvent.click(within(retry).getByRole("button",{name:"Rename"}));
+      expect(screen.queryByRole("dialog",{name:"Rename Group"})).not.toBeInTheDocument();
       expect(mailClient.renameContactGroup).toHaveBeenCalledTimes(2);
     });
 
@@ -1466,7 +1477,7 @@ describe("ContactsWorkspace",()=>{
       await screen.findByRole("button",{name:/Board/,pressed:true});
       fireEvent.keyDown(window,{key:"ArrowDown"});
       expect(screen.getByRole("button",{name:/Family/})).toHaveAttribute("aria-pressed","true");
-      expect(screen.getByRole("textbox",{name:"Group Name"})).toHaveValue("Family");
+      expect(screen.getByRole("heading",{name:"Family"})).toBeInTheDocument();
       fireEvent.keyDown(window,{key:"ArrowUp"});
       expect(screen.getByRole("button",{name:/Board/})).toHaveAttribute("aria-pressed","true");
     });
@@ -1497,7 +1508,7 @@ describe("ContactsWorkspace",()=>{
       render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
       await screen.findByDisplayValue("Jane Doe");
       fireEvent.click(await within(screen.getByRole("region",{name:"Groups"})).findByRole("button",{name:"Board"}));
-      expect(await screen.findByRole("textbox",{name:"Group Name"})).toHaveValue("Board");
+      expect(await screen.findByRole("heading",{name:"Board"})).toBeInTheDocument();
       expect(screen.getByRole("tab",{name:"Groups"})).toHaveAttribute("aria-selected","true");
     });
 

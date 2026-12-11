@@ -1,6 +1,6 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useStableValue } from "./useStableValue";
-import { Check, Mail, Plus, Trash, UserPlus, Users, X } from "lucide-react";
+import { Check, Mail, Pencil, Plus, Trash, UserPlus, Users, X } from "lucide-react";
 import { Modal } from "./AppChrome";
 import type { ContactGroup, ContactProfile } from "./domain";
 import { mailClient } from "./data/client";
@@ -21,7 +21,7 @@ function ContactAvatar({ profile }: { profile: ContactProfile }) {
 
 /**
  * The Groups view's list pane: every group by name. While `creating` (the
- * header's New Group), an inline form at the top names the new group.
+ * header's New Group), a modal names the new group.
  */
 export function ContactGroupList({
   groups,
@@ -29,6 +29,7 @@ export function ContactGroupList({
   busy,
   searching,
   creating,
+  error,
   onCreatingChange,
   onSelect,
   onCreate,
@@ -38,40 +39,42 @@ export function ContactGroupList({
   busy: boolean;
   searching: boolean;
   creating: boolean;
+  /** The workspace's latest group-action failure, shown inside the dialog. */
+  error?: string | null;
   onCreatingChange(creating: boolean): void;
   onSelect(id: string): void;
   onCreate(name: string): Promise<boolean>;
 }) {
   const setCreating = onCreatingChange;
   const [name, setName] = useState("");
+  const nameRef = useRef<HTMLInputElement>(null);
+  const close = () => {
+    setCreating(false);
+    setName("");
+  };
   const submit = async () => {
-    if (!name.trim()) return;
-    if (await onCreate(name)) {
-      setName("");
-      setCreating(false);
-    }
+    if (busy || !name.trim()) return;
+    if (await onCreate(name)) close();
   };
   return <>
     <p className="contacts-sort-hint">By name</p>
-    {creating ? <form className="contact-group-create" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <input
-        autoFocus
-        aria-label="New Group Name"
-        placeholder="Group name"
-        maxLength={MAX_CONTACT_GROUP_NAME}
-        value={name}
-        disabled={busy}
-        onChange={(event) => setName(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape") return;
-          event.preventDefault();
-          event.stopPropagation();
-          setCreating(false);
-          setName("");
-        }}
-      />
-      <button type="submit" className="btn btn-sm btn-primary" disabled={busy || !name.trim()}>Create</button>
-    </form> : null}
+    {creating ? <Modal title="New Group" dismissible={!busy} initialFocusRef={nameRef} onClose={close}>
+      <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+        <label><span>Group Name</span><input
+          ref={nameRef}
+          placeholder="Group name"
+          maxLength={MAX_CONTACT_GROUP_NAME}
+          value={name}
+          disabled={busy}
+          onChange={(event) => setName(event.target.value)}
+        /></label>
+        {error ? <p className="contacts-error" role="alert">{error}</p> : null}
+        <div className="modal-form-actions">
+          <button type="button" className="btn" disabled={busy} onClick={close}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !name.trim()}>Create Group</button>
+        </div>
+      </form>
+    </Modal> : null}
     <div className="contacts-list">
       {groups.length ? <section className="contact-list-group" aria-label="Groups"><h2>Groups</h2>
         {groups.map((group) => <button
@@ -96,6 +99,7 @@ export function ContactGroupDetail({
   group,
   profiles,
   busy,
+  error,
   onOpenContact,
   onCompose,
   onRename,
@@ -107,6 +111,8 @@ export function ContactGroupDetail({
   /** Every contact the address book knows, saved and mail-derived. */
   profiles: readonly ContactProfile[];
   busy: boolean;
+  /** The workspace's latest group-action failure, shown inside the rename dialog. */
+  error?: string | null;
   onOpenContact(id: string): void;
   /** Opens a new message addressed to `to`; absent where compose isn't reachable. */
   onCompose?(to: string): void;
@@ -115,49 +121,40 @@ export function ContactGroupDetail({
   onAddMembers(contactIds: string[], emails: string[]): Promise<void>;
   onRemoveMember(contactId: string): Promise<void>;
 }) {
-  const [name, setName] = useState(group.name);
+  const [renaming, setRenaming] = useState(false);
+  const [draftName, setDraftName] = useState(group.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [adding, setAdding] = useState(false);
-  // Keyed by group id in the workspace, so only a rename needs syncing here.
-  useEffect(() => setName(group.name), [group.name]);
+  const nameRef = useRef<HTMLInputElement>(null);
+  // The dialog opens with the current name selected, ready to retype.
+  useEffect(() => { if (renaming) nameRef.current?.select(); }, [renaming]);
   const members = groupMembers(group, profiles);
   const toLine = groupToLine(group, profiles);
+  const openRename = () => {
+    setDraftName(group.name);
+    setRenaming(true);
+  };
+  const closeRename = () => setRenaming(false);
   const rename = async () => {
-    if (name.trim() === group.name) {
-      setName(group.name);
+    if (busy) return;
+    if (!draftName.trim() || draftName.trim() === group.name) {
+      setRenaming(false);
       return;
     }
-    if (!(await onRename(name))) setName(group.name);
+    if (await onRename(draftName)) setRenaming(false);
   };
   return <div className="contact-group-detail">
     <div className="contact-profile-top">
       <div className="contact-identity">
         <span className="contact-avatar large contact-group-avatar"><Users size={ICON_SIZE.display} /></span>
         <div>
-          <input
-            className="contact-name-input"
-            aria-label="Group Name"
-            maxLength={MAX_CONTACT_GROUP_NAME}
-            value={name}
-            disabled={busy}
-            onChange={(event) => setName(event.target.value)}
-            onBlur={() => void rename()}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                event.currentTarget.blur();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                setName(group.name);
-              }
-            }}
-          />
+          <h2 className="contact-name-input">{group.name}</h2>
           <p className="contact-identity-meta">{memberCountLabel(members.length)}</p>
         </div>
       </div>
       <div className="contact-profile-actions">
         {onCompose ? <button type="button" className="btn btn-sm" disabled={busy || !toLine} onClick={() => onCompose(toLine)}><Mail size={ICON_SIZE.sm} />Email Group</button> : null}
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={openRename}><Pencil size={ICON_SIZE.sm} />Rename…</button>
         <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setAdding(true)}><UserPlus size={ICON_SIZE.sm} />Add Members</button>
         <button type="button" className="btn-icon" aria-label="Delete Group" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash size={ICON_SIZE.lg} /></button>
       </div>
@@ -169,6 +166,22 @@ export function ContactGroupDetail({
       disabled={busy}
       actions={[{ label: "Delete Group", className: "btn-danger", onClick: () => void onDelete() }]}
     >Delete “{group.name}”? Its contacts stay in your address book.</InlineConfirm> : null}
+    {renaming ? <Modal title="Rename Group" dismissible={!busy} initialFocusRef={nameRef} onClose={closeRename}>
+      <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void rename(); }}>
+        <label><span>Group Name</span><input
+          ref={nameRef}
+          maxLength={MAX_CONTACT_GROUP_NAME}
+          value={draftName}
+          disabled={busy}
+          onChange={(event) => setDraftName(event.target.value)}
+        /></label>
+        {error ? <p className="contacts-error" role="alert">{error}</p> : null}
+        <div className="modal-form-actions">
+          <button type="button" className="btn" disabled={busy} onClick={closeRename}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>Rename</button>
+        </div>
+      </form>
+    </Modal> : null}
     <section className="contact-group-members" aria-label="Members">
       {members.length ? members.map((member) => <div key={member.id} className="contact-group-member">
         <button type="button" className="contact-list-item" onClick={() => onOpenContact(member.id)}>
