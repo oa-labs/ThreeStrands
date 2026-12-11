@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { commandContext as context } from "./test/commandContext";
 import { useEscapeDismiss } from "./useEscapeDismiss";
 import { useShortcutHandler } from "./useShortcutHandler";
+import { useWorkspaceCommands } from "./workspaceCommands";
 
 
 afterEach(() => {
@@ -152,8 +153,13 @@ describe("useShortcutHandler", () => {
 
   it("saves Contacts from inputs and focused buttons but preserves modal and editor Undo", () => {
     const execute = vi.fn();
-    renderHook(() => useShortcutHandler(context({ focusedPane: "contacts", canUndoAction: true, canUndoSend: true }), execute));
     const field = document.createElement("input"); const button = document.createElement("button"); document.body.append(field, button);
+    // Contacts registers Save only while a profile is in edit mode.
+    const outside = renderHook(() => useShortcutHandler(context({ focusedPane: "contacts", canUndoAction: true, canUndoSend: true }), execute));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+    expect(execute.mock.calls.map(([command]) => command.id)).not.toContain("contacts.save");
+    outside.unmount(); execute.mockClear();
+    renderHook(() => { useWorkspaceCommands({ "contacts.save": vi.fn() }); useShortcutHandler(context({ focusedPane: "contacts", canUndoAction: true, canUndoSend: true }), execute); });
     for (const target of [field, button]) target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
     expect(execute.mock.calls.map(([command]) => command.id)).toEqual(["contacts.save", "contacts.save"]);
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true }));
