@@ -2520,6 +2520,8 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .task-board-status { margin-top: var(--space-2); color: var(--muted); }
 .task-board-status.task-board-status-in_progress { color: var(--accent); }
 .task-board-footer { display: flex; padding: 0 var(--space-2-5) var(--space-2); }
+/* The note link sits under the title, inset like the footer so it clears the card's edge and bottom border. */
+.task-board .task-card > .task-card-note { align-self: flex-start; max-width: 100%; margin: 0 var(--space-2-5) var(--space-2); }
 .task-board-footer .task-follow-up-button { margin: 0; }
 .task-card-main .task-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2-5); width: auto; overflow: visible; }
 .task-card-main .task-card-meta .sr-only { width: 1px; }
@@ -4118,6 +4120,11 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .workspace-context-rail .task-detail-form { padding: 0 0 var(--space-4); }
 .workspace-context-rail .task-detail-row { grid-template-columns: minmax(0, 1fr); }
 .workspace-context-rail .task-detail-hints { flex-direction: column; align-items: flex-start; }
+/* A note task is edited in its note, so the rail shows its title and actions at the section labels' text edge. */
+.task-note-details { display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--context-row-inset) var(--space-4) calc(var(--context-row-inset) + var(--context-glyph-column)); }
+.task-note-details h3 { margin: 0; color: var(--text); font-size: var(--text-body); font-weight: var(--weight-semibold); line-height: var(--leading-snug); overflow-wrap: anywhere; }
+.task-note-details p { margin: 0; color: var(--muted); font-size: var(--text-meta); }
+.task-note-details-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 /* The event block takes its own height in the rail rather than stretching to fill it. */
 .workspace-context-rail .calendar-event-details { flex: none; position: static; border: 0; border-radius: 0; background: transparent; padding: 0 0 var(--space-4); box-shadow: none; outline: none; }
 /* A long title wraps in its own column; the swatch and actions stay on its first line. */
@@ -5001,7 +5008,7 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 /* Search and view chips share one wrapping row. */
 .tasks-workspace .task-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-4); border-bottom: 1px solid var(--border); }
 .tasks-workspace .task-toolbar .task-search { flex: 0 1 280px; min-width: 160px; margin: 0; }
-.tasks-workspace .task-toolbar .task-search input { height: var(--control-h); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+.tasks-workspace .task-toolbar .task-search input { height: var(--control-h); padding: 0 var(--space-2-5); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font-size: var(--text-body); }
 .tasks-workspace .task-toolbar .task-view-nav { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: var(--space-1); padding: 0; border: 0; overflow: visible; }
 
 /* Event editing keeps scheduling actions and their context together. */

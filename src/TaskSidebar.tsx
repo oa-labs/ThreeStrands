@@ -648,7 +648,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
       } : undefined}
     >
       {statusMenu ? <div className="task-card-head">{statusMenu}{main}</div> : main}
-      {task.noteSource ? <button type="button" className="btn-link" onClick={() => onOpenNote?.(task.noteSource!.noteId, task.noteSource!.markerId)}>Note · {task.noteSource.noteTitle}</button> : null}
+      {task.noteSource ? <button type="button" className="btn-link task-card-note" onClick={() => onOpenNote?.(task.noteSource!.noteId, task.noteSource!.markerId)}>Note · {task.noteSource.noteTitle}</button> : null}
       {board ? followUp ? <div className="task-board-footer">{followUp}</div> : null : <>
         <button type="button" disabled={task.noteSource?.conflicted} className="btn-icon btn-icon-sm task-status-button" aria-label={active ? `Complete ${task.title}` : `Reopen ${task.title}`} onClick={() => void setStatus(task, active ? "completed" : "open")}>
           {active ? <Check size={ICON_SIZE.sm} /> : <RotateCcw size={ICON_SIZE.sm} />}
@@ -789,12 +789,14 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
         <WorkspaceContextRail label="Task context" onReturn={() => taskCards.current.get(selectedTaskId ?? "")?.querySelector<HTMLElement>(".task-card-main")?.focus()}>
           <ContextSectionHeader title="Task Details" />
           {detailTask ? <>
-            {detailTask.noteSource ? <>
+            {detailTask.noteSource ? <div className="task-note-details">
               <h3>{detailTask.title}</h3>
               {detailTask.noteSource.conflicted ? <p role="status">Resolve this note's conflict before changing its tasks.</p> : null}
-              <button className="btn" onClick={() => onOpenNote?.(detailTask.noteSource!.noteId, detailTask.noteSource!.markerId)}>Open Note</button>
-              <button className="btn" disabled={detailTask.noteSource.conflicted} onClick={() => void changeNoteItem(detailTask.noteSource!.noteId, detailTask.noteSource!.markerId, detailTask.updatedAt, { task: false }).catch((reason) => setError(errorMessage(reason)))}>Convert to Checklist</button>
-            </> : <TaskDetailDialog embedded draftStore={taskDrafts.current} task={detailTask} goals={goals}
+              <div className="task-note-details-actions">
+              <button type="button" className="btn btn-sm" onClick={() => onOpenNote?.(detailTask.noteSource!.noteId, detailTask.noteSource!.markerId)}>Open Note</button>
+              <button type="button" className="btn btn-sm" disabled={detailTask.noteSource.conflicted} onClick={() => void changeNoteItem(detailTask.noteSource!.noteId, detailTask.noteSource!.markerId, detailTask.updatedAt, { task: false }).catch((reason) => setError(errorMessage(reason)))}>Convert to Checklist</button>
+              </div>
+            </div> : <TaskDetailDialog embedded draftStore={taskDrafts.current} task={detailTask} goals={goals}
               onUpdate={(request) => updateTask(detailTask.id, request)} onSetStatus={(status) => void setStatus(detailTask, status)}
               onNavigate={moveSelection} onOpenThread={onOpenThread}
               onClose={() => taskCards.current.get(detailTask.id)?.querySelector<HTMLElement>(".task-card-main")?.focus()} />}
