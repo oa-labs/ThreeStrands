@@ -82,3 +82,35 @@ test("Enter edits a contact, Mod+Enter saves, and k moves on afterwards", async 
   await page.keyboard.press("k");
   await expect(renamed).toHaveAttribute("aria-pressed", "false");
 });
+
+test("leaving Contacts with unsaved edits keeps them, and Escape then asks to discard", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Contacts (5)" }).click();
+  const contacts = page.getByRole("region", { name: "Contacts", exact: true });
+  await contacts.getByRole("button", { name: "New Contact", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New Contact" });
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Unsaved Person");
+  const address = dialog.getByRole("textbox", { name: "Email Addresses", exact: true });
+  await address.fill("unsaved-person@example.com"); await address.press("Enter");
+  await dialog.getByRole("button", { name: "Save Contact", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  const row = contacts.getByRole("button", { name: /Unsaved Person/ });
+  await expect(row).toBeFocused();
+  await row.press("Enter");
+  const name = contacts.getByRole("textbox", { name: "Name", exact: true });
+  await expect(name).toBeFocused();
+  await name.fill("Unsaved Rename");
+  // Digit keys would type into the focused field, so leave with the sidebar
+  // buttons; either way Contacts unmounts while the edit is dirty.
+  await page.getByRole("button", { name: "Notes (4)" }).click();
+  await page.getByRole("button", { name: "Contacts (5)" }).click();
+  const restored = contacts.getByRole("textbox", { name: "Name", exact: true });
+  await expect(restored).toHaveValue("Unsaved Rename");
+  await expect(contacts.getByText("Unsaved changes", { exact: true })).toBeVisible();
+  await restored.click();
+  await restored.press("Escape");
+  await expect(contacts.getByText("Discard unsaved changes?")).toBeVisible();
+  await contacts.getByRole("button", { name: "Discard" }).click();
+  await expect(contacts.getByRole("heading", { name: "Unsaved Person" })).toBeVisible();
+  await expect(contacts.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
+});
