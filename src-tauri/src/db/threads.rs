@@ -392,6 +392,41 @@ impl Database {
                  FROM messages WHERE thread_id = ?1 ORDER BY sent_at",
             ))?;
             let rows = statement.query_map([&thread.id], |row| {
+                let body_html = if headers_only {
+                    String::new()
+                } else {
+                    resolve_body(7, row.get(5)?, row.get(7)?)?
+                };
+                let body_text = if headers_only {
+                    String::new()
+                } else {
+                    readable_body_text(resolve_body(8, row.get(6)?, row.get(8)?)?)
+                };
+                let mut unsubscribe = row
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|value| serde_json::from_str::<UnsubscribeMetadata>(&value).ok())
+                    .map(|value| value.info());
+                // Mail cached before body links were stored has no
+                // unsubscribe_json; scan the loaded body at open time
+                // without writing the result back.
+                if !headers_only
+                    && unsubscribe
+                        .as_ref()
+                        .is_none_or(|info| info.methods.is_empty())
+                {
+                    if let Some(url) = crate::body_unsubscribe::body_unsubscribe_url(&body_html) {
+                        unsubscribe = Some(
+                            UnsubscribeMetadata {
+                                one_click_url: None,
+                                mailto_url: None,
+                                web_url: None,
+                                body_url: Some(url),
+                                list_id: None,
+                            }
+                            .info(),
+                        );
+                    }
+                }
                 Ok(Message {
                     sent_by_account: None,
                     id: row.get(0)?,
@@ -400,22 +435,11 @@ impl Database {
                     recipients: decode_json(row.get::<_, String>(3)?)?,
                     cc: decode_json(row.get::<_, String>(12)?)?,
                     sent_at: row.get(4)?,
-                    body_html: if headers_only {
-                        String::new()
-                    } else {
-                        resolve_body(7, row.get(5)?, row.get(7)?)?
-                    },
-                    body_text: if headers_only {
-                        String::new()
-                    } else {
-                        readable_body_text(resolve_body(8, row.get(6)?, row.get(8)?)?)
-                    },
+                    body_html,
+                    body_text,
                     body_pending: headers_only,
                     reader_preview: if headers_only { row.get(13)? } else { None },
-                    unsubscribe: row
-                        .get::<_, Option<String>>(9)?
-                        .and_then(|value| serde_json::from_str::<UnsubscribeMetadata>(&value).ok())
-                        .map(|value| value.info()),
+                    unsubscribe,
                     unread: row.get::<_, i64>(10)? != 0,
                     attachments: serde_json::from_str(&row.get::<_, String>(11)?).map_err(
                         |error| {

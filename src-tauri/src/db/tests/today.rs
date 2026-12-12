@@ -115,6 +115,7 @@ fn today_mail_reads_signals_from_the_newest_message_someone_else_sent() {
         one_click_url: Some("https://example.net/u".into()),
         mailto_url: None,
         web_url: None,
+        body_url: None,
         list_id: None,
     });
     database.upsert_thread(ME, &[list]).unwrap();

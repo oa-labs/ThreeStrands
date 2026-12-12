@@ -888,6 +888,7 @@ fn contact_activity_counts_every_address_and_lists_arrivals_newest_first() {
         one_click_url: None,
         mailto_url: Some("mailto:leave@example.com".into()),
         web_url: None,
+        body_url: None,
         list_id: None,
     });
     database
@@ -1022,6 +1023,7 @@ fn contact_files_list_attachments_the_person_sent_without_inline_images() {
         one_click_url: None,
         mailto_url: Some("mailto:leave@example.com".into()),
         web_url: None,
+        body_url: None,
         list_id: None,
     });
     bulk.attachments = vec![attachment("promo-1", "Promo.pdf", false)];

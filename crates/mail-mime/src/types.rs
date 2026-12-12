@@ -20,6 +20,10 @@ pub struct MessageAttachment {
 pub struct UnsubscribeInfo {
     pub methods: Vec<UnsubscribeMethod>,
     pub list_id: Option<String>,
+    /// Host of the unsubscribe link found in the HTML body; set only when
+    /// that body link is the option that would be used (no mailto and no
+    /// header web URL).
+    pub body_link_host: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
