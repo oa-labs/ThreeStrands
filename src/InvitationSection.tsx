@@ -50,7 +50,10 @@ export function InvitationResponse({ invitation, ...props }: InvitationActions &
     if (!uid) return <p className="context-status">This invitation has no event identifier, so it can’t be matched to your calendar.</p>;
     if (lookup.kind === "checking") return <p className="context-status" role="status">Checking your calendar…</p>;
     if (lookup.kind === "error") return <><p className="context-status" role="alert">{lookup.message}</p><button type="button" className="btn btn-sm" onClick={() => setAttempt((value) => value + 1)}>Try Again</button></>;
-    if (lookup.kind === "missing") return <p className="context-status">This invitation isn’t on a connected calendar yet.</p>;
+    if (lookup.kind === "missing") return <>
+      <p className="context-status">Google Calendar didn’t return a matching invitation.</p>
+      <button type="button" className="btn btn-sm" onClick={() => setAttempt((value) => value + 1)}>Check Again</button>
+    </>;
     return <>
       <CalendarResponseControls invitation event={lookup.event} onUpdated={(event) => setLookup({ kind: "found", event })} />
       <InvitationConflicts event={lookup.event} invitationUid={uid} timeZone={preferences.timeZone} />

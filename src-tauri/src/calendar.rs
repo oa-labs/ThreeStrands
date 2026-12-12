@@ -1149,10 +1149,25 @@ pub async fn find_invitation(
         .access_token()
         .await
         .map_err(|error| error.to_string())?;
-    let response = calendar_client()?
+    fetch_invitation(&calendar_client()?, &access_token, url, account_id, uid).await
+}
+
+async fn fetch_invitation(
+    client: &reqwest::Client,
+    access_token: &str,
+    url: url::Url,
+    account_id: &str,
+    uid: &str,
+) -> Result<Option<ScheduleEvent>, String> {
+    let response = client
         .get(url)
-        .bearer_auth(&access_token)
-        .query(&[("iCalUID", uid), ("maxResults", "1")])
+        .bearer_auth(access_token)
+        // Google can hide pending invitations until the attendee responds.
+        .query(&[
+            ("iCalUID", uid),
+            ("maxResults", "1"),
+            ("showHiddenInvitations", "true"),
+        ])
         .send()
         .await
         .map_err(|error| error.to_string())?;
@@ -2962,24 +2977,45 @@ mod tests {
         assert_eq!(schedule[2].uid, None);
     }
 
-    #[test]
-    fn an_invitation_found_by_uid_can_be_answered_on_the_primary_calendar() {
-        let events: GoogleEvents = serde_json::from_value(serde_json::json!({
-            "accessRole": "owner",
-            "items": [{
-                "id": "evt123",
-                "summary": "Launch review",
-                "start": { "dateTime": "2026-10-12T15:00:00Z" },
-                "end": { "dateTime": "2026-10-12T16:00:00Z" },
-                "organizer": { "email": "lead@example.com" },
-                "attendees": [
-                    { "email": "lead@example.com", "responseStatus": "accepted" },
-                    { "email": "me@example.com", "self": true, "responseStatus": "needsAction" }
-                ]
-            }]
-        }))
+    #[tokio::test]
+    async fn a_hidden_invitation_can_be_found_and_answered_on_the_primary_calendar() {
+        use axum::{extract::Query, routing::get, Json, Router};
+        async fn page(
+            Query(query): Query<std::collections::HashMap<String, String>>,
+        ) -> Json<serde_json::Value> {
+            let items = if query.get("iCalUID").map(String::as_str) == Some("review@example.com")
+                && query.get("showHiddenInvitations").map(String::as_str) == Some("true")
+            {
+                vec![serde_json::json!({
+                    "id": "evt123",
+                    "iCalUID": "review@example.com",
+                    "summary": "Launch review",
+                    "start": { "dateTime": "2026-10-12T15:00:00Z" },
+                    "end": { "dateTime": "2026-10-12T16:00:00Z" },
+                    "organizer": { "email": "lead@example.com" },
+                    "attendees": [
+                        { "email": "lead@example.com", "responseStatus": "accepted" },
+                        { "email": "me@example.com", "self": true, "responseStatus": "needsAction" }
+                    ]
+                })]
+            } else {
+                Vec::new()
+            };
+            Json(serde_json::json!({ "accessRole": "owner", "items": items }))
+        }
+        let (origin, server) =
+            crate::test_util::serve(Router::new().route("/events", get(page))).await;
+        let event = fetch_invitation(
+            &calendar_client().unwrap(),
+            "test-token",
+            url::Url::parse(&format!("{origin}/events")).unwrap(),
+            "me@example.com",
+            "review@example.com",
+        )
+        .await
+        .unwrap()
         .unwrap();
-        let event = invitation_from(events, "me@example.com").unwrap();
+        server.abort();
         assert_eq!(event.calendar_id, "me@example.com");
         assert_eq!(google_event_id(&event.calendar_id, &event.id), Ok("evt123"));
         assert_eq!(event.response_status.as_deref(), Some("needsAction"));
