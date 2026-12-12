@@ -7,6 +7,7 @@
 //! email rendering trust boundary (sanitizing, CSP, remote content) stays in
 //! the app; this crate only decodes and normalizes what arrives.
 
+pub mod body_unsubscribe;
 pub mod filename;
 pub mod html_plain_text;
 pub mod mime;

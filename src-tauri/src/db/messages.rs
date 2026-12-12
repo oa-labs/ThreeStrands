@@ -43,19 +43,60 @@ impl Database {
     /// webview supplies only the stable message ID, never an arbitrary URL.
     pub fn begin_unsubscribe(&self, message_id: &str) -> DbResult<UnsubscribeTarget> {
         self.with_transaction(|transaction| {
-            let (thread_id, metadata_json): (String, Option<String>) = transaction
+            let (thread_id, metadata_json, legacy_html, html_z): (
+                String,
+                Option<String>,
+                String,
+                Option<Vec<u8>>,
+            ) = transaction
                 .query_row(
-                    "SELECT thread_id, unsubscribe_json FROM messages WHERE id = ?1",
+                    "SELECT thread_id, unsubscribe_json, body_html, body_html_z
+                     FROM messages WHERE id = ?1",
                     [message_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?
                 .ok_or(DatabaseError::NotFound("Message"))?;
-            let metadata = metadata_json
-                .ok_or_else(|| DatabaseError::invalid("This message has no unsubscribe option"))
-                .and_then(|value| {
-                    serde_json::from_str::<UnsubscribeMetadata>(&value).map_err(serialization_error)
-                })?;
+            let mut parse_error = None;
+            let metadata = metadata_json.as_deref().and_then(|value| {
+                serde_json::from_str::<UnsubscribeMetadata>(value)
+                    .map_err(|error| {
+                        parse_error = Some(serialization_error(error));
+                    })
+                    .ok()
+            });
+            let usable = metadata.as_ref().is_some_and(|value| {
+                value.mailto_url.is_some() || value.manual_web_url().is_some()
+            });
+            // No usable header option (including mail cached before body
+            // links were stored): scan the body now. The result is not
+            // written back to unsubscribe_json.
+            let metadata = if usable {
+                metadata
+            } else {
+                let body_html = resolve_body(2, legacy_html, html_z)?;
+                crate::body_unsubscribe::body_unsubscribe_url(&body_html).map(|url| {
+                    UnsubscribeMetadata {
+                        one_click_url: None,
+                        mailto_url: None,
+                        web_url: None,
+                        body_url: Some(url),
+                        list_id: metadata.as_ref().and_then(|value| value.list_id.clone()),
+                    }
+                })
+            };
+            let metadata = match metadata {
+                Some(value) => value,
+                None => {
+                    return Err(match parse_error {
+                        Some(error) => error,
+                        None if metadata_json.is_some() => {
+                            DatabaseError::invalid("This message has no usable unsubscribe option")
+                        }
+                        None => DatabaseError::invalid("This message has no unsubscribe option"),
+                    });
+                }
+            };
             let (method, url) = if let Some(url) = metadata.mailto_url.as_deref() {
                 (UnsubscribeMethod::Mailto, url.to_string())
             } else if let Some(url) = metadata.manual_web_url() {

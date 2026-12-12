@@ -517,6 +517,8 @@ export type UnsubscribeMethod = "oneClick" | "mailto" | "web";
 export type UnsubscribeInfo = {
   methods: UnsubscribeMethod[];
   listId: string | null;
+  /** Host of the unsubscribe link found in the message body; set only when that link is the option that would be used. */
+  bodyLinkHost?: string | null;
 };
 
 export type UnsubscribeResult = {

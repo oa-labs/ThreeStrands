@@ -48,6 +48,7 @@ fn legacy_unsubscribe_metadata_only_exposes_manual_options_and_records_attempts(
         one_click_url: Some("https://lists.example/one-click".into()),
         mailto_url: Some("mailto:list@example.com?subject=unsubscribe".into()),
         web_url: Some("https://lists.example/preferences".into()),
+        body_url: None,
         list_id: Some("news.example".into()),
     });
     database
@@ -89,6 +90,68 @@ fn legacy_unsubscribe_metadata_only_exposes_manual_options_and_records_attempts(
         )
         .unwrap();
     assert_eq!(completed, ("opened".into(), None));
+}
+
+#[test]
+fn body_link_fallback_fills_thread_info_and_begins_unsubscribe_without_storing() {
+    let database = database();
+    let mut normalized = message(
+        "body-link-message",
+        "body-link-thread",
+        "2026-01-01T00:00:00Z",
+        "body",
+    );
+    normalized.body_html =
+        r#"<p>Deals</p><a href="https://lists.example.com/preferences">Unsubscribe</a>"#.into();
+    normalized.unsubscribe = None;
+    database
+        .upsert_thread("work@example.com", &[normalized])
+        .unwrap();
+
+    let detail = database
+        .get_thread("work@example.com:body-link-thread")
+        .unwrap();
+    let info = detail.messages[0].unsubscribe.as_ref().unwrap();
+    assert!(matches!(info.methods.as_slice(), [UnsubscribeMethod::Web]));
+    assert_eq!(info.body_link_host.as_deref(), Some("lists.example.com"));
+    // The open-time scan is not written back to unsubscribe_json.
+    let stored: Option<String> = database
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT unsubscribe_json FROM messages WHERE id = 'body-link-message'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, None);
+
+    let target = database.begin_unsubscribe("body-link-message").unwrap();
+    assert!(matches!(target.method, UnsubscribeMethod::Web));
+    assert_eq!(target.url, "https://lists.example.com/preferences");
+}
+
+#[test]
+fn begin_unsubscribe_without_any_option_keeps_the_existing_error() {
+    let database = database();
+    let mut normalized = message(
+        "plain-message",
+        "plain-thread",
+        "2026-01-01T00:00:00Z",
+        "body",
+    );
+    normalized.body_html = "<p>No links here</p>".into();
+    database
+        .upsert_thread("work@example.com", &[normalized])
+        .unwrap();
+    let error = database
+        .begin_unsubscribe("plain-message")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("This message has no unsubscribe option"),
+        "{error}"
+    );
 }
 
 #[test]

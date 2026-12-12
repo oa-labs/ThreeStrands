@@ -243,6 +243,7 @@ fn contact_suggestions_exclude_automated_senders_unless_sent_to_or_pinned() {
         one_click_url: Some("https://example.com/unsubscribe".into()),
         mailto_url: None,
         web_url: None,
+        body_url: None,
         list_id: None,
     });
     database

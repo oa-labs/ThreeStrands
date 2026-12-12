@@ -77,15 +77,23 @@ pub struct UnsubscribeMetadata {
     pub one_click_url: Option<String>,
     pub mailto_url: Option<String>,
     pub web_url: Option<String>,
+    /// Unsubscribe link found in the HTML body. Set only when the headers
+    /// gave no option, so ingestion-time body links count as list mail.
+    #[serde(default)]
+    pub body_url: Option<String>,
     pub list_id: Option<String>,
 }
 
 impl UnsubscribeMetadata {
     pub fn manual_web_url(&self) -> Option<&str> {
-        [self.web_url.as_deref(), self.one_click_url.as_deref()]
-            .into_iter()
-            .flatten()
-            .find(|value| Url::parse(value).is_ok_and(|url| is_https(&url)))
+        [
+            self.web_url.as_deref(),
+            self.one_click_url.as_deref(),
+            self.body_url.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|value| Url::parse(value).is_ok_and(|url| is_https(&url)))
     }
 
     pub fn info(&self) -> crate::types::UnsubscribeInfo {
@@ -96,9 +104,25 @@ impl UnsubscribeMetadata {
         if self.manual_web_url().is_some() {
             methods.push(crate::types::UnsubscribeMethod::Web);
         }
+        // The body link is what would be opened only when nothing ahead of
+        // it in the mailto > header web > body order is usable.
+        let header_web = [self.web_url.as_deref(), self.one_click_url.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|value| Url::parse(value).is_ok_and(|url| is_https(&url)));
+        let body_link_host = if self.mailto_url.is_none() && !header_web {
+            self.body_url
+                .as_deref()
+                .and_then(|value| Url::parse(value).ok())
+                .filter(|url| is_https(url))
+                .and_then(|url| url.host_str().map(str::to_owned))
+        } else {
+            None
+        };
         crate::types::UnsubscribeInfo {
             methods,
             list_id: self.list_id.clone(),
+            body_link_host,
         }
     }
 }
@@ -136,7 +160,6 @@ pub fn normalize(message: &RawMessage) -> Result<NormalizedMessage, String> {
         &mut text,
         &mut decoded_body_bytes,
     )?;
-    let unsubscribe = unsubscribe_metadata(&message.payload);
     let mut attachments = Vec::new();
     collect_attachments(
         &message.payload,
@@ -161,6 +184,22 @@ pub fn normalize(message: &RawMessage) -> Result<NormalizedMessage, String> {
             escape_html_attribute(&attachment.filename),
         ));
     }
+    // No usable List-Unsubscribe header: fall back to an unsubscribe link in
+    // the HTML body, so the message counts as list mail from ingestion.
+    let unsubscribe = unsubscribe_metadata(&message.payload).or_else(|| {
+        crate::body_unsubscribe::body_unsubscribe_url(&body_html).map(|body_url| {
+            UnsubscribeMetadata {
+                one_click_url: None,
+                mailto_url: None,
+                web_url: None,
+                body_url: Some(body_url),
+                list_id: header(&message.payload, "List-ID")
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned),
+            }
+        })
+    });
     // Some messages (newsletters, marketing mail) omit the text/plain alternative
     // entirely, so fall back to deriving plain text from the HTML body.
     // The text/plain alternative is only trusted while it says what the HTML
@@ -753,6 +792,7 @@ fn unsubscribe_metadata(part: &MimePart) -> Option<UnsubscribeMetadata> {
         one_click_url: None,
         mailto_url,
         web_url,
+        body_url: None,
         list_id: header(part, "List-ID")
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -1535,6 +1575,7 @@ mod tests {
             one_click_url: Some("https://list.example/unsubscribe".into()),
             mailto_url: None,
             web_url: None,
+            body_url: None,
             list_id: None,
         };
         assert!(matches!(
@@ -1648,6 +1689,76 @@ mod tests {
             metadata.mailto_url.as_deref(),
             Some("mailto:list@example.com")
         );
+    }
+
+    fn html_message(html: &str, headers: Vec<MimeHeader>) -> RawMessage {
+        let mut payload = part("text/html", html);
+        payload.headers = headers;
+        RawMessage {
+            id: "m".into(),
+            thread_id: "t".into(),
+            label_ids: vec![],
+            snippet: String::new(),
+            internal_date: String::new(),
+            payload,
+        }
+    }
+
+    #[test]
+    fn body_link_is_the_unsubscribe_option_when_no_header_gives_one() {
+        let html = r#"<p>News</p><a href="https://lists.example.com/preferences">Unsubscribe</a>"#;
+        let message = html_message(
+            html,
+            vec![MimeHeader {
+                name: "List-ID".into(),
+                value: "news.example".into(),
+            }],
+        );
+        let metadata = normalize(&message).unwrap().unsubscribe.unwrap();
+        assert_eq!(
+            metadata.body_url.as_deref(),
+            Some("https://lists.example.com/preferences")
+        );
+        assert!(metadata.mailto_url.is_none() && metadata.web_url.is_none());
+        assert_eq!(metadata.list_id.as_deref(), Some("news.example"));
+        let info = metadata.info();
+        assert!(matches!(
+            info.methods.as_slice(),
+            [crate::types::UnsubscribeMethod::Web]
+        ));
+        assert_eq!(info.body_link_host.as_deref(), Some("lists.example.com"));
+        assert_eq!(
+            metadata.manual_web_url(),
+            Some("https://lists.example.com/preferences")
+        );
+    }
+
+    #[test]
+    fn header_option_wins_over_a_body_link() {
+        let html = r#"<a href="https://lists.example.com/body">Unsubscribe</a>"#;
+        let message = html_message(
+            html,
+            vec![MimeHeader {
+                name: "List-Unsubscribe".into(),
+                value: "<https://list.example/one>, <mailto:list@example.com>".into(),
+            }],
+        );
+        let metadata = normalize(&message).unwrap().unsubscribe.unwrap();
+        assert!(metadata.body_url.is_none());
+        assert_eq!(
+            metadata.web_url.as_deref(),
+            Some("https://list.example/one")
+        );
+        assert_eq!(metadata.info().body_link_host, None);
+    }
+
+    #[test]
+    fn metadata_stored_before_body_url_still_deserializes() {
+        let metadata: UnsubscribeMetadata = serde_json::from_str(
+            r#"{"oneClickUrl":null,"mailtoUrl":null,"webUrl":"https://list.example/one","listId":"news.example"}"#,
+        )
+        .unwrap();
+        assert_eq!(metadata.body_url, None);
     }
 
     #[test]

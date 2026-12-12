@@ -31,6 +31,7 @@ fn sender_history_counts_automated_mail_the_contact_index_leaves_out() {
         one_click_url: None,
         mailto_url: Some("mailto:leave@launch.example".into()),
         web_url: None,
+        body_url: None,
         list_id: None,
     });
     database.upsert_thread(ACCOUNT, &[newest]).unwrap();

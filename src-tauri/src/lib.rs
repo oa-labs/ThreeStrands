@@ -60,7 +60,7 @@ mod transport_validation;
 mod tray;
 // Mail parsing and text handling live in their own crates; these keep `crate::mime::…` and the
 // other module paths the app already uses.
-use threestrands_mail_mime::{html_plain_text, mime, sender_trust};
+use threestrands_mail_mime::{body_unsubscribe, html_plain_text, mime, sender_trust};
 use threestrands_mail_text::{quoted_history, search_query};
 mod net_safety;
 mod note_additions;

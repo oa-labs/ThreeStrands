@@ -29,11 +29,17 @@ export function UnsubscribeConfirm({
           {message.unsubscribe?.listId ? <span className="unsubscribe-list">{message.unsubscribe.listId}</span> : null}
         </p>
         <p className="unsubscribe-explanation">
-          {method === "oneClick"
-            ? "ThreeStrands will send the sender's one-click request without opening a web page."
-            : method === "mailto"
-              ? "ThreeStrands will start a new email addressed to the sender's unsubscribe address. You will still need to send it."
-              : "ThreeStrands will open the sender's unsubscribe page in your default browser."}
+          {message.unsubscribe?.bodyLinkHost
+            ? <>
+                This message has no unsubscribe header. ThreeStrands found an unsubscribe link in
+                the message, and it will open <strong>{message.unsubscribe.bodyLinkHost}</strong> in
+                your default browser.
+              </>
+            : method === "oneClick"
+              ? "ThreeStrands will send the sender's one-click request without opening a web page."
+              : method === "mailto"
+                ? "ThreeStrands will start a new email addressed to the sender's unsubscribe address. You will still need to send it."
+                : "ThreeStrands will open the sender's unsubscribe page in your default browser."}
         </p>
         <div className="unsubscribe-actions">
           <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
