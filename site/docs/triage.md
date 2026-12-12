@@ -2,7 +2,7 @@
 title: Reading and Triage
 nav: Reading and Triage
 summary: Work through your inbox from the keyboard — archive what's done, label and filter the rest, and split high-volume mail into its own tabs.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## The Triage Loop {#the-triage-loop}
@@ -102,13 +102,15 @@ An empty inbox shows **Inbox zero** and when that account was last checked, or w
 
 ## Newsletter Controls {#newsletter-controls}
 
-Newsletters and bulk mail show the sender’s **Recent emails** beside the message. Use **Unsubscribe**, **Archive N in Inbox**, **Mute…**, or **New Split…** below the list. Archive clears that sender’s existing inbox conversations, with **Undo**. Mute marks new mail read and archives it as it arrives; it can also archive existing inbox mail. Manage or unmute senders in **Settings → Muted Senders**. Muted senders are shared through encrypted sync when enabled; update all your devices to use them.
+Newsletters and bulk mail show the sender’s **Recent emails** beside the message. Open the **Sender actions** menu (**⋯**) in its heading to **Archive N conversations in Inbox**, **Mute…** or **Unmute**, create a **New Split…**, or **Unsubscribe**. The section notes when the sender is already **Muted** or **Sorted into** a split, and **Show more emails** sits on its own row below the list. Archive clears that sender’s existing inbox conversations, with **Undo**. Mute marks new mail read and archives it as it arrives; it can also archive existing inbox mail. Manage or unmute senders in **Settings → Muted Senders**. Muted senders are shared through encrypted sync when enabled; update all your devices to use them.
 
 <ts-shot scene="newsletter" alt="A newsletter with its sender’s recent emails and unsubscribe, archive, mute, and split controls."></ts-shot>
 
 ## Unsubscribe {#unsubscribe}
 
-When a message supports it, press <kbd>⌘/Ctrl + u</kbd> or use the reader's unsubscribe button. ThreeStrands asks before it sends a one-click request, opens an unsubscribe email, or opens the sender's page.
+Press <kbd>⌘/Ctrl + u</kbd> or use the reader's unsubscribe button. ThreeStrands asks before it sends a one-click request, starts an unsubscribe email, or opens the sender's page. It sends a one-click request only when the message's unsubscribe headers are verified; otherwise it opens the web link or starts an email for you to send.
+
+If a message has no unsubscribe header, ThreeStrands looks for an unsubscribe link in the message itself and names the website it will open before you confirm.
 
 ## Trust and Attachment Warnings {#trust-and-attachment-warnings}
 

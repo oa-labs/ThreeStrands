@@ -73,6 +73,7 @@ You can cancel running AI work from its feature panel or **Request Controls**. C
 | Draft Reply | Your instruction, reply context, and sending account Writing Profile | Review and send the draft yourself |
 | Draft Review | Subject, authored text, goal, and account Writing Profile | What was sent shows the payload; apply revisions yourself |
 | Find Times with AI | Conversation and draft to interpret the requested meeting range | Calendar availability is computed locally; calendar contents are not sent |
+| Verify commitments with AI | Opt-in; for each possible promise in your recent sent mail, its subject, the sentence, and up to 800 characters of what you wrote, checked once | Turn it on or off under **Settings & Models**; promises are still found on your computer without it |
 | Enhance With AI | Requested contact enrichment from correspondence | Accept suggested profile changes yourself |
 | Suggest Formatting with AI | On request from **Cleanup formatting** in Notes; the open note’s text | Preview suggested headings and bullets before applying. **Exclude from AI** keeps a note local. |
 | Meeting Preparation | On request (**Prepare Agenda…**); checked invitation, notes, conversations, promises, commitments, and file metadata | Review and uncheck sources before **Generate Agenda**; **Exclude from AI** blocks private notes |

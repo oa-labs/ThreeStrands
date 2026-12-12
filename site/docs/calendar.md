@@ -2,7 +2,7 @@
 title: Calendar
 nav: Calendar
 summary: Connect Google Calendar to see your day beside your mail, plan the week, create events, take meeting notes, answer invitations, and share free times.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 ## Connect Google Calendar {#connect-google-calendar}
@@ -28,23 +28,28 @@ Google Calendar is the only calendar provider today. CalDAV is not yet supported
 
 <ts-shot scene="today-schedule" alt="The day's schedule beside the inbox, with free time marked against working hours."></ts-shot>
 
-Press <kbd>t</kbd> to switch the column on the right of your mail between the conversation's details and the day's schedule, and <kbd>-</kbd> or <kbd>=</kbd> to move between days. ThreeStrands remembers which one you chose, even after you visit another view or restart the app. Set your available hours in **Settings → Availability → Profiles**, and your timezone and **Drive Time Buffer** under **Shared Settings** on the same page. A day can have several blocks, such as 9:00–12:00 and 13:00–17:00; suggestions leave the lunch gap free. **Drive Time Buffer** reserves time before and after timed events with a location when suggesting times or checking conflicts.
+Press <kbd>t</kbd> to switch the column on the right of your mail between the conversation's details and the day's schedule, and <kbd>-</kbd> or <kbd>=</kbd> to move between days. ThreeStrands remembers which one you chose, even after you visit another view or restart the app. Set your available hours in **Settings → Availability → Profiles**, and your timezone and **Drive Time Buffer** under **Shared Settings** on the same page. A day can have several blocks, such as 9:00–12:00 and 13:00–17:00; suggestions leave the lunch gap free. Click or drag on the day in the schedule to add an event at that time, as in **Calendar**. Overlapping meetings sit side by side. **Drive Time Buffer** reserves time before and after timed events with a location when suggesting times or checking conflicts.
 
 ## Find Times Beside a Conversation {#find-times-beside-a-conversation}
 
 Find Times works without AI, using your calendar and working hours. Connect a calendar first and set your timezone and available hours in **Settings → Availability → Profiles**.
 
-1. Open a conversation or a reply draft.
-2. Click **Find Times** at the top of its side panel, beside **Get Brief**. It appears when the conversation has a meeting to arrange, offered times, or a task to schedule, and whenever you're writing a reply.
-3. Check the box beside each time you want to offer. Click the time itself to see that day below it: the meetings just before and after, where they are, and how much free time is between them. **Show Full Day** lists the rest of the day.
-4. While reading, click **Draft Reply With N Times** (matching the number of checked options) to start a reply. While composing, use **Insert N Times**.
-5. Review the wording and recipients before sending.
+Each conversation has one **Availability** section in its side panel. Meeting suggestions, Thread Chat answers about when you're free, times an email offers, and an invitation's **Suggest a different time** all show their times there. Your adjustments stay when you switch to another conversation and back, or when a new message arrives.
 
-Once the reply is sent, ThreeStrands holds the times it offered for seven days. Holds stay in ThreeStrands, and on your other devices when sync is on; they are never added to your calendar. When you find times in another conversation, a held time shows **Offered to** and who you offered it to, and other times are suggested first; you can still check it and offer it again. The conversation you offered the times in shows **Holding N times for …** with **Release**, and its ⋯ menu releases one time at a time. Adding the meeting to your calendar from the conversation releases its held times. If another meeting now overlaps a held time, the card says so and offers to release it.
+1. Open a conversation or a reply draft.
+2. Click **Find Times** in the side panel. It appears when the conversation has a meeting to arrange, offered times, or a task to schedule, and whenever you're writing a reply.
+3. Choose **Flexible Windows** to offer stretches of free time, such as “Tuesday 1pm to 4pm”, or **Specific Times** to offer exact start times someone can say yes to. ThreeStrands remembers your choice. Windows start on the quarter hour; a window only as long as the meeting reads as a plain time, such as 12pm to 1pm. Lunch and other in-person meetings use simple local times, such as 11:30am to 2pm.
+4. Check the box beside each time or window you want to offer. Click the time itself to see that day below it: the meetings just before and after, where they are, and how much free time is between them. **Show Full Day** lists the rest of the day.
+5. While reading, click **Draft Reply With N Times** or **Draft Reply With N Windows** (matching the number of checked options) to start a reply. While composing, use **Insert N Times** or **Insert N Windows**. Windows can be shared only after every selected calendar has been checked.
+6. Review the wording and recipients before sending.
+
+Find Times leaves at least an hour of notice by default; change **Minimum Notice** under **Shared Settings** in **Settings → Availability → Profiles**.
+
+Once the reply is sent, ThreeStrands holds the times and windows it offered for seven days. Holds stay in ThreeStrands, and on your other devices when sync is on; they are never added to your calendar. When you find times in another conversation, a held time shows **Offered to** and who you offered it to, and other times are suggested first; you can still check it and offer it again. The conversation you offered the times in shows **Holding N times for …** with **Release**, and its ⋯ menu releases one time at a time. Adding the meeting to your calendar from the conversation releases its held times. If another meeting now overlaps a held time, the card says so and offers to release it.
 
 ### Adjust Dates and Times {#adjust-dates-and-times}
 
-Choose **Mornings** or **Afternoons** to narrow the slots, **Later** for the following week, or **Show N More** for additional times (including later days) from the same search. When the email names days, such as "Tuesday or Thursday", only those days are offered; **Show All Days** shows the rest. With an AI provider and **Writing** enabled under **Show AI In**, Find Times reads the conversation and draft to understand requests such as “next week.” Type “Thursday or Friday afternoon” and click **Adjust** to change the search.
+Choose **Mornings** or **Afternoons** to narrow the slots, **Later** for the following week, or **Show N More** for additional times (including later days) from the same search. When the email names days, such as "Tuesday or Thursday", only those days are offered; **Show All Days** shows the rest. With an AI provider and **Writing** enabled under **Show AI In**, Find Times reads the conversation and draft to understand requests such as “next week.” Type “Thursday or Friday afternoon” or “first two weeks of January” and click **Adjust** to change the search, without starting a reply.
 
 If a brief already suggested a meeting, Find Times starts with those dates. If the conversation or your draft changes after the search, for example you type "Friday works best," a **Re-read** link appears after the explanation above the times. It reads them again and starts a new search. Meeting suggestions and **Ask About This Conversation** answers offer the same calendar choices. Your calendar is not sent to the AI provider.
 
@@ -145,7 +150,9 @@ Open the booked event to see its task under **Task**, and tick it off there when
 
 ## Answer Invitations {#answer-invitations}
 
-When you read an invitation email, its card in the side panel offers **Accept**, **Maybe**, and **Decline**, with your current answer selected, plus **Suggest a different time**, which prepares a reply with other times for you to review. Unanswered invitations say **Not responded.**, and the card links the meeting and expands to show the event details.
+When you read an invitation email, its card in the side panel offers **Accept**, **Maybe**, and **Decline**, with your current answer selected, plus **Suggest a different time**, which prepares a reply with other times for you to review. Unanswered invitations say **Not responded.**, and the card links the meeting and expands to show the event details. If Google Calendar doesn't return a matching invitation, for example one it hides until you respond, click **Check Again**.
+
+When an invitation looks like an event you already added, the **That day** section beside it marks the event **Same meeting?**. Click **Same Meeting** to stop showing it as a conflict, or **Different Meeting** to keep it visible. **Undo** reverses the choice.
 
 In **Calendar**, open an event and choose **Going**, **Maybe**, or **Not going** under **Going?**, or click **That day** (or press <kbd>t</kbd>) in event details to jump the grid to the event's date.
 

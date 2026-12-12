@@ -2,7 +2,7 @@
 title: ThreeStrands for Android
 nav: Android
 summary: Capture Daily Notes, Notes, and Tasks offline on Android, and keep them in step with desktop through an encrypted HTTPS S3 connector.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## What Android Includes {#what-android-includes}
@@ -13,6 +13,15 @@ ThreeStrands for Android (ARM64, Android 9 / API 28 and later) is a companion ap
 - Insert square **Checklist** items (note-local) or round **Task** items (which also appear in **Tasks**, where tapping one opens its note).
 - Work and search completely offline with saved drafts, undo after completing a task or moving a note to Trash, and side-by-side version comparison when a note changes on two devices before syncing.
 - Note attachment references appear in note text; use desktop to open attachment files. Mail, Calendar, Contacts, AI features, and Meeting Recording are desktop-only.
+
+## Add the Task Widget {#task-widget}
+
+Keep your open tasks on the home screen with the ThreeStrands task list widget:
+
+1. Long-press an empty spot on your home screen, choose **Widgets**, find **ThreeStrands**, and add the task list.
+2. In the widget setup, choose its view (**All**, **Today**, or **Overdue**), a light, dark, or automatic appearance, compact density, font size, and opacity, and whether to show completed tasks and the toolbar icon.
+
+On the widget, tap a task to open it, or tap its circle to complete a standalone task. Tap the down arrow to switch views, **+** to add a task, and the app icon or footer to open ThreeStrands.
 
 ## Pair With Desktop Over HTTPS S3 {#pair-with-desktop}
 

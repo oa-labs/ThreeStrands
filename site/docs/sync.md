@@ -2,14 +2,16 @@
 title: Sync Across Computers
 nav: Sync Across Computers
 summary: Set up encrypted sync, pair another computer or Android phone, and understand what stays local.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Before You Start {#before-you-start}
 
 Replicated Sync shares application data through storage you choose. It does not sign in to mail accounts for you, copy your mailbox, or make another computer take over scheduled delivery. For a one-time settings move, use [Settings Transfer](settings-and-sync.html).
 
-Use the same current app version on your computers. Choose a shared folder for the simplest setup if you already use a folder-sync service. S3-compatible storage and IPFS need a service or node you can configure and reach.
+Use the same current app version on your computers. Choose a shared folder for the simplest setup if you already use a folder-sync service. S3-compatible storage (such as Amazon S3, Backblaze B2, or Akamai Cloud Object Storage) and IPFS need a service or node you can configure and reach.
+
+Everything is encrypted on your computer before it reaches your storage. The keys that protect it use a hybrid post-quantum method, so data kept with your storage provider stays protected against future quantum computers.
 
 ## Set Up the First Computer {#set-up-the-first-computer}
 
@@ -23,13 +25,13 @@ Use the same current app version on your computers. Choose a shared folder for t
 
 Install ThreeStrands on the new computer, open **Settings → Replicated Sync**, turn on **Enable replicated sync**, and choose one of three ways to join:
 
-- **Join with a code from another device (fastest):** On an existing synced computer, open **Devices → Add a device**, pick which connectors and credentials to include, and click **Create join code**. Join codes are single-use, masked by default (**Show** / **Hide**), and grant access to your full sync history (and any included storage credentials, which do not expire when the code expires); cancel an unused code under **Join Codes → Cancel…** to rotate keys. On the new computer, paste the code under **Join with a code from another device** (no need to add the connector first; for a shared folder just pick that computer's copy of the folder, and for S3/IPFS enter credentials only if omitted), then click **Join sync group**. The inviting computer admits the new device automatically on its next sync (no fingerprint check), and other devices show a notice with **Not you? Revoke…**.
+- **Join with a code from another device (fastest):** On an existing synced computer, open **Devices → Add a device**, pick which connectors and credentials to include, and click **Create join code**. Join codes are single-use, masked by default (**Show** / **Hide**), and grant access to your full sync history (and any included storage credentials, which do not expire when the code expires); cancel an unused code under **Join Codes → Cancel…** to rotate keys. On the new computer, paste the code under **Join with a code from another device** (no need to add the connector first; for a shared folder just pick that computer's copy of the folder, and for S3/IPFS enter credentials only if omitted), then click **Join sync group**. If the code expires before the inviting computer finishes adding the new one, **Settings → Replicated Sync** says so; open **Advanced → Leave this sync group…** and join again with a new code, the recovery phrase, or device approval. An interrupted join leaves no partial connector settings behind. The inviting computer admits the new device automatically on its next sync (no fingerprint check), and other devices show a notice with **Not you? Revoke…**.
 - **Ask another device to approve this one:** Add the same connector on the new computer first, then click **Ask another device to approve this one**. On an existing computer under **Devices waiting to join**, click **Review…**, compare the fingerprint codes on both screens, and click **Codes match — approve**; then click **Check for approval** and **Confirm — fingerprints match** on the new computer.
 - **Join with the recovery phrase:** Add the same connector on the new computer first, then enter your 24-word recovery phrase and click **Join with recovery phrase**.
 
 After joining, check the sync status, then use **Settings → Mail Accounts → On Your Other Devices → Set Up Here** for accounts you want connected. Sign in separately to mail and calendar providers.
 
-> **Updating from an older sync protocol:** To harden recovery-phrase joins, updating to the current sync format automatically leaves any earlier group while keeping your local data and connectors intact. Update every device first, create a new sync group on one computer (save the new 24-word recovery phrase), delete legacy group files via **Delete files and disconnect** if the connector still holds an older group, and join from your other devices.
+> **Updating from an older sync format:** Updates that change the sync format, such as the move to post-quantum key protection, automatically leave the earlier group on each device while keeping your local data and connectors intact. Update every device first, create a new sync group on one computer (save the new 24-word recovery phrase), delete legacy group files via **Delete files and disconnect** if the connector still holds an older group, and join from your other devices.
 
 If tasks, notes, or contacts do not arrive, check [sync troubleshooting](troubleshooting.html#sync-is-not-reaching-another-computer) before creating another group.
 
@@ -57,7 +59,7 @@ Snooze schedules share account, conversation, and message references and the ret
 
 Use the device controls in **Settings → Replicated Sync** to revoke a device you no longer want participating, or leave the group from this computer. Revocation does not erase copies a device already received. Leaving a group does not delete mail at your provider.
 
-Deleting connector files does not erase copies on other devices, other connectors, or storage-provider version history. A shared sync folder is not a complete backup of your computer.
+When you disconnect a connector, **Delete sync files and disconnect** (**Delete remote files and disconnect** for S3) asks for a separate confirmation before deleting anything, and the connector's card shows progress until it finishes. Deleting connector files does not erase copies on other devices, other connectors, or storage-provider version history. A shared sync folder is not a complete backup of your computer.
 
 ## Recover Access {#recover-access}
 

@@ -2,7 +2,7 @@
 title: Plan Your Day with Today
 nav: Today
 summary: Plan from an inbox of tasks, emails, contacts, commitments, and meetings beside the day's agenda or daily note, and prepare for meetings alongside their notes.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Open Today {#open-today}
@@ -76,3 +76,5 @@ Email and ordinary task candidates follow the selected mail account. The agenda 
 ## You Said You Would {#you-said-you-would}
 
 In the **Emails** and **Commitments** filters, **You Said You Would** finds promises in your own sent mail from the last two weeks, such as “I'll send the report over,” when you have not written to that person since. Click one to open its conversation, turn it into a task, add it to your plan, or dismiss it. Detection runs on your computer without AI. Review the suggestion; it may not know you already finished the work elsewhere.
+
+To catch promises phrased in more ways and filter out remarks that aren't really commitments, turn on **Verify commitments with AI** under **Settings → AI Features → Settings & Models**. Your [fast model](ai.html) then checks each possible commitment once before it appears.

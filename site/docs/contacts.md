@@ -2,7 +2,7 @@
 title: Contacts
 nav: Contacts
 summary: Keep profiles, groups, and Keep in Touch reminders for the people you write to, and bring your address book in or out with CSV or vCard.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## The Address Book {#the-address-book}
@@ -11,7 +11,9 @@ Press <kbd>5</kbd> for Contacts. ThreeStrands builds a record of who you corresp
 
 <ts-shot scene="contacts" alt="A contact profile with addresses, notes, correspondence history, and shared files."></ts-shot>
 
-Click **New Contact** to add someone. A profile can hold several email addresses, phone numbers, a role and company, location, birthday, links, notes (**About**), and a photo. Click the heart to make someone a favorite; favorites appear first. You can search contacts by name, email address, company, or phone digits, click a phone number card to copy or dial it, and convert between saved contacts and auto-discovered correspondence records cleanly.
+Click **New Contact** to add someone in a short dialog. A profile can hold several email addresses, phone numbers, a role and company, location, birthday, links, notes (**About**), and a photo. Click the heart to make someone a favorite; favorites appear first. You can search contacts by name, email address, company, or phone digits, click a phone number card to copy or dial it, and convert between saved contacts and auto-discovered correspondence records cleanly.
+
+A profile reads as plain text until you edit it, so typing a shortcut while browsing can't change it. Press <kbd>Enter</kbd>, click a field, or click the **Edit Contact** button to start editing. Press <kbd>⌘/Ctrl + Enter</kbd> or click **Save Contact** to save, and <kbd>Escape</kbd> to stop editing. If you switch to another contact with unsaved changes, ThreeStrands asks whether to **Discard** them or **Keep Editing**. If you leave Contacts, your edit waits for you to come back. **New Contact** and **New Group** are unavailable until you save or discard the edit.
 
 On a contact profile, **Enhance With AI** (when AI is enabled) can summarize recent mail with that person into contact details and notes. In a conversation's side panel, **Upcoming meetings** shows scheduled events with the people on the thread alongside recent emails and shared files.
 
@@ -33,7 +35,7 @@ Use **Refresh now** to update immediately; automatic refresh runs every two minu
 
 ## Groups {#groups}
 
-Click **New Group** to create one, then **Add Members**. **Email Group** starts a new message to everyone in the group. Typing a group's name in To or Cc also offers the whole group, which expands into individual recipients.
+Click **New Group** to name a group in a short dialog, then **Add Members**. Use **Rename…** on a group to change its name. **Email Group** starts a new message to everyone in the group. Typing a group's name in To or Cc also offers the whole group, which expands into individual recipients.
 
 When you choose **Add Members**, existing members and your pending selections
 help prioritize people you often email together. Recommendations use cached

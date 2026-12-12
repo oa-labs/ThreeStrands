@@ -2,7 +2,7 @@
 title: Meeting Recording (macOS)
 nav: Meeting Recording
 summary: Record meetings on your Mac, transcribe them on the device or in the cloud, and save their decisions and actions to your notes.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 ## Requirements and Setup {#requirements-and-setup}
@@ -40,9 +40,10 @@ The text beside the ThreeStrands icon shows what's next:
 | “Design Review · in 12m” or “18m left” | A meeting starts within two hours, or is under way. |
 | A dot on the icon | ThreeStrands is offering to record a meeting or call. |
 | “12:34” or “Paused · 12:34” | A recording is running or paused. |
+| “12:34 · Next: Design Review in 14m” | A recording is running and another meeting starts within 15 minutes. |
 | “12:34 · Stop?” | The meeting seems to be over (see [Offers to Record and Stop](#offers)). |
 
-The menu lists today's remaining meetings, or tomorrow's first when today is free. Click one to join its call, or to open it in ThreeStrands when it has no call link. Below them are the recording controls, transcription progress, and **Review “…”** for each recording that's ready to review.
+The menu lists today's remaining meetings, or tomorrow's first when today is free. Click one to join its call, or to open it in ThreeStrands when it has no call link. When nothing is recording, a meeting with a call link that is under way or starts within 10 minutes also offers **Join & Record “…”**, which starts recording and then opens the call. Below them are the recording controls, transcription progress, and **Review “…”** for each recording that's ready to review.
 
 To show less, turn off **Show Upcoming Meetings in Menu Bar** or set **Menu Bar Countdown** to **Time only** or **Icon only** under **Recording & Menu Bar**.
 
@@ -50,7 +51,8 @@ To show less, turn off **Show Upcoming Meetings in Menu Bar** or set **Menu Bar 
 
 With **Offer to Record Meetings** on (the default), ThreeStrands suggests when to start and stop. It never starts or stops a recording for you.
 
-- **A meeting begins:** a **Meeting started** notification offers **Record** or **Dismiss** during the first 5 minutes of a meeting that has attendees or a call link.
+- **A meeting is about to start:** for a meeting with a call link, a **Meeting starting** notification arrives a minute before it begins and offers **Join & Record**, **Record**, or **Dismiss**. **Join & Record** starts recording and opens the call in one step.
+- **A meeting begins:** for a meeting with attendees but no call link, a **Meeting started** notification offers **Record** or **Dismiss** during its first 5 minutes.
 - **A call starts:** when a conferencing app such as Zoom, Teams, Slack, or FaceTime uses your microphone and nothing is on your calendar, a **Call detected** notification offers to record it. A browser counts only while a scheduled meeting is under way or about to start.
 - **A meeting seems over:** when the call ends, or the meeting runs past its scheduled end, and the audio goes quiet, **Still recording “…”?** offers **Stop Recording** or **Keep Recording**. After **Keep Recording**, it asks again in 10 minutes if it's still quiet.
 
@@ -65,6 +67,8 @@ ThreeStrands transcribes each recording on your Mac, by default while the meetin
 - **Transcribe During Meetings:** turn it off to keep your Mac's memory and processor free during meetings; transcription then starts when you stop.
 - **Custom Vocabulary:** add up to 100 names, acronyms, and product terms so they're spelled correctly. **Suggest from Sent Mail** offers terms that recur in your sent mail for you to pick from.
 
+Recordings waiting to be transcribed show why, such as **Waiting for available memory**, **Waiting for a transcription model**, or **Waiting for the current recording to stop**. Click **Transcribe Now** beside a waiting recording in a meeting's **Recording** section, or choose **Transcribe Now · “…”** in the menu bar menu, to move it to the front of the queue.
+
 **Cloud Transcription** is off by default. When you turn it on, you can transcribe with OpenRouter, OpenAI, Fireworks, or a custom endpoint from **Settings → AI → Providers**. It sends the microphone and system audio tracks and your Custom Vocabulary to that provider, and counts toward your daily AI budget. **Diarize Remote Speakers** labels the different voices on the other end of the call. Leave **Use Cloud by Default** off to keep transcribing on your Mac, and use **Re-transcribe with Cloud** in a recording's transcript for the calls you choose.
 
 ## Review a Recording {#review-a-recording}
@@ -78,7 +82,7 @@ You can also choose **Review “…”** in the menu bar menu, or run **Review L
 
 In the review, **Summarize** uses your [AI provider](ai.html) to draft a summary and suggested decisions, actions, and open questions from the transcript. Each suggestion shows the transcript lines it came from; edit or remove any before saving. Check **Include My Notes** to send your notes about the meeting too. Check **Attach Transcript** to add the whole transcript to the note as a file, choose a note under **Save To**, and click **Save Follow-through**. For a recording you started without a calendar event, pick one of today's meetings, or save it to a new meeting note or your daily note.
 
-To have a summary waiting when you open the review, turn on **Summarize with AI** under **Settings → Meeting Recording → Summaries**; these automatic summaries never include your notes. **Summary Instructions** there change what summaries emphasize, starting from presets such as **Executive Brief** and **1:1 & Coaching**.
+To have a summary waiting when you open the review, turn on **Summarize with AI** under **Settings → Meeting Recording → Summaries**; these automatic summaries never include your notes. If you open the review while one is still running, it shows **Summarizing…** and fills in the summary, decisions, and actions when it finishes, unless you've already started writing your own. **Summary Instructions** there change what summaries emphasize, starting from presets such as **Executive Brief** and **1:1 & Coaching**.
 
 ## Storage, Retention, and Deletion {#storage-retention-and-deletion}
 
