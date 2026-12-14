@@ -52,12 +52,10 @@ test("confirms and forgets a legitimate new email from the sender warning", asyn
   const banner = fixture.getByRole("note", { name: "Be careful" });
   const confirm = banner.getByRole("button", { name: "Confirm This Email" });
   await expect(confirm).toBeVisible();
-  // Both centers come from one layout snapshot, polled until they settle
-  // together. The buttons are fixed-height and centered in the same flex
-  // line, so their centers coincide in every frame; two separate
-  // boundingBox() calls instead straddled the ~1px shift of the whole
-  // banner while the page settled around the fixture, failing about
-  // half the runs. A persistent offset still fails at the same precision.
+  // Both centers come from one layout snapshot. The buttons are fixed-height
+  // and centered in the same flex line, so they share a center in every
+  // frame; two separate boundingBox() calls instead straddled a ~1px shift of
+  // the whole banner while the page settled around the fixture.
   const centerGap = () => banner.evaluate((bannerEl) => {
     const center = (label: string) => {
       const button = [...bannerEl.querySelectorAll("button")].find((candidate) => candidate.textContent?.includes(label));
@@ -67,7 +65,7 @@ test("confirms and forgets a legitimate new email from the sender warning", asyn
     };
     return center("Confirm This Email") - center("Mark Spam");
   });
-  await expect.poll(centerGap, { timeout: 10_000 }).toBeCloseTo(0, 2);
+  expect(await centerGap()).toBeCloseTo(0, 2);
 
   await confirm.click();
   await expect(banner).toHaveCount(0);
