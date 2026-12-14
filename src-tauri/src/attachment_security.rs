@@ -87,7 +87,6 @@ const DANGEROUS_EXTENSIONS: &[&str] = &[
 /// are served as `application/octet-stream` with
 /// `Content-Disposition: attachment`, so they never render on the storage
 /// host. Mirrors the frontend's webPage set in `attachmentRisk.ts`.
-#[allow(dead_code)]
 const SHARE_ALLOWED_EXTENSIONS: &[&str] = &["htm", "html", "mht", "mhtml", "svg", "xhtml"];
 
 const MACRO_EXTENSIONS: &[&str] = &[
@@ -131,7 +130,6 @@ impl DetectedKind {
 /// serves as downloads) and any file whose contents are a program or
 /// script, whatever its name. Office-macro files, ZIP archives, and HTML
 /// or SVG pages are allowed.
-#[allow(dead_code)]
 pub(crate) fn share_block_reason(filename: &str, bytes: &[u8]) -> Option<String> {
     let normalized_filename = normalize_filename(filename);
     let extension = Path::new(&normalized_filename)

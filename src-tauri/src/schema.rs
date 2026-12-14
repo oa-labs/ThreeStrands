@@ -98,6 +98,7 @@ const MIGRATIONS: &[Migration] = &[
     (149, to_v149),
     (150, to_v150),
     (151, to_v151),
+    (152, to_v152),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1643,6 +1644,57 @@ fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
     crate::db::notes::rebuild_search_index(tx).map_err(error)
 }
 
+/// Device-local share links for mail attachments (docs/attachment-share-links-design.md):
+/// one uploaded copy per row, its subject file named only in the object's
+/// signed download headers. The row records the latest expiry of any link
+/// issued for the copy; cleanup deletes the object once that passes and
+/// rows are purged 30 days after deletion. `note_attachment` sources are
+/// reserved for later; only mail attachments share today. The privacy
+/// table holds the last privacy-check result for one destination +
+/// credential pair so sharing does not recheck on every link. Neither
+/// table replicates or transfers with settings.
+fn to_v152(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS shared_attachment_links (
+             id TEXT PRIMARY KEY,
+             object_key TEXT NOT NULL,
+             filename TEXT NOT NULL,
+             size INTEGER NOT NULL,
+             source_kind TEXT NOT NULL CHECK(source_kind IN ('mail_attachment', 'note_attachment')),
+             source_message_id TEXT,
+             source_attachment_id TEXT,
+             source_note_attachment_id TEXT,
+             created_at TEXT NOT NULL,
+             expires_at TEXT NOT NULL,
+             deleted_at TEXT,
+             CHECK(
+                 (source_kind = 'mail_attachment'
+                  AND source_message_id IS NOT NULL
+                  AND source_attachment_id IS NOT NULL)
+                 OR (source_kind = 'note_attachment'
+                  AND source_note_attachment_id IS NOT NULL)
+             )
+         );
+         CREATE INDEX IF NOT EXISTS shared_attachment_links_by_source
+             ON shared_attachment_links(source_kind, source_message_id, source_attachment_id)
+             WHERE deleted_at IS NULL;
+         CREATE INDEX IF NOT EXISTS shared_attachment_links_by_expiry
+             ON shared_attachment_links(expires_at) WHERE deleted_at IS NULL;
+         CREATE INDEX IF NOT EXISTS shared_attachment_links_by_deleted
+             ON shared_attachment_links(deleted_at) WHERE deleted_at IS NOT NULL;
+         CREATE TABLE IF NOT EXISTS attachment_sharing_privacy (
+             id INTEGER PRIMARY KEY CHECK(id = 1),
+             destination_json TEXT NOT NULL,
+             credential_id TEXT NOT NULL,
+             credential_fingerprint TEXT NOT NULL,
+             state TEXT NOT NULL CHECK(state IN ('ready', 'failed')),
+             message TEXT,
+             checked_at TEXT NOT NULL
+         );",
+    )
+    .map_err(error)
+}
+
 fn to_v151(tx: &rusqlite::Transaction) -> Result<(), String> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS sender_message_confirmations (
@@ -3171,6 +3223,11 @@ mod tests {
         "table:note_publishing_destination",
         "table:sender_message_confirmations",
         "index:sender_message_confirmations_by_message",
+        "table:shared_attachment_links",
+        "index:shared_attachment_links_by_source",
+        "index:shared_attachment_links_by_expiry",
+        "index:shared_attachment_links_by_deleted",
+        "table:attachment_sharing_privacy",
     ];
 
     #[test]

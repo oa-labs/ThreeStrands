@@ -83,6 +83,7 @@ pub(crate) mod sender_feedback;
 pub(crate) mod sender_rules;
 mod server_drafts;
 mod settings_transfer;
+pub(crate) mod shared_links;
 mod signatures;
 mod snippets;
 pub(crate) mod snoozes;

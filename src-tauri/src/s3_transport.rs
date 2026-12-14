@@ -80,19 +80,13 @@ const MAX_CORPUS_LIST_KEYS: usize = 256 * 1024;
 /// 8 MiB. 25 MiB covers the largest mail attachment the parser keeps
 /// and the largest note attachment; anything bigger would need
 /// multipart upload.
-#[allow(dead_code)]
 pub(crate) const MAX_SHARED_OBJECT_BYTES: u64 = 25 * 1024 * 1024;
 /// Longest expiry SigV4 presigning allows: seven days.
-#[allow(dead_code)]
 pub(crate) const MAX_PRESIGN_EXPIRY_SECONDS: u64 = 604_800;
-#[allow(dead_code)]
 const SHARE_CACHE_CONTROL: &str = "private, no-store";
-#[allow(dead_code)]
 const PRIVACY_CHECK_FILENAME: &str = "threestrands-privacy-check.txt";
-#[allow(dead_code)]
 const PRIVACY_CHECK_EXPIRY_SECONDS: u64 = 300;
-#[allow(dead_code)]
-const SESSION_TOKEN_SHARE_MESSAGE: &str =
+pub(crate) const SESSION_TOKEN_SHARE_MESSAGE: &str =
     "Share links need a long-lived access key. This destination uses temporary \
      credentials with a session token, whose links would stop working when the \
      session ends. Use a long-lived access key instead.";
@@ -147,7 +141,6 @@ impl S3Credentials {
     /// Whether these credentials carry a session token (temporary
     /// credentials). Share links refuse them: a link signed with them
     /// stops working when the session ends.
-    #[allow(dead_code)]
     pub(crate) fn has_session_token(&self) -> bool {
         self.session_token
             .as_deref()
@@ -324,7 +317,6 @@ fn validate_credentials(credentials: &S3Credentials) -> Result<rusty_s3::Credent
 /// reach the header. The quoted ASCII fallback replaces every non-ASCII
 /// character, quote, backslash, and control with `_`; the extended
 /// `filename*` carries the name percent-encoded UTF-8.
-#[allow(dead_code)]
 pub(crate) fn content_disposition(filename: &str) -> String {
     let normalized = crate::attachment_security::normalize_filename(filename);
     let mut fallback = String::with_capacity(normalized.len());
@@ -356,7 +348,6 @@ pub(crate) fn content_disposition(filename: &str) -> String {
 }
 
 /// RFC 8187 `attr-char`: the characters allowed unencoded in `filename*`.
-#[allow(dead_code)]
 fn is_attr_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric()
         || matches!(
@@ -366,7 +357,6 @@ fn is_attr_char(byte: u8) -> bool {
 }
 
 /// Which step of the share privacy check failed.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrivacyCheckStep {
     Upload,
@@ -378,7 +368,6 @@ pub(crate) enum PrivacyCheckStep {
 }
 
 impl PrivacyCheckStep {
-    #[allow(dead_code)]
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Upload => "uploading the privacy-check test file",
@@ -399,7 +388,6 @@ impl PrivacyCheckStep {
 
 /// A failed privacy check, naming the step. Messages never carry the
 /// secret key, a signature, or a session token.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PrivacyCheckFailure {
     pub step: PrivacyCheckStep,
@@ -407,7 +395,6 @@ pub(crate) struct PrivacyCheckFailure {
 }
 
 impl PrivacyCheckFailure {
-    #[allow(dead_code)]
     fn new(step: PrivacyCheckStep, message: String) -> Self {
         Self { step, message }
     }
@@ -531,7 +518,6 @@ pub(crate) struct S3PublicationTransport {
     prefix: String,
 }
 
-#[allow(dead_code)]
 impl S3PublicationTransport {
     pub(crate) fn validate_destination(config: &mut S3Config) -> Result<(), String> {
         let validated = validate_config(config)?;
@@ -563,6 +549,20 @@ impl S3PublicationTransport {
         Ok(Self {
             prefix: config.prefix.clone(),
             s3: S3Transport::new("note-publishing", &config, credentials)?,
+        })
+    }
+
+    /// A transport against a local fake S3 server, whose HTTP loopback
+    /// endpoint the production constructor refuses. Lets other modules'
+    /// tests drive sharing against the fake server.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        config: &S3Config,
+        credentials: &S3Credentials,
+    ) -> Result<Self, TransportError> {
+        Ok(Self {
+            prefix: config.prefix.trim_matches('/').to_string(),
+            s3: S3Transport::new("note-publishing", config, credentials)?,
         })
     }
 
@@ -1016,7 +1016,6 @@ impl S3Transport {
         map_status_error(status, &body)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn has_session_token(&self) -> bool {
         self.credentials.token().is_some()
     }
