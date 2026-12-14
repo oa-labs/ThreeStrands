@@ -49,11 +49,22 @@ export function AttachmentChip({ messageId, attachment, icon, starrable, sharabl
   const showCopied = (link: SharedLink) => {
     onNotice?.({
       message: `Link copied · expires ${formatShareLinkExpiry(link.linkExpiresAt)}`,
-      actions: [1, 7].map((days) => ({
-        label: `${days} day${days === 1 ? "" : "s"}`,
-        run: () => void reissueFor(days, link.id),
-      })),
+      actions: [
+        ...[1, 7].map((days) => ({
+          label: `${days} day${days === 1 ? "" : "s"}`,
+          run: () => void reissueFor(days, link.id),
+        })),
+        { label: "Stop Sharing", run: () => void stopSharing(link) },
+      ],
     });
+  };
+  const stopSharing = async (link: SharedLink) => {
+    try {
+      await attachmentSharingClient.stop(link.id);
+      onNotice?.({ message: `Stopped sharing ${link.filename}. Its links no longer work.` });
+    } catch (reason) {
+      onNotice?.({ message: errorMessage(reason) });
+    }
   };
   // Each copy starts inside the click (see copyTextWhenReady); the link
   // arrives later. A rejection is reported once, through the link's promise.

@@ -166,7 +166,9 @@ under its original name until the link expires; the file is never shown inline
 on the storage host. A new link lasts **three days** by default. The notice
 that follows says when it expires and offers **1 day** and **7 days** instead:
 picking one issues a fresh link for the same stored copy, without uploading the
-file again. A link copied earlier keeps its own expiry.
+file again. A link copied earlier keeps its own expiry. The notice also offers
+**Stop Sharing**, which deletes the stored copy at once so every link to it
+stops working.
 
 Sharing uses the same publishing destination as [publishing a
 note](#publish-a-note): set up an S3-compatible destination in
@@ -200,9 +202,11 @@ once, and every link to it stops working. When a link expires, ThreeStrands
 deletes the stored copy the next time it runs its hourly cleanup; a copy can
 stay in the bucket a little longer while this device is offline, but the link
 has already stopped working. Deleted copies stay in the list as **Expired** or
-**Stopped** for 30 days. To change the publishing destination, first stop
-sharing every file in the list: copies in the old storage couldn't be deleted
-afterwards.
+**Stopped** for 30 days. Changing the publishing destination stops every
+shared file automatically: Settings asks you to confirm, then deletes each
+stored copy from the old storage before saving the new destination. If a
+copy can't be deleted, the destination stays unchanged and the message says
+how many copies couldn't be deleted, so you can try again.
 
 As a backstop, add a storage lifecycle rule to the bucket that deletes objects
 in `<prefix>-shared-files/` after 8 days. ThreeStrands doesn't need the rule

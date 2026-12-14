@@ -489,6 +489,37 @@ async fn stop_with_transport(
     Ok(true)
 }
 
+/// How stopping every stored copy ended: how many rows were stopped and
+/// how many copies could not be deleted.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct StopAllOutcome {
+    pub stopped: usize,
+    pub failed: usize,
+}
+
+/// Stops every still-stored copy through `transport`, marking each row
+/// as its copy is deleted. Every copy is attempted, so a failure leaves
+/// only the failed copies live; a caller that must switch nothing on
+/// failure (changing the publishing destination) checks `failed` and
+/// refuses, and a retry stops just the copies that remain.
+pub(crate) async fn stop_all_stored_shared_links(
+    database: &Database,
+    transport: &S3PublicationTransport,
+    now: DateTime<Utc>,
+) -> AppResult<StopAllOutcome> {
+    let mut outcome = StopAllOutcome::default();
+    for row in database.stored_shared_links()? {
+        match stop_with_transport(database, transport, &row.id, now).await {
+            Ok(_) => outcome.stopped += 1,
+            Err(error) => {
+                outcome.failed += 1;
+                log::warn!(target: "attachment_sharing", "could not stop shared link {} while changing destination: {error}", row.id);
+            }
+        }
+    }
+    Ok(outcome)
+}
+
 #[derive(Default)]
 struct CleanupOutcome {
     deleted: usize,
@@ -1139,6 +1170,59 @@ mod tests {
         assert!(!stop_with_transport(&database, &transport, "missing", now)
             .await
             .unwrap());
+    }
+
+    #[tokio::test]
+    async fn stopping_every_stored_copy_counts_failures_and_retries_the_rest() {
+        let server = FakeS3Server::spawn().await;
+        let database = Database::open_memory();
+        let transport = transport(&server, &FakeS3Server::credentials());
+        let identity = identity(&server, "fp-1");
+        let now = fixed_now();
+        for (message, attachment) in [("m1", "a1"), ("m2", "a2")] {
+            share_bytes(
+                &database,
+                &transport,
+                &identity,
+                &None,
+                message,
+                attachment,
+                "report.pdf",
+                b"hello share",
+                now,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(server.state().objects.len(), 2);
+
+        server.state().faults.deny_delete = true;
+        let refused = stop_all_stored_shared_links(&database, &transport, now)
+            .await
+            .unwrap();
+        assert_eq!(
+            refused,
+            StopAllOutcome {
+                stopped: 0,
+                failed: 2
+            }
+        );
+        assert_eq!(database.stored_shared_links().unwrap().len(), 2);
+
+        server.state().faults.deny_delete = false;
+        let stopped_at = now + TimeDelta::hours(1);
+        let stopped = stop_all_stored_shared_links(&database, &transport, stopped_at)
+            .await
+            .unwrap();
+        assert_eq!(
+            stopped,
+            StopAllOutcome {
+                stopped: 2,
+                failed: 0
+            }
+        );
+        assert!(server.state().objects.is_empty());
+        assert!(database.stored_shared_links().unwrap().is_empty());
     }
 
     fn cleanup_row(

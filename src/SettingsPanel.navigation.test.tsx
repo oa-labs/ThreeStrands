@@ -37,7 +37,9 @@ describe("settings section navigation", () => {
             case "replicated_sync_join_code_notices":
             case "ai_configured_providers":
             case "ai_usage_summary":
-            case "ai_activity": return [];
+            case "ai_activity":
+            case "list_shared_links": return [];
+            case "attachment_sharing_status": return { state: "unconfigured", message: null };
             case "ai_request_snapshot":
               return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
             case "replicated_sync_enabled": return true;

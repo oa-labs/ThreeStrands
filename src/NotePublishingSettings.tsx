@@ -31,6 +31,30 @@ const SHARING_STATUS_TEXT: Record<SharingStatus["state"], string> = {
   failed: "Share links are not ready: the privacy check failed.",
 };
 
+function withoutTrailingSlashes(value: string): string {
+  return value.replace(/\/+$/, "");
+}
+
+function withoutBorderSlashes(value: string): string {
+  return value.replace(/^\/+|\/+$/g, "");
+}
+
+/**
+ * Whether the form's destination is the saved one. The backend compares
+ * the validated destination, so trailing slashes the form cannot see
+ * must not read as a change (which would ask about stopping shared
+ * links for a save that changes nothing).
+ */
+function destinationsEqual(saved: PublishingDestination, candidate: PublishingDestination): boolean {
+  return withoutTrailingSlashes(saved.publicBaseUrl) === withoutTrailingSlashes(candidate.publicBaseUrl)
+    && withoutTrailingSlashes(saved.storage.endpoint) === withoutTrailingSlashes(candidate.storage.endpoint)
+    && saved.storage.region === candidate.storage.region
+    && saved.storage.bucket === candidate.storage.bucket
+    && withoutBorderSlashes(saved.storage.prefix ?? "") === withoutBorderSlashes(candidate.storage.prefix ?? "")
+    && Boolean(saved.storage.pathStyle) === Boolean(candidate.storage.pathStyle)
+    && (saved.storage.label ?? null) === (candidate.storage.label ?? null);
+}
+
 /**
  * How a Shared Links row ended, or when its stored copy goes. A copy deleted
  * after its expiry ran out is "Expired"; one removed while still live is
@@ -52,6 +76,7 @@ export function NotePublishingSettings() {
   const [sharingStatus, setSharingStatus] = useState<SharingStatus | null>(null);
   const [sharedLinks, setSharedLinks] = useState<SharedLinkSummary[]>([]);
   const [confirmStopId, setConfirmStopId] = useState<string | null>(null);
+  const [confirmDestinationKey, setConfirmDestinationKey] = useState<string | null>(null);
   const [sharingBusy, setSharingBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -85,19 +110,29 @@ export function NotePublishingSettings() {
   const locked = Boolean(settings?.publications.length);
   const ready = STORAGE_FIELDS.every(([key]) => destination.storage[key].trim()) &&
     destination.publicBaseUrl.trim() && s3CredentialsComplete(credentials);
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
+  const candidateDestination: PublishingDestination = destination;
+  const candidateDestinationKey = JSON.stringify(candidateDestination);
+  const savedDestination = settings?.destination ?? null;
+  const destinationChanged = savedDestination !== null && !destinationsEqual(savedDestination, candidateDestination);
+  // Stored copies are the rows not yet deleted, matching the backend:
+  // an expired copy awaiting cleanup still blocks a destination change.
+  const storedSharedLinkCount = sharedLinks.filter((link) => !link.deletedAt).length;
+  const showDestinationConfirm = destinationChanged && storedSharedLinkCount > 0
+    && confirmDestinationKey === candidateDestinationKey;
+  const performSave = async (stopSharedLinks: boolean) => {
     if (!ready || busy) return;
     setBusy(true);
     setError(null);
     setStatus(null);
     try {
       const saved = await notePublishingClient.saveDestination(
-        destination,
+        candidateDestination,
         s3CredentialsFromDraft(credentials),
+        stopSharedLinks,
       );
       setSettings(saved);
       setEditing(false);
+      setConfirmDestinationKey(null);
       setCredentials(EMPTY_S3_CREDENTIALS);
       setStatus("Publishing destination saved.");
       await loadSharing().catch((reason) => setError(errorMessage(reason)));
@@ -106,6 +141,17 @@ export function NotePublishingSettings() {
     } finally {
       setBusy(false);
     }
+  };
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!ready || busy) return;
+    if (destinationChanged && storedSharedLinkCount > 0 && !showDestinationConfirm) {
+      setConfirmDestinationKey(candidateDestinationKey);
+      setError(null);
+      setStatus(null);
+      return;
+    }
+    await performSave(showDestinationConfirm);
   };
 
   const unpublish = async (noteId: string) => {
@@ -169,6 +215,7 @@ export function NotePublishingSettings() {
       <button type="button" className="btn" disabled={busy} onClick={() => {
         setDestination(settings.destination ?? EMPTY_DESTINATION);
         setCredentials(EMPTY_S3_CREDENTIALS);
+        setConfirmDestinationKey(null);
         setError(null);
         setStatus(null);
         setEditing(true);
@@ -204,9 +251,15 @@ export function NotePublishingSettings() {
       <S3CredentialFields value={credentials} disabled={busy} onChange={setCredentials} />
       <p className="settings-hint">Publishing credentials are saved in this device’s credential store.</p>
       <div className="settings-row">
-        <button type="button" className="btn" disabled={busy} onClick={() => { setEditing(false); setCredentials(EMPTY_S3_CREDENTIALS); setError(null); }}>Cancel</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => { setEditing(false); setConfirmDestinationKey(null); setCredentials(EMPTY_S3_CREDENTIALS); setError(null); }}>Cancel</button>
         <button type="submit" className="btn btn-primary" disabled={busy || !ready}>Save Publishing Destination</button>
       </div>
+      {showDestinationConfirm ? <InlineConfirm ariaLabel="Change publishing destination"
+        title={`Changing the destination stops ${storedSharedLinkCount} shared ${storedSharedLinkCount === 1 ? "link" : "links"}.`}
+        focusCancel cancelLabel="Cancel" onCancel={() => setConfirmDestinationKey(null)} disabled={busy}
+        actions={[{ label: "Stop Sharing and Change", onClick: () => void performSave(true) }]}>
+        Anyone with those links can no longer download the files. Their stored copies are deleted from the old destination before the new one is saved.
+      </InlineConfirm> : null}
     </form> : null}
     {settings?.publications.length ? <ul className="note-publication-list" aria-label="Managed public notes">
       {settings.publications.map((page) => <li key={page.noteId}>

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use threestrands_sync_transport::TransportError;
@@ -21,6 +21,10 @@ use crate::{run_database_task, AppError, AppResult, AppState};
 const KEYCHAIN_SERVICE: &str = "app.threestrands.note-publishing";
 const MAX_ATTACHMENT_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 100;
+const MANAGED_PAGES_MESSAGE: &str =
+    "Unpublish all managed pages before changing the publishing destination.";
+const STORED_SHARED_LINKS_MESSAGE: &str =
+    "Stop sharing every shared file in Shared Links before changing the publishing destination.";
 
 /// The wire shape stored for S3 destinations before this was the only
 /// destination kind, kept byte-compatible so existing records still parse.
@@ -188,69 +192,165 @@ fn privacy_check_invalidated(
     !same_destination || previous_secret != Some(new_secret)
 }
 
+/// Whether a destination save may proceed, stopping stored shared copies
+/// first when the destination changes and stopping them was confirmed.
+/// Same-destination saves (including credential rotation) are unaffected,
+/// and the managed-pages guard refuses before anything is deleted. With
+/// `stop_shared_links` set, every stored copy is deleted through the old
+/// destination (the caller built `previous_transport` from it and its
+/// stored credentials); if any copy cannot be deleted this refuses
+/// without touching the destination or its credentials, naming how many
+/// copies remain, so saving again retries just those.
+async fn prepare_destination_change(
+    database: &Database,
+    new_destination: &Destination,
+    previous: Option<&Destination>,
+    previous_transport: Option<&S3PublicationTransport>,
+    stop_shared_links: bool,
+    now: DateTime<Utc>,
+) -> AppResult<()> {
+    let same_destination = previous.is_some_and(|stored| stored == new_destination);
+    if same_destination {
+        return Ok(());
+    }
+    if !database.note_publications()?.is_empty() {
+        return Err(MANAGED_PAGES_MESSAGE.into());
+    }
+    if database.stored_shared_links()?.is_empty() {
+        return Ok(());
+    }
+    if !stop_shared_links {
+        return Err(STORED_SHARED_LINKS_MESSAGE.into());
+    }
+    if previous.is_none() {
+        return Err(
+            "The publishing destination is missing, so stored copies can't be deleted from storage."
+                .into(),
+        );
+    }
+    let Some(transport) = previous_transport else {
+        return Err("Save your publishing credentials again in Settings → Notes.".into());
+    };
+    let outcome =
+        crate::attachment_sharing::stop_all_stored_shared_links(database, transport, now).await?;
+    if outcome.failed > 0 {
+        let copies = if outcome.failed == 1 {
+            "copy"
+        } else {
+            "copies"
+        };
+        return Err(AppError::message(format!(
+            "{} stored {copies} couldn't be deleted from the old destination, so the publishing destination wasn't changed. Try saving again to delete the remaining {copies}.",
+            outcome.failed
+        )));
+    }
+    Ok(())
+}
+
+/// Writes the new credentials and destination, discarding the stored
+/// sharing privacy check when either changed. Callers have already run
+/// `prepare_destination_change`; the guards here recheck under the same
+/// lock so a save can never store over managed pages or live shared
+/// copies.
+fn persist_saved_destination(
+    database: &Database,
+    destination: &Destination,
+    credentials: &PublishingCredentials,
+) -> AppResult<PublishingSettings> {
+    let previous = database.note_publishing_destination()?;
+    let same_destination = previous
+        .as_ref()
+        .is_some_and(|(stored, _)| stored == destination);
+    if !same_destination && !database.note_publications()?.is_empty() {
+        return Err(MANAGED_PAGES_MESSAGE.into());
+    }
+    if !same_destination && database.has_stored_shared_links()? {
+        return Err(STORED_SHARED_LINKS_MESSAGE.into());
+    }
+    let credential_id = match &previous {
+        Some((_, id)) if same_destination => id.clone(),
+        _ => Uuid::new_v4().to_string(),
+    };
+    let previous_secret = if same_destination {
+        keychain(&credential_id)
+            .ok()
+            .and_then(|entry| entry.get_password().ok())
+    } else {
+        None
+    };
+    let entry = keychain(&credential_id)?;
+    let secret = serde_json::to_string(credentials).map_err(AppError::message)?;
+    entry
+        .set_password(&secret)
+        .map_err(|_| "Could not save the publishing access key in the system credential store.")?;
+    if !same_destination {
+        if let Err(error) = database.store_note_publishing_destination(destination, &credential_id)
+        {
+            let _ = entry.delete_credential();
+            return Err(error.into());
+        }
+        if let Some((_, old_id)) = previous {
+            if let Err(error) =
+                keychain(&old_id).and_then(|old| old.delete_credential().map_err(AppError::message))
+            {
+                log::warn!("Could not remove replaced note publishing credentials: {error}");
+            }
+        }
+    }
+    if privacy_check_invalidated(same_destination, previous_secret.as_deref(), &secret) {
+        database.clear_shared_link_privacy_check()?;
+    }
+    settings(database)
+}
+
 #[tauri::command]
 pub(crate) async fn save_note_publishing_destination(
     mut destination: Destination,
     credentials: PublishingCredentials,
+    stop_shared_links: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<PublishingSettings> {
     let _guard = state.note_publishing_lock.lock().await;
     destination.validate()?;
     destination.transport(&credentials)?;
+    let stop_shared_links = stop_shared_links.unwrap_or(false);
     let database = state.database.clone();
-    run_database_task(move || {
-        let previous = database.note_publishing_destination()?;
-        let same_destination = previous
-            .as_ref()
-            .is_some_and(|(stored, _)| stored == &destination);
-        if !same_destination && !database.note_publications()?.is_empty() {
-            return Err(
-                "Unpublish all managed pages before changing the publishing destination.".into(),
-            );
-        }
-        if !same_destination && database.has_stored_shared_links()? {
-            return Err(
-                "Stop sharing every shared file in Shared Links before changing the publishing destination."
-                    .into(),
-            );
-        }
-        let credential_id = match &previous {
-            Some((_, id)) if same_destination => id.clone(),
-            _ => Uuid::new_v4().to_string(),
-        };
-        let previous_secret = if same_destination {
-            keychain(&credential_id)
-                .ok()
-                .and_then(|entry| entry.get_password().ok())
-        } else {
-            None
-        };
-        let entry = keychain(&credential_id)?;
-        let secret = serde_json::to_string(&credentials).map_err(AppError::message)?;
-        entry.set_password(&secret).map_err(|_| {
-            "Could not save the publishing access key in the system credential store."
-        })?;
-        if !same_destination {
-            if let Err(error) =
-                database.store_note_publishing_destination(&destination, &credential_id)
-            {
-                let _ = entry.delete_credential();
-                return Err(error.into());
-            }
-            if let Some((_, old_id)) = previous {
-                if let Err(error) = keychain(&old_id)
-                    .and_then(|old| old.delete_credential().map_err(AppError::message))
-                {
-                    log::warn!("Could not remove replaced note publishing credentials: {error}");
+    // Loads the stored destination and, only when stopping stored copies
+    // may be needed, a transport through it from its stored credentials:
+    // a save that never has to delete through the old destination must
+    // not fail on unreadable credentials.
+    let loaded_database = database.clone();
+    let new_destination = destination.clone();
+    let (previous, previous_transport) = run_database_task(
+        move || -> AppResult<(Option<(Destination, String)>, Option<S3PublicationTransport>)> {
+            let previous = loaded_database.note_publishing_destination()?;
+            let needs_previous_transport = previous
+                .as_ref()
+                .is_some_and(|(stored, _)| stored != &new_destination)
+                && stop_shared_links
+                && loaded_database.note_publications()?.is_empty()
+                && loaded_database.has_stored_shared_links()?;
+            let previous_transport = match (&previous, needs_previous_transport) {
+                (Some((stored, credential_id)), true) => {
+                    Some(stored.transport(&read_credentials(credential_id)?)?)
                 }
-            }
-        }
-        if privacy_check_invalidated(same_destination, previous_secret.as_deref(), &secret) {
-            database.clear_shared_link_privacy_check()?;
-        }
-        settings(&database)
-    })
-    .await
+                _ => None,
+            };
+            Ok((previous, previous_transport))
+        },
+    )
+    .await?;
+    prepare_destination_change(
+        &database,
+        &destination,
+        previous.as_ref().map(|(stored, _)| stored),
+        previous_transport.as_ref(),
+        stop_shared_links,
+        Utc::now(),
+    )
+    .await?;
+    run_database_task(move || persist_saved_destination(&database, &destination, &credentials))
+        .await
 }
 
 fn escape_html(text: &str) -> String {
@@ -698,5 +798,246 @@ mod tests {
         assert_eq!(page.published_at, publication.published_at);
         database.remove_note_publication(&note.id).unwrap();
         assert!(database.note_publications().unwrap().is_empty());
+    }
+
+    use crate::s3_transport::fake_server::FakeS3Server;
+
+    fn change_now() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn shared_copy_row(id: Uuid) -> crate::db::shared_links::SharedAttachmentLink {
+        crate::db::shared_links::SharedAttachmentLink {
+            id: id.to_string(),
+            object_key: format!("notes-shared-files/{id}"),
+            filename: "report.pdf".to_string(),
+            size: 12,
+            source_kind: crate::db::shared_links::SOURCE_KIND_MAIL_ATTACHMENT.to_string(),
+            source_message_id: Some("m1".to_string()),
+            source_attachment_id: Some(format!("a-{id}")),
+            source_note_attachment_id: None,
+            created_at: "2025-12-31T00:00:00Z".to_string(),
+            expires_at: "2026-01-03T00:00:00Z".to_string(),
+            deleted_at: None,
+        }
+    }
+
+    /// An S3 destination on the fake server holding two stored shared
+    /// copies, plus the changed destination a save would switch to.
+    async fn destination_change_fixture(
+    ) -> (FakeS3Server, Database, Destination, Destination, Vec<Uuid>) {
+        let server = FakeS3Server::spawn().await;
+        let database = Database::open_memory();
+        let previous = Destination {
+            storage: server.config("notes"),
+            public_base_url: "https://notes.example.org".into(),
+        };
+        database
+            .store_note_publishing_destination(&previous, "old-credential-id")
+            .unwrap();
+        let mut changed = previous.clone();
+        changed.public_base_url = "https://other.example.org".into();
+        let ids = vec![Uuid::new_v4(), Uuid::new_v4()];
+        for id in &ids {
+            database.insert_shared_link(&shared_copy_row(*id)).unwrap();
+            server
+                .state()
+                .objects
+                .insert(format!("notes-shared-files/{id}"), b"shared bytes".to_vec());
+        }
+        (server, database, previous, changed, ids)
+    }
+
+    fn old_transport(previous: &Destination) -> S3PublicationTransport {
+        S3PublicationTransport::for_test(&previous.storage, &FakeS3Server::credentials()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn changing_the_destination_without_stopping_refuses_and_keeps_every_copy() {
+        let (server, database, previous, changed, ids) = destination_change_fixture().await;
+        let transport = old_transport(&previous);
+
+        let error = prepare_destination_change(
+            &database,
+            &changed,
+            Some(&previous),
+            Some(&transport),
+            false,
+            change_now(),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), STORED_SHARED_LINKS_MESSAGE);
+        assert_eq!(server.state().objects.len(), 2);
+        for id in &ids {
+            assert!(database
+                .shared_link(&id.to_string())
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none());
+        }
+        assert_eq!(
+            database.note_publishing_destination().unwrap(),
+            Some((previous, "old-credential-id".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn changing_the_destination_with_stopping_deletes_copies_then_saves() {
+        let (server, database, previous, changed, ids) = destination_change_fixture().await;
+        let transport = old_transport(&previous);
+
+        prepare_destination_change(
+            &database,
+            &changed,
+            Some(&previous),
+            Some(&transport),
+            true,
+            change_now(),
+        )
+        .await
+        .unwrap();
+
+        assert!(server.state().objects.is_empty());
+        for id in &ids {
+            assert_eq!(
+                database
+                    .shared_link(&id.to_string())
+                    .unwrap()
+                    .unwrap()
+                    .deleted_at
+                    .as_deref(),
+                Some("2026-01-01T00:00:00Z")
+            );
+        }
+        // The save that follows a successful prepare stores the new
+        // destination; no stored copies remain to block it.
+        database
+            .store_note_publishing_destination(&changed, "new-credential-id")
+            .unwrap();
+        assert_eq!(
+            database.note_publishing_destination().unwrap(),
+            Some((changed, "new-credential-id".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_delete_leaves_the_old_destination_and_credentials_in_place() {
+        let (server, database, previous, changed, ids) = destination_change_fixture().await;
+        server.state().faults.deny_delete = true;
+        let transport = old_transport(&previous);
+
+        let error = prepare_destination_change(
+            &database,
+            &changed,
+            Some(&previous),
+            Some(&transport),
+            true,
+            change_now(),
+        )
+        .await
+        .unwrap_err();
+
+        let message = error.to_string();
+        assert!(
+            message.contains("2 stored copies couldn't be deleted"),
+            "{message}"
+        );
+        assert!(
+            message.contains("publishing destination wasn't changed"),
+            "{message}"
+        );
+        assert!(
+            !message.contains(crate::s3_transport::fake_server::SECRET_KEY),
+            "secret leaked: {message}"
+        );
+        assert_eq!(server.state().objects.len(), 2);
+        for id in &ids {
+            assert!(database
+                .shared_link(&id.to_string())
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none());
+        }
+        assert_eq!(
+            database.note_publishing_destination().unwrap(),
+            Some((previous, "old-credential-id".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_same_destination_save_is_unaffected_by_stored_copies() {
+        let (server, database, previous, _changed, ids) = destination_change_fixture().await;
+        let transport = old_transport(&previous);
+
+        for stop_shared_links in [false, true] {
+            prepare_destination_change(
+                &database,
+                &previous,
+                Some(&previous),
+                Some(&transport),
+                stop_shared_links,
+                change_now(),
+            )
+            .await
+            .unwrap();
+        }
+
+        assert_eq!(server.state().objects.len(), 2);
+        for id in &ids {
+            assert!(database
+                .shared_link(&id.to_string())
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_pages_still_refuse_before_any_copy_is_stopped() {
+        let (server, database, previous, changed, ids) = destination_change_fixture().await;
+        let page_id = Uuid::new_v4();
+        database
+            .reserve_note_publication(&Publication {
+                note_id: "test-note".into(),
+                page_id: page_id.to_string(),
+                url: previous.reserved_url(page_id),
+                title: "Notes".into(),
+                published_at: None,
+            })
+            .unwrap();
+        let transport = old_transport(&previous);
+
+        let error = prepare_destination_change(
+            &database,
+            &changed,
+            Some(&previous),
+            Some(&transport),
+            true,
+            change_now(),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), MANAGED_PAGES_MESSAGE);
+        assert_eq!(server.state().objects.len(), 2);
+        for id in &ids {
+            assert!(database
+                .shared_link(&id.to_string())
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none());
+        }
+        assert_eq!(
+            database.note_publishing_destination().unwrap(),
+            Some((previous, "old-credential-id".to_string()))
+        );
     }
 }
