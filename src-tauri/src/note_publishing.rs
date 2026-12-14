@@ -297,6 +297,12 @@ pub(crate) async fn save_note_publishing_destination(
                 "Unpublish all managed pages before changing the publishing destination.".into(),
             );
         }
+        if !same_destination && database.has_stored_shared_links()? {
+            return Err(
+                "Stop sharing every shared file in Shared Links before changing the publishing destination."
+                    .into(),
+            );
+        }
         let credential_id = match &previous {
             Some((_, id)) if same_destination => id.clone(),
             _ => Uuid::new_v4().to_string(),

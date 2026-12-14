@@ -217,6 +217,19 @@ impl Database {
         })
     }
 
+    /// Whether any shared file still has a copy in storage. Changing the
+    /// publishing destination waits for these: their keys belong to the
+    /// current destination, so another one could never delete them.
+    pub(crate) fn has_stored_shared_links(&self) -> DbResult<bool> {
+        self.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM shared_attachment_links WHERE deleted_at IS NULL)",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     /// Records that the stored copy is gone. Returns whether a live row
     /// was changed; already-deleted rows stay as they are.
     pub(crate) fn mark_shared_link_deleted(&self, id: &str, deleted_at: &str) -> DbResult<bool> {
@@ -389,6 +402,20 @@ mod tests {
                 .id,
             "id-1"
         );
+    }
+
+    #[test]
+    fn stored_copies_are_reported_until_every_one_is_deleted() {
+        let database = Database::open_memory();
+        assert!(!database.has_stored_shared_links().unwrap());
+        database
+            .insert_shared_link(&link("id-1", "m1", "a1"))
+            .unwrap();
+        assert!(database.has_stored_shared_links().unwrap());
+        database
+            .mark_shared_link_deleted("id-1", "2026-01-05T00:00:00Z")
+            .unwrap();
+        assert!(!database.has_stored_shared_links().unwrap());
     }
 
     #[test]
