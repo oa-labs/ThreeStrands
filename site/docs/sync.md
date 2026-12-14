@@ -9,15 +9,15 @@ reviewed: next
 
 Replicated Sync shares application data through storage you choose. It does not sign in to mail accounts for you, copy your mailbox, or make another computer take over scheduled delivery. For a one-time settings move, use [Settings Transfer](settings-and-sync.html).
 
-Use the same current app version on your computers. Choose a shared folder for the simplest setup if you already use a folder-sync service. S3-compatible storage (such as Amazon S3, Backblaze B2, or Akamai Cloud Object Storage) and IPFS need a service or node you can configure and reach.
+Use the same current app version on your computers. Choose a shared folder for the simplest setup if you already use a folder-sync service. S3-compatible storage (such as Amazon S3, Backblaze B2, or Akamai Cloud Object Storage) needs a service you can configure and reach.
 
 Everything is encrypted on your computer before it reaches your storage. The keys that protect it use a hybrid post-quantum method, so data kept with your storage provider stays protected against future quantum computers.
 
 ## Set Up the First Computer {#set-up-the-first-computer}
 
 1. Open **Settings → Replicated Sync** and enable replicated sync.
-2. **Add a connector**: a **Shared folder**, **S3 storage**, or **IPFS** endpoint.
-3. For a shared folder, choose a folder your existing service synchronizes. For S3 or IPFS, enter the connection settings for your storage.
+2. **Add a connector**: a **Shared folder** or **S3 storage**.
+3. For a shared folder, choose a folder your existing service synchronizes. For S3, enter the connection settings for your storage.
 4. If no group exists, choose **Create a new sync group**. If a group already exists, join it instead of creating a separate group.
 5. Store the 24-word recovery phrase securely. It is shown only once. Never put it in an issue report or send it to support.
 
@@ -25,7 +25,7 @@ Everything is encrypted on your computer before it reaches your storage. The key
 
 Install ThreeStrands on the new computer, open **Settings → Replicated Sync**, turn on **Enable replicated sync**, and choose one of three ways to join:
 
-- **Join with a code from another device (fastest):** On an existing synced computer, open **Devices → Add a device**, pick which connectors and credentials to include, and click **Create join code**. Join codes are single-use, masked by default (**Show** / **Hide**), and grant access to your full sync history (and any included storage credentials, which do not expire when the code expires); cancel an unused code under **Join Codes → Cancel…** to rotate keys. On the new computer, paste the code under **Join with a code from another device** (no need to add the connector first; for a shared folder just pick that computer's copy of the folder, and for S3/IPFS enter credentials only if omitted), then click **Join sync group**. If the code expires before the inviting computer finishes adding the new one, **Settings → Replicated Sync** says so; open **Advanced → Leave this sync group…** and join again with a new code, the recovery phrase, or device approval. An interrupted join leaves no partial connector settings behind. The inviting computer admits the new device automatically on its next sync (no fingerprint check), and other devices show a notice with **Not you? Revoke…**.
+- **Join with a code from another device (fastest):** On an existing synced computer, open **Devices → Add a device**, pick which connectors and credentials to include, and click **Create join code**. Join codes are single-use, masked by default (**Show** / **Hide**), and grant access to your full sync history (and any included storage credentials, which do not expire when the code expires); cancel an unused code under **Join Codes → Cancel…** to rotate keys. On the new computer, paste the code under **Join with a code from another device** (no need to add the connector first; for a shared folder just pick that computer's copy of the folder, and for S3 enter credentials only if omitted), then click **Join sync group**. If the code expires before the inviting computer finishes adding the new one, **Settings → Replicated Sync** says so; open **Advanced → Leave this sync group…** and join again with a new code, the recovery phrase, or device approval. An interrupted join leaves no partial connector settings behind. The inviting computer admits the new device automatically on its next sync (no fingerprint check), and other devices show a notice with **Not you? Revoke…**.
 - **Ask another device to approve this one:** Add the same connector on the new computer first, then click **Ask another device to approve this one**. On an existing computer under **Devices waiting to join**, click **Review…**, compare the fingerprint codes on both screens, and click **Codes match — approve**; then click **Check for approval** and **Confirm — fingerprints match** on the new computer.
 - **Join with the recovery phrase:** Add the same connector on the new computer first, then enter your 24-word recovery phrase and click **Join with recovery phrase**.
 

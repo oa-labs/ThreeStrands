@@ -835,15 +835,6 @@ dependencies = [
 
 [[package]]
 name = "cbor4ii"
-version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b544cf8c89359205f4f990d0e6f3828db42df85b5dac95d09157a250eb0749c4"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "cbor4ii"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0948fe1a10668d439d5fd476904223ab08a6783945d451fb996728e952ebcc7"
@@ -972,7 +963,7 @@ dependencies = [
  "multihash",
  "serde",
  "serde_bytes",
- "unsigned-varint 0.8.0",
+ "unsigned-varint",
 ]
 
 [[package]]
@@ -2818,22 +2809,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
-name = "iroh-car"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f8cd4cb9aa083fba8b52e921764252d0b4dcb1cd6d120b809dbfe1106e81a"
-dependencies = [
- "anyhow",
- "cid",
- "futures",
- "serde",
- "serde_ipld_dagcbor 0.6.4",
- "thiserror 1.0.69",
- "tokio",
- "unsigned-varint 0.7.2",
-]
-
-[[package]]
 name = "is-docker"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3535,7 +3510,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "577c63b00ad74d57e8c9aa870b5fccebf2fd64a308a5aee9f1bb88e4aea19447"
 dependencies = [
  "serde",
- "unsigned-varint 0.8.0",
+ "unsigned-varint",
 ]
 
 [[package]]
@@ -5278,23 +5253,11 @@ dependencies = [
 
 [[package]]
 name = "serde_ipld_dagcbor"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46182f4f08349a02b45c998ba3215d3f9de826246ba02bb9dddfe9a2a2100778"
-dependencies = [
- "cbor4ii 0.2.14",
- "ipld-core",
- "scopeguard",
- "serde",
-]
-
-[[package]]
-name = "serde_ipld_dagcbor"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2918680761336241e07049131fdc59f63c5691a8aaf592a167c0706b473c5fe5"
 dependencies = [
- "cbor4ii 1.2.3",
+ "cbor4ii",
  "ipld-core",
  "scopeguard",
  "serde",
@@ -6330,14 +6293,12 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "chrono-tz",
- "cid",
  "csv",
  "fontdb",
  "futures",
  "gethostname",
  "hmac",
  "imagesize",
- "iroh-car",
  "jiff 0.2.38",
  "jni 0.22.4",
  "keyring",
@@ -6449,7 +6410,7 @@ dependencies = [
  "rand 0.10.3",
  "serde",
  "serde_bytes",
- "serde_ipld_dagcbor 0.7.0",
+ "serde_ipld_dagcbor",
  "serde_json",
  "sha2 0.11.0",
  "thiserror 2.0.21",
@@ -6891,12 +6852,6 @@ dependencies = [
  "crypto-common 0.2.2",
  "ctutils",
 ]
-
-[[package]]
-name = "unsigned-varint"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6889a77d49f1f013504cec6bf97a2c730394adedaeb1deb5ea08949a50541105"
 
 [[package]]
 name = "unsigned-varint"

@@ -197,7 +197,7 @@ function stepState(title: string): string | null {
 }
 
 describe("replicated sync setup steps", () => {
-  it("starts at adding a connector, offering the three kinds and each kind's form", async () => {
+  it("starts at adding a connector, offering the two kinds and each kind's form", async () => {
     setUp({ transports: [] });
     render(<ReplicatedSyncSettings />);
 
@@ -207,13 +207,13 @@ describe("replicated sync setup steps", () => {
     expect(stepState("Join your sync group")).toBe("Up next");
     expect(stepState("Verify this device")).toBe("Up next");
     const kinds = within(screen.getByRole("group", { name: "Connector type" })).getAllByRole("button");
-    expect(kinds.map((button) => button.querySelector("strong")?.textContent)).toEqual(["Shared folder", "S3 storage", "IPFS"]);
+    expect(kinds.map((button) => button.querySelector("strong")?.textContent)).toEqual(["Shared folder", "S3 storage"]);
 
-    fireEvent.click(screen.getByRole("button", { name: /^IPFS/ }));
-    const ipfs = screen.getByRole("group", { name: "Add IPFS" });
-    expect(within(ipfs).getByRole("button", { name: "Add IPFS RPC endpoint" })).toBeInTheDocument();
-    expect(within(ipfs).getByText(/bucket-specific RPC token/)).toBeInTheDocument();
-    fireEvent.click(within(ipfs).getByRole("button", { name: "← Back" }));
+    fireEvent.click(screen.getByRole("button", { name: /^S3 storage/ }));
+    const s3 = screen.getByRole("group", { name: "Add S3 storage" });
+    expect(within(s3).getByLabelText("Endpoint URL")).toBeInTheDocument();
+    expect(within(s3).getByLabelText("Access Key ID")).toBeInTheDocument();
+    fireEvent.click(within(s3).getByRole("button", { name: "← Back" }));
     expect(screen.getByRole("group", { name: "Connector type" })).toBeInTheDocument();
   });
 
@@ -229,22 +229,6 @@ describe("replicated sync setup steps", () => {
     render(<ReplicatedSyncSettings />);
     expect(await screen.findByText("AB12-CD34-EF56-0789")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Join with a code from another device" })).not.toBeInTheDocument();
-  });
-
-  it("shows an empty RPC URL as empty and enables the connection test once the Filebase URL is filled in", async () => {
-    setUp({ transports: [] });
-    render(<ReplicatedSyncSettings />);
-
-    fireEvent.click(await screen.findByRole("button", { name: /^IPFS/ }));
-    const ipfs = screen.getByRole("group", { name: "Add IPFS" });
-    const url = within(ipfs).getByRole("textbox", { name: "RPC Base URL" });
-    expect(url).toHaveValue("");
-    expect(url).not.toHaveAttribute("placeholder", "https://rpc.filebase.io");
-    expect(within(ipfs).getByRole("button", { name: "Test Connection" })).toBeDisabled();
-
-    fireEvent.click(within(ipfs).getByRole("button", { name: "Fill in Filebase URL" }));
-    expect(url).toHaveValue("https://rpc.filebase.io");
-    expect(within(ipfs).getByRole("button", { name: "Test Connection" })).toBeEnabled();
   });
 
   it("marks the connector step done and summarizes it once one is configured", async () => {
@@ -392,25 +376,25 @@ describe("enrolled overview", () => {
   });
 
   it("offers deleting files for a folder connector and keeping data for one that cannot delete", async () => {
-    // Per-kind confirmation wording and the absent delete action for IPFS are
-    // covered on ConnectorCard in SyncConnectors.test.tsx; this checks the
-    // enrolled overview wires each card to its own transport's capability.
-    const ipfs: sync.ReplicatedSyncTransportStatus = {
+    // Per-kind confirmation wording is covered on ConnectorCard in
+    // SyncConnectors.test.tsx; this checks the enrolled overview wires
+    // each card to its own transport's capability.
+    const other: sync.ReplicatedSyncTransportStatus = {
       ...folder,
-      instanceId: "ipfs-1",
-      kind: "ipfs_rpc",
-      location: "https://rpc.filebase.io",
+      instanceId: "folder-2",
+      location: "/Users/me/Other Sync",
       supportsDeleteData: false,
     };
-    setUp({ status: enrolled, transports: [folder, ipfs] });
+    setUp({ status: enrolled, transports: [folder, other] });
     render(<ReplicatedSyncSettings />);
 
-    const [folderCard, ipfsCard] = within(await screen.findByRole("list", { name: "Connectors" })).getAllByRole("listitem");
+    const [folderCard, otherCard] = within(await screen.findByRole("list", { name: "Connectors" })).getAllByRole("listitem");
     fireEvent.click(within(folderCard!).getByRole("button", { name: "Disconnect…" }));
     expect(within(folderCard!).getByRole("button", { name: "Delete files first…" })).toBeInTheDocument();
 
-    fireEvent.click(within(ipfsCard!).getByRole("button", { name: "Disconnect…" }));
-    expect(within(ipfsCard!).getByRole("button", { name: "Disconnect and keep files" })).toBeInTheDocument();
+    fireEvent.click(within(otherCard!).getByRole("button", { name: "Disconnect…" }));
+    expect(within(otherCard!).getByRole("button", { name: "Disconnect and keep files" })).toBeInTheDocument();
+    expect(within(otherCard!).queryByRole("button", { name: "Delete files first…" })).not.toBeInTheDocument();
   });
 
   it("shows S3 deletion in progress until the connector disappears", async () => {

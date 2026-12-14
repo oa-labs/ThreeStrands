@@ -59,7 +59,7 @@ use crate::replicated_sync::{
 };
 use crate::sync_connectors::{
     Connector, ConnectorCredentials, FolderConfig, TransportConfig, TransportSecrets, FOLDER_KIND,
-    IPFS_RPC_KIND, S3_KIND,
+    S3_KIND,
 };
 
 /// Shortest and longest join-code lifetime Settings may request, in hours.
@@ -177,11 +177,7 @@ fn folder_name(path: &str) -> String {
 }
 
 fn new_instance_id(kind: &str) -> String {
-    let prefix = match kind {
-        IPFS_RPC_KIND => "ipfs-rpc",
-        other => other,
-    };
-    format!("{prefix}-{}", uuid::Uuid::new_v4())
+    format!("{kind}-{}", uuid::Uuid::new_v4())
 }
 
 /// Puts `bytes` on every transport; returns the instance ids that accepted.

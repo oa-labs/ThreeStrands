@@ -35,7 +35,6 @@ mod http_client;
 mod image_format;
 mod image_proxy;
 mod imap_diagnostics;
-mod ipfs_transport;
 mod launch_args;
 mod limits;
 mod mail_links;
@@ -1866,8 +1865,6 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::replicated_sync::replicated_sync_leave,
         commands::replicated_sync::replicated_sync_check_recovery_phrase,
         commands::replicated_sync::replicated_sync_add_folder,
-        commands::replicated_sync::replicated_sync_add_ipfs_rpc,
-        commands::replicated_sync::replicated_sync_probe_ipfs_rpc,
         commands::replicated_sync::replicated_sync_probe_s3,
         commands::replicated_sync::replicated_sync_create_join_code,
         commands::replicated_sync::replicated_sync_list_join_codes,

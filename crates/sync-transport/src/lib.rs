@@ -1,5 +1,5 @@
 //! `sync-transport`: the provider-neutral asynchronous interface every
-//! ThreeStrands sync transport (a local folder, an IPFS-compatible RPC
+//! ThreeStrands sync transport (a local folder, an S3-compatible
 //! endpoint, a future relay) implements, plus a deterministic in-memory
 //! fake with fault injection and the conformance suite every adapter must
 //! pass.

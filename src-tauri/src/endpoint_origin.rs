@@ -1,5 +1,5 @@
-//! Validation shared by every user-configured HTTP sync endpoint (an IPFS
-//! RPC endpoint, an S3-compatible storage endpoint). These are URLs the
+//! Validation shared by every user-configured HTTP sync endpoint (an
+//! S3-compatible storage endpoint). These are URLs the
 //! user typed, not URLs found in message content, so private hosts are
 //! allowed — but credentials must never travel over plaintext HTTP to
 //! anything other than this machine, and no part of the URL may smuggle

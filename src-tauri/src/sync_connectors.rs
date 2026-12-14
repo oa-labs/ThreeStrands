@@ -13,12 +13,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use threestrands_sync_transport::SyncTransport;
 
-use crate::ipfs_transport::IpfsRpcTransport;
 use crate::s3_transport::{S3Config, S3Credentials, S3Transport};
 use crate::sync_folder::SyncFolderTransport;
 
 pub(crate) const FOLDER_KIND: &str = "folder";
-pub(crate) const IPFS_RPC_KIND: &str = "ipfs_rpc";
 pub(crate) const S3_KIND: &str = "s3";
 
 /// The longest connector name Settings accepts, matching the device-name
@@ -27,7 +25,7 @@ pub(crate) const MAX_CONNECTOR_LABEL_CHARS: usize = 60;
 
 /// Whether this app version knows how to handle connectors of `kind`.
 pub(crate) fn is_known_kind(kind: &str) -> bool {
-    matches!(kind, FOLDER_KIND | IPFS_RPC_KIND | S3_KIND)
+    matches!(kind, FOLDER_KIND | S3_KIND)
 }
 
 // ================================ Configuration ==============================
@@ -42,23 +40,12 @@ pub struct FolderConfig {
     pub label: Option<String>,
 }
 
-/// An IPFS RPC connector's persisted config. The access token is never
-/// here; see [`TransportSecrets::IpfsRpcToken`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IpfsRpcConfig {
-    pub base_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-}
-
 /// The non-secret configuration of one connector, as persisted in
 /// `sync_transports(kind, config_json)`. Older app versions read these
 /// same JSON shapes and ignore the optional `label`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransportConfig {
     Folder(FolderConfig),
-    IpfsRpc(IpfsRpcConfig),
     S3(S3Config),
 }
 
@@ -68,7 +55,6 @@ impl TransportConfig {
     pub fn from_row(kind: &str, config_json: &str) -> Option<Self> {
         match kind {
             FOLDER_KIND => serde_json::from_str(config_json).ok().map(Self::Folder),
-            IPFS_RPC_KIND => serde_json::from_str(config_json).ok().map(Self::IpfsRpc),
             S3_KIND => serde_json::from_str(config_json).ok().map(Self::S3),
             _ => None,
         }
@@ -77,7 +63,6 @@ impl TransportConfig {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Folder(_) => FOLDER_KIND,
-            Self::IpfsRpc(_) => IPFS_RPC_KIND,
             Self::S3(_) => S3_KIND,
         }
     }
@@ -85,7 +70,6 @@ impl TransportConfig {
     pub fn to_config_json(&self) -> Result<String, String> {
         match self {
             Self::Folder(config) => serde_json::to_string(config),
-            Self::IpfsRpc(config) => serde_json::to_string(config),
             Self::S3(config) => serde_json::to_string(config),
         }
         .map_err(|error| error.to_string())
@@ -95,7 +79,6 @@ impl TransportConfig {
     pub fn label(&self) -> Option<&str> {
         match self {
             Self::Folder(config) => config.label.as_deref(),
-            Self::IpfsRpc(config) => config.label.as_deref(),
             Self::S3(config) => config.label.as_deref(),
         }
         .filter(|label| !label.trim().is_empty())
@@ -109,7 +92,6 @@ impl TransportConfig {
             .map(str::to_string);
         match self {
             Self::Folder(config) => config.label = label,
-            Self::IpfsRpc(config) => config.label = label,
             Self::S3(config) => config.label = label,
         }
     }
@@ -118,14 +100,12 @@ impl TransportConfig {
     pub fn location(&self) -> String {
         match self {
             Self::Folder(config) => std::path::Path::new(&config.path).display().to_string(),
-            Self::IpfsRpc(config) => config.base_url.clone(),
             Self::S3(config) => config.display_location(),
         }
     }
 
     /// Whether "delete files and disconnect" can remove this connector's
-    /// synchronized data. An IPFS pin set can't be reliably unpinned for
-    /// every object, so pinned data stays with the provider.
+    /// synchronized data.
     pub fn supports_delete_data(&self) -> bool {
         matches!(self, Self::Folder(_) | Self::S3(_))
     }
@@ -134,18 +114,16 @@ impl TransportConfig {
     /// absent where the connector has none, or where it's optional).
     fn check_secrets(&self, secrets: Option<&TransportSecrets>) -> Result<(), String> {
         match (self, secrets) {
-            (Self::Folder(_), None)
-            | (Self::IpfsRpc(_), None | Some(TransportSecrets::IpfsRpcToken(_)))
-            | (Self::S3(_), Some(TransportSecrets::S3(_))) => Ok(()),
+            (Self::Folder(_), None) | (Self::S3(_), Some(TransportSecrets::S3(_))) => Ok(()),
             (Self::S3(_), None) => Err("S3 storage needs an access key and secret".to_string()),
             _ => Err("Those credentials don't belong to this kind of connector".to_string()),
         }
     }
 
     /// Validates the config (and its secrets, where the adapter checks them
-    /// at construction) before anything is persisted. The folder and IPFS
-    /// kinds are checked when the live adapter opens, as they always have
-    /// been; only S3 is rejected up front.
+    /// at construction) before anything is persisted. The folder kind is
+    /// checked when the live adapter opens, as it always has been; only S3
+    /// is rejected up front.
     pub fn validate(
         &self,
         instance_id: &str,
@@ -174,50 +152,39 @@ impl TransportConfig {
 /// per-kind service and the instance id; never in SQLite, never exported.
 #[derive(Clone, PartialEq, Eq)]
 pub enum TransportSecrets {
-    IpfsRpcToken(String),
     S3(S3Credentials),
 }
 
 impl std::fmt::Debug for TransportSecrets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::IpfsRpcToken(_) => f.write_str("IpfsRpcToken(<redacted>)"),
             Self::S3(credentials) => write!(f, "S3({credentials:?})"),
         }
     }
 }
 
 /// Replacement credentials as Settings sends them, tagged by kind:
-/// `{ "kind": "s3", "accessKeyId": …, "secretAccessKey": …, "sessionToken"? }`
-/// or `{ "kind": "ipfs_rpc", "token": … }`. Deserialize-only, and never
-/// `Debug`, so it can't be echoed back or logged.
+/// `{ "kind": "s3", "accessKeyId": …, "secretAccessKey": …, "sessionToken"? }`.
+/// Deserialize-only, and never `Debug`, so it can't be echoed back or logged.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConnectorCredentials {
-    IpfsRpc { token: String },
     S3(S3Credentials),
 }
 
 impl ConnectorCredentials {
     pub fn into_secrets(self) -> Result<TransportSecrets, String> {
         match self {
-            Self::IpfsRpc { token } if token.trim().is_empty() => Err(
-                "Enter the new access token, or remove the connector and add it again without one"
-                    .to_string(),
-            ),
-            Self::IpfsRpc { token } => Ok(TransportSecrets::IpfsRpcToken(token)),
             Self::S3(credentials) => Ok(TransportSecrets::S3(credentials)),
         }
     }
 }
 
-const IPFS_TOKEN_KEYCHAIN_SERVICE: &str = "app.threestrands.replicated-sync.ipfs-rpc";
 const S3_CREDENTIALS_KEYCHAIN_SERVICE: &str = "app.threestrands.replicated-sync.s3";
 
 /// The keychain service holding secrets for `kind`, if that kind has any.
 fn secret_service(kind: &str) -> Option<&'static str> {
     match kind {
-        IPFS_RPC_KIND => Some(IPFS_TOKEN_KEYCHAIN_SERVICE),
         S3_KIND => Some(S3_CREDENTIALS_KEYCHAIN_SERVICE),
         _ => None,
     }
@@ -226,16 +193,13 @@ fn secret_service(kind: &str) -> Option<&'static str> {
 impl TransportSecrets {
     fn kind(&self) -> &'static str {
         match self {
-            Self::IpfsRpcToken(_) => IPFS_RPC_KIND,
             Self::S3(_) => S3_KIND,
         }
     }
 
-    /// The secret as carried inside a join code: `{"token": …}` for IPFS,
-    /// the `S3Credentials` JSON for S3.
+    /// The secret as carried inside a join code: the `S3Credentials` JSON.
     pub fn to_portable_json(&self) -> Result<String, String> {
         match self {
-            Self::IpfsRpcToken(token) => Ok(serde_json::json!({ "token": token }).to_string()),
             Self::S3(credentials) => {
                 serde_json::to_string(credentials).map_err(|error| error.to_string())
             }
@@ -247,15 +211,6 @@ impl TransportSecrets {
     pub fn from_portable_json(kind: &str, json: &str) -> Result<Self, String> {
         let unreadable = || "The credentials in this join code are unreadable".to_string();
         match kind {
-            IPFS_RPC_KIND => {
-                #[derive(Deserialize)]
-                struct Token {
-                    token: String,
-                }
-                serde_json::from_str::<Token>(json)
-                    .map(|token| Self::IpfsRpcToken(token.token))
-                    .map_err(|_| unreadable())
-            }
             S3_KIND => serde_json::from_str(json)
                 .map(Self::S3)
                 .map_err(|_| unreadable()),
@@ -267,7 +222,6 @@ impl TransportSecrets {
         let service =
             secret_service(self.kind()).expect("every secret kind has a keychain service");
         let value = match self {
-            Self::IpfsRpcToken(token) => token.clone(),
             Self::S3(credentials) => {
                 serde_json::to_string(credentials).map_err(|error| error.to_string())?
             }
@@ -285,7 +239,6 @@ impl TransportSecrets {
             return Ok(None);
         };
         match kind {
-            IPFS_RPC_KIND => Ok(Some(Self::IpfsRpcToken(value))),
             // A malformed keychain value is reported without echoing it.
             S3_KIND => serde_json::from_str(&value)
                 .map(|credentials| Some(Self::S3(credentials)))
@@ -308,7 +261,7 @@ impl TransportSecrets {
     /// Deletes this instance's secret under every kind — for a row whose
     /// kind is unknown or already gone.
     pub fn delete_every_kind(instance_id: &str) -> Result<(), String> {
-        for kind in [IPFS_RPC_KIND, S3_KIND] {
+        for kind in [S3_KIND] {
             Self::delete(kind, instance_id)?;
         }
         Ok(())
@@ -367,23 +320,12 @@ pub(crate) mod secret_store {
 
 // ================================= Connector =================================
 
-/// What "Test Connection" reports, per kind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ConnectorProbe {
-    /// A folder has nothing to probe beyond opening it.
-    Folder,
-    IpfsRpc(crate::ipfs_transport::ProbeReport),
-    S3(crate::s3_transport::S3ProbeReport),
-}
-
 /// One live connector, keeping its concrete adapter so the operations the
 /// provider-neutral [`SyncTransport`] trait deliberately lacks (storage
-/// estimate, delete-all, probe) are available without matching on a kind
+/// estimate, delete-all) are available without matching on a kind
 /// string.
 pub enum Connector {
     Folder(SyncFolderTransport),
-    IpfsRpc(IpfsRpcTransport),
     S3(S3Transport),
 }
 
@@ -403,20 +345,6 @@ impl Connector {
                     .map(Self::Folder)
                     .map_err(|error| error.to_string())
             }
-            TransportConfig::IpfsRpc(ipfs) => {
-                let token = match secrets {
-                    Some(TransportSecrets::IpfsRpcToken(token)) => Some(token),
-                    _ => None,
-                };
-                IpfsRpcTransport::new(
-                    instance_id,
-                    &ipfs.base_url,
-                    token,
-                    crate::replicated_sync::SPACE_ID.as_bytes(),
-                )
-                .map(Self::IpfsRpc)
-                .map_err(|error| error.to_string())
-            }
             TransportConfig::S3(s3) => match secrets {
                 Some(TransportSecrets::S3(credentials)) => {
                     S3Transport::new(instance_id, s3, &credentials)
@@ -429,24 +357,18 @@ impl Connector {
     }
 
     /// Opens a persisted connector, loading its secrets from the keychain.
-    /// An unreadable IPFS token is treated as absent, as it always has
-    /// been; missing S3 credentials fail the open.
+    /// Missing S3 credentials fail the open.
     pub async fn open_persisted(
         instance_id: &str,
         config: &TransportConfig,
     ) -> Result<Self, String> {
-        let secrets = TransportSecrets::load(config.kind(), instance_id);
-        let secrets = match config {
-            TransportConfig::IpfsRpc(_) => secrets.ok().flatten(),
-            _ => secrets?,
-        };
+        let secrets = TransportSecrets::load(config.kind(), instance_id)?;
         Self::open(instance_id, config, secrets).await
     }
 
     pub fn transport(&self) -> &dyn SyncTransport {
         match self {
             Self::Folder(transport) => transport,
-            Self::IpfsRpc(transport) => transport,
             Self::S3(transport) => transport,
         }
     }
@@ -454,7 +376,6 @@ impl Connector {
     pub fn into_transport(self) -> Arc<dyn SyncTransport> {
         match self {
             Self::Folder(transport) => Arc::new(transport),
-            Self::IpfsRpc(transport) => Arc::new(transport),
             Self::S3(transport) => Arc::new(transport),
         }
     }
@@ -464,7 +385,6 @@ impl Connector {
         match self {
             Self::Folder(folder) => folder.corpus_size_bytes().await.ok(),
             Self::S3(s3) => s3.corpus_size_bytes().await.ok(),
-            Self::IpfsRpc(_) => None,
         }
     }
 
@@ -480,21 +400,6 @@ impl Connector {
                 .delete_all_corpus_data()
                 .await
                 .map_err(|error| error.to_string()),
-            Self::IpfsRpc(_) => {
-                Err("Pinned IPFS data stays with the provider; remove it there".to_string())
-            }
-        }
-    }
-
-    pub async fn probe(&self) -> Result<ConnectorProbe, String> {
-        match self {
-            Self::Folder(_) => Ok(ConnectorProbe::Folder),
-            Self::IpfsRpc(ipfs) => ipfs
-                .probe_capabilities()
-                .await
-                .map(ConnectorProbe::IpfsRpc)
-                .map_err(|error| error.to_string()),
-            Self::S3(s3) => Ok(ConnectorProbe::S3(s3.probe().await)),
         }
     }
 }
@@ -534,12 +439,6 @@ mod tests {
                 label: None
             })
         );
-        let ipfs = TransportConfig::from_row(
-            "ipfs_rpc",
-            &serde_json::json!({"baseUrl": crate::ipfs_transport::FILEBASE_RPC_URL}).to_string(),
-        )
-        .unwrap();
-        assert_eq!(ipfs.location(), crate::ipfs_transport::FILEBASE_RPC_URL);
         let s3 = TransportConfig::from_row(
             "s3",
             r#"{"endpoint":"https://s3.example.com","region":"auto","bucket":"b-1","prefix":"p","pathStyle":true}"#,
@@ -571,10 +470,6 @@ mod tests {
         let mut configs = vec![
             TransportConfig::Folder(FolderConfig {
                 path: "/tmp/sync".to_string(),
-                label: None,
-            }),
-            TransportConfig::IpfsRpc(IpfsRpcConfig {
-                base_url: crate::ipfs_transport::FILEBASE_RPC_URL.to_string(),
                 label: None,
             }),
             TransportConfig::S3(s3_config()),
@@ -636,17 +531,6 @@ mod tests {
             TransportSecrets::S3(s3_credentials())
         );
 
-        let ipfs: ConnectorCredentials =
-            serde_json::from_str(r#"{"kind":"ipfs_rpc","token":"t"}"#).unwrap();
-        assert_eq!(
-            ipfs.into_secrets().unwrap(),
-            TransportSecrets::IpfsRpcToken("t".to_string())
-        );
-
-        let blank: ConnectorCredentials =
-            serde_json::from_str(r#"{"kind":"ipfs_rpc","token":"  "}"#).unwrap();
-        assert!(blank.into_secrets().is_err());
-
         assert!(serde_json::from_str::<ConnectorCredentials>(r#"{"kind":"folder"}"#).is_err());
         assert!(
             serde_json::from_str::<ConnectorCredentials>(r#"{"kind":"s3","accessKeyId":"a"}"#)
@@ -662,11 +546,6 @@ mod tests {
         })
         .supports_delete_data());
         assert!(TransportConfig::S3(s3_config()).supports_delete_data());
-        assert!(!TransportConfig::IpfsRpc(IpfsRpcConfig {
-            base_url: "https://x".to_string(),
-            label: None
-        })
-        .supports_delete_data());
     }
 
     #[test]
@@ -676,9 +555,6 @@ mod tests {
             .validate("s3", Some(&TransportSecrets::S3(s3_credentials())))
             .is_ok());
         assert!(s3.validate("s3", None).is_err());
-        assert!(s3
-            .validate("s3", Some(&TransportSecrets::IpfsRpcToken("t".to_string())))
-            .is_err());
 
         let folder = TransportConfig::Folder(FolderConfig {
             path: "/x".to_string(),
@@ -688,15 +564,6 @@ mod tests {
         assert!(folder
             .validate("f", Some(&TransportSecrets::S3(s3_credentials())))
             .is_err());
-
-        let ipfs = TransportConfig::IpfsRpc(IpfsRpcConfig {
-            base_url: "https://x".to_string(),
-            label: None,
-        });
-        assert!(ipfs.validate("i", None).is_ok());
-        assert!(ipfs
-            .validate("i", Some(&TransportSecrets::IpfsRpcToken("t".to_string())))
-            .is_ok());
 
         let mut bad = s3_config();
         bad.endpoint = "http://s3.example.com".to_string();
@@ -713,15 +580,11 @@ mod tests {
             TransportSecrets::load("s3", &id).unwrap(),
             Some(TransportSecrets::S3(s3_credentials()))
         );
-        assert_eq!(TransportSecrets::load("ipfs_rpc", &id).unwrap(), None);
         assert_eq!(TransportSecrets::load("folder", &id).unwrap(), None);
 
         TransportSecrets::delete("s3", &id).unwrap();
         assert_eq!(TransportSecrets::load("s3", &id).unwrap(), None);
 
-        TransportSecrets::IpfsRpcToken("tok".to_string())
-            .store(&id)
-            .unwrap();
         TransportSecrets::S3(s3_credentials()).store(&id).unwrap();
         TransportSecrets::delete_every_kind(&id).unwrap();
         assert!(secret_store::values_for(&id).is_empty());
@@ -729,10 +592,7 @@ mod tests {
 
     #[test]
     fn secrets_round_trip_through_their_portable_json() {
-        for secrets in [
-            TransportSecrets::S3(s3_credentials()),
-            TransportSecrets::IpfsRpcToken("tok".to_string()),
-        ] {
+        for secrets in [TransportSecrets::S3(s3_credentials())] {
             let json = secrets.to_portable_json().unwrap();
             assert_eq!(
                 TransportSecrets::from_portable_json(secrets.kind(), &json).unwrap(),
@@ -760,12 +620,7 @@ mod tests {
 
     #[test]
     fn secrets_debug_output_is_redacted() {
-        let debug = format!(
-            "{:?} {:?}",
-            TransportSecrets::IpfsRpcToken("token-value".to_string()),
-            TransportSecrets::S3(s3_credentials())
-        );
-        assert!(!debug.contains("token-value"));
+        let debug = format!("{:?}", TransportSecrets::S3(s3_credentials()));
         assert!(!debug.contains("s3-secret-value"));
         assert!(!debug.contains("AKIAEXAMPLE"));
     }
@@ -793,7 +648,6 @@ mod tests {
             .await
             .unwrap();
         assert!(connector.corpus_size_bytes().await.unwrap() > 0);
-        assert_eq!(connector.probe().await.unwrap(), ConnectorProbe::Folder);
         connector.delete_all_corpus_data().await.unwrap();
         assert_eq!(
             connector.transport().get_object(&cid).await,
@@ -820,22 +674,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(connector.corpus_size_bytes().await, Some(3));
-        match connector.probe().await.unwrap() {
-            ConnectorProbe::S3(report) => assert!(report.can_delete),
-            other => panic!("unexpected {other:?}"),
-        }
         connector.delete_all_corpus_data().await.unwrap();
         assert!(server.state().objects.is_empty());
-    }
-
-    #[tokio::test]
-    async fn an_ipfs_connector_refuses_to_delete_data() {
-        let config = TransportConfig::IpfsRpc(IpfsRpcConfig {
-            base_url: crate::ipfs_transport::FILEBASE_RPC_URL.to_string(),
-            label: None,
-        });
-        let connector = Connector::open("ipfs", &config, None).await.unwrap();
-        assert!(connector.delete_all_corpus_data().await.is_err());
-        assert_eq!(connector.corpus_size_bytes().await, None);
     }
 }
