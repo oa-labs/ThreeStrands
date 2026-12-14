@@ -62,7 +62,7 @@ afterEach(cleanup);
 
 describe("connector naming", () => {
   it("labels each kind and prefers a connector's name over its location", () => {
-    expect(["folder", "s3", "ipfs_rpc"].map(connectorKindLabel)).toEqual(["Shared folder", "S3 storage", "IPFS"]);
+    expect(["folder", "s3"].map(connectorKindLabel)).toEqual(["Shared folder", "S3 storage"]);
     expect(connectorDisplayName({ label: "Team bucket", location: "x" })).toBe("Team bucket");
     expect(connectorDisplayName({ label: "  ", location: "x" })).toBe("x");
     expect(connectorDisplayName({ label: null, location: "x" })).toBe("x");
@@ -198,105 +198,6 @@ describe("adding an S3 connector", () => {
   });
 });
 
-async function openIpfsForm() {
-  render(<Harness>{(operation) => <ConnectorList transports={[]} operation={operation} refresh={refresh} />}</Harness>);
-  fireEvent.click(screen.getByRole("button", { name: /^IPFS/ }));
-  return screen.getByRole("group", { name: "Add IPFS" });
-}
-
-function fillIpfs(form: HTMLElement, baseUrl: string, token: string) {
-  fireEvent.change(within(form).getByLabelText("RPC Base URL"), { target: { value: baseUrl } });
-  fireEvent.change(within(form).getByLabelText("Access Token (Optional)"), { target: { value: token } });
-}
-
-const ipfsStatus: sync.ReplicatedSyncTransportStatus = {
-  ...s3Status,
-  instanceId: "ipfs-1",
-  kind: "ipfs_rpc",
-  location: "https://rpc.filebase.io",
-  supportsDeleteData: false,
-  s3Config: null,
-};
-
-describe("adding an IPFS connector", () => {
-  it("keeps the token in a password field and probes the endpoint with it", async () => {
-    vi.mocked(sync.replicatedSyncProbeIpfsRpc).mockResolvedValue({ versionOk: true, headDiscoveryAvailable: true });
-    const form = await openIpfsForm();
-    expect(within(form).getByLabelText("Access Token (Optional)")).toHaveAttribute("type", "password");
-    const test = within(form).getByRole("button", { name: "Test Connection" });
-    expect(test).toBeDisabled();
-    expect(within(form).getByRole("button", { name: "Add IPFS RPC endpoint" })).toBeDisabled();
-
-    fillIpfs(form, "https://rpc.filebase.io", "bucket-token");
-    fireEvent.click(test);
-
-    expect(await within(form).findByText("Reachable · supports sync discovery through bucket pins")).toBeInTheDocument();
-    expect(sync.replicatedSyncProbeIpfsRpc).toHaveBeenCalledWith("https://rpc.filebase.io", "bucket-token");
-    expect(sync.replicatedSyncAddIpfsRpc).not.toHaveBeenCalled();
-
-    // Editing the URL throws the result away.
-    fireEvent.change(within(form).getByLabelText("RPC Base URL"), { target: { value: "https://ipfs.example.com:5001" } });
-    expect(within(form).queryByText(/^Reachable/)).not.toBeInTheDocument();
-  });
-
-  it("says when bucket pins are unavailable on a reachable endpoint", async () => {
-    vi.mocked(sync.replicatedSyncProbeIpfsRpc).mockResolvedValue({ versionOk: true, headDiscoveryAvailable: false });
-    const form = await openIpfsForm();
-    fillIpfs(form, "https://ipfs.example.com:5001", "");
-    fireEvent.click(within(form).getByRole("button", { name: "Test Connection" }));
-
-    expect(await within(form).findByText("Reachable · bucket pins unavailable")).toBeInTheDocument();
-  });
-
-  it("explains an endpoint that does not answer as IPFS RPC", async () => {
-    vi.mocked(sync.replicatedSyncProbeIpfsRpc).mockResolvedValue({ versionOk: false, headDiscoveryAvailable: false });
-    const form = await openIpfsForm();
-    fillIpfs(form, "https://not-ipfs.example.com", "bucket-token");
-    fireEvent.click(within(form).getByRole("button", { name: "Test Connection" }));
-
-    expect(await within(form).findByText("Could not reach an IPFS RPC endpoint at that URL.")).toBeInTheDocument();
-    expect(within(form).queryByText(/^Reachable/)).not.toBeInTheDocument();
-    expect(sync.replicatedSyncAddIpfsRpc).not.toHaveBeenCalled();
-  });
-
-  it("sends a blank or whitespace-only token as no token", async () => {
-    vi.mocked(sync.replicatedSyncProbeIpfsRpc).mockResolvedValue({ versionOk: true, headDiscoveryAvailable: false });
-    vi.mocked(sync.replicatedSyncAddIpfsRpc).mockResolvedValue(ipfsStatus);
-    const form = await openIpfsForm();
-    fillIpfs(form, "https://ipfs.example.com:5001", "   ");
-    fireEvent.click(within(form).getByRole("button", { name: "Test Connection" }));
-    await waitFor(() => expect(sync.replicatedSyncProbeIpfsRpc).toHaveBeenCalledWith("https://ipfs.example.com:5001", null));
-
-    await waitFor(() => expect(within(form).getByRole("button", { name: "Add IPFS RPC endpoint" })).toBeEnabled());
-    fireEvent.click(within(form).getByRole("button", { name: "Add IPFS RPC endpoint" }));
-    await waitFor(() => expect(sync.replicatedSyncAddIpfsRpc).toHaveBeenCalledWith("https://ipfs.example.com:5001", null));
-  });
-
-  it("adds the endpoint with its token, refreshes, and returns to the connector choices", async () => {
-    vi.mocked(sync.replicatedSyncAddIpfsRpc).mockResolvedValue(ipfsStatus);
-    const form = await openIpfsForm();
-    fillIpfs(form, "https://rpc.filebase.io", "bucket-token");
-    fireEvent.click(within(form).getByRole("button", { name: "Add IPFS RPC endpoint" }));
-
-    await waitFor(() => expect(sync.replicatedSyncAddIpfsRpc).toHaveBeenCalledWith("https://rpc.filebase.io", "bucket-token"));
-    expect(sync.replicatedSyncAddIpfsRpc).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(refresh).toHaveBeenCalled());
-    expect(await screen.findByRole("group", { name: "Connector type" })).toBeInTheDocument();
-    expect(screen.queryByRole("group", { name: "Add IPFS" })).not.toBeInTheDocument();
-  });
-
-  it("keeps the form and explains when the endpoint could not be added", async () => {
-    vi.mocked(sync.replicatedSyncAddIpfsRpc).mockResolvedValue(null);
-    const form = await openIpfsForm();
-    fillIpfs(form, "https://rpc.filebase.io", "bucket-token");
-    fireEvent.click(within(form).getByRole("button", { name: "Add IPFS RPC endpoint" }));
-
-    expect(await within(form).findByText("Could not add that endpoint.")).toBeInTheDocument();
-    expect(within(form).getByLabelText("RPC Base URL")).toHaveValue("https://rpc.filebase.io");
-    expect(refresh).not.toHaveBeenCalled();
-  });
-});
-
 describe("connector cards", () => {
   function renderCard(transport: sync.ReplicatedSyncTransportStatus) {
     render(<Harness>{(operation) => <ul><ConnectorCard transport={transport} operation={operation} refresh={refresh} /></ul>}</Harness>);
@@ -358,10 +259,10 @@ describe("connector cards", () => {
     expect(sync.replicatedSyncUpdateConnector).not.toHaveBeenCalled();
   });
 
-  it("offers credential replacement for IPFS but not for folders", () => {
-    const ipfs = renderCard({ ...s3Status, kind: "ipfs_rpc", location: "https://rpc.filebase.io", s3Config: null, supportsDeleteData: false });
-    fireEvent.click(within(ipfs).getByRole("button", { name: "Edit…" }));
-    expect(within(ipfs).getByRole("button", { name: "Replace credentials…" })).toBeInTheDocument();
+  it("offers credential replacement for S3 but not for folders", () => {
+    const s3 = renderCard(s3Status);
+    fireEvent.click(within(s3).getByRole("button", { name: "Edit…" }));
+    expect(within(s3).getByRole("button", { name: "Replace credentials…" })).toBeInTheDocument();
     cleanup();
     const folder = renderCard({ ...s3Status, kind: "folder", location: "/Users/me/Sync", s3Config: null });
     fireEvent.click(within(folder).getByRole("button", { name: "Edit…" }));
@@ -392,13 +293,6 @@ describe("connector cards", () => {
     fireEvent.click(card.getByRole("button", { name: "Disconnect and keep files" }));
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     expect(sync.replicatedSyncRemoveTransport).toHaveBeenCalledExactlyOnceWith("s3-1", false);
-  });
-
-  it("explains why IPFS files stay with the provider", () => {
-    const ipfs = renderCard({ ...s3Status, kind: "ipfs_rpc", location: "https://rpc.filebase.io", supportsDeleteData: false });
-    fireEvent.click(within(ipfs).getByRole("button", { name: "Disconnect…" }));
-    expect(within(ipfs).getByText(/Pinned objects will stay with the provider/)).toBeInTheDocument();
-    expect(within(ipfs).queryByRole("button", { name: /Delete files/ })).not.toBeInTheDocument();
   });
 
   it("shows a deletion failure on the connector and lets users try again", async () => {

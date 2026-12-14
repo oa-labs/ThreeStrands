@@ -5,7 +5,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import {
   replicatedSyncAddFolder,
-  replicatedSyncAddIpfsRpc,
   replicatedSyncApproveRequest,
   replicatedSyncBeginGenesis,
   replicatedSyncBetaEnabled,
@@ -21,7 +20,6 @@ import {
   replicatedSyncJoinWithRecoveryPhrase,
   replicatedSyncNow,
   replicatedSyncPendingRequests,
-  replicatedSyncProbeIpfsRpc,
   replicatedSyncProbeS3,
   replicatedSyncAddS3,
   replicatedSyncUpdateConnector,
@@ -76,34 +74,6 @@ describe("replicated sync invoke wrappers", () => {
     expect(invoke).toHaveBeenCalledWith(command);
   });
 
-  it("adds an IPFS RPC endpoint with the base URL and token", async () => {
-    vi.mocked(invoke).mockResolvedValue(null);
-    await replicatedSyncAddIpfsRpc("https://rpc.filebase.io", "secret-token");
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_add_ipfs_rpc", {
-      baseUrl: "https://rpc.filebase.io",
-      token: "secret-token",
-    });
-  });
-
-  it("adds an IPFS RPC endpoint with a null token when none is given", async () => {
-    vi.mocked(invoke).mockResolvedValue(null);
-    await replicatedSyncAddIpfsRpc("https://rpc.filebase.io", null);
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_add_ipfs_rpc", {
-      baseUrl: "https://rpc.filebase.io",
-      token: null,
-    });
-  });
-
-  it("probes an IPFS RPC endpoint without persisting anything", async () => {
-    vi.mocked(invoke).mockResolvedValue({ versionOk: true, headDiscoveryAvailable: true });
-    const report = await replicatedSyncProbeIpfsRpc("https://rpc.filebase.io", "secret-token");
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_probe_ipfs_rpc", {
-      baseUrl: "https://rpc.filebase.io",
-      token: "secret-token",
-    });
-    expect(report).toEqual({ versionOk: true, headDiscoveryAvailable: true });
-  });
-
   const s3Config: S3ConnectorConfig = {
     endpoint: "https://s3.us-east-1.amazonaws.com",
     region: "us-east-1",
@@ -141,8 +111,8 @@ describe("replicated sync invoke wrappers", () => {
       credentials: { kind: "s3", accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret" },
     });
 
-    await replicatedSyncUpdateConnector("ipfs-1", { label: "" });
-    expect(invoke).toHaveBeenCalledWith("replicated_sync_update_connector", { instanceId: "ipfs-1", label: "", credentials: null });
+    await replicatedSyncUpdateConnector("s3-2", { label: "" });
+    expect(invoke).toHaveBeenCalledWith("replicated_sync_update_connector", { instanceId: "s3-2", label: "", credentials: null });
   });
 
   it("creates, lists, and cancels join codes", async () => {

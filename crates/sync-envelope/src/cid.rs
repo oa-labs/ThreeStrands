@@ -1,8 +1,6 @@
 //! Content addressing for exact encrypted envelope bytes.
 //!
-//! Uses CIDv1 with the "raw" multicodec (0x55) and a sha2-256 multihash, the
-//! same convention `ipfs add --cid-version=1 --raw-leaves` produces, so the
-//! folder corpus is directly importable into IPFS without re-encoding.
+//! Uses CIDv1 with the "raw" multicodec (0x55) and a sha2-256 multihash.
 
 use cid::Cid;
 use multihash_codetable::{Code, MultihashDigest};

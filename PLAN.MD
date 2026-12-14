@@ -176,8 +176,8 @@ particular platform package, or always-on service behavior.
 
 **Encrypted sync:** End-to-end encrypted cross-device sync can replicate tasks,
 goals, saved contacts and groups, snippets, signatures, Split Inboxes, snooze schedules,
-notes, selected preferences, and account display metadata through a shared folder,
-S3-compatible storage, or an IPFS connector. Devices
+notes, selected preferences, and account display metadata through a shared folder
+or S3-compatible storage. Devices
 can join with a code, recovery phrase, or approval from another device.
 Notes have text-size and attachment limits and explicit conflict resolution;
 their attachments travel separately as encrypted objects. Cached mail, mail

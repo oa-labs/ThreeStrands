@@ -4,7 +4,7 @@ import type { FrontierCandidate, FrontierConflict } from "./FrontierConflictEdit
 export type { FrontierCandidate, FrontierConflict } from "./FrontierConflictEditor";
 
 /** Every connector kind the native side can configure. */
-export type ConnectorKind = "folder" | "ipfs_rpc" | "s3";
+export type ConnectorKind = "folder" | "s3";
 
 export type ReplicatedSyncTransportStatus = {
   instanceId: string;
@@ -13,7 +13,7 @@ export type ReplicatedSyncTransportStatus = {
   label?: string | null;
   location: string;
   /** Whether "delete files and disconnect" can remove this connector's
-   * synchronized data (folders and S3 buckets; not IPFS pins). */
+   * synchronized data. */
   supportsDeleteData: boolean;
   /** An S3 connector's non-secret settings, for re-testing replacement
    * credentials. Never includes credentials. */
@@ -26,11 +26,6 @@ export type ReplicatedSyncTransportStatus = {
   lastSuccessAt?: string | null;
   lastError?: string | null;
   storageBytes?: number | null;
-};
-
-export type IpfsRpcProbeReport = {
-  versionOk: boolean;
-  headDiscoveryAvailable: boolean;
 };
 
 /** The non-secret settings of an S3-compatible connector. Mirrors
@@ -57,9 +52,7 @@ export type S3Credentials = {
 };
 
 /** Replacement credentials for an existing connector, tagged by kind. */
-export type ConnectorCredentials =
-  | ({ kind: "s3" } & S3Credentials)
-  | { kind: "ipfs_rpc"; token: string };
+export type ConnectorCredentials = { kind: "s3" } & S3Credentials;
 
 /** What "Test Connection" found for a candidate S3 connector. Each check
  * after the first failure stays `false`. */
@@ -316,25 +309,6 @@ export async function replicatedSyncStatus(): Promise<ReplicatedSyncTransportSta
  * transport. Resolves to `null` if the user cancels the picker. */
 export async function replicatedSyncAddFolder(): Promise<ReplicatedSyncTransportStatus | null> {
   return invoke("replicated_sync_add_folder");
-}
-
-/** Configures a user-supplied Kubo-compatible IPFS RPC endpoint (e.g.
- * Filebase) as a transport. The token, if given, never touches SQLite — it
- * goes straight to the OS keychain on the Rust side. */
-export async function replicatedSyncAddIpfsRpc(
-  baseUrl: string,
-  token: string | null,
-): Promise<ReplicatedSyncTransportStatus | null> {
-  return invoke("replicated_sync_add_ipfs_rpc", { baseUrl, token });
-}
-
-/** Validates a candidate endpoint without persisting anything — the "test
- * connection" step Settings runs before letting the user enable a replica. */
-export async function replicatedSyncProbeIpfsRpc(
-  baseUrl: string,
-  token: string | null,
-): Promise<IpfsRpcProbeReport> {
-  return invoke("replicated_sync_probe_ipfs_rpc", { baseUrl, token });
 }
 
 /** Tests a candidate S3 connector without saving anything. Rejects only

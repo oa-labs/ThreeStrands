@@ -50,8 +50,8 @@ use crate::{
     error_text::display,
     s3_transport::{S3Config, S3Credentials, S3ProbeReport, S3Transport},
     sync_connectors::{
-        is_known_kind, Connector, ConnectorCredentials, ConnectorProbe, FolderConfig,
-        IpfsRpcConfig, TransportConfig, TransportSecrets,
+        is_known_kind, Connector, ConnectorCredentials, FolderConfig, TransportConfig,
+        TransportSecrets,
     },
 };
 
@@ -1514,23 +1514,6 @@ impl Database {
         self.add_transport(instance_id, &config, None)
     }
 
-    /// Persists (or reconfigures) an IPFS RPC transport instance. Only the
-    /// base URL is stored in `sync_transports`; the access token (if any)
-    /// goes to the OS keychain under this instance's id, never into SQLite.
-    pub fn add_ipfs_rpc_transport(
-        &self,
-        instance_id: &str,
-        base_url: &str,
-        token: Option<&str>,
-    ) -> Result<(), String> {
-        let config = TransportConfig::IpfsRpc(IpfsRpcConfig {
-            base_url: base_url.to_string(),
-            label: None,
-        });
-        let secrets = token.map(|token| TransportSecrets::IpfsRpcToken(token.to_string()));
-        self.add_transport(instance_id, &config, secrets.as_ref())
-    }
-
     /// Persists (or reconfigures) an S3-compatible storage transport
     /// instance, validated before anything is written.
     pub fn add_s3_transport(
@@ -1658,23 +1641,22 @@ const SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 #[serde(rename_all = "camelCase")]
 pub struct ReplicatedSyncTransportStatus {
     pub instance_id: String,
-    /// `"folder"`, `"ipfs_rpc"`, or `"s3"`.
+    /// `"folder"` or `"s3"`.
     pub kind: String,
     /// The user-chosen name, if any.
     pub label: Option<String>,
-    /// A folder's path, an RPC endpoint's base URL, or an S3 endpoint with
-    /// its bucket and prefix — never a credential.
+    /// A folder's path or an S3 endpoint with its bucket and prefix —
+    /// never a credential.
     pub location: String,
     /// Whether "delete files and disconnect" can remove this connector's
-    /// synchronized data (folder and S3; not IPFS pins).
+    /// synchronized data.
     pub supports_delete_data: bool,
     /// An S3 connector's non-secret settings, so Settings can re-test
     /// replacement credentials against the same bucket. Never credentials.
     pub s3_config: Option<S3Config>,
     pub health: String,
     /// Whether this instance can currently discover other devices'
-    /// signed heads on its own (a folder's `heads/` directory; an RPC
-    /// endpoint's dedicated bucket pin index) — `false` means "storage-only": still a
+    /// signed heads on its own (a folder's `heads/` directory) — `false` means "storage-only": still a
     /// valid write/read replica, but it cannot bootstrap a new device by
     /// itself.
     pub head_discovery: bool,
@@ -1773,30 +1755,6 @@ impl ReplicatedSync {
             });
         }
         Ok(statuses)
-    }
-
-    /// Validates a candidate IPFS RPC endpoint without persisting anything
-    /// — the "test connection" step Settings runs before letting the user
-    /// enable a replica, per the plan's "explain a missing required
-    /// capability before the user enables the replica."
-    pub async fn probe_ipfs_rpc_endpoint(
-        &self,
-        base_url: &str,
-        token: Option<&str>,
-    ) -> Result<crate::ipfs_transport::ProbeReport, String> {
-        let config = TransportConfig::IpfsRpc(IpfsRpcConfig {
-            base_url: base_url.to_string(),
-            label: None,
-        });
-        let secrets = token.map(|token| TransportSecrets::IpfsRpcToken(token.to_string()));
-        match Connector::open("probe", &config, secrets)
-            .await?
-            .probe()
-            .await?
-        {
-            ConnectorProbe::IpfsRpc(report) => Ok(report),
-            _ => unreachable!("an IPFS RPC connector reports an IPFS RPC probe"),
-        }
     }
 
     /// "Test Connection" for a candidate S3 connector, persisting nothing:
@@ -4714,65 +4672,6 @@ mod config_tests {
         assert_eq!(transports[0].instance_id().0, "folder-1");
     }
 
-    #[test]
-    fn add_ipfs_rpc_transport_persists_only_non_secret_config() {
-        let database = Database::open_memory();
-        // Secrets go to an in-memory stand-in for the keychain in tests
-        // (see `sync_connectors::secret_store`).
-        let id = format!("ipfs-{}", Uuid::new_v4());
-        database
-            .add_ipfs_rpc_transport(
-                &id,
-                crate::ipfs_transport::FILEBASE_RPC_URL,
-                Some("ipfs-token-value"),
-            )
-            .unwrap();
-
-        let rows = database.configured_transports().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].kind, "ipfs_rpc");
-        assert_eq!(
-            rows[0].config().map(|config| config.location()).as_deref(),
-            Some(crate::ipfs_transport::FILEBASE_RPC_URL)
-        );
-        // No credential ever appears in the stored config.
-        assert!(!rows[0].config_json.to_ascii_lowercase().contains("token"));
-        assert!(!rows[0].config_json.contains("ipfs-token-value"));
-        assert_eq!(
-            TransportSecrets::load("ipfs_rpc", &id).unwrap(),
-            Some(TransportSecrets::IpfsRpcToken(
-                "ipfs-token-value".to_string()
-            ))
-        );
-
-        // Re-adding without a token clears the stored one.
-        database
-            .add_ipfs_rpc_transport(&id, crate::ipfs_transport::FILEBASE_RPC_URL, None)
-            .unwrap();
-        assert_eq!(TransportSecrets::load("ipfs_rpc", &id).unwrap(), None);
-    }
-
-    #[tokio::test]
-    async fn build_configured_transports_includes_an_ipfs_rpc_row() {
-        let database = Database::open_memory();
-        database
-            .add_ipfs_rpc_transport("ipfs-1", crate::ipfs_transport::FILEBASE_RPC_URL, None)
-            .unwrap();
-        let transports = build_configured_transports(&database).await;
-        assert_eq!(transports.len(), 1);
-        assert_eq!(transports[0].instance_id().0, "ipfs-1");
-    }
-
-    #[test]
-    fn removing_an_ipfs_rpc_transport_clears_its_config_row() {
-        let database = Database::open_memory();
-        database
-            .add_ipfs_rpc_transport("ipfs-1", crate::ipfs_transport::FILEBASE_RPC_URL, None)
-            .unwrap();
-        database.remove_transport("ipfs-1").unwrap();
-        assert!(database.configured_transports().unwrap().is_empty());
-    }
-
     fn s3_test_config(endpoint: &str) -> crate::s3_transport::S3Config {
         crate::s3_transport::S3Config {
             endpoint: endpoint.to_string(),
@@ -4898,12 +4797,12 @@ mod config_tests {
                 &s3_test_credentials(),
             )
             .unwrap();
-        let ipfs_id = format!("ipfs-{}", Uuid::new_v4());
+        let other_id = format!("s3-{}", Uuid::new_v4());
         database
-            .add_ipfs_rpc_transport(
-                &ipfs_id,
-                crate::ipfs_transport::FILEBASE_RPC_URL,
-                Some("token"),
+            .add_s3_transport(
+                &other_id,
+                &s3_test_config("https://s3.us-east-1.amazonaws.com"),
+                &s3_test_credentials(),
             )
             .unwrap();
 
@@ -4911,13 +4810,11 @@ mod config_tests {
         assert_eq!(TransportSecrets::load("s3", &s3_id).unwrap(), None);
         assert!(crate::sync_connectors::secret_store::values_for(&s3_id).is_empty());
         // The other connector and its secret are untouched.
-        assert!(TransportSecrets::load("ipfs_rpc", &ipfs_id)
-            .unwrap()
-            .is_some());
+        assert!(TransportSecrets::load("s3", &other_id).unwrap().is_some());
 
-        database.remove_transport(&ipfs_id).unwrap();
+        database.remove_transport(&other_id).unwrap();
         assert!(database.configured_transports().unwrap().is_empty());
-        assert!(crate::sync_connectors::secret_store::values_for(&ipfs_id).is_empty());
+        assert!(crate::sync_connectors::secret_store::values_for(&other_id).is_empty());
     }
 
     #[test]
@@ -4932,7 +4829,7 @@ mod config_tests {
                 params![id],
             )
             .unwrap();
-        TransportSecrets::IpfsRpcToken("stale".to_string())
+        TransportSecrets::S3(s3_test_credentials())
             .store(&id)
             .unwrap();
         database.remove_transport(&id).unwrap();
@@ -5201,11 +5098,11 @@ mod config_tests {
             .add_folder_transport("folder-1", folder.path())
             .unwrap();
 
-        let token: ConnectorCredentials =
-            serde_json::from_value(json!({ "kind": "ipfs_rpc", "token": "t" })).unwrap();
-        assert!(engine
-            .update_connector("folder-1", None, Some(token))
-            .is_err());
+        let s3: ConnectorCredentials = serde_json::from_value(
+            json!({ "kind": "s3", "accessKeyId": "a", "secretAccessKey": "b" }),
+        )
+        .unwrap();
+        assert!(engine.update_connector("folder-1", None, Some(s3)).is_err());
         assert!(engine
             .update_connector("folder-1", Some(&"x".repeat(61)), None)
             .is_err());
@@ -5219,39 +5116,20 @@ mod config_tests {
         assert!(engine
             .update_connector("missing", Some("name"), None)
             .is_err());
-
-        let ipfs_id = format!("ipfs-{}", Uuid::new_v4());
-        database
-            .add_ipfs_rpc_transport(&ipfs_id, crate::ipfs_transport::FILEBASE_RPC_URL, None)
-            .unwrap();
-        let s3: ConnectorCredentials = serde_json::from_value(
-            json!({ "kind": "s3", "accessKeyId": "a", "secretAccessKey": "b" }),
-        )
-        .unwrap();
-        assert!(engine.update_connector(&ipfs_id, None, Some(s3)).is_err());
-        let token: ConnectorCredentials =
-            serde_json::from_value(json!({ "kind": "ipfs_rpc", "token": "new" })).unwrap();
-        engine
-            .update_connector(&ipfs_id, None, Some(token))
-            .unwrap();
-        assert_eq!(
-            TransportSecrets::load("ipfs_rpc", &ipfs_id).unwrap(),
-            Some(TransportSecrets::IpfsRpcToken("new".to_string()))
-        );
     }
 
     #[tokio::test]
-    async fn status_offers_data_deletion_for_folders_but_not_ipfs() {
+    async fn status_offers_data_deletion_for_folders_and_s3() {
         let database = Database::open_memory();
         let folder = TempDir::new();
         database
             .add_folder_transport("folder-1", folder.path())
             .unwrap();
         database
-            .add_ipfs_rpc_transport(
-                &format!("ipfs-{}", Uuid::new_v4()),
-                crate::ipfs_transport::FILEBASE_RPC_URL,
-                None,
+            .add_s3_transport(
+                &format!("s3-{}", Uuid::new_v4()),
+                &s3_test_config("https://s3.us-east-1.amazonaws.com"),
+                &s3_test_credentials(),
             )
             .unwrap();
         let statuses = ReplicatedSync::new(Arc::new(database))
@@ -5260,7 +5138,7 @@ mod config_tests {
             .unwrap();
         let by_kind = |kind: &str| statuses.iter().find(|status| status.kind == kind).unwrap();
         assert!(by_kind("folder").supports_delete_data);
-        assert!(!by_kind("ipfs_rpc").supports_delete_data);
+        assert!(by_kind("s3").supports_delete_data);
         assert_eq!(by_kind("folder").s3_config, None);
         assert_eq!(by_kind("folder").label, None);
     }

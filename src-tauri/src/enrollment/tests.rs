@@ -5304,9 +5304,7 @@ mod join_code_flows {
                 },
                 threestrands_sync_envelope::JoinConnector {
                     kind: "ipfs_rpc".to_string(),
-                    config_json:
-                        serde_json::json!({"baseUrl": crate::ipfs_transport::FILEBASE_RPC_URL})
-                            .to_string(),
+                    config_json: r#"{"baseUrl":"https://rpc.example.org"}"#.to_string(),
                     secrets_json: None,
                 },
                 threestrands_sync_envelope::JoinConnector {
@@ -5325,9 +5323,12 @@ mod join_code_flows {
         assert!(folder.supported && folder.needs_folder);
         assert_eq!(folder.folder_name.as_deref(), Some("Dropbox Sync"));
         assert_eq!(folder.label.as_deref(), Some("Home"));
+        // A connector kind from an older version that this one no longer
+        // knows previews as unsupported and is skipped when joining.
         let ipfs = &preview.connectors[1];
-        assert!(ipfs.supported && !ipfs.needs_credentials && !ipfs.needs_folder);
-        assert_eq!(ipfs.location, crate::ipfs_transport::FILEBASE_RPC_URL);
+        assert_eq!(ipfs.kind, "ipfs_rpc");
+        assert!(!ipfs.supported && !ipfs.needs_credentials && !ipfs.needs_folder);
+        assert_eq!(ipfs.location, "");
         assert!(!preview.connectors[2].supported);
 
         assert!(matches!(
@@ -5364,14 +5365,23 @@ mod join_code_flows {
             .connectors
             .push(threestrands_sync_envelope::JoinConnector {
                 kind: "ipfs_rpc".to_string(),
-                config_json:
-                    serde_json::json!({"baseUrl": crate::ipfs_transport::FILEBASE_RPC_URL})
-                        .to_string(),
+                config_json: r#"{"baseUrl":"https://rpc.example.org"}"#.to_string(),
                 secrets_json: Some(r#"{"token":"t"}"#.to_string()),
+            });
+        mixed
+            .connectors
+            .push(threestrands_sync_envelope::JoinConnector {
+                kind: "s3".to_string(),
+                config_json: r#"{"endpoint":"https://s3.us-east-1.amazonaws.com","region":"us-east-1","bucket":"sync-bucket","prefix":"","pathStyle":false}"#
+                    .to_string(),
+                secrets_json: Some(
+                    r#"{"accessKeyId":"AKIAEXAMPLE","secretAccessKey":"s3-secret-value","sessionToken":null}"#
+                        .to_string(),
+                ),
             });
         let prepared = join_codes::prepare_join_connectors(&mixed, &[], vec![]).unwrap();
         assert_eq!(prepared.len(), 1);
-        assert_eq!(prepared[0].0.kind(), "ipfs_rpc");
+        assert_eq!(prepared[0].0.kind(), "s3");
     }
 
     #[tokio::test]

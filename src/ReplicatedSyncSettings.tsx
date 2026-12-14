@@ -260,8 +260,8 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
         <h3>Setup</h3>
         <p className="settings-hint">
           An end-to-end encrypted alternative to Three Strands Account sync, with no Three
-          Strands-operated server: it replicates directly through a shared folder, S3-compatible storage, or an IPFS
-          endpoint you choose. Turn it on to set it up on this device.
+          Strands-operated server: it replicates directly through a shared folder or S3-compatible storage
+          you choose. Turn it on to set it up on this device.
         </p>
         {betaToggle}
         {sectionStatus}
@@ -278,7 +278,7 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
       <Disclosure summary="How replicated sync works">
         <p className="settings-hint">
           Replicates tasks, snippets, signatures and their defaults, Split Inboxes, and account metadata as end-to-end encrypted files through
-          connectors you choose: a shared folder, an S3-compatible bucket, or an IPFS endpoint. There is no Three
+          connectors you choose: a shared folder or an S3-compatible bucket. There is no Three
           Strands-operated sync server: ThreeStrands never sees the plaintext, but anyone with access to a connector’s
           storage can see the encrypted files themselves (their size and timing, not their contents). Deleting a
           connector’s files here removes this device&apos;s copy of the synchronized data from that storage; it does
