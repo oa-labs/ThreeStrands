@@ -4089,6 +4089,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 }
 
 /* Contact management dialogs use the shared modal and control system. */
+.note-cleanup-dialog { width: min(var(--dialog-w-lg), calc(100vw - var(--dialog-edge))); overflow-y: auto; }
 .contact-management-dialog { width: min(var(--dialog-w-lg), calc(100vw - var(--dialog-edge))); overflow-y: auto; }
 .contact-management-dialog .modal-form { padding-bottom: var(--space-6); }
 .contact-management-dialog p { margin: 0; line-height: var(--leading-normal); }

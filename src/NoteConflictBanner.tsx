@@ -4,6 +4,7 @@ import { mailClient } from "./data/client";
 import { errorMessage } from "./errors";
 import { replicatedSyncResolveConflict, type DeviceRosterEntry, type FrontierConflict } from "./replicatedSync";
 import { noteConflictPreview } from "./noteConflictPreview";
+import { NotePassageComparison } from "./NotePassageComparison";
 import { conflictChoices, deviceName, keptBothTitle, noteConflictView } from "./noteConflicts";
 
 /**
@@ -112,25 +113,9 @@ export function NoteConflictBanner({ note, title, conflicts, roster, onResolved,
     {canCompare ? <button type="button" className="btn notes-conflict-toggle" aria-expanded={comparing} aria-controls={compareId}
       onClick={() => setComparing((open) => !open)}>{comparing ? "Hide Comparison" : "Compare Changes"}</button> : null}
     {canCompare ? <div id={compareId} hidden={!comparing}>
-      {preview ? <div className="notes-conflict-compare">
-        {preview.changedLinks.length ? <p>Link destinations changed for {preview.changedLinks.map((label) => label ? `“${label}”` : "an unlabeled link").join(", ")}.</p> : null}
-        {preview.removed.length || preview.added.length
-          ? <div className="notes-conflict-passages" role="region" aria-label="Changed note passages" tabIndex={0}>
-            <section aria-label="Changed passages in the shown version">
-              <h4>Shown below</h4>
-              {preview.removed.length
-                ? preview.removed.map((html, index) => <div key={index} className="notes-conflict-excerpt" dangerouslySetInnerHTML={{ __html: html }} />)
-                : <p>No text here at the changed passages.</p>}
-            </section>
-            <section aria-label={`Changed passages from ${otherName}`}>
-              <h4>From {otherName}</h4>
-              {preview.added.length
-                ? preview.added.map((html, index) => <div key={index} className="notes-conflict-excerpt" dangerouslySetInnerHTML={{ __html: html }} />)
-                : <p>No text here at the changed passages.</p>}
-            </section>
-          </div>
-          : <p>The note looks the same in both versions. The underlying Markdown differs.</p>}
-      </div> : null}
+      {preview ? <NotePassageComparison preview={preview} label="Changed note passages"
+        before={{ heading: "Shown below", label: "Changed passages in the shown version" }}
+        after={{ heading: `From ${otherName}`, label: `Changed passages from ${otherName}` }} /> : null}
     </div> : null}
     <div className="notes-conflict-actions">
       <button type="button" className={!note.trashed ? "btn btn-primary" : "btn"} disabled={busy} onClick={() => void keep(null)}>{keepLabel}</button>

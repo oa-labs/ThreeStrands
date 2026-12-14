@@ -97,7 +97,7 @@ After a meeting, **Review Follow-through** adds its decisions and actions to its
 
 ## Cleanup formatting {#cleanup-formatting}
 
-Click the broom in the note header to preview repairs to imported bullets, such as lines starting with `\-`. Click **Apply Cleanup** to save the preview.
+Click the broom in the note header to preview repairs to imported bullets, such as lines starting with `\-`. The preview shows each changed passage before and after, side by side, as it will look; click **Show Markdown** to see the source. Click **Apply Cleanup** to save the preview.
 
 If **Writing** is enabled in AI settings, **Suggest Formatting with AI** sends the open note’s text to your configured provider to suggest headings, bullets, numbered lists, and quotes. You can preview the suggestion before applying it. Notes marked **Exclude from AI** can still use local cleanup.
 

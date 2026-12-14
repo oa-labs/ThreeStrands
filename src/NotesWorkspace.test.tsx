@@ -174,7 +174,12 @@ describe("Notes workspace", () => {
     expect(open).toHaveAttribute("title", "Cleanup formatting");
     fireEvent.click(open);
     const dialog = within(screen.getByRole("dialog", { name: "Cleanup formatting" }));
-    expect(dialog.getByRole("textbox", { name: "Preview" })).toHaveValue(cleaned);
+    expect(dialog.getByRole("region", { name: "Formatting changes" })).toBeVisible();
+    expect(within(dialog.getByRole("region", { name: "Formatting after cleanup" })).getAllByRole("listitem").map((item) => item.textContent))
+      .toEqual(["Mulch", "Spare tray"]);
+    expect(dialog.queryByRole("textbox", { name: "Markdown after cleanup" })).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Show Markdown" }));
+    expect(dialog.getByRole("textbox", { name: "Markdown after cleanup" })).toHaveValue(cleaned);
     expect(dialog.queryByRole("button", { name: "Suggest Formatting with AI" })).toBeNull();
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(source);
@@ -205,7 +210,13 @@ describe("Notes workspace", () => {
     expect(suggest).not.toHaveBeenCalled();
     expect(dialog.getByRole("button", { name: "Apply Cleanup" })).toBeDisabled();
     fireEvent.click(ai);
-    expect(await dialog.findByRole("textbox", { name: "Preview" })).toHaveValue("## Supplies\n\n### Optional materials\n\n- Mulch");
+    const suggestion = await dialog.findByRole("region", { name: "Formatting with AI suggestions" });
+    expect(within(suggestion).getByRole("heading", { name: "Optional materials", level: 3 })).toBeVisible();
+    expect(within(suggestion).getByRole("listitem")).toHaveTextContent("Mulch");
+    expect(within(dialog.getByRole("region", { name: "Current formatting" })).queryByRole("heading", { level: 3 })).toBeNull();
+    expect(dialog.getByRole("region", { name: "Formatting changes" })).toHaveFocus();
+    fireEvent.click(dialog.getByRole("button", { name: "Show Markdown" }));
+    expect(dialog.getByRole("textbox", { name: "Markdown after cleanup" })).toHaveValue("## Supplies\n\n### Optional materials\n\n- Mulch");
     expect(suggest).toHaveBeenCalledWith(note.id, { markdown: source, candidateLines: [3, 5] }, "openai", expect.any(String), null, "default");
     act(() => lastEditorProps.current!.onChange(source + "\n\nDesk lamp"));
     expect(dialog.getByRole("button", { name: "Apply Cleanup" })).toBeDisabled();

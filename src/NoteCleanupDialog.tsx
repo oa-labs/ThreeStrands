@@ -7,6 +7,8 @@ import { mailClient } from "./data/client";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import { applyNoteLayout, cleanupNoteFormatting, noteLayoutCandidateLines } from "./noteCleanup";
+import { noteConflictPreview } from "./noteConflictPreview";
+import { NotePassageComparison } from "./NotePassageComparison";
 
 export function NoteCleanupDialog({ source, aiNoteId, aiBlocked = null, stale, onOpenAiSettings, onApply, onClose }: {
   source: string;
@@ -23,9 +25,12 @@ export function NoteCleanupDialog({ source, aiNoteId, aiBlocked = null, stale, o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-  const previewText = useRef<HTMLTextAreaElement>(null);
+  const comparisonRegion = useRef<HTMLDivElement>(null);
+  const [showMarkdown, setShowMarkdown] = useState(false);
   const disclosure = useId();
+  const markdownId = useId();
   const preview = suggested ?? local;
+  const comparison = useMemo(() => preview !== source ? noteConflictPreview(source, preview) : null, [preview, source]);
   const candidateLines = useMemo(() => aiNoteId ? noteLayoutCandidateLines(local) : [], [aiNoteId, local]);
   const aiHint = stale || suggested !== null || local !== source ? null
     : aiNoteId === null ? (aiBlocked === "excluded"
@@ -33,7 +38,7 @@ export function NoteCleanupDialog({ source, aiNoteId, aiBlocked = null, stale, o
       : aiBlocked === "setup" ? "AI formatting isn’t set up. Enable Writing and add a provider key in AI settings to get suggestions." : null)
       : candidateLines.length === 0 ? "This note has no plain paragraphs for AI to turn into headings or lists." : null;
   useEffect(() => {
-    if (suggested !== null) (previewText.current ?? cancel.current)?.focus();
+    if (suggested !== null) (comparisonRegion.current ?? cancel.current)?.focus();
   }, [suggested]);
   const suggest = async () => {
     if (!aiNoteId || !candidateLines.length || busy || stale) return;
@@ -50,12 +55,21 @@ export function NoteCleanupDialog({ source, aiNoteId, aiBlocked = null, stale, o
     }
   };
 
-  return <Modal title="Cleanup formatting" dismissible={!busy} initialFocusRef={cancel} onClose={onClose}>
+  return <Modal title="Cleanup formatting" className="note-cleanup-dialog" dismissible={!busy} initialFocusRef={cancel} onClose={onClose}>
     <div className="modal-form">
       {stale ? <p role="alert">This note changed. Reopen cleanup to preview the latest text.</p> : null}
-      {preview !== source ? <label>Preview
-        <textarea ref={previewText} readOnly rows={10} value={preview} />
-      </label> : <p className="context-status" role="status">{suggested === null ? "No local formatting changes found." : "No formatting changes found."}</p>}
+      {comparison ? <>
+        <NotePassageComparison preview={comparison} regionRef={comparisonRegion} label="Formatting changes"
+          before={{ heading: "Current", label: "Current formatting" }}
+          after={suggested === null
+            ? { heading: "After cleanup", label: "Formatting after cleanup" }
+            : { heading: "With AI formatting", label: "Formatting with AI suggestions" }} />
+        <button type="button" className="btn notes-conflict-toggle" aria-expanded={showMarkdown} aria-controls={markdownId}
+          onClick={() => setShowMarkdown((open) => !open)}>{showMarkdown ? "Hide Markdown" : "Show Markdown"}</button>
+        <label id={markdownId} hidden={!showMarkdown}>Markdown after cleanup
+          <textarea readOnly rows={10} value={preview} />
+        </label>
+      </> : <p className="context-status" role="status">{suggested === null ? "No local formatting changes found." : "No formatting changes found."}</p>}
       {aiHint ? <p className="context-status">{aiHint}</p> : null}
       {aiHint && aiBlocked === "setup" && aiNoteId === null && onOpenAiSettings
         ? <button type="button" className="btn" onClick={() => { onOpenAiSettings(); onClose(); }}>Open AI Settings</button> : null}
