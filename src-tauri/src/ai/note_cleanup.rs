@@ -18,7 +18,7 @@ pub(super) const SYSTEM_PROMPT: &str = concat!(
     "Suggest Markdown formatting for a note. ",
     super::prompts::untrusted_data_guard!("Note contents"),
     r#"
-Return a JSON object with an edits array. Each edit has a one-based line number from candidateLines and one style: heading, subheading, or bullet. Choose heading for a section label, subheading for a label within a section, and bullet for an item in an obvious list. Leave regular prose alone. The app will insert the appropriate Markdown prefix before the existing text. Use each line at most once. Return an empty edits array if no formatting is clearly helpful."#
+Return a JSON object with an edits array. Each edit has a one-based line number from candidateLines and one style: heading, subheading, bullet, numbered, or quote. Choose heading for a section label, subheading for a label within a section, bullet for an item in an obvious list, numbered for a step in an obvious ordered sequence, and quote for a clearly quoted passage. Leave regular prose alone. The app will insert the appropriate Markdown prefix before the existing text. Use each line at most once. Return an empty edits array if no formatting is clearly helpful."#
 );
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -41,6 +41,8 @@ enum NoteLayoutStyle {
     Heading,
     Subheading,
     Bullet,
+    Numbered,
+    Quote,
 }
 
 #[derive(Deserialize)]
@@ -109,7 +111,7 @@ pub(crate) async fn suggest(
                         "required": ["line", "style"],
                         "properties": {
                             "line": { "type": "integer" },
-                            "style": { "type": "string", "enum": ["heading", "subheading", "bullet"] }
+                            "style": { "type": "string", "enum": ["heading", "subheading", "bullet", "numbered", "quote"] }
                         }
                     }
                 }
@@ -198,6 +200,23 @@ mod tests {
                 line: 2,
                 style: NoteLayoutStyle::Heading
             }]
+        );
+        assert_eq!(
+            parse_edits(
+                r#"{"edits":[{"line":2,"style":"numbered"},{"line":4,"style":"quote"}]}"#,
+                &candidates
+            )
+            .unwrap(),
+            vec![
+                NoteLayoutEdit {
+                    line: 2,
+                    style: NoteLayoutStyle::Numbered
+                },
+                NoteLayoutEdit {
+                    line: 4,
+                    style: NoteLayoutStyle::Quote
+                }
+            ]
         );
         assert!(parse_edits(r#"{"edits":[]}"#, &candidates)
             .unwrap()

@@ -2,9 +2,9 @@ import { markdownToDoc } from "@meowdown/core";
 import { Marked, type Tokens } from "marked";
 import { noteCleanupRanges } from "./noteEntities";
 
-export type NoteLayoutEdit = { line: number; style: "heading" | "subheading" | "bullet" };
+export type NoteLayoutEdit = { line: number; style: "heading" | "subheading" | "bullet" | "numbered" | "quote" };
 
-const LAYOUT_PREFIX = { heading: "## ", subheading: "### ", bullet: "- " } as const;
+const LAYOUT_PREFIX = { heading: "## ", subheading: "### ", bullet: "- ", numbered: "1. ", quote: "> " } as const;
 
 function editRanges(markdown: string, replace: (
   range: ReturnType<typeof noteCleanupRanges>[number], text: string,

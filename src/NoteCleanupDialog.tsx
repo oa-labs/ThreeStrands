@@ -49,7 +49,7 @@ export function NoteCleanupDialog({ source, aiNoteId, stale, onApply, onClose }:
         <textarea ref={previewText} readOnly rows={10} value={preview} />
       </label> : <p className="context-status" role="status">{suggested === null ? "No local formatting changes found." : "No formatting changes found."}</p>}
       {candidateLines.length > 0 && !stale && suggested === null ? <>
-        <p className="context-status" id={disclosure}>Sends this note’s text to {aiProviderLabel(readAiProvider(), readAiCustomEndpointId())} to suggest headings and bullets.</p>
+        <p className="context-status" id={disclosure}>Sends this note’s text to {aiProviderLabel(readAiProvider(), readAiCustomEndpointId())} to suggest headings, bullets, numbered lists, and quotes.</p>
         <button type="button" className="btn" aria-describedby={disclosure} disabled={busy} onClick={() => void suggest()}>
           <Sparkles size={ICON_SIZE.sm} aria-hidden="true" />Suggest Formatting with AI
         </button>
