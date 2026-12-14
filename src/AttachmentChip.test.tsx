@@ -55,7 +55,7 @@ describe("AttachmentChip share link", () => {
     else Reflect.deleteProperty(navigator, "clipboard");
   });
 
-  it("copies the three-day link and offers 1 day and 7 days in the notice", async () => {
+  it("copies the three-day link and offers 1 day, 7 days, and Stop Sharing in the notice", async () => {
     vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
     const share = vi.spyOn(attachmentSharingClient, "share").mockResolvedValue(sharedLink());
     renderChip();
@@ -65,7 +65,7 @@ describe("AttachmentChip share link", () => {
     await waitFor(() => expect(share).toHaveBeenCalledWith("m1", "a-report"));
     expect(writeText).toHaveBeenCalledWith("https://storage.example/shared/abc?expires=259200");
     expect(lastNotice().message).toMatch(/^Link copied · expires /);
-    expect(lastNotice().actions?.map((action) => action.label)).toEqual(["1 day", "7 days"]);
+    expect(lastNotice().actions?.map((action) => action.label)).toEqual(["1 day", "7 days", "Stop Sharing"]);
 
     const reissue = vi.spyOn(attachmentSharingClient, "reissue").mockResolvedValue(sharedLink({
       url: "https://storage.example/shared/abc?expires=86400",
@@ -76,7 +76,35 @@ describe("AttachmentChip share link", () => {
     await waitFor(() => expect(reissue).toHaveBeenCalledWith("share-1", 1));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("https://storage.example/shared/abc?expires=86400"));
     expect(lastNotice().message).toMatch(/^Link copied · expires /);
-    expect(lastNotice().actions?.map((action) => action.label)).toEqual(["1 day", "7 days"]);
+    expect(lastNotice().actions?.map((action) => action.label)).toEqual(["1 day", "7 days", "Stop Sharing"]);
+  });
+
+  it("stops sharing from the notice and says its links no longer work", async () => {
+    vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+    vi.spyOn(attachmentSharingClient, "share").mockResolvedValue(sharedLink());
+    const stop = vi.spyOn(attachmentSharingClient, "stop").mockResolvedValue(undefined);
+    renderChip();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy share link for report.pdf" }));
+    await waitFor(() => expect(lastNotice().actions?.map((action) => action.label)).toEqual(["1 day", "7 days", "Stop Sharing"]));
+    lastNotice().actions![2].run();
+
+    await waitFor(() => expect(stop).toHaveBeenCalledWith("share-1"));
+    expect(lastNotice().message).toBe("Stopped sharing report.pdf. Its links no longer work.");
+    expect(lastNotice().actions).toBeUndefined();
+  });
+
+  it("shows the stop-sharing error in the notice", async () => {
+    vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+    vi.spyOn(attachmentSharingClient, "share").mockResolvedValue(sharedLink());
+    vi.spyOn(attachmentSharingClient, "stop").mockRejectedValue(new Error("Couldn't delete the stored copy: denied"));
+    renderChip();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy share link for report.pdf" }));
+    await waitFor(() => expect(lastNotice().actions?.map((action) => action.label)).toEqual(["1 day", "7 days", "Stop Sharing"]));
+    lastNotice().actions![2].run();
+
+    await waitFor(() => expect(lastNotice().message).toBe("Couldn't delete the stored copy: denied"));
   });
 
   it("disables the button with the reason for a blocked file, and leaves macro and web files enabled", () => {

@@ -179,7 +179,9 @@ under its original name until the link expires; the file is never shown inline
 on the storage host. A new link lasts **three days** by default. The notice
 that follows says when it expires and offers **1 day** and **7 days** instead:
 picking one issues a fresh link for the same stored copy, without uploading the
-file again. A link copied earlier keeps its own expiry.
+file again. A link copied earlier keeps its own expiry. The notice also offers
+**Stop Sharing**, which deletes the stored copy at once so every link to it
+stops working.
 
 Sharing uses the same publishing destination as [publishing a
 note](#publish-a-note): set up an S3-compatible destination in

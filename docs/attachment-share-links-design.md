@@ -13,7 +13,9 @@ to the clipboard that stops working after **three days**. One click, no dialog.
   It also offers **1 day** and **7 days**. Picking one copies a fresh link
   with that lifetime. This step doesn't upload the file again, because signing
   a link happens on the device. A link copied earlier keeps its own expiry
-  until the user chooses **Stop Sharing**.
+  until the user chooses **Stop Sharing**. The notice itself offers
+  **Stop Sharing**, which deletes the stored copy so every link stops working
+  at once.
 - The recipient's browser downloads the file under its original name. It never
   shows the file inline on the storage host.
 - **Stop Sharing** deletes the stored copy, and every link to it stops working

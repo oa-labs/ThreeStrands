@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("copies a share link from the attachment chip and reissues it for 1 day from the notice", async ({ page, context, browserName }) => {
+test("copies a share link from the attachment chip, reissues it for 1 day, and stops it from the notice", async ({ page, context, browserName }) => {
   // Headless Chromium denies clipboard writes unless granted; WebKit allows
   // them during a click and has no such permission.
   if (browserName === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -32,6 +32,7 @@ test("copies a share link from the attachment chip and reissues it for 1 day fro
   await expect(toast).toContainText(/Link copied · expires/);
   await expect(toast.getByRole("button", { name: "1 day" })).toBeVisible();
   await expect(toast.getByRole("button", { name: "7 days" })).toBeVisible();
+  await expect(toast.getByRole("button", { name: "Stop Sharing" })).toBeVisible();
   const copiedLinks = () => page.evaluate(() =>
     (window as unknown as { copiedShareLinks: string[] }).copiedShareLinks);
   await expect.poll(copiedLinks).toEqual([
@@ -43,4 +44,7 @@ test("copies a share link from the attachment chip and reissues it for 1 day fro
   await expect(toast).toContainText(/Link copied · expires/);
   await expect.poll(async () => (await copiedLinks()).length).toBe(2);
   expect((await copiedLinks())[1]).toContain("expires=86400");
+
+  await toast.getByRole("button", { name: "Stop Sharing" }).click();
+  await expect(toast).toContainText("Stopped sharing threestrands-shortcuts.txt. Its links no longer work.");
 });
