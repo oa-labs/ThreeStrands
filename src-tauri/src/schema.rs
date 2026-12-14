@@ -99,6 +99,7 @@ const MIGRATIONS: &[Migration] = &[
     (150, to_v150),
     (151, to_v151),
     (152, to_v152),
+    (153, to_v153),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1642,6 +1643,79 @@ fn to_v120(tx: &rusqlite::Transaction) -> Result<(), String> {
 
 fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
     crate::db::notes::rebuild_search_index(tx).map_err(error)
+}
+
+/// Filebase with IPNS publishing removed. A Filebase destination and all
+/// of its publications go; with an S3 (or no) destination, only
+/// publications carrying pins go. The pins column is dropped either way.
+/// S3 destinations and their publications are untouched.
+fn to_v153(tx: &rusqlite::Transaction) -> Result<(), String> {
+    use rusqlite::OptionalExtension;
+
+    fn table_exists(tx: &rusqlite::Transaction, name: &str) -> Result<bool, String> {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(error)
+    }
+
+    let mut filebase_destination = false;
+    if table_exists(tx, "note_publishing_destination")? {
+        let config: Option<String> = tx
+            .query_row(
+                "SELECT config_json FROM note_publishing_destination WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        filebase_destination = config.as_deref().is_some_and(|config| {
+            serde_json::from_str::<serde_json::Value>(config)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("provider")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .as_deref()
+                == Some("filebase")
+        });
+        if filebase_destination {
+            tx.execute("DELETE FROM note_publishing_destination WHERE id=1", [])
+                .map_err(error)?;
+        }
+    }
+    if table_exists(tx, "note_publications")? {
+        let pins_column: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_publications') WHERE name='filebase_pins')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if pins_column {
+            if filebase_destination {
+                tx.execute_batch("DELETE FROM note_publications")
+                    .map_err(error)?;
+            } else {
+                tx.execute_batch(
+                    "DELETE FROM note_publications
+                     WHERE filebase_pins IS NOT NULL
+                       AND REPLACE(TRIM(filebase_pins), ' ', '') NOT IN ('', '[]')",
+                )
+                .map_err(error)?;
+            }
+            tx.execute_batch("ALTER TABLE note_publications DROP COLUMN filebase_pins")
+                .map_err(error)?;
+        } else if filebase_destination {
+            tx.execute_batch("DELETE FROM note_publications")
+                .map_err(error)?;
+        }
+    }
+    Ok(())
 }
 
 /// Device-local share links for mail attachments (docs/attachment-share-links-design.md):
@@ -3444,27 +3518,106 @@ mod tests {
     }
 
     #[test]
-    fn v149_keeps_s3_publications_and_starts_with_no_ipfs_pins() {
+    fn v153_removes_filebase_destination_and_all_its_publications() {
         let mut connection = Connection::open_in_memory().unwrap();
         connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
         super::migrate(&mut connection).unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE note_publications DROP COLUMN filebase_pins;
-             PRAGMA user_version=148;
+                "ALTER TABLE note_publications ADD COLUMN filebase_pins TEXT NOT NULL DEFAULT '[]';
+             PRAGMA user_version=152;
+             INSERT INTO note_publishing_destination VALUES
+                 (1, '{\"provider\":\"filebase\",\"publicBaseUrl\":\"https://ipfs.example.org\"}', 'cred');
              INSERT INTO note_publications VALUES
-                 ('note', 'page', 'https://example.org/public.html', 'Recipe', '2030-01-01');",
+                 ('pinned', 'page-pinned', 'https://ipfs.example.org/ipns/key/index.html', 'Recipe', '2030-01-01', '[\"bafyone\"]'),
+                 ('plain', 'page-plain', 'https://ipfs.example.org/ipns/other/index.html', 'Other', '2030-01-01', '[]');",
             )
             .unwrap();
         super::migrate(&mut connection).unwrap();
-        let row: (String, String) = connection
+        let destinations: i64 = connection
             .query_row(
-                "SELECT url, filebase_pins FROM note_publications WHERE note_id = 'note'",
+                "SELECT COUNT(*) FROM note_publishing_destination",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let publications: i64 = connection
+            .query_row("SELECT COUNT(*) FROM note_publications", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let pins_column: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_publications') WHERE name='filebase_pins')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(destinations, 0);
+        assert_eq!(publications, 0);
+        assert!(!pins_column);
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, super::LATEST_VERSION);
+        // Running it again changes nothing.
+        super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v153_keeps_s3_destination_and_publications_without_pins() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE note_publications ADD COLUMN filebase_pins TEXT NOT NULL DEFAULT '[]';
+             PRAGMA user_version=152;
+             INSERT INTO note_publishing_destination VALUES
+                 (1, '{\"storage\":{\"endpoint\":\"https://example.org\",\"region\":\"auto\",\"bucket\":\"public-pages\",\"prefix\":\"notes\",\"pathStyle\":true},\"publicBaseUrl\":\"https://notes.example.org\"}', 'cred');
+             INSERT INTO note_publications VALUES
+                 ('s3-note', 'page-s3', 'https://notes.example.org/page-s3.html', 'Recipe', '2030-01-01', '[]'),
+                 ('pinned-note', 'page-pinned', 'https://ipfs.example.org/ipns/key/index.html', 'Other', '2030-01-01', '[\"bafyone\"]');",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        let destinations: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM note_publishing_destination",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(destinations, 1);
+        let kept: (String, String) = connection
+            .query_row(
+                "SELECT url, title FROM note_publications WHERE note_id = 's3-note'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(row, ("https://example.org/public.html".into(), "[]".into()));
+        assert_eq!(
+            kept,
+            (
+                "https://notes.example.org/page-s3.html".into(),
+                "Recipe".into()
+            )
+        );
+        let publications: i64 = connection
+            .query_row("SELECT COUNT(*) FROM note_publications", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(publications, 1);
+        let pins_column: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_publications') WHERE name='filebase_pins')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!pins_column);
+        super::migrate(&mut connection).unwrap();
     }
 
     #[test]

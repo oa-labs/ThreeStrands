@@ -60,19 +60,6 @@ Mail accounts still require separate sign-in, and drafts use provider Drafts ins
 
 Try **Email Zoom**, **Minimum Email Font Size**, and **Email Text Colors** in **Settings → Appearance**. Images are controlled separately under **Settings → Privacy**. Small text baked into an image will not change with a font setting. See [Appearance and Accessibility](appearance.html).
 
-## A Note Will Not Publish to Filebase {#filebase-publishing}
-
-Open **Settings → Notes → Publishing** and check that you entered the IPFS RPC
-token generated for your publishing bucket. Filebase may reject a new IPNS name
-if your account has reached its name limit. If you want to retry with no private
-content, use a short test note and leave attachments unchecked.
-
-If publishing fails again, open **Settings → Diagnostics → Application Logs →
-Open Logs Folder**. In ThreeStrands.log, search for **Filebase** around the time of
-the attempt. The error identifies the rejected operation and HTTP status. If it
-also includes a Ray ID, include that ID and the attempt time when contacting
-Filebase support. Keep the bucket token private.
-
 ## AI Is Unavailable or Failing {#ai-is-unavailable-or-failing}
 
 In **Settings → AI Features → Providers**, confirm the key is saved for your provider. Then, in **Settings & Models**, confirm the provider, model name, **Show AI In** choices, and your daily spending limit and model prices before clicking **Test Connection**. Usage or account limits at the provider can stop requests. A provider subscription and an API billing account may be different products; check the account associated with your API key.

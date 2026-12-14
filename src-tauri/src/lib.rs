@@ -35,7 +35,6 @@ mod http_client;
 mod image_format;
 mod image_proxy;
 mod imap_diagnostics;
-mod ipfs_note_page;
 mod ipfs_transport;
 mod launch_args;
 mod limits;
