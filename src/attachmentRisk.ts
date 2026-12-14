@@ -49,6 +49,23 @@ function riskFromMimeType(mimeType: string): Exclude<AttachmentRisk["kind"], "di
   return null;
 }
 
+/**
+ * Extensions that cannot be shared as download links, mirroring the backend's
+ * `share_block_reason` in `attachment_security.rs`: every dangerous extension
+ * except web pages, which sharing serves as downloads. Programs and disk
+ * images are exactly that set here; macro files, ZIP archives, HTML and SVG
+ * stay shareable. The backend still checks file contents on upload, which
+ * this name-only check cannot see.
+ */
+const SHARE_BLOCKED_EXTENSIONS = new Set([...RISKY_EXTENSIONS.program, ...RISKY_EXTENSIONS.diskImage]);
+
+export function shareBlockReason(filename: string): string | null {
+  const parts = filename.trim().toLocaleLowerCase().replace(/[\s.]+$/, "").split(".");
+  const extension = parts.length > 1 ? parts[parts.length - 1] : "";
+  if (!extension || !SHARE_BLOCKED_EXTENSIONS.has(extension)) return null;
+  return `.${extension} files can run code or install software, so they can't be shared as links`;
+}
+
 export function attachmentRisk(filename: string, mimeType = ""): AttachmentRisk | null {
   const parts = filename.trim().toLocaleLowerCase().replace(/[\s.]+$/, "").split(".");
   const extension = parts.length > 1 ? parts[parts.length - 1] : "";

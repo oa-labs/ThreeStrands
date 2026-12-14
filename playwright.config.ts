@@ -34,6 +34,11 @@ export default defineConfig({
       use: { browserName: "webkit" },
     },
     {
+      name: "webkit-share-links",
+      testMatch: "share-links.spec.ts",
+      use: { browserName: "webkit" },
+    },
+    {
       name: "webkit-mail-account-actions",
       testMatch: "mail-accounts.spec.ts",
       use: { browserName: "webkit" },

@@ -1,9 +1,13 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { attachmentSharingClient, type SharedLinkSummary, type SharingStatus } from "./attachmentSharingClient";
+import { copyTextWhenReady } from "./copyTextWhenReady";
+import { formatDateTime } from "./dateFormatting";
 import { errorMessage } from "./errors";
 import { InlineConfirm } from "./InlineConfirm";
 import { NOTES_CHANGED } from "./noteMutations";
 import { notePublishingClient, type PublishingSettings, type S3PublishingDestination } from "./notePublishingClient";
+import { formatAttachmentSize, formatShareLinkExpiry } from "./threadPresentation";
 import { EMPTY_S3_CREDENTIALS, S3CredentialFields, s3CredentialsComplete, s3CredentialsFromDraft } from "./SyncConnectors";
 import { Disclosure } from "./syncSettingsParts";
 
@@ -20,6 +24,25 @@ const STORAGE_FIELDS = [
   ["prefix", "Folder in the Bucket", "published-notes"],
 ] as const;
 
+const SHARING_STATUS_TEXT: Record<SharingStatus["state"], string> = {
+  ready: "Share links are ready: a shared file is uploaded to your storage, and every link stops working after 1, 3, or 7 days.",
+  unchecked: "The first file you share runs a privacy check that the shared-files folder is not public.",
+  unconfigured: "Set up an S3-compatible publishing destination to share files as links.",
+  unsupported: "Share links need an S3-compatible publishing destination.",
+  failed: "Share links are not ready: the privacy check failed.",
+};
+
+/**
+ * How a Shared Links row ended, or when its stored copy goes. A copy deleted
+ * after its expiry ran out is "Expired"; one removed while still live is
+ * "Stopped". A row past its expiry but not yet cleaned up is also "Expired".
+ */
+function sharedLinkExpiryLabel(link: SharedLinkSummary): string {
+  const storedUntil = Date.parse(link.storedUntil);
+  if (link.deletedAt) return storedUntil <= Date.parse(link.deletedAt) ? "Expired" : "Stopped";
+  return storedUntil <= Date.now() ? "Expired" : formatDateTime(new Date(link.storedUntil));
+}
+
 export function NotePublishingSettings() {
   const [settings, setSettings] = useState<PublishingSettings | null>(null);
   const [destination, setDestination] = useState(EMPTY_DESTINATION);
@@ -30,6 +53,10 @@ export function NotePublishingSettings() {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmNoteId, setConfirmNoteId] = useState<string | null>(null);
+  const [sharingStatus, setSharingStatus] = useState<SharingStatus | null>(null);
+  const [sharedLinks, setSharedLinks] = useState<SharedLinkSummary[]>([]);
+  const [confirmStopId, setConfirmStopId] = useState<string | null>(null);
+  const [sharingBusy, setSharingBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const available = notePublishingClient.available();
@@ -43,6 +70,20 @@ export function NotePublishingSettings() {
     }, (reason) => { if (active) setError(errorMessage(reason)); });
     return () => { active = false; };
   }, [available]);
+  const loadSharing = useCallback(async () => {
+    const [nextStatus, links] = await Promise.all([
+      attachmentSharingClient.status(),
+      attachmentSharingClient.list(),
+    ]);
+    setSharingStatus(nextStatus);
+    setSharedLinks(links);
+  }, []);
+  useEffect(() => {
+    if (!available) return;
+    let active = true;
+    void loadSharing().catch((reason) => { if (active) setError(errorMessage(reason)); });
+    return () => { active = false; };
+  }, [available, loadSharing]);
   if (!available) return null;
 
   const locked = Boolean(settings?.publications.length);
@@ -66,6 +107,7 @@ export function NotePublishingSettings() {
       setCredentials(EMPTY_S3_CREDENTIALS);
       setToken("");
       setStatus("Publishing destination saved.");
+      await loadSharing().catch((reason) => setError(errorMessage(reason)));
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -90,6 +132,42 @@ export function NotePublishingSettings() {
       setError(errorMessage(reason));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const copySharedLink = async (link: SharedLinkSummary) => {
+    if (sharingBusy) return;
+    setSharingBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const reissued = attachmentSharingClient.reissue(link.id, null);
+      const copied = copyTextWhenReady(reissued.then((value) => value.url));
+      copied.catch(() => undefined);
+      const issued = await reissued;
+      await copied;
+      setStatus(`Link copied · expires ${formatShareLinkExpiry(issued.linkExpiresAt)}`);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSharingBusy(false);
+    }
+  };
+
+  const stopSharing = async (link: SharedLinkSummary) => {
+    if (sharingBusy) return;
+    setSharingBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      await attachmentSharingClient.stop(link.id);
+      setConfirmStopId(null);
+      await loadSharing();
+      setStatus(`Stopped sharing ${link.filename}.`);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setSharingBusy(false);
     }
   };
 
@@ -179,6 +257,26 @@ export function NotePublishingSettings() {
             : "The page and included attachments will be removed from your publishing storage."}
         </InlineConfirm> : null}
       </li>)}
+    </ul> : null}
+    {sharingStatus ? <p className="settings-hint">{sharingStatus.message ?? SHARING_STATUS_TEXT[sharingStatus.state]}</p> : null}
+    {sharedLinks.length ? <ul className="note-publication-list" aria-label="Shared Links">
+      {sharedLinks.map((link) => {
+        const live = !link.deletedAt && Date.parse(link.storedUntil) > Date.now();
+        return <li key={link.id}>
+          <div className="settings-row">
+            <span>{link.filename} · {formatAttachmentSize(link.size)} · {sharedLinkExpiryLabel(link)}</span>
+            {live ? <button type="button" className="btn" disabled={sharingBusy} aria-label={`Copy Link for ${link.filename}`}
+              onClick={() => void copySharedLink(link)}>Copy Link</button> : null}
+            {!link.deletedAt && confirmStopId !== link.id ? <button type="button" className="btn" disabled={sharingBusy} aria-label={`Stop Sharing ${link.filename}`}
+              onClick={() => setConfirmStopId(link.id)}>Stop Sharing</button> : null}
+          </div>
+          {confirmStopId === link.id ? <InlineConfirm ariaLabel="Stop sharing" title={`Stop sharing “${link.filename}”?`}
+            focusCancel cancelLabel="Cancel" onCancel={() => setConfirmStopId(null)} disabled={sharingBusy}
+            actions={[{ label: "Stop Sharing", onClick: () => void stopSharing(link) }]}>
+            Anyone with a link to this file will no longer be able to download it. The stored copy is deleted from your storage.
+          </InlineConfirm> : null}
+        </li>;
+      })}
     </ul> : null}
     {status ? <p role="status" className="settings-hint">{status}</p> : null}
     {error ? <p role="alert" className="form-error">{error}</p> : null}

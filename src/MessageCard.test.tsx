@@ -275,10 +275,11 @@ describe("MessageCard", () => {
       render(<MessageCard message={withAttachments([report])} isExpanded {...stableProps} />);
       const chip = screen.getByRole("button", { name: "Open report.pdf" }).closest(".message-attachment") as HTMLElement;
       const buttons = within(chip).getAllByRole("button");
-      expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["Open report.pdf", "Save report.pdf as…", "Star report.pdf"]);
+      expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["Open report.pdf", "Save report.pdf as…", "Copy share link for report.pdf", "Star report.pdf"]);
       expect(within(chip).getAllByRole("tooltip", { hidden: true }).map((tip) => tip.textContent)).toEqual([
         "Open report.pdf",
         "Save report.pdf as…",
+        "Copy share link for report.pdf",
         "Star for later · stored on this device",
       ]);
       // A native title would show a second, unstyled tooltip beside the custom one.

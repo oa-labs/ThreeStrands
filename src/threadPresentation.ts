@@ -19,6 +19,19 @@ export function formatTimeOnly(iso: string): string {
   return timeFormatter.format(new Date(iso));
 }
 
+const shareLinkExpiryFormatter = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+/** When a share link stops working, as in "Link copied · expires Thu, Dec 17, 3:00 PM". */
+export function formatShareLinkExpiry(iso: string): string {
+  return shareLinkExpiryFormatter.format(new Date(iso));
+}
+
 export function formatAttachmentSize(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${Math.ceil(size / 1024)} KB`;
