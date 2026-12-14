@@ -45,6 +45,45 @@ describe("ThreadChat", () => {
     expect(screen.getByText("Suggestions reviewed")).toBeInTheDocument();
   });
 
+  it("copies an answer, including any reply draft it offered", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<ThreadChat {...props({ entries: [answer({ content: "Here is a draft.", replyDraft: "Hi Sam,\nFriday works." })] })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await screen.findByText("Copied");
+    expect(writeText).toHaveBeenCalledWith("Here is a draft.\n\nHi Sam,\nFriday works.");
+  });
+
+  it("says when an answer could not be copied", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true });
+    render(<ThreadChat {...props({ entries: [answer()] })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(await screen.findByText("Could not copy")).toBeInTheDocument();
+  });
+
+  it("saves an answer as a note with the question that prompted it, and offers it only when the app can", async () => {
+    const onSaveAsNote = vi.fn().mockResolvedValue(undefined);
+    const entries: ChatEntry[] = [
+      { id: "q1", role: "user", content: "Create a project brief", searchMailbox: false, attachments: [] },
+      answer({ content: "Scope: the redesign." }),
+    ];
+    const { rerender } = render(<ThreadChat {...props({ entries, onSaveAsNote })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Save as Note" }));
+    expect(await screen.findByText("Saved to Notes")).toBeInTheDocument();
+    expect(onSaveAsNote).toHaveBeenCalledWith("Scope: the redesign.", "Create a project brief");
+
+    rerender(<ThreadChat {...props({ entries })} />);
+    expect(screen.queryByRole("button", { name: "Save as Note" })).not.toBeInTheDocument();
+  });
+
+  it("lets Save as Note be tried again after it fails", async () => {
+    const onSaveAsNote = vi.fn().mockRejectedValue(new Error("disk full"));
+    render(<ThreadChat {...props({ entries: [answer()], onSaveAsNote })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Save as Note" }));
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Save as Note" })).toBeEnabled());
+    expect(screen.queryByText("Saved to Notes")).not.toBeInTheDocument();
+  });
+
   it("publishes the log's content height so it only grows into free panel space", () => {
     const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON: () => ({}) });
     const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {

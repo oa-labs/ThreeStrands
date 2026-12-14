@@ -651,6 +651,29 @@ describe("conversation brief", () => {
       expect(create).toHaveBeenCalledTimes(2);
     });
 
+    it("saves a chat answer as a note that links back to the conversation", async () => {
+      await enableAi({ threadChat: true });
+      vi.spyOn(mailClient, "threadChat").mockResolvedValue({
+        answer: "## Project Brief\nScope: the redesign.", analysis: { proposals: [], hiddenCount: 0 }, replyDraft: null, sources: [], searched: [], attachments: [], availability: null,
+      });
+      vi.spyOn(mailClient, "findNoteByTitle").mockResolvedValue(null);
+      const create = vi.spyOn(mailClient, "createNote").mockResolvedValue({ id: "note-1", title: "Project Brief", body: "", updatedAt: "2026-12-14T00:00:00Z" } as Awaited<ReturnType<typeof mailClient.createNote>>);
+      render(<App />);
+      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      const panel = screen.getByRole("complementary", { name: "Conversation context" });
+
+      fireEvent.keyDown(window, { key: "q" });
+      const input = await within(panel).findByRole("textbox", { name: "Ask About This Conversation" });
+      fireEvent.change(input, { target: { value: "Create a project brief" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      fireEvent.click(await within(panel).findByRole("button", { name: "Save as Note" }));
+
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      expect(create.mock.calls[0][0]).toBe("Project Brief");
+      expect(create.mock.calls[0][1]).toMatch(/^## Project Brief\nScope: the redesign\.\n\nFrom \[.*\]\(threestrands:conversation\/.+\)\n$/);
+      expect(await screen.findByRole("button", { name: "Open Note" })).toBeInTheDocument();
+    });
+
     it("narrows a chat answer's open times to the days and hours asked for, like Find Times", async () => {
       clearScheduleCache();
       await enableAi({ threadChat: true, draftAssist: true });

@@ -139,6 +139,7 @@ import { latestInvitationMessage } from "./calendarInvitations";
 import { useInvitationEvent } from "./useInvitationEvent";
 import { InvitationDay } from "./InvitationDay";
 import { sharedChatAttachments, ThreadChat } from "./ThreadChat";
+import { chatAnswerNoteTitle } from "./chatAnswerNote";
 import { ThreadList, ThreadRow } from "./ThreadList";
 import { ThreadTasks } from "./ThreadTasks";
 import { threadTextIndex } from "./threadTextIndex";
@@ -814,6 +815,20 @@ export function App() {
       openNote(note.id);
     } catch (reason) {
       setNotice({ message: errorMessage(reason) });
+    }
+  };
+  // Save as Note for a chat answer: a new note with the answer, ending with a link back to the conversation.
+  const saveChatAnswerAsNote = async (thread: Thread, answer: string, question: string | undefined) => {
+    try {
+      const base = chatAnswerNoteTitle(answer, question);
+      let title = base, copy = 1;
+      while (await mailClient.findNoteByTitle(title)) title = `${base} (${++copy})`;
+      const link = markdownEntityLink(thread.subject || "(no subject)", { version: 1, kind: "conversation", id: thread.providerThreadId, account: thread.accountId });
+      const note = await mailClient.createNote(title, `${answer}\n\nFrom ${link}\n`);
+      setNotice({ message: `Saved to note “${title}”`, action: { label: "Open Note", run: () => openNote(note.id) } });
+    } catch (reason) {
+      setNotice({ message: errorMessage(reason) });
+      throw reason;
     }
   };
   const meetingOwnAddresses = useMemo(() => [...ownAddresses, ...calendar.accounts.map((account) => account.email)], [ownAddresses, calendar.accounts]);
@@ -2217,6 +2232,7 @@ export function App() {
               onShowSuggestions={() => (document.getElementById(THREAD_SUGGESTIONS_ID) ?? document.getElementById(THREAD_ASSIST_ID))?.scrollIntoView?.({ block: "nearest" })}
               onOpenCalendarEvent={(event) => openCalendarView(eventDate(event), event)}
               onOpenSettings={() => openSettingsAt("ai")}
+              onSaveAsNote={(answer, question) => saveChatAnswerAsNote(visibleDetail.thread, answer, question)}
               renderAvailability={(availability, entryId) => {
                 const handleShow = () => {
                   const key = threadSessionKey(visibleDetail.thread.id);

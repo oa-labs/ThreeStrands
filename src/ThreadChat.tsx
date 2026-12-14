@@ -1,6 +1,6 @@
 import { AiCancelButton } from "./AiRequestControls";
 import { HiddenSuggestionsNotice } from "./HiddenSuggestionsNotice";
-import { MessageSquareText, RotateCcw, Sparkles, X } from "lucide-react";
+import { Check, Copy, MessageSquareText, NotebookText, RotateCcw, Sparkles, X } from "lucide-react";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   MAX_CHAT_ATTACHMENTS,
@@ -15,6 +15,7 @@ import type { ChatAttachmentSource, ChatAvailability, ChatEvidence, ChatSource, 
 import { ICON_SIZE } from "./iconSizes";
 import { AttachmentIcon } from "./AttachmentIcon";
 import { extraSuggestionsText } from "./ThreadAssist";
+import { chatAnswerText } from "./chatAnswerNote";
 
 export type ChatEntry =
   | {
@@ -47,6 +48,12 @@ export type ChatEntry =
     availability: ChatAvailability | null;
   };
 
+/** The question an answer replies to. */
+function lastQuestionBefore(entries: ChatEntry[], index: number): string | undefined {
+  const previous = entries[index - 1];
+  return previous?.role === "user" ? previous.content : undefined;
+}
+
 function searchedOtherMail(entry: ChatEntry | undefined): boolean {
   return entry?.role === "user" && entry.searchMailbox;
 }
@@ -61,6 +68,41 @@ export function sharedChatAttachments(entries: ChatEntry[]): ChatAttachmentOptio
     }
   }
   return [...shared.values()];
+}
+
+/** Copy and Save as Note for one answer; each reports its own outcome beside the buttons. */
+function AnswerActions({ text, onSaveAsNote }: { text: string; onSaveAsNote?(): Promise<void> }) {
+  const [status, setStatus] = useState<"copied" | "copy-failed" | "saving" | "saved" | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("copied");
+    } catch {
+      setStatus("copy-failed");
+    }
+  };
+  const save = async () => {
+    if (!onSaveAsNote) return;
+    setStatus("saving");
+    try {
+      await onSaveAsNote();
+      setStatus("saved");
+    } catch {
+      // The app reports why the note couldn't be made.
+      setStatus(null);
+    }
+  };
+  return <div className="thread-chat-answer-actions">
+    <button type="button" className="btn btn-sm" onClick={() => void copy()}>
+      {status === "copied" ? <Check size={ICON_SIZE.sm} aria-hidden="true" /> : <Copy size={ICON_SIZE.sm} aria-hidden="true" />} Copy
+    </button>
+    {onSaveAsNote ? <button type="button" className="btn btn-sm" disabled={status === "saving"} onClick={() => void save()}>
+      <NotebookText size={ICON_SIZE.sm} aria-hidden="true" /> Save as Note
+    </button> : null}
+    <span className="context-status" role="status">
+      {status === "copied" ? "Copied" : status === "copy-failed" ? "Could not copy" : status === "saved" ? "Saved to Notes" : ""}
+    </span>
+  </div>;
 }
 
 export const QUICK_QUESTIONS = [
@@ -98,6 +140,7 @@ export function ThreadChat({
   onShowSuggestions,
   onOpenCalendarEvent,
   onOpenSettings,
+  onSaveAsNote,
   renderAvailability,
 }: {
   threadId?: string;
@@ -119,6 +162,8 @@ export function ThreadChat({
   onShowSuggestions(): void;
   onOpenCalendarEvent?(event: ScheduleEvent): void;
   onOpenSettings(): void;
+  /** Makes a note from an answer. Rejects when the note couldn't be made; the app says why. */
+  onSaveAsNote?(answer: string, question: string | undefined): Promise<void>;
   /** Shows open times for an answer that asked for them; entryId lets App re-apply that answer's search. */
   renderAvailability?(availability: ChatAvailability, entryId: string): ReactNode;
 }) {
@@ -320,6 +365,10 @@ export function ThreadChat({
           {!entry.evidence?.length && entry.sources.length > 0 ? <nav className="thread-chat-sources" aria-label="Sources">
             {entry.sources.map((source) => <button type="button" className="btn-link" key={source.threadId} onClick={() => onOpenThread(source.threadId)}>{source.subject || "(no subject)"}</button>)}
           </nav> : null}
+          <AnswerActions
+            text={chatAnswerText(entry)}
+            onSaveAsNote={onSaveAsNote ? () => onSaveAsNote(chatAnswerText(entry), lastQuestionBefore(entries, index)) : undefined}
+          />
           {entry.attachments.filter((attachment) => attachment.truncated).map((attachment) => <small key={attachmentKey(attachment)}>
             {attachment.filename} is long, so only its first part was shared.
           </small>)}

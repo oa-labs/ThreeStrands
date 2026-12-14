@@ -2317,6 +2317,8 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .thread-chat-answer { display:grid; gap:var(--space-1-5); font-size:var(--text-body); }
 .thread-chat-answer p { margin:0; color:var(--secondary); line-height:var(--leading-normal); white-space:pre-wrap; overflow-wrap:anywhere; }
 .thread-chat-answer small { color:var(--muted); font-size:var(--text-meta); }
+.thread-chat-answer-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1-5); }
+.thread-chat-answer-actions .context-status:empty { display:none; }
 .thread-chat-draft { display:grid; gap:var(--space-1-5); padding:var(--space-2); border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--input); }
 .thread-chat-draft pre { max-height:160px; margin:0; overflow:auto; color:var(--text); font:inherit; white-space:pre-wrap; }
 .thread-chat-sources, .thread-chat-searched { display:grid; gap:var(--space-1); font-size:var(--text-meta); }
