@@ -65,7 +65,7 @@ impl Feature {
             Self::Reply => 6,
             Self::DraftReview => 5,
             Self::EmailNote => 1,
-            Self::NoteCleanup => 1,
+            Self::NoteCleanup => 2,
             Self::Contact => 5,
             Self::FindTimes => 4,
             Self::MeetingPrep => 4,

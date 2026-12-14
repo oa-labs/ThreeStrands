@@ -75,7 +75,7 @@ You can cancel running AI work from its feature panel or under **Active Requests
 | Find Times with AI | Conversation and draft to interpret the requested meeting range | Calendar availability is computed locally; calendar contents are not sent |
 | Verify commitments with AI | Opt-in; for each possible promise in your recent sent mail, its subject, the sentence, and up to 800 characters of what you wrote, checked once | Turn it on or off under **Settings & Models**; promises are still found on your computer without it |
 | Enhance With AI | Requested contact enrichment from correspondence | Accept suggested profile changes yourself |
-| Suggest Formatting with AI | On request from **Cleanup formatting** in Notes; the open note’s text | Preview suggested headings and bullets before applying. **Exclude from AI** keeps a note local. |
+| Suggest Formatting with AI | On request from **Cleanup formatting** in Notes; the open note’s text | Preview suggested headings, bullets, numbered lists, and quotes before applying. **Exclude from AI** keeps a note local. |
 | Meeting Preparation | On request (**Prepare Agenda…**); checked invitation, notes, conversations, promises, commitments, and file metadata | Review and uncheck sources before **Generate Agenda**; **Exclude from AI** blocks private notes |
 | Inbox Assistants | Manual or scheduled (**Daily** / **Weekly**); candidate emails (plus related threads and calendar events for Sweeper); Sender Hygiene Advisor sends nothing; Stale Reads Digest sends batches of up to 15 emails (about 1,500 characters each) only when a provider is set | Enable, configure, pause, or run manually; review every suggestion before acting |
 

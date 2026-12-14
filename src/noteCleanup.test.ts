@@ -59,4 +59,13 @@ describe("Note formatting cleanup", () => {
       { line: 3, style: "subheading" }, { line: 5, style: "bullet" }, { line: 7, style: "heading" }, { line: 10, style: "bullet" },
     ])).toBe("## Garden\n\n### Spring supplies\n\n- Mulch\n\n- [ ] Turn soil\n\n```\nLeave this\n```\n");
   });
+
+  it("applies numbered and quote prefixes and ignores unknown styles", () => {
+    const markdown = "Heat the oven\n\nMix the batter\n\nBake for twenty minutes\n\nIt was delicious, she wrote\n\nServe warm\n";
+    expect(noteLayoutCandidateLines(markdown)).toEqual([1, 3, 5, 7, 9]);
+    expect(applyNoteLayout(markdown, [
+      { line: 1, style: "numbered" }, { line: 3, style: "numbered" }, { line: 5, style: "numbered" },
+      { line: 7, style: "quote" }, { line: 9, style: "bold" as never },
+    ])).toBe("1. Heat the oven\n\n1. Mix the batter\n\n1. Bake for twenty minutes\n\n> It was delicious, she wrote\n\nServe warm\n");
+  });
 });

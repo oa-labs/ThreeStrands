@@ -60,7 +60,7 @@ export function NoteCleanupDialog({ source, aiNoteId, aiBlocked = null, stale, o
       {aiHint && aiBlocked === "setup" && aiNoteId === null && onOpenAiSettings
         ? <button type="button" className="btn" onClick={() => { onOpenAiSettings(); onClose(); }}>Open AI Settings</button> : null}
       {candidateLines.length > 0 && !stale && suggested === null ? <>
-        <p className="context-status" id={disclosure}>Sends this note’s text to {aiProviderLabel(readAiProvider(), readAiCustomEndpointId())} to suggest headings and bullets.</p>
+        <p className="context-status" id={disclosure}>Sends this note’s text to {aiProviderLabel(readAiProvider(), readAiCustomEndpointId())} to suggest headings, bullets, numbered lists, and quotes.</p>
         <button type="button" className="btn" aria-describedby={disclosure} disabled={busy} onClick={() => void suggest()}>
           <Sparkles size={ICON_SIZE.sm} aria-hidden="true" />Suggest Formatting with AI
         </button>

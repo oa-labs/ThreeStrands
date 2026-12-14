@@ -201,7 +201,7 @@ describe("Notes workspace", () => {
     fireEvent.click(open);
     const dialog = within(screen.getByRole("dialog", { name: "Cleanup formatting" }));
     const ai = dialog.getByRole("button", { name: "Suggest Formatting with AI" });
-    expect(ai).toHaveAccessibleDescription("Sends this note’s text to OpenAI to suggest headings and bullets.");
+    expect(ai).toHaveAccessibleDescription("Sends this note’s text to OpenAI to suggest headings, bullets, numbered lists, and quotes.");
     expect(suggest).not.toHaveBeenCalled();
     expect(dialog.getByRole("button", { name: "Apply Cleanup" })).toBeDisabled();
     fireEvent.click(ai);
