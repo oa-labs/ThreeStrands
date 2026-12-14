@@ -356,6 +356,35 @@ fn is_attr_char(byte: u8) -> bool {
         )
 }
 
+/// Where a share link's download name comes from, as the privacy check
+/// found for a destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkDownloadName {
+    /// The provider serves the stored `Content-Disposition` unchanged, so
+    /// links leave the name out and stay short.
+    Stored,
+    /// Links repeat the name as a `response-content-disposition`
+    /// override. The default whenever the provider's behavior is unknown.
+    InLink,
+}
+
+impl LinkDownloadName {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Stored => "stored",
+            Self::InLink => "in_link",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "stored" => Some(Self::Stored),
+            "in_link" => Some(Self::InLink),
+            _ => None,
+        }
+    }
+}
+
 /// Which step of the share privacy check failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrivacyCheckStep {
@@ -671,15 +700,19 @@ impl S3PublicationTransport {
         self.s3.delete_key(key).await
     }
 
-    /// A presigned `GET` for one shared file, carrying the same
+    /// A presigned `GET` for one shared file. With
+    /// [`LinkDownloadName::InLink`] the link repeats the stored
     /// `Content-Disposition` as a `response-content-disposition` query
-    /// override, so providers that ignore one form or the other still
-    /// download the file under its original name.
+    /// override, for providers that ignore stored metadata; with
+    /// [`LinkDownloadName::Stored`] it leaves the override out, which
+    /// roughly halves the link, because the privacy check found that the
+    /// provider serves the stored header unchanged.
     pub(crate) fn presign_shared(
         &self,
         key: &str,
         filename: &str,
         expiry_seconds: u64,
+        download_name: LinkDownloadName,
     ) -> Result<url::Url, TransportError> {
         self.validate_shared_key(key)?;
         self.refuse_session_token()?;
@@ -692,11 +725,14 @@ impl S3PublicationTransport {
         // the object URL, and a key this builder would normalize must be
         // refused here instead.
         self.s3.object_url(key)?;
-        let disposition = content_disposition(filename);
+        let disposition =
+            (download_name == LinkDownloadName::InLink).then(|| content_disposition(filename));
         let mut action = self.s3.bucket.get_object(Some(&self.s3.credentials), key);
-        action
-            .query_mut()
-            .insert("response-content-disposition", disposition.as_str());
+        if let Some(disposition) = disposition.as_deref() {
+            action
+                .query_mut()
+                .insert("response-content-disposition", disposition);
+        }
         Ok(action.sign(Duration::from_secs(expiry_seconds)))
     }
 
@@ -742,13 +778,14 @@ impl S3PublicationTransport {
     /// Proves a share link would expire — that the test object cannot be
     /// downloaded without a signature, at either the storage endpoint
     /// or (when it can be derived) its public address, and that a
-    /// signed link downloads it as an attachment. The test object is
+    /// signed link downloads it as an attachment. On success it reports
+    /// whether links can leave the download name out. The test object is
     /// deleted on every path. Sharing is never made public as a
     /// fallback; any failure refuses the share.
     pub(crate) async fn privacy_check(
         &self,
         public_base_url: Option<&str>,
-    ) -> Result<(), PrivacyCheckFailure> {
+    ) -> Result<LinkDownloadName, PrivacyCheckFailure> {
         let id = uuid::Uuid::new_v4();
         let key = self.shared_key(id);
         let payload = format!("threestrands privacy check {id}").into_bytes();
@@ -773,7 +810,7 @@ impl S3PublicationTransport {
         match self.s3.delete_key(&key).await {
             Ok(()) => checked,
             Err(error) => match checked {
-                Ok(()) => Err(PrivacyCheckFailure::new(
+                Ok(_) => Err(PrivacyCheckFailure::new(
                     PrivacyCheckStep::DeleteTestObject,
                     format!("{error}"),
                 )),
@@ -787,7 +824,7 @@ impl S3PublicationTransport {
         key: &str,
         payload: &[u8],
         public_base_url: Option<&str>,
-    ) -> Result<(), PrivacyCheckFailure> {
+    ) -> Result<LinkDownloadName, PrivacyCheckFailure> {
         let endpoint_url = self.s3.object_url(key).map_err(|error| {
             PrivacyCheckFailure::new(PrivacyCheckStep::UnsignedEndpoint, format!("{error}"))
         })?;
@@ -837,8 +874,53 @@ impl S3PublicationTransport {
             }
         }
 
+        // Try the short link first: no download-name override. If the
+        // provider serves the stored header back unchanged, links can
+        // leave the name out. Anything else falls back to the override,
+        // which must still download the file as an attachment.
+        let stored = self
+            .privacy_check_signed_get(key, payload, LinkDownloadName::Stored)
+            .await?;
+        let expected = content_disposition(PRIVACY_CHECK_FILENAME);
+        if stored.as_deref().map(str::trim) == Some(expected.as_str()) {
+            return Ok(LinkDownloadName::Stored);
+        }
+        let disposition = self
+            .privacy_check_signed_get(key, payload, LinkDownloadName::InLink)
+            .await?;
+        let is_attachment = disposition.as_deref().is_some_and(|value| {
+            value
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("attachment")
+        });
+        if !is_attachment {
+            return Err(PrivacyCheckFailure::new(
+                PrivacyCheckStep::ContentDisposition,
+                "a signed link did not download the test file as an attachment. \
+                 The storage provider may be ignoring the download name."
+                    .to_string(),
+            ));
+        }
+        Ok(LinkDownloadName::InLink)
+    }
+
+    /// Downloads the privacy-check test file through a signed link and
+    /// returns its `Content-Disposition`, after checking that the link
+    /// worked and returned the uploaded bytes.
+    async fn privacy_check_signed_get(
+        &self,
+        key: &str,
+        payload: &[u8],
+        download_name: LinkDownloadName,
+    ) -> Result<Option<String>, PrivacyCheckFailure> {
         let presigned = self
-            .presign_shared(key, PRIVACY_CHECK_FILENAME, PRIVACY_CHECK_EXPIRY_SECONDS)
+            .presign_shared(
+                key,
+                PRIVACY_CHECK_FILENAME,
+                PRIVACY_CHECK_EXPIRY_SECONDS,
+                download_name,
+            )
             .map_err(|error| {
                 PrivacyCheckFailure::new(
                     PrivacyCheckStep::PresignedGet,
@@ -881,21 +963,7 @@ impl S3PublicationTransport {
                 "a signed link returned different bytes than were uploaded.".to_string(),
             ));
         }
-        let is_attachment = disposition.as_deref().is_some_and(|value| {
-            value
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("attachment")
-        });
-        if !is_attachment {
-            return Err(PrivacyCheckFailure::new(
-                PrivacyCheckStep::ContentDisposition,
-                "a signed link did not download the test file as an attachment. \
-                 The storage provider may be ignoring the download name."
-                    .to_string(),
-            ));
-        }
-        Ok(())
+        Ok(disposition)
     }
 }
 
@@ -1800,6 +1868,10 @@ pub(crate) mod fake_server {
         /// Object `GET` responses omit `Content-Disposition`, as a
         /// provider that drops stored and override metadata would.
         pub drop_content_disposition: bool,
+        /// Object `GET` responses ignore the stored `Content-Disposition`
+        /// and send only a `response-content-disposition` override, as a
+        /// provider that drops stored metadata would.
+        pub ignore_stored_content_disposition: bool,
     }
 
     #[derive(Default)]
@@ -2312,7 +2384,13 @@ pub(crate) mod fake_server {
                     let pairs = query_pairs(&uri);
                     let disposition = query_one(&pairs, "response-content-disposition")
                         .map(str::to_owned)
-                        .or_else(|| guard.dispositions.get(&key).cloned());
+                        .or_else(|| {
+                            if guard.faults.ignore_stored_content_disposition {
+                                None
+                            } else {
+                                guard.dispositions.get(&key).cloned()
+                            }
+                        });
                     if let Some(value) = disposition {
                         if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
                             response.headers_mut().insert("content-disposition", value);
@@ -3226,7 +3304,9 @@ mod publishing_tests {
             .unwrap();
 
         for expiry in [86_400_u64, 259_200, 604_800] {
-            let url = publisher.presign_shared(&key, "café.pdf", expiry).unwrap();
+            let url = publisher
+                .presign_shared(&key, "café.pdf", expiry, LinkDownloadName::InLink)
+                .unwrap();
             assert_eq!(
                 query_value(&url, "X-Amz-Expires").as_deref(),
                 Some(expiry.to_string().as_str())
@@ -3240,14 +3320,28 @@ mod publishing_tests {
         }
 
         assert!(publisher
-            .presign_shared(&key, "café.pdf", MAX_PRESIGN_EXPIRY_SECONDS + 1)
+            .presign_shared(
+                &key,
+                "café.pdf",
+                MAX_PRESIGN_EXPIRY_SECONDS + 1,
+                LinkDownloadName::InLink
+            )
             .is_err());
-        assert!(publisher.presign_shared(&key, "café.pdf", 0).is_err());
         assert!(publisher
-            .presign_shared("notes/other.html", "café.pdf", 86_400)
+            .presign_shared(&key, "café.pdf", 0, LinkDownloadName::InLink)
+            .is_err());
+        assert!(publisher
+            .presign_shared(
+                "notes/other.html",
+                "café.pdf",
+                86_400,
+                LinkDownloadName::InLink
+            )
             .is_err());
 
-        let url = publisher.presign_shared(&key, "café.pdf", 259_200).unwrap();
+        let url = publisher
+            .presign_shared(&key, "café.pdf", 259_200, LinkDownloadName::InLink)
+            .unwrap();
         let response = reqwest::get(url.clone()).await.unwrap();
         assert!(response.status().is_success());
         let disposition = response
@@ -3267,6 +3361,46 @@ mod publishing_tests {
         .unwrap();
         let refused = reqwest::get(tampered).await.unwrap();
         assert_eq!(refused.status().as_u16(), 403);
+    }
+
+    #[tokio::test]
+    async fn stored_name_links_leave_the_override_out_and_stay_signed() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        let publisher = publisher(&server, "notes");
+        let key = publisher
+            .upload_shared(uuid::Uuid::new_v4(), b"download me", "café.pdf")
+            .await
+            .unwrap();
+        let long = publisher
+            .presign_shared(&key, "café.pdf", 259_200, LinkDownloadName::InLink)
+            .unwrap();
+        let short = publisher
+            .presign_shared(&key, "café.pdf", 259_200, LinkDownloadName::Stored)
+            .unwrap();
+        assert_eq!(query_value(&short, "response-content-disposition"), None);
+        assert_eq!(
+            query_value(&short, "X-Amz-Expires").as_deref(),
+            Some("259200")
+        );
+        assert!(short.as_str().len() < long.as_str().len());
+
+        let response = reqwest::get(short.clone()).await.unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(
+            response
+                .headers()
+                .get("content-disposition")
+                .and_then(|value| value.to_str().ok()),
+            Some(content_disposition("café.pdf").as_str())
+        );
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"download me");
+
+        // Adding an override the link was not signed with is refused.
+        let mut tampered = short.clone();
+        tampered
+            .query_pairs_mut()
+            .append_pair("response-content-disposition", "inline");
+        assert_eq!(reqwest::get(tampered).await.unwrap().status().as_u16(), 403);
     }
 
     #[tokio::test]
@@ -3306,7 +3440,9 @@ mod publishing_tests {
         assert_no_secrets(&text, Some(TOKEN));
 
         let key = publisher.shared_key(uuid::Uuid::new_v4());
-        let error = publisher.presign_shared(&key, "x.txt", 86_400).unwrap_err();
+        let error = publisher
+            .presign_shared(&key, "x.txt", 86_400, LinkDownloadName::Stored)
+            .unwrap_err();
         let text = error.to_string();
         assert!(text.contains("long-lived"), "{text}");
         assert_no_secrets(&text, Some(TOKEN));
@@ -3321,12 +3457,39 @@ mod publishing_tests {
     async fn privacy_check_passes_a_private_bucket_and_cleans_up() {
         let server = fake_server::FakeS3Server::spawn().await;
         let publisher = publisher(&server, "notes");
-        publisher.privacy_check(None).await.unwrap();
+        assert_eq!(
+            publisher.privacy_check(None).await.unwrap(),
+            LinkDownloadName::Stored
+        );
         assert!(server.state().objects.is_empty());
 
         let public_base = format!("{}/{}/notes", server.endpoint(), fake_server::BUCKET);
-        publisher.privacy_check(Some(&public_base)).await.unwrap();
+        assert_eq!(
+            publisher.privacy_check(Some(&public_base)).await.unwrap(),
+            LinkDownloadName::Stored
+        );
         assert!(server.state().objects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn privacy_check_keeps_the_name_in_links_when_stored_headers_are_ignored() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        server.state().faults.ignore_stored_content_disposition = true;
+        let publisher = publisher(&server, "notes");
+        assert_eq!(
+            publisher.privacy_check(None).await.unwrap(),
+            LinkDownloadName::InLink
+        );
+        assert!(server.state().objects.is_empty());
+    }
+
+    #[test]
+    fn link_download_name_round_trips_and_refuses_unknown_values() {
+        for name in [LinkDownloadName::Stored, LinkDownloadName::InLink] {
+            assert_eq!(LinkDownloadName::parse(name.as_str()), Some(name));
+        }
+        assert_eq!(LinkDownloadName::parse(""), None);
+        assert_eq!(LinkDownloadName::parse("Stored"), None);
     }
 
     #[tokio::test]

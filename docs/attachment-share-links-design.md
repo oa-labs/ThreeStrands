@@ -87,10 +87,15 @@ rusty-s3 is already a dependency, so nothing new is added.
 
 - `X-Amz-Expires` is 86 400, 259 200 or 604 800 seconds. Seven days is the
   longest SigV4 allows, so the choices stop there.
-- The link also carries `response-content-disposition` with the same value
-  as the stored header. Some providers ignore stored metadata and others
-  ignore the query override, so setting both covers more of them. The privacy
-  check confirms that at least one takes effect.
+- The link carries `response-content-disposition` with the same value as
+  the stored header only when the provider needs it. Some providers ignore
+  stored metadata and others ignore the query override. The privacy check
+  records which one works. When the provider serves the stored header
+  unchanged, links leave the override out. That roughly halves their length,
+  because the override repeats the file name twice, percent-encoded.
+  Otherwise links carry the override. A link with no matching privacy check
+  that passed, such as a reissue after the destination changed, carries it
+  too.
 - The signing time comes from the device clock. A clock that is more than 15
   minutes off already makes the upload fail with `RequestTimeTooSkewed`, so
   once the upload has succeeded, the expiry shown is accurate to within about
@@ -115,8 +120,12 @@ folder:
    (`<publicBaseUrl without prefix>/<prefix>-shared-files/<key>`). This
    catches buckets that are entirely public through a custom domain or an
    `r2.dev` address. Any 2xx response fails the check.
-4. A presigned `GET` must succeed, return the same bytes, and include
-   `Content-Disposition: attachment`.
+4. A presigned `GET` without the override must succeed and return the same
+   bytes. If its `Content-Disposition` is exactly the stored header, links
+   for this destination leave the override out. Otherwise a presigned `GET`
+   with the override must succeed, return the same bytes, and include
+   `Content-Disposition: attachment`. A pass stored before this step learned
+   which kind of link to use runs the check again on the next share.
 5. Delete the test object.
 
 On failure, the file isn't shared. The message names the step that failed. It

@@ -83,10 +83,18 @@ pub(crate) struct PrivacyCheckRecord {
     pub state: String,
     pub message: Option<String>,
     pub checked_at: String,
+    /// For a ready result, whether links leave the download name out
+    /// (`"stored"`) or carry it (`"in_link"`); `None` for a failed
+    /// result, or a ready one recorded before this was checked.
+    pub link_download_name: Option<String>,
 }
 
 pub(crate) const PRIVACY_STATE_READY: &str = "ready";
 pub(crate) const PRIVACY_STATE_FAILED: &str = "failed";
+/// Values of `PrivacyCheckRecord::link_download_name`; they match
+/// `s3_transport::LinkDownloadName::as_str`.
+pub(crate) const LINK_NAME_STORED: &str = "stored";
+pub(crate) const LINK_NAME_IN_LINK: &str = "in_link";
 
 impl PrivacyCheckRecord {
     pub(crate) fn matches(
@@ -292,7 +300,7 @@ impl Database {
             Ok(connection
                 .query_row(
                     "SELECT destination_json, credential_id, credential_fingerprint, \
-                     state, message, checked_at \
+                     state, message, checked_at, link_download_name \
                      FROM attachment_sharing_privacy WHERE id = 1",
                     [],
                     |row| {
@@ -303,6 +311,7 @@ impl Database {
                             state: row.get(3)?,
                             message: row.get(4)?,
                             checked_at: row.get(5)?,
+                            link_download_name: row.get(6)?,
                         })
                     },
                 )
@@ -326,18 +335,27 @@ impl Database {
         if record.state != PRIVACY_STATE_READY && record.state != PRIVACY_STATE_FAILED {
             return Err(DatabaseError::invalid("Invalid privacy check state."));
         }
+        if record
+            .link_download_name
+            .as_deref()
+            .is_some_and(|name| name != LINK_NAME_STORED && name != LINK_NAME_IN_LINK)
+        {
+            return Err(DatabaseError::invalid("Invalid share link download name."));
+        }
         self.with_connection(|connection| {
             connection.execute(
                 "INSERT INTO attachment_sharing_privacy(id, destination_json, \
-                 credential_id, credential_fingerprint, state, message, checked_at) \
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6) \
+                 credential_id, credential_fingerprint, state, message, checked_at, \
+                 link_download_name) \
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7) \
                  ON CONFLICT(id) DO UPDATE SET \
                      destination_json = excluded.destination_json, \
                      credential_id = excluded.credential_id, \
                      credential_fingerprint = excluded.credential_fingerprint, \
                      state = excluded.state, \
                      message = excluded.message, \
-                     checked_at = excluded.checked_at",
+                     checked_at = excluded.checked_at, \
+                     link_download_name = excluded.link_download_name",
                 params![
                     record.destination_json,
                     record.credential_id,
@@ -345,6 +363,7 @@ impl Database {
                     record.state,
                     record.message,
                     record.checked_at,
+                    record.link_download_name,
                 ],
             )?;
             Ok(())
@@ -556,6 +575,7 @@ mod tests {
             state: PRIVACY_STATE_READY.to_string(),
             message: None,
             checked_at: "2026-01-01T00:00:00Z".to_string(),
+            link_download_name: Some(LINK_NAME_STORED.to_string()),
         };
         assert!(database.shared_link_privacy_check().unwrap().is_none());
         database.store_shared_link_privacy_check(&record).unwrap();
@@ -572,5 +592,19 @@ mod tests {
         let mut bad = record.clone();
         bad.state = "maybe".to_string();
         assert!(database.store_shared_link_privacy_check(&bad).is_err());
+
+        let mut bad_name = record.clone();
+        bad_name.link_download_name = Some("short".to_string());
+        assert!(database.store_shared_link_privacy_check(&bad_name).is_err());
+        assert!(database.shared_link_privacy_check().unwrap().is_none());
+
+        // The other value, and none at all (a failed check, or a ready
+        // check recorded before links could leave the name out), round-trip.
+        for name in [Some(LINK_NAME_IN_LINK.to_string()), None] {
+            let mut other = record.clone();
+            other.link_download_name = name;
+            database.store_shared_link_privacy_check(&other).unwrap();
+            assert_eq!(database.shared_link_privacy_check().unwrap(), Some(other));
+        }
     }
 }

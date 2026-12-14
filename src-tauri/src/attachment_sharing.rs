@@ -22,7 +22,7 @@ use crate::db::shared_links::{
 use crate::db::Database;
 use crate::note_publishing::{read_credentials, Destination, PublishingCredentials};
 use crate::s3_transport::{
-    S3PublicationTransport, MAX_SHARED_OBJECT_BYTES, SESSION_TOKEN_SHARE_MESSAGE,
+    LinkDownloadName, S3PublicationTransport, MAX_SHARED_OBJECT_BYTES, SESSION_TOKEN_SHARE_MESSAGE,
 };
 use crate::{run_database_task, AppError, AppResult, AppState};
 
@@ -275,6 +275,7 @@ fn privacy_record(
     identity: &PrivacyIdentity,
     state: &str,
     message: Option<String>,
+    link_download_name: Option<LinkDownloadName>,
     now: DateTime<Utc>,
 ) -> PrivacyCheckRecord {
     PrivacyCheckRecord {
@@ -284,20 +285,46 @@ fn privacy_record(
         state: state.to_string(),
         message,
         checked_at: rfc3339(now),
+        link_download_name: link_download_name.map(|name| name.as_str().to_string()),
     }
+}
+
+/// How links for the loaded destination carry the download name, from
+/// a stored privacy check that passed for these exact destination and
+/// credentials. Anything less certain keeps the name in the link.
+fn recorded_download_name(loaded: &LoadedDestination) -> LinkDownloadName {
+    let Some(identity) = privacy_identity(loaded) else {
+        return LinkDownloadName::InLink;
+    };
+    loaded
+        .privacy
+        .as_ref()
+        .filter(|record| {
+            record.state == PRIVACY_STATE_READY
+                && record.matches(
+                    &identity.destination_json,
+                    &identity.credential_id,
+                    &identity.fingerprint,
+                )
+        })
+        .and_then(|record| record.link_download_name.as_deref())
+        .and_then(LinkDownloadName::parse)
+        .unwrap_or(LinkDownloadName::InLink)
 }
 
 /// Runs the privacy check when it has not passed for this destination and
 /// credentials yet, and stores the outcome either way. A stored failure
 /// refuses the share with the step that failed; sharing is never made
-/// public as a fallback.
+/// public as a fallback. A pass recorded before the check learned how
+/// links carry the download name runs the check again. Returns how
+/// links carry the name.
 async fn ensure_privacy_ready(
     database: &Database,
     transport: &S3PublicationTransport,
     identity: &PrivacyIdentity,
     privacy: &Option<PrivacyCheckRecord>,
     now: DateTime<Utc>,
-) -> AppResult<()> {
+) -> AppResult<LinkDownloadName> {
     let matching = privacy.as_ref().filter(|record| {
         record.matches(
             &identity.destination_json,
@@ -306,7 +333,15 @@ async fn ensure_privacy_ready(
         )
     });
     match matching {
-        Some(record) if record.state == PRIVACY_STATE_READY => return Ok(()),
+        Some(record) if record.state == PRIVACY_STATE_READY => {
+            if let Some(name) = record
+                .link_download_name
+                .as_deref()
+                .and_then(LinkDownloadName::parse)
+            {
+                return Ok(name);
+            }
+        }
         Some(record) if record.state == PRIVACY_STATE_FAILED => {
             return Err(AppError::message(record.message.clone().unwrap_or_else(
                 || "The sharing privacy check failed.".to_string(),
@@ -318,14 +353,15 @@ async fn ensure_privacy_ready(
         .privacy_check(Some(&identity.public_base_url))
         .await
     {
-        Ok(()) => {
+        Ok(name) => {
             database.store_shared_link_privacy_check(&privacy_record(
                 identity,
                 PRIVACY_STATE_READY,
                 None,
+                Some(name),
                 now,
             ))?;
-            Ok(())
+            Ok(name)
         }
         Err(failure) => {
             let message = failure.to_string();
@@ -335,6 +371,7 @@ async fn ensure_privacy_ready(
                 identity,
                 PRIVACY_STATE_FAILED,
                 Some(message.clone()),
+                None,
                 now,
             ));
             Err(AppError::message(message))
@@ -368,7 +405,7 @@ async fn share_bytes(
             MAX_SHARED_OBJECT_BYTES / 1024 / 1024
         )));
     }
-    ensure_privacy_ready(database, transport, identity, privacy, now).await?;
+    let download_name = ensure_privacy_ready(database, transport, identity, privacy, now).await?;
 
     let link_expiry = plus_seconds(now, SHARE_EXPIRY_SECONDS);
     if let Some(existing) =
@@ -378,6 +415,7 @@ async fn share_bytes(
             &existing.object_key,
             &existing.filename,
             SHARE_EXPIRY_SECONDS,
+            download_name,
         )?;
         let stored_until = parse_rfc3339(&existing.expires_at)
             .unwrap_or(link_expiry)
@@ -395,7 +433,12 @@ async fn share_bytes(
 
     let object_id = Uuid::new_v4();
     let object_key = transport.upload_shared(object_id, bytes, filename).await?;
-    let url = match transport.presign_shared(&object_key, filename, SHARE_EXPIRY_SECONDS) {
+    let url = match transport.presign_shared(
+        &object_key,
+        filename,
+        SHARE_EXPIRY_SECONDS,
+        download_name,
+    ) {
         Ok(url) => url,
         Err(error) => {
             let _ = transport.delete_shared(&object_key).await;
@@ -441,11 +484,13 @@ fn expiry_seconds_for_days(days: u32) -> Option<u64> {
 /// link valid until the copy's current expiry (the list's Copy Link).
 /// A chosen lifetime that outlives the stored expiry raises it, so
 /// cleanup keeps the copy while any issued link still works.
+/// `download_name` comes from the stored privacy check.
 async fn reissue_with_transport(
     database: &Database,
     transport: &S3PublicationTransport,
     id: &str,
     days: Option<u32>,
+    download_name: LinkDownloadName,
     now: DateTime<Utc>,
 ) -> AppResult<SharedLink> {
     let requested_seconds = match days {
@@ -476,7 +521,7 @@ async fn reissue_with_transport(
             (seconds, stored_expiry)
         }
     };
-    let url = transport.presign_shared(&row.object_key, &row.filename, seconds)?;
+    let url = transport.presign_shared(&row.object_key, &row.filename, seconds, download_name)?;
     let stored_until = stored_expiry.max(link_expiry);
     if days.is_some() {
         database.raise_shared_link_expiry(&row.id, &rfc3339(stored_until))?;
@@ -721,7 +766,16 @@ pub(crate) async fn reissue_share_link(
         .await?
         .ok_or_else(|| AppError::message(UNCONFIGURED_MESSAGE))?;
     let transport = transport_for_loaded(&loaded)?;
-    reissue_with_transport(&state.database, &transport, &id, days, Utc::now()).await
+    let download_name = recorded_download_name(&loaded);
+    reissue_with_transport(
+        &state.database,
+        &transport,
+        &id,
+        days,
+        download_name,
+        Utc::now(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -834,9 +888,17 @@ mod tests {
         assert_eq!(first.link_expires_at, expected(now + TimeDelta::days(3)));
         assert_eq!(first.stored_until, first.link_expires_at);
         assert!(first.url.contains("X-Amz-Expires=259200"), "{}", first.url);
+        // The fake provider serves the stored header, so the link leaves
+        // the download name out.
+        assert!(
+            !first.url.contains("response-content-disposition"),
+            "{}",
+            first.url
+        );
         let stored = database.shared_link_privacy_check().unwrap().unwrap();
         assert_eq!(stored.state, PRIVACY_STATE_READY);
         assert_eq!(stored.credential_fingerprint, "fp-1");
+        assert_eq!(stored.link_download_name.as_deref(), Some("stored"));
 
         let later = now + TimeDelta::days(1);
         let second = share_bytes(
@@ -1001,6 +1063,7 @@ mod tests {
             Some(
                 "Privacy check failed while uploading the privacy-check test file: old".to_string(),
             ),
+            None,
             now,
         );
         database.store_shared_link_privacy_check(&stale).unwrap();
@@ -1022,6 +1085,89 @@ mod tests {
         let stored = database.shared_link_privacy_check().unwrap().unwrap();
         assert_eq!(stored.state, PRIVACY_STATE_READY);
         assert_eq!(stored.credential_fingerprint, "fp-new");
+    }
+
+    #[tokio::test]
+    async fn a_pass_recorded_before_link_names_were_checked_is_rechecked() {
+        let server = FakeS3Server::spawn().await;
+        server.state().faults.ignore_stored_content_disposition = true;
+        let database = Database::open_memory();
+        let transport = transport(&server, &FakeS3Server::credentials());
+        let identity = identity(&server, "fp-1");
+        let now = fixed_now();
+
+        // A ready result from before the upgrade has no link name.
+        let legacy = privacy_record(&identity, PRIVACY_STATE_READY, None, None, now);
+        database.store_shared_link_privacy_check(&legacy).unwrap();
+
+        let link = share_bytes(
+            &database,
+            &transport,
+            &identity,
+            &Some(legacy),
+            "m1",
+            "a1",
+            "report.pdf",
+            b"hello share",
+            now,
+        )
+        .await
+        .unwrap();
+        // This provider ignores the stored header, so the link keeps it.
+        assert!(
+            link.url.contains("response-content-disposition"),
+            "{}",
+            link.url
+        );
+        let stored = database.shared_link_privacy_check().unwrap().unwrap();
+        assert_eq!(stored.state, PRIVACY_STATE_READY);
+        assert_eq!(stored.link_download_name.as_deref(), Some("in_link"));
+        assert_eq!(
+            server.state().objects.len(),
+            1,
+            "only the shared file remains"
+        );
+    }
+
+    #[test]
+    fn reissued_links_follow_only_a_matching_ready_check() {
+        let credentials = Some(Ok(PublishingCredentials::S3(FakeS3Server::credentials())));
+        let destination = s3_destination();
+        let fingerprint = match credentials.as_ref() {
+            Some(Ok(credentials)) => credential_fingerprint(credentials),
+            _ => unreachable!(),
+        };
+        let with = |state: &str, fingerprint: &str, name: Option<&str>| {
+            let mut record = record_for(&destination, "cred-1", fingerprint, state, None);
+            record.link_download_name = name.map(str::to_string);
+            loaded(destination.clone(), credentials.clone(), Some(record))
+        };
+
+        assert_eq!(
+            recorded_download_name(&with(PRIVACY_STATE_READY, &fingerprint, Some("stored"))),
+            LinkDownloadName::Stored
+        );
+        assert_eq!(
+            recorded_download_name(&with(PRIVACY_STATE_READY, &fingerprint, Some("in_link"))),
+            LinkDownloadName::InLink
+        );
+        assert_eq!(
+            recorded_download_name(&with(PRIVACY_STATE_READY, &fingerprint, None)),
+            LinkDownloadName::InLink
+        );
+        // A result for other credentials, or a failed one, vouches for nothing.
+        assert_eq!(
+            recorded_download_name(&with(PRIVACY_STATE_READY, "fp-other", Some("stored"))),
+            LinkDownloadName::InLink
+        );
+        assert_eq!(
+            recorded_download_name(&with(PRIVACY_STATE_FAILED, &fingerprint, Some("stored"))),
+            LinkDownloadName::InLink
+        );
+        assert_eq!(
+            recorded_download_name(&loaded(destination.clone(), credentials.clone(), None)),
+            LinkDownloadName::InLink
+        );
     }
 
     #[tokio::test]
@@ -1077,9 +1223,16 @@ mod tests {
         let id = shared.id.clone();
 
         // Seven days outlives the stored three-day expiry: it raises.
-        let week = reissue_with_transport(&database, &transport, &id, Some(7), now)
-            .await
-            .unwrap();
+        let week = reissue_with_transport(
+            &database,
+            &transport,
+            &id,
+            Some(7),
+            LinkDownloadName::InLink,
+            now,
+        )
+        .await
+        .unwrap();
         assert_eq!(week.link_expires_at, expected(now + TimeDelta::days(7)));
         assert_eq!(week.stored_until, week.link_expires_at);
         assert_eq!(
@@ -1094,6 +1247,7 @@ mod tests {
             &transport,
             &id,
             Some(1),
+            LinkDownloadName::InLink,
             now + TimeDelta::days(1),
         )
         .await
@@ -1103,10 +1257,16 @@ mod tests {
         assert!(day.url.contains("X-Amz-Expires=86400"), "{}", day.url);
 
         // No lifetime: valid until the row's current expiry.
-        let until_expiry =
-            reissue_with_transport(&database, &transport, &id, None, now + TimeDelta::days(2))
-                .await
-                .unwrap();
+        let until_expiry = reissue_with_transport(
+            &database,
+            &transport,
+            &id,
+            None,
+            LinkDownloadName::InLink,
+            now + TimeDelta::days(2),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             until_expiry.link_expires_at,
             expected(now + TimeDelta::days(7))
@@ -1117,14 +1277,28 @@ mod tests {
             until_expiry.url
         );
 
-        let invalid = reissue_with_transport(&database, &transport, &id, Some(2), now)
-            .await
-            .unwrap_err();
+        let invalid = reissue_with_transport(
+            &database,
+            &transport,
+            &id,
+            Some(2),
+            LinkDownloadName::InLink,
+            now,
+        )
+        .await
+        .unwrap_err();
         assert!(invalid.to_string().contains("1, 3, or 7"), "{invalid}");
 
-        let missing = reissue_with_transport(&database, &transport, "missing", None, now)
-            .await
-            .unwrap_err();
+        let missing = reissue_with_transport(
+            &database,
+            &transport,
+            "missing",
+            None,
+            LinkDownloadName::InLink,
+            now,
+        )
+        .await
+        .unwrap_err();
         assert!(
             missing.to_string().contains("no longer exists"),
             "{missing}"
@@ -1135,6 +1309,7 @@ mod tests {
             &transport,
             &id,
             Some(7),
+            LinkDownloadName::InLink,
             now + TimeDelta::days(8),
         )
         .await
@@ -1144,9 +1319,16 @@ mod tests {
         stop_with_transport(&database, &transport, &id, now)
             .await
             .unwrap();
-        let stopped = reissue_with_transport(&database, &transport, &id, None, now)
-            .await
-            .unwrap_err();
+        let stopped = reissue_with_transport(
+            &database,
+            &transport,
+            &id,
+            None,
+            LinkDownloadName::InLink,
+            now,
+        )
+        .await
+        .unwrap_err();
         assert!(stopped.to_string().contains("stopped"), "{stopped}");
     }
 
@@ -1444,6 +1626,7 @@ mod tests {
             state: state.to_string(),
             message,
             checked_at: expected(fixed_now()),
+            link_download_name: None,
         }
     }
 

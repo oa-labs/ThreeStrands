@@ -99,6 +99,7 @@ const MIGRATIONS: &[Migration] = &[
     (150, to_v150),
     (151, to_v151),
     (152, to_v152),
+    (153, to_v153),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1693,6 +1694,28 @@ fn to_v152(tx: &rusqlite::Transaction) -> Result<(), String> {
          );",
     )
     .map_err(error)
+}
+
+/// Records whether share links can leave the download name out (the
+/// provider serves the stored `Content-Disposition`). Existing ready
+/// results have no value, so the privacy check runs once more.
+fn to_v153(tx: &rusqlite::Transaction) -> Result<(), String> {
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attachment_sharing_privacy') \
+             WHERE name='link_download_name')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !exists {
+        tx.execute_batch(
+            "ALTER TABLE attachment_sharing_privacy ADD COLUMN link_download_name TEXT \
+                 CHECK(link_download_name IN ('stored', 'in_link'));",
+        )
+        .map_err(error)?;
+    }
+    Ok(())
 }
 
 fn to_v151(tx: &rusqlite::Transaction) -> Result<(), String> {
@@ -3441,6 +3464,36 @@ mod tests {
         assert_eq!(version, super::LATEST_VERSION);
         // Running it again changes nothing.
         super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v153_keeps_a_ready_privacy_check_without_a_link_name_so_it_rechecks() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE attachment_sharing_privacy DROP COLUMN link_download_name;
+             PRAGMA user_version=152;
+             INSERT INTO attachment_sharing_privacy VALUES
+                 (1, '{}', 'cred', 'fp', 'ready', NULL, '2026-12-01T00:00:00Z');",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        let row: (String, Option<String>) = connection
+            .query_row(
+                "SELECT state, link_download_name FROM attachment_sharing_privacy",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("ready".into(), None));
+        assert!(connection
+            .execute(
+                "UPDATE attachment_sharing_privacy SET link_download_name = 'short'",
+                [],
+            )
+            .is_err());
     }
 
     #[test]
