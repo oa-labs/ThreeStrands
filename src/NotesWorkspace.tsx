@@ -103,8 +103,9 @@ export function relinkMessage({ updated, keptOldLink }: NoteRelink): string | nu
  * calendar opens any day's note, and a daily note lists that day's agenda,
  * where Add Note writes a meeting into it.
  */
-export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey = "", onOpenContact, onOpenEntity, onReturn, onOpenPublishingSettings, calendars, onOpenEvent, onAddNote, renderMeetingPreparation, meetingPreparation, onMeetingPreparationChange, onPreparationVisibilityChange, noteFormattingAi = false }: {
+export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey = "", onOpenContact, onOpenEntity, onReturn, onOpenPublishingSettings, onOpenAiSettings, calendars, onOpenEvent, onAddNote, renderMeetingPreparation, meetingPreparation, onMeetingPreparationChange, onPreparationVisibilityChange, noteFormattingAi = false }: {
   noteFormattingAi?: boolean;
+  onOpenAiSettings?(): void;
   request?: NotesRequest | null;
   onOpenEntity?(href: string): Promise<void>;
   onReturn?(): void;
@@ -918,6 +919,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     }} /> : null}
     {cleanup?.key === selectedKey ? <NoteCleanupDialog source={cleanup.source}
       aiNoteId={noteFormattingAi && editor.note && !editor.note.excludeFromAi ? editor.note.id : null}
+      aiBlocked={!noteFormattingAi ? "setup" : editor.note?.excludeFromAi ? "excluded" : null}
+      onOpenAiSettings={onOpenAiSettings}
       stale={readOnly || busy || !editorReady || cleanup.source !== editor.text.body}
       onClose={() => setCleanup(null)} onApply={(markdown) => {
         if (readOnly || busy || !editorReady || cleanup.source !== editor.text.body) return;

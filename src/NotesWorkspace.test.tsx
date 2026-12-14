@@ -213,6 +213,35 @@ describe("Notes workspace", () => {
     expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(source + "\n\nDesk lamp");
   });
 
+  it("explains why AI formatting is unavailable when local cleanup finds nothing", async () => {
+    const open = async (body: string, props: { noteFormattingAi?: boolean; onOpenAiSettings?(): void }, exclude = false) => {
+      const note = await mailClient.createNote(uniqueTitle("Hint"), body);
+      if (exclude) await mailClient.setNoteExcludeFromAi(note.id, true);
+      const view = render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} {...props} />);
+      const button = await screen.findByRole("button", { name: "Cleanup formatting" });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      return { view, dialog: within(screen.getByRole("dialog", { name: "Cleanup formatting" })) };
+    };
+    const onOpenAiSettings = vi.fn();
+    const setup = await open("Garden supplies", { onOpenAiSettings });
+    expect(setup.dialog.getByRole("status")).toHaveTextContent("No local formatting changes found.");
+    expect(setup.dialog.getByText(/AI formatting isn’t set up/)).toBeVisible();
+    fireEvent.click(setup.dialog.getByRole("button", { name: "Open AI Settings" }));
+    expect(onOpenAiSettings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Cleanup formatting" })).toBeNull();
+    setup.view.unmount();
+
+    const excluded = await open("Garden supplies", { noteFormattingAi: true, onOpenAiSettings }, true);
+    expect(excluded.dialog.getByText("This note is excluded from AI, so only local cleanup is available.")).toBeVisible();
+    expect(excluded.dialog.queryByRole("button", { name: /AI/ })).toBeNull();
+    excluded.view.unmount();
+
+    const structured = await open("## Supplies\n\n- Mulch", { noteFormattingAi: true });
+    expect(structured.dialog.getByText("This note has no plain paragraphs for AI to turn into headings or lists.")).toBeVisible();
+    expect(structured.dialog.queryByRole("button", { name: "Suggest Formatting with AI" })).toBeNull();
+  });
+
   it("stars the open note without saving an unfinished title, and cycles its split with Tab", async () => {
     const note = await mailClient.createNote(uniqueTitle("Star target"), "Keep this body");
     vi.spyOn(mailClient, "listStarredNotes").mockImplementation(async () => {

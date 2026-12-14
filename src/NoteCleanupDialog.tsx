@@ -8,9 +8,12 @@ import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import { applyNoteLayout, cleanupNoteFormatting, noteLayoutCandidateLines } from "./noteCleanup";
 
-export function NoteCleanupDialog({ source, aiNoteId, stale, onApply, onClose }: {
+export function NoteCleanupDialog({ source, aiNoteId, aiBlocked = null, stale, onOpenAiSettings, onApply, onClose }: {
   source: string;
   aiNoteId: string | null;
+  /** Why AI formatting is unavailable, when `aiNoteId` is null. */
+  aiBlocked?: "setup" | "excluded" | null;
+  onOpenAiSettings?(): void;
   stale: boolean;
   onApply(markdown: string): void;
   onClose(): void;
@@ -24,6 +27,11 @@ export function NoteCleanupDialog({ source, aiNoteId, stale, onApply, onClose }:
   const disclosure = useId();
   const preview = suggested ?? local;
   const candidateLines = useMemo(() => aiNoteId ? noteLayoutCandidateLines(local) : [], [aiNoteId, local]);
+  const aiHint = stale || suggested !== null || local !== source ? null
+    : aiNoteId === null ? (aiBlocked === "excluded"
+      ? "This note is excluded from AI, so only local cleanup is available."
+      : aiBlocked === "setup" ? "AI formatting isn’t set up. Enable Writing and add a provider key in AI settings to get suggestions." : null)
+      : candidateLines.length === 0 ? "This note has no plain paragraphs for AI to turn into headings or lists." : null;
   useEffect(() => {
     if (suggested !== null) (previewText.current ?? cancel.current)?.focus();
   }, [suggested]);
@@ -48,6 +56,9 @@ export function NoteCleanupDialog({ source, aiNoteId, stale, onApply, onClose }:
       {preview !== source ? <label>Preview
         <textarea ref={previewText} readOnly rows={10} value={preview} />
       </label> : <p className="context-status" role="status">{suggested === null ? "No local formatting changes found." : "No formatting changes found."}</p>}
+      {aiHint ? <p className="context-status">{aiHint}</p> : null}
+      {aiHint && aiBlocked === "setup" && aiNoteId === null && onOpenAiSettings
+        ? <button type="button" className="btn" onClick={() => { onOpenAiSettings(); onClose(); }}>Open AI Settings</button> : null}
       {candidateLines.length > 0 && !stale && suggested === null ? <>
         <p className="context-status" id={disclosure}>Sends this note’s text to {aiProviderLabel(readAiProvider(), readAiCustomEndpointId())} to suggest headings and bullets.</p>
         <button type="button" className="btn" aria-describedby={disclosure} disabled={busy} onClick={() => void suggest()}>
