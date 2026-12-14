@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { Modal } from "./AppChrome";
 import { AiCancelButton } from "./AiRequestControls";
@@ -37,7 +37,10 @@ export function NoteCleanupDialog({ source, aiNoteId, aiBlocked = null, stale, o
       ? "This note is excluded from AI, so only local cleanup is available."
       : aiBlocked === "setup" ? "AI formatting isn’t set up. Enable Writing and add a provider key in AI settings to get suggestions." : null)
       : candidateLines.length === 0 ? "This note has no plain paragraphs for AI to turn into headings or lists." : null;
-  useEffect(() => {
+  // Layout effect, so focus lands on the comparison region in the same
+  // commit that renders it, before paint — not a frame later via a passive
+  // effect, when the unmounted AI button has already dropped focus.
+  useLayoutEffect(() => {
     if (suggested !== null) (comparisonRegion.current ?? cancel.current)?.focus();
   }, [suggested]);
   const suggest = async () => {
