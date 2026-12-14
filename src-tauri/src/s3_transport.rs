@@ -75,6 +75,27 @@ const MAX_VERSIONING_RESPONSE_BYTES: u64 = 64 * 1024;
 /// full pages and keeps the accumulated list's memory bounded.
 const MAX_CORPUS_LIST_PAGES: usize = 1024;
 const MAX_CORPUS_LIST_KEYS: usize = 256 * 1024;
+/// Largest file a share link can upload, in one signed `PUT`. Separate
+/// from `MAX_OBJECT_BYTES`, which also bounds sync reads and stays at
+/// 8 MiB. 25 MiB covers the largest mail attachment the parser keeps
+/// and the largest note attachment; anything bigger would need
+/// multipart upload.
+#[allow(dead_code)]
+pub(crate) const MAX_SHARED_OBJECT_BYTES: u64 = 25 * 1024 * 1024;
+/// Longest expiry SigV4 presigning allows: seven days.
+#[allow(dead_code)]
+pub(crate) const MAX_PRESIGN_EXPIRY_SECONDS: u64 = 604_800;
+#[allow(dead_code)]
+const SHARE_CACHE_CONTROL: &str = "private, no-store";
+#[allow(dead_code)]
+const PRIVACY_CHECK_FILENAME: &str = "threestrands-privacy-check.txt";
+#[allow(dead_code)]
+const PRIVACY_CHECK_EXPIRY_SECONDS: u64 = 300;
+#[allow(dead_code)]
+const SESSION_TOKEN_SHARE_MESSAGE: &str =
+    "Share links need a long-lived access key. This destination uses temporary \
+     credentials with a session token, whose links would stop working when the \
+     session ends. Use a long-lived access key instead.";
 
 // ================================ Configuration ==============================
 
@@ -120,6 +141,19 @@ pub struct S3Credentials {
     pub secret_access_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_token: Option<String>,
+}
+
+impl S3Credentials {
+    /// Whether these credentials carry a session token (temporary
+    /// credentials). Share links refuse them: a link signed with them
+    /// stops working when the session ends.
+    #[allow(dead_code)]
+    pub(crate) fn has_session_token(&self) -> bool {
+        self.session_token
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|token| !token.is_empty())
+    }
 }
 
 impl std::fmt::Debug for S3Credentials {
@@ -284,6 +318,114 @@ fn validate_credentials(credentials: &S3Credentials) -> Result<rusty_s3::Credent
     Ok(rusty_s3::Credentials::new(key, secret))
 }
 
+/// `Content-Disposition: attachment` for a download under its original
+/// name, following RFC 6266 and RFC 8187. The name goes through
+/// `normalize_filename` first, so CR, LF, and other controls can never
+/// reach the header. The quoted ASCII fallback replaces every non-ASCII
+/// character, quote, backslash, and control with `_`; the extended
+/// `filename*` carries the name percent-encoded UTF-8.
+#[allow(dead_code)]
+pub(crate) fn content_disposition(filename: &str) -> String {
+    let normalized = crate::attachment_security::normalize_filename(filename);
+    let mut fallback = String::with_capacity(normalized.len());
+    for character in normalized.chars() {
+        if character.is_ascii()
+            && !character.is_ascii_control()
+            && character != '"'
+            && character != '\\'
+        {
+            fallback.push(character);
+        } else {
+            fallback.push('_');
+        }
+    }
+    let fallback = if fallback.is_empty() {
+        "attachment".to_string()
+    } else {
+        fallback
+    };
+    let mut encoded = String::new();
+    for byte in normalized.bytes() {
+        if is_attr_char(byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!(r#"attachment; filename="{fallback}"; filename*=UTF-8''{encoded}"#)
+}
+
+/// RFC 8187 `attr-char`: the characters allowed unencoded in `filename*`.
+#[allow(dead_code)]
+fn is_attr_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+        )
+}
+
+/// Which step of the share privacy check failed.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrivacyCheckStep {
+    Upload,
+    UnsignedEndpoint,
+    UnsignedPublicUrl,
+    PresignedGet,
+    ContentDisposition,
+    DeleteTestObject,
+}
+
+impl PrivacyCheckStep {
+    #[allow(dead_code)]
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Upload => "uploading the privacy-check test file",
+            Self::UnsignedEndpoint => {
+                "checking that the test file is not public at the storage endpoint"
+            }
+            Self::UnsignedPublicUrl => {
+                "checking that the test file is not public at its public address"
+            }
+            Self::PresignedGet => "downloading the test file through a signed link",
+            Self::ContentDisposition => {
+                "checking that a signed link downloads the file as an attachment"
+            }
+            Self::DeleteTestObject => "deleting the privacy-check test file",
+        }
+    }
+}
+
+/// A failed privacy check, naming the step. Messages never carry the
+/// secret key, a signature, or a session token.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PrivacyCheckFailure {
+    pub step: PrivacyCheckStep,
+    pub message: String,
+}
+
+impl PrivacyCheckFailure {
+    #[allow(dead_code)]
+    fn new(step: PrivacyCheckStep, message: String) -> Self {
+        Self { step, message }
+    }
+}
+
+impl std::fmt::Display for PrivacyCheckFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Privacy check failed while {}: {}",
+            self.step.label(),
+            self.message
+        )
+    }
+}
+
+impl std::error::Error for PrivacyCheckFailure {}
+
 // ================================ Error mapping ==============================
 
 /// Extracts the text of the first `<tag>…</tag>` element. S3 error bodies
@@ -389,6 +531,7 @@ pub(crate) struct S3PublicationTransport {
     prefix: String,
 }
 
+#[allow(dead_code)]
 impl S3PublicationTransport {
     pub(crate) fn validate_destination(config: &mut S3Config) -> Result<(), String> {
         let validated = validate_config(config)?;
@@ -438,12 +581,321 @@ impl S3PublicationTransport {
                 html,
                 "text/html; charset=utf-8",
                 Some("no-store"),
+                None,
+                MAX_OBJECT_BYTES,
             )
             .await
     }
 
     pub(crate) async fn unpublish(&self, page_id: uuid::Uuid) -> Result<(), TransportError> {
         self.s3.delete_key(&self.key(page_id)).await
+    }
+
+    /// Sibling of the publishing prefix: `<prefix>-shared-files`. A
+    /// sibling, not a subfolder, because published notes live under a
+    /// publicly readable prefix — a shared file there could be fetched
+    /// at its permanent address with the signature stripped off.
+    pub(crate) fn shared_prefix(&self) -> String {
+        format!("{}-shared-files", self.prefix)
+    }
+
+    /// The object key for one shared file: a random UUID with no file
+    /// name or extension, so the URL reveals nothing about the file.
+    pub(crate) fn shared_key(&self, id: uuid::Uuid) -> String {
+        format!("{}/{id}", self.shared_prefix())
+    }
+
+    /// Whether this destination's credentials carry a session token.
+    pub(crate) fn has_session_token(&self) -> bool {
+        self.s3.has_session_token()
+    }
+
+    fn refuse_session_token(&self) -> Result<(), TransportError> {
+        if self.has_session_token() {
+            return Err(TransportError::Authentication(
+                SESSION_TOKEN_SHARE_MESSAGE.to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Accepts only keys this destination's shared-files folder owns:
+    /// `<prefix>-shared-files/<uuid>` with nothing after the UUID.
+    fn validate_shared_key(&self, key: &str) -> Result<(), TransportError> {
+        let invalid = || TransportError::Permanent("Invalid shared-file key".to_string());
+        let rest = key
+            .strip_prefix(&format!("{}/", self.shared_prefix()))
+            .ok_or_else(invalid)?;
+        uuid::Uuid::parse_str(rest).map_err(|_| invalid())?;
+        Ok(())
+    }
+
+    /// Uploads one file to the shared-files folder in a single signed
+    /// `PUT` and returns its object key. The file name travels only in
+    /// the signed `Content-Disposition` header.
+    pub(crate) async fn upload_shared(
+        &self,
+        id: uuid::Uuid,
+        bytes: &[u8],
+        filename: &str,
+    ) -> Result<String, TransportError> {
+        let key = self.shared_key(id);
+        self.upload_shared_key(&key, bytes, filename).await?;
+        Ok(key)
+    }
+
+    async fn upload_shared_key(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        filename: &str,
+    ) -> Result<(), TransportError> {
+        self.validate_shared_key(key)?;
+        self.refuse_session_token()?;
+        let disposition = content_disposition(filename);
+        self.s3
+            .put_storage_object(
+                key,
+                bytes,
+                "application/octet-stream",
+                Some(SHARE_CACHE_CONTROL),
+                Some(&disposition),
+                MAX_SHARED_OBJECT_BYTES,
+            )
+            .await
+    }
+
+    /// Deletes one shared file. Deleting an absent key succeeds.
+    pub(crate) async fn delete_shared(&self, key: &str) -> Result<(), TransportError> {
+        self.validate_shared_key(key)?;
+        self.s3.delete_key(key).await
+    }
+
+    /// A presigned `GET` for one shared file, carrying the same
+    /// `Content-Disposition` as a `response-content-disposition` query
+    /// override, so providers that ignore one form or the other still
+    /// download the file under its original name.
+    pub(crate) fn presign_shared(
+        &self,
+        key: &str,
+        filename: &str,
+        expiry_seconds: u64,
+    ) -> Result<url::Url, TransportError> {
+        self.validate_shared_key(key)?;
+        self.refuse_session_token()?;
+        if expiry_seconds == 0 || expiry_seconds > MAX_PRESIGN_EXPIRY_SECONDS {
+            return Err(TransportError::Permanent(format!(
+                "Share link lifetime must be between 1 and {MAX_PRESIGN_EXPIRY_SECONDS} seconds"
+            )));
+        }
+        // Validate before rusty-s3 builds the URL: its signing unwraps
+        // the object URL, and a key this builder would normalize must be
+        // refused here instead.
+        self.s3.object_url(key)?;
+        let disposition = content_disposition(filename);
+        let mut action = self.s3.bucket.get_object(Some(&self.s3.credentials), key);
+        action
+            .query_mut()
+            .insert("response-content-disposition", disposition.as_str());
+        Ok(action.sign(Duration::from_secs(expiry_seconds)))
+    }
+
+    async fn unsigned_get_status(
+        &self,
+        url: &url::Url,
+    ) -> Result<reqwest::StatusCode, TransportError> {
+        let response = self
+            .s3
+            .client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+        Ok(response.status())
+    }
+
+    /// The public download address matching a shared key, when
+    /// `public_base_url` ends with the publishing prefix — or `None`
+    /// when no such address can be derived from settings.
+    fn derived_public_shared_url(
+        &self,
+        public_base_url: &str,
+        key: &str,
+    ) -> Result<Option<url::Url>, PrivacyCheckFailure> {
+        let trimmed = public_base_url.trim().trim_end_matches('/');
+        let suffix = format!("/{}", self.prefix);
+        if trimmed != self.prefix && !trimmed.ends_with(&suffix) {
+            return Ok(None);
+        }
+        let base = trimmed[..trimmed.len() - self.prefix.len()].trim_end_matches('/');
+        let id = key.rsplit('/').next().unwrap_or_default();
+        let derived = format!("{base}/{}/{id}", self.shared_prefix());
+        url::Url::parse(&derived).map(Some).map_err(|_| {
+            PrivacyCheckFailure::new(
+                PrivacyCheckStep::UnsignedPublicUrl,
+                "the public address of the shared-files folder could not be determined."
+                    .to_string(),
+            )
+        })
+    }
+
+    /// Proves a share link would expire — that the test object cannot be
+    /// downloaded without a signature, at either the storage endpoint
+    /// or (when it can be derived) its public address, and that a
+    /// signed link downloads it as an attachment. The test object is
+    /// deleted on every path. Sharing is never made public as a
+    /// fallback; any failure refuses the share.
+    pub(crate) async fn privacy_check(
+        &self,
+        public_base_url: Option<&str>,
+    ) -> Result<(), PrivacyCheckFailure> {
+        let id = uuid::Uuid::new_v4();
+        let key = self.shared_key(id);
+        let payload = format!("threestrands privacy check {id}").into_bytes();
+
+        let upload = self
+            .upload_shared_key(&key, &payload, PRIVACY_CHECK_FILENAME)
+            .await;
+        if let Err(error) = upload {
+            // A failed PUT may still have stored the object at a lenient
+            // provider; try to remove it, but report the upload failure.
+            let _ = self.s3.delete_key(&key).await;
+            return Err(PrivacyCheckFailure::new(
+                PrivacyCheckStep::Upload,
+                format!("{error}"),
+            ));
+        }
+
+        let checked = self
+            .privacy_check_uploaded(&key, &payload, public_base_url)
+            .await;
+
+        match self.s3.delete_key(&key).await {
+            Ok(()) => checked,
+            Err(error) => match checked {
+                Ok(()) => Err(PrivacyCheckFailure::new(
+                    PrivacyCheckStep::DeleteTestObject,
+                    format!("{error}"),
+                )),
+                Err(failure) => Err(failure),
+            },
+        }
+    }
+
+    async fn privacy_check_uploaded(
+        &self,
+        key: &str,
+        payload: &[u8],
+        public_base_url: Option<&str>,
+    ) -> Result<(), PrivacyCheckFailure> {
+        let endpoint_url = self.s3.object_url(key).map_err(|error| {
+            PrivacyCheckFailure::new(PrivacyCheckStep::UnsignedEndpoint, format!("{error}"))
+        })?;
+        let status = self
+            .unsigned_get_status(&endpoint_url)
+            .await
+            .map_err(|error| {
+                PrivacyCheckFailure::new(PrivacyCheckStep::UnsignedEndpoint, format!("{error}"))
+            })?;
+        if status.is_success() {
+            return Err(PrivacyCheckFailure::new(
+                PrivacyCheckStep::UnsignedEndpoint,
+                format!(
+                    "an unsigned request downloaded the test file from the storage \
+                     endpoint (HTTP {}). Make the {} folder private; share links are \
+                     never made public as a fallback.",
+                    status.as_u16(),
+                    self.shared_prefix()
+                ),
+            ));
+        }
+
+        if let Some(public_base_url) = public_base_url {
+            if let Some(public_url) = self.derived_public_shared_url(public_base_url, key)? {
+                let status = self
+                    .unsigned_get_status(&public_url)
+                    .await
+                    .map_err(|error| {
+                        PrivacyCheckFailure::new(
+                            PrivacyCheckStep::UnsignedPublicUrl,
+                            format!("{error}"),
+                        )
+                    })?;
+                if status.is_success() {
+                    return Err(PrivacyCheckFailure::new(
+                        PrivacyCheckStep::UnsignedPublicUrl,
+                        format!(
+                            "an unsigned request downloaded the test file at its public \
+                             address (HTTP {}). The whole bucket may be public through a \
+                             custom domain or public address; make the {} folder \
+                             private there.",
+                            status.as_u16(),
+                            self.shared_prefix()
+                        ),
+                    ));
+                }
+            }
+        }
+
+        let presigned = self
+            .presign_shared(key, PRIVACY_CHECK_FILENAME, PRIVACY_CHECK_EXPIRY_SECONDS)
+            .map_err(|error| {
+                PrivacyCheckFailure::new(
+                    PrivacyCheckStep::PresignedGet,
+                    format!("the storage provider does not support signed links: {error}"),
+                )
+            })?;
+        let mut response = self
+            .s3
+            .client
+            .get(presigned)
+            .send()
+            .await
+            .map_err(|error| {
+                PrivacyCheckFailure::new(PrivacyCheckStep::PresignedGet, format!("{error}"))
+            })?;
+        let status = response.status();
+        let disposition = response
+            .headers()
+            .get("content-disposition")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        if !status.is_success() {
+            return Err(PrivacyCheckFailure::new(
+                PrivacyCheckStep::PresignedGet,
+                format!(
+                    "a signed link was refused (HTTP {}). The storage provider may \
+                     not support signed links.",
+                    status.as_u16()
+                ),
+            ));
+        }
+        let bytes = read_capped(&mut response, payload.len() as u64, "privacy check object")
+            .await
+            .map_err(|error| {
+                PrivacyCheckFailure::new(PrivacyCheckStep::PresignedGet, format!("{error}"))
+            })?;
+        if bytes != payload {
+            return Err(PrivacyCheckFailure::new(
+                PrivacyCheckStep::PresignedGet,
+                "a signed link returned different bytes than were uploaded.".to_string(),
+            ));
+        }
+        let is_attachment = disposition.as_deref().is_some_and(|value| {
+            value
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("attachment")
+        });
+        if !is_attachment {
+            return Err(PrivacyCheckFailure::new(
+                PrivacyCheckStep::ContentDisposition,
+                "a signed link did not download the test file as an attachment. \
+                 The storage provider may be ignoring the download name."
+                    .to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -564,9 +1016,21 @@ impl S3Transport {
         map_status_error(status, &body)
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn has_session_token(&self) -> bool {
+        self.credentials.token().is_some()
+    }
+
     async fn put_key(&self, key: &str, bytes: &[u8]) -> Result<(), TransportError> {
-        self.put_storage_object(key, bytes, "application/octet-stream", None)
-            .await
+        self.put_storage_object(
+            key,
+            bytes,
+            "application/octet-stream",
+            None,
+            None,
+            MAX_OBJECT_BYTES,
+        )
+        .await
     }
 
     async fn put_storage_object(
@@ -575,11 +1039,13 @@ impl S3Transport {
         bytes: &[u8],
         content_type: &str,
         cache_control: Option<&str>,
+        content_disposition: Option<&str>,
+        max_bytes: u64,
     ) -> Result<(), TransportError> {
-        if bytes.len() as u64 > MAX_OBJECT_BYTES {
-            return Err(TransportError::Permanent(
-                "object exceeds the S3 adapter's size limit".to_string(),
-            ));
+        if bytes.len() as u64 > max_bytes {
+            return Err(TransportError::Permanent(format!(
+                "object exceeds the storage size limit of {max_bytes} bytes"
+            )));
         }
         // Content-MD5 is the integrity check every S3-compatible service
         // honors: the server rejects a body corrupted in transit. Reads are
@@ -591,6 +1057,9 @@ impl S3Transport {
         ];
         if let Some(value) = cache_control {
             headers.push(("cache-control", value.to_owned()));
+        }
+        if let Some(value) = content_disposition {
+            headers.push(("content-disposition", value.to_owned()));
         }
         let response = self
             .send(
@@ -1322,12 +1791,24 @@ pub(crate) mod fake_server {
         pub extra_list_keys: bool,
         pub list_page_count: usize,
         pub requests: usize,
+        /// Object `GET`s without valid credentials answer 200, as a
+        /// publicly readable bucket would.
+        pub serve_unsigned_object_gets: bool,
+        /// Skip this many unsigned object `GET`s (answer 403) before
+        /// serving them, so a later unsigned check can be the one that
+        /// finds the object public.
+        pub unsigned_gets_to_skip: usize,
+        /// Object `GET` responses omit `Content-Disposition`, as a
+        /// provider that drops stored and override metadata would.
+        pub drop_content_disposition: bool,
     }
 
     #[derive(Default)]
     pub struct ServerState {
         pub objects: BTreeMap<String, Vec<u8>>,
+        pub dispositions: BTreeMap<String, String>,
         pub last_put_metadata: Option<(String, String)>,
+        pub last_put_content_disposition: Option<String>,
         pub faults: FaultInjection,
         pub session_token: Option<String>,
         addr: Option<std::net::SocketAddr>,
@@ -1343,9 +1824,14 @@ pub(crate) mod fake_server {
     impl FakeS3Server {
         pub async fn spawn() -> Self {
             let state: SharedState = Arc::new(Mutex::new(ServerState::default()));
+            // Share uploads legitimately reach 25 MiB, far past axum's
+            // 2 MiB default body limit.
             let app = Router::new()
                 .route("/{bucket}/", get(bucket_get))
                 .route("/{bucket}/{*key}", get(object).put(object).delete(object))
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    (super::MAX_SHARED_OBJECT_BYTES + 1024 * 1024) as usize,
+                ))
                 .with_state(state.clone());
             let (addr, _) = crate::test_util::serve_at(app).await;
             state.lock().unwrap().addr = Some(addr);
@@ -1451,9 +1937,14 @@ pub(crate) mod fake_server {
             signed_headers.insert(name, value.clone());
         }
         // Uploaded content metadata must be covered by the authorization.
-        if ["content-md5", "content-type", "cache-control"]
-            .iter()
-            .any(|name| headers.contains_key(*name) && !signed_headers.contains_key(*name))
+        if [
+            "content-md5",
+            "content-type",
+            "cache-control",
+            "content-disposition",
+        ]
+        .iter()
+        .any(|name| headers.contains_key(*name) && !signed_headers.contains_key(*name))
         {
             return false;
         }
@@ -1475,6 +1966,80 @@ pub(crate) mod fake_server {
             body,
         )
         .is_ok_and(|expected| expected.get("authorization") == headers.get("authorization"))
+    }
+
+    /// Verifies a presigned `GET`: regenerates the expected signature
+    /// with rusty-s3 from the request's own date, expiry, and
+    /// `response-content-disposition` override, and compares. An
+    /// unsigned request, an expired-window signature, or any tampered
+    /// parameter fails.
+    fn verify_presigned(state: &ServerState, addr: std::net::SocketAddr, uri: &Uri) -> bool {
+        use rusty_s3::S3Action as _;
+        let pairs = query_pairs(uri);
+        let (Some(date), Some(expires), Some(signature)) = (
+            query_one(&pairs, "X-Amz-Date"),
+            query_one(&pairs, "X-Amz-Expires"),
+            query_one(&pairs, "X-Amz-Signature"),
+        ) else {
+            return false;
+        };
+        if query_one(&pairs, "X-Amz-Algorithm") != Some("AWS4-HMAC-SHA256")
+            || query_one(&pairs, "X-Amz-SignedHeaders") != Some("host")
+            || !expires.parse::<u64>().is_ok_and(|value| value <= 604_800)
+        {
+            return false;
+        }
+        let Ok(expires_secs) = expires.parse::<u64>() else {
+            return false;
+        };
+        let Ok(timestamp) = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", date)
+            .and_then(|datetime| datetime.to_zoned(jiff::tz::TimeZone::UTC))
+            .map(|zoned| zoned.timestamp())
+        else {
+            return false;
+        };
+        // Path-style: /<bucket>/<key...>
+        let mut segments = uri.path().trim_start_matches('/').splitn(2, '/');
+        let (Some(bucket), Some(key)) = (segments.next(), segments.next()) else {
+            return false;
+        };
+        if bucket != BUCKET || key.is_empty() {
+            return false;
+        }
+        let Ok(endpoint) = format!("http://{addr}/").parse::<url::Url>() else {
+            return false;
+        };
+        let Ok(bucket_obj) = rusty_s3::Bucket::new(
+            endpoint,
+            rusty_s3::UrlStyle::Path,
+            BUCKET.to_string(),
+            REGION.to_string(),
+        ) else {
+            return false;
+        };
+        let credentials = match &state.session_token {
+            Some(token) => rusty_s3::Credentials::new_with_token(ACCESS_KEY, SECRET_KEY, token),
+            None => rusty_s3::Credentials::new(ACCESS_KEY, SECRET_KEY),
+        };
+        let mut action = bucket_obj.get_object(Some(&credentials), key);
+        if let Some(override_value) = query_one(&pairs, "response-content-disposition") {
+            action
+                .query_mut()
+                .insert("response-content-disposition", override_value);
+        }
+        let expected =
+            action.sign_with_time(std::time::Duration::from_secs(expires_secs), &timestamp);
+        let expected_pairs: Vec<(String, String)> = expected
+            .query_pairs()
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
+        query_one(&expected_pairs, "X-Amz-Signature") == Some(signature)
+    }
+
+    fn is_presigned(uri: &Uri) -> bool {
+        query_pairs(uri)
+            .iter()
+            .any(|(key, _)| key == "X-Amz-Signature")
     }
 
     /// Shared per-request gatekeeping: counts the request, applies
@@ -1521,12 +2086,44 @@ pub(crate) mod fake_server {
                 return Err(s3_error(status, code, &extra));
             }
         }
+        if is_presigned(uri) {
+            return if *method == Method::GET && verify_presigned(guard, addr, uri) {
+                Ok(())
+            } else {
+                Err(s3_error(
+                    StatusCode::FORBIDDEN,
+                    "SignatureDoesNotMatch",
+                    &extra,
+                ))
+            };
+        }
         if !verify_signature(guard, addr, method, uri, headers, body) {
-            return Err(s3_error(
-                StatusCode::FORBIDDEN,
-                "SignatureDoesNotMatch",
-                &extra,
-            ));
+            // A publicly readable bucket answers unsigned object GETs.
+            // Bucket-level requests (a path with no key) never serve.
+            let is_object_get = *method == Method::GET
+                && uri
+                    .path()
+                    .trim_start_matches('/')
+                    .split('/')
+                    .filter(|segment| !segment.is_empty())
+                    .count()
+                    >= 2;
+            let serve_unsigned = is_object_get
+                && guard.faults.serve_unsigned_object_gets
+                && guard.faults.unsigned_gets_to_skip == 0;
+            if is_object_get
+                && guard.faults.serve_unsigned_object_gets
+                && guard.faults.unsigned_gets_to_skip > 0
+            {
+                guard.faults.unsigned_gets_to_skip -= 1;
+            }
+            if !serve_unsigned {
+                return Err(s3_error(
+                    StatusCode::FORBIDDEN,
+                    "SignatureDoesNotMatch",
+                    &extra,
+                ));
+            }
         }
         Ok(())
     }
@@ -1670,6 +2267,23 @@ pub(crate) mod fake_server {
                         .to_owned()
                 };
                 guard.last_put_metadata = Some((header("content-type"), header("cache-control")));
+                guard.last_put_content_disposition = headers
+                    .get("content-disposition")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                match headers
+                    .get("content-disposition")
+                    .and_then(|value| value.to_str().ok())
+                {
+                    Some(disposition) => {
+                        guard
+                            .dispositions
+                            .insert(key.clone(), disposition.to_owned());
+                    }
+                    None => {
+                        guard.dispositions.remove(&key);
+                    }
+                }
                 guard.objects.insert(key, body.to_vec());
                 StatusCode::OK.into_response()
             }
@@ -1694,13 +2308,26 @@ pub(crate) mod fake_server {
                     }
                     return (StatusCode::OK, corrupted).into_response();
                 }
-                (StatusCode::OK, bytes).into_response()
+                let mut response = (StatusCode::OK, bytes).into_response();
+                if !guard.faults.drop_content_disposition {
+                    let pairs = query_pairs(&uri);
+                    let disposition = query_one(&pairs, "response-content-disposition")
+                        .map(str::to_owned)
+                        .or_else(|| guard.dispositions.get(&key).cloned());
+                    if let Some(value) = disposition {
+                        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+                            response.headers_mut().insert("content-disposition", value);
+                        }
+                    }
+                }
+                response
             }
             Method::DELETE => {
                 if guard.faults.deny_delete {
                     return s3_error(StatusCode::FORBIDDEN, "AccessDenied", "");
                 }
                 guard.objects.remove(&key);
+                guard.dispositions.remove(&key);
                 StatusCode::NO_CONTENT.into_response()
             }
             _ => s3_error(StatusCode::METHOD_NOT_ALLOWED, "MethodNotAllowed", ""),
@@ -2387,5 +3014,358 @@ mod publishing_tests {
         let state = server.state();
         assert_eq!(state.objects.len(), 1);
         assert_eq!(state.objects.get(private_key).unwrap(), b"private");
+    }
+
+    fn publisher(server: &fake_server::FakeS3Server, prefix: &str) -> S3PublicationTransport {
+        publisher_with_credentials(server, prefix, &fake_server::FakeS3Server::credentials())
+    }
+
+    fn publisher_with_credentials(
+        server: &fake_server::FakeS3Server,
+        prefix: &str,
+        credentials: &S3Credentials,
+    ) -> S3PublicationTransport {
+        let s3 = S3Transport::new("published-pages", &server.config(prefix), credentials).unwrap();
+        S3PublicationTransport {
+            s3,
+            prefix: prefix.into(),
+        }
+    }
+
+    fn assert_no_secrets(text: &str, token: Option<&str>) {
+        assert!(
+            !text.contains(fake_server::SECRET_KEY),
+            "secret leaked: {text}"
+        );
+        assert!(!text.contains("Signature="), "signature leaked: {text}");
+        assert!(
+            !text.contains("Credential="),
+            "credential scope leaked: {text}"
+        );
+        if let Some(token) = token {
+            assert!(!text.contains(token), "session token leaked: {text}");
+        }
+    }
+
+    fn query_value(url: &url::Url, name: &str) -> Option<String> {
+        url.query_pairs()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+    }
+
+    #[test]
+    fn content_disposition_encodes_download_names() {
+        assert_eq!(
+            content_disposition("report.pdf"),
+            r#"attachment; filename="report.pdf"; filename*=UTF-8''report.pdf"#
+        );
+        assert_eq!(
+            content_disposition("café ☕.pdf"),
+            "attachment; filename=\"caf_ _.pdf\"; \
+             filename*=UTF-8''caf%C3%A9%20%E2%98%95.pdf"
+        );
+        assert_eq!(
+            content_disposition("my report.pdf"),
+            r#"attachment; filename="my report.pdf"; filename*=UTF-8''my%20report.pdf"#
+        );
+        assert_eq!(
+            content_disposition("a\"b;c.txt"),
+            r#"attachment; filename="a_b;c.txt"; filename*=UTF-8''a%22b%3Bc.txt"#
+        );
+        assert_eq!(
+            content_disposition("a\\b.txt"),
+            r#"attachment; filename="a_b.txt"; filename*=UTF-8''a_b.txt"#
+        );
+        let crlf = content_disposition("evil\r\nname.txt");
+        assert_eq!(
+            crlf,
+            r#"attachment; filename="evil__name.txt"; filename*=UTF-8''evil__name.txt"#
+        );
+        assert!(!crlf.contains('\r') && !crlf.contains('\n'));
+        assert_eq!(
+            content_disposition(""),
+            r#"attachment; filename="attachment"; filename*=UTF-8''attachment"#
+        );
+        let long = content_disposition(&format!("{}.txt", "a".repeat(251)));
+        assert!(long.contains("%E2%80%A6"), "{long}");
+        assert!(!long.contains(&"a".repeat(250)), "{long}");
+    }
+
+    #[test]
+    fn shared_keys_are_siblings_of_the_publishing_prefix() {
+        let server_config = S3Config {
+            endpoint: "https://s3.example.com".into(),
+            region: "us-east-1".into(),
+            bucket: "sync-bucket".into(),
+            prefix: "notes".into(),
+            path_style: false,
+            label: None,
+        };
+        let publisher = S3PublicationTransport {
+            s3: S3Transport::new(
+                "published-pages",
+                &server_config,
+                &fake_server::FakeS3Server::credentials(),
+            )
+            .unwrap(),
+            prefix: "team/notes".into(),
+        };
+        assert_eq!(publisher.shared_prefix(), "team/notes-shared-files");
+        let id = uuid::Uuid::new_v4();
+        let key = publisher.shared_key(id);
+        assert_eq!(key, format!("team/notes-shared-files/{id}"));
+        assert!(publisher.validate_shared_key(&key).is_ok());
+        for foreign in [
+            "team/notes/page.html",
+            "team/notes-shared-files/not-a-uuid",
+            &format!("{key}/extra"),
+            &format!("/{key}"),
+        ] {
+            assert!(publisher.validate_shared_key(foreign).is_err(), "{foreign}");
+        }
+    }
+
+    #[test]
+    fn derived_public_url_replaces_only_the_publishing_prefix() {
+        let config = S3Config {
+            endpoint: "https://s3.example.com".into(),
+            region: "us-east-1".into(),
+            bucket: "sync-bucket".into(),
+            prefix: "notes".into(),
+            path_style: false,
+            label: None,
+        };
+        let publisher = S3PublicationTransport {
+            s3: S3Transport::new(
+                "published-pages",
+                &config,
+                &fake_server::FakeS3Server::credentials(),
+            )
+            .unwrap(),
+            prefix: "notes".into(),
+        };
+        let id = uuid::Uuid::new_v4();
+        let key = publisher.shared_key(id);
+        assert_eq!(
+            publisher
+                .derived_public_shared_url("https://pub.example/notes/", &key)
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            format!("https://pub.example/notes-shared-files/{id}")
+        );
+        assert_eq!(
+            publisher
+                .derived_public_shared_url("https://pub.example/other", &key)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_shared_signs_the_download_headers() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        let publisher = publisher(&server, "notes");
+        let id = uuid::Uuid::new_v4();
+        let key = publisher
+            .upload_shared(id, b"hello share", "café.pdf")
+            .await
+            .unwrap();
+        assert_eq!(key, format!("notes-shared-files/{id}"));
+        let state = server.state();
+        assert_eq!(state.objects.get(&key).unwrap(), b"hello share");
+        assert_eq!(
+            state.last_put_metadata,
+            Some((
+                "application/octet-stream".into(),
+                "private, no-store".into()
+            ))
+        );
+        assert_eq!(
+            state.last_put_content_disposition,
+            Some(content_disposition("café.pdf"))
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_uploads_have_their_own_size_limit() {
+        assert_eq!(MAX_OBJECT_BYTES, 8 * 1024 * 1024);
+        assert_eq!(MAX_SHARED_OBJECT_BYTES, 25 * 1024 * 1024);
+        let server = fake_server::FakeS3Server::spawn().await;
+        let publisher = publisher(&server, "notes");
+
+        // Above the sync limit, below the share limit: accepted.
+        let mid = vec![7u8; (MAX_OBJECT_BYTES + 1) as usize];
+        publisher
+            .upload_shared(uuid::Uuid::new_v4(), &mid, "mid.bin")
+            .await
+            .unwrap();
+        // Exactly at the share limit: accepted.
+        let at = vec![9u8; MAX_SHARED_OBJECT_BYTES as usize];
+        publisher
+            .upload_shared(uuid::Uuid::new_v4(), &at, "at.bin")
+            .await
+            .unwrap();
+        // One byte over: refused before anything is sent.
+        let before = server.state().objects.len();
+        let over = vec![11u8; (MAX_SHARED_OBJECT_BYTES + 1) as usize];
+        let error = publisher
+            .upload_shared(uuid::Uuid::new_v4(), &over, "over.bin")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TransportError::Permanent(_)), "{error:?}");
+        assert_eq!(server.state().objects.len(), before);
+    }
+
+    #[tokio::test]
+    async fn presigned_links_carry_expiry_and_disposition_and_download() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        let publisher = publisher(&server, "notes");
+        let key = publisher
+            .upload_shared(uuid::Uuid::new_v4(), b"download me", "café.pdf")
+            .await
+            .unwrap();
+
+        for expiry in [86_400_u64, 259_200, 604_800] {
+            let url = publisher.presign_shared(&key, "café.pdf", expiry).unwrap();
+            assert_eq!(
+                query_value(&url, "X-Amz-Expires").as_deref(),
+                Some(expiry.to_string().as_str())
+            );
+            assert_eq!(
+                query_value(&url, "response-content-disposition").as_deref(),
+                Some(content_disposition("café.pdf").as_str())
+            );
+            assert!(query_value(&url, "X-Amz-Signature").is_some());
+            assert_eq!(query_value(&url, "X-Amz-Security-Token"), None);
+        }
+
+        assert!(publisher
+            .presign_shared(&key, "café.pdf", MAX_PRESIGN_EXPIRY_SECONDS + 1)
+            .is_err());
+        assert!(publisher.presign_shared(&key, "café.pdf", 0).is_err());
+        assert!(publisher
+            .presign_shared("notes/other.html", "café.pdf", 86_400)
+            .is_err());
+
+        let url = publisher.presign_shared(&key, "café.pdf", 259_200).unwrap();
+        let response = reqwest::get(url.clone()).await.unwrap();
+        assert!(response.status().is_success());
+        let disposition = response
+            .headers()
+            .get("content-disposition")
+            .and_then(|value| value.to_str().ok())
+            .unwrap()
+            .to_owned();
+        assert!(disposition.starts_with("attachment"), "{disposition}");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"download me");
+
+        // A tampered expiry no longer matches the signature.
+        let tampered = url::Url::parse(
+            &url.as_str()
+                .replace("X-Amz-Expires=259200", "X-Amz-Expires=999999"),
+        )
+        .unwrap();
+        let refused = reqwest::get(tampered).await.unwrap();
+        assert_eq!(refused.status().as_u16(), 403);
+    }
+
+    #[tokio::test]
+    async fn delete_shared_removes_only_shared_files() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        let publisher = publisher(&server, "notes");
+        let key = publisher
+            .upload_shared(uuid::Uuid::new_v4(), b"bye", "bye.txt")
+            .await
+            .unwrap();
+        publisher.delete_shared(&key).await.unwrap();
+        assert!(!server.state().objects.contains_key(&key));
+        // Deleting an absent shared file still succeeds.
+        publisher.delete_shared(&key).await.unwrap();
+        assert!(publisher.delete_shared("notes/page.html").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn session_token_credentials_are_refused_for_sharing() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        const TOKEN: &str = "session-token-abc";
+        server.state().session_token = Some(TOKEN.to_string());
+        let mut credentials = fake_server::FakeS3Server::credentials();
+        credentials.session_token = Some(TOKEN.to_string());
+        assert!(credentials.has_session_token());
+        assert!(!fake_server::FakeS3Server::credentials().has_session_token());
+
+        let publisher = publisher_with_credentials(&server, "notes", &credentials);
+        assert!(publisher.has_session_token());
+
+        let error = publisher
+            .upload_shared(uuid::Uuid::new_v4(), b"x", "x.txt")
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("long-lived"), "{text}");
+        assert_no_secrets(&text, Some(TOKEN));
+
+        let key = publisher.shared_key(uuid::Uuid::new_v4());
+        let error = publisher.presign_shared(&key, "x.txt", 86_400).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("long-lived"), "{text}");
+        assert_no_secrets(&text, Some(TOKEN));
+
+        let failure = publisher.privacy_check(None).await.unwrap_err();
+        assert_eq!(failure.step, PrivacyCheckStep::Upload);
+        assert_no_secrets(&failure.to_string(), Some(TOKEN));
+        assert!(server.state().objects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn privacy_check_passes_a_private_bucket_and_cleans_up() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        let publisher = publisher(&server, "notes");
+        publisher.privacy_check(None).await.unwrap();
+        assert!(server.state().objects.is_empty());
+
+        let public_base = format!("{}/{}/notes", server.endpoint(), fake_server::BUCKET);
+        publisher.privacy_check(Some(&public_base)).await.unwrap();
+        assert!(server.state().objects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn privacy_check_refuses_a_public_endpoint_and_cleans_up() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        server.state().faults.serve_unsigned_object_gets = true;
+        let publisher = publisher(&server, "notes");
+        let failure = publisher.privacy_check(None).await.unwrap_err();
+        assert_eq!(failure.step, PrivacyCheckStep::UnsignedEndpoint);
+        assert_no_secrets(&failure.to_string(), None);
+        assert!(server.state().objects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn privacy_check_refuses_a_public_derived_address_and_cleans_up() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        server.state().faults.serve_unsigned_object_gets = true;
+        // The endpoint check passes; the derived public address serves.
+        server.state().faults.unsigned_gets_to_skip = 1;
+        let publisher = publisher(&server, "notes");
+        let public_base = format!("{}/{}/notes", server.endpoint(), fake_server::BUCKET);
+        let failure = publisher
+            .privacy_check(Some(&public_base))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.step, PrivacyCheckStep::UnsignedPublicUrl);
+        assert_no_secrets(&failure.to_string(), None);
+        assert!(server.state().objects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn privacy_check_refuses_a_missing_disposition_and_cleans_up() {
+        let server = fake_server::FakeS3Server::spawn().await;
+        server.state().faults.drop_content_disposition = true;
+        let publisher = publisher(&server, "notes");
+        let failure = publisher.privacy_check(None).await.unwrap_err();
+        assert_eq!(failure.step, PrivacyCheckStep::ContentDisposition);
+        assert_no_secrets(&failure.to_string(), None);
+        assert!(server.state().objects.is_empty());
     }
 }

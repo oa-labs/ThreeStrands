@@ -83,6 +83,13 @@ const DANGEROUS_EXTENSIONS: &[&str] = &[
     "zsh",
 ];
 
+/// Web-page extensions in `DANGEROUS_EXTENSIONS` that sharing allows: they
+/// are served as `application/octet-stream` with
+/// `Content-Disposition: attachment`, so they never render on the storage
+/// host. Mirrors the frontend's webPage set in `attachmentRisk.ts`.
+#[allow(dead_code)]
+const SHARE_ALLOWED_EXTENSIONS: &[&str] = &["htm", "html", "mht", "mhtml", "svg", "xhtml"];
+
 const MACRO_EXTENSIONS: &[&str] = &[
     "doc", "docm", "dot", "dotm", "pot", "potm", "ppam", "pps", "ppsm", "ppt", "pptm", "sldm",
     "xla", "xlam", "xls", "xlsb", "xlsm", "xlt", "xltm",
@@ -117,6 +124,41 @@ impl DetectedKind {
             Self::Zip => "ZIP archive",
         }
     }
+}
+
+/// Why this file cannot be shared as a download link, or `None` when it
+/// can. Blocks every dangerous extension (except web pages, which sharing
+/// serves as downloads) and any file whose contents are a program or
+/// script, whatever its name. Office-macro files, ZIP archives, and HTML
+/// or SVG pages are allowed.
+#[allow(dead_code)]
+pub(crate) fn share_block_reason(filename: &str, bytes: &[u8]) -> Option<String> {
+    let normalized_filename = normalize_filename(filename);
+    let extension = Path::new(&normalized_filename)
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase);
+    if let Some(extension) = extension.as_deref() {
+        if DANGEROUS_EXTENSIONS.contains(&extension)
+            && !SHARE_ALLOWED_EXTENSIONS.contains(&extension)
+        {
+            return Some(format!(
+                ".{extension} files can run code or install software, so they can't be shared as links"
+            ));
+        }
+    }
+    if let Some(kind) = detect_kind(bytes) {
+        if matches!(
+            kind,
+            DetectedKind::Elf | DetectedKind::MachO | DetectedKind::Pe | DetectedKind::Script
+        ) {
+            return Some(format!(
+                "The file contents identify it as an {}, so it can't be shared as a link",
+                kind.description()
+            ));
+        }
+    }
+    None
 }
 
 pub(crate) fn opening_warnings(filename: &str, bytes: &[u8]) -> Vec<String> {
@@ -397,6 +439,76 @@ mod tests {
         assert!(confirmation.contains(".exe files can run code"));
         assert!(confirmation.contains("File: invoice_Trusted by sender.exe"));
         assert!(!confirmation.contains('\u{2028}'));
+    }
+
+    #[test]
+    fn share_block_reason_blocks_dangerous_extensions() {
+        for filename in [
+            "invoice.exe",
+            "INVOICE.EXE",
+            "setup.msi",
+            "run.sh",
+            "tool.bat",
+            "macro.ps1",
+            "app.jar",
+            "photo.scr",
+        ] {
+            let reason = share_block_reason(filename, b"plain bytes");
+            assert!(reason.is_some(), "{filename} should be blocked");
+            assert!(
+                reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("can't be shared as links"),
+                "{filename}: {reason:?}"
+            );
+        }
+        assert!(share_block_reason("invoice.exe", b"MZ...")
+            .unwrap()
+            .contains(".exe files"));
+    }
+
+    #[test]
+    fn share_block_reason_blocks_executable_contents_behind_benign_names() {
+        let cases: [(&str, &[u8]); 5] = [
+            ("notes.txt", b"\x7fELF executable"),
+            ("photo.jpg", b"MZ\x90\x00"),
+            ("document.pdf", b"\xfe\xed\xfa\xcf\x00\x00\x00\x00"),
+            ("data.bin", b"#!/bin/sh\nrm -rf /"),
+            ("page.html", b"\x7fELF renamed script page"),
+        ];
+        for (filename, bytes) in cases {
+            let reason = share_block_reason(filename, bytes);
+            assert!(reason.is_some(), "{filename} should be blocked");
+            assert!(
+                reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("file contents identify"),
+                "{filename}: {reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn share_block_reason_allows_macro_zip_and_web_page_files() {
+        assert_eq!(share_block_reason("forecast.xlsm", b"PK\x03\x04..."), None);
+        assert_eq!(
+            share_block_reason("legacy.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+            None
+        );
+        assert_eq!(share_block_reason("archive.zip", b"PK\x03\x04..."), None);
+        assert_eq!(
+            share_block_reason("page.html", b"<!doctype html><p>x</p>"),
+            None
+        );
+        assert_eq!(share_block_reason("PAGE.HTM", b"<html></html>"), None);
+        assert_eq!(
+            share_block_reason("drawing.svg", b"<svg><script>alert(1)</script></svg>"),
+            None
+        );
+        assert_eq!(share_block_reason("notes.txt", b"plain text"), None);
+        assert_eq!(share_block_reason("document.pdf", b"%PDF-1.7\n"), None);
     }
 
     #[test]
