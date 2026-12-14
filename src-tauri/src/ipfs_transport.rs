@@ -30,6 +30,9 @@ use threestrands_sync_transport::{
     TransportCapabilities, TransportError, TransportHealth, TransportInstanceId,
 };
 
+// Only tests use this default endpoint now that publishing is S3-only;
+// the sync connector removal deletes it with the rest of this module.
+#[allow(dead_code)]
 pub(crate) const FILEBASE_RPC_URL: &str = "https://rpc.filebase.io";
 
 const SCAN_PAGE_SIZE: usize = 500;
@@ -104,106 +107,24 @@ fn rpc_error_with_message(status: reqwest::StatusCode, message: String) -> Trans
     }
 }
 
-/// Provider errors can echo request parameters or content. Keep fixed
-/// descriptions for recognized rejection reasons and never surface raw text.
-fn filebase_rejection(body: &str) -> Option<&'static str> {
-    let error: Value = serde_json::from_str(body).ok()?;
-    if error
-        .get("detail")
-        .and_then(Value::as_array)
-        .is_some_and(|fields| {
-            fields.iter().any(|field| {
-                matches!(
-                    field.get("type").and_then(Value::as_str),
-                    Some("missing" | "value_error.missing")
-                )
-            })
-        })
-    {
-        return Some("Filebase reported a missing request field");
-    }
-    for field in ["Message", "message", "error", "detail"] {
-        let Some(message) = error.get(field).and_then(Value::as_str) else {
-            continue;
-        };
-        let message = message.to_ascii_lowercase();
-        if (message.contains("ipns") || message.contains("name limit"))
-            && (message.contains("limit") || message.contains("quota"))
-        {
-            return Some("Filebase reported an IPNS name limit");
-        }
-        if message.contains("bucket")
-            && (message.contains("not found") || message.contains("does not exist"))
-        {
-            return Some("Filebase could not find the publishing bucket");
-        }
-        if message.contains("invalid car") || message.contains("malformed car") {
-            return Some("Filebase rejected the uploaded IPFS archive");
-        }
-    }
-    None
-}
-
 struct RpcFailure {
     status: reqwest::StatusCode,
-    ray: Option<String>,
     body: String,
 }
 
 impl RpcFailure {
     async fn read(response: reqwest::Response) -> Self {
         let status = response.status();
-        // Cloudflare Ray IDs are fixed-format correlation IDs. Arbitrary
-        // provider headers, response bodies, and query parameters stay out of logs.
-        let ray = response
-            .headers()
-            .get("cf-ray")
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| {
-                value.split_once('-').is_some_and(|(hex, region)| {
-                    hex.len() == 16
-                        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        && region.len() == 3
-                        && region.bytes().all(|byte| byte.is_ascii_uppercase())
-                })
-            })
-            .map(str::to_owned);
         let body = read_error_body(response).await;
-        Self { status, ray, body }
+        Self { status, body }
     }
 
-    fn into_error(
-        self,
-        method: &str,
-        filebase_publishing: bool,
-        token: Option<&str>,
-    ) -> TransportError {
-        if !filebase_publishing {
-            return map_status_error(self.status, &self.body);
-        }
-        let mut message = format!("Filebase {method}: HTTP {}", self.status);
-        if let Some(reason) = filebase_rejection(&self.body) {
-            message.push_str(". ");
-            message.push_str(reason);
-        }
-        if let Some(ray) = self.ray.as_deref().filter(|ray| Some(*ray) != token) {
-            message.push_str(" (Ray ID ");
-            message.push_str(ray);
-            message.push(')');
-        }
-        log::warn!("{message}");
-        rpc_error_with_message(self.status, message)
+    fn into_error(self) -> TransportError {
+        map_status_error(self.status, &self.body)
     }
 
-    fn is_absent_pin(&self, filebase_publishing: bool) -> bool {
-        if !filebase_publishing {
-            return is_not_pinned_error(&self.body);
-        }
-        !matches!(self.status.as_u16(), 401 | 403)
-            && kubo_error_message(&self.body).is_some_and(|message| {
-                let message = message.to_ascii_lowercase();
-                message.contains("not pinned") || message.contains("pin not found")
-            })
+    fn is_absent_pin(&self) -> bool {
+        is_not_pinned_error(&self.body)
     }
 }
 
@@ -222,37 +143,6 @@ fn map_reqwest_error(error: reqwest::Error) -> TransportError {
 fn parse_cid(text: &str) -> Result<cid::Cid, TransportError> {
     text.parse::<cid::Cid>()
         .map_err(|_| TransportError::Corruption(format!("invalid content identifier: {text}")))
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct IpnsKey {
-    name: String,
-    id: String,
-}
-
-fn normalize_ipns_name(name: &str) -> Result<String, TransportError> {
-    const LIBP2P_KEY: u64 = 0x72;
-    let invalid = || TransportError::Corruption("Filebase returned an invalid IPNS name.".into());
-    if name.len() > 128 {
-        return Err(invalid());
-    }
-    let cid = match name.parse::<cid::Cid>() {
-        Ok(cid) if cid.codec() == LIBP2P_KEY => cid,
-        _ => {
-            // Kubo can return a legacy base58 Peer ID instead of a CID.
-            let (base, bytes) =
-                cid::multibase::decode(format!("z{name}")).map_err(|_| invalid())?;
-            debug_assert_eq!(base, cid::multibase::Base::Base58Btc);
-            let hash = cid::multihash::Multihash::from_bytes(&bytes).map_err(|_| invalid())?;
-            if !matches!((hash.code(), hash.size()), (0, 36) | (0x12, 32)) {
-                return Err(invalid());
-            }
-            cid::Cid::new_v1(LIBP2P_KEY, hash)
-        }
-    };
-    cid.to_string_of_base(cid::multibase::Base::Base36Lower)
-        .map_err(|_| invalid())
 }
 
 // ================================= Transport ==================================
@@ -274,7 +164,6 @@ pub struct IpfsRpcTransport {
     client: reqwest::Client,
     token: Option<String>,
     sync_space_id: Vec<u8>,
-    filebase_publishing: bool,
 }
 
 impl IpfsRpcTransport {
@@ -302,7 +191,6 @@ impl IpfsRpcTransport {
             client,
             token,
             sync_space_id: sync_space_id.to_vec(),
-            filebase_publishing: false,
         })
     }
 
@@ -377,26 +265,6 @@ impl IpfsRpcTransport {
         Ok(response)
     }
 
-    pub(crate) fn for_filebase_publishing(token: &str) -> Result<Self, TransportError> {
-        let token = token.trim();
-        if token.is_empty()
-            || token.len() > 4096
-            || !token.bytes().all(|byte| byte.is_ascii_graphic())
-        {
-            return Err(TransportError::Authentication(
-                "Enter a valid Filebase bucket token.".into(),
-            ));
-        }
-        let mut transport = Self::new(
-            "note-publishing",
-            FILEBASE_RPC_URL,
-            Some(token.to_owned()),
-            &[],
-        )?;
-        transport.filebase_publishing = true;
-        Ok(transport)
-    }
-
     pub(crate) async fn import_pinned_car(
         &self,
         expected_cid: &str,
@@ -412,11 +280,7 @@ impl IpfsRpcTransport {
             .post_multipart("dag/import", &[("pin-roots", "true")], form)
             .await?;
         if !response.status().is_success() {
-            return Err(RpcFailure::read(response).await.into_error(
-                "dag/import",
-                self.filebase_publishing,
-                self.token.as_deref(),
-            ));
+            return Err(RpcFailure::read(response).await.into_error());
         }
         let mut response = response;
         let body = read_capped(
@@ -441,93 +305,6 @@ impl IpfsRpcTransport {
             ));
         }
         Ok(())
-    }
-
-    async fn publishing_json<T: serde::de::DeserializeOwned>(
-        &self,
-        method: &str,
-        query: &[(&str, &str)],
-    ) -> Result<T, TransportError> {
-        let mut response = self.post(method, query).await?;
-        if !response.status().is_success() {
-            return Err(RpcFailure::read(response).await.into_error(
-                method,
-                true,
-                self.token.as_deref(),
-            ));
-        }
-        let body = read_capped(&mut response, 1024 * 1024, "Filebase RPC reply").await?;
-        serde_json::from_slice(&body).map_err(|_| {
-            TransportError::Corruption(format!("Filebase returned an invalid {method} reply."))
-        })
-    }
-
-    pub(crate) async fn find_ipns_key(
-        &self,
-        label: &str,
-    ) -> Result<Option<String>, TransportError> {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct KeyList {
-            keys: Vec<IpnsKey>,
-        }
-        let reply: KeyList = self.publishing_json("key/list", &[]).await?;
-        reply
-            .keys
-            .into_iter()
-            .find(|key| key.name == label)
-            .map(|key| normalize_ipns_name(&key.id))
-            .transpose()
-    }
-
-    pub(crate) async fn create_ipns_key(&self, label: &str) -> Result<String, TransportError> {
-        let key: IpnsKey = self.publishing_json("key/gen", &[("arg", label)]).await?;
-        if key.name != label {
-            return Err(TransportError::Corruption(
-                "Filebase returned an unexpected IPNS key label.".into(),
-            ));
-        }
-        normalize_ipns_name(&key.id)
-    }
-
-    pub(crate) async fn point_ipns_key(
-        &self,
-        label: &str,
-        name: &str,
-        cid: &str,
-    ) -> Result<(), TransportError> {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct PublishedName {
-            name: String,
-            value: String,
-        }
-        let path = format!("/ipfs/{cid}");
-        let reply: PublishedName = self
-            .publishing_json("name/publish", &[("arg", &path), ("key", label)])
-            .await?;
-        if normalize_ipns_name(&reply.name)? != name || reply.value != path {
-            return Err(TransportError::Corruption(
-                "Filebase did not confirm the expected IPNS update.".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn remove_ipns_key(&self, label: &str) -> Result<(), TransportError> {
-        let response = self.post("key/rm", &[("arg", label)]).await?;
-        if !response.status().is_success() {
-            return Err(RpcFailure::read(response).await.into_error(
-                "key/rm",
-                true,
-                self.token.as_deref(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn unpin_publication(&self, cid: &str) -> Result<(), TransportError> {
-        self.delete_object(&TransportCid(cid.to_owned())).await
     }
 
     async fn probe_version(&self) -> Result<(), TransportError> {
@@ -568,10 +345,10 @@ impl IpfsRpcTransport {
             return Ok(keys.contains_key(cid));
         }
         let failure = RpcFailure::read(response).await;
-        if failure.is_absent_pin(self.filebase_publishing) {
+        if failure.is_absent_pin() {
             return Ok(false);
         }
-        Err(failure.into_error("pin/ls", self.filebase_publishing, self.token.as_deref()))
+        Err(failure.into_error())
     }
 
     async fn list_pinned_cids(&self) -> Result<Vec<String>, TransportError> {
@@ -774,14 +551,10 @@ impl SyncTransport for IpfsRpcTransport {
         let response = self.post("pin/rm", &[("arg", &cid.0)]).await?;
         if !response.status().is_success() {
             let failure = RpcFailure::read(response).await;
-            if failure.is_absent_pin(self.filebase_publishing) {
+            if failure.is_absent_pin() {
                 return Ok(());
             }
-            return Err(failure.into_error(
-                "pin/rm",
-                self.filebase_publishing,
-                self.token.as_deref(),
-            ));
+            return Err(failure.into_error());
         }
         if self.pin_status(&cid.0).await? {
             return Err(TransportError::Transient(
@@ -952,16 +725,11 @@ pub(crate) mod fake_server {
         pub pin_listing_padding: usize,
         /// Makes `block/get` fail with a 500 whose body is this many bytes.
         pub error_body_bytes: Option<usize>,
-        pub fail_ipns_publish: bool,
-        pub lose_key_removal_reply: bool,
-        pub empty_missing_pin_list: bool,
     }
 
     #[derive(Default)]
     pub struct ServerState {
         pub pins: HashMap<String, Vec<u8>>,
-        pub ipns_keys: HashMap<String, String>,
-        pub ipns_records: HashMap<String, String>,
         pub faults: FaultInjection,
     }
 
@@ -981,10 +749,6 @@ pub(crate) mod fake_server {
                 .route("/api/v0/pin/ls", post(pin_ls))
                 .route("/api/v0/pin/rm", post(pin_rm))
                 .route("/api/v0/block/get", post(block_get))
-                .route("/api/v0/key/list", post(key_list))
-                .route("/api/v0/key/gen", post(key_gen))
-                .route("/api/v0/name/publish", post(name_publish))
-                .route("/api/v0/key/rm", post(key_rm))
                 .with_state(state.clone());
             let (addr, _) = crate::test_util::serve_at(app).await;
             Self { addr, state }
@@ -1052,83 +816,6 @@ pub(crate) mod fake_server {
         }
         Ok(())
     }
-    async fn key_list(State(state): State<SharedState>, headers: HeaderMap) -> Response {
-        let state = state.lock().unwrap();
-        if let Err(response) = check_auth(&state, &headers) {
-            return response;
-        }
-        let keys: Vec<_> = state
-            .ipns_keys
-            .iter()
-            .map(|(label, name)| {
-                serde_json::json!({
-                    "Name": label, "Id": name,
-                })
-            })
-            .collect();
-        axum::Json(serde_json::json!({ "Keys": keys })).into_response()
-    }
-
-    async fn key_gen(State(state): State<SharedState>, headers: HeaderMap, uri: Uri) -> Response {
-        let mut state = state.lock().unwrap();
-        if let Err(response) = check_auth(&state, &headers) {
-            return response;
-        }
-        let query = query_pairs(&uri);
-        let label = query_one(&query, "arg").unwrap();
-        let raw: cid::Cid = threestrands_sync_envelope::compute_cid(label.as_bytes())
-            .parse()
-            .unwrap();
-        let cid = cid::Cid::new_v1(0x72, *raw.hash());
-        let name = cid
-            .to_string_of_base(cid::multibase::Base::Base36Lower)
-            .unwrap();
-        state.ipns_keys.insert(label.into(), name.clone());
-        axum::Json(serde_json::json!({ "Name": label, "Id": name })).into_response()
-    }
-
-    async fn name_publish(
-        State(state): State<SharedState>,
-        headers: HeaderMap,
-        uri: Uri,
-    ) -> Response {
-        let mut state = state.lock().unwrap();
-        if let Err(response) = check_auth(&state, &headers) {
-            return response;
-        }
-        if state.faults.fail_ipns_publish {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                kubo_error("injected IPNS failure"),
-            )
-                .into_response();
-        }
-        let query = query_pairs(&uri);
-        let label = query_one(&query, "key").unwrap();
-        let path = query_one(&query, "arg").unwrap();
-        let name = state.ipns_keys.get(label).unwrap().clone();
-        assert!(state
-            .pins
-            .contains_key(path.strip_prefix("/ipfs/").unwrap()));
-        state.ipns_records.insert(name.clone(), path.into());
-        axum::Json(serde_json::json!({ "Name": name, "Value": path })).into_response()
-    }
-
-    async fn key_rm(State(state): State<SharedState>, headers: HeaderMap, uri: Uri) -> Response {
-        let mut state = state.lock().unwrap();
-        if let Err(response) = check_auth(&state, &headers) {
-            return response;
-        }
-        let query = query_pairs(&uri);
-        let label = query_one(&query, "arg").unwrap();
-        let removed = state.ipns_keys.remove(label);
-        if state.faults.lose_key_removal_reply {
-            return (StatusCode::SERVICE_UNAVAILABLE, kubo_error("lost reply")).into_response();
-        }
-        axum::Json(serde_json::json!({ "Keys": [{ "Name": label, "Id": removed }] }))
-            .into_response()
-    }
-
     async fn version(State(state): State<SharedState>, headers: HeaderMap) -> Response {
         let mut guard = state.lock().unwrap();
         if let Err(response) = check_auth(&guard, &headers) {
@@ -1217,9 +904,6 @@ pub(crate) mod fake_server {
             if guard.pins.contains_key(cid) {
                 return axum::Json(serde_json::json!({"Keys": {cid: {"Type": "recursive"}}}))
                     .into_response();
-            }
-            if guard.faults.empty_missing_pin_list {
-                return axum::Json(serde_json::json!({"Keys": {}})).into_response();
             }
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1312,70 +996,6 @@ mod transport_tests {
 
     fn open(server: &FakeKuboServer, instance_id: &str) -> IpfsRpcTransport {
         IpfsRpcTransport::new(instance_id, &server.base_url(), None, b"space").unwrap()
-    }
-
-    #[tokio::test]
-    async fn filebase_422_reports_the_rpc_operation_without_exposing_the_reply() {
-        use axum::http::StatusCode;
-        use axum::routing::post;
-
-        let app = axum::Router::new().route(
-            "/api/v0/{*method}",
-            post(|| async {
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    [("cf-ray", "0123456789abcdef-IAD")],
-                    axum::Json(serde_json::json!({
-                        "detail": [{"type": "missing", "input": "synthetic secret"}],
-                        "Message": "private provider detail"
-                    })),
-                )
-            }),
-        );
-        let (origin, _) = crate::test_util::serve(app).await;
-        let mut transport =
-            IpfsRpcTransport::new("test", &origin, Some("synthetic secret".into()), &[]).unwrap();
-        transport.filebase_publishing = true;
-        for (method, error) in [
-            (
-                "key/gen",
-                transport.create_ipns_key("test-label").await.unwrap_err(),
-            ),
-            (
-                "dag/import",
-                transport
-                    .import_pinned_car("test-cid", Vec::new())
-                    .await
-                    .unwrap_err(),
-            ),
-            (
-                "pin/ls",
-                transport.pin_status("test-cid").await.unwrap_err(),
-            ),
-            (
-                "pin/rm",
-                transport.unpin_publication("test-cid").await.unwrap_err(),
-            ),
-            (
-                "name/publish",
-                transport
-                    .point_ipns_key("test-label", "test-name", "test-cid")
-                    .await
-                    .unwrap_err(),
-            ),
-        ] {
-            assert!(matches!(error, TransportError::Permanent(_)));
-            let message = error.to_string();
-            assert!(
-                message.contains(&format!("Filebase {method}: HTTP 422")),
-                "{message}"
-            );
-            assert!(message.contains("missing request field"));
-            assert!(message.contains("0123456789abcdef-IAD"));
-            assert!(!message.contains("synthetic secret"));
-            assert!(!message.contains("private provider detail"));
-            assert!(!message.contains("test-cid"));
-        }
     }
 
     #[tokio::test]

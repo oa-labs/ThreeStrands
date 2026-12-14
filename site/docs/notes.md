@@ -141,13 +141,6 @@ For example, if the public host serves the bucket root, a file at
 Amazon S3 bucket through [CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)
 or an R2 publishing bucket through a [custom domain](https://developers.cloudflare.com/r2/buckets/public-buckets/).
 
-For Filebase, choose **Filebase with IPNS** under **Publishing Provider**.
-Create a dedicated Filebase IPFS bucket for public notes and generate a bucket
-token from the [IPFS RPC settings](https://filebase.com/docs/ipfs/rpc-api).
-Enter it under **Filebase Bucket Token**. The default gateway is
-[ipfs.filebase.io](https://ipfs.filebase.io). You can also use your own public
-HTTPS gateway if it serves IPNS links.
-
 Click **Publish Note** (the globe in the note header), review the sharing details,
 and select any files you want readers to download. Private note and app links appear
 as text. Images in the note appear as their descriptions, and selected image
@@ -164,12 +157,6 @@ public host to honor `Cache-Control: no-store` so changes and removals take effe
 promptly. Copies readers saved and versions the storage provider retains can
 persist.
 
-With Filebase, updating the public copy creates a new IPFS revision and
-ThreeStrands updates the same IPNS link. **Unpublish** moves the name away from
-the note, removes the pins ThreeStrands manages, and releases the name on
-Filebase. Gateways can take time to pick up the change, and other IPFS nodes can
-still serve copies they kept, including the files in those copies.
-
 ## Share a File as a Link {#share-a-file-as-a-link}
 
 Next to **Save** on a file attached to a received email, click **Copy Share Link**
@@ -183,8 +170,7 @@ file again. A link copied earlier keeps its own expiry.
 
 Sharing uses the same publishing destination as [publishing a
 note](#publish-a-note): set up an S3-compatible destination in
-**Settings → Notes → Publishing** first. **Filebase with IPNS** can't be used,
-because files on IPFS can't be made to expire. Temporary credentials are also
+**Settings → Notes → Publishing** first. Temporary credentials are also
 refused: use a long-lived access key that can read, write, and delete objects
 only in the publishing folder and the shared-files folder below.
 
