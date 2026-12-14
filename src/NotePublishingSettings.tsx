@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { attachmentSharingClient, type SharedLinkSummary, type SharingStatus } from "./attachmentSharingClient";
+import { copyTextWhenReady } from "./copyTextWhenReady";
 import { formatDateTime } from "./dateFormatting";
 import { errorMessage } from "./errors";
 import { InlineConfirm } from "./InlineConfirm";
@@ -140,8 +141,11 @@ export function NotePublishingSettings() {
     setError(null);
     setStatus(null);
     try {
-      const issued = await attachmentSharingClient.reissue(link.id, null);
-      await navigator.clipboard.writeText(issued.url);
+      const reissued = attachmentSharingClient.reissue(link.id, null);
+      const copied = copyTextWhenReady(reissued.then((value) => value.url));
+      copied.catch(() => undefined);
+      const issued = await reissued;
+      await copied;
       setStatus(`Link copied · expires ${formatShareLinkExpiry(issued.linkExpiresAt)}`);
     } catch (reason) {
       setError(errorMessage(reason));

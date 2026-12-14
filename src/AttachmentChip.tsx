@@ -2,7 +2,8 @@ import { Download, ExternalLink, Link2, TriangleAlert } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { HoverTooltip } from "./AppChrome";
 import { attachmentRisk, shareBlockReason } from "./attachmentRisk";
-import { attachmentSharingClient, type SharedLink } from "./attachmentSharingClient";
+import { attachmentSharingClient, type SharedLink, type SharingStatus } from "./attachmentSharingClient";
+import { copyTextWhenReady } from "./copyTextWhenReady";
 import type { MessageAttachment } from "./domain";
 import { errorMessage } from "./errors";
 import { FileStarButton } from "./FileStarButton";
@@ -54,14 +55,21 @@ export function AttachmentChip({ messageId, attachment, icon, starrable, sharabl
       })),
     });
   };
-  const copyLink = async (link: SharedLink) => {
-    await navigator.clipboard.writeText(link.url);
-    showCopied(link);
+  // Each copy starts inside the click (see copyTextWhenReady); the link
+  // arrives later. A rejection is reported once, through the link's promise.
+  const copyLink = (link: Promise<SharedLink>) => {
+    const copied = copyTextWhenReady(link.then((value) => value.url));
+    copied.catch(() => undefined);
+    return copied;
   };
   const reissueFor = async (days: number, id: string) => {
     setSharing(true);
+    const link = attachmentSharingClient.reissue(id, days);
+    const copied = copyLink(link);
     try {
-      await copyLink(await attachmentSharingClient.reissue(id, days));
+      const issued = await link;
+      await copied;
+      showCopied(issued);
     } catch (reason) {
       onNotice?.({ message: errorMessage(reason) });
     } finally {
@@ -71,19 +79,25 @@ export function AttachmentChip({ messageId, attachment, icon, starrable, sharabl
   const share = async () => {
     if (sharing || blockReason) return;
     setSharing(true);
+    const outcome = attachmentSharingClient.status().then(async (status): Promise<{ status: SharingStatus; link?: SharedLink }> =>
+      status.state === "unconfigured" || status.state === "unsupported" || status.state === "failed"
+        ? { status }
+        : { status, link: await attachmentSharingClient.share(messageId, attachment.id) });
+    const copied = copyLink(outcome.then((result) => result.link ?? Promise.reject(new Error("Sharing isn't set up."))));
     try {
-      const status = await attachmentSharingClient.status();
-      if (status.state === "unconfigured" || status.state === "unsupported" || status.state === "failed") {
+      const result = await outcome;
+      if (!result.link) {
         onOpenPublishingSettings?.();
         onNotice?.({
-          message: status.message
-            ?? (status.state === "unconfigured"
+          message: result.status.message
+            ?? (result.status.state === "unconfigured"
               ? UNCONFIGURED_SHARE_MESSAGE
               : "Share links aren't available yet. Set them up in Settings → Notes → Publishing."),
         });
         return;
       }
-      await copyLink(await attachmentSharingClient.share(messageId, attachment.id));
+      await copied;
+      showCopied(result.link);
     } catch (reason) {
       onNotice?.({ message: errorMessage(reason) });
     } finally {

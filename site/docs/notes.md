@@ -214,7 +214,9 @@ once, and every link to it stops working. When a link expires, ThreeStrands
 deletes the stored copy the next time it runs its hourly cleanup; a copy can
 stay in the bucket a little longer while this device is offline, but the link
 has already stopped working. Deleted copies stay in the list as **Expired** or
-**Stopped** for 30 days.
+**Stopped** for 30 days. To change the publishing destination, first stop
+sharing every file in the list: copies in the old storage couldn't be deleted
+afterwards.
 
 As a backstop, add a storage lifecycle rule to the bucket that deletes objects
 in `<prefix>-shared-files/` after 8 days. ThreeStrands doesn't need the rule

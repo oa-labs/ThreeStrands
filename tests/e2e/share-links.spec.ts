@@ -1,16 +1,24 @@
 import { expect, test } from "@playwright/test";
 
-test("copies a share link from the attachment chip and reissues it for 1 day from the notice", async ({ page }) => {
+test("copies a share link from the attachment chip and reissues it for 1 day from the notice", async ({ page, context, browserName }) => {
+  // Headless Chromium denies clipboard writes unless granted; WebKit allows
+  // them during a click and has no such permission.
+  if (browserName === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  // Records what is copied but keeps the browser's real clipboard.write, so a
+  // write WebKit refuses (one outside the click) fails this test.
   await page.addInitScript(() => {
     const copied: string[] = [];
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: {
-        writeText: async (text: string) => {
-          copied.push(text);
-        },
-      },
-    });
+    const clipboard = navigator.clipboard;
+    const write = clipboard.write.bind(clipboard);
+    clipboard.write = async (items: ClipboardItem[]) => {
+      const written = write(items);
+      const text = items[0].getType("text/plain").then((blob) => blob.text());
+      await written;
+      copied.push(await text);
+    };
+    clipboard.writeText = async () => {
+      throw new Error("Share links must be copied with clipboard.write during the click.");
+    };
     (window as unknown as { copiedShareLinks: string[] }).copiedShareLinks = copied;
   });
   await page.goto("/");
@@ -26,14 +34,13 @@ test("copies a share link from the attachment chip and reissues it for 1 day fro
   await expect(toast.getByRole("button", { name: "7 days" })).toBeVisible();
   const copiedLinks = () => page.evaluate(() =>
     (window as unknown as { copiedShareLinks: string[] }).copiedShareLinks);
-  expect(await copiedLinks()).toEqual([
+  await expect.poll(copiedLinks).toEqual([
     expect.stringContaining("demo.threestrands.local/shared/demo-share-1"),
   ]);
   expect((await copiedLinks())[0]).toContain("expires=259200");
 
   await toast.getByRole("button", { name: "1 day" }).click();
   await expect(toast).toContainText(/Link copied · expires/);
-  const after = await copiedLinks();
-  expect(after).toHaveLength(2);
-  expect(after[1]).toContain("expires=86400");
+  await expect.poll(async () => (await copiedLinks()).length).toBe(2);
+  expect((await copiedLinks())[1]).toContain("expires=86400");
 });
