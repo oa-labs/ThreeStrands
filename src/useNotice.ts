@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type Notice = { message: string; undo?: () => void; action?: { label: string; run(): void } };
+export type NoticeAction = { label: string; run(): void };
+
+export type Notice = { message: string; undo?: () => void; action?: NoticeAction; actions?: NoticeAction[] };
 
 export const NOTICE_TIMEOUT_MS = 6000;
 

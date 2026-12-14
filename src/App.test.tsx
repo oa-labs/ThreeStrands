@@ -3,6 +3,7 @@ import type { Draft, OutboxItem } from "./correspondence";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { App, NOTICE_TIMEOUT_MS } from "./App";
+import { attachmentSharingClient } from "./attachmentSharingClient";
 import { mailClient } from "./data/client";
 import type { ReaderMessageBody, ThreadTask } from "./domain";
 import { SEARCH_DEBOUNCE_MS } from "./SearchField";
@@ -2317,4 +2318,43 @@ describe("empty mail states", () => {
     expect(screen.getByRole("radio", { name: "Work" })).not.toHaveAccessibleDescription();
   });
 
+});
+
+describe("attachment share links", () => {
+  it("reaches the share command from the message attachment chip and offers other lifetimes in the notice", async () => {
+    const writeText = vi.fn(async () => undefined);
+    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const status = vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+      const share = vi.spyOn(attachmentSharingClient, "share").mockResolvedValue({
+        id: "share-1", filename: "threestrands-shortcuts.txt", size: 94,
+        url: "https://storage.example/shared/abc?expires=259200",
+        linkExpiresAt: "2026-12-17T15:00:00Z", storedUntil: "2026-12-17T15:00:00Z",
+      });
+      const reissue = vi.spyOn(attachmentSharingClient, "reissue").mockResolvedValue({
+        id: "share-1", filename: "threestrands-shortcuts.txt", size: 94,
+        url: "https://storage.example/shared/abc?expires=86400",
+        linkExpiresAt: "2026-12-15T15:00:00Z", storedUntil: "2026-12-17T15:00:00Z",
+      });
+      const { container } = render(<App />);
+      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+
+      fireEvent.click(await screen.findByRole("button", { name: "Copy share link for threestrands-shortcuts.txt" }));
+
+      await waitFor(() => expect(share).toHaveBeenCalledWith("welcome-message", "demo-guide"));
+      expect(status).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(container.querySelector(".toast")).toHaveTextContent(/Link copied · expires/));
+      const toast = container.querySelector(".toast")!;
+      fireEvent.click(within(toast as HTMLElement).getByRole("button", { name: "1 day" }));
+
+      await waitFor(() => expect(reissue).toHaveBeenCalledWith("share-1", 1));
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+      expect(writeText).toHaveBeenLastCalledWith("https://storage.example/shared/abc?expires=86400");
+    } finally {
+      cleanup();
+      if (previousClipboard) Object.defineProperty(navigator, "clipboard", previousClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
 });

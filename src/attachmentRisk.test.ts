@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { attachmentRisk, RISKY_EXTENSIONS } from "./attachmentRisk";
+import { attachmentRisk, RISKY_EXTENSIONS, shareBlockReason } from "./attachmentRisk";
 
 /** A `const NAME: &[&str] = &[...]` list from the native attachment check. */
 function nativeList(name: string): string[] {
@@ -71,6 +71,31 @@ describe("attachmentRisk", () => {
       ["README", "application/octet-stream"],
       [".htaccess", ""],
     ]) expect(attachmentRisk(name, type), name).toBeNull();
+  });
+
+  it("blocks exactly the native dangerous extensions minus the web pages sharing allows", () => {
+    const allowed = new Set(nativeList("SHARE_ALLOWED_EXTENSIONS"));
+    for (const extension of nativeList("DANGEROUS_EXTENSIONS")) {
+      const reason = shareBlockReason(`file.${extension}`);
+      if (allowed.has(extension)) expect(reason, extension).toBeNull();
+      else expect(reason, extension).toBe(`.${extension} files can run code or install software, so they can't be shared as links`);
+    }
+    for (const extension of nativeList("MACRO_EXTENSIONS")) {
+      expect(shareBlockReason(`file.${extension}`), extension).toBeNull();
+    }
+  });
+
+  it("leaves macro files, archives, web pages and ordinary files shareable", () => {
+    for (const name of ["budget.xlsm", "Letter.doc", "photos.zip", "page.html", "PAGE.HTM", "drawing.svg", "report.pdf", "notes.txt", "README"]) {
+      expect(shareBlockReason(name), name).toBeNull();
+    }
+  });
+
+  it("blocks programs in any case and behind trailing dots and decoy names", () => {
+    expect(shareBlockReason("setup.EXE")).toContain(".exe files can run code");
+    expect(shareBlockReason("update.exe. ")).toContain(".exe files can run code");
+    expect(shareBlockReason("invoice.pdf.exe")).toContain(".exe files can run code");
+    expect(shareBlockReason("installer.iso")).toContain(".iso files can run code");
   });
 
   it("explains each risk in plain language", () => {

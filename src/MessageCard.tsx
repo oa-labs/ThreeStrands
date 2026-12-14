@@ -24,6 +24,7 @@ import { selectedMessageQuote } from "./selectedMessageQuote";
 import { useTrustReport } from "./SenderSections";
 import type { TrustLink } from "./senderSignals";
 import { TrustBadge, TrustBanner } from "./TrustBadge";
+import type { Notice } from "./useNotice";
 
 /** A long recipient list (To and Cc together) shows this many names, then "and N more" to reveal the rest. */
 const RECIPIENT_PREVIEW_LIMIT = 20;
@@ -60,7 +61,9 @@ type MessageCardProps = {
   onEditAsNew?: (messageId: string) => void;
   onRegisterNode: (messageId: string, isLatest: boolean, node: HTMLElement | null) => void;
   onImageClick: (src: string) => void;
-  onNotice: (message: string) => void;
+  onNotice: (message: string | Notice) => void;
+  /** Opens Settings → Notes → Publishing, where attachment sharing is set up. */
+  onOpenPublishingSettings?: () => void;
   /** A link in this message to show, such as one the Trust section warns about. */
   revealLink?: LinkReveal | null;
   /**
@@ -112,6 +115,7 @@ export const MessageCard = memo(function MessageCard({
   onRegisterNode,
   onImageClick,
   onNotice,
+  onOpenPublishingSettings,
   revealLink = null,
   subject,
   bulk = false,
@@ -369,6 +373,9 @@ export const MessageCard = memo(function MessageCard({
                 attachment={attachment}
                 icon={<AttachmentThumbnail messageId={message.id} attachment={attachment} enabled={!queuedItem && thumbnailIds.has(attachment.id)} />}
                 starrable
+                sharable
+                onNotice={onNotice}
+                onOpenPublishingSettings={onOpenPublishingSettings}
                 onOpen={() => {
                   void mailClient.openAttachment(message.id, attachment.id).catch((reason: unknown) => {
                     onNotice(`Could not open attachment: ${errorMessage(reason)}`);

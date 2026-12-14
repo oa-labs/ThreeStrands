@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachmentSharingClient, type SharedLinkSummary } from "./attachmentSharingClient";
 import { notePublishingClient } from "./notePublishingClient";
 import { mailClient } from "./data/client";
 import { SettingsHarness } from "./test/settingsHarness";
@@ -105,6 +106,128 @@ describe("Notes settings", () => {
       expect(unpublish).toHaveBeenCalledWith("deleted-note");
       expect(section.queryByRole("list", { name: "Managed public notes" })).not.toBeInTheDocument();
       expect(section.getByRole("button", { name: "Edit Destination" })).toBeEnabled();
+    });
+
+    describe("Shared Links", () => {
+      const DAY_MS = 86_400_000;
+      const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+      const liveRow: SharedLinkSummary = {
+        id: "share-live", filename: "report.pdf", size: 90_000,
+        createdAt: iso(-DAY_MS), storedUntil: iso(3 * DAY_MS), deletedAt: null,
+      };
+      const expiredUncleanedRow: SharedLinkSummary = {
+        id: "share-expired", filename: "old-photo.png", size: 12_000,
+        createdAt: iso(-4 * DAY_MS), storedUntil: iso(-3_600_000), deletedAt: null,
+      };
+      const stoppedRow: SharedLinkSummary = {
+        id: "share-stopped", filename: "contract.docx", size: 40_000,
+        createdAt: iso(-2 * DAY_MS), storedUntil: iso(2 * DAY_MS), deletedAt: iso(-3_600_000),
+      };
+      const previousClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const writeText = vi.fn(async () => undefined);
+      beforeEach(() => {
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+        vi.spyOn(notePublishingClient, "available").mockReturnValue(true);
+        vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: null, publications: [] });
+      });
+      afterEach(() => {
+        writeText.mockClear();
+        if (previousClipboard) Object.defineProperty(navigator, "clipboard", previousClipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      });
+
+      async function openPublishing() {
+        render(<SettingsHarness initialSection="notes" />);
+        return within(await screen.findByRole("region", { name: "Note publishing" }));
+      }
+
+      it("shows the sharing status and each row's expiry state with the right actions", async () => {
+        vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+        vi.spyOn(attachmentSharingClient, "list").mockResolvedValue([liveRow, expiredUncleanedRow, stoppedRow]);
+        const section = await openPublishing();
+
+        expect(await section.findByText(/Share links are ready/)).toBeInTheDocument();
+        const list = within(await section.findByRole("list", { name: "Shared Links" }));
+        expect(list.getByText(/report\.pdf/)).toBeInTheDocument();
+        expect(list.getByText(/old-photo\.png.*Expired/)).toBeInTheDocument();
+        expect(list.getByText(/contract\.docx.*Stopped/)).toBeInTheDocument();
+        expect(list.getByRole("button", { name: "Copy Link for report.pdf" })).toBeEnabled();
+        expect(list.getByRole("button", { name: "Stop Sharing report.pdf" })).toBeEnabled();
+        // Expired but not yet cleaned up: still stoppable, but no new link.
+        expect(list.queryByRole("button", { name: "Copy Link for old-photo.png" })).not.toBeInTheDocument();
+        expect(list.getByRole("button", { name: "Stop Sharing old-photo.png" })).toBeEnabled();
+        expect(list.queryByRole("button", { name: /contract\.docx/ })).not.toBeInTheDocument();
+      });
+
+      it("shows the failed privacy-check message as the sharing status", async () => {
+        vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({
+          state: "failed",
+          message: "Privacy check failed while checking that the test file is not public at the storage endpoint: the folder is public.",
+        });
+        vi.spyOn(attachmentSharingClient, "list").mockResolvedValue([]);
+        const section = await openPublishing();
+        expect(await section.findByText(/Privacy check failed while checking/)).toBeInTheDocument();
+        expect(section.queryByRole("list", { name: "Shared Links" })).not.toBeInTheDocument();
+      });
+
+      it("copies a fresh link for a live row", async () => {
+        vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+        vi.spyOn(attachmentSharingClient, "list").mockResolvedValue([liveRow]);
+        const reissue = vi.spyOn(attachmentSharingClient, "reissue").mockResolvedValue({
+          id: liveRow.id, filename: liveRow.filename, size: liveRow.size,
+          url: "https://storage.example/shared/abc?expires=259200",
+          linkExpiresAt: liveRow.storedUntil, storedUntil: liveRow.storedUntil,
+        });
+        const section = await openPublishing();
+
+        fireEvent.click(await section.findByRole("button", { name: "Copy Link for report.pdf" }));
+
+        await waitFor(() => expect(reissue).toHaveBeenCalledWith("share-live", null));
+        expect(writeText).toHaveBeenCalledWith("https://storage.example/shared/abc?expires=259200");
+        expect(await section.findByRole("status")).toHaveTextContent(/Link copied · expires/);
+      });
+
+      it("stops sharing only after confirmation, then lists the row as stopped", async () => {
+        vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+        const list = vi.spyOn(attachmentSharingClient, "list")
+          .mockResolvedValueOnce([liveRow])
+          .mockResolvedValue([{ ...liveRow, deletedAt: iso(0) }]);
+        const stop = vi.spyOn(attachmentSharingClient, "stop").mockResolvedValue(undefined);
+        const section = await openPublishing();
+
+        fireEvent.click(await section.findByRole("button", { name: "Stop Sharing report.pdf" }));
+        const confirm = within(await section.findByRole("group", { name: "Stop sharing" }));
+        expect(stop).not.toHaveBeenCalled();
+        fireEvent.click(confirm.getByRole("button", { name: "Stop Sharing" }));
+
+        await waitFor(() => expect(stop).toHaveBeenCalledWith("share-live"));
+        await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+        expect(await section.findByText(/report\.pdf.*Stopped/)).toBeInTheDocument();
+        expect(section.queryByRole("button", { name: "Copy Link for report.pdf" })).not.toBeInTheDocument();
+        expect(await section.findByRole("status")).toHaveTextContent("Stopped sharing report.pdf.");
+      });
+
+      it("shows the refusal when a destination change is blocked by stored shared copies", async () => {
+        vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+        vi.spyOn(attachmentSharingClient, "list").mockResolvedValue([liveRow]);
+        vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: {
+          storage: { endpoint: "https://storage.example.org", region: "auto", bucket: "sample-bucket", prefix: "pages", pathStyle: false },
+          publicBaseUrl: "https://notes.example.org/pages",
+        }, publications: [] });
+        vi.spyOn(notePublishingClient, "saveDestination").mockRejectedValue(
+          new Error("Stop sharing every shared file in Shared Links before changing the publishing destination."),
+        );
+        const section = await openPublishing();
+
+        fireEvent.click(await section.findByRole("button", { name: "Edit Destination" }));
+        fireEvent.change(section.getByLabelText("Access Key ID"), { target: { value: "sample-key" } });
+        fireEvent.change(section.getByLabelText("Secret Access Key"), { target: { value: "sample-secret" } });
+        fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
+
+        expect(await section.findByRole("alert")).toHaveTextContent(
+          "Stop sharing every shared file in Shared Links before changing the publishing destination.",
+        );
+      });
     });
   });
 

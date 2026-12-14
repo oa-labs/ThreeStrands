@@ -2,7 +2,7 @@
 title: Write Notes
 nav: Notes
 summary: Keep a note for each day and notes of your own, written in Markdown, linked to your mail, meetings, and contacts, and synced between your devices.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Open Notes {#open-notes}
@@ -169,6 +169,58 @@ ThreeStrands updates the same IPNS link. **Unpublish** moves the name away from
 the note, removes the pins ThreeStrands manages, and releases the name on
 Filebase. Gateways can take time to pick up the change, and other IPFS nodes can
 still serve copies they kept, including the files in those copies.
+
+## Share a File as a Link {#share-a-file-as-a-link}
+
+Next to **Save** on a file attached to a received email, click **Copy Share Link**
+(the link button). ThreeStrands uploads the file to your own storage and copies a
+link to the clipboard in one step. Anyone with the link can download the file
+under its original name until the link expires; the file is never shown inline
+on the storage host. A new link lasts **three days** by default. The notice
+that follows says when it expires and offers **1 day** and **7 days** instead:
+picking one issues a fresh link for the same stored copy, without uploading the
+file again. A link copied earlier keeps its own expiry.
+
+Sharing uses the same publishing destination as [publishing a
+note](#publish-a-note): set up an S3-compatible destination in
+**Settings → Notes → Publishing** first. **Filebase with IPNS** can't be used,
+because files on IPFS can't be made to expire. Temporary credentials are also
+refused: use a long-lived access key that can read, write, and delete objects
+only in the publishing folder and the shared-files folder below.
+
+Shared files are stored in a sibling folder of the publishing folder:
+`<prefix>-shared-files/`, such as `published-notes-shared-files/` beside
+`published-notes/`. The object name is random and reveals nothing about the
+file. Keep this folder **private**: published notes are public, so a shared
+file under that folder could be downloaded permanently at its plain address.
+ThreeStrands checks this before the first share to a destination, and again
+whenever the destination or its credentials change, by uploading a small test
+file and confirming that nobody can fetch it without a signed link and that a
+signed link downloads it as an attachment. If the check fails, the file isn't
+shared, and shared files are never made public as a fallback. Don't make the
+whole bucket public, including through a custom domain or an `r2.dev` address:
+the check only covers the public addresses it can work out from your settings.
+
+Programs, scripts, installers, disk images, and files whose contents are a
+program or script can't be shared: the **Copy Share Link** button is disabled
+and says why, and the check runs again when the file is shared. Office files
+with macros, ZIP archives, and HTML or SVG files can be shared; they are served
+as downloads, never rendered by the storage host.
+
+**Settings → Notes → Publishing** lists every shared file under **Shared
+Links**, with its size and expiry. **Copy Link** copies a fresh link that lasts
+until the copy's current expiry. **Stop Sharing** deletes the stored copy at
+once, and every link to it stops working. When a link expires, ThreeStrands
+deletes the stored copy the next time it runs its hourly cleanup; a copy can
+stay in the bucket a little longer while this device is offline, but the link
+has already stopped working. Deleted copies stay in the list as **Expired** or
+**Stopped** for 30 days.
+
+As a backstop, add a storage lifecycle rule to the bucket that deletes objects
+in `<prefix>-shared-files/` after 8 days. ThreeStrands doesn't need the rule
+to work; it only covers copies this device couldn't delete itself. Shared
+links and their list stay on this device: they aren't synced, and another
+device can't see or stop them.
 
 ## Find a Note {#find-a-note}
 

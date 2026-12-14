@@ -174,7 +174,7 @@ import { useMailStateActions } from "./useMailStateActions";
 import { useMeetingActions } from "./useMeetingActions";
 import { useNativeMailLinks } from "./useNativeMailLinks";
 import type { OutboxItem } from "./correspondence";
-import { useNotice } from "./useNotice";
+import { useNotice, type Notice } from "./useNotice";
 import { useSendTaskSuggestion } from "./useSendTaskSuggestion";
 import { useReaderActions } from "./useReaderActions";
 import { useReaderState } from "./useReaderState";
@@ -1208,7 +1208,7 @@ export function App() {
     [searchAccountIds],
   );
 
-  const showNoticeMessage = useCallback((message: string) => setNotice({ message }), [setNotice]);
+  const showNoticeMessage = useCallback((message: string | Notice) => setNotice(typeof message === "string" ? { message } : message), [setNotice]);
 
   // Sidebar clicks are explicit navigation even while typing a draft. Save
   // before unmounting the editor; keyboard workspace shortcuts stay guarded.
@@ -1894,6 +1894,7 @@ export function App() {
                     onRegisterNode={registerMessageNode}
                     onImageClick={setLightboxImageSrc}
                     onNotice={showNoticeMessage}
+                    onOpenPublishingSettings={() => openSettingsAt("notes")}
                     revealLink={linkReveal?.messageId === message.id ? linkReveal.reveal : null}
                     subject={visibleDetail.thread.subject}
                     bulk={visibleBulk}
@@ -1949,6 +1950,7 @@ export function App() {
                     onRegisterNode={ignoreOutboxMessageEvent}
                     onImageClick={setLightboxImageSrc}
                     onNotice={showNoticeMessage}
+                    onOpenPublishingSettings={() => openSettingsAt("notes")}
                   />
                 </div>
               </ContactCardContext.Provider>
@@ -2611,6 +2613,7 @@ export function App() {
         <div className="toast" role="status">
           {notice.message}
           {notice.action ? <button className="btn-link" onClick={notice.action.run}>{notice.action.label}</button> : null}
+          {notice.actions?.map((action) => <button key={action.label} type="button" className="btn-link" onClick={action.run}>{action.label}</button>)}
           {notice.undo ? <button className="btn-link" onClick={notice.undo}>Undo</button> : null}
           <button className="btn-icon btn-icon-sm" aria-label="Dismiss" onClick={() => setNotice(null)}><X size={ICON_SIZE.sm} /></button>
         </div>
