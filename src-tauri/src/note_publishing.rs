@@ -53,7 +53,7 @@ pub(crate) struct S3Destination {
     public_base_url: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum PublishingCredentials {
     Filebase { token: String },
@@ -95,6 +95,32 @@ impl Destination {
         match self {
             Self::S3(destination) => format!("{}/{page_id}.html", destination.public_base_url),
             Self::Filebase(_) => String::new(),
+        }
+    }
+
+    pub(crate) fn is_filebase(&self) -> bool {
+        matches!(self, Self::Filebase(_))
+    }
+
+    pub(crate) fn public_base_url(&self) -> &str {
+        match self {
+            Self::S3(destination) => &destination.public_base_url,
+            Self::Filebase(destination) => &destination.public_base_url,
+        }
+    }
+
+    /// The S3 transport for this destination, or the reason its
+    /// credentials do not belong to it. Sharing builds on this; note
+    /// publishing keeps using `transport` for both destination kinds.
+    pub(crate) fn s3_transport(
+        &self,
+        credentials: &PublishingCredentials,
+    ) -> AppResult<S3PublicationTransport> {
+        match self.transport(credentials)? {
+            PublishingTransport::S3(transport) => Ok(transport),
+            PublishingTransport::Filebase(_) => {
+                Err("Share links need an S3-compatible publishing destination.".into())
+            }
         }
     }
 
@@ -188,7 +214,7 @@ fn keychain(credential_id: &str) -> AppResult<keyring::Entry> {
     })
 }
 
-fn read_credentials(credential_id: &str) -> AppResult<PublishingCredentials> {
+pub(crate) fn read_credentials(credential_id: &str) -> AppResult<PublishingCredentials> {
     let secret = keychain(credential_id)?
         .get_password()
         .map_err(|_| "Save your publishing credentials again in Settings → Notes.")?;
@@ -238,6 +264,19 @@ pub(crate) async fn preview_note_publication(
     .await
 }
 
+/// Whether saving a destination must discard the stored sharing privacy
+/// check: the destination changed, or the credentials written for the
+/// same destination differ from the ones already stored. A stored check
+/// is tied to its destination and credentials, so either change means
+/// the next share checks again instead of trusting the old result.
+fn privacy_check_invalidated(
+    same_destination: bool,
+    previous_secret: Option<&str>,
+    new_secret: &str,
+) -> bool {
+    !same_destination || previous_secret != Some(new_secret)
+}
+
 #[tauri::command]
 pub(crate) async fn save_note_publishing_destination(
     mut destination: Destination,
@@ -262,6 +301,13 @@ pub(crate) async fn save_note_publishing_destination(
             Some((_, id)) if same_destination => id.clone(),
             _ => Uuid::new_v4().to_string(),
         };
+        let previous_secret = if same_destination {
+            keychain(&credential_id)
+                .ok()
+                .and_then(|entry| entry.get_password().ok())
+        } else {
+            None
+        };
         let entry = keychain(&credential_id)?;
         let secret = serde_json::to_string(&credentials).map_err(AppError::message)?;
         entry.set_password(&secret).map_err(|_| {
@@ -281,6 +327,9 @@ pub(crate) async fn save_note_publishing_destination(
                     log::warn!("Could not remove replaced note publishing credentials: {error}");
                 }
             }
+        }
+        if privacy_check_invalidated(same_destination, previous_secret.as_deref(), &secret) {
+            database.clear_shared_link_privacy_check()?;
         }
         settings(&database)
     })
@@ -723,6 +772,31 @@ mod tests {
         assert!(!state.pins.contains_key(&updated));
         assert_ne!(state.ipns_records[&name], format!("/ipfs/{updated}"));
         assert_eq!(state.pins.len(), 1); // Only the content-free tombstone.
+    }
+
+    #[test]
+    fn saving_a_changed_destination_or_credentials_discards_the_privacy_check() {
+        // Same destination, identical credentials: the stored check stands.
+        assert!(!privacy_check_invalidated(
+            true,
+            Some("secret-a"),
+            "secret-a"
+        ));
+        // Same destination, rotated credentials: check again.
+        assert!(privacy_check_invalidated(
+            true,
+            Some("secret-a"),
+            "secret-b"
+        ));
+        // Stored credentials unreadable: check again rather than trust.
+        assert!(privacy_check_invalidated(true, None, "secret-a"));
+        // A new destination always discards the old destination's check.
+        assert!(privacy_check_invalidated(false, None, "secret-a"));
+        assert!(privacy_check_invalidated(
+            false,
+            Some("secret-a"),
+            "secret-a"
+        ));
     }
 
     fn destination() -> Destination {

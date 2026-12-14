@@ -6,6 +6,7 @@ mod ai;
 mod app_update;
 mod attachment_reader;
 mod attachment_security;
+mod attachment_sharing;
 mod attachment_text;
 mod auth;
 mod availability;
@@ -1392,6 +1393,8 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         recording,
         _recording_sleep_observer,
     });
+    // Expired share-link copies delete on launch and then hourly.
+    attachment_sharing::spawn_shared_link_cleanup(app.handle().clone());
     Ok(())
 }
 
@@ -2176,6 +2179,11 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         note_publishing::save_note_publishing_destination,
         note_publishing::publish_note,
         note_publishing::unpublish_note,
+        attachment_sharing::attachment_sharing_status,
+        attachment_sharing::share_attachment,
+        attachment_sharing::reissue_share_link,
+        attachment_sharing::stop_sharing,
+        attachment_sharing::list_shared_links,
         commands::notes::note_link_choices,
         commands::notes::resolve_note_event,
         commands::notes::note_document,
