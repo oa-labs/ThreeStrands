@@ -217,6 +217,21 @@ impl Database {
         })
     }
 
+    /// Every shared file that still has a copy in storage, oldest first.
+    /// Changing the publishing destination stops these through the old
+    /// destination before switching: their keys belong to it, so another
+    /// one could never delete them.
+    pub(crate) fn stored_shared_links(&self) -> DbResult<Vec<SharedAttachmentLink>> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(&format!(
+                "SELECT {LINK_COLUMNS} FROM shared_attachment_links \
+                 WHERE deleted_at IS NULL ORDER BY created_at, id"
+            ))?;
+            let rows = statement.query_map([], row_to_link)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Whether any shared file still has a copy in storage. Changing the
     /// publishing destination waits for these: their keys belong to the
     /// current destination, so another one could never delete them.
@@ -408,14 +423,23 @@ mod tests {
     fn stored_copies_are_reported_until_every_one_is_deleted() {
         let database = Database::open_memory();
         assert!(!database.has_stored_shared_links().unwrap());
+        assert!(database.stored_shared_links().unwrap().is_empty());
         database
             .insert_shared_link(&link("id-1", "m1", "a1"))
             .unwrap();
         assert!(database.has_stored_shared_links().unwrap());
+        let stored: Vec<String> = database
+            .stored_shared_links()
+            .unwrap()
+            .iter()
+            .map(|row| row.id.clone())
+            .collect();
+        assert_eq!(stored, vec!["id-1"]);
         database
             .mark_shared_link_deleted("id-1", "2026-01-05T00:00:00Z")
             .unwrap();
         assert!(!database.has_stored_shared_links().unwrap());
+        assert!(database.stored_shared_links().unwrap().is_empty());
     }
 
     #[test]

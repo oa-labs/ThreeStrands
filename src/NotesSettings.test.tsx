@@ -57,7 +57,7 @@ describe("Notes settings", () => {
       expect(save).toHaveBeenCalledWith({
         storage: { endpoint: fields["S3 Endpoint URL"], region: "auto", bucket: "sample-bucket", prefix: "pages", pathStyle: false },
         publicBaseUrl: fields["Public Folder URL"],
-      }, { accessKeyId: "sample-key", secretAccessKey: "sample-secret", sessionToken: null });
+      }, { accessKeyId: "sample-key", secretAccessKey: "sample-secret", sessionToken: null }, false);
       fireEvent.click(section.getByRole("button", { name: "Edit Destination" }));
       expect(section.getByLabelText("Secret Access Key")).toHaveValue("");
       expect(section.getByLabelText("Public Folder URL")).toHaveValue(fields["Public Folder URL"]);
@@ -78,13 +78,13 @@ describe("Notes settings", () => {
       fireEvent.change(section.getByLabelText("Filebase Bucket Token"), { target: { value: "fixture-token" } });
       fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
       fireEvent.click(await section.findByRole("button", { name: "Update Filebase Token" }));
-      expect(save).toHaveBeenCalledWith(destination, { token: "fixture-token" });
+      expect(save).toHaveBeenCalledWith(destination, { token: "fixture-token" }, false);
       expect(section.queryByLabelText("Publishing Provider")).not.toBeInTheDocument();
       expect(section.getByLabelText("Filebase Bucket Token")).toHaveValue("");
       fireEvent.change(section.getByLabelText("Filebase Bucket Token"), { target: { value: "replacement-token" } });
       fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
       await section.findByRole("button", { name: "Update Filebase Token" });
-      expect(save).toHaveBeenLastCalledWith(destination, { token: "replacement-token" });
+      expect(save).toHaveBeenLastCalledWith(destination, { token: "replacement-token" }, false);
     });
 
     it("lets the user unpublish a managed page from settings", async () => {
@@ -227,6 +227,93 @@ describe("Notes settings", () => {
         expect(await section.findByRole("alert")).toHaveTextContent(
           "Stop sharing every shared file in Shared Links before changing the publishing destination.",
         );
+      });
+
+      const savedDestination = {
+        storage: { endpoint: "https://storage.example.org", region: "auto", bucket: "sample-bucket", prefix: "pages", pathStyle: false },
+        publicBaseUrl: "https://notes.example.org/pages",
+      };
+
+      it("asks before changing the destination while shared copies are stored, and Cancel keeps the form", async () => {
+        vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+        const list = vi.spyOn(attachmentSharingClient, "list")
+          .mockResolvedValueOnce([liveRow, expiredUncleanedRow])
+          .mockResolvedValue([
+            { ...liveRow, deletedAt: iso(0) },
+            { ...expiredUncleanedRow, deletedAt: iso(0) },
+          ]);
+        vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: savedDestination, publications: [] });
+        const changedDestination = {
+          storage: { ...savedDestination.storage, bucket: "other-bucket" },
+          publicBaseUrl: savedDestination.publicBaseUrl,
+        };
+        const save = vi.spyOn(notePublishingClient, "saveDestination").mockResolvedValue({ destination: changedDestination, publications: [] });
+        const section = await openPublishing();
+
+        fireEvent.click(await section.findByRole("button", { name: "Edit Destination" }));
+        fireEvent.change(section.getByLabelText("Bucket"), { target: { value: "other-bucket" } });
+        fireEvent.change(section.getByLabelText("Access Key ID"), { target: { value: "sample-key" } });
+        fireEvent.change(section.getByLabelText("Secret Access Key"), { target: { value: "sample-secret" } });
+        fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
+
+        const confirm = within(await section.findByRole("group", { name: "Change publishing destination" }));
+        expect(confirm.getByText("Changing the destination stops 2 shared links.")).toBeInTheDocument();
+        expect(confirm.getByText(/Anyone with those links can no longer download the files/)).toBeInTheDocument();
+        expect(save).not.toHaveBeenCalled();
+
+        fireEvent.click(confirm.getByRole("button", { name: "Cancel" }));
+        expect(section.queryByRole("group", { name: "Change publishing destination" })).not.toBeInTheDocument();
+        expect(section.getByLabelText("Bucket")).toHaveValue("other-bucket");
+        expect(save).not.toHaveBeenCalled();
+
+        fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
+        const confirmAgain = within(await section.findByRole("group", { name: "Change publishing destination" }));
+        fireEvent.click(confirmAgain.getByRole("button", { name: "Stop Sharing and Change" }));
+
+        await waitFor(() => expect(save).toHaveBeenCalledWith(changedDestination, { accessKeyId: "sample-key", secretAccessKey: "sample-secret", sessionToken: null }, true));
+        expect(await section.findByRole("status")).toHaveTextContent("Publishing destination saved.");
+        await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+        expect(await section.findByText(/report\.pdf.*Stopped/)).toBeInTheDocument();
+        expect(section.queryByRole("group", { name: "Change publishing destination" })).not.toBeInTheDocument();
+      });
+
+      it("saves a credential-only change without asking to stop shared links", async () => {
+        vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+        vi.spyOn(attachmentSharingClient, "list").mockResolvedValue([liveRow]);
+        vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: savedDestination, publications: [] });
+        const save = vi.spyOn(notePublishingClient, "saveDestination").mockResolvedValue({ destination: savedDestination, publications: [] });
+        const section = await openPublishing();
+
+        fireEvent.click(await section.findByRole("button", { name: "Edit Destination" }));
+        fireEvent.change(section.getByLabelText("Access Key ID"), { target: { value: "sample-key" } });
+        fireEvent.change(section.getByLabelText("Secret Access Key"), { target: { value: "sample-secret" } });
+        fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
+
+        expect(await section.findByRole("status")).toHaveTextContent("Publishing destination saved.");
+        expect(save).toHaveBeenCalledWith(savedDestination, { accessKeyId: "sample-key", secretAccessKey: "sample-secret", sessionToken: null }, false);
+        expect(section.queryByRole("group", { name: "Change publishing destination" })).not.toBeInTheDocument();
+      });
+
+      it("changes the destination without asking when no shared copy is stored", async () => {
+        vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
+        vi.spyOn(attachmentSharingClient, "list").mockResolvedValue([stoppedRow]);
+        vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: savedDestination, publications: [] });
+        const changedDestination = {
+          storage: { ...savedDestination.storage, bucket: "other-bucket" },
+          publicBaseUrl: savedDestination.publicBaseUrl,
+        };
+        const save = vi.spyOn(notePublishingClient, "saveDestination").mockResolvedValue({ destination: changedDestination, publications: [] });
+        const section = await openPublishing();
+
+        fireEvent.click(await section.findByRole("button", { name: "Edit Destination" }));
+        fireEvent.change(section.getByLabelText("Bucket"), { target: { value: "other-bucket" } });
+        fireEvent.change(section.getByLabelText("Access Key ID"), { target: { value: "sample-key" } });
+        fireEvent.change(section.getByLabelText("Secret Access Key"), { target: { value: "sample-secret" } });
+        fireEvent.click(section.getByRole("button", { name: "Save Publishing Destination" }));
+
+        expect(await section.findByRole("status")).toHaveTextContent("Publishing destination saved.");
+        expect(save).toHaveBeenCalledWith(changedDestination, { accessKeyId: "sample-key", secretAccessKey: "sample-secret", sessionToken: null }, false);
+        expect(section.queryByRole("group", { name: "Change publishing destination" })).not.toBeInTheDocument();
       });
     });
   });

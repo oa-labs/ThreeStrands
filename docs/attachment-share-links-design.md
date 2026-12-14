@@ -142,6 +142,17 @@ of any link issued for this upload), and `deleted_at`.
   row whose `expires_at` has passed and sets `deleted_at`. A failed delete is
   retried on the next run. Rows are kept for 30 days after deletion, so the
   list can show "Expired".
+- Changing the publishing destination stops shared links instead of refusing:
+  Settings confirms once with the count of stored copies, then the backend
+  deletes every copy through the old destination and its credentials and only
+  then saves the new destination, all inside the `note_publishing_lock` hold.
+  `save_note_publishing_destination` takes an optional `stopSharedLinks`
+  argument for this; without it, a changed destination with stored copies is
+  refused as before. If any delete fails, nothing is switched and the error
+  names how many copies couldn't be deleted, so saving again retries just
+  those. The guard that refuses a destination change while managed pages are
+  published is unchanged, and a same-destination save (including credential
+  rotation) is unaffected.
 - A storage lifecycle rule on `<prefix>-shared-files/` that deletes objects
   after 8 days is a recommended backstop in the setup guide. ThreeStrands
   doesn't need it in order to work.
@@ -221,6 +232,9 @@ only.
   - the privacy check fails when the server answers unsigned `GET`s, and
     when it drops the disposition header;
   - **Stop Sharing** deletes the stored copy;
+  - a destination change with `stopSharedLinks` deletes every stored copy
+    through the old destination before saving, and a failed delete switches
+    nothing;
   - cleanup deletes only expired rows, and retries after a failed delete;
   - a second share of the same copy doesn't upload again;
   - errors never leak the secret key, the signature or the session token
