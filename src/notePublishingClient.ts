@@ -47,8 +47,11 @@ export type PublishRequest = {
 export const notePublishingClient = {
   available: () => "__TAURI_INTERNALS__" in window,
   settings: () => invokeWithPolicy<PublishingSettings>("note_publishing_settings", undefined, BOUNDED_LOCAL_READ),
-  saveDestination: (destination: PublishingDestination, credentials: PublishingCredentials) =>
-    invokeWithPolicy<PublishingSettings>("save_note_publishing_destination", { destination, credentials }, WAIT_FOR_NATIVE_COMPLETION),
+  /** `stopSharedLinks` stops every stored shared copy through the old
+   * destination before a changed destination is saved; it has no effect
+   * when the destination is unchanged. */
+  saveDestination: (destination: PublishingDestination, credentials: PublishingCredentials, stopSharedLinks = false) =>
+    invokeWithPolicy<PublishingSettings>("save_note_publishing_destination", { destination, credentials, stopSharedLinks }, WAIT_FOR_NATIVE_COMPLETION),
   preview: (noteId: string) =>
     invokeWithPolicy<PublishingPreview>("preview_note_publication", { noteId }, BOUNDED_LOCAL_READ),
   publish: (request: PublishRequest) =>
