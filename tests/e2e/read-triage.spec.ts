@@ -52,9 +52,20 @@ test("confirms and forgets a legitimate new email from the sender warning", asyn
   const banner = fixture.getByRole("note", { name: "Be careful" });
   const confirm = banner.getByRole("button", { name: "Confirm This Email" });
   await expect(confirm).toBeVisible();
-  const confirmBox = (await confirm.boundingBox())!;
-  const spamBox = (await banner.getByRole("button", { name: "Mark Spam" }).boundingBox())!;
-  expect(confirmBox.y + confirmBox.height / 2).toBeCloseTo(spamBox.y + spamBox.height / 2);
+  // Both centers come from one layout snapshot. The buttons are fixed-height
+  // and centered in the same flex line, so they share a center in every
+  // frame; two separate boundingBox() calls instead straddled a ~1px shift of
+  // the whole banner while the page settled around the fixture.
+  const centerGap = () => banner.evaluate((bannerEl) => {
+    const center = (label: string) => {
+      const button = [...bannerEl.querySelectorAll("button")].find((candidate) => candidate.textContent?.includes(label));
+      if (!button) throw new Error(`No ${label} button in the sender warning`);
+      const rect = button.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    };
+    return center("Confirm This Email") - center("Mark Spam");
+  });
+  expect(await centerGap()).toBeCloseTo(0, 2);
 
   await confirm.click();
   await expect(banner).toHaveCount(0);
