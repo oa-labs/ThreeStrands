@@ -2,7 +2,7 @@
 title: Troubleshooting
 nav: Troubleshooting
 summary: Check mail, sending, drafts, calendar, and sync problems before removing data.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 ## Mail Stopped Arriving {#mail-stopped-arriving}
@@ -75,7 +75,7 @@ Filebase support. Keep the bucket token private.
 
 ## AI Is Unavailable or Failing {#ai-is-unavailable-or-failing}
 
-Open **Settings → AI Provider**. Confirm the provider, saved key, model name, **Show AI In** choices, and your daily spending limit and configured model prices before clicking **Test Connection**. Usage or account limits at the provider can stop requests. A provider subscription and an API billing account may be different products; check the account associated with your API key.
+In **Settings → AI Features → Providers**, confirm the key is saved for your provider. Then, in **Settings & Models**, confirm the provider, model name, **Show AI In** choices, and your daily spending limit and model prices before clicking **Test Connection**. Usage or account limits at the provider can stop requests. A provider subscription and an API billing account may be different products; check the account associated with your API key.
 
 For a custom endpoint, verify its URL and compatible model. Keep keys out of reports. See [AI Assistance](ai.html).
 

@@ -69,7 +69,7 @@ ThreeStrands transcribes each recording on your Mac, by default while the meetin
 
 Recordings waiting to be transcribed show why, such as **Waiting for available memory**, **Waiting for a transcription model**, or **Waiting for the current recording to stop**. Click **Transcribe Now** beside a waiting recording in a meeting's **Recording** section, or choose **Transcribe Now · “…”** in the menu bar menu, to move it to the front of the queue.
 
-**Cloud Transcription** is off by default. When you turn it on, you can transcribe with OpenRouter, OpenAI, Fireworks, or a custom endpoint from **Settings → AI → Providers**. It sends the microphone and system audio tracks and your Custom Vocabulary to that provider, and counts toward your daily AI budget. **Diarize Remote Speakers** labels the different voices on the other end of the call. Leave **Use Cloud by Default** off to keep transcribing on your Mac, and use **Re-transcribe with Cloud** in a recording's transcript for the calls you choose.
+**Cloud Transcription** is off by default. When you turn it on, you can transcribe with OpenRouter, OpenAI, Fireworks, or a custom endpoint from **Settings → AI Features → Providers**. It sends the microphone and system audio tracks and your Custom Vocabulary to that provider, and counts toward your daily AI budget. **Diarize Remote Speakers** labels the different voices on the other end of the call. Leave **Use Cloud by Default** off to keep transcribing on your Mac, and use **Re-transcribe with Cloud** in a recording's transcript for the calls you choose.
 
 ## Review a Recording {#review-a-recording}
 

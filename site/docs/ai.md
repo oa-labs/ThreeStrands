@@ -11,14 +11,14 @@ ThreeStrands’ built-in AI features use the provider you configure. ThreeStrand
 
 ## Set Up a Provider {#set-up-a-provider}
 
-1. Open **Settings → AI Provider**.
-2. Choose a **Provider**: OpenAI, Anthropic, OpenRouter, Fireworks, Straitly, or **Custom Endpoint** for any compatible service.
-3. Paste your **API Key** and click **Save Key**. It's stored in your operating system's credential store.
-4. Optionally choose a **Reasoning Model** under **Connection**. A **Custom Endpoint** needs a model name.
-5. Click **Test Connection**.
-6. Optionally open **Fast Model and Usage** to choose a cheaper **Fast Model** for quick tasks.
+1. Open **Settings → AI Features → Providers**.
+2. Click **Configure** beside OpenAI, Anthropic, OpenRouter, Fireworks, or Straitly, paste your **API Key**, and click **Save Key**. It's stored in your operating system's credential store. For any other compatible service, use **Add custom endpoint** under **Custom Endpoints**.
+3. Click **Test Connection** to check the key.
+4. Open **Settings → AI Features → Settings & Models** and choose the **Provider** to use.
+5. Optionally choose a **Reasoning Model**, and a cheaper **Fast Model** for quick tasks. A custom endpoint needs a model name.
+6. Click **Test Connection** to check the provider and model together.
 
-Once a provider is chosen, AI shows up in reading, writing, and contacts; **Meetings** starts off until you enable it. Under **Show AI In**, switch off or on **Reading**, **Writing**, **Contacts**, and **Meetings**. Under **Automatic Briefs**, choose whether to prepare briefs as you read: **Never** (the default), only for **People I've Emailed**, or for **All Conversations**.
+Once a provider is chosen, AI shows up in reading, writing, and contacts; **Meetings** starts off until you enable it. In **Settings & Models**, under **Show AI In**, switch off or on **Reading**, **Writing**, **Contacts**, and **Meetings**. Under **Automatic Briefs**, choose whether to prepare briefs as you read: **Never** (the default), only for **People I've Emailed**, or for **All Conversations**.
 
 ThreeStrands keeps one API key at a time, so enter a new key when you switch providers. Switching providers also clears the old provider's model names, so the new provider's default model is used until you choose another.
 
@@ -45,7 +45,7 @@ ThreeStrands keeps one API key at a time, so enter a new key when you switch pro
 
 ### Meetings {#meetings}
 
-- Enable **Meetings** under **Settings → AI Provider → Show AI In** (off by default).
+- Enable **Meetings** under **Settings → AI Features → Settings & Models → Show AI In** (off by default).
 - In a meeting's **Preparation** panel, click **Prepare Agenda…** (or **Refresh Agenda…**) to review pre-selected local sources (**Invitation**, **Notes**, **Conversations**, **Open promises**, **Open commitments**, **Files**) within the character budget, then click **Generate Agenda** to create a source-cited **Suggested Agenda** you can insert into your meeting note via **Add Selected to Note** (with **Undo**).
 - Any note checked **Exclude from AI** in **Note Details** is kept out of AI requests and disabled in source review.
 
@@ -55,13 +55,13 @@ Areas you switch off disappear from the app, along with their commands. Until yo
 
 ## Usage and Cost {#usage-and-cost}
 
-The usage panel under **Settings → AI Provider → Fast Model and Usage** shows requests, tokens, and estimated cost for today and the last seven days. With OpenRouter or Straitly, model prices are filled in from the provider's model list; for other providers, add your model's prices to get accurate estimates. You can change a filled-in price.
+**Usage** under **Settings → AI Features → Activity** shows requests, tokens, and estimated cost for today and the last seven days. Set the daily spending limit and **Model Prices** under **Settings → AI Features → Settings & Models**. With OpenRouter or Straitly, model prices are filled in from the provider's model list; for other providers, add your model's prices to get accurate estimates. You can change a filled-in price.
 
-**Activity**, below it, lists recent requests in columns: the conversation, the date, the provider and model, how many messages, and the tokens used. It's kept on this device and never includes email text.
+The **Activity** page also lists recent requests in columns: the conversation, the date, the provider and model, how many messages, and the tokens used. It's kept on this device and never includes email text.
 
-You can cancel running AI work from its feature panel or **Request Controls**. Cancellation stops queued work or the app’s in-flight request; material already sent cannot be recalled and may still be billed. Up to two requests execute at once, with a bounded queue. Short rate-limit and temporary server failures retry at most twice; authentication failures and ambiguous network timeouts do not retry automatically.
+You can cancel running AI work from its feature panel or under **Active Requests** in **Settings → AI Features → Activity**. Cancellation stops queued work or the app’s in-flight request; material already sent cannot be recalled and may still be billed. Up to two requests execute at once, with a bounded queue. Short rate-limit and temporary server failures retry at most twice; authentication failures and ambiguous network timeouts do not retry automatically.
 
-**Request Provenance** in Request Controls lists recent attempts with source references and generation fingerprints. It keeps up to 30 days, 500 attempts, and 8 MB on this device, without mail text or provider replies. If the controls file cannot be read, **Recover AI Controls** preserves the unreadable file and lets you explicitly reset the controls and unknown reservations.
+**Request Provenance**, on the same page, lists recent attempts with source references and generation fingerprints. It keeps up to 30 days, 500 attempts, and 8 MB on this device, without mail text or provider replies. If the controls file cannot be read, **Recover AI Controls** preserves the unreadable file and lets you explicitly reset the controls and unknown reservations.
 
 ## What Is Shared {#what-is-shared}
 
@@ -79,7 +79,7 @@ You can cancel running AI work from its feature panel or **Request Controls**. C
 | Meeting Preparation | On request (**Prepare Agenda…**); checked invitation, notes, conversations, promises, commitments, and file metadata | Review and uncheck sources before **Generate Agenda**; **Exclude from AI** blocks private notes |
 | Inbox Assistants | Manual or scheduled (**Daily** / **Weekly**); candidate emails (plus related threads and calendar events for Sweeper); Sender Hygiene Advisor sends nothing; Stale Reads Digest sends batches of up to 15 emails (about 1,500 characters each) only when a provider is set | Enable, configure, pause, or run manually; review every suggestion before acting |
 
-Draft Review excludes recipient fields, separately stored quoted history, and attachments. Text you put inside the authored draft itself is part of what it reviews. **Settings → AI Provider → Activity** records which provider, model, and message count each request used; a brief can be limited to recent messages rather than the entire history.
+Draft Review excludes recipient fields, separately stored quoted history, and attachments. Text you put inside the authored draft itself is part of what it reviews. **Settings → AI Features → Activity** records which provider, model, and message count each request used; a brief can be limited to recent messages rather than the entire history.
 
 ### Share an Attachment in Chat {#share-an-attachment-in-chat}
 
@@ -91,7 +91,7 @@ Requests go directly to the provider you choose. Its API billing, model access, 
 
 ## Inbox Assistants {#inbox-assistants}
 
-Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause **Stale Reads Summarizer**, **Expired & Already-Handled Sweeper**, **Aging Reply Drafter**, **Sender Hygiene Advisor**, and **Stale Reads Digest**. Assistants use the provider configured in **Settings → AI Provider** (completed-task checks in the sweeper, all of Sender Hygiene, and the digest's preview-text mode run locally without AI) and prepare proposals for your review without archiving or sending automatically. See [Inbox Assistants](inbox-assistants.html) for full controls and actions.
+Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause **Stale Reads Summarizer**, **Expired & Already-Handled Sweeper**, **Aging Reply Drafter**, **Sender Hygiene Advisor**, and **Stale Reads Digest**. Assistants use the provider chosen in **Settings → AI Features → Settings & Models** (completed-task checks in the sweeper, all of Sender Hygiene, and the digest's preview-text mode run locally without AI) and prepare proposals for your review without archiving or sending automatically. See [Inbox Assistants](inbox-assistants.html) for full controls and actions.
 
 ## Connected Assistants {#connected-assistants}
 

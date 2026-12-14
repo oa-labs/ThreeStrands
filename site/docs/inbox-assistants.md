@@ -2,7 +2,7 @@
 title: Inbox Assistants
 nav: Inbox Assistants
 summary: Configure standing assistants in Agents to summarize unread newsletters, roll old unread reads into a weekly digest, sweep handled or expired emails, draft replies, and spot senders you keep ignoring, all for your review.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Open Inbox Assistants {#open-inbox-assistants}
@@ -11,7 +11,7 @@ Open **Agents** from the sidebar or press <kbd>7</kbd> to manage standing **Inbo
 
 <ts-shot scene="inbox-assistants" alt="Inbox Assistants showing configurable rules and pending suggestions awaiting review."></ts-shot>
 
-- **AI provider:** Summaries, cross-thread checks, and reply drafts use the provider and model configured in **Settings → AI Provider**. Completed-task checks in **Expired & Already-Handled Sweeper**, all of **Sender Hygiene Advisor**, and **Stale Reads Digest** (which then shows each email's preview text instead of a written gist) run locally even without an AI provider.
+- **AI provider:** Summaries, cross-thread checks, and reply drafts use the provider and model chosen in **Settings → AI Features → Settings & Models**. Completed-task checks in **Expired & Already-Handled Sweeper**, all of **Sender Hygiene Advisor**, and **Stale Reads Digest** (which then shows each email's preview text instead of a written gist) run locally even without an AI provider.
 - **Account scope:** Assistants follow the account selected in the sidebar or each assistant's configured **Mail Account Scope**.
 
 ## The Five Assistants {#the-three-assistants}
@@ -42,5 +42,5 @@ Suggestions appear in **Agents** (<kbd>7</kbd>) and in Mail's right-side context
 
 - **Sender Hygiene Advisor** reads only your local mail and triage history and sends nothing to your AI provider. **Stale Reads Digest** sends nothing unless an AI provider is configured; with one, it sends the text of up to the configured number of emails (trimmed to about 1,500 characters each) in batched requests of at most 15.
 - When the other assistants run manually or on a **Daily** / **Weekly** schedule, candidate email content—along with related threads and calendar events for **Expired & Already-Handled Sweeper**—is sent to your configured AI provider. See [What Is Shared](ai.html#what-is-shared).
-- Every AI run is logged under **Settings → AI Provider → Activity** and obeys your **Request Controls** limits.
+- Every AI run is logged under **Settings → AI Features → Activity** and obeys your daily spending limit in **Request Controls**.
 - Assistant configurations and pending suggestions live locally on this computer; they are excluded from encrypted cross-device sync and settings exports. See [Reading and Triage](triage.html) for other inbox cleanup tools.
