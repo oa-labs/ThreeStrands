@@ -4990,6 +4990,8 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .event-date-time-all-day .event-date-time-inputs { grid-template-columns: minmax(0, 1fr); }
 .date-picker-field { position: relative; min-width: 0; }
 .modal-form .date-picker-field input { height: var(--control-h); padding-right: var(--control-h-sm); font-variant-numeric: tabular-nums; }
+.date-picker-field.date-picker-field-show-weekday input { padding-right: calc(var(--control-h-sm) + var(--space-2) + 4ch + var(--space-2)); }
+.date-picker-weekday { position: absolute; right: calc(var(--control-h-sm) + var(--space-2)); top: 50%; transform: translateY(-50%); color: var(--muted); font-size: var(--text-secondary); line-height: 1; pointer-events: none; }
 .date-picker-trigger { position: absolute; right: 0; top: 0; width: var(--control-h-sm); height: var(--control-h); color: var(--muted); }
 .date-picker-panel { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--z-local-popover); width: 280px; max-width: calc(100vw - var(--dialog-edge) - 2 * var(--dialog-inset)); box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: var(--shadow-popover); }
 .event-date-time-field:last-child .date-picker-panel { left: auto; right: 0; }
@@ -5031,7 +5033,6 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .calendar-event-zone-row { display: flex; align-items: end; gap: var(--space-3); flex-wrap: wrap; }
 .calendar-event-zone-row > label { flex: 1; min-width: 0; }
 .calendar-event-zone-row select { max-width: 100%; }
-.calendar-event-zone-row > span { padding-bottom: var(--space-2); }
 .calendar-event-scope { margin: 0; color: var(--secondary); font-size: var(--text-meta); line-height: var(--leading-normal); }
 .calendar-event-guests { display: grid; gap: var(--space-2); min-width: 0; }
 .calendar-event-guests-toggle { justify-self: start; display: inline-flex; align-items: center; gap: var(--space-1-5); }

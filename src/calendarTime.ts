@@ -149,6 +149,22 @@ export function eventDate(event: ScheduleEvent): Date {
   return new Date(year, month - 1, day);
 }
 
+/** A compact elapsed time, such as "45 min", "1 hr 30 min", or "2 days 3 hr". Minutes drop out once days are shown. */
+export function formatEventDuration(durationMs: number): string {
+  const totalMinutes = Number.isFinite(durationMs) ? Math.max(0, Math.round(durationMs / 60_000)) : 0;
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  if (totalMinutes < 24 * 60) {
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes ? `${hours} hr ${minutes} min` : `${hours} hr`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  const dayLabel = days === 1 ? "1 day" : `${days} days`;
+  return hours ? `${dayLabel} ${hours} hr` : dayLabel;
+}
+
 export function formatEventDate(event: ScheduleEvent): string {
   return new Intl.DateTimeFormat(undefined, {
     weekday: "short",

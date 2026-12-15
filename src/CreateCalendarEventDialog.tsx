@@ -7,7 +7,7 @@ import { useId, useMemo, useState, type FormEvent } from "react";
 import { Modal } from "./AppChrome";
 import { calendarDescriptionText } from "./calendarDescription";
 import { eventDateTimeInZone, eventTimeInZone } from "./eventEditorTime";
-import { addDays, dateInputValue, timeZoneChoices } from "./calendarTime";
+import { addDays, dateInputValue, formatEventDuration, timeZoneChoices } from "./calendarTime";
 import { mailClient } from "./data/client";
 import type { CalendarAccount, CalendarOption, CreateCalendarEventRequest, ScheduleEvent, UpdateCalendarEventRequest } from "./domain";
 import { errorMessage } from "./errors";
@@ -409,6 +409,7 @@ export function EditCalendarEventDialog({
               <EventDateTimeField label="Ends" allDay={allDay} value={endValue} onChange={changeEnd} />
             </div>
           </div>
+          {!allDay && Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <p className="modal-form-context">{formatEventDuration(range.endTime - range.startTime)}</p> : null}
           {!allDay ? <div className="calendar-event-zone-row">
             <label>Time zone<select aria-describedby={zoneHintId} value={timeZone} onChange={(change) => {
               const zone = change.target.value;
@@ -421,7 +422,6 @@ export function EditCalendarEventDialog({
               <optgroup label="Common time zones">{zones.common.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
               <optgroup label="All time zones">{zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
             </select></label>
-            {Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <span className="modal-form-context">{(range.endTime - range.startTime) / 60_000} minutes</span> : null}
           </div> : null}
           {!allDay ? <p id={zoneHintId} className="modal-form-context">Changing the time zone converts these times without moving the event.</p> : null}
           {findingTime && !allDay && event.calendarId ? <MeetingAvailabilityPicker

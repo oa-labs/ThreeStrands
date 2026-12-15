@@ -13,6 +13,35 @@ function Field({ allDay = false, initial = "2026-11-12T14:00" }) {
 afterEach(cleanup);
 
 describe("EventDateTimeField", () => {
+  it("shows the weekday beside the calendar button with the full date as its description", () => {
+    render(<Field />);
+    const day = new Date(2026, 10, 12, 12);
+    const weekday = screen.getByText(new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day));
+    expect(weekday).toHaveClass("date-picker-weekday");
+    expect(weekday.tagName).toBe("SPAN");
+    expect(weekday.tabIndex).toBe(-1);
+    expect(weekday.closest("input")).toBeNull();
+    expect(screen.getByLabelText("Start date")).toHaveAccessibleDescription(
+      new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(day),
+    );
+  });
+
+  it("shows no weekday for empty or impossible dates until a valid date is typed", () => {
+    const view = render(<Field initial="" />);
+    const input = screen.getByLabelText("Start date");
+    expect(view.container.querySelector(".date-picker-weekday")).toBeNull();
+    expect(input).not.toHaveAccessibleDescription();
+    fireEvent.change(input, { target: { value: "2026-02-29" } });
+    expect(view.container.querySelector(".date-picker-weekday")).toBeNull();
+    expect(input).not.toHaveAccessibleDescription();
+    fireEvent.change(input, { target: { value: "2026-11-13" } });
+    const day = new Date(2026, 10, 13, 12);
+    expect(screen.getByText(new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day))).toBeVisible();
+    expect(input).toHaveAccessibleDescription(
+      new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(day),
+    );
+  });
+
   it("edits time without opening a calendar, and changes date without changing time", () => {
     render(<Field />);
     const time = screen.getByLabelText("Start time");

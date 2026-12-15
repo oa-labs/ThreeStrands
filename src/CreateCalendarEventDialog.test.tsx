@@ -28,6 +28,29 @@ describe("EditCalendarEventDialog", () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: event.id, title: "Updated occurrence" })));
   });
 
+  it("shows the duration by the Ends field and hides it for an invalid range", () => {
+    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const duration = screen.getByText("1 hr 30 min");
+    expect(duration).toBeVisible();
+    expect(duration.closest(".calendar-event-zone-row")).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Time zone" })).toBeInTheDocument();
+    cleanup();
+    render(<EditCalendarEventDialog event={{ ...event, start: "2026-10-01T10:30:00", end: "2026-10-01T09:00:00" }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByText("1 hr 30 min")).not.toBeInTheDocument();
+    expect(screen.queryByText(/\bmin\b/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/minutes/)).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Time zone" })).toBeInTheDocument();
+  });
+
+  it("gives both event dates their weekday and a full-date description", () => {
+    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const day = new Date(2026, 9, 1, 12);
+    const long = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(day);
+    expect(screen.getByLabelText("Start date")).toHaveAccessibleDescription(long);
+    expect(screen.getByLabelText("End date")).toHaveAccessibleDescription(long);
+    expect(screen.getAllByText(new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day))).toHaveLength(2);
+  });
+
   it("converts displayed times when changing zones and edits in the chosen zone", async () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={{ ...event, start: "2026-11-12T01:00:00Z", end: "2026-11-12T02:30:00Z" }} onClose={vi.fn()} onSaved={vi.fn()} />);

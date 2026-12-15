@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SIDE_BY_SIDE_START_MINUTES, STACK_INSET, addDays, eventColumnBox, eventDayBounds, formatUpcomingDate, friendlyZoneName, layOutDayEvents, localDayStart, occursOnDay, startOfWeek, timeZoneChoices } from "./calendarTime";
+import { SIDE_BY_SIDE_START_MINUTES, STACK_INSET, addDays, eventColumnBox, eventDayBounds, formatEventDuration, formatUpcomingDate, friendlyZoneName, layOutDayEvents, localDayStart, occursOnDay, startOfWeek, timeZoneChoices } from "./calendarTime";
 import type { ScheduleEvent } from "./domain";
 
 function timedEvent(id: string, start: string, end: string): ScheduleEvent {
@@ -27,6 +27,26 @@ describe("formatUpcomingDate", () => {
 
   it("adds the year only for another year", () => {
     expect(formatUpcomingDate(on(2027, 0, 5), now)).toBe(new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(2027, 0, 5)));
+  });
+});
+
+describe("formatEventDuration", () => {
+  const minutes = (value: number) => value * 60_000;
+
+  it("formats minutes and hours with hr and min", () => {
+    expect(formatEventDuration(0)).toBe("0 min");
+    expect(formatEventDuration(minutes(45))).toBe("45 min");
+    expect(formatEventDuration(minutes(60))).toBe("1 hr");
+    expect(formatEventDuration(minutes(90))).toBe("1 hr 30 min");
+    expect(formatEventDuration(minutes(125))).toBe("2 hr 5 min");
+    expect(formatEventDuration(minutes(23 * 60 + 59))).toBe("23 hr 59 min");
+  });
+
+  it("uses days and hours at 24 hours, dropping minutes", () => {
+    expect(formatEventDuration(minutes(24 * 60))).toBe("1 day");
+    expect(formatEventDuration(minutes(24 * 60 + 30))).toBe("1 day");
+    expect(formatEventDuration(minutes(48 * 60))).toBe("2 days");
+    expect(formatEventDuration(minutes(51 * 60))).toBe("2 days 3 hr");
   });
 });
 

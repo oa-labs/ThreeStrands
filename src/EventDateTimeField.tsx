@@ -13,7 +13,7 @@ export function EventDateTimeField({ label, allDay, value, onChange }: {
   return <fieldset className={`event-date-time-field${allDay ? " event-date-time-all-day" : ""}`}>
     <legend>{label}</legend>
     <div className="event-date-time-inputs">
-      <DatePickerField label={`${prefix} date`} value={date} onChange={(next) => onChange(allDay ? next : `${next}T${time}`)} />
+      <DatePickerField label={`${prefix} date`} value={date} showWeekday onChange={(next) => onChange(allDay ? next : `${next}T${time}`)} />
       {!allDay ? <TimePickerField label={`${prefix} time`} value={time} onChange={(next) => onChange(`${date}T${next}`)} /> : null}
     </div>
   </fieldset>;
