@@ -124,6 +124,53 @@ fn access_rank(level: McpAccessLevel) -> u8 {
     }
 }
 
+/// Every account that can own a task for visibility purposes: the
+/// mail addresses followed by the connected calendar addresses,
+/// de-duplicated without regard to case and keeping the mail spelling
+/// when both kinds share an address. Mirrors `taskOwnerAccounts` in
+/// `src/taskAccounts.ts`.
+pub(crate) fn task_owner_ids(mail: &[String], calendar_connected: &[String]) -> Vec<String> {
+    let mut owners: Vec<String> = Vec::new();
+    for email in mail.iter().chain(calendar_connected.iter()) {
+        if email.trim().is_empty() {
+            continue;
+        }
+        if owners.iter().any(|owner| owner.eq_ignore_ascii_case(email)) {
+            continue;
+        }
+        owners.push(email.clone());
+    }
+    owners
+}
+
+/// The owners an assistant may see under the stored selection: every
+/// owner when nothing is stored, otherwise only owners named in the
+/// stored set, compared without regard to case.
+pub(crate) fn filter_visible_task_owners(settings: &McpSettings, owners: &[String]) -> Vec<String> {
+    match &settings.visible_accounts {
+        None => owners.to_vec(),
+        Some(visible) => owners
+            .iter()
+            .filter(|owner| {
+                visible
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(owner.as_str()))
+            })
+            .cloned()
+            .collect(),
+    }
+}
+
+/// The canonical spelling of `written` among `owners`, matched without
+/// regard to case. Task writes store this spelling so exact-match
+/// checks such as the goal link keep working.
+pub(crate) fn canonical_task_owner<'a>(owners: &'a [String], written: &str) -> Option<&'a str> {
+    owners
+        .iter()
+        .find(|owner| owner.eq_ignore_ascii_case(written))
+        .map(String::as_str)
+}
+
 impl ToolContext {
     /// The settings for this call. A poisoned lock reads as the defaults
     /// (off, with every account visible) rather than failing the call.
@@ -177,6 +224,41 @@ impl ToolContext {
             .await
             .iter()
             .any(|id| id == account_id)
+    }
+
+    /// The task-owner accounts this assistant may see: every mail
+    /// account plus every connected calendar account, de-duplicated
+    /// without regard to case (keeping the mail spelling), filtered by
+    /// the stored visibility selection. Unlike
+    /// [`Self::visible_account_ids`] this includes calendar-only
+    /// owners, and the stored selection is compared without regard to
+    /// case. Mail tools keep using the mail-only list.
+    pub(crate) async fn visible_task_owner_ids(&self) -> Vec<String> {
+        let database = self.database.clone();
+        let lists = crate::run_database_task(move || {
+            let mail = database
+                .list_accounts()?
+                .into_iter()
+                .map(|account| account.email)
+                .collect::<Vec<String>>();
+            let calendar = database
+                .list_calendar_accounts()?
+                .into_iter()
+                .filter(|account| account.status == "connected")
+                .map(|account| account.email)
+                .collect::<Vec<String>>();
+            Ok::<_, crate::db::DatabaseError>((mail, calendar))
+        })
+        .await
+        .unwrap_or_default();
+        let owners = task_owner_ids(&lists.0, &lists.1);
+        filter_visible_task_owners(&self.settings_snapshot(), &owners)
+    }
+
+    /// Whether one task-owner account is visible to this assistant,
+    /// without regard to case.
+    pub(crate) async fn is_task_owner_visible(&self, account_id: &str) -> bool {
+        canonical_task_owner(&self.visible_task_owner_ids().await, account_id).is_some()
     }
 
     fn for_session(base: &BaseContext, session_id: String) -> Self {
@@ -1809,6 +1891,7 @@ mod duplex_tests {
 
     const VISIBLE: &str = "you@example.com";
     const HIDDEN: &str = "hidden@example.com";
+    const CALENDAR_OWNER: &str = "cal@example.com";
 
     fn mail_message(id: &str, thread_id: &str, date: &str, body: &str) -> NormalizedMessage {
         crate::db::test_support::message(id, thread_id, date, body)
@@ -4540,6 +4623,370 @@ mod duplex_tests {
         )
         .await;
         assert_eq!(refused.is_error, Some(true));
+        shutdown(client, handle).await;
+    }
+
+    fn seed_task_row(
+        database: &crate::db::Database,
+        account: &str,
+        title: &str,
+    ) -> crate::models::ThreadTask {
+        database
+            .create_task(&crate::models::CreateTaskRequest {
+                account_id: account.into(),
+                thread_id: None,
+                source_message_id: None,
+                subject_snapshot: None,
+                title: title.into(),
+                notes: None,
+                kind: "action".into(),
+                due_kind: "date".into(),
+                due_value: Some("2020-01-01".into()),
+                time_zone: None,
+                repeat_interval_days: None,
+                evidence_text: None,
+                goal_id: None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn task_owner_ids_keep_the_mail_spelling_and_filter_without_case() {
+        let mail = vec!["You@Example.com".to_string()];
+        let calendar = vec!["you@example.com".to_string(), "cal@example.com".to_string()];
+        let owners = task_owner_ids(&mail, &calendar);
+        assert_eq!(owners, ["You@Example.com", "cal@example.com"]);
+        // No stored selection: every owner is visible.
+        let settings = McpSettings::default();
+        assert_eq!(filter_visible_task_owners(&settings, &owners), owners);
+        // A stored selection matches without regard to case.
+        let mut visible = BTreeSet::new();
+        visible.insert("CAL@EXAMPLE.COM".to_string());
+        let settings = McpSettings {
+            visible_accounts: Some(visible),
+            ..Default::default()
+        };
+        assert_eq!(
+            filter_visible_task_owners(&settings, &owners),
+            ["cal@example.com"]
+        );
+        assert_eq!(
+            canonical_task_owner(&owners, "CAL@example.com"),
+            Some("cal@example.com")
+        );
+        assert_eq!(canonical_task_owner(&owners, "other@example.com"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_owner_tasks_work_when_everything_is_visible() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture
+            .database
+            .adopt_calendar_account(CALENDAR_OWNER)
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let created: crate::mcp::schema::CreateTaskOut = structured(
+            &call_json(
+                &client,
+                "create_task",
+                serde_json::json!({"accountId": CALENDAR_OWNER, "title": "Calendar task", "dueKind": "date", "dueValue": "2020-01-01"}),
+            )
+            .await,
+        );
+        assert_eq!(created.task.account_id, CALENDAR_OWNER);
+
+        let listed: crate::mcp::schema::ListTasksOut = structured(
+            &call_json(
+                &client,
+                "list_tasks",
+                serde_json::json!({"accountId": CALENDAR_OWNER}),
+            )
+            .await,
+        );
+        assert_eq!(listed.tasks.len(), 1);
+        assert_eq!(listed.tasks[0].id, created.task.id);
+
+        let updated: crate::mcp::schema::UpdateTaskOut = structured(
+            &call_json(
+                &client,
+                "update_task",
+                serde_json::json!({"taskId": created.task.id, "title": "Renamed calendar task"}),
+            )
+            .await,
+        );
+        assert_eq!(updated.task.title, "Renamed calendar task");
+        assert_eq!(updated.task.account_id, CALENDAR_OWNER);
+
+        // An explicit calendar-only address answers its due tasks with
+        // empty mail and promise sections instead of refusing.
+        let today: crate::mcp::schema::GetTodayOut = structured(
+            &call_json(
+                &client,
+                "get_today",
+                serde_json::json!({"accountId": CALENDAR_OWNER}),
+            )
+            .await,
+        );
+        assert!(today.today.is_empty());
+        assert!(today.open_promises.is_empty());
+        assert_eq!(today.due_tasks.len(), 1);
+        assert_eq!(today.due_tasks[0].id, created.task.id);
+
+        // Unscoped, the calendar owner's due tasks are included too.
+        let today: crate::mcp::schema::GetTodayOut =
+            structured(&call_json(&client, "get_today", serde_json::json!({})).await);
+        assert!(today
+            .due_tasks
+            .iter()
+            .any(|task| task.id == created.task.id));
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_owner_tasks_refuse_when_only_the_mail_account_is_visible() {
+        let mut visible = BTreeSet::new();
+        visible.insert(VISIBLE.to_string());
+        let fixture = fixture(Some(visible), McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture
+            .database
+            .adopt_calendar_account(CALENDAR_OWNER)
+            .unwrap();
+        let seeded = seed_task_row(&fixture.database, CALENDAR_OWNER, "Seeded calendar task");
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        for (tool, args) in [
+            (
+                "create_task",
+                serde_json::json!({"accountId": CALENDAR_OWNER, "title": "Nope"}),
+            ),
+            (
+                "list_tasks",
+                serde_json::json!({"accountId": CALENDAR_OWNER}),
+            ),
+            (
+                "update_task",
+                serde_json::json!({"taskId": seeded.id, "title": "Nope"}),
+            ),
+            (
+                "get_today",
+                serde_json::json!({"accountId": CALENDAR_OWNER}),
+            ),
+        ] {
+            let refused = call_json(&client, tool, args).await;
+            assert_eq!(
+                refused.is_error,
+                Some(true),
+                "{tool} must refuse a hidden calendar owner: {:?}",
+                text_of(&refused)
+            );
+        }
+        let listed: crate::mcp::schema::ListTasksOut =
+            structured(&call_json(&client, "list_tasks", serde_json::json!({})).await);
+        assert!(
+            listed.tasks.iter().all(|task| task.id != seeded.id),
+            "hidden calendar task must not list"
+        );
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_owner_tasks_allowed_when_mail_and_calendar_are_visible() {
+        let mut visible = BTreeSet::new();
+        visible.insert(VISIBLE.to_string());
+        visible.insert(CALENDAR_OWNER.to_string());
+        let fixture = fixture(Some(visible), McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture
+            .database
+            .adopt_calendar_account(CALENDAR_OWNER)
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let created: crate::mcp::schema::CreateTaskOut = structured(
+            &call_json(
+                &client,
+                "create_task",
+                serde_json::json!({"accountId": CALENDAR_OWNER, "title": "Allowed calendar task"}),
+            )
+            .await,
+        );
+        assert_eq!(created.task.account_id, CALENDAR_OWNER);
+        let listed: crate::mcp::schema::ListTasksOut = structured(
+            &call_json(
+                &client,
+                "list_tasks",
+                serde_json::json!({"accountId": CALENDAR_OWNER}),
+            )
+            .await,
+        );
+        assert_eq!(listed.tasks.len(), 1);
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn task_owner_matching_is_case_insensitive_and_stores_the_canonical_spelling() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture
+            .database
+            .adopt_calendar_account(CALENDAR_OWNER)
+            .unwrap();
+        let goal = fixture
+            .database
+            .create_goal(&crate::models::CreateGoalRequest {
+                account_id: CALENDAR_OWNER.into(),
+                title: "Calendar goal".into(),
+                notes: None,
+                horizon: "quarter".into(),
+                period: "2026-Q4".into(),
+                parent_goal_id: None,
+            })
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        // A differently-cased owner resolves to the canonical spelling,
+        // so the exact-match goal link accepts the write.
+        let created: crate::mcp::schema::CreateTaskOut = structured(
+            &call_json(
+                &client,
+                "create_task",
+                serde_json::json!({"accountId": "CAL@EXAMPLE.COM", "title": "Cased calendar task", "goalId": goal.id, "dueKind": "date", "dueValue": "2020-01-01"}),
+            )
+            .await,
+        );
+        assert_eq!(created.task.account_id, CALENDAR_OWNER);
+        assert_eq!(created.task.goal_id.as_deref(), Some(goal.id.as_str()));
+
+        let mail_created: crate::mcp::schema::CreateTaskOut = structured(
+            &call_json(
+                &client,
+                "create_task",
+                serde_json::json!({"accountId": "YOU@EXAMPLE.COM", "title": "Cased mail task"}),
+            )
+            .await,
+        );
+        assert_eq!(mail_created.task.account_id, VISIBLE);
+
+        let listed: crate::mcp::schema::ListTasksOut = structured(
+            &call_json(
+                &client,
+                "list_tasks",
+                serde_json::json!({"accountId": "Cal@Example.Com"}),
+            )
+            .await,
+        );
+        assert_eq!(listed.tasks.len(), 1);
+        assert_eq!(listed.tasks[0].id, created.task.id);
+
+        let today: crate::mcp::schema::GetTodayOut = structured(
+            &call_json(
+                &client,
+                "get_today",
+                serde_json::json!({"accountId": "CAL@EXAMPLE.COM"}),
+            )
+            .await,
+        );
+        assert!(today
+            .due_tasks
+            .iter()
+            .any(|task| task.id == created.task.id));
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_owner_is_not_a_mail_account_for_mail_tools() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganizeSend);
+        fixture.database.adopt_account(VISIBLE).unwrap();
+        fixture
+            .database
+            .adopt_calendar_account(CALENDAR_OWNER)
+            .unwrap();
+        let revision = seed_draft(
+            &fixture.database,
+            "send-cal",
+            CALENDAR_OWNER,
+            "friend@example.com",
+        );
+        let (handle, client) = duplex(fixture.context.clone()).await;
+
+        let accounts: crate::mcp::schema::ListAccountsOut =
+            structured(&call_json(&client, "list_accounts", serde_json::json!({})).await);
+        let emails: Vec<&str> = accounts
+            .accounts
+            .iter()
+            .map(|account| account.email.as_str())
+            .collect();
+        assert!(emails.contains(&VISIBLE), "mail account listed: {emails:?}");
+        assert!(
+            !emails.contains(&CALENDAR_OWNER),
+            "calendar owner must not list as a mail account: {emails:?}"
+        );
+
+        let searched = call_json(
+            &client,
+            "search_threads",
+            serde_json::json!({"query": "x", "accountId": CALENDAR_OWNER}),
+        )
+        .await;
+        assert_eq!(
+            searched.is_error,
+            Some(true),
+            "mail search must refuse a calendar address: {:?}",
+            text_of(&searched)
+        );
+
+        let drafted = call_json(
+            &client,
+            "create_draft",
+            serde_json::json!({"mode": "new", "accountId": CALENDAR_OWNER, "to": "friend@example.com"}),
+        )
+        .await;
+        assert_eq!(drafted.is_error, Some(true));
+        assert!(
+            text_of(&drafted).contains("not visible"),
+            "{}",
+            text_of(&drafted)
+        );
+
+        let sent = call_json(
+            &client,
+            "send_draft",
+            serde_json::json!({"draftId": "send-cal", "expectedRevision": revision}),
+        )
+        .await;
+        assert_eq!(sent.is_error, Some(true));
+        assert!(text_of(&sent).contains("not visible"), "{}", text_of(&sent));
+        assert!(fixture.database.outbox().unwrap().is_empty());
+        shutdown(client, handle).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn needs_reauth_calendar_account_is_not_a_task_owner() {
+        let fixture = fixture(None, McpAccessLevel::ReadOrganize);
+        fixture
+            .database
+            .adopt_calendar_account(CALENDAR_OWNER)
+            .unwrap();
+        fixture
+            .database
+            .disconnect_calendar_account_locally(CALENDAR_OWNER)
+            .unwrap();
+        let (handle, client) = duplex(fixture.context.clone()).await;
+        let refused = call_json(
+            &client,
+            "create_task",
+            serde_json::json!({"accountId": CALENDAR_OWNER, "title": "Nope"}),
+        )
+        .await;
+        assert_eq!(refused.is_error, Some(true));
+        assert!(
+            text_of(&refused).contains("not visible"),
+            "{}",
+            text_of(&refused)
+        );
         shutdown(client, handle).await;
     }
 

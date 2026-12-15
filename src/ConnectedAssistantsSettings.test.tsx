@@ -1,6 +1,36 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsHarness } from "./test/settingsHarness";
+import { ConnectedAssistantsSettings } from "./ConnectedAssistantsSettings";
+import type { Account, CalendarAccount } from "./domain";
+
+const mailAccount: Account = {
+  email: "me@example.com",
+  displayName: null,
+  color: "#112233",
+  status: "connected",
+  provider: "gmail",
+  labelModel: "gmailLabels",
+  sortOrder: 0,
+  connectedAt: "2026-10-08T12:00:00Z",
+  lastSyncedAt: null,
+  onThisDevice: true,
+};
+
+const calendarAccount: CalendarAccount = {
+  email: "cal@example.com",
+  connectedAt: "2026-10-08T12:00:00Z",
+  status: "connected",
+};
+
+function savedVisibleAccounts(): unknown {
+  const call = vi
+    .mocked(invoke)
+    .mock.calls.find(([command]) => command === "mcp_save_settings");
+  if (!call) return undefined;
+  return (call[1] as { settings: { visibleAccounts: unknown } }).settings
+    .visibleAccounts;
+}
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
@@ -254,11 +284,76 @@ describe("connected assistants settings", () => {
     installMocks({ settings: { ...baseSettings, enabled: true } });
     render(<SettingsHarness initialSection="connectedAssistants" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
-    const hints = await within(dialog).findAllByText(/Which mail accounts assistants can see/);
+    const hints = await within(dialog).findAllByText(/Which accounts assistants can see/);
     expect(hints.length).toBeGreaterThan(0);
+    expect(hints[0]).toHaveTextContent(/tasks only gives access only to tasks/);
     expect(hints[0]).toHaveTextContent(/Checking every account stores/);
     expect(hints[0]).toHaveTextContent(/new accounts start visible/);
     expect(hints[0]).toHaveTextContent(/Unchecking any account hides/);
+  });
+
+  it("lists a connected calendar owner as tasks only, checked when all are visible", async () => {
+    installMocks({ settings: { ...baseSettings, enabled: true } });
+    render(
+      <ConnectedAssistantsSettings
+        accounts={[mailAccount]}
+        calendarAccounts={[calendarAccount]}
+      />,
+    );
+    const calendar = await screen.findByRole("checkbox", {
+      name: "cal@example.com (tasks only)",
+    });
+    expect(calendar).toBeChecked();
+    const mail = screen.getByRole("checkbox", { name: "me@example.com (me@example.com)" });
+    expect(mail).toBeChecked();
+  });
+
+  it("keeps the calendar owner in the saved set when a mail account is unchecked", async () => {
+    installMocks({ settings: { ...baseSettings, enabled: true } });
+    render(
+      <ConnectedAssistantsSettings
+        accounts={[mailAccount]}
+        calendarAccounts={[calendarAccount]}
+      />,
+    );
+    const mail = await screen.findByRole("checkbox", {
+      name: "me@example.com (me@example.com)",
+    });
+    fireEvent.click(mail);
+    await waitFor(() => {
+      expect(savedVisibleAccounts()).toEqual(["cal@example.com"]);
+    });
+  });
+
+  it("saves only the mail account when the calendar owner is unchecked", async () => {
+    installMocks({ settings: { ...baseSettings, enabled: true } });
+    render(
+      <ConnectedAssistantsSettings
+        accounts={[mailAccount]}
+        calendarAccounts={[calendarAccount]}
+      />,
+    );
+    const calendar = await screen.findByRole("checkbox", {
+      name: "cal@example.com (tasks only)",
+    });
+    fireEvent.click(calendar);
+    await waitFor(() => {
+      expect(savedVisibleAccounts()).toEqual(["me@example.com"]);
+    });
+  });
+
+  it("does not list a calendar account that needs reconnecting", async () => {
+    installMocks({ settings: { ...baseSettings, enabled: true } });
+    render(
+      <ConnectedAssistantsSettings
+        accounts={[mailAccount]}
+        calendarAccounts={[{ ...calendarAccount, status: "needs_reauth" }]}
+      />,
+    );
+    await screen.findByRole("checkbox", { name: "me@example.com (me@example.com)" });
+    expect(
+      screen.queryByRole("checkbox", { name: "cal@example.com (tasks only)" }),
+    ).toBeNull();
   });
 
   it("shows data toggles with help about Exclude from AI", async () => {
