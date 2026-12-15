@@ -154,6 +154,8 @@ import { UpdateNotice, announceAppUpdate } from "./UpdateNotice";
 import { useAppMenu } from "./useAppMenu";
 import { checkForAppUpdate } from "./appUpdate";
 import { useAccounts } from "./useAccounts";
+import { useCalendarAccounts } from "./useCalendarAccounts";
+import { taskOwnerAccounts } from "./taskAccounts";
 import { useGoogleOAuthClients } from "./useGoogleOAuthClients";
 import { useAiAvailability } from "./useAiAvailability";
 import { useAppCommandContext } from "./useAppCommandContext";
@@ -262,12 +264,26 @@ export function App() {
     newlyAvailableAccounts,
     acknowledgeAvailableAccounts,
   } = mailAccounts;
+  // Calendar accounts live here, before useWorkspaces, so the first-run gate
+  // below can wait for both account lists. Removing the last calendar brings
+  // the context column back; that callback is registered once the workspace
+  // hook below exists.
+  const lastCalendarRemovedRef = useRef<() => void>(() => undefined);
+  const handleLastCalendarRemoved = useCallback(() => lastCalendarRemovedRef.current(), []);
+  const calendar = useCalendarAccounts({ onLastAccountRemoved: handleLastCalendarRemoved });
+  const calendarOnly = accountsLoaded && accounts.length === 0
+    && calendar.accountsLoaded && calendar.accounts.length > 0;
+  // Mail and calendar accounts alike can own tasks and goals, so a
+  // calendar-only user can still add them.
+  const taskOwnerIds = taskOwnerAccounts(accounts, calendar.accounts);
   const [exploringSample, setExploringSample] = useState(false);
   useEffect(() => {
-    if (accounts.length > 0) setExploringSample(false);
-  }, [accounts.length]);
-  const showWelcomeCanvas = accountsLoaded && accounts.length === 0 && !exploringSample;
-  const showSampleInbox = accountsLoaded && accounts.length === 0 && exploringSample;
+    if (accounts.length > 0 || calendar.accounts.length > 0) setExploringSample(false);
+  }, [accounts.length, calendar.accounts.length]);
+  const showWelcomeCanvas = accountsLoaded && calendar.accountsLoaded
+    && accounts.length === 0 && calendar.accounts.length === 0 && !exploringSample;
+  const showSampleInbox = accountsLoaded && calendar.accountsLoaded
+    && accounts.length === 0 && calendar.accounts.length === 0 && exploringSample;
   const googleOAuthClients = useGoogleOAuthClients(settingsOpen || showWelcomeCanvas);
   const refreshGoogleOAuthClients = googleOAuthClients.refresh;
   const viewingAccountSettings = settingsOpen && settingsSection === "accounts";
@@ -414,15 +430,29 @@ export function App() {
   const taskSessions = useRef(new Map<string, TaskWorkspaceSnapshot>());
   // The open conversation's invitation: t opens the schedule on its day, and the context shows that day.
   const invitation = useInvitationEvent(visibleDetail ? latestInvitationMessage(visibleDetail) : null);
-  const workspaces = useWorkspaces({ settingsOpen, settingsSection, visibleDetail, readingMessageId, readingMessageIdRef, openSettingsAt, setNotice, scheduleDay: invitation?.day ?? null });
+  const workspaces = useWorkspaces({ calendar, settingsOpen, settingsSection, visibleDetail, readingMessageId, readingMessageIdRef, openSettingsAt, setNotice, scheduleDay: invitation?.day ?? null });
   const {
     rightWorkspace, setRightWorkspace, calendarWeekAnchor, setCalendarWeekAnchor,
     calendarEventToOpen, openCalendarAt, contactAddressBookTarget, contactsView, setContactsView,
-    keepInTouchDueCount, refreshKeepInTouchCount, calendar, refreshCalendarOptions,
+    keepInTouchDueCount, refreshKeepInTouchCount, refreshCalendarOptions,
     calendarConnected, calendarSidebarStart, openContactsView, contactCardActions,
-    scheduleShown, setSideColumn, showMailContext, narrowLayout, sideDrawerOpen, setSideDrawerOpen, mailPanel,
+    scheduleShown, setSideColumn, showContextColumn, showMailContext, narrowLayout, sideDrawerOpen, setSideDrawerOpen, mailPanel,
     contextPersonEmail, openCalendarView, openTodayView, notesRequest, consumeNotesRequest, openNote,
   } = workspaces;
+  lastCalendarRemovedRef.current = showContextColumn;
+  // A calendar-only user lands in Today: when the welcome screen gives way to
+  // the shell, and at launch when the restored view is Mail. A restored
+  // non-Mail workspace at launch stays as it is.
+  const previousCalendarOnlyRef = useRef(false);
+  const previousShowWelcomeRef = useRef(false);
+  useEffect(() => {
+    const becameCalendarOnly = calendarOnly && !previousCalendarOnlyRef.current;
+    if (becameCalendarOnly && (previousShowWelcomeRef.current || rightWorkspace === null)) {
+      openTodayView();
+    }
+    previousCalendarOnlyRef.current = calendarOnly;
+    previousShowWelcomeRef.current = showWelcomeCanvas;
+  }, [calendarOnly, openTodayView, rightWorkspace, showWelcomeCanvas]);
   useEffect(() => {
     if (!visibleDetail || !reader.presentationReady || composingApart || rightWorkspace !== null) {
       setBodyDemand(null);
@@ -508,7 +538,7 @@ export function App() {
   const inboxChecked = inboxZero
     ? inboxCheckedLabel(syncStatus, activeAccountId ? accounts.filter((account) => account.email === activeAccountId) : accounts)
     : null;
-  const { refreshMail, refreshMailbox, recoveryStatus, syncDiagnostics } = useMailRefresh({ activeAccountId, query, loadThreadsRef, setSyncStatus, refreshTaskIndicators });
+  const { refreshMail, refreshMailbox, recoveryStatus, syncDiagnostics } = useMailRefresh({ activeAccountId, query, loadThreadsRef, setSyncStatus, refreshTaskIndicators, calendarOnly });
   const [createCalendarEventRequested, setCreateCalendarEventRequested] = useState(false);
   const [snoozeTargets, setSnoozeTargets] = useState<Thread[] | null>(null);
   const [labelTargetIds, setLabelTargetIds] = useState<string[] | null>(null);
@@ -538,6 +568,7 @@ export function App() {
     mailConnected: accounts.length > 0,
     calendarConnected,
     aiReady: aiSummaryAvailable || aiChatAvailable || aiDraftAvailable || aiActionAvailable,
+    calendarOnly,
   });
   const completeGettingStartedStep = gettingStarted.complete;
   useEffect(() => { if (paletteOpen) completeGettingStartedStep("commandPalette"); }, [paletteOpen, completeGettingStartedStep]);
@@ -564,7 +595,17 @@ export function App() {
     rememberUndo({ id: "drafts.discard", title: "Discard", keys: [], group: "Compose", enabled: () => true, run: async () => result, undo: undoResult }, result);
   }, [correspondence, rememberUndo]);
   const searchRef = useRef<HTMLInputElement>(null);
-  useNativeMailLinks(correspondence.composeMailto, setRightWorkspace);
+  // Writing email needs a mail account; calendar-only, every write-email
+  // entry lands on Mail Accounts with this notice instead of a draft.
+  const openMailAccountsForWriteEmail = useCallback(() => {
+    setNotice({ message: "Connect a mail account to write email." });
+    openSettingsAt("accounts");
+  }, [openSettingsAt, setNotice]);
+  const guardedComposeMailto = (request: Parameters<typeof correspondence.composeMailto>[0]) => {
+    if (calendarOnly) { openMailAccountsForWriteEmail(); return; }
+    correspondence.composeMailto(request);
+  };
+  useNativeMailLinks(guardedComposeMailto, setRightWorkspace);
 
   // Reload only when a send completes. Outbox history persists, so testing
   // `sentCount > 0` would stay true forever and turn every search keystroke
@@ -637,7 +678,7 @@ export function App() {
     ownAddresses,
   } = intelligence;
   const tasks = useTaskActions({
-    correspondence, setSelectedId, setDetail, accounts, activeAccountId, rightWorkspace,
+    correspondence, setSelectedId, setDetail, taskAccountIds: taskOwnerIds, activeAccountId, rightWorkspace,
     visibleDetail, selectedId, setNotice, setTaskRevision, refreshTaskIndicators,
     updateActionProposal, removeActionProposal,
   });
@@ -969,6 +1010,7 @@ export function App() {
       });
     }}
     onOpenAiSettings={() => openSettingsAt("ai")}
+    onAddMailAccount={() => openSettingsAt("accounts")}
     onOpenFollowUp={async (request) => {
       if (returnNoteId) await prepareNoteMutation(returnNoteId);
       const handoff = await correspondence.openDraftHandoff(request);
@@ -987,10 +1029,13 @@ export function App() {
   const openGettingStartedPanel = useCallback(() => {
     setGettingStartedForcedOpen(true);
     setGettingStartedCollapsed(false);
+    // A calendar-only user reads the card in Today; opening it must not
+    // pull them out of Today into the empty Mail view.
+    if (rightWorkspace === "today" && calendarOnly) return;
     setRightWorkspace(null);
     if (narrowLayout) setSideDrawerOpen(true);
     else setMailPanelCollapsed(false);
-  }, [narrowLayout, setMailPanelCollapsed, setRightWorkspace, setSideDrawerOpen]);
+  }, [calendarOnly, narrowLayout, rightWorkspace, setMailPanelCollapsed, setRightWorkspace, setSideDrawerOpen]);
   const setGettingStartedOpen = useCallback<Dispatch<SetStateAction<boolean>>>((value) => {
     const open = typeof value === "function" ? value(false) : value;
     if (open) openGettingStartedPanel();
@@ -1000,6 +1045,7 @@ export function App() {
   const context = useAppCommandContext({
     correspondence, reader, workspaces, navigation, selection, tasks, undo, mailboxThreads,
     sampleInbox: showSampleInbox && rightWorkspace === null,
+    calendarOnly,
     createCalendarEvent: () => { openCalendarView(); setCreateCalendarEventRequested(true); },
     addToNote: () => openAddToNote(),
     addMeetingNote: rightWorkspace === "week" && calendarSelectedEvent && meetingEventReference(calendarSelectedEvent) ? () => { void openMeetingNote(calendarSelectedEvent); } : undefined,
@@ -1256,10 +1302,12 @@ export function App() {
     && selectedThreads.every((thread) => thread.starred);
   const gettingStartedCardVisible = (gettingStarted.showPanel || gettingStartedForcedOpen) && !gettingStartedCollapsed;
   const gettingStartedInlineInContext = gettingStartedCardVisible && mailInView && !scheduleShown && !composingApart && !showWelcomeCanvas && !showSampleInbox && (!narrowLayout ? !mailPanelCollapsed : sideDrawerOpen);
+  const gettingStartedInlineInToday = calendarOnly && rightWorkspace === "today" && gettingStartedCardVisible;
   const renderGettingStartedPanel = (canArchive: boolean, collapsed = false) => (
     <GettingStartedPanel
       state={gettingStarted.state}
       coreDone={gettingStarted.coreDone}
+      calendarOnly={calendarOnly}
       canArchive={canArchive}
       onAction={runGettingStartedStep}
       collapsed={collapsed}
@@ -1288,6 +1336,7 @@ export function App() {
         onToggleTheme={toggleTheme}
         onOpenSettings={() => openSettingsAt()}
         onAddAccount={mailAccounts.addAccount}
+        onAddCalendarAccount={calendar.add}
         onImapConnected={async () => {
           await mailAccounts.refreshAccounts();
         }}
@@ -1313,7 +1362,7 @@ export function App() {
         />
         <div className="sidebar-spacer" />
         <div className="sidebar-nav">
-          {!showSampleInbox ? (
+          {!showSampleInbox && !calendarOnly ? (
           <div className="sidebar-compose">
             <HoverTooltip label="New message" shortcut="c"><button className={`nav-button ${composeInView ? "active" : ""}`} aria-label={`New Message (${formatShortcut("c")})`} onClick={() => executeById("draft.new")}><Pencil size={ICON_SIZE.lg} /></button></HoverTooltip>
           </div>
@@ -1362,7 +1411,7 @@ export function App() {
             <HoverTooltip label="Agents" shortcut="7"><button className={`nav-button ${rightWorkspace === "agents" ? "active" : ""}`} aria-label={inboxAgents.pendingCount ? `Agents (7), ${inboxAgents.pendingCount} Pending` : "Agents (7)"} onClick={() => navigateFromSidebar(context.openAgentsView)}><Bot size={ICON_SIZE.lg} />{inboxAgents.pendingCount > 0 ? <span className="nav-button-badge" aria-hidden="true">{inboxAgents.pendingCount > 99 ? "99+" : inboxAgents.pendingCount}</span> : null}</button></HoverTooltip>
           </div>
           <hr className="sidebar-nav-separator" aria-hidden="true" />
-          {!showSampleInbox ? (
+          {!showSampleInbox && !calendarOnly ? (
           <HoverTooltip title={checkingMail ? "Checking for mail…" : `Refresh mail (${formatShortcut("Mod+r")})`}><button className="nav-button" aria-label="Refresh Mail" aria-keyshortcuts="Meta+R Control+R" aria-busy={checkingMail} onClick={() => executeById("mail.refresh")}>
             <RefreshCw size={ICON_SIZE.lg} className={checkingMail ? "spin" : ""} />
           </button></HoverTooltip>
@@ -1381,7 +1430,7 @@ export function App() {
               <CommandIcon size={ICON_SIZE.lg} />
             </button>
           </HoverTooltip>
-          {gettingStarted.visible && !gettingStartedInlineInContext && !showSampleInbox ? (
+          {gettingStarted.visible && !gettingStartedInlineInContext && !gettingStartedInlineInToday && !showSampleInbox ? (
             <HoverTooltip title={`Getting started · ${gettingStarted.remaining} left`}>
               <button className="nav-button" aria-label={`Getting Started, ${gettingStarted.remaining} Steps Left`} onClick={openGettingStartedPanel}>
                 <ListChecks size={ICON_SIZE.lg} />
@@ -1660,9 +1709,10 @@ export function App() {
           </>
           ) : (
             <>
-          {loading ? <p className="empty">Loading inbox…</p> : null}
-          {mailboxError ? <p className="empty mailbox-error" role="alert">{mailboxError}</p> : null}
-          {!loading && threads.length === 0 ? (
+          {/* Calendar-only: the reader asks for a mail account, once, as it announces inbox zero. */}
+          {!calendarOnly && loading ? <p className="empty">Loading inbox…</p> : null}
+          {!calendarOnly && mailboxError ? <p className="empty mailbox-error" role="alert">{mailboxError}</p> : null}
+          {!calendarOnly && !loading && threads.length === 0 ? (
             query.trim() && remoteSearchState === "searching" ? null : (
               // An empty Main inbox is announced once, centered in the reader.
               inboxZero || mailboxError ? null : (
@@ -1956,6 +2006,12 @@ export function App() {
               </ContactCardContext.Provider>
             ) : null}
           </OutboxDetail>
+        ) : calendarOnly ? (
+          <div className="reader-empty">
+            <Mail size={ICON_SIZE.display} />
+            <p>Connect a mail account to see your mail here.</p>
+            <button type="button" className="btn" onClick={() => openSettingsAt("accounts")}>Add Mail Account</button>
+          </div>
         ) : detailLoading ? (
           <div className="reader-empty" role="status">
             <p>Loading conversation…</p>
@@ -1996,6 +2052,7 @@ export function App() {
             onCreateEventRequestHandled={() => setCreateCalendarEventRequested(false)}
             session={calendarSession}
             mailAccountIds={activeAccountId ? [activeAccountId] : accounts.map((account) => account.email)}
+            taskAccountIds={activeAccountId ? [activeAccountId] : taskOwnerIds}
             onOpenThread={jumpToThread}
             onOpenNote={openNote}
             onAddNote={(event) => { void openMeetingNote(event); }}
@@ -2322,6 +2379,7 @@ export function App() {
           })().catch((reason: unknown) => setNotice({ message: errorMessage(reason) }));
         }}
         onWriteEmail={(request) => {
+          if (calendarOnly) { openMailAccountsForWriteEmail(); return; }
           void (async () => {
             if (request.kind === "contact") {
               // A check-in is counted by the mail itself; nothing is linked.
@@ -2356,6 +2414,7 @@ export function App() {
         onOpenCalendar={(day) => openCalendarView(day)}
         onEventCreated={() => void refreshCalendarOptions().catch(logBackgroundFailure("Calendar listing"))}
         onOpenContact={contactCardActions.onOpenContact}
+        onboarding={gettingStartedInlineInToday ? renderGettingStartedPanel(false, gettingStartedCollapsed) : null}
       /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "agents" ? (
         <ErrorBoundary area="Agents" variant="side">
@@ -2384,7 +2443,7 @@ export function App() {
         renderMeetingPreparation={(event, close, noteId) => renderPreparation("notes", noteId)(event, close)}
         calendars={calendar.calendars} onOpenEvent={(event) => openCalendarView(eventDate(event), event)} onAddNote={(event) => { void openMeetingNote(event); }} /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "files" ? <ErrorBoundary area="Files" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><FilesWorkspace refreshKey={syncStatus?.lastSuccessfulSync ?? ""} key={activeAccountId ?? "all"} sessions={fileSessions} accountId={activeAccountId} accountIds={accounts.map((account) => account.email)} onOpenThread={jumpToThread} onOpenNote={openNote} onOpenContact={contactCardActions.onOpenContact} onReportSpam={markFileSourceSpam} /></Suspense></ErrorBoundary> : null}
-      {rightWorkspace === "contacts" ? <ErrorBoundary area="Contacts" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><ContactsWorkspace key={`${activeAccountId ?? "all"}:${contactAddressBookTarget ?? ""}`} accountId={activeAccountId} onOpenThread={jumpToThread} onOpenNote={openNote} onCompose={(to) => { setRightWorkspace(null); correspondence.composeMailto({ to, cc: "", bcc: "", subject: "", body: "" }); }} onSaved={() => { setNotice({ message: "Contact saved" }); void refreshKeepInTouchCount(); }} initialContactId={contactAddressBookTarget} view={contactsView} onViewChange={setContactsView} onKeepInTouchChanged={() => void refreshKeepInTouchCount()} onOpenAiSettings={() => { setRightWorkspace(null); openSettingsAt("ai"); }} /></Suspense></ErrorBoundary> : null}
+      {rightWorkspace === "contacts" ? <ErrorBoundary area="Contacts" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><ContactsWorkspace key={`${activeAccountId ?? "all"}:${contactAddressBookTarget ?? ""}`} accountId={activeAccountId} onOpenThread={jumpToThread} onOpenNote={openNote} onCompose={(to) => { if (!calendarOnly) setRightWorkspace(null); guardedComposeMailto({ to, cc: "", bcc: "", subject: "", body: "" }); }} onSaved={() => { setNotice({ message: "Contact saved" }); void refreshKeepInTouchCount(); }} initialContactId={contactAddressBookTarget} view={contactsView} onViewChange={setContactsView} onKeepInTouchChanged={() => void refreshKeepInTouchCount()} onOpenAiSettings={() => { setRightWorkspace(null); openSettingsAt("ai"); }} /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "tasks" ? (
         <ErrorBoundary area="Tasks" variant="side" resetKey={activeAccountId}>
         <TaskSidebar
@@ -2394,7 +2453,7 @@ export function App() {
           ref={taskWorkspaceRef}
           onOpenNote={openNote}
           accountId={activeAccountId}
-          accountOptions={accounts.map((account) => account.email)}
+          accountOptions={taskOwnerIds}
           onOpenThread={jumpToThread}
           onUndoableCompletion={(result) => rememberUndo({
             id: "task.complete", title: "Complete Task", keys: [], group: "Triage",

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import type { Account, Goal, TaskProposal, ThreadDetail, ThreadTask } from "./domain";
+import type { Goal, TaskProposal, ThreadDetail, ThreadTask } from "./domain";
+import { isTaskOwnerAccount } from "./taskAccounts";
 import type { TaskLayout, TaskWorkspaceHandle } from "./TaskSidebar";
 import type { TaskEditorValues } from "./TaskEditorDialog";
 import type { ProposalSource, useThreadIntelligence } from "./useThreadIntelligence";
@@ -33,7 +34,8 @@ type Options = Pick<ReturnType<typeof useThreadIntelligence>, "updateActionPropo
   correspondence: Pick<ReturnType<typeof useCorrespondence>, "replyWithFollowUp">;
   setSelectedId: Dispatch<SetStateAction<string | null>>;
   setDetail: Dispatch<SetStateAction<ThreadDetail | null>>;
-  accounts: Account[];
+  /** Every account that can own a task: mail and calendar accounts (see `taskOwnerAccounts`). */
+  taskAccountIds: string[];
   activeAccountId: string | null;
   rightWorkspace: RightWorkspace;
   visibleDetail: ThreadDetail | null;
@@ -44,7 +46,7 @@ type Options = Pick<ReturnType<typeof useThreadIntelligence>, "updateActionPropo
 };
 
 export function useTaskActions({
-  correspondence, setSelectedId, setDetail, accounts, activeAccountId, rightWorkspace,
+  correspondence, setSelectedId, setDetail, taskAccountIds, activeAccountId, rightWorkspace,
   visibleDetail, selectedId, setNotice, setTaskRevision, refreshTaskIndicators,
   updateActionProposal, removeActionProposal,
 }: Options) {
@@ -87,11 +89,11 @@ export function useTaskActions({
   }, [rightWorkspace, selectedId, setNotice, visibleDetail]);
 
   const createWorkspaceTask = useCallback(async (title: string, selectedAccountId?: string, goalId?: string) => {
-    const accountId = activeAccountId ?? selectedAccountId ?? (accounts.length === 1 ? accounts[0]?.email : undefined);
-    if (!accountId) throw new Error(accounts.length ? "Choose an account before adding a task" : "Connect an account before adding a task");
-    if (!accounts.some((account) => account.email === accountId)) throw new Error("Choose a connected account for this task");
+    const accountId = activeAccountId ?? selectedAccountId ?? (taskAccountIds.length === 1 ? taskAccountIds[0] : undefined);
+    if (!accountId) throw new Error(taskAccountIds.length ? "Choose an account before adding a task" : "Connect an account before adding a task");
+    if (!isTaskOwnerAccount(taskAccountIds, accountId)) throw new Error("Choose a connected account for this task");
     return mailClient.createTask({ accountId, threadId: null, subjectSnapshot: null, title, kind: "action", ...(goalId ? { goalId } : {}) });
-  }, [accounts, activeAccountId]);
+  }, [taskAccountIds, activeAccountId]);
 
   // The task account's goals, loaded when the editor opens so the Goal field can offer them.
   const taskEditorAccountId = taskEditor ? taskEditor.kind === "edit" ? taskEditor.task.accountId : taskEditor.kind === "goal" ? taskEditor.accountId : taskEditor.thread.thread.accountId : null;

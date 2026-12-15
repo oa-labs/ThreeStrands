@@ -926,6 +926,12 @@ pub(crate) async fn remove_synced_calendar_account(
         threestrands_sync_protocol::EntityType::CalendarAccount,
         &email.to_ascii_lowercase(),
     )?;
+    // Tasks and goals at this address are deleted with the calendar account
+    // unless a mail account shares the address, recorded the same way a
+    // mail-account removal records its tasks and goals.
+    state
+        .database
+        .record_calendar_account_task_goal_deletions(&email)?;
     state.replicated_sync.sync_once().await?;
     match state
         .auth_config

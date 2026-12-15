@@ -769,7 +769,7 @@ test("connects Work Gmail from the welcome screen after disconnecting the last a
   await page.keyboard.press("Escape");
   await expect(settings).not.toBeVisible();
 
-  const setup = page.getByRole("region", { name: "Connect Your First Mail Account" });
+  const setup = page.getByRole("region", { name: "Connect Your First Account" });
   await expect(setup).toBeVisible();
   await page.keyboard.press("?");
   await expect(page.getByRole("dialog", { name: "Keyboard Shortcuts" })).toHaveCount(0);

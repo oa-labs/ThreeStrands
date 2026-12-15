@@ -48,6 +48,35 @@ describe("GettingStartedPanel", () => {
     expect(onAction).toHaveBeenCalledWith("connectCalendar");
   });
 
+  it("counts the calendar step as core and mail steps as optional for a calendar-only user", () => {
+    const onAction = vi.fn();
+    render(
+      <GettingStartedPanel
+        calendarOnly
+        state={{ completed: ["connectCalendar"], dismissed: false }}
+        coreDone={false}
+        onAction={onAction}
+        onToggle={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+    const panel = screen.getByRole("region", { name: "Getting Started" });
+    expect(within(panel).getByText("1 of 2")).toHaveClass("context-count");
+    const progress = within(panel).getByRole("progressbar", { name: "Getting Started progress" });
+    expect(progress).toHaveAttribute("max", "2");
+
+    const calendar = within(panel).getByRole("listitem", { name: "Connect a calendar, done" });
+    expect(within(calendar).queryByRole("button", { name: "Connect Calendar" })).toBeNull();
+
+    const palette = within(panel).getByRole("listitem", { name: "Open the command palette" });
+    expect(within(palette).getByRole("button", { name: "Open Command Palette" })).toBeInTheDocument();
+
+    const mail = within(panel).getByRole("listitem", { name: "Connect a mail account" });
+    fireEvent.click(within(mail).getByRole("button", { name: "Add Account" }));
+    expect(onAction).toHaveBeenCalledWith("connectMail");
+    expect(within(panel).getByRole("listitem", { name: "Archive a conversation" })).toBeInTheDocument();
+  });
+
   it("opens step docs and the docs home in the system browser", () => {
     render(
       <GettingStartedPanel
@@ -114,6 +143,22 @@ describe("useGettingStarted", () => {
     rerender(noFacts);
     expect(result.current.state.completed).toEqual(["connectMail"]);
     expect(readGettingStarted().completed).toEqual(["connectMail"]);
+  });
+
+  it("counts only the calendar core steps in remaining for a calendar-only user", () => {
+    const calendarFacts = { ...noFacts, calendarConnected: true, calendarOnly: true };
+    const { result, rerender } = renderHook((facts) => useGettingStarted(facts), { initialProps: calendarFacts });
+    expect(result.current.state.completed).toEqual(["connectCalendar"]);
+    expect(result.current.remaining).toBe(1);
+    expect(result.current.visible).toBe(true);
+    act(() => result.current.complete("commandPalette"));
+    expect(result.current.coreDone).toBe(true);
+    expect(result.current.remaining).toBe(0);
+    // Adding a mail account flips the split back to the mail core steps:
+    // connectMail checks off by fact, leaving only Archive open.
+    rerender({ ...noFacts, mailConnected: true, calendarConnected: true, calendarOnly: false });
+    expect(result.current.coreDone).toBe(false);
+    expect(result.current.remaining).toBe(1);
   });
 
   it("surfaces justCompletedCore when the last core step completes live, but not when already complete on mount", () => {

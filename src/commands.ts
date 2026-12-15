@@ -23,6 +23,8 @@ export type RecordingCommands = {
 export type CommandContext = {
   interactionScope: InteractionScope;
   sampleInbox?: boolean;
+  /** Calendar account connected, no mail account: compose and mail refresh are dead ends. */
+  calendarOnly?: boolean;
   focusedPane: FocusedPane;
   mailbox: MailboxKind;
   selectedId: string | null;
@@ -292,7 +294,7 @@ export const commands: Command[] = [
   { id: "selection.all", title: "Select All Conversations", keys: ["Mod+a"], group: "Triage",
     enabled: (c) => (isThreadMailbox(c) || (c.focusedPane === "mail" && (c.mailbox === "drafts" || c.mailbox === "outbox"))) && !c.composerActive,
     run: (c) => complete(() => (c.mailbox === "drafts" ? c.selectAllDrafts : c.mailbox === "outbox" ? c.selectAllOutbox : c.selectAllConversations)?.()) },
-  { id: "draft.new", title: "New Message", keys: ["c"], group: "Compose", enabled: () => true, run: (c) => complete(c.compose) },
+  { id: "draft.new", title: "New Message", keys: ["c"], group: "Compose", enabled: (c) => !c.calendarOnly, run: (c) => complete(c.compose) },
   { id: "draft.reply", title: "Reply", keys: ["r"], group: "Compose", enabled: (c) => c.selectedId !== null && isThreadMailbox(c) && !c.composerActive, run: (c) => complete(c.reply) },
   { id: "draft.replyAll", title: "Reply All", keys: ["a"], group: "Compose", enabled: (c) => c.selectedId !== null && isThreadMailbox(c) && !c.composerActive, run: (c) => complete(c.replyAll) },
   { id: "draft.forward", title: "Forward", keys: ["f"], group: "Compose", enabled: (c) => c.selectedId !== null && isThreadMailbox(c) && !c.composerActive, run: (c) => complete(c.forward) },
@@ -894,7 +896,7 @@ export const commands: Command[] = [
     title: "Refresh Mail",
     keys: ["Mod+r"],
     group: "Application",
-    enabled: () => true,
+    enabled: (context) => !context.calendarOnly,
     run: (context) => complete(context.refresh),
   },
   {

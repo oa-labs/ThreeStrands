@@ -270,6 +270,99 @@ fn removing_the_only_account_leaves_no_accounts_listed() {
     assert!(database.list_accounts().unwrap().is_empty());
 }
 
+fn owned_task(database: &Database, account_id: &str, title: &str) -> crate::models::ThreadTask {
+    database
+        .create_task(&crate::models::CreateTaskRequest {
+            account_id: account_id.into(),
+            thread_id: None,
+            source_message_id: None,
+            subject_snapshot: None,
+            title: title.into(),
+            notes: None,
+            kind: "action".into(),
+            due_kind: "none".into(),
+            due_value: None,
+            time_zone: None,
+            repeat_interval_days: None,
+            evidence_text: None,
+            goal_id: None,
+        })
+        .unwrap()
+}
+
+fn owned_goal(database: &Database, account_id: &str, title: &str) -> crate::models::Goal {
+    database
+        .create_goal(&crate::models::CreateGoalRequest {
+            account_id: account_id.into(),
+            title: title.into(),
+            notes: None,
+            horizon: "quarter".into(),
+            period: "2026-Q4".into(),
+            parent_goal_id: None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn removing_a_mail_account_keeps_tasks_and_goals_a_calendar_account_still_owns() {
+    let database = database();
+    // The mail address is typed with capitals; the calendar account and the
+    // tasks it owns use the lowercase spelling.
+    database.adopt_account("You@Example.com").unwrap();
+    database.adopt_calendar_account("you@example.com").unwrap();
+    database.adopt_account("other@example.com").unwrap();
+    let her_task = owned_task(&database, "other@example.com", "Her task");
+    let her_goal = owned_goal(&database, "other@example.com", "Her goal");
+    let kept_task = owned_task(&database, "you@example.com", "Calendar owned task");
+    let kept_goal = owned_goal(&database, "you@example.com", "Calendar owned goal");
+
+    database.remove_account("You@Example.com").unwrap();
+
+    assert!(database.get_account("You@Example.com").unwrap().is_none());
+    let task_ids: std::collections::BTreeSet<String> = database
+        .list_tasks(None, None)
+        .unwrap()
+        .into_iter()
+        .map(|task| task.id)
+        .collect();
+    assert_eq!(
+        task_ids,
+        std::collections::BTreeSet::from([her_task.id.clone(), kept_task.id.clone()])
+    );
+    let goal_ids: std::collections::BTreeSet<String> = database
+        .list_goals(None)
+        .unwrap()
+        .into_iter()
+        .map(|goal| goal.id)
+        .collect();
+    assert_eq!(
+        goal_ids,
+        std::collections::BTreeSet::from([her_goal.id.clone(), kept_goal.id.clone()])
+    );
+
+    // With no calendar account at the address, removing the mail account
+    // deletes its tasks and goals as before.
+    database.remove_account("other@example.com").unwrap();
+    assert_eq!(
+        database
+            .list_tasks(None, None)
+            .unwrap()
+            .into_iter()
+            .map(|task| task.id)
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from([kept_task.id.clone()])
+    );
+    assert_eq!(
+        database
+            .list_goals(None)
+            .unwrap()
+            .into_iter()
+            .map(|goal| goal.id)
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from([kept_goal.id.clone()])
+    );
+}
+
 #[test]
 fn removing_an_account_deletes_its_split_inboxes_but_not_another_accounts() {
     let database = database();

@@ -42,8 +42,9 @@ export async function showCalendar(calendar: CalendarOption, calendars: Calendar
  * `includeNoteTasks`, open note tasks (which have no account) can be booked too.
  */
 export function openTasksFor(tasks: ThreadTask[], accountIds: string[], { includeNoteTasks = false }: { includeNoteTasks?: boolean } = {}): ThreadTask[] {
+  const owners = new Set(accountIds.map((accountId) => accountId.toLowerCase()));
   return tasks
-    .filter((task) => isActiveTaskStatus(task.status) && (task.source === "note" ? includeNoteTasks : accountIds.includes(task.accountId)))
+    .filter((task) => isActiveTaskStatus(task.status) && (task.source === "note" ? includeNoteTasks : owners.has(task.accountId.toLowerCase())))
     .sort(compareTasksForDisplay);
 }
 

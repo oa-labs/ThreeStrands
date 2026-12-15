@@ -1096,6 +1096,19 @@ describe("CalendarWeekView", () => {
       expect(agenda.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
+    it("shows open tasks owned by a calendar account when there is no mail account", async () => {
+      vi.mocked(mailClient.listTasks).mockResolvedValue([
+        task("venue", { title: "Book the venue", accountId: "cal@example.com" }),
+        task("elsewhere", { title: "Other account", accountId: "other@example.com" }),
+      ]);
+      renderWeek({ mailAccountIds: [], taskAccountIds: ["cal@example.com"] });
+
+      const section = openTasks();
+      await within(section).findByRole("button", { name: /Book the venue/ });
+      expect(mailClient.listTasks).toHaveBeenCalledWith("cal@example.com");
+      expect(within(section).queryByRole("button", { name: /Other account/ })).not.toBeInTheDocument();
+    });
+
     it("says when there are no open tasks and retries a failed load", async () => {
       vi.mocked(mailClient.listTasks).mockRejectedValueOnce(new Error("offline"));
       renderWeek({ mailAccountIds: ["jody@example.com"] });

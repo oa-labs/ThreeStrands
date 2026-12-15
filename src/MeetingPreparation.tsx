@@ -44,6 +44,8 @@ type Props = {
   onAgendaSaved?(saved: MeetingAgendaSave & { undo(): Promise<void> }): void;
   /** Opens Settings → AI when a provider is configured but Meeting AI is off. */
   onOpenAiSettings?(): void;
+  /** Opens Settings → Mail Accounts; offered when there is no mail account to look in. */
+  onAddMailAccount?(): void;
   /** Saves the open composer, then opens or resumes the follow-up's draft. Draft Follow-up is offered with it. */
   onOpenFollowUp?(request: DraftHandoffRequest): Promise<DraftHandoff>;
   /** The day a review is dated; today by default. */
@@ -97,7 +99,7 @@ const MAX_ATTENDEE_NAME_LOOKUPS = 20;
  * opening its source. Opening it reads only local data; nothing is written,
  * and nothing takes focus on its own.
  */
-export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote, onOpenThread, onOpenTask, onClose, actions, onAddNote, ownAddresses = [], onFollowThroughSaved, onAgendaSaved, onOpenAiSettings, onOpenFollowUp, today }: Props) {
+export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote, onOpenThread, onOpenTask, onClose, actions, onAddNote, ownAddresses = [], onFollowThroughSaved, onAgendaSaved, onOpenAiSettings, onAddMailAccount, onOpenFollowUp, today }: Props) {
   const reference = meetingEventReference(event);
   const prep = useMeetingPreparation(reference, refreshKey);
   const [choosingScope, setChoosingScope] = useState(false);
@@ -231,7 +233,10 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
   // below (and starts open when no higher-confidence threads matched).
   const related = conversations?.items.filter((item) => item.related) ?? [];
   const otherMail = conversations?.items.filter((item) => !related.includes(item)) ?? [];
-  const scopeAction = mailAccounts.length > 1 || conversations?.status === "scopeRequired"
+  // With no mail account there is nothing to choose between; the Conversations
+  // footer below asks for one instead of opening the account chooser.
+  const noMailAccounts = mailAccounts.length === 0;
+  const scopeAction = !noMailAccounts && (mailAccounts.length > 1 || conversations?.status === "scopeRequired")
     ? <button type="button" className="btn-link" onClick={() => setChoosingScope(true)}>{conversations?.status === "scopeRequired" ? "Choose Accounts…" : "Mail Accounts…"}</button>
     : null;
   const attendeesOmitted = context?.event?.attendeesOmitted ?? 0;
@@ -333,9 +338,10 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
         note={context.mailScope.length ? `Looking in ${context.mailScope.join(", ")}, last ${context.limits.mailLookbackDays} days` : undefined}
         rows={conversationRows(related)}
         footer={<>
-          {conversations?.status === "scopeRequired" ? <p className="context-status">{conversations.message}</p> : null}
-          {conversations?.status === "unavailable" ? <p className="context-status">{conversations.message}</p> : null}
-          {conversations && conversations.status !== "unavailable" && conversations.status !== "scopeRequired" && related.length === 0
+          {noMailAccounts ? <p className="context-status"><span>Connect a mail account to see related conversations.</span>{onAddMailAccount ? <> <button type="button" className="btn-link" onClick={onAddMailAccount}>Add Mail Account</button></> : null}</p>
+            : conversations?.status === "scopeRequired" ? <p className="context-status">{conversations.message}</p> : null}
+          {!noMailAccounts && conversations?.status === "unavailable" ? <p className="context-status">{conversations.message}</p> : null}
+          {!noMailAccounts && conversations && conversations.status !== "unavailable" && conversations.status !== "scopeRequired" && related.length === 0
             ? <p className="context-status">{otherMail.length ? "No mail about this meeting or with multiple attendees." : "No recent mail about this meeting or with its attendees."}</p> : null}
         </>} />
       {otherMail.length || conversations?.omitted ? <ContextSection
@@ -389,7 +395,7 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
       onClose={() => setDrafting(false)}
       onOpen={onOpenFollowUp}
     /> : null}
-    {choosingScope ? <MeetingMailScopeDialog
+    {choosingScope && !noMailAccounts ? <MeetingMailScopeDialog
       accounts={mailAccounts}
       chosen={context?.mailScope ?? []}
       onClose={() => setChoosingScope(false)}

@@ -68,6 +68,68 @@ impl Database {
         self.record_replicated_deletion(entity_type, entity_id)
     }
 
+    /// Records replicated deletions for the tasks and goals a removed mail
+    /// account owns, returning their ids. Tasks and goals at the same
+    /// address that a calendar account still owns are kept (see
+    /// `remove_account`), so nothing is recorded for them; an explicit
+    /// deletion would otherwise remove them on every device.
+    pub(crate) fn record_mail_account_task_goal_deletions(
+        &self,
+        email: &str,
+    ) -> DbResult<(Vec<String>, Vec<String>)> {
+        let kept_by_calendar = self
+            .list_calendar_accounts()?
+            .iter()
+            .any(|account| account.email.eq_ignore_ascii_case(email));
+        self.record_task_goal_deletions_at(email, kept_by_calendar)
+    }
+
+    /// Records replicated deletions for the tasks and goals a removed
+    /// calendar account owns, returning their ids. Tasks and goals at the
+    /// same address stay when a mail account still owns them (see
+    /// `remove_calendar_account`), so nothing is recorded for them.
+    pub(crate) fn record_calendar_account_task_goal_deletions(
+        &self,
+        email: &str,
+    ) -> DbResult<(Vec<String>, Vec<String>)> {
+        let kept_by_mail = self
+            .list_accounts()?
+            .iter()
+            .any(|account| account.email.eq_ignore_ascii_case(email));
+        self.record_task_goal_deletions_at(email, kept_by_mail)
+    }
+
+    fn record_task_goal_deletions_at(
+        &self,
+        email: &str,
+        kept_by_other_account: bool,
+    ) -> DbResult<(Vec<String>, Vec<String>)> {
+        if kept_by_other_account {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        // Addresses match without regard to case, as the removals that
+        // delete these rows do.
+        let task_ids: Vec<String> = self
+            .list_tasks(None, None)?
+            .into_iter()
+            .filter(|task| task.account_id.eq_ignore_ascii_case(email))
+            .map(|task| task.id)
+            .collect();
+        for id in &task_ids {
+            self.record_local_entity_deletion(EntityType::Task, id)?;
+        }
+        let goal_ids: Vec<String> = self
+            .list_goals(None)?
+            .into_iter()
+            .filter(|goal| goal.account_id.eq_ignore_ascii_case(email))
+            .map(|goal| goal.id)
+            .collect();
+        for id in &goal_ids {
+            self.record_local_entity_deletion(EntityType::Goal, id)?;
+        }
+        Ok((task_ids, goal_ids))
+    }
+
     /// The materialization boundary from the operation graph to application
     /// tables: a one-way function from a resolved, complete entity value to
     /// a table write. The only place that knows how to turn a
@@ -615,6 +677,145 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cleared.into_inner(), ["gone@example.com"]);
+    }
+
+    fn task_at(db: &Database, account_id: &str, title: &str) -> crate::models::ThreadTask {
+        db.create_task(&crate::models::CreateTaskRequest {
+            account_id: account_id.into(),
+            thread_id: None,
+            source_message_id: None,
+            subject_snapshot: None,
+            title: title.into(),
+            notes: None,
+            kind: "action".into(),
+            due_kind: "none".into(),
+            due_value: None,
+            time_zone: None,
+            repeat_interval_days: None,
+            evidence_text: None,
+            goal_id: None,
+        })
+        .unwrap()
+    }
+
+    fn goal_at(db: &Database, account_id: &str, title: &str) -> crate::models::Goal {
+        db.create_goal(&crate::models::CreateGoalRequest {
+            account_id: account_id.into(),
+            title: title.into(),
+            notes: None,
+            horizon: "quarter".into(),
+            period: "2026-Q4".into(),
+            parent_goal_id: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn recording_mail_removal_deletions_skips_tasks_a_calendar_account_keeps() {
+        let db = Database::open_memory();
+        db.set_beta_features_enabled(true).unwrap();
+        db.adopt_account("you@example.com").unwrap();
+        db.adopt_calendar_account("you@example.com").unwrap();
+        db.adopt_account("other@example.com").unwrap();
+        let kept_task = task_at(&db, "you@example.com", "Kept task");
+        let kept_goal = goal_at(&db, "you@example.com", "Kept goal");
+        let gone_task = task_at(&db, "other@example.com", "Gone task");
+        let gone_goal = goal_at(&db, "other@example.com", "Gone goal");
+        assert!(operation_count(&db, &kept_task.id) > 0);
+        assert!(operation_count(&db, &gone_task.id) > 0);
+
+        // A calendar account at the address keeps its tasks and goals, so
+        // removing the mail account records no deletions for them.
+        assert_eq!(
+            db.record_mail_account_task_goal_deletions("you@example.com")
+                .unwrap(),
+            (Vec::<String>::new(), Vec::<String>::new())
+        );
+        assert!(operation_count(&db, &kept_task.id) > 0);
+
+        // Without a calendar account at the address, both deletions record.
+        assert_eq!(
+            db.record_mail_account_task_goal_deletions("other@example.com")
+                .unwrap(),
+            (vec![gone_task.id.clone()], vec![gone_goal.id.clone()])
+        );
+        assert_eq!(operation_count(&db, &gone_task.id), 0);
+        assert!(operation_count(&db, &kept_task.id) > 0);
+        assert!(db
+            .list_goals(None)
+            .unwrap()
+            .iter()
+            .any(|goal| goal.id == kept_goal.id));
+    }
+
+    #[test]
+    fn recording_calendar_removal_deletions_skips_tasks_a_mail_account_keeps() {
+        let db = Database::open_memory();
+        db.set_beta_features_enabled(true).unwrap();
+        db.adopt_calendar_account("cal@example.com").unwrap();
+        db.adopt_calendar_account("shared@example.com").unwrap();
+        db.adopt_account("Shared@Example.com").unwrap();
+        let gone_task = task_at(&db, "cal@example.com", "Gone task");
+        let gone_goal = goal_at(&db, "cal@example.com", "Gone goal");
+        let kept_task = task_at(&db, "shared@example.com", "Kept task");
+        let kept_goal = goal_at(&db, "shared@example.com", "Kept goal");
+
+        assert_eq!(
+            db.record_calendar_account_task_goal_deletions("cal@example.com")
+                .unwrap(),
+            (vec![gone_task.id.clone()], vec![gone_goal.id.clone()])
+        );
+        assert_eq!(operation_count(&db, &gone_task.id), 0);
+
+        // The mail account spells the shared address with capitals; matching
+        // is without regard to case, so its tasks and goals are kept.
+        assert_eq!(
+            db.record_calendar_account_task_goal_deletions("shared@example.com")
+                .unwrap(),
+            (Vec::<String>::new(), Vec::<String>::new())
+        );
+        assert!(operation_count(&db, &kept_task.id) > 0);
+        assert!(db
+            .list_goals(None)
+            .unwrap()
+            .iter()
+            .any(|goal| goal.id == kept_goal.id));
+    }
+
+    #[test]
+    fn a_synced_mail_account_deletion_keeps_tasks_a_calendar_account_owns() {
+        let db = Database::open_memory();
+        db.adopt_account("You@Example.com").unwrap();
+        db.adopt_calendar_account("you@example.com").unwrap();
+        let kept_task = task_at(&db, "you@example.com", "Kept task");
+        let kept_goal = goal_at(&db, "you@example.com", "Kept goal");
+
+        db.remove_synced_mail_account("you@example.com", |_| Ok(()))
+            .unwrap();
+
+        assert!(db.get_account("You@Example.com").unwrap().is_none());
+        assert!(db.get_task(&kept_task.id).unwrap().is_some());
+        assert_eq!(db.list_goals(None).unwrap()[0].id, kept_goal.id);
+    }
+
+    #[test]
+    fn a_synced_calendar_account_deletion_deletes_its_tasks_unless_a_mail_account_shares_the_address(
+    ) {
+        let db = Database::open_memory();
+        db.adopt_calendar_account("cal@example.com").unwrap();
+        db.adopt_calendar_account("shared@example.com").unwrap();
+        db.adopt_account("Shared@Example.com").unwrap();
+        let cal_task = task_at(&db, "cal@example.com", "Calendar task");
+        let shared_task = task_at(&db, "shared@example.com", "Shared task");
+
+        db.remove_synced_calendar_account("cal@example.com", |_| Ok(()))
+            .unwrap();
+        assert!(db.get_task(&cal_task.id).unwrap().is_none());
+
+        db.remove_synced_calendar_account("shared@example.com", |_| Ok(()))
+            .unwrap();
+        assert!(db.list_calendar_accounts().unwrap().is_empty());
+        assert!(db.get_task(&shared_task.id).unwrap().is_some());
     }
 
     #[test]

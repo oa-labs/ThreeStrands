@@ -511,6 +511,25 @@ describe("TodayWorkspace", () => {
     await waitFor(() => expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: "Call Sam", accountId: "work@example.com", threadId: null })));
   });
 
+  it("creates a standalone task under a calendar account when there is no mail account", async () => {
+    const created = task("made", { title: "Book the venue", accountId: "cal@example.com" });
+    const create = vi.spyOn(mailClient, "createTask").mockImplementation(async () => {
+      vi.mocked(mailClient.listTasks).mockResolvedValue([created]);
+      return created;
+    });
+    renderToday({ accountId: null, mailAccounts: [], mailAccountCount: 0, calendarAccounts });
+    await inbox().findByText("Nothing to schedule here.");
+    const field = inbox().getByRole("textbox", { name: "Add a task" });
+    // The `d` shortcut in Today focuses this same field.
+    act(() => { runWorkspaceCommand("today.addTask"); });
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: "Book the venue" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(await inbox().findByText("Book the venue")).toBeInTheDocument();
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ title: "Book the venue", accountId: "cal@example.com", threadId: null }));
+    expect(screen.queryByRole("dialog", { name: "Add Task" })).not.toBeInTheDocument();
+  });
+
   it("pages the schedule independently and creates an event on the displayed day", async () => {
     const todayEvent = event("today", 30, { title: "Today's briefing" });
     const tomorrowEvent = event("tomorrow", 24 * 60 + 30, { title: "Tomorrow's briefing" });
@@ -1568,6 +1587,21 @@ describe("TodayWorkspace", () => {
       expect(ops.querySelector(".calendar-event-mark")).toHaveTextContent("2");
       expect(ops.querySelector(".calendar-event-mark svg.lucide-notebook-pen")).not.toBeNull();
       expect(ops).toHaveAccessibleDescription(/Has notes · 2 open commitments/);
+    });
+
+    it("leaves mail out of meeting rows when there is no mail account, instead of asking to choose accounts", async () => {
+      vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [event("next", 20, { title: "Design sync" })], errors: [] });
+      vi.spyOn(mailClient, "meetingReadiness").mockImplementation(async (references) => references.map((reference) => ({
+        reference, eventAvailable: true, hasOccurrenceNote: false, priorOccurrencesWithNotes: 0, seriesNotes: 0, openCommitments: 0,
+        candidateCommitments: 0, latestCorrespondenceAt: null, scopeRequired: true, followThrough: "notReviewed", unavailableSections: [], error: null })));
+      renderToday({ calendarConnected: true, accountId: null, mailAccounts: [], mailAccountCount: 0 });
+      const day = within(await screen.findByRole("group", { name: "Day view" }));
+      const sync = await day.findByRole("button", { name: /^Design sync/ });
+      await waitFor(() => expect(sync).toHaveAccessibleDescription("No notes yet"));
+      expect(sync).not.toHaveAccessibleDescription(/Choose mail accounts/);
+      const agenda = within(screen.getByRole("region", { name: "Today's agenda" }));
+      expect(await agenda.findByText(/No notes yet/)).toBeInTheDocument();
+      expect(agenda.queryByText(/Choose mail accounts/)).not.toBeInTheDocument();
     });
 
     it("opens on the working day and sizes the grid to fit without shading time outside it", async () => {

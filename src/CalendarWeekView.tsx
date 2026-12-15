@@ -195,6 +195,7 @@ export function CalendarWeekView({
   onOpenSettings,
   onCreated,
   mailAccountIds = [],
+  taskAccountIds,
   onOpenThread = () => {},
   onOpenNote,
   onAddNote,
@@ -222,6 +223,8 @@ export function CalendarWeekView({
   onNotice?(notice: Notice): void;
   active?: boolean;
   mailAccountIds?: string[];
+  /** Accounts whose tasks the Open tasks rail shows: mail and calendar owners. Defaults to `mailAccountIds`. */
+  taskAccountIds?: string[];
   onOpenThread?(id: string): void;
   onOpenNote?(id: string): void;
   /** Add Note for an event: its line in that day's note. */
@@ -367,8 +370,9 @@ export function CalendarWeekView({
     setNewEventRange({ start: range.start, end: range.end });
   };
 
-  const { tasks: accountTasks, loading: tasksLoading, error: tasksError, reload: reloadTasks } = useAccountTasks(mailAccountIds, taskRefreshKey);
-  const openTasks = openTasksFor(accountTasks, mailAccountIds, { includeNoteTasks: true });
+  const effectiveTaskAccountIds = taskAccountIds ?? mailAccountIds;
+  const { tasks: accountTasks, loading: tasksLoading, error: tasksError, reload: reloadTasks } = useAccountTasks(effectiveTaskAccountIds, taskRefreshKey);
+  const openTasks = openTasksFor(accountTasks, effectiveTaskAccountIds, { includeNoteTasks: true });
   const bookedTask = selectedEvent ? bookedTaskFor(selectedEvent, accountTasks) : undefined;
   const tasksChanged = () => { reloadTasks(); onTasksChanged?.(); };
 
@@ -547,7 +551,7 @@ export function CalendarWeekView({
             reload={reloadTasks}
             events={events}
             now={now}
-            multipleAccounts={new Set(mailAccountIds).size > 1}
+            multipleAccounts={new Set(effectiveTaskAccountIds).size > 1}
             draggingTaskId={taskDrag.draggingId}
             onSchedule={scheduleTask}
             onDragStart={taskDrag.startDrag}

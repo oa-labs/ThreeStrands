@@ -167,6 +167,15 @@ describe("command registry", () => {
     expect(create.enabled({ ...context, focusedPane: "calendar" })).toBe(true);
   });
 
+  it("disables New Message and Refresh Mail for a calendar-only user", () => {
+    const draftNew = commands.find((command) => command.id === "draft.new")!;
+    const refresh = commands.find((command) => command.id === "mail.refresh")!;
+    expect(draftNew.enabled(noopContext())).toBe(true);
+    expect(draftNew.enabled({ ...noopContext(), calendarOnly: true })).toBe(false);
+    expect(refresh.enabled(noopContext())).toBe(true);
+    expect(refresh.enabled({ ...noopContext(), calendarOnly: true })).toBe(false);
+  });
+
   it("writes every letter shortcut the way it is typed, so labels match the key that works", () => {
     // matchesShortcut ignores letter case but rejects an unexpected Shift, so an
     // uppercase letter without "Shift+" would be labelled with a key that never fires.

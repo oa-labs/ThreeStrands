@@ -34,6 +34,7 @@ import { todayTarget } from "./noteDrafts";
 import { bookedTaskFor, TASK_BLOCK_MINUTES } from "./taskBooking";
 import { bookBlock, nextFreeSlot, withinWorkingHours, type BlockTarget } from "./todayBooking";
 import { bookedSource } from "./taskBooking";
+import { isTaskOwnerAccount, taskOwnerAccounts } from "./taskAccounts";
 import type { WorkingHours } from "./todayInsights";
 import { usePlanSourcePage } from "./usePlanSourcePage";
 import type { TaskFormRequest } from "./useTaskActions";
@@ -103,6 +104,8 @@ export type TodayWorkspaceProps = {
   /** Opens the task editor for a new task, resolving with the task once saved, or null when cancelled. */
   onCreateTask?(request: TaskFormRequest): Promise<ThreadTask | null>;
   mailAccounts?: readonly Account[];
+  /** The Getting Started card, shown above the planning inbox for a calendar-only user. */
+  onboarding?: ReactNode;
 };
 
 /** What Write Email starts from: a mail or standalone task, or a Keep in Touch contact's address. */
@@ -157,7 +160,7 @@ function TodayLayout({
   displaySchedule = schedule, scheduleDay, onChangeDay,
   onOpenThread, onOpenMessage, onDraftCommitmentReply, onDraftCommitmentFollowUp, onWriteEmail, cachedCommitmentAi = false,
   onOpenEvent, onAddNote, onEditTask, onTasksChanged, onOpenCalendar, onEventCreated, onOpenContact,
-  onOpenNote, onOpenEntity, onNotice, workingHours = null, onCreateTask, mailAccounts = [],
+  onOpenNote, onOpenEntity, onNotice, workingHours = null, onCreateTask, mailAccounts, onboarding,
 }: TodayWorkspaceProps & {
   now: Date;
   schedule: Schedule | null;
@@ -352,9 +355,12 @@ function TodayLayout({
     const key = ahead.includes(event) ? preparationKey(event) : null;
     return key ? { key, row: readinessRows.get(key) } : null;
   };
+  // With no mail account, meeting rows ask for one instead of a choice of accounts.
+  // The mail account list decides when it is given; the count covers callers that omit it.
+  const noMailAccounts = mailAccounts ? mailAccounts.length === 0 : mailAccountCount === 0;
   const describeReadiness = (event: ScheduleEvent) => {
     const found = readinessOf(event);
-    return found?.row ? readinessSummary(found.row) : null;
+    return found?.row ? readinessSummary(found.row, noMailAccounts) : null;
   };
   // Unread conversations whose sender is invited to a meeting still ahead,
   // counted on that meeting in the day view (the mail rows used to say it).
@@ -387,7 +393,7 @@ function TodayLayout({
         {onAddNote && meetingEventReference(event) ? <EventNoteAction occurrence={meetingEventReference(event)!} labelSuffix={event.title} onActivate={() => onAddNote(event)} /> : null}
       </> : null,
       rowKey: `meeting:${preparationKey(event)}`,
-      description: [row ? readinessSummary(row) : null, unread ? `${unread} unread from attendees` : null].filter(Boolean).join(" · ") || null,
+      description: [row ? readinessSummary(row, noMailAccounts) : null, unread ? `${unread} unread from attendees` : null].filter(Boolean).join(" · ") || null,
       mark: !onAddNote && marks.length ? <>{marks}</> : null,
       ...state(event),
     };
@@ -917,8 +923,9 @@ function TodayLayout({
   /** The editor, opened with a title typed in the inline field when no single account can take the task. */
   const [addingTask, setAddingTask] = useState<string | null>(null);
   const [newEventRange, setNewEventRange] = useState<{ start: Date; end: Date } | null>(null);
-  const taskAccounts = mailAccounts.map((account) => account.email);
-  const defaultTaskAccount = accountId && taskAccounts.includes(accountId) ? accountId : taskAccounts.length === 1 ? taskAccounts[0] : undefined;
+  const taskAccounts = taskOwnerAccounts(mailAccounts ?? [], calendarAccounts);
+  const scopedTaskAccount = accountId ? taskAccounts.find((owner) => owner.toLowerCase() === accountId.toLowerCase()) : undefined;
+  const defaultTaskAccount = scopedTaskAccount ?? (taskAccounts.length === 1 ? taskAccounts[0] : undefined);
   const startNewEvent = () => {
     const start = new Date(shownDay);
     const current = new Date();
@@ -961,6 +968,7 @@ function TodayLayout({
     </header>
     <div className="today-columns">
       <div className="today-column today-stack">
+      {onboarding}
       <div className="today-work">
         <PlanningInbox ref={inboxRef} onSelectionChange={setInboxSelected} onAddTask={taskAccounts.length ? async (title) => {
           if (!defaultTaskAccount) { setAddingTask(title); return; }
@@ -1029,7 +1037,7 @@ function TodayLayout({
       onClose={() => setAddingTask(null)}
       onSubmit={async (values, selectedAccount) => {
         const taskAccount = defaultTaskAccount ?? selectedAccount;
-        if (!taskAccount || !taskAccounts.includes(taskAccount)) throw new Error("Choose a connected account for this task");
+        if (!taskAccount || !isTaskOwnerAccount(taskAccounts, taskAccount)) throw new Error("Choose a connected account for this task");
         await createStandaloneTask(values, taskAccount);
         setAddingTask(null);
         notice({ message: "Task added" });

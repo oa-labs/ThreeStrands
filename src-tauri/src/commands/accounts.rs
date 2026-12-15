@@ -1135,16 +1135,11 @@ pub(crate) async fn remove_synced_mail_account(
         threestrands_sync_protocol::EntityType::MailAccount,
         &email.to_ascii_lowercase(),
     )?;
-    for task in state.database.list_tasks(Some(&email), None)? {
-        state
-            .database
-            .record_local_entity_deletion(threestrands_sync_protocol::EntityType::Task, &task.id)?;
-    }
-    for goal in state.database.list_goals(Some(&email))? {
-        state
-            .database
-            .record_local_entity_deletion(threestrands_sync_protocol::EntityType::Goal, &goal.id)?;
-    }
+    // Tasks and goals a calendar account at this address still owns are
+    // kept, so no deletion is recorded for them.
+    state
+        .database
+        .record_mail_account_task_goal_deletions(&email)?;
     for split in state
         .database
         .list_split_inboxes()?
