@@ -18,14 +18,48 @@ describe("EditCalendarEventDialog", () => {
     start: "2026-10-01T09:00:00", end: "2026-10-01T10:30:00", allDay: false,
   };
 
-  it("states the scope of recurring edits and saves the occurrence identity", async () => {
+  it("offers This Event and All Events for recurring edits, defaulting to This Event", async () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
-    render(<EditCalendarEventDialog event={{ ...event, seriesId: "series" }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(screen.getByRole("note")).toHaveTextContent("This occurrence only");
-    expect(screen.getByRole("note")).toHaveTextContent("Other occurrences stay unchanged.");
+    const onSaved = vi.fn();
+    render(<EditCalendarEventDialog event={{ ...event, seriesId: "series" }} onClose={vi.fn()} onSaved={onSaved} />);
+    const group = screen.getByRole("group", { name: "Apply Changes To" });
+    expect(within(group).getByRole("radio", { name: "This Event" })).toBeChecked();
+    expect(within(group).getByRole("radio", { name: "All Events" })).not.toBeChecked();
+    expect(group).toHaveTextContent("Other events in the series stay unchanged.");
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Updated occurrence" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: event.id, title: "Updated occurrence" })));
+    expect(update.mock.calls[0][0]).not.toHaveProperty("scope");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(event, "instance"));
+  });
+
+  it("sends series scope with All Events, keeps one-off changes, and locks All Day", async () => {
+    const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
+    const onSaved = vi.fn();
+    render(<EditCalendarEventDialog event={{ ...event, seriesId: "series" }} onClose={vi.fn()} onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("radio", { name: "All Events" }));
+    expect(screen.getByRole("group", { name: "Apply Changes To" })).toHaveTextContent(
+      "Changes apply to every event in the series. Events you changed one at a time keep those changes.");
+    const allDay = screen.getByLabelText("All Day");
+    expect(allDay).toBeDisabled();
+    expect(allDay).toHaveAccessibleDescription("Switching all-day applies to one event at a time.");
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: event.id, scope: "series" })));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(event, "series"));
+    fireEvent.click(screen.getByRole("radio", { name: "This Event" }));
+    expect(screen.getByLabelText("All Day")).not.toBeDisabled();
+    expect(screen.getByLabelText("All Day")).not.toHaveAccessibleDescription();
+  });
+
+  it("shows no scope choice and sends no series scope for a one-off event", async () => {
+    const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
+    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByRole("group", { name: "Apply Changes To" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "This Event" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "All Events" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(update).toHaveBeenCalledOnce());
+    expect(update.mock.calls[0][0]).not.toHaveProperty("scope");
   });
 
   it("shows the duration by the Ends field and hides it for an invalid range", () => {
@@ -314,11 +348,11 @@ describe("EditCalendarEventDialog", () => {
     render(<EditCalendarEventDialog event={{ ...event, seriesId: "series" }} onClose={vi.fn()} onSaved={vi.fn()} />);
     const editGroups = document.querySelectorAll(".calendar-event-group");
     expect(editGroups).toHaveLength(3);
-    // The recurring-scope note stays right under Title, before the When group.
-    const note = screen.getByRole("note");
+    // The recurring-scope choice stays right under Title, before the When group.
+    const scopeGroup = screen.getByRole("group", { name: "Apply Changes To" });
     const title = screen.getByLabelText("Title");
-    expect(title.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(note.compareDocumentPosition(editGroups[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(title.compareDocumentPosition(scopeGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(scopeGroup.compareDocumentPosition(editGroups[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(editGroups[0] as HTMLElement).getByLabelText("All Day")).toBeInTheDocument();
     expect(within(editGroups[0] as HTMLElement).getByLabelText("Start date")).toBeInTheDocument();
     expect(within(editGroups[0] as HTMLElement).getByLabelText("End date")).toBeInTheDocument();

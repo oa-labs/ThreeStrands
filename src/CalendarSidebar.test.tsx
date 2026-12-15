@@ -65,6 +65,58 @@ describe("calendar sidebar", () => {
     expect(screen.getByText("This event will be removed from your calendar.")).toBeVisible();
   });
 
+  it("offers both delete scopes for a repeating event and labels the clicked one while deleting", async () => {
+    const event = { id: "weekly", accountId: "me@example.com", calendarId: "primary", canEdit: true, seriesId: "series-1",
+      title: "Weekly sync", attendees: ["jane@example.com"],
+      start: "2099-09-21T13:00:00Z", end: "2099-09-21T13:30:00Z", allDay: false };
+    let resolveDelete: (() => void) | undefined;
+    const remove = vi.spyOn(mailClient, "deleteCalendarEvent").mockImplementation(() => new Promise<void>((resolve) => { resolveDelete = resolve; }));
+    const onDismiss = vi.fn();
+    const view = render(<EventViewer event={event} onDismiss={onDismiss} onUpdated={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete Event" }));
+    const confirmation = screen.getByRole("group", { name: "Delete event confirmation" });
+    expect(within(confirmation).getByText("Delete this repeating event?")).toBeVisible();
+    expect(within(confirmation).getByText("Guests will be notified.")).toBeVisible();
+    const deleteAll = within(confirmation).getByRole("button", { name: "Delete All Events" });
+    expect(within(confirmation).getByRole("button", { name: "Delete This Event" })).toBeVisible();
+    fireEvent.click(deleteAll);
+    expect(remove).toHaveBeenCalledWith(event, "series");
+    expect(within(confirmation).getByRole("button", { name: "Deleting…" })).toBeVisible();
+    expect(within(confirmation).getByRole("button", { name: "Delete This Event" })).toBeDisabled();
+    resolveDelete!();
+    await waitFor(() => expect(onDismiss).toHaveBeenCalledOnce());
+
+    remove.mockResolvedValue();
+    view.unmount();
+    render(<EventViewer event={event} onDismiss={onDismiss} onUpdated={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete Event" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete This Event" }));
+    expect(remove).toHaveBeenLastCalledWith(event, "instance");
+    await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(2));
+  });
+
+  it("refetches the schedule and closes the details after an All Events save", async () => {
+    const occurrence = { id: "weekly-2", accountId: "me@example.com", calendarId: "primary", canEdit: true, seriesId: "series-1",
+      title: "Weekly sync", start: new Date(2026, 8, 18, 10).toISOString(), end: new Date(2026, 8, 18, 11).toISOString(), allDay: false };
+    const list = vi.spyOn(mailClient, "listScheduleEvents")
+      .mockResolvedValueOnce({ events: [occurrence], errors: [] })
+      .mockResolvedValue({ events: [], errors: [] });
+    const update = vi.spyOn(mailClient, "updateCalendarEvent")
+      .mockResolvedValue({ ...occurrence, id: "series-master", title: "Weekly sync (series)" });
+    render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} initialDate={new Date(2026, 8, 18)} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Weekly sync/ }));
+    expect(await screen.findByRole("dialog", { name: "Weekly sync details" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Event" }));
+    expect(await screen.findByRole("dialog", { name: "Edit Event" })).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: "All Events" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: occurrence.id, scope: "series" })));
+    // The returned master never becomes the open occurrence: details close and the grid refetches.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /details/ })).not.toBeInTheDocument());
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(1));
+    expect(screen.queryByRole("button", { name: /Weekly sync/ })).not.toBeInTheDocument();
+  });
+
   it("opens guest scheduling directly from an owned event's Reschedule action", async () => {
     vi.spyOn(mailClient, "meetingAvailability").mockResolvedValue({ own: { email: "me@example.com", busy: [], checked: true }, guests: [], candidates: [] });
     const event = { id: "meeting", accountId: "me@example.com", calendarId: "primary", canEdit: true,

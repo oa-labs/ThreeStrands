@@ -633,7 +633,7 @@ describe("CalendarWeekView", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Delete Event" }));
       vi.mocked(mailClient.listScheduleEvents).mockImplementation(() => new Promise(() => {}));
       fireEvent.click(within(dialog).getByRole("button", { name: "Delete event" }));
-      await waitFor(() => expect(remove).toHaveBeenCalledWith(planning));
+      await waitFor(() => expect(remove).toHaveBeenCalledWith(planning, "instance"));
       // The deleted event leaves the grid before the refetch finishes.
       await waitFor(() => expect(screen.queryByRole("region", { name: "Planning details" })).not.toBeInTheDocument());
       expect(calendarGrid().queryByRole("button", { name: /^Planning/ })).not.toBeInTheDocument();

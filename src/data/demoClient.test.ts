@@ -3,6 +3,7 @@ import { createDemoClient, DEMO_ACCOUNT_ID, demoClient } from "./demoClient";
 import { defaultDemoDataset } from "./demoDataset";
 import { buildShowcaseDataset, SHOWCASE_WORK_ACCOUNT } from "./showcaseDataset";
 import { goalIsStale, goalsToReview } from "../goals";
+import type { ScheduleEvent } from "../domain";
 
 describe("demoClient recording settings", () => {
   it("starts at the native defaults and round-trips a change", async () => {
@@ -535,6 +536,59 @@ describe("demoClient task board order", () => {
     await expect(client.placeTaskOnBoard(first.id, "completed" as "open", [first.id])).rejects.toThrow("To Do or In Progress");
     await expect(client.placeTaskOnBoard(first.id, "open", [second.id])).rejects.toThrow("must include");
     await expect(client.placeTaskOnBoard(first.id, "open", [first.id, first.id])).rejects.toThrow("more than once");
+  });
+});
+
+describe("demoClient series scope", () => {
+  const seriesClient = () => {
+    const dataset = defaultDemoDataset();
+    dataset.calendarAccounts = [{ email: DEMO_ACCOUNT_ID, connectedAt: "2026-01-01T00:00:00Z", status: "connected" }];
+    const occurrence = (id: string, day: string, seriesId: string): ScheduleEvent => ({
+      id, seriesId, accountId: DEMO_ACCOUNT_ID, calendarId: "primary", title: "Standup",
+      start: `${day}T09:00:00.000Z`, end: `${day}T09:30:00.000Z`, allDay: false, canEdit: true,
+      location: "Old room", attendees: ["jane@example.com"],
+    });
+    dataset.scheduleEvents = [
+      occurrence("w1", "2026-10-05", "series-1"),
+      occurrence("w2", "2026-10-12", "series-1"),
+      occurrence("other", "2026-10-06", "series-2"),
+    ];
+    return createDemoClient(dataset);
+  };
+  const listed = async (client: ReturnType<typeof createDemoClient>) =>
+    (await client.listScheduleEvents("2026-10-01T00:00:00Z", "2026-11-01T00:00:00Z", "UTC")).events;
+  const byId = (events: ScheduleEvent[], id: string) => events.find((event) => event.id === id)!;
+
+  it("series update applies the edited fields and time shift to every occurrence, instance update only one", async () => {
+    const client = seriesClient();
+    const saved = await client.updateCalendarEvent({
+      accountId: DEMO_ACCOUNT_ID, calendarId: "primary", eventId: "w1", title: "Standup moved",
+      start: "2026-10-05T10:00:00.000Z", end: "2026-10-05T10:45:00.000Z", allDay: false,
+      location: "New room", description: "Bring notes", attendees: ["bob@example.com"], scope: "series",
+    });
+    expect(saved.id).toBe("w1");
+    const events = await listed(client);
+    expect(byId(events, "w1")).toMatchObject({ title: "Standup moved", start: "2026-10-05T10:00:00.000Z", end: "2026-10-05T10:45:00.000Z", location: "New room", description: "Bring notes", attendees: ["bob@example.com"] });
+    expect(byId(events, "w2")).toMatchObject({ title: "Standup moved", start: "2026-10-12T10:00:00.000Z", end: "2026-10-12T10:45:00.000Z", location: "New room", attendees: ["bob@example.com"] });
+    expect(byId(events, "other")).toMatchObject({ title: "Standup", start: "2026-10-06T09:00:00.000Z", location: "Old room" });
+
+    await client.updateCalendarEvent({
+      accountId: DEMO_ACCOUNT_ID, calendarId: "primary", eventId: "w2", title: "Only this week",
+      start: "2026-10-12T10:00:00.000Z", end: "2026-10-12T10:45:00.000Z", allDay: false,
+      location: "New room", description: "Bring notes", attendees: ["bob@example.com"],
+    });
+    const afterInstance = await listed(client);
+    expect(byId(afterInstance, "w2").title).toBe("Only this week");
+    expect(byId(afterInstance, "w1").title).toBe("Standup moved");
+  });
+
+  it("series delete removes every occurrence of the series, instance delete only one", async () => {
+    const client = seriesClient();
+    const events = await listed(client);
+    await client.deleteCalendarEvent(byId(events, "w1"), "series");
+    expect((await listed(client)).map((event) => event.id)).toEqual(["other"]);
+    await client.deleteCalendarEvent(byId(await listed(client), "other"));
+    expect(await listed(client)).toEqual([]);
   });
 });
 
