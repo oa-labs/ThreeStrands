@@ -444,6 +444,20 @@ describe("TaskSidebar", () => {
     await waitFor(() => expect(onCreateTask).toHaveBeenCalledWith("Review proposal", "work@example.com"));
   });
 
+  it("adds a task under the only calendar account when there is no mail account", async () => {
+    vi.spyOn(mailClient, "listTasks").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listGoals").mockResolvedValue([]);
+    const onCreateTask = vi.fn().mockResolvedValue(workspaceTask("cal-task", { accountId: "cal@example.com", title: "Book the venue" }));
+    render(<TaskSidebar accountId={null} accountOptions={["cal@example.com"]} onOpenThread={vi.fn()} onCreateTask={onCreateTask} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add Task…" }));
+    const form = screen.getByRole("dialog", { name: "Add Task" });
+    expect(within(form).queryByRole("combobox", { name: "Account" })).not.toBeInTheDocument();
+    fireEvent.change(within(form).getByRole("textbox", { name: "Task Title" }), { target: { value: "Book the venue" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Add Task" }));
+    await waitFor(() => expect(onCreateTask).toHaveBeenCalledWith("Book the venue", "cal@example.com"));
+    expect(await within(form).findByRole("status")).toHaveTextContent("Added “Book the venue”");
+  });
+
   it("offers a follow-up draft for a due follow-up task", async () => {
     const task: ThreadTask = {
       id: "follow-up-1",
@@ -1563,6 +1577,22 @@ describe("TaskSidebar goals", () => {
     }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /Show all tasks, not only those supporting/ })).toBeInTheDocument();
+  });
+
+  it("adds a goal under the only calendar account when there is no mail account", async () => {
+    const { createGoal } = setup([], []);
+    renderGoals(<TaskSidebar accountId={null} accountOptions={["cal@example.com"]} onOpenThread={vi.fn()} />);
+
+    fireEvent.click(await within(await screen.findByRole("complementary", { name: "Goals" })).findByRole("button", { name: "Add goal" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Add goal" }));
+    expect(dialog.queryByRole("combobox", { name: "Account" })).not.toBeInTheDocument();
+    fireEvent.change(dialog.getByRole("textbox", { name: "Goal" }), { target: { value: "Plan the offsite" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Add goal" }));
+
+    await waitFor(() => expect(createGoal).toHaveBeenCalledWith({
+      accountId: "cal@example.com", title: "Plan the offsite", notes: null, horizon: "quarter", period: quarter, parentGoalId: null,
+    }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("discards a new goal on Escape", async () => {

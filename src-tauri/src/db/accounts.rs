@@ -383,8 +383,30 @@ impl Database {
                 "DELETE FROM offered_time_holds WHERE account_id = ?1",
                 [email],
             )?;
-            transaction.execute("DELETE FROM tasks WHERE account_id = ?1", [email])?;
-            transaction.execute("DELETE FROM goals WHERE account_id = ?1", [email])?;
+            // Tasks and goals at this address belong to the account, but a
+            // calendar account at the same address can own them too: those a
+            // calendar account still owns stay, matched without regard to
+            // case, and tasks that supported a deleted goal are unlinked the
+            // way deleting the goal itself would unlink them.
+            transaction.execute(
+                "UPDATE tasks SET goal_id = NULL
+                 WHERE goal_id IN (
+                     SELECT id FROM goals
+                     WHERE lower(account_id) = lower(?1)
+                       AND NOT EXISTS (SELECT 1 FROM calendar_accounts WHERE lower(email) = lower(?1))
+                 )",
+                [email],
+            )?;
+            transaction.execute(
+                "DELETE FROM tasks WHERE lower(account_id) = lower(?1)
+                   AND NOT EXISTS (SELECT 1 FROM calendar_accounts WHERE lower(email) = lower(?1))",
+                [email],
+            )?;
+            transaction.execute(
+                "DELETE FROM goals WHERE lower(account_id) = lower(?1)
+                   AND NOT EXISTS (SELECT 1 FROM calendar_accounts WHERE lower(email) = lower(?1))",
+                [email],
+            )?;
             transaction.execute("DELETE FROM sync_state WHERE account_id = ?1", [email])?;
             transaction.execute("DELETE FROM pinned_contacts WHERE account_id = ?1", [email])?;
             transaction.execute(

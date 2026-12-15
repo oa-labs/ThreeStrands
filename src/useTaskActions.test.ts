@@ -12,12 +12,13 @@ function task(id: string, overrides: Partial<ThreadTask> = {}): ThreadTask {
   };
 }
 
-function renderActions() {
+function renderActions(overrides: { taskAccountIds?: string[]; activeAccountId?: string | null } = {}) {
   const setNotice = vi.fn();
   const options = {
-    correspondence: { replyWithFollowUp: vi.fn() }, setSelectedId: vi.fn(), setDetail: vi.fn(), accounts: [], activeAccountId: null,
+    correspondence: { replyWithFollowUp: vi.fn() }, setSelectedId: vi.fn(), setDetail: vi.fn(), taskAccountIds: [], activeAccountId: null,
     rightWorkspace: "today", visibleDetail: null, selectedId: null, setNotice, setTaskRevision: vi.fn(), refreshTaskIndicators: vi.fn(async () => {}),
     updateActionProposal: vi.fn(), removeActionProposal: vi.fn(),
+    ...overrides,
   } as unknown as Parameters<typeof useTaskActions>[0];
   return { ...renderHook(() => useTaskActions(options)), setNotice };
 }
@@ -39,6 +40,30 @@ describe("useTaskActions: a new task for a caller", () => {
     expect(createTask).toHaveBeenCalledWith({ accountId: "you@example.com", threadId: null, subjectSnapshot: null, ...values, goalId: "g1" });
     await expect(created).resolves.toMatchObject({ id: "made" });
     expect(result.current.taskEditor).toBeNull();
+  });
+
+  it("creates a workspace task for the only calendar account when there is no mail account", async () => {
+    const createTask = vi.spyOn(mailClient, "createTask").mockResolvedValue(task("made", { accountId: "cal@example.com" }));
+    const { result } = renderActions({ taskAccountIds: ["cal@example.com"] });
+    await act(async () => { await result.current.createWorkspaceTask("Book the venue"); });
+    expect(createTask).toHaveBeenCalledWith({ accountId: "cal@example.com", threadId: null, subjectSnapshot: null, title: "Book the venue", kind: "action" });
+  });
+
+  it("creates a workspace task for a chosen calendar account and rejects an unconnected one", async () => {
+    const createTask = vi.spyOn(mailClient, "createTask").mockResolvedValue(task("made", { accountId: "cal@example.com" }));
+    const { result } = renderActions({ taskAccountIds: ["you@example.com", "cal@example.com"] });
+    await act(async () => { await result.current.createWorkspaceTask("Book the venue", "cal@example.com"); });
+    expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ accountId: "cal@example.com" }));
+    await expect(result.current.createWorkspaceTask("Nope", "gone@example.com")).rejects.toThrow("Choose a connected account for this task");
+    await expect(result.current.createWorkspaceTask("Nope")).rejects.toThrow("Choose an account before adding a task");
+    expect(createTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks to connect an account when no mail or calendar account can own a task", async () => {
+    const createTask = vi.spyOn(mailClient, "createTask").mockResolvedValue(task("made"));
+    const { result } = renderActions();
+    await expect(result.current.createWorkspaceTask("Nope")).rejects.toThrow("Connect an account before adding a task");
+    expect(createTask).not.toHaveBeenCalled();
   });
 
   it("respects a goal the user cleared in the form", async () => {
