@@ -4,6 +4,110 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.215.0 — 2026-12-14
+
+### New
+- **Tasks** has an **Added by Me** filter that leaves out the tasks AI wrote from a meeting recording's summary, so the tasks you made yourself stay in view.
+- Added an optional **Verify commitments with AI** setting in **Settings → AI → Settings & Models** that uses your fast model to confirm potential commitments in recent sent mail before showing them in **Today**, casting a wider net while filtering out non-actionable remarks.
+- Added a task list widget for the Android home screen. Long-press your launcher, choose **Widgets → ThreeStrands**, and add the widget to see your open tasks at a glance. Tap a task to open it, tap the circle to complete a standalone task directly from the widget, tap the down arrow to switch between All, Today, and Overdue views, tap the + button to add a task, or tap the app icon or footer to open the full app. In the widget setup you can choose the view, light/dark/auto appearance, compact density, font size, opacity, and whether to show completed tasks or the toolbar icon.
+- Click **Copy Share Link** beside a received attachment to upload it to your own S3-compatible storage
+  and copy a download link that expires in three days, or choose 1 or 7 days. Stop sharing right from
+  the notice, or later under **Settings → Notes → Publishing → Shared Links**. Changing the publishing
+  destination stops shared links for you. Programs and scripts can't be shared.
+- Click or drag on a day in the Schedule sidebar to add an event at that time, just like in the Calendar view.
+- Join a meeting and start recording it in one click with **Join & Record**, in
+  the menu bar and in the notification that now arrives a minute before a
+  meeting with a join link starts.
+- Let AI assistants such as Claude Desktop, Claude Code, Cursor, and VS Code work with your mail, calendar, tasks, and notes in **Settings → Connected Assistants**. It's off until you turn it on. You approve each connection an assistant makes, choose how much it can do and which accounts it can see, and review every message or invitation it wants to send before anything goes out. **Add to Claude Desktop** sets it up in one step.
+  Each access level shows what it allows directly below its name.
+- Publish a note to your own S3-compatible storage and share its public link. Published notes keep their line breaks, and you can include selected attachments, update the public copy, or remove it from Notes. Find your published notes in the **Published** tab.
+- Hover over an answer in **Ask About This Conversation** to copy it or save it as a note, using the small icons at its bottom right. Saving creates a note with the answer and a link back to the conversation.
+
+### Improved
+- **Connect Calendar** uses the built-in Google sign-in when available for both personal and work accounts. Choose **Use Workspace Setup…** if your organization requires its own setup.
+- Overlapping meetings in the Schedule sidebar now sit side by side instead of stacking on top of each other.
+- The Availability heading in the email sidebar now has a calendar icon aligned with the other sections.
+- In **Replicated Sync**, adding another connector now opens an outlined setup panel with **Cancel** in the same place at each step.
+- In **Contacts → Groups**, **New Group** and **Rename…** now open a short dialog, so
+  typing a shortcut key while browsing a group can no longer change its name by accident.
+- In **Contacts**, a profile now reads as plain text: press <kbd>Enter</kbd> or click a
+  field to edit, <kbd>Mod+Enter</kbd> saves, and <kbd>Escape</kbd> leaves. **New Contact**
+  opens a dialog, and Keep in Touch choices are menus and dialogs.
+- In **Contacts**, switching to another contact with unsaved edits now asks before
+  discarding them, and leaving Contacts keeps the edit until you return.
+- Copy a contact's email address from its profile without starting to edit it.
+- A meeting's linked note is now a new note for each occurrence, titled with
+  the meeting's date (for example "Operations Team Meeting - December 15th, 2026"),
+  instead of one note that grows each week. Choose the date style in
+  **Settings → Notes**.
+- Find Times can share several flexible availability windows or offer specific times for a quick yes. Sending a flexible offer holds each window you included, and lunch replies use simple local times like 11:30am to 2pm. Windows start on the quarter hour, and a window only as long as the meeting reads as a plain time such as 12pm to 1pm.
+- **Review Follow-through** shows "Summarizing…" while an automatic meeting summary is still running, and fills in the summary, decisions, and actions when it finishes, unless you've started writing your own. An empty Summary box now points you to **Summarize**.
+- **Review Follow-through** groups decisions, tasks, and other items by type and places each transcript source directly under its item.
+  Section headings and the Source line align with the left edge of the text box. The type dropdown sits at the right edge, centered beside the Source line.
+- **Unsubscribe** now also works for mail without an unsubscribe header: ThreeStrands finds the unsubscribe link
+  in the message and shows its website before opening it.
+- In **Settings → Mail Accounts**, IMAP Sent folder and server controls are grouped under **Advanced settings**, with a clearer **Re-check on next send** button. Use the account’s three-dot menu to find **Disconnect…**.
+- When a calendar invitation looks like an event you already added, **That day** asks “Same meeting?” so you can clear the duplicate conflict or keep it visible.
+- A device join code is ready as soon as one selected connector saves the invitation. ThreeStrands finishes saving the other copies in the background.
+- Mail conversations use a narrower attachment gutter, leaving more room for sender names, subjects, and previews.
+- Find Times gives you at least one hour of notice by default for both specific times and flexible windows. Change **Minimum Notice** under **Settings → Availability → Profiles**.
+- **Suggest Formatting with AI** in Notes can now suggest numbered lists and quotes as well as headings and bullets. When there is nothing for local cleanup to fix, the dialog now explains why AI formatting isn't available and links to AI settings.
+- **Cleanup formatting** in Notes now shows the changed passages side by side, rendered as they will look, instead of raw Markdown. Click **Show Markdown** to see the source.
+- Notes and Today explain when a sync conflict would move a note to Trash or restore it, and show changed passages with their formatting and readable link names. You can keep the version shown or save the other version’s text as a separate note.
+- Notes shows timestamps at the bottom of the side panel and keeps Links and Backlinks closer together when Links is collapsed. Created and Updated now share one line and show the time for today's changes and the date otherwise.
+- **Personal Gmail** setup now shows a short three-step guide for app passwords, **Settings → Replicated Sync** explains what a sync connector does in plain language, and **Work Gmail** tucks technical client identifiers out of the way during setup.
+- First-time setup now uses plain language across the welcome screen, highlights setup actions when connecting **Work Gmail**, folds manual **IMAP** server fields under **Server Settings** and skips folder mapping when server folders match automatically, opens **Settings → Data Transfer** with **Import Settings and Accounts** first when no accounts are connected, and shows a sample context panel in **Sample Inbox**.
+- Encrypted sync now protects its keys with a hybrid post-quantum method, so
+  data stored with your sync provider stays safe against future quantum
+  computers. Updating ends the current sync group on each device and keeps your
+  data: update every device, create a new group in **Settings → Integrations →
+  Replicated Sync**, and join it from the others. Delete the old group's files
+  so nothing stays behind in the old format.
+- The **Starred** and **Published** tabs appear in Notes when they contain notes.
+- Use **Transcribe Now** in Calendar or the menu bar to move a saved recording to the front of the transcription queue. Both places show when transcription is waiting for available memory, a model, or the current recording to stop.
+- In **Recent emails**, use the **Sender actions** menu to archive, mute, unsubscribe, or create a split for a sender. The card shows any existing mute or split and gives **Show more emails** its own row.
+- When you select **Show quoted content**, Mail keeps the quote open the next time you read that message in a recent conversation.
+- **Settings → Replicated Sync** no longer offers an IPFS connector. Sync
+  through a shared folder or S3-compatible storage instead. Updating removes any
+  IPFS connector still set up on this computer.
+- Replicated Sync shows S3 bucket names in the connector list and asks for a separate confirmation before deleting sync files. When you disconnect a connector, its card shows progress until the operation finishes.
+- While you record, the menu bar labels the upcoming meeting with **Next:** and only shows it once it starts within 15 minutes, so it no longer looks like the meeting you're recording.
+- Each conversation now has one **Availability** card for finding meeting times. Meeting suggestions, Thread Chat questions about when you're free, times an email offers, and an invitation's **Suggest a different time** all show their times there, and your adjustments stay when you switch conversations or a new message arrives.
+- You can adjust a conversation's times in your own words (for example, "first two weeks of January") without starting a reply, and **Flexible Windows** or **Specific Times** stays as you last chose it.
+
+### Fixed
+- Account descriptions in **Settings** no longer cut off long text, so you can read which Google sign-in setup an account uses.
+- Calendars under each account in **Settings → Calendar** now list the primary calendar first, then the rest alphabetically.
+- Contact details, Tasks, Today, Files, and Calendar no longer show unstyled text at a larger size
+  than the rest of the app.
+- Messages in a conversation now appear from oldest to newest even when they were sent from different time zones.
+- Wide inline images now fit the reading pane without shrinking the surrounding email text.
+- Invitation cards can find pending invitations that Google Calendar hides until you respond. If Google Calendar returns no match, you can check again from the card.
+- Inbox Assistants keep suggestions pending when archiving fails. If a summary was already saved to Notes, you can open it or retry the archive.
+- Meeting recap instructions with pasted control characters no longer block settings export.
+- Opening a task from a note link or Inbox Assistant loads the linked task directly.
+- Pasting formatted text from Notes into an email draft no longer adds extra blank lines between paragraphs.
+- Mail now folds quoted replies whose header uses a top border as a divider. Use the three-dot button to show the earlier message.
+- **Dismiss All** in the Stale Reads Digest now dismisses every item in the digest.
+- In **Prepare Meeting Agenda**, each source's checkbox now lines up with the top of its title instead of floating between the title and its details.
+- Replicated Sync keeps custom meeting summary instructions when another device has never set them. If a reset and an edit happen at the same time, each distinct version appears once, with **Use default instructions** as the reset choice.
+- When devices disagree about a note’s star, Notes and Today show the star choices on the note. You can choose whether to keep it starred and continue editing its text.
+- Pasting Markdown or formatted text into Notes preserves line breaks without showing stray backslashes.
+- ThreeStrands now opens when existing notes contain Unicode punctuation in task text.
+- The welcome and account setup screens keep mail shortcuts from interrupting setup. The Sample Inbox and Getting Started show shortcuts for your platform, and you can collapse Getting Started from its heading.
+- You can stop a meeting recording from the reminder while a dialog is open and keep working where you left off, including on an unsaved calendar event.
+- Adding a meeting to a daily note restores that day’s note from Trash automatically and keeps its existing content. Undo returns it to Trash.
+- Replicated Sync can now connect to Akamai Cloud Object Storage buckets.
+- AI requests stay at the configured provider endpoint. For a custom endpoint that redirects, enter its final URL in AI settings.
+- ThreeStrands shows sender verification only when it can establish who provided the results. When a message lacks verified unsubscribe headers, the unsubscribe action opens a web link or starts an email draft.
+- Remote email images, one-click unsubscribe, and mail account autodiscovery now use direct connections that reject private network destinations. Some image hosts that block direct downloads may show a placeholder.
+- Folder sync stays inside the selected corpus when it encounters filesystem links. Removing synchronized data deletes only recognized sync files.
+- Confirm a legitimate email directly from the sender warning when an earlier confirmation covers a different message. **Forget Confirmation** now appears as a button.
+- Brief notification pings and voice-to-text chimes no longer reset the meeting-silence timer or dismiss the **Still recording?** nudge.
+- Interrupted join-code setups no longer leave partial connector settings behind, and **Settings → Integrations → Replicated Sync** now warns when a pending join code expires before the inviting device finishes adding you.
+- On the **Tasks** board, the note link aligns with the task title. **Task Details** for a note task lines up with the rest of the side panel, and **Search tasks** has room before its text.
+- Web addresses and email addresses in **Ask About This Conversation** answers are now clickable links.
+
 ## 0.214.2 — 2026-12-03
 
 ### Fixed
