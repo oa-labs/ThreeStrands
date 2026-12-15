@@ -1468,6 +1468,8 @@ export type PlanCandidate = {
   openTasks: number | null;
   /** Already a plan item on the plan's date. */
   planned: boolean;
+  /** A note task's origin (`"ai"` for a meeting follow-through task); absent for other sources and the user's own note tasks. */
+  origin?: string | null;
   action: PlanCandidateAction;
 };
 export type PlanSourcePage = { candidates: PlanCandidate[]; next: string | null };

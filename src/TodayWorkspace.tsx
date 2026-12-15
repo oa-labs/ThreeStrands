@@ -687,6 +687,7 @@ function TodayLayout({
     return {
       id: `${remoteKind}:${candidate.key}`,
       taskId: candidate.taskId,
+      origin: candidate.origin ?? null,
       title: candidate.title,
       planKey: candidate.key,
       inPlan: candidate.planned,
@@ -754,7 +755,7 @@ function TodayLayout({
     const keys = identities(candidate.planKey, candidate.taskId);
     const canAdd = !planItem && !candidate.inPlan;
     return {
-      id: candidate.id, identities: keys.length ? keys : [candidate.id], category, title: candidate.title,
+      id: candidate.id, identities: keys.length ? keys : [candidate.id], category, origin: candidate.origin ?? null, title: candidate.title,
       row: candidate.row, source: { id: candidate.id, title: candidate.title, kind: "candidate", candidate },
       schedule: () => scheduleCandidate(candidate),
       openSource: candidate.openSource,
@@ -905,7 +906,7 @@ function TodayLayout({
   ]) : [];
   const doneErrors = { tasks: sourceErrors.tasks, noteTasks: completedNotes.error, ...doneOnDay.errors };
   const doneTitle = showingToday ? "Done Today" : "Done";
-  const inboxPages = (filter: InboxFilter) => (filter === "contacts" || filter === "commitments") ? [] : filter === "emails" ? [starredPage] : filter === "tasks" ? [notesPage, starredPage] : [notesPage, starredPage];
+  const inboxPages = (filter: InboxFilter) => (filter === "contacts" || filter === "commitments") ? [] : filter === "emails" ? [starredPage] : filter === "meetings" ? [notesPage] : filter === "tasks" ? [notesPage, starredPage] : [notesPage, starredPage];
   const inboxUnavailable = (filter: InboxFilter) => Boolean((filter === "commitments" && currentReplies?.error) || planError
     || ((filter === "all" || filter === "tasks" || filter === "commitments") && sourceErrors.tasks)
     || ((filter === "all" || filter === "emails" || filter === "commitments") && sourceErrors.promises)

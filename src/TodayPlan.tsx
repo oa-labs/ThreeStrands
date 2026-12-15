@@ -28,6 +28,8 @@ export type PlanCandidate = {
   inPlan?: boolean;
   /** Canonical task identity, when the source already has a task. */
   taskId?: string | null;
+  /** A note task's origin (`"ai"` for a meeting follow-through task); only the planning inbox's From Meetings filter reads it. */
+  origin?: string | null;
   /** The add button's name when adding first creates something, such as "New Task for Goal". */
   addLabel?: string;
   /** Opens the conversation, note, or contact this item came from, when one exists. */
