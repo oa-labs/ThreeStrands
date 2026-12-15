@@ -667,7 +667,7 @@ describe("CalendarWeekView", () => {
       expectEventDateTime(within(form), "Ends", "2026-09-22T10:00");
       expect(within(form).getByLabelText("Location")).toHaveValue("Room 4B");
       expect(within(form).getByRole("button", { name: "Remove jane@example.com" })).toBeInTheDocument();
-      expect(within(form).getByLabelText("All day")).not.toBeChecked();
+      expect(within(form).getByLabelText("All Day")).not.toBeChecked();
       fireEvent.change(within(form).getByLabelText("Title"), { target: { value: "Quarterly planning" } });
       changeEventDateTime(within(form), "Ends", "2026-09-22T11:00");
       const invitees = within(form).getByRole("textbox", { name: "Invite People" });
@@ -675,7 +675,7 @@ describe("CalendarWeekView", () => {
       fireEvent.blur(invitees);
       expect(within(form).getByRole("button", { name: "Remove Theo@Example.com" })).toBeInTheDocument();
       vi.mocked(mailClient.listScheduleEvents).mockImplementation(() => new Promise(() => {}));
-      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+      fireEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
       await waitFor(() => expect(update).toHaveBeenCalledWith({
         accountId: "jody@example.com",
         calendarId: "primary",
@@ -703,13 +703,13 @@ describe("CalendarWeekView", () => {
       fireEvent.click(offsiteDays[0]);
       fireEvent.click(within(screen.getByRole("region", { name: "Offsite details" })).getByRole("button", { name: "Edit Event" }));
       const form = screen.getByRole("dialog", { name: "Edit Event" });
-      expect(within(form).getByLabelText("All day")).toBeChecked();
+      expect(within(form).getByLabelText("All Day")).toBeChecked();
       expectEventDateTime(within(form), "Starts", "2026-09-23");
       // Google's end date is exclusive; the form shows the last day.
       expectEventDateTime(within(form), "Ends", "2026-09-24");
       expect(within(form).getByLabelText("Description")).toHaveValue("Bring laptops");
       changeEventDateTime(within(form), "Ends", "2026-09-25");
-      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+      fireEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
       await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
         allDay: true, start: "2026-09-23", end: "2026-09-26", description: "Bring <b>laptops</b>",
       })));
@@ -723,14 +723,14 @@ describe("CalendarWeekView", () => {
       fireEvent.click(within(screen.getByRole("region", { name: "Planning details" })).getByRole("button", { name: "Edit Event" }));
       const form = screen.getByRole("dialog", { name: "Edit Event" });
       changeEventDateTime(within(form), "Ends", "2026-09-22T08:00");
-      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+      fireEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
       expect(await within(form).findByRole("alert")).toHaveTextContent("The end time must be after the start time.");
       expect(update).not.toHaveBeenCalled();
 
-      fireEvent.click(within(form).getByLabelText("All day"));
+      fireEvent.click(within(form).getByLabelText("All Day"));
       expectEventDateTime(within(form), "Starts", "2026-09-22");
       expectEventDateTime(within(form), "Ends", "2026-09-22");
-      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+      fireEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
       await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ allDay: true, start: "2026-09-22", end: "2026-09-23" })));
     });
 
@@ -741,7 +741,7 @@ describe("CalendarWeekView", () => {
       fireEvent.click(await calendarGrid().findByRole("button", { name: /^Planning/ }));
       fireEvent.click(within(screen.getByRole("region", { name: "Planning details" })).getByRole("button", { name: "Edit Event" }));
       const form = screen.getByRole("dialog", { name: "Edit Event" });
-      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+      fireEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
       expect(await within(form).findByRole("alert")).toHaveTextContent("Calendar write access was denied.");
       // Pointer presses inside the portaled dialog must not dismiss the event popup underneath.
       fireEvent.pointerDown(within(form).getByLabelText("Title"));
@@ -1228,7 +1228,7 @@ describe("CalendarWeekView", () => {
       expectEventDateTime(within(dialog), "Starts", "2026-09-22T15:00");
       expectEventDateTime(within(dialog), "Ends", "2026-09-22T15:30");
       expect(within(dialog).getByLabelText("Calendar")).toHaveValue("jody@example.com\nprimary");
-      fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
       await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ title: "Write proposal", sourceTaskId: "proposal" })));
     });
 
@@ -1484,7 +1484,7 @@ describe("CalendarWeekView", () => {
     fireEvent.change(invitees, { target: { value: "Ada@Example.com, bob@example.com" } });
     fireEvent.blur(invitees);
     fireEvent.change(within(dialog).getByLabelText("Description"), { target: { value: "Review the plan" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
 
     await waitFor(() => expect(create).toHaveBeenCalledWith({
       accountId: "jody@example.com", calendarId: "primary", title: "Planning",
@@ -1515,7 +1515,7 @@ describe("CalendarWeekView", () => {
     expectEventDateTime(within(dialog), "Ends", "2026-09-22T11:30");
     fireEvent.change(within(dialog).getByLabelText("Calendar"), { target: { value: "jody@example.com\nteam" } });
     fireEvent.change(within(dialog).getByLabelText("Title"), { target: { value: "Team sync" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ calendarId: "team", title: "Team sync" })));
     expect(select).toHaveBeenCalledWith("jody@example.com", ["primary", "holidays", "team"]);
   });
@@ -1540,11 +1540,11 @@ describe("CalendarWeekView", () => {
     expect(within(dialog).queryByRole("option", { name: /Holidays/ })).not.toBeInTheDocument();
     fireEvent.change(within(dialog).getByLabelText("Title"), { target: { value: "Planning" } });
     changeEventDateTime(within(dialog), "Ends", "2026-09-22T08:00");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     expect(within(dialog).getByRole("alert")).toHaveTextContent("end time must be after");
     expect(mailClient.createCalendarEvent).not.toHaveBeenCalled();
     changeEventDateTime(within(dialog), "Ends", "2026-09-22T16:00");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Reconnect this calendar account");
     expect(dialog).toBeInTheDocument();
   });

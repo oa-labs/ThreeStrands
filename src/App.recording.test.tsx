@@ -132,7 +132,7 @@ describe("App meeting recording wiring", () => {
     expect(await mailClient.recordingStatus()).toHaveProperty("state", "idle");
     expect(screen.getByRole("dialog", { name: "New Event" })).toBe(dialog);
     expect(description).toHaveFocus();
-    fireEvent.click(editor.getByRole("button", { name: "Create event" }));
+    fireEvent.click(editor.getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       title: "Planning session",
       location: "Room 3",

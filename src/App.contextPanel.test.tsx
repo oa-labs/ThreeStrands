@@ -515,7 +515,7 @@ describe("conversation brief", () => {
       expect(within(dialog).getByRole("button", { name: "Remove jane@example.com" })).toBeInTheDocument();
       expect(screen.queryByRole("dialog", { name: "Reply Message" })).not.toBeInTheDocument();
       await waitFor(() => expect(within(dialog).getByLabelText("Calendar")).toHaveValue("calendar@example.com\nprimary"));
-      fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
 
       await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ title: "Budget review", start: new Date(slot.start).toISOString(), attendees: ["jane@example.com"] })));
       const reply = await screen.findByRole("dialog", { name: "Reply Message" });
@@ -540,7 +540,7 @@ describe("conversation brief", () => {
       expect(within(dialog).getByLabelText("Description")).toHaveValue("Scheduled from “Welcome to ThreeStrands”.\n\n“command palette”");
       expect(create).not.toHaveBeenCalled();
       await waitFor(() => expect(within(dialog).getByLabelText("Calendar")).toHaveValue("calendar@example.com\nprimary"));
-      fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
 
       await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
         accountId: "calendar@example.com", calendarId: "primary", title: "Budget review", attendees: ["jane@example.com"],
@@ -579,17 +579,17 @@ describe("conversation brief", () => {
 
       fireEvent.click(within(schedule).getByRole("button", { name: "Add to Calendar" }));
       const dialog = await screen.findByRole("dialog", { name: "New Event" });
-      expect(within(dialog).getByLabelText("All day")).not.toBeChecked();
+      expect(within(dialog).getByLabelText("All Day")).not.toBeChecked();
       expect(within(dialog).getByLabelText("Start date")).toHaveValue(date);
       expect(within(dialog).getByLabelText("Start time")).toHaveValue("");
       expect(within(dialog).getByLabelText("End time")).toHaveValue("");
       // All-day creation is still available when explicitly selected.
-      fireEvent.click(within(dialog).getByLabelText("All day"));
+      fireEvent.click(within(dialog).getByLabelText("All Day"));
       expect(within(dialog).getByLabelText("Location")).toHaveValue("Glenn's house");
       // The sender is not invited to an event they announced.
       expect(within(dialog).queryByRole("button", { name: /^Remove / })).not.toBeInTheDocument();
       await waitFor(() => expect(within(dialog).getByLabelText("Calendar")).toHaveValue("calendar@example.com\nprimary"));
-      fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
       await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
         title: "Girls group bonfire", start: date, end: nextDate, allDay: true, location: "Glenn's house", attendees: [],
       })));
@@ -632,11 +632,11 @@ describe("conversation brief", () => {
       fireEvent.click(await within(card).findByRole("button", { name: "Add to Calendar" }));
       const dialog = await screen.findByRole("dialog", { name: "New Event" });
       await waitFor(() => expect(within(dialog).getByLabelText("Calendar")).toHaveValue("calendar@example.com\nprimary"));
-      fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
       expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not save event");
       expect(review).toBeInTheDocument();
       expect(remove).not.toHaveBeenCalled();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
       const week = await screen.findByRole("region", { name: "Calendar week" });
       expect(await within(week).findByRole("button", { name: /^Budget review/ })).toBeInTheDocument();
       expect(await screen.findByRole("region", { name: "Budget review details" })).toBeInTheDocument();

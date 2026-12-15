@@ -10,7 +10,7 @@ test("the event dialog keeps its title and actions in view while the fields scro
   await expect(dialog).toBeVisible();
   // The fields must overflow, or this test proves nothing about the pinned header and footer.
   await expect.poll(() => dialog.evaluate((modal) => modal.scrollHeight > modal.clientHeight)).toBe(true);
-  const create = dialog.getByRole("button", { name: "Create event", exact: true });
+  const create = dialog.getByRole("button", { name: "Create Event", exact: true });
   const close = dialog.getByRole("button", { name: "Close", exact: true });
   for (const position of ["top", "bottom"] as const) {
     await dialog.evaluate((modal, to) => { modal.scrollTop = to === "top" ? 0 : modal.scrollHeight; }, position);

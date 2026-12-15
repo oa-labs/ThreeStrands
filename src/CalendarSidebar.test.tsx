@@ -710,7 +710,7 @@ describe("calendar sidebar creating events", () => {
     const dialog = await screen.findByRole("dialog", { name: "New Event" });
     fireEvent.change(within(dialog).getByLabelText("Title"), { target: { value: "Focus time" } });
     const callsBefore = listEvents.mock.calls.length;
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
 
     await waitFor(() => expect(create).toHaveBeenCalled());
     expect(create.mock.calls[0][0]).toMatchObject({ title: "Focus time", accountId: "you@example.com", calendarId: "primary" });
@@ -750,7 +750,7 @@ describe("calendar sidebar opened on a day", () => {
     const sidebar = screen.getByRole("complementary", { name: "Schedule" });
     expect(within(sidebar).getByRole("heading", { level: 2 })).toHaveTextContent(new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" }).format(day));
     await waitFor(() => expect(within(sidebar).getByText("No events scheduled.")).toBeInTheDocument());
-    expect(within(sidebar).queryByText("Find a time")).not.toBeInTheDocument();
+    expect(within(sidebar).queryByText("Find a Time")).not.toBeInTheDocument();
     expect(within(sidebar).queryByRole("button", { name: "Check Schedule" })).not.toBeInTheDocument();
     expect(find).not.toHaveBeenCalled();
   });

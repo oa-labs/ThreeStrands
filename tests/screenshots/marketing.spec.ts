@@ -225,9 +225,9 @@ const scenes: Scene[] = [
       await event.getByLabel("Title", { exact: true }).fill("Q4 launch rollout review");
       await event.getByLabel("Invite People", { exact: true }).fill("priya@harborlight.example");
       await event.getByLabel("Location", { exact: true }).fill("Harborlight · Studio 2");
-      await expect(event.getByLabel("All day", { exact: true })).toBeVisible();
+      await expect(event.getByLabel("All Day", { exact: true })).toBeVisible();
       await event.getByLabel("Description", { exact: true }).fill("Confirm North America first, then EU and APAC 48 hours later.");
-      await expect(event.getByRole("button", { name: "Create event", exact: true })).toBeEnabled();
+      await expect(event.getByRole("button", { name: "Create Event", exact: true })).toBeEnabled();
       await expect(event.getByRole("combobox", { name: "Calendar", exact: true })).not.toHaveValue("");
     },
   },

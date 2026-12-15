@@ -24,7 +24,7 @@ describe("EditCalendarEventDialog", () => {
     expect(screen.getByRole("note")).toHaveTextContent("This occurrence only");
     expect(screen.getByRole("note")).toHaveTextContent("Other occurrences stay unchanged.");
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Updated occurrence" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: event.id, title: "Updated occurrence" })));
   });
 
@@ -33,13 +33,13 @@ describe("EditCalendarEventDialog", () => {
     const duration = screen.getByText("1 hr 30 min");
     expect(duration).toBeVisible();
     expect(duration.closest(".calendar-event-zone-row")).toBeNull();
-    expect(screen.getByRole("combobox", { name: "Time zone" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Time Zone" })).toBeInTheDocument();
     cleanup();
     render(<EditCalendarEventDialog event={{ ...event, start: "2026-10-01T10:30:00", end: "2026-10-01T09:00:00" }} onClose={vi.fn()} onSaved={vi.fn()} />);
     expect(screen.queryByText("1 hr 30 min")).not.toBeInTheDocument();
     expect(screen.queryByText(/\bmin\b/)).not.toBeInTheDocument();
     expect(screen.queryByText(/minutes/)).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Time zone" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Time Zone" })).toBeInTheDocument();
   });
 
   it("gives both event dates their weekday and a full-date description", () => {
@@ -54,7 +54,7 @@ describe("EditCalendarEventDialog", () => {
   it("converts displayed times when changing zones and edits in the chosen zone", async () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={{ ...event, start: "2026-11-12T01:00:00Z", end: "2026-11-12T02:30:00Z" }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const zone = screen.getByRole("combobox", { name: "Time zone" });
+    const zone = screen.getByRole("combobox", { name: "Time Zone" });
     expect(zone).toHaveAccessibleDescription();
     fireEvent.change(zone, { target: { value: "America/Los_Angeles" } });
     expectEventDateTime(screen, "Starts", "2026-11-11T17:00");
@@ -67,7 +67,7 @@ describe("EditCalendarEventDialog", () => {
     expectEventDateTime(screen, "Starts", "2026-11-12T06:30");
     fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "8:50am" } });
     expectEventDateTime(screen, "Ends", "2026-11-12T10:20");
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ start: "2026-11-12T03:20:00.000Z", end: "2026-11-12T04:50:00.000Z" })));
   });
 
@@ -76,20 +76,20 @@ describe("EditCalendarEventDialog", () => {
     const start = "2026-11-01T06:15:00.000Z";
     const end = "2026-11-01T06:45:00.000Z";
     render(<EditCalendarEventDialog event={{ ...event, start, end }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const zone = screen.getByRole("combobox", { name: "Time zone" });
+    const zone = screen.getByRole("combobox", { name: "Time Zone" });
     fireEvent.change(zone, { target: { value: "America/New_York" } });
     expectEventDateTime(screen, "Starts", "2026-11-01T01:15");
     fireEvent.change(zone, { target: { value: "Europe/London" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ start, end })));
   });
 
   it("blocks times skipped by DST in the selected zone", async () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
-    fireEvent.change(screen.getByRole("combobox", { name: "Time zone" }), { target: { value: "America/New_York" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Time Zone" }), { target: { value: "America/New_York" } });
     changeEventDateTime(screen, "Starts", "2026-03-08T02:30");
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Times skipped when the clocks change cannot be used.");
     expect(update).not.toHaveBeenCalled();
   });
@@ -110,7 +110,7 @@ describe("EditCalendarEventDialog", () => {
     fireEvent.click(toggle);
     expect(screen.queryByRole("button", { name: "Remove four@example.com" })).not.toBeInTheDocument();
     fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ attendees: attendees.slice(0, 3) })));
   });
 
@@ -138,7 +138,7 @@ describe("EditCalendarEventDialog", () => {
     const attendees = ["one@example.com", "two@example.com", "three@example.com", "four@example.com"];
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={{ ...event, attendees }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ attendees })));
   });
 
@@ -155,7 +155,7 @@ describe("EditCalendarEventDialog", () => {
 
   it("keeps the time zone hint as the description but hidden until the zone changes", () => {
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const zone = screen.getByRole("combobox", { name: "Time zone" });
+    const zone = screen.getByRole("combobox", { name: "Time Zone" });
     const hint = screen.getByText("Changing the time zone converts these times without moving the event.");
     expect(hint).toHaveClass("sr-only");
     expect(zone).toHaveAccessibleDescription("Changing the time zone converts these times without moving the event.");
@@ -168,7 +168,7 @@ describe("EditCalendarEventDialog", () => {
 
   it("shows no time zone for all-day events and preserves inclusive dates", () => {
     render(<EditCalendarEventDialog event={{ ...event, allDay: true, start: "2026-11-12", end: "2026-11-14" }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(screen.queryByRole("combobox", { name: "Time zone" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Time Zone" })).not.toBeInTheDocument();
     expectEventDateTime(screen, "Starts", "2026-11-12");
     expectEventDateTime(screen, "Ends", "2026-11-13");
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
@@ -180,7 +180,7 @@ describe("EditCalendarEventDialog", () => {
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
     fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "alloy" } });
     fireEvent.mouseDown(await screen.findByRole("option", { name: "Alloy 26, 100 S Commons, Pittsburgh, PA" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ location: "Alloy 26, 100 S Commons, Pittsburgh, PA" })));
   });
 
@@ -206,7 +206,7 @@ describe("EditCalendarEventDialog", () => {
 
     changeEventDateTime(screen, "Starts", nextStart);
     expectEventDateTime(screen, "Ends", nextEnd);
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
       start: new Date(nextStart).toISOString(),
       // Fall's 01:00 occurs twice; check the elapsed duration rather than
@@ -226,7 +226,7 @@ describe("EditCalendarEventDialog", () => {
     changeEventDateTime(screen, "Starts", "2026-10-05T09:00");
     changeEventDateTime(screen, "Starts", "2026-10-06T14:00");
     expectEventDateTime(screen, "Ends", expectedEnd);
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ end: new Date(expectedEnd).toISOString() })));
   });
 
@@ -240,7 +240,7 @@ describe("EditCalendarEventDialog", () => {
     render(<EditCalendarEventDialog event={{ ...event, start, end, allDay: true }} onClose={vi.fn()} onSaved={vi.fn()} />);
     changeEventDateTime(screen, "Starts", nextStart);
     expectEventDateTime(screen, "Ends", lastDay);
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ start: nextStart, end: exclusiveEnd, allDay: true })));
   });
 
@@ -263,10 +263,10 @@ describe("EditCalendarEventDialog", () => {
 
   it("recalculates duration when switching between all-day and timed events", () => {
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
-    fireEvent.click(screen.getByLabelText("All day"));
+    fireEvent.click(screen.getByLabelText("All Day"));
     changeEventDateTime(screen, "Starts", "2026-10-05");
     expectEventDateTime(screen, "Ends", "2026-10-05");
-    fireEvent.click(screen.getByLabelText("All day"));
+    fireEvent.click(screen.getByLabelText("All Day"));
     changeEventDateTime(screen, "Starts", "2026-10-06T23:30");
     expectEventDateTime(screen, "Ends", "2026-10-07T00:30");
   });
@@ -276,28 +276,28 @@ describe("EditCalendarEventDialog", () => {
       own: { email: event.accountId, checked: true, busy: [] }, guests: [], candidates: [],
     });
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const find = screen.getByRole("button", { name: "Find a time" });
+    const find = screen.getByRole("button", { name: "Find a Time" });
     expect(find).toHaveClass("btn-link");
     expect(find).not.toHaveClass("btn");
     expect(find).toHaveAttribute("aria-expanded", "false");
-    const allDay = screen.getByLabelText("All day");
+    const allDay = screen.getByLabelText("All Day");
     // The All day label stands alone in the When group; the button is a
     // later sibling there, after the time zone row.
     expect(allDay.closest("label")?.parentElement).toHaveClass("calendar-event-group");
     expect(allDay.closest("label")).not.toContainElement(find);
     const when = find.closest(".calendar-event-group");
     expect(when).not.toBeNull();
-    const zone = within(when as HTMLElement).getByRole("combobox", { name: "Time zone" });
+    const zone = within(when as HTMLElement).getByRole("combobox", { name: "Time Zone" });
     expect(zone.compareDocumentPosition(find) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     fireEvent.click(find);
-    const hide = screen.getByRole("button", { name: "Hide availability" });
+    const hide = screen.getByRole("button", { name: "Hide Availability" });
     expect(hide).toHaveAttribute("aria-expanded", "true");
     expect(hide.nextElementSibling).toHaveClass("meeting-availability");
     expect(await screen.findByRole("complementary", { name: "Suggested times" })).toBeVisible();
 
     fireEvent.click(hide);
-    expect(screen.getByRole("button", { name: "Find a time" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "Find a Time" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("complementary", { name: "Suggested times" })).not.toBeInTheDocument();
   });
 
@@ -319,23 +319,23 @@ describe("EditCalendarEventDialog", () => {
     const title = screen.getByLabelText("Title");
     expect(title.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(note.compareDocumentPosition(editGroups[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(editGroups[0] as HTMLElement).getByLabelText("All day")).toBeInTheDocument();
+    expect(within(editGroups[0] as HTMLElement).getByLabelText("All Day")).toBeInTheDocument();
     expect(within(editGroups[0] as HTMLElement).getByLabelText("Start date")).toBeInTheDocument();
     expect(within(editGroups[0] as HTMLElement).getByLabelText("End date")).toBeInTheDocument();
-    expect(within(editGroups[0] as HTMLElement).getByRole("combobox", { name: "Time zone" })).toBeInTheDocument();
-    expect(within(editGroups[0] as HTMLElement).getByRole("button", { name: "Find a time" })).toBeInTheDocument();
+    expect(within(editGroups[0] as HTMLElement).getByRole("combobox", { name: "Time Zone" })).toBeInTheDocument();
+    expect(within(editGroups[0] as HTMLElement).getByRole("button", { name: "Find a Time" })).toBeInTheDocument();
     expect(within(editGroups[1] as HTMLElement).getByRole("combobox", { name: "Location" })).toBeInTheDocument();
     expect(within(editGroups[1] as HTMLElement).getByRole("textbox", { name: "Invite People" })).toBeInTheDocument();
     expect(within(editGroups[2] as HTMLElement).getByLabelText("Description")).toBeInTheDocument();
     expect(within(editGroups[0] as HTMLElement).queryByLabelText("Description")).not.toBeInTheDocument();
-    expect(within(editGroups[2] as HTMLElement).queryByRole("combobox", { name: "Time zone" })).not.toBeInTheDocument();
+    expect(within(editGroups[2] as HTMLElement).queryByRole("combobox", { name: "Time Zone" })).not.toBeInTheDocument();
     cleanup();
 
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts} calendars={calendars}
       onClose={vi.fn()} onCreated={vi.fn()} />);
     const createGroups = document.querySelectorAll(".calendar-event-group");
     expect(createGroups).toHaveLength(3);
-    expect(within(createGroups[0] as HTMLElement).getByLabelText("All day")).toBeInTheDocument();
+    expect(within(createGroups[0] as HTMLElement).getByLabelText("All Day")).toBeInTheDocument();
     expect(within(createGroups[0] as HTMLElement).getByLabelText("Start date")).toBeInTheDocument();
     expect(within(createGroups[0] as HTMLElement).getByLabelText("End date")).toBeInTheDocument();
     expect(within(createGroups[1] as HTMLElement).getByRole("combobox", { name: "Location" })).toBeInTheDocument();
@@ -358,7 +358,7 @@ describe("CreateCalendarEventDialog", () => {
       initialTitle="Cowork" onClose={vi.fn()} onCreated={vi.fn()} />);
     fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "alloy" } });
     fireEvent.mouseDown(await screen.findByRole("option", { name: "Alloy 26, 100 S Commons, Pittsburgh, PA" }));
-    fireEvent.click(screen.getByRole("button", { name: "Create event" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ location: "Alloy 26, 100 S Commons, Pittsburgh, PA" })));
   });
 
@@ -389,7 +389,7 @@ describe("CreateCalendarEventDialog", () => {
     expectEventDateTime(within(dialog), "Starts", "2026-10-01T15:00");
     expect(create).not.toHaveBeenCalled();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       title: "Website kickoff", attendees: ["jane@example.com", "bob@example.com"], start: new Date(2026, 9, 1, 15, 0).toISOString(),
       // The email is tagged on the event so the Brief can recognize it there later.
@@ -405,13 +405,13 @@ describe("CreateCalendarEventDialog", () => {
     render(<CreateCalendarEventDialog start={new Date(2026, 10, 7)} end={new Date(2026, 10, 7)}
       accounts={accounts} calendars={calendars} initialTitle="Lunch" initialTimeUnspecified
       onClose={vi.fn()} onCreated={vi.fn()} />);
-    expect(screen.getByLabelText("All day")).not.toBeChecked();
+    expect(screen.getByLabelText("All Day")).not.toBeChecked();
     expect(screen.getByLabelText("Start date")).toHaveValue("2026-11-07");
     expect(screen.getByLabelText("End date")).toHaveValue("2026-11-07");
     expect(screen.getByLabelText("Start time")).toHaveValue("");
     expect(screen.getByLabelText("End time")).toHaveValue("");
     // Submitting directly also exercises validation beyond the required inputs.
-    const form = screen.getByRole("button", { name: "Create event" }).closest("form")!;
+    const form = screen.getByRole("button", { name: "Create Event" }).closest("form")!;
     fireEvent.submit(form);
     expect(await screen.findByRole("alert")).toHaveTextContent("Enter a start and end time");
     expect(create).not.toHaveBeenCalled();
@@ -423,7 +423,7 @@ describe("CreateCalendarEventDialog", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The end time must be after the start time.");
     expect(create).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("End time"), { target: { value: "13:00" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create event" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       allDay: false, start: saved.start, end: saved.end,
     })));
@@ -435,13 +435,13 @@ describe("CreateCalendarEventDialog", () => {
     render(<CreateCalendarEventDialog start={new Date(2026, 10, 7)} end={new Date(2026, 10, 7)}
       accounts={accounts} calendars={calendars} initialTitle="Lunch" initialTimeUnspecified
       onClose={vi.fn()} onCreated={vi.fn()} />);
-    fireEvent.click(screen.getByLabelText("All day"));
+    fireEvent.click(screen.getByLabelText("All Day"));
     expectEventDateTime(screen, "Starts", "2026-11-07");
-    fireEvent.click(screen.getByLabelText("All day"));
+    fireEvent.click(screen.getByLabelText("All Day"));
     expect(screen.getByLabelText("Start time")).toHaveValue("");
     expect(screen.getByLabelText("End time")).toHaveValue("");
-    fireEvent.click(screen.getByLabelText("All day"));
-    fireEvent.click(screen.getByRole("button", { name: "Create event" }));
+    fireEvent.click(screen.getByLabelText("All Day"));
+    fireEvent.click(screen.getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       allDay: true, start: "2026-11-07", end: "2026-11-08",
     })));
@@ -464,11 +464,11 @@ describe("CreateCalendarEventDialog", () => {
     />);
 
     const dialog = screen.getByRole("dialog", { name: "New Event" });
-    expect(within(dialog).getByLabelText("All day")).toBeChecked();
+    expect(within(dialog).getByLabelText("All Day")).toBeChecked();
     expectEventDateTime(within(dialog), "Starts", "2026-11-07");
     expectEventDateTime(within(dialog), "Ends", "2026-11-07");
     expect(within(dialog).getByLabelText("Location")).toHaveValue("Glenn's house");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     // Google stores the day after the last day as the exclusive end.
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       start: "2026-11-07", end: "2026-11-08", allDay: true, location: "Glenn's house", attendees: [],
@@ -482,16 +482,16 @@ describe("CreateCalendarEventDialog", () => {
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 15, 0)} end={new Date(2026, 9, 1, 15, 30)} accounts={accounts}
       calendars={calendars} initialTitle="Planning" onClose={vi.fn()} onCreated={vi.fn()} />);
     const dialog = screen.getByRole("dialog", { name: "New Event" });
-    expect(within(dialog).getByLabelText("All day")).not.toBeChecked();
-    fireEvent.click(within(dialog).getByLabelText("All day"));
+    expect(within(dialog).getByLabelText("All Day")).not.toBeChecked();
+    fireEvent.click(within(dialog).getByLabelText("All Day"));
     expectEventDateTime(within(dialog), "Starts", "2026-10-01");
     changeEventDateTime(within(dialog), "Ends", "2026-09-30");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("The end date must be on or after the start date.");
     expect(create).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByLabelText("All day"));
+    fireEvent.click(within(dialog).getByLabelText("All Day"));
     expectEventDateTime(within(dialog), "Starts", "2026-10-01T09:00");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       allDay: false, location: "", start: new Date(2026, 9, 1, 9, 0).toISOString(), end: new Date(2026, 9, 1, 10, 0).toISOString(),
     })));
@@ -517,7 +517,7 @@ describe("CreateCalendarEventDialog", () => {
 
     // Saving stops at the field instead.
     fireEvent.click(within(dialog).getByLabelText("Title"));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(input).toHaveFocus());
     fireEvent.keyDown(input, { key: "Enter", metaKey: true });
     expect(create).not.toHaveBeenCalled();
@@ -562,12 +562,12 @@ describe("CreateCalendarEventDialog", () => {
     expect(within(dialog).getByText("jane@example.com").closest(".recipient-chip")).not.toHaveClass("invalid");
     expect(within(dialog).getByRole("alert")).toHaveTextContent("“Bob” isn't an email address. Remove it or type a full address.");
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     expect(await within(dialog).findByText("Check these invitee email addresses: Bob.")).toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove Bob" }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ attendees: ["jane@example.com"] })));
   });
 
@@ -620,7 +620,7 @@ describe("CreateCalendarEventDialog", () => {
     fireEvent.mouseDown(within(await within(dialog).findByRole("listbox")).getByRole("option", { name: "janet@example.com" }));
     expect(within(dialog).getByRole("button", { name: "Remove janet@example.com" })).toBeInTheDocument();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       attendees: ["jane@example.com", "jane.doe@work.example", "janet@example.com"],
     })));
@@ -656,7 +656,7 @@ describe("CreateCalendarEventDialog", () => {
     expect(within(dialog).getByRole("status")).toHaveTextContent("Added 2 people from Board · 1 already in Invite People");
     expect(input).toHaveValue("");
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create event" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       attendees: ["jane@example.com", "omar@example.com", "lee@example.com"],
     })));
@@ -719,7 +719,7 @@ describe("CreateCalendarEventDialog", () => {
     const select = screen.getByLabelText("Calendar");
     expect(select).toHaveValue("work@example.com\nwork");
     const groups = within(select).getAllByRole("group");
-    expect(groups.map((group) => group.getAttribute("label"))).toEqual(["Primary calendars", "Other calendars"]);
+    expect(groups.map((group) => group.getAttribute("label"))).toEqual(["Primary Calendars", "Other Calendars"]);
     expect(within(groups[0]).getAllByRole("option").map((option) => option.textContent)).toEqual(["You · you@example.com", "Work · work@example.com"]);
     expect(within(groups[1]).getAllByRole("option").map((option) => option.textContent)).toEqual(["Family · you@example.com", "Team · work@example.com"]);
   });
@@ -743,7 +743,7 @@ describe("CreateCalendarEventDialog", () => {
       initialTitle="Class" onClose={vi.fn()} onCreated={onCreated} />);
     fireEvent.change(screen.getByLabelText("Calendar"), { target: { value: "you@example.com\nclasses" } });
     expect(screen.getByText("This calendar will be shown in your schedule.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Create event" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Event" }));
     expect(select).toHaveBeenCalledWith("you@example.com", ["primary", "classes"]);
     expect(create).not.toHaveBeenCalled();
     finishSelection();
@@ -757,10 +757,10 @@ describe("CreateCalendarEventDialog", () => {
     const onCreated = vi.fn();
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts}
       calendars={[{ ...calendars[0], selected: false }]} initialTitle="Class" onClose={vi.fn()} onCreated={onCreated} />);
-    fireEvent.click(screen.getByRole("button", { name: "Create event" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Event" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Calendar selection failed");
     expect(create).not.toHaveBeenCalled();
     expect(onCreated).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Create event" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Create Event" })).toBeEnabled();
   });
 });

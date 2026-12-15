@@ -56,7 +56,7 @@ function calendarGroups(ordered: CalendarOption[]): { label: string | null; opti
   const primary = ordered.filter((calendar) => calendar.primary);
   const other = ordered.filter((calendar) => !calendar.primary);
   if (!primary.length || !other.length) return [{ label: null, options: ordered }];
-  return [{ label: "Primary calendars", options: primary }, { label: "Other calendars", options: other }];
+  return [{ label: "Primary Calendars", options: primary }, { label: "Other Calendars", options: other }];
 }
 
 export function CreateCalendarEventDialog({
@@ -203,7 +203,7 @@ export function CreateCalendarEventDialog({
               <EventDateTimeField label="Starts" allDay={allDay} value={startValue} onChange={setStartValue} />
               <EventDateTimeField label="Ends" allDay={allDay} value={endValue} onChange={setEndValue} />
             </div>
-            <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} onChange={(change) => changeAllDay(change.target.checked)} />All day</label>
+            <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} onChange={(change) => changeAllDay(change.target.checked)} />All Day</label>
           </div>
         </div>
         <div className="calendar-event-group">
@@ -232,7 +232,7 @@ export function CreateCalendarEventDialog({
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="modal-form-actions">
           <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
-          <button type="submit" className="btn btn-primary" disabled={saving || writable.length === 0}>{saving ? "Creating…" : "Create event"}</button>
+          <button type="submit" className="btn btn-primary" disabled={saving || writable.length === 0}>{saving ? "Creating…" : "Create Event"}</button>
         </div>
       </form>
     </Modal>
@@ -383,7 +383,7 @@ export function EditCalendarEventDialog({
         const reviewKey = JSON.stringify({ start, end, attendees: request.attendees, conflicts, unknown });
         if ((conflicts.length || unknown.length) && reviewKey !== availabilityReviewed) {
           setAvailabilityReviewed(reviewKey);
-          setError(`${conflicts.length ? `This time overlaps ${conflicts.map((person) => person === result.own ? "your calendar" : person.email).join(", ")}. ` : ""}${unknown.length ? schedulingCoverage(result) + " " : ""}Review the time, then choose Save changes again to notify guests anyway.`);
+          setError(`${conflicts.length ? `This time overlaps ${conflicts.map((person) => person === result.own ? "your calendar" : person.email).join(", ")}. ` : ""}${unknown.length ? schedulingCoverage(result) + " " : ""}Review the time, then choose Save Changes again to notify guests anyway.`);
           return;
         }
       }
@@ -407,7 +407,7 @@ export function EditCalendarEventDialog({
           <label>Title<input className="calendar-event-title-input" value={title} onChange={(change) => setTitle(change.target.value)} maxLength={1024} required placeholder="Add title" /></label>
           {event.seriesId ? <p className="calendar-event-scope" role="note"><strong>Repeating event · This occurrence only</strong><br />Changes apply only to this event. Other occurrences stay unchanged.</p> : null}
           <div className="calendar-event-group">
-            <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} onChange={(change) => changeAllDay(change.target.checked)} />All day</label>
+            <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} onChange={(change) => changeAllDay(change.target.checked)} />All Day</label>
             <div className="calendar-event-date-row">
               <div className="calendar-event-time-fields">
                 <EventDateTimeField label="Starts" allDay={allDay} value={startValue} onChange={changeStart} />
@@ -416,7 +416,7 @@ export function EditCalendarEventDialog({
             </div>
             {!allDay && Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <p className="modal-form-context calendar-event-duration">{formatEventDuration(range.endTime - range.startTime)}</p> : null}
             {!allDay ? <div className="calendar-event-zone-row">
-              <label>Time zone<select aria-describedby={zoneHintId} value={timeZone} onChange={(change) => {
+              <label>Time Zone<select aria-describedby={zoneHintId} value={timeZone} onChange={(change) => {
                 const zone = change.target.value;
                 setZoneChanged(true);
                 setTimeZone(zone);
@@ -425,12 +425,12 @@ export function EditCalendarEventDialog({
                   endValue: Number.isFinite(previous.endTime) ? eventDateTimeInZone(previous.endTime, zone) : previous.endValue,
                 }));
               }}>
-                <optgroup label="Common time zones">{zones.common.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
-                <optgroup label="All time zones">{zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
+                <optgroup label="Common Time Zones">{zones.common.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
+                <optgroup label="All Time Zones">{zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
               </select></label>
             </div> : null}
             {!allDay ? <p id={zoneHintId} className={zoneChanged ? "modal-form-context" : "sr-only"}>Changing the time zone converts these times without moving the event.</p> : null}
-            {!allDay ? <button type="button" className="btn-link" aria-expanded={findingTime} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}>{findingTime ? "Hide availability" : "Find a time"}</button> : null}
+            {!allDay ? <button type="button" className="btn-link" aria-expanded={findingTime} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}>{findingTime ? "Hide Availability" : "Find a Time"}</button> : null}
             {findingTime && !allDay && event.calendarId ? <MeetingAvailabilityPicker
               eventId={event.id} accountId={event.accountId} calendarId={event.calendarId} attendees={invitees}
               originalStart={event.start} originalEnd={event.end} start={range.startTime} end={range.endTime}
@@ -458,7 +458,7 @@ export function EditCalendarEventDialog({
           <div className="modal-form-actions calendar-event-save-actions">
             {invitees.length ? <p className="modal-form-context">Guests are notified of changes.</p> : null}
             <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
-            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? "Saving…" : "Save changes"}</button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? "Saving…" : "Save Changes"}</button>
           </div>
         </fieldset>
       </form>

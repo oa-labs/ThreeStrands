@@ -85,10 +85,10 @@ describe("meeting rescheduling", () => {
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Updated planning" } });
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "New agenda" } });
     fireEvent.click(within(await screen.findByRole("complementary", { name: "Suggested times" })).getByRole("button"));
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("choose Save changes again");
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("choose Save Changes again");
     expect(update).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(event));
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ title: "Updated planning", description: "New agenda", location: "Meeting room",
       start: result.candidates[0].start.replace("Z", ".000Z"), end: result.candidates[0].end.replace("Z", ".000Z"), attendees: event.attendees }));
@@ -100,7 +100,7 @@ describe("meeting rescheduling", () => {
     render(<EditCalendarEventDialog event={event} initialFindingTime onClose={vi.fn()} onSaved={vi.fn()} />);
     await screen.findByRole("complementary", { name: "Suggested times" });
     vi.mocked(mailClient.meetingAvailability).mockRejectedValueOnce(new Error("Check failed"));
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Check failed");
     expect(update).not.toHaveBeenCalled();
   });
@@ -112,13 +112,13 @@ describe("meeting rescheduling", () => {
     const saved = vi.fn();
     const view = render(<EditCalendarEventDialog event={event} initialFindingTime onClose={vi.fn()} onSaved={saved} />);
     await screen.findByRole("complementary", { name: "Suggested times" });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(saved).toHaveBeenCalledOnce());
     view.unmount(); update.mockClear();
     render(<EditCalendarEventDialog event={event} initialFindingTime onClose={vi.fn()} onSaved={vi.fn()} />);
     await screen.findByRole("complementary", { name: "Suggested times" });
     vi.mocked(mailClient.meetingAvailability).mockResolvedValueOnce({ ...free, guests: [{ email: "alex@example.com", checked: true, busy: [{ start: event.start, end: event.end }] }] });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("overlaps alex@example.com");
     expect(update).not.toHaveBeenCalled();
   });
@@ -131,17 +131,17 @@ describe("meeting rescheduling", () => {
     fireEvent.change(invitees, { target: { value: "new@example.com" } });
     fireEvent.keyDown(invitees, { key: "Enter" });
     await waitFor(() => expect(vi.mocked(mailClient.meetingAvailability).mock.calls.at(-1)?.[0].attendees).toContain("new@example.com"));
-    fireEvent.click(screen.getByRole("button", { name: "Hide availability" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide Availability" }));
     expect(screen.getByLabelText("Title")).toHaveValue("Draft title");
     expect(screen.queryByRole("complementary", { name: "Suggested times" })).not.toBeInTheDocument();
     const beforeSave = vi.mocked(mailClient.meetingAvailability).mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(mailClient.meetingAvailability).toHaveBeenCalledTimes(beforeSave + 1));
   });
 
   it("keeps all-day edits out of the timed availability picker", () => {
     render(<EditCalendarEventDialog event={{ ...event, allDay: true, start: "2099-09-21", end: "2099-09-22" }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(screen.queryByRole("button", { name: "Find a time" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Find a Time" })).not.toBeInTheDocument();
     expect(mailClient.meetingAvailability).not.toHaveBeenCalled();
   });
 });
