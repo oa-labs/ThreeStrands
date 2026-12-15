@@ -381,7 +381,6 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
       event={event}
       context={context}
       ownAddresses={ownAddresses}
-      mailAccounts={mailAccounts}
       today={today ?? localDay(new Date())}
       onClose={() => setReviewing(false)}
       onAddNote={onAddNote}

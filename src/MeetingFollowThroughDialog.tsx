@@ -27,6 +27,7 @@ import { notePlainText } from "./notePreview";
 import { announceRecordingSettingsChanged } from "./recordingEvents";
 import { formatElapsed } from "./recordingPolicy";
 import type { MailAccountChoice } from "./MeetingPreparation";
+import { taskOwnerAccounts } from "./taskAccounts";
 
 type Kind = FollowThroughItem["kind"];
 
@@ -68,6 +69,8 @@ const waitingText = (other: ReviewItem): string => {
 const dayLabel = (date: string) => new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const destinationLabel = (source: Pick<MeetingNoteSource, "dailyDate" | "title">) => source.dailyDate ? `Daily note, ${dayLabel(source.dailyDate)}` : source.title;
 const newId = () => crypto.randomUUID();
+/** Stands in for a waiting task's id in the preview, before the save creates it. */
+const PENDING_TASK_ID = "00000000-0000-4000-8000-000000000000";
 const submitOnModEnter = (event: KeyboardEvent<HTMLFormElement>) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); event.currentTarget.requestSubmit(); }
 };
@@ -155,15 +158,16 @@ export function MeetingFollowThroughDialog({
   recording = null,
   todaysEvents = [],
   onSelectEvent,
-  mailAccounts: mailAccountsProp,
+  taskAccounts: taskAccountsProp,
 }: {
   event: ScheduleEvent | null;
   context: MeetingContext | null;
   ownAddresses?: readonly string[];
   /** The review's date, written on the section. */
   today: string;
-  /** Mail accounts a Waiting On task can belong to; loaded here when omitted. */
-  mailAccounts?: readonly MailAccountChoice[];
+  /** Accounts a Waiting On task can belong to, in preference order (mail
+   * accounts, then calendar accounts); loaded here when omitted. */
+  taskAccounts?: readonly string[];
   onClose(): void;
   onSaved(saved: FollowThroughSave & { undo(): Promise<void> }): void;
   /** Runs Add Note when the meeting has no note to save into. */
@@ -231,30 +235,32 @@ export function MeetingFollowThroughDialog({
     return next;
   });
 
-  // The account a new Waiting On task belongs to: the meeting event's, else
-  // the first mail account. Callers that already know the accounts pass them;
-  // the recording review loads this device's own.
-  const [fetchedAccounts, setFetchedAccounts] = useState<readonly MailAccountChoice[]>([]);
+  // The account a new Waiting On task belongs to: the meeting event's when
+  // it can own tasks, else the first task owner, the same accounts the rest
+  // of the app offers for tasks (mail, then calendar for a calendar-only
+  // setup).
+  const [fetchedAccounts, setFetchedAccounts] = useState<readonly string[]>([]);
   useEffect(() => {
-    if (mailAccountsProp) return;
+    if (taskAccountsProp) return;
     let live = true;
     void (async () => {
-      try {
-        const accounts = await mailClient.listAccounts();
-        if (live && Array.isArray(accounts)) {
-          setFetchedAccounts(accounts
-            .filter((account) => account?.onThisDevice && account?.email)
-            .map((account) => ({ email: account.email, label: account.nickname?.trim() || account.displayName?.trim() || account.email })));
-        }
-      } catch { /* Waiting On stays unavailable until accounts load. */ }
+      const [mail, calendar] = await Promise.all([
+        mailClient.listAccounts().catch(() => []),
+        mailClient.listCalendarAccounts().catch(() => []),
+      ]);
+      if (!live) return;
+      setFetchedAccounts(taskOwnerAccounts(
+        (Array.isArray(mail) ? mail : []).filter((account) => account?.onThisDevice && account?.email),
+        (Array.isArray(calendar) ? calendar : []).filter((account) => account?.status === "connected" && account?.email),
+      ));
     })();
     return () => { live = false; };
-  }, [mailAccountsProp]);
-  const mailAccounts = mailAccountsProp ?? fetchedAccounts;
+  }, [taskAccountsProp]);
+  const taskAccounts = taskAccountsProp ?? fetchedAccounts;
   const waitingAccountId = (() => {
     const eventAccount = event?.accountId.toLowerCase();
-    const matching = eventAccount ? mailAccounts.find((account) => account.email.toLowerCase() === eventAccount) : undefined;
-    return matching?.email ?? mailAccounts[0]?.email ?? null;
+    const matching = eventAccount ? taskAccounts.find((account) => account.toLowerCase() === eventAccount) : undefined;
+    return matching ?? taskAccounts[0] ?? null;
   })();
   /** A waiting item's follow-up date starts three days after the review date. */
   const defaultFollowUp = addDays(today, 3);
@@ -470,6 +476,11 @@ export function MeetingFollowThroughDialog({
   const commitments = (context?.commitments.items ?? []).filter((item) => !item.candidate && !linkedIds.has(item.id));
   const hasContent = filled.length > 0 || Boolean(cleanSummary) || Boolean(recording && attachTranscript);
   const transcriptPreview = recording && attachTranscript ? { label: `Transcript – ${meetingTitle} – ${today}.md`, href: "attachment:pending" } : null;
+  // A waiting item is saved as a link to the waiting task the save creates,
+  // so the preview shows it as that link.
+  const previewItems: FollowThroughItem[] = filled.map((item) => item.kind === "waiting"
+    ? { kind: "link", task: { version: 1, kind: "task", id: PENDING_TASK_ID }, title: item.text }
+    : item);
   const preview = (() => {
     if (!hasContent) return "";
     try {
@@ -477,12 +488,12 @@ export function MeetingFollowThroughDialog({
       if (reference) {
         const useHeadings = destination ? destination.kind !== "excerpt" : newNoteMode === "newLinkedNote";
         return useHeadings
-          ? followThroughSectionText(reference, meetingTitle, today, filled, extras)
-          : nestedFollowThroughText(filled, extras);
+          ? followThroughSectionText(reference, meetingTitle, today, previewItems, extras)
+          : nestedFollowThroughText(previewItems, extras);
       }
       return newNoteMode === "newLinkedNote"
-        ? adhocHeadingSectionText(timeLabel, meetingTitle, filled, extras)
-        : adhocFollowThroughSectionText(timeLabel, meetingTitle, filled, extras);
+        ? adhocHeadingSectionText(timeLabel, meetingTitle, previewItems, extras)
+        : adhocFollowThroughSectionText(timeLabel, meetingTitle, previewItems, extras);
     } catch {
       return "";
     }
@@ -743,7 +754,7 @@ export function MeetingFollowThroughDialog({
         </button>
         {showOtherActions ? <>
           <p className="modal-form-hint follow-through-suggested-hint">Not included in the saved note unless you add them.</p>
-          {!waitingAccountId ? <p className="modal-form-hint">No mail account is connected on this device, so an action can’t be saved as Waiting On.</p> : null}
+          {!waitingAccountId ? <p className="modal-form-hint">No mail or calendar account is connected on this device, so an action can’t be saved as Waiting On.</p> : null}
           <div className="follow-through-others-list">
             {otherActions.map((other) => {
               const evidenceCount = other.evidence?.length ?? 0;
@@ -755,7 +766,7 @@ export function MeetingFollowThroughDialog({
                   <div className="follow-through-other-actions">
                     <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, "task")}>My Task</button>
                     <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, "action")}>Include</button>
-                    <button type="button" className="btn btn-sm" disabled={saving || atLimit || !waitingAccountId} title={!waitingAccountId ? "Waiting On needs a mail account" : undefined} onClick={() => includeOtherAction(other, "waiting")}>Waiting On</button>
+                    <button type="button" className="btn btn-sm" disabled={saving || atLimit || !waitingAccountId} title={!waitingAccountId ? "Waiting On needs a mail or calendar account" : undefined} onClick={() => includeOtherAction(other, "waiting")}>Waiting On</button>
                   </div>
                 </div>
                 <div className="follow-through-item-meta">
