@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { CircleAlert, Check, ContactRound, Heart, LoaderCircle, Pencil, Plus, Search, Sparkles, Trash, UserRound, Users } from "lucide-react";
 import { Modal } from "./AppChrome";
 import { ContactManagement, MergeContactsDialog } from "./ContactManagement";
-import { ContactAddressField, ContactLinksField } from "./ContactAddressField";
+import { ContactAddressField, ContactLinksField, ContactReadAddresses } from "./ContactAddressField";
 import { mailClient } from "./data/client";
 import type { ContactFieldSuggestion, ContactGroup, ContactProfile, ContactTimelineItem, SaveContactRequest } from "./domain";
 import { readAiRequestConfig } from "./aiSettings";
@@ -372,7 +372,7 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
           <div className="contact-profile-top"><div className="contact-identity"><div className="contact-avatar large">{readAvatar?<img src={readAvatar} alt=""/>:<span>{readInitial}</span>}</div><div><h2 className="contact-profile-name" onClick={()=>enterEdit("displayName","button")}>{profile.displayName||profile.addresses[0]}</h2>{profile.role?<p className="contact-read-role" onClick={()=>enterEdit("role","button")}>{profile.role}</p>:null}{scopedProfile?<p className="contact-identity-meta">{[`${scopedProfile.sentCount} sent`,`${scopedProfile.receivedCount} received`,lastContact?`Last contact ${formatKeepInTouchDate(lastContact)}`:null].filter(Boolean).join(" · ")}</p>:null}</div></div>
             {profileActions}</div>
           <div className="contact-editor-grid contact-read-grid">
-            {profile.addresses.length?readField("Emails","addresses",<>{profile.addresses.map(address=><span key={address} className="contact-read-address">{address}</span>)}</>):null}
+            {profile.addresses.length?readField("Emails","addresses",<ContactReadAddresses addresses={profile.addresses}/>):null}
             {profile.phone?.trim()?readField("Phone","phone",profile.phone):null}
             {profile.company?.trim()?readField("Company","company",profile.company):null}
             {profile.location?.trim()?readField("Location","location",profile.location):null}

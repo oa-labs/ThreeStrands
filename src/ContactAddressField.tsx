@@ -53,6 +53,41 @@ export function ContactAddressField({ addresses, disabled, onChange }: {
 }
 
 /**
+ * A contact's email addresses in read mode, as text, each with a copy button
+ * that shows on hover or keyboard focus and stays visible on touch devices.
+ * Copying never starts editing, though clicking the address itself does.
+ */
+export function ContactReadAddresses({ addresses }: { addresses: string[] }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const copy = async (value: string) => {
+    setCopyFailed(false);
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(value);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(null), 1500);
+    } catch {
+      setCopied(null);
+      setCopyFailed(true);
+    }
+  };
+  return <>
+    {addresses.map((address) => (
+      <span key={address} className="contact-read-address">
+        <span className="contact-read-address-text">{address}</span>
+        <button type="button" className="btn-icon btn-icon-sm contact-read-address-copy" aria-label={copied === address ? `Copied ${address}` : `Copy ${address}`} title="Copy email address" onClick={(event) => { event.stopPropagation(); void copy(address); }}>
+          {copied === address ? <Check size={ICON_SIZE.sm} aria-hidden="true" /> : <Copy size={ICON_SIZE.sm} aria-hidden="true" />}
+        </button>
+      </span>
+    ))}
+    {copyFailed ? <span className="contact-sidebar-copy-status" role="status">Could not copy email address</span> : null}
+  </>;
+}
+
+/**
  * A list of email addresses, such as meeting invitees, as removable badges
  * that commit the same way as a contact's addresses. Typing a name or address
  * suggests contact groups, then people: saved contacts and the people the

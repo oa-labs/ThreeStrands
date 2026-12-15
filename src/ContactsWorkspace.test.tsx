@@ -300,6 +300,22 @@ describe("ContactsWorkspace",()=>{
     expect(screen.getByRole("button",{name:"Copy jane@example.com"})).toBeInTheDocument();
   });
 
+  it("copies an address in read mode without starting to edit, and reports clipboard failures",async()=>{
+    const writeText=vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
+    Object.defineProperty(navigator,"clipboard",{value:{writeText},configurable:true});
+    render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    fireEvent.click(screen.getByRole("button",{name:"Copy jane@example.com"}));
+    expect(await screen.findByRole("button",{name:"Copied jane@example.com"})).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith("jane@example.com");
+    expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox",{name:"Email Addresses"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Copied jane@example.com"}));
+    expect(await screen.findByRole("status")).toHaveTextContent("Could not copy email address");
+    expect(screen.getByRole("button",{name:"Copy jane@example.com"})).toBeInTheDocument();
+    expect(screen.queryByRole("region",{name:"Save changes"})).not.toBeInTheDocument();
+  });
+
   it("edits links as removable badges without splitting URL punctuation",async()=>{
     const existing="https://example.com/path?a=1,2;b=3";
     const linked={...jane,links:[existing]};
