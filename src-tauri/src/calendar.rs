@@ -796,9 +796,6 @@ pub struct CreatedEvent {
     pub event: ScheduleEvent,
     /// When the user created the event (RFC 3339), as Google reports it.
     pub created: String,
-    /// Display names Google gives the guests, by lowercased address; only
-    /// guests it names appear. Callers add names from contacts.
-    pub attendee_names: BTreeMap<String, String>,
 }
 
 /// The names Google gives `people`, keyed by lowercased address.
@@ -874,19 +871,10 @@ fn created_meetings(
     // created times of the ones after it.
     kept.into_iter()
         .filter_map(|(event, created)| {
-            let names = attendee_names(
-                event.organizer.as_ref(),
-                &event.attendees,
-                &event_people(event.organizer.as_ref(), &event.attendees),
-            );
             let event = normalize_events(vec![event], account_id, calendar_id, writable)
                 .into_iter()
                 .next()?;
-            Some(CreatedEvent {
-                event,
-                created,
-                attendee_names: names,
-            })
+            Some(CreatedEvent { event, created })
         })
         .collect()
 }
@@ -898,6 +886,7 @@ pub fn fill_attendee_names(events: &mut [CreatedEvent], contact_names: &HashMap<
         for email in &meeting.event.attendees {
             if let Some(name) = contact_names.get(email) {
                 meeting
+                    .event
                     .attendee_names
                     .entry(email.clone())
                     .or_insert_with(|| name.clone());
@@ -1543,6 +1532,11 @@ pub async fn update_response(
     // other guests unchanged, so keep them from the event read above.
     updated.attendees = event_people(current.organizer.as_ref(), &current.attendees);
     updated.attendee_responses = attendee_responses(&current.attendees, &updated.attendees);
+    updated.attendee_names = attendee_names(
+        current.organizer.as_ref(),
+        &current.attendees,
+        &updated.attendees,
+    );
     Ok(updated)
 }
 
@@ -1789,6 +1783,8 @@ fn normalize_events(
                 .is_some_and(|organizer| organizer.is_self);
             let attendees = event_people(event.organizer.as_ref(), &event.attendees);
             let attendee_responses = attendee_responses(&event.attendees, &attendees);
+            let attendee_names =
+                attendee_names(event.organizer.as_ref(), &event.attendees, &attendees);
             Some(ScheduleEvent {
                 series_id: event
                     .recurring_event_id
@@ -1808,6 +1804,7 @@ fn normalize_events(
                 description: event.description.filter(|value| !value.trim().is_empty()),
                 attendees,
                 attendee_responses,
+                attendee_names,
                 response_status,
                 can_respond,
                 can_edit: writable && organized_by_self,
@@ -2840,8 +2837,8 @@ mod tests {
             WINDOW_MIN,
             WINDOW_MAX,
         );
-        assert_eq!(found[0].attendee_names.len(), 1);
-        assert_eq!(found[0].attendee_names["ana@example.com"], "Ana Diaz");
+        assert_eq!(found[0].event.attendee_names.len(), 1);
+        assert_eq!(found[0].event.attendee_names["ana@example.com"], "Ana Diaz");
         let json = serde_json::to_value(&found[0]).unwrap();
         assert_eq!(json["attendeeNames"]["ana@example.com"], "Ana Diaz");
     }
@@ -2874,7 +2871,7 @@ mod tests {
         .map(|(email, name)| (email.to_string(), name.to_string()))
         .collect();
         fill_attendee_names(&mut found, &contacts);
-        let names = &found[0].attendee_names;
+        let names = &found[0].event.attendee_names;
         assert_eq!(names["ana@example.com"], "Ana (Google)");
         assert_eq!(names["ben@example.com"], "Ben Contact");
         assert_eq!(names["cy@example.com"], "Cy Contact");

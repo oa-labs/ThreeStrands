@@ -1551,6 +1551,7 @@ mod tests {
             conference_url: None,
             attendees,
             attendee_responses: BTreeMap::new(),
+            attendee_names: BTreeMap::new(),
             response_status: None,
             can_respond: false,
             can_edit: true,

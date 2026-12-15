@@ -101,6 +101,13 @@ impl Database {
     ) -> DbResult<Vec<ContactSuggestion>> {
         let limit = limit.clamp(1, 5_000);
         let needle = query.trim().to_ascii_lowercase();
+        // Meeting people join the candidates below (own addresses are
+        // already excluded there), then pass through the same suppression
+        // and typed-query filters as every other candidate. They need no
+        // MATCHING_EMAILS row: that filter only gates the interactions
+        // aggregation, while the final filter checks each candidate's
+        // address and name.
+        let meeting_people = self.meeting_contact_people()?;
         self.with_connection(|connection| {
             struct Agg {
                 display_name: Option<String>,
@@ -183,6 +190,25 @@ impl Database {
                 let (email, name) = row?;
                 let entry = by_email.entry(email).or_insert_with(|| Agg { display_name: name.clone(), sent_count: 0, received_count: 0, last_interacted_at: String::new(), pinned: false, saved: None });
                 if name.is_some() { entry.display_name = name; }
+            }
+
+            for (email, person) in &meeting_people {
+                let entry = by_email.entry(email.clone()).or_insert_with(|| Agg {
+                    display_name: person.display_name.clone(),
+                    sent_count: 0,
+                    received_count: 0,
+                    last_interacted_at: person.last_started_at.clone().unwrap_or_default(),
+                    pinned: false,
+                    saved: None,
+                });
+                if entry.display_name.is_none() {
+                    entry.display_name = person.display_name.clone();
+                }
+                if let Some(started) = &person.last_started_at {
+                    if started.as_str() > entry.last_interacted_at.as_str() {
+                        entry.last_interacted_at = started.clone();
+                    }
+                }
             }
 
             let mut suppressed_statement = connection.prepare("SELECT email FROM contact_suggestion_suppressions")?;

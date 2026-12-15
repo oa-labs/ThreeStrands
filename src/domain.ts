@@ -182,6 +182,8 @@ export type ScheduleEvent = {
   attendees?: string[];
   /** Each attendee's RSVP keyed by address, when their calendar reports one. */
   attendeeResponses?: Record<string, AttendeeResponseStatus>;
+  /** Display names for attendees, keyed by lowercased address, when their calendar reports them. */
+  attendeeNames?: Record<string, string>;
   /** The email ThreeStrands added this event from, when it did. */
   sourceMessageId?: string | null;
   /** The task ThreeStrands booked this event for, when it did. */

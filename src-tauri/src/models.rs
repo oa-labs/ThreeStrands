@@ -111,6 +111,11 @@ pub struct ScheduleEvent {
     /// Each of `attendees`' RSVP (`accepted`, `declined`, `tentative`, or
     /// `needsAction`), keyed by address, when their calendar reports one.
     pub attendee_responses: BTreeMap<String, String>,
+    /// Display names for `attendees`, keyed by lowercased address, when
+    /// their calendar reports one. Events cached before this field read
+    /// with no names.
+    #[serde(default)]
+    pub attendee_names: BTreeMap<String, String>,
     pub response_status: Option<String>,
     pub can_respond: bool,
     /// The connected calendar organizes this event and can write to it, so it

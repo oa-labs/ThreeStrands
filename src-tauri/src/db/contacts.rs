@@ -5,7 +5,7 @@ use super::{Database, DbResult};
 use crate::mime::NormalizedMessage;
 use crate::models::{
     ContactActivity, ContactFile, ContactFiles, ContactProfile, ContactTimelineItem, KeepInTouch,
-    SaveContactRequest,
+    SaveContactRequest, ScheduleEvent,
 };
 use chrono::Utc;
 use chrono::{DateTime, Duration, NaiveDate};
@@ -407,6 +407,55 @@ impl Database {
             }
             profile.favorite |= item.pinned;
         }
+        // People from cached meetings join the same derived entries: a
+        // meeting-only person gets a profile with no mail counts, and a
+        // person with both keeps one profile whose last interaction is
+        // whichever came later (a meeting that already started counts;
+        // a future one does not set it). Meeting people are device-local
+        // like saved profiles, so they appear in every account view.
+        for (email, person) in self.meeting_contact_people()? {
+            if profiles.iter().any(|profile| {
+                profile
+                    .addresses
+                    .iter()
+                    .any(|address| address.eq_ignore_ascii_case(&email))
+            }) {
+                continue;
+            }
+            let entry = derived.entry(email.clone()).or_insert(ContactProfile {
+                id: format!("derived:{email}"),
+                display_name: person.display_name.clone(),
+                role: None,
+                company: None,
+                phone: None,
+                location: None,
+                bio: None,
+                notes: None,
+                links: Vec::new(),
+                photo_data: None,
+                favorite: false,
+                addresses: vec![email.clone()],
+                sent_count: 0,
+                received_count: 0,
+                last_interacted_at: person.last_started_at.clone(),
+                birthday: None,
+                keep_in_touch: KeepInTouch::default(),
+                keep_in_touch_due_at: None,
+                time_zone: None,
+            });
+            if entry.display_name.is_none() {
+                entry.display_name = person.display_name;
+            }
+            if let Some(started) = person.last_started_at {
+                if entry
+                    .last_interacted_at
+                    .as_deref()
+                    .is_none_or(|last| started.as_str() > last)
+                {
+                    entry.last_interacted_at = Some(started);
+                }
+            }
+        }
         profiles.extend(derived.into_values().filter(|profile| {
             needle.is_empty()
                 || profile
@@ -455,13 +504,24 @@ impl Database {
                 .into_iter()
                 .filter(|item| item.email.eq_ignore_ascii_case(email) && item.sent_count > 0)
                 .collect::<Vec<_>>();
-            if matching.is_empty() {
+            let meeting = self
+                .meeting_contact_people()?
+                .remove(&email.to_ascii_lowercase());
+            if matching.is_empty() && meeting.is_none() {
                 return Ok(None);
             }
-            let (sent, received, last) = self.contact_interaction_summary(&[email.to_string()])?;
+            let (sent, received, mail_last) =
+                self.contact_interaction_summary(&[email.to_string()])?;
+            let meeting_last = meeting
+                .as_ref()
+                .and_then(|person| person.last_started_at.clone());
+            let last = [mail_last, meeting_last].into_iter().flatten().max();
             return Ok(Some(ContactProfile {
                 id: id.to_string(),
-                display_name: matching.iter().find_map(|item| item.display_name.clone()),
+                display_name: matching
+                    .iter()
+                    .find_map(|item| item.display_name.clone())
+                    .or_else(|| meeting.as_ref().and_then(|p| p.display_name.clone())),
                 role: None,
                 company: None,
                 phone: None,
@@ -992,6 +1052,115 @@ impl Database {
             connection.query_row(&sql,rusqlite::params_from_iter(values),|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).map_err(Into::into)
         })
     }
+
+    /// People on cached events of connected calendar accounts, read at
+    /// query time. Own addresses, declined events, and Google resource or
+    /// group addresses are left out; a malformed cached body is skipped.
+    pub(crate) fn meeting_contact_people(
+        &self,
+    ) -> DbResult<std::collections::BTreeMap<String, MeetingPerson>> {
+        let own = self.meeting_own_addresses()?;
+        let bodies = self.with_read_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT body FROM note_event_cache WHERE EXISTS(SELECT 1 FROM calendar_accounts WHERE email=account AND status='connected')",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })?;
+        let now = Utc::now();
+        let mut people: std::collections::BTreeMap<String, (Option<DateTime<Utc>>, MeetingPerson)> =
+            std::collections::BTreeMap::new();
+        for body in &bodies {
+            let Ok(event) = serde_json::from_str::<ScheduleEvent>(body) else {
+                continue;
+            };
+            if event
+                .response_status
+                .as_deref()
+                .is_some_and(|status| status.eq_ignore_ascii_case("declined"))
+            {
+                continue;
+            }
+            let start = meeting_start(&event.start);
+            let names: HashMap<String, String> = event
+                .attendee_names
+                .iter()
+                .map(|(email, name)| {
+                    (
+                        crate::note_entities::normalize_contact_address(email),
+                        name.clone(),
+                    )
+                })
+                .collect();
+            for raw in &event.attendees {
+                let email = crate::note_entities::normalize_contact_address(raw);
+                if !email.contains('@')
+                    || own.contains(&email)
+                    || is_resource_or_group_address(&email)
+                {
+                    continue;
+                }
+                let name = names
+                    .get(&email)
+                    .map(|name| name.trim())
+                    .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(&email))
+                    .map(str::to_string);
+                let entry = people
+                    .entry(email.clone())
+                    .or_insert((None, MeetingPerson::default()));
+                let newer = match (entry.0, start) {
+                    (None, Some(_)) => true,
+                    (Some(current), Some(incoming)) => incoming > current,
+                    _ => false,
+                };
+                if newer {
+                    entry.0 = start;
+                }
+                if name.is_some() && (newer || entry.1.display_name.is_none()) {
+                    entry.1.display_name = name;
+                }
+                if let Some(started) = start {
+                    if started <= now {
+                        let rendered = started.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                        if entry
+                            .1
+                            .last_started_at
+                            .as_deref()
+                            .is_none_or(|last| rendered.as_str() > last)
+                        {
+                            entry.1.last_started_at = Some(rendered);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(people
+            .into_iter()
+            .map(|(email, (_, person))| (email, person))
+            .collect())
+    }
+}
+
+/// One person known from cached calendar events: the name their calendar
+/// reports (from the most recent meeting that names them) and when their
+/// most recent already-started meeting began, if any.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MeetingPerson {
+    pub(crate) display_name: Option<String>,
+    pub(crate) last_started_at: Option<String>,
+}
+
+fn meeting_start(value: &str) -> Option<DateTime<Utc>> {
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
+        return Some(parsed.with_timezone(&Utc));
+    }
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
+    date.and_hms_opt(0, 0, 0).map(|naive| naive.and_utc())
+}
+
+fn is_resource_or_group_address(email: &str) -> bool {
+    email.ends_with("@resource.calendar.google.com")
+        || email.ends_with("@group.calendar.google.com")
 }
 
 fn clean_contact_text(value: Option<&str>, max: usize) -> DbResult<Option<String>> {

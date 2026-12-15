@@ -1535,3 +1535,380 @@ fn a_contacts_remembered_time_zone_is_saved_cleared_and_kept_across_profile_save
         .set_contact_time_zone("ana@example.com", None, Some("Not/AZone"))
         .is_err());
 }
+
+fn cached_meeting(
+    id: &str,
+    account: &str,
+    start: &str,
+    attendees: &[&str],
+    names: &[(&str, &str)],
+    response_status: Option<&str>,
+) -> crate::models::ScheduleEvent {
+    serde_json::from_value(serde_json::json!({
+        "id": format!("primary:{id}"),
+        "accountId": account,
+        "calendarId": "primary",
+        "title": "Meeting",
+        "start": start,
+        "end": "2020-01-05T16:00:00Z",
+        "allDay": false,
+        "attendees": attendees,
+        "attendeeResponses": {},
+        "attendeeNames": names
+            .iter()
+            .map(|(email, name)| (email.to_string(), name.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        "responseStatus": response_status,
+        "canRespond": false,
+        "canEdit": true,
+    }))
+    .unwrap()
+}
+
+fn cache_meeting(database: &crate::db::Database, event: &crate::models::ScheduleEvent) {
+    database
+        .cache_note_events(&event.account_id, &[], "", "", std::slice::from_ref(event))
+        .unwrap();
+}
+
+#[test]
+fn meeting_attendee_appears_in_contacts_profile_and_suggestions() {
+    let database = database();
+    database.adopt_calendar_account("cal@example.com").unwrap();
+    cache_meeting(
+        &database,
+        &cached_meeting(
+            "one",
+            "cal@example.com",
+            "2020-01-05T15:00:00Z",
+            &["Ana@Example.com"],
+            &[("ana@example.com", "Ana Diaz")],
+            None,
+        ),
+    );
+
+    let profiles = database.list_contact_profiles("ana", 20).unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].id, "derived:ana@example.com");
+    assert_eq!(profiles[0].display_name.as_deref(), Some("Ana Diaz"));
+    assert_eq!(profiles[0].sent_count, 0);
+    assert_eq!(profiles[0].received_count, 0);
+    assert_eq!(
+        profiles[0].last_interacted_at.as_deref(),
+        Some("2020-01-05T15:00:00Z")
+    );
+
+    let profile = database
+        .get_contact_profile("derived:ana@example.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(profile.display_name.as_deref(), Some("Ana Diaz"));
+    assert_eq!(
+        profile.last_interacted_at.as_deref(),
+        Some("2020-01-05T15:00:00Z")
+    );
+
+    for query in ["ana", "Diaz", "example"] {
+        let suggestions = database
+            .list_contact_suggestions("cal@example.com", query, 10)
+            .unwrap();
+        assert_eq!(suggestions.len(), 1, "query {query:?}");
+        assert_eq!(suggestions[0].email, "ana@example.com");
+        assert_eq!(suggestions[0].display_name.as_deref(), Some("Ana Diaz"));
+        assert_eq!(suggestions[0].last_interacted_at, "2020-01-05T15:00:00Z");
+    }
+}
+
+#[test]
+fn future_meeting_attendee_appears_without_a_last_interaction() {
+    let database = database();
+    database.adopt_calendar_account("cal@example.com").unwrap();
+    cache_meeting(
+        &database,
+        &cached_meeting(
+            "future",
+            "cal@example.com",
+            "2099-01-05T15:00:00Z",
+            &["ben@example.com"],
+            &[("ben@example.com", "Ben Future")],
+            None,
+        ),
+    );
+
+    let profile = database
+        .get_contact_profile("derived:ben@example.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(profile.display_name.as_deref(), Some("Ben Future"));
+    assert_eq!(profile.last_interacted_at, None);
+    // Meeting people are device-local, like saved profiles: every
+    // account-scoped view still lists them.
+    let scoped = database
+        .list_contact_profiles_for_account("ben", 20, Some("someone-else@example.com"))
+        .unwrap();
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].id, "derived:ben@example.com");
+    assert_eq!(scoped[0].last_interacted_at, None);
+}
+
+#[test]
+fn own_declined_resource_group_and_disconnected_attendees_are_left_out() {
+    let database = database();
+    database.adopt_calendar_account("cal@example.com").unwrap();
+    database.adopt_calendar_account("off@example.com").unwrap();
+    database
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE calendar_accounts SET status='needs_reauth' WHERE email='off@example.com'",
+            [],
+        )
+        .unwrap();
+    cache_meeting(
+        &database,
+        &cached_meeting(
+            "mixed",
+            "cal@example.com",
+            "2020-01-05T15:00:00Z",
+            &[
+                "cal@example.com",
+                "room@resource.calendar.google.com",
+                "grp@group.calendar.google.com",
+                "ok@example.com",
+            ],
+            &[],
+            None,
+        ),
+    );
+    cache_meeting(
+        &database,
+        &cached_meeting(
+            "declined",
+            "cal@example.com",
+            "2020-01-05T15:00:00Z",
+            &["declined@example.com"],
+            &[],
+            Some("declined"),
+        ),
+    );
+    cache_meeting(
+        &database,
+        &cached_meeting(
+            "off",
+            "off@example.com",
+            "2020-01-05T15:00:00Z",
+            &["offsite@example.com"],
+            &[],
+            None,
+        ),
+    );
+
+    let absent = [
+        "cal@example.com",
+        "room@resource.calendar.google.com",
+        "grp@group.calendar.google.com",
+        "declined@example.com",
+        "offsite@example.com",
+    ];
+    let emails: Vec<String> = database
+        .list_contact_profiles("", 100)
+        .unwrap()
+        .iter()
+        .flat_map(|profile| profile.addresses.clone())
+        .collect();
+    assert!(emails.iter().any(|email| email == "ok@example.com"));
+    for email in absent {
+        assert!(
+            !emails
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(email)),
+            "{email} in {emails:?}"
+        );
+        assert!(
+            database
+                .get_contact_profile(&format!("derived:{email}"))
+                .unwrap()
+                .is_none(),
+            "{email}"
+        );
+    }
+    let suggestions = database
+        .list_contact_suggestions("cal@example.com", "", 100)
+        .unwrap();
+    assert!(suggestions
+        .iter()
+        .any(|suggestion| suggestion.email == "ok@example.com"));
+    for email in absent {
+        assert!(
+            !suggestions
+                .iter()
+                .any(|suggestion| suggestion.email.eq_ignore_ascii_case(email)),
+            "{email} in {suggestions:?}"
+        );
+    }
+}
+
+#[test]
+fn saved_profile_hides_the_meeting_derived_entry() {
+    let database = database();
+    database.adopt_calendar_account("cal@example.com").unwrap();
+    cache_meeting(
+        &database,
+        &cached_meeting(
+            "one",
+            "cal@example.com",
+            "2020-01-05T15:00:00Z",
+            &["ana@example.com"],
+            &[("ana@example.com", "Ana Diaz")],
+            None,
+        ),
+    );
+    let saved = database
+        .save_contact_profile(&SaveContactRequest {
+            birthday: None,
+            keep_in_touch: None,
+            id: None,
+            display_name: Some("Ana Saved".into()),
+            role: None,
+            company: None,
+            phone: None,
+            location: None,
+            bio: None,
+            notes: None,
+            links: vec![],
+            photo_data: None,
+            favorite: false,
+            addresses: vec!["ana@example.com".into()],
+            time_zone: None,
+        })
+        .unwrap();
+
+    let profiles = database.list_contact_profiles("ana", 20).unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].id, saved.id);
+    assert_eq!(profiles[0].display_name.as_deref(), Some("Ana Saved"));
+}
+
+#[test]
+fn suppression_hides_a_meeting_person_from_autocomplete_only() {
+    let database = database();
+    database.adopt_calendar_account("cal@example.com").unwrap();
+    cache_meeting(
+        &database,
+        &cached_meeting(
+            "one",
+            "cal@example.com",
+            "2020-01-05T15:00:00Z",
+            &["ana@example.com"],
+            &[("ana@example.com", "Ana Diaz")],
+            None,
+        ),
+    );
+    database
+        .set_contact_suppressed("ana@example.com", true)
+        .unwrap();
+
+    assert!(database
+        .list_contact_suggestions("cal@example.com", "ana", 10)
+        .unwrap()
+        .is_empty());
+    let profiles = database.list_contact_profiles("ana", 20).unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].id, "derived:ana@example.com");
+}
+
+#[test]
+fn mail_and_meeting_history_merge_into_one_derived_profile() {
+    let database = database();
+    database.adopt_account("you@example.com").unwrap();
+    database.adopt_calendar_account("cal@example.com").unwrap();
+    let mut sent = message(
+        "sent-meeting-person",
+        "sent-meeting-thread",
+        "2026-02-01T12:00:00Z",
+        "body",
+    );
+    sent.from = "you@example.com".into();
+    sent.to = vec!["Ana Mail <ana@example.com>".into()];
+    database.upsert_thread("you@example.com", &[sent]).unwrap();
+    cache_meeting(
+        &database,
+        &cached_meeting(
+            "one",
+            "cal@example.com",
+            "2026-03-05T15:00:00Z",
+            &["ana@example.com"],
+            &[("ana@example.com", "Ana Diaz")],
+            None,
+        ),
+    );
+
+    let profiles = database.list_contact_profiles("ana", 20).unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].id, "derived:ana@example.com");
+    assert_eq!(profiles[0].sent_count, 1);
+    assert_eq!(profiles[0].display_name.as_deref(), Some("Ana Mail"));
+    assert_eq!(
+        profiles[0].last_interacted_at.as_deref(),
+        Some("2026-03-05T15:00:00Z")
+    );
+
+    let profile = database
+        .get_contact_profile("derived:ana@example.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(profile.sent_count, 1);
+    assert_eq!(profile.display_name.as_deref(), Some("Ana Mail"));
+    assert_eq!(
+        profile.last_interacted_at.as_deref(),
+        Some("2026-03-05T15:00:00Z")
+    );
+
+    let suggestions = database
+        .list_contact_suggestions("you@example.com", "ana", 10)
+        .unwrap();
+    assert_eq!(suggestions.len(), 1);
+    assert_eq!(suggestions[0].email, "ana@example.com");
+    assert_eq!(suggestions[0].sent_count, 1);
+    assert_eq!(suggestions[0].display_name.as_deref(), Some("Ana Mail"));
+    assert_eq!(suggestions[0].last_interacted_at, "2026-03-05T15:00:00Z");
+}
+
+#[test]
+fn cached_event_json_without_attendee_names_still_yields_its_attendees() {
+    let database = database();
+    database.adopt_calendar_account("cal@example.com").unwrap();
+    let body = serde_json::json!({
+        "id": "primary:old",
+        "accountId": "cal@example.com",
+        "calendarId": "primary",
+        "title": "Old meeting",
+        "start": "2020-01-05T15:00:00Z",
+        "end": "2020-01-05T16:00:00Z",
+        "allDay": false,
+        "attendees": ["old@example.com"],
+        "attendeeResponses": {},
+        "responseStatus": null,
+        "canRespond": false,
+        "canEdit": true
+    })
+    .to_string();
+    database
+        .connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO note_event_cache VALUES ('cal@example.com','primary','primary:old','2020-01-05T15:00:00Z','2020-01-05T16:00:00Z',?1)",
+            [&body],
+        )
+        .unwrap();
+
+    let profile = database
+        .get_contact_profile("derived:old@example.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(profile.display_name, None);
+    assert_eq!(
+        profile.last_interacted_at.as_deref(),
+        Some("2020-01-05T15:00:00Z")
+    );
+}
