@@ -969,6 +969,7 @@ export function App() {
       });
     }}
     onOpenAiSettings={() => openSettingsAt("ai")}
+    onAddMailAccount={() => openSettingsAt("accounts")}
     onOpenFollowUp={async (request) => {
       if (returnNoteId) await prepareNoteMutation(returnNoteId);
       const handoff = await correspondence.openDraftHandoff(request);

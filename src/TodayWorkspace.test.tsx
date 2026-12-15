@@ -1570,6 +1570,21 @@ describe("TodayWorkspace", () => {
       expect(ops).toHaveAccessibleDescription(/Has notes · 2 open commitments/);
     });
 
+    it("leaves mail out of meeting rows when there is no mail account, instead of asking to choose accounts", async () => {
+      vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [event("next", 20, { title: "Design sync" })], errors: [] });
+      vi.spyOn(mailClient, "meetingReadiness").mockImplementation(async (references) => references.map((reference) => ({
+        reference, eventAvailable: true, hasOccurrenceNote: false, priorOccurrencesWithNotes: 0, seriesNotes: 0, openCommitments: 0,
+        candidateCommitments: 0, latestCorrespondenceAt: null, scopeRequired: true, followThrough: "notReviewed", unavailableSections: [], error: null })));
+      renderToday({ calendarConnected: true, accountId: null, mailAccounts: [], mailAccountCount: 0 });
+      const day = within(await screen.findByRole("group", { name: "Day view" }));
+      const sync = await day.findByRole("button", { name: /^Design sync/ });
+      await waitFor(() => expect(sync).toHaveAccessibleDescription("No notes yet"));
+      expect(sync).not.toHaveAccessibleDescription(/Choose mail accounts/);
+      const agenda = within(screen.getByRole("region", { name: "Today's agenda" }));
+      expect(await agenda.findByText(/No notes yet/)).toBeInTheDocument();
+      expect(agenda.queryByText(/Choose mail accounts/)).not.toBeInTheDocument();
+    });
+
     it("opens on the working day and sizes the grid to fit without shading time outside it", async () => {
       vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
       renderToday({ calendarConnected: true, workingHours });
