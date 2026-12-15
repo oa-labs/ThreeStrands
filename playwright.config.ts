@@ -51,6 +51,12 @@ export default defineConfig({
       use: { browserName: "webkit" },
     },
     {
+      // Sticky header and footer inside a scrolling dialog, as Tauri's macOS web view lays them out.
+      name: "webkit-calendar-event-dialog",
+      testMatch: "calendar-event-dialog.spec.ts",
+      use: { browserName: "webkit" },
+    },
+    {
       name: "chromium",
       use: { browserName: "chromium" },
     },

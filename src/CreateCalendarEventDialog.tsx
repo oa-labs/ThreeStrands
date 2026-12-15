@@ -255,7 +255,10 @@ export function EditCalendarEventDialog({
   const zoneHintId = useId();
   const guestsId = useId();
   const zones = useMemo(() => timeZoneChoices(timeZone), [timeZone]);
-  const [guestsExpanded, setGuestsExpanded] = useState(() => (event.attendees?.length ?? 0) <= 3);
+  // A short guest list is shown in full; only a long one starts collapsed
+  // behind a disclosure, so there is never a toggle with nothing to hide.
+  const [guestsCollapsible] = useState(() => (event.attendees?.length ?? 0) > 3);
+  const [guestsExpanded, setGuestsExpanded] = useState(() => !guestsCollapsible);
   const [title, setTitle] = useState(event.title);
   const [allDay, setAllDay] = useState(event.allDay);
   const [range, setRange] = useState(() => {
@@ -428,16 +431,20 @@ export function EditCalendarEventDialog({
           /> : null}
           <EventLocationField value={location} disabled={saving} onChange={setLocation} />
           <div className="calendar-event-guests">
-            <button type="button" className="btn btn-sm calendar-event-guests-toggle" aria-expanded={guestsExpanded} aria-controls={guestsId} disabled={guestsExpanded && !!pendingInvitee.trim()} onClick={() => setGuestsExpanded((previous) => !previous)}>Guests · {invitees.length} · {guestsExpanded ? "Hide" : "Edit"}</button>
-            {!guestsExpanded ? <p className="calendar-event-guest-preview">{invitees.slice(0, 2).join(", ")}{invitees.length > 2 ? ` and ${invitees.length - 2} more` : ""}</p> : null}
-            <div id={guestsId} hidden={!guestsExpanded}>
+            {guestsCollapsible ? <>
+              <button type="button" className="btn btn-sm calendar-event-guests-toggle" aria-expanded={guestsExpanded} aria-controls={guestsId} disabled={guestsExpanded && !!pendingInvitee.trim()} onClick={() => setGuestsExpanded((previous) => !previous)}>
+                Guests ({invitees.length})<span className="calendar-event-guests-chevron" aria-hidden="true" />
+              </button>
+              {!guestsExpanded ? <p className="calendar-event-guest-preview">{invitees.slice(0, 2).join(", ")}{invitees.length > 2 ? ` and ${invitees.length - 2} more` : ""}</p> : null}
+            </> : null}
+            <div id={guestsId} className={guestsCollapsible ? "calendar-event-guests-list" : undefined} hidden={!guestsExpanded}>
               <EmailBadgeField label="Invite People" values={invitees} calendarAccount={event.accountId} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
             </div>
           </div>
           <label>Description<textarea value={description} onChange={(change) => setDescription(change.target.value)} rows={5} maxLength={32768} placeholder="Add meeting details" /></label>
           {error ? <p className="form-error" role="alert">{error}</p> : null}
           <div className="modal-form-actions calendar-event-save-actions">
-            <p className="modal-form-context">Guests are notified of changes.</p>
+            {invitees.length ? <p className="modal-form-context">Guests are notified of changes.</p> : null}
             <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
             <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? "Saving…" : "Save changes"}</button>
           </div>

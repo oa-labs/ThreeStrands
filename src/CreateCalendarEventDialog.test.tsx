@@ -76,14 +76,39 @@ describe("EditCalendarEventDialog", () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={{ ...event, attendees }} onClose={vi.fn()} onSaved={vi.fn()} />);
     expect(screen.queryByRole("textbox", { name: "Invite People" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Guests · 4 · Edit" }));
+    const toggle = screen.getByRole("button", { name: "Guests (4)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("textbox", { name: "Invite People" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Remove four@example.com" }));
-    fireEvent.click(screen.getByRole("button", { name: "Guests · 3 · Hide" }));
-    fireEvent.click(screen.getByRole("button", { name: "Guests · 3 · Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Guests (3)" }));
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
     expect(screen.queryByRole("button", { name: "Remove four@example.com" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Guests · 3 · Hide" }));
+    fireEvent.click(toggle);
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ attendees: attendees.slice(0, 3) })));
+  });
+
+  it("shows a short guest list without a disclosure", () => {
+    render(<EditCalendarEventDialog event={{ ...event, attendees: ["one@example.com", "two@example.com"] }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /^Guests/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Invite People" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Remove two@example.com" })).toBeVisible();
+  });
+
+  it("says guests are notified only when the event has guests", () => {
+    vi.spyOn(mailClient, "listInviteeSuggestions").mockResolvedValue([]);
+    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /^Guests/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Guests are notified of changes.")).not.toBeInTheDocument();
+    const input = screen.getByRole("textbox", { name: "Invite People" });
+    fireEvent.change(input, { target: { value: "jane@example.com" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("Guests are notified of changes.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Remove jane@example.com" }));
+    expect(screen.queryByText("Guests are notified of changes.")).not.toBeInTheDocument();
   });
 
   it("saves every guest when the list stays collapsed", async () => {

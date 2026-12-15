@@ -2662,6 +2662,9 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .task-editor-modal { overflow-y: auto; }
 .task-editor-modal { width: min(var(--dialog-w-lg), calc(100vw - var(--dialog-edge))); }
 .calendar-event-modal { width: min(var(--dialog-w-lg), calc(100vw - var(--dialog-edge))); overflow-y: auto; }
+/* Title, Cancel and Save stay in view while the fields scroll between them. */
+.calendar-event-modal > header { position: sticky; top: 0; z-index: var(--z-local-front); background: var(--raised); }
+.calendar-event-modal .modal-form-actions { position: sticky; bottom: 0; z-index: var(--z-local-front); margin: 0 calc(var(--dialog-inset) * -1) calc(var(--space-4) * -1); padding: var(--space-3) var(--dialog-inset); border-top: 1px solid var(--border); background: var(--raised); }
 .calendar-event-date-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2-5); }
 .calendar-event-date-row > .calendar-event-time-fields { flex: 1 1 30rem; min-width: 0; }
 .modal-form .calendar-event-all-day-field { display: flex; min-height: var(--control-h); flex: 0 0 auto; white-space: nowrap; align-items: center; gap: var(--space-2); width: fit-content; color: var(--text); font-size: var(--text-body); }
@@ -5031,7 +5034,11 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .calendar-event-zone-row > span { padding-bottom: var(--space-2); }
 .calendar-event-scope { margin: 0; color: var(--secondary); font-size: var(--text-meta); line-height: var(--leading-normal); }
 .calendar-event-guests { display: grid; gap: var(--space-2); min-width: 0; }
-.calendar-event-guests-toggle { justify-self: start; }
+.calendar-event-guests-toggle { justify-self: start; display: inline-flex; align-items: center; gap: var(--space-1-5); }
+.calendar-event-guests-chevron { width: 0.4em; height: 0.4em; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-0.1em) rotate(45deg); }
+.calendar-event-guests-toggle[aria-expanded="false"] .calendar-event-guests-chevron { transform: rotate(-45deg); }
+/* The disclosure button names the list; keep the field's label for assistive tech only. */
+.calendar-event-guests-list .contact-multi-value-field > span:first-child { position: absolute; width: 1px; height: 1px; margin: calc(var(--space-0-5) * -1); overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .calendar-event-guest-preview { margin: 0; color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
 .calendar-event-guests .contact-multi-value-box { max-height: 14rem; overflow-y: auto; }
 .calendar-event-save-actions { flex-wrap: wrap; align-items: center; }
