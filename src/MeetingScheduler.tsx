@@ -41,16 +41,6 @@ export function uncheckedNote(unchecked: string[], subject: "this time" | "these
   return `Couldn’t check ${names}, so ${subject} may conflict with ${unchecked.length === 1 ? "it" : "them"}.`;
 }
 
-/** A familiar name for the zone, such as "Eastern Time", which stays right across daylight saving changes. */
-export function zoneName(timeZone: string): string {
-  try {
-    const parts = new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" }).formatToParts(new Date());
-    return parts.find((part) => part.type === "timeZoneName")?.value ?? timeZone;
-  } catch {
-    return timeZone;
-  }
-}
-
 function formatSlot(slot: ScheduleSlot, timeZone: string): string {
   const start = new Date(slot.start);
   const end = new Date(slot.end);

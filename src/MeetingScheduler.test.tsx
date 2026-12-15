@@ -5,7 +5,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AvailabilityProfileChoiceContext } from "./AvailabilityProfileChoice";
 import { availabilityWithProfile, meetingAvailabilityProfileId } from "./settings";
-import { MeetingScheduler, uncheckedNote, zoneName } from "./MeetingScheduler";
+import { MeetingScheduler, uncheckedNote } from "./MeetingScheduler";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
 import type { AvailabilityCandidate, AvailabilityPreferences, OfferedTimeHold } from "./domain";
@@ -296,12 +296,6 @@ describe("MeetingScheduler", () => {
 
   it("describes unchecked calendars even when their names are unknown", () => {
     expect(uncheckedNote([], "these times")).toBe("Some calendars couldn’t be checked, so these times may conflict with them.");
-  });
-
-  it("names time zones the way people say them, keeping the zone ID when it has no name", () => {
-    expect(zoneName("America/New_York")).toBe("Eastern Time");
-    expect(zoneName("Europe/Berlin")).toBe("Central European Time");
-    expect(zoneName("Not/AZone")).toBe("Not/AZone");
   });
 
   it("keeps a failed check retryable", async () => {
