@@ -844,6 +844,32 @@ impl From<crate::models::SenderRule> for TransferBlockedSender {
     }
 }
 
+/// A calendar account in the export: its address, provider, order, and
+/// chosen calendars, never its tokens or OAuth client choice (the user
+/// picks the client when reconnecting, as with mail accounts). Added under
+/// format version 5. An export without calendar accounts leaves the field
+/// out, so it still imports into earlier builds.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TransferCalendarAccount {
+    pub email: String,
+    #[serde(default = "default_calendar_provider")]
+    pub provider: String,
+    pub sort_order: i64,
+    /// Selected calendar ids. Absent when the account never chose calendars
+    /// on the exporting device; an import writes selections only for a new
+    /// or uninitialized destination row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_ids: Option<Vec<String>>,
+    /// Availability calendar ids. Absent when the account never chose any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability_calendar_ids: Option<Vec<String>>,
+}
+
+fn default_calendar_provider() -> String {
+    "google".to_string()
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TransferPayload {
@@ -871,6 +897,12 @@ struct TransferPayload {
     /// later. An export without it keeps this device's blocked senders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocked_senders: Option<Vec<TransferBlockedSender>>,
+    /// Calendar accounts. Added under format version 5. Earlier exports
+    /// have none, and importing one keeps this device's calendar accounts.
+    /// Left out when empty so an export without them still imports into
+    /// earlier builds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    calendar_accounts: Vec<TransferCalendarAccount>,
     /// Earlier exports preserve the destination signature library and defaults.
     #[serde(default)]
     signatures: Option<crate::signatures::SignatureLibrary>,
@@ -1138,6 +1170,35 @@ impl TransferPayload {
                 return Err("The transfer contains an invalid blocked sender".to_string());
             }
         }
+        let mut calendar_emails = HashSet::new();
+        for account in &self.calendar_accounts {
+            validate_required_text(
+                "calendar account email",
+                &account.email,
+                MAX_CALENDAR_ACCOUNT_LENGTH,
+            )?;
+            // `google` is the only calendar provider this build stores, so
+            // anything else is refused like an unknown mail provider.
+            if account.email.trim() != account.email
+                || !account.email.contains('@')
+                || !calendar_emails.insert(account.email.to_ascii_lowercase())
+                || account.provider != "google"
+            {
+                return Err("The transfer contains an invalid calendar account".to_string());
+            }
+            for ids in [&account.calendar_ids, &account.availability_calendar_ids]
+                .into_iter()
+                .flatten()
+            {
+                let mut seen = HashSet::new();
+                for calendar_id in ids {
+                    validate_required_text("calendar id", calendar_id, MAX_CALENDAR_ID_LENGTH)?;
+                    if !seen.insert(calendar_id) {
+                        return Err("The transfer contains a duplicate calendar id".to_string());
+                    }
+                }
+            }
+        }
         let groups = self.contact_groups.as_deref().unwrap_or_default();
         if groups.len() > crate::db::contact_groups::MAX_CONTACT_GROUPS {
             return Err("The transfer contains too many contact groups".into());
@@ -1188,6 +1249,7 @@ pub struct ImportResult {
     pub contact_count: usize,
     pub contact_group_count: usize,
     pub sender_rule_count: usize,
+    pub calendar_account_count: usize,
 }
 
 /// Builds the transfer payload from the database — every field the encrypted
@@ -1255,6 +1317,23 @@ fn build_export_payload(
         .into_iter()
         .map(TransferBlockedSender::from)
         .collect();
+    // Calendar accounts carry their chosen calendars but never the OAuth
+    // client binding or any credential: those stay on this device, and an
+    // imported account waits for reconnect like a mail account does.
+    let calendar_accounts = database
+        .list_calendar_accounts()?
+        .into_iter()
+        .map(|account| {
+            Ok::<_, String>(TransferCalendarAccount {
+                calendar_ids: database.calendar_selection(&account.email)?,
+                availability_calendar_ids: database
+                    .availability_calendar_selection(&account.email)?,
+                email: account.email,
+                provider: account.provider,
+                sort_order: account.sort_order,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(TransferPayload {
         version: VERSION,
         exported_at: Utc::now().to_rfc3339(),
@@ -1267,6 +1346,7 @@ fn build_export_payload(
         contact_groups: Some(contact_groups),
         sender_rules: Some(sender_rules),
         blocked_senders: (!blocked_senders.is_empty()).then_some(blocked_senders),
+        calendar_accounts,
         signatures: Some(database.signature_library()?),
     })
 }
@@ -1421,6 +1501,7 @@ fn apply_import_choosing(
         payload.contact_groups.as_deref(),
         payload.sender_rules.as_deref(),
         payload.blocked_senders.as_deref(),
+        &payload.calendar_accounts,
         payload.retention_days,
         payload.signatures.as_ref(),
     )?;
@@ -1432,6 +1513,7 @@ fn apply_import_choosing(
         contact_count: payload.contacts.len(),
         contact_group_count: payload.contact_groups.as_ref().map_or(0, Vec::len),
         sender_rule_count: payload.sender_rules.as_ref().map_or(0, Vec::len),
+        calendar_account_count: payload.calendar_accounts.len(),
     })
 }
 
@@ -1790,6 +1872,7 @@ mod tests {
             contact_groups: None,
             sender_rules: None,
             blocked_senders: None,
+            calendar_accounts: Vec::new(),
         }
     }
 
@@ -2423,6 +2506,7 @@ mod tests {
     /// - `v5-0.181`: last export before availability profiles (0.182.0).
     /// - `v5-0.211`: last export before blocked senders (0.211.0).
     /// - `v5-0.214`: last export before minimum meeting notice (0.214.2).
+    /// - `v5-0.215`: last export before calendar accounts (0.215.0).
     /// - `v5-current`: what this build exports. The only fixture with a
     ///   regenerate helper (`regenerate_current_settings_transfer_fixture`).
     ///
@@ -2469,6 +2553,8 @@ mod tests {
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.211.dispatch-settings");
         pub(super) const V5_0_214: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.214.dispatch-settings");
+        pub(super) const V5_0_215: &[u8] =
+            include_bytes!("../tests/fixtures/settings-transfer/v5-0.215.dispatch-settings");
         pub(super) const V5_0_132: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.132.dispatch-settings");
         pub(super) const V5_CURRENT: &[u8] =
@@ -3248,6 +3334,28 @@ mod tests {
                 created_at: "2026-09-28T08:00:00+00:00".to_string(),
                 last_matched_at: Some("2026-10-02T08:00:00Z".to_string()),
             }]),
+            calendar_accounts: vec![
+                TransferCalendarAccount {
+                    email: "current@example.com".to_string(),
+                    provider: "google".to_string(),
+                    sort_order: 0,
+                    calendar_ids: Some(vec![
+                        "current@example.com".to_string(),
+                        "team@group.calendar.google.com".to_string(),
+                    ]),
+                    availability_calendar_ids: Some(vec!["current@example.com".to_string()]),
+                },
+                // Never chose calendars on the exporting device: the ids
+                // stay absent so an import leaves the destination's own
+                // (un)initialized state alone.
+                TransferCalendarAccount {
+                    email: "side@example.com".to_string(),
+                    provider: "google".to_string(),
+                    sort_order: 1,
+                    calendar_ids: None,
+                    availability_calendar_ids: None,
+                },
+            ],
         }
     }
 
@@ -3437,6 +3545,46 @@ mod tests {
             (3, 1, 1, 1)
         );
         assert_eq!(result.contact_group_count, 1);
+        assert_eq!(result.calendar_account_count, 2);
+        let calendar_accounts = database.list_calendar_accounts().unwrap();
+        assert_eq!(
+            calendar_accounts
+                .iter()
+                .map(|account| (
+                    account.email.as_str(),
+                    account.status.as_str(),
+                    account.sort_order
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("current@example.com", "needs_reauth", 0),
+                ("side@example.com", "needs_reauth", 1),
+            ]
+        );
+        assert_eq!(
+            database.calendar_selection("current@example.com").unwrap(),
+            Some(vec![
+                "current@example.com".to_string(),
+                "team@group.calendar.google.com".to_string(),
+            ])
+        );
+        assert_eq!(
+            database
+                .availability_calendar_selection("current@example.com")
+                .unwrap(),
+            Some(vec!["current@example.com".to_string()])
+        );
+        // The second account never chose calendars, so nothing is written.
+        assert_eq!(
+            database.calendar_selection("side@example.com").unwrap(),
+            None
+        );
+        assert_eq!(
+            database
+                .availability_calendar_selection("side@example.com")
+                .unwrap(),
+            None
+        );
         let groups = database.list_contact_groups().unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].id, "group-current");
@@ -4572,6 +4720,282 @@ mod tests {
                 .any(|rule| rule.action == "mute" && rule.match_value == "news@launch.example"),
             "the file's mutes replace the local ones without touching blocks"
         );
+    }
+
+    #[test]
+    fn frozen_v5_0_215_export_imports_without_calendar_accounts_and_keeps_local_ones() {
+        assert_eq!(envelope_version(fixtures::V5_0_215), VERSION);
+        let database = Database::open_memory();
+        database
+            .adopt_calendar_account("local-cal@example.com")
+            .unwrap();
+        database
+            .set_calendar_selection("local-cal@example.com", &["local-primary".into()])
+            .unwrap();
+        database
+            .set_availability_calendar_selection("local-cal@example.com", &["local-primary".into()])
+            .unwrap();
+        let payload = decrypt(fixtures::V5_0_215, fixtures::PASSWORD).unwrap();
+        assert!(payload.calendar_accounts.is_empty());
+        let result = apply_import(&database, payload).unwrap();
+        assert_eq!(result.calendar_account_count, 0);
+        let accounts = database.list_calendar_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].email, "local-cal@example.com");
+        assert_eq!(accounts[0].status, "connected");
+        assert_eq!(
+            database
+                .calendar_selection("local-cal@example.com")
+                .unwrap(),
+            Some(vec!["local-primary".to_string()])
+        );
+        assert_eq!(
+            database
+                .availability_calendar_selection("local-cal@example.com")
+                .unwrap(),
+            Some(vec!["local-primary".to_string()])
+        );
+    }
+
+    #[test]
+    fn calendar_accounts_import_as_needs_reauth_and_never_downgrade_connected() {
+        let database = Database::open_memory();
+        apply_import(&database, current_fixture_payload()).unwrap();
+        let imported = database
+            .get_calendar_account("current@example.com")
+            .unwrap()
+            .unwrap();
+        assert_eq!(imported.status, "needs_reauth");
+
+        // Reconnecting here, then importing the same file again, leaves the
+        // connection and this device's choices alone.
+        database
+            .adopt_calendar_account("current@example.com")
+            .unwrap();
+        database
+            .set_calendar_selection("current@example.com", &["mine".into()])
+            .unwrap();
+        database
+            .set_availability_calendar_selection("current@example.com", &["mine-avail".into()])
+            .unwrap();
+        apply_import(&database, current_fixture_payload()).unwrap();
+        let kept = database
+            .get_calendar_account("current@example.com")
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.status, "connected");
+        assert_eq!(
+            database.calendar_selection("current@example.com").unwrap(),
+            Some(vec!["mine".to_string()])
+        );
+        assert_eq!(
+            database
+                .availability_calendar_selection("current@example.com")
+                .unwrap(),
+            Some(vec!["mine-avail".to_string()])
+        );
+
+        // Matching ignores case: the stored spelling stays the one row.
+        let database = Database::open_memory();
+        database.adopt_calendar_account("Cal@Example.com").unwrap();
+        let mut payload = current_fixture_payload();
+        payload.calendar_accounts = vec![TransferCalendarAccount {
+            email: "cal@example.com".to_string(),
+            provider: "google".to_string(),
+            sort_order: 0,
+            calendar_ids: Some(vec!["imported".to_string()]),
+            availability_calendar_ids: None,
+        }];
+        apply_import(&database, payload).unwrap();
+        let accounts = database.list_calendar_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].email, "Cal@Example.com");
+        assert_eq!(accounts[0].status, "connected");
+        assert_eq!(
+            database.calendar_selection("Cal@Example.com").unwrap(),
+            Some(vec!["imported".to_string()])
+        );
+    }
+
+    #[test]
+    fn calendar_selections_import_only_into_new_or_uninitialized_rows() {
+        let payload_with = |calendar_ids: Option<Vec<String>>,
+                            availability: Option<Vec<String>>| {
+            let mut payload = current_fixture_payload();
+            payload.calendar_accounts = vec![TransferCalendarAccount {
+                email: "cal@example.com".to_string(),
+                provider: "google".to_string(),
+                sort_order: 0,
+                calendar_ids,
+                availability_calendar_ids: availability,
+            }];
+            payload
+        };
+        // An uninitialized destination row takes the imported choices.
+        let database = Database::open_memory();
+        database.adopt_calendar_account("cal@example.com").unwrap();
+        apply_import(
+            &database,
+            payload_with(
+                Some(vec!["imported".to_string()]),
+                Some(vec!["imported-avail".to_string()]),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            database.calendar_selection("cal@example.com").unwrap(),
+            Some(vec!["imported".to_string()])
+        );
+        assert_eq!(
+            database
+                .availability_calendar_selection("cal@example.com")
+                .unwrap(),
+            Some(vec!["imported-avail".to_string()])
+        );
+
+        // An already-initialized row keeps its own choices, even an
+        // explicit empty selection.
+        let database = Database::open_memory();
+        database.adopt_calendar_account("cal@example.com").unwrap();
+        database
+            .set_calendar_selection("cal@example.com", &[])
+            .unwrap();
+        apply_import(
+            &database,
+            payload_with(
+                Some(vec!["imported".to_string()]),
+                Some(vec!["imported-avail".to_string()]),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            database.calendar_selection("cal@example.com").unwrap(),
+            Some(vec![])
+        );
+        assert_eq!(
+            database
+                .availability_calendar_selection("cal@example.com")
+                .unwrap(),
+            None
+        );
+
+        // Absent ids in the file write nothing.
+        let database = Database::open_memory();
+        database.adopt_calendar_account("cal@example.com").unwrap();
+        apply_import(&database, payload_with(None, None)).unwrap();
+        assert_eq!(
+            database.calendar_selection("cal@example.com").unwrap(),
+            None
+        );
+        assert_eq!(
+            database
+                .availability_calendar_selection("cal@example.com")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn calendar_accounts_round_trip_through_export_and_import() {
+        let source = Database::open_memory();
+        source.adopt_calendar_account("cal@example.com").unwrap();
+        source
+            .set_calendar_selection("cal@example.com", &["b".into(), "a".into()])
+            .unwrap();
+        source
+            .set_availability_calendar_selection("cal@example.com", &["a".into()])
+            .unwrap();
+        source.adopt_calendar_account("bare@example.com").unwrap();
+        let payload = build_export_payload(&source, current_fixture_payload().preferences).unwrap();
+        assert_eq!(payload.calendar_accounts.len(), 2);
+        let serialized = serde_json::to_value(&payload).unwrap();
+        let entries = serialized["calendarAccounts"].to_string();
+        assert!(
+            !entries.contains("oauth"),
+            "no OAuth client or credential may be exported: {entries}"
+        );
+        assert!(
+            serialized["calendarAccounts"][1]
+                .get("calendarIds")
+                .is_none(),
+            "an uninitialized account exports no selection: {entries}"
+        );
+
+        let destination = Database::open_memory();
+        let result =
+            apply_import(&destination, serde_json::from_value(serialized).unwrap()).unwrap();
+        assert_eq!(result.calendar_account_count, 2);
+        let cal = destination
+            .get_calendar_account("cal@example.com")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cal.status, "needs_reauth");
+        assert_eq!(cal.provider, "google");
+        assert_eq!(
+            destination.calendar_selection("cal@example.com").unwrap(),
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(
+            destination
+                .availability_calendar_selection("cal@example.com")
+                .unwrap(),
+            Some(vec!["a".to_string()])
+        );
+        assert_eq!(
+            destination.calendar_selection("bare@example.com").unwrap(),
+            None
+        );
+        assert_eq!(
+            destination
+                .availability_calendar_selection("bare@example.com")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn an_export_with_no_calendar_accounts_leaves_the_field_out_for_earlier_versions() {
+        let database = Database::open_memory();
+        database.adopt_account("current@example.com").unwrap();
+        let payload =
+            build_export_payload(&database, current_fixture_payload().preferences).unwrap();
+        assert!(payload.calendar_accounts.is_empty());
+        assert!(serde_json::to_value(&payload)
+            .unwrap()
+            .get("calendarAccounts")
+            .is_none());
+    }
+
+    #[test]
+    fn transfer_rejects_invalid_calendar_accounts() {
+        let mutations: [fn(&mut TransferPayload); 10] = [
+            |p| p.calendar_accounts[0].email = String::new(),
+            |p| p.calendar_accounts[0].email = "no-at-sign".into(),
+            |p| p.calendar_accounts[0].email = " padded@example.com".into(),
+            |p| p.calendar_accounts[0].email = format!("{}@example.com", "a".repeat(320)),
+            |p| p.calendar_accounts[1].email = "CURRENT@example.com".into(),
+            |p| p.calendar_accounts[0].provider = "exchange".into(),
+            |p| p.calendar_accounts[0].provider = String::new(),
+            |p| p.calendar_accounts[0].calendar_ids = Some(vec!["dup".into(), "dup".into()]),
+            |p| p.calendar_accounts[0].availability_calendar_ids = Some(vec![String::new()]),
+            |p| {
+                p.calendar_accounts[0].calendar_ids =
+                    Some(vec!["x".repeat(MAX_CALENDAR_ID_LENGTH + 1)])
+            },
+        ];
+        for (index, mutate) in mutations.iter().enumerate() {
+            let mut payload = current_fixture_payload();
+            mutate(&mut payload);
+            assert!(
+                payload.validate().is_err(),
+                "mutation {index} should be rejected"
+            );
+        }
+        // The OAuth client choice is device-local setup, never part of the
+        // format: a file carrying it is refused outright.
+        let mut unknown = serde_json::to_value(current_fixture_payload()).unwrap();
+        unknown["calendarAccounts"][0]["oauthClientId"] = serde_json::json!("client-1");
+        assert!(serde_json::from_value::<TransferPayload>(unknown).is_err());
     }
 
     #[test]

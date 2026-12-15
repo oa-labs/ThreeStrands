@@ -90,6 +90,7 @@ describe("settings import navigation", () => {
       contactCount: 0,
       contactGroupCount: 0,
       senderRuleCount: 0,
+      calendarAccountCount: 0,
     });
 
     render(<App />);

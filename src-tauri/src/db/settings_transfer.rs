@@ -30,6 +30,7 @@ impl Database {
         contact_groups: Option<&[TransferContactGroup]>,
         sender_rules: Option<&[TransferSenderRule]>,
         blocked_senders: Option<&[TransferBlockedSender]>,
+        calendar_accounts: &[crate::transfer::TransferCalendarAccount],
         retention_days: Option<i64>,
         signatures: Option<&crate::signatures::SignatureLibrary>,
     ) -> DbResult<()> {
@@ -68,6 +69,18 @@ impl Database {
                         &account.imap_label_bindings,
                     )?;
                 }
+            }
+
+            // Calendar accounts merge by address like mail accounts: a new
+            // one waits here for reconnect, an existing one keeps its
+            // connection. An export with none (from before calendar
+            // accounts) changes nothing here.
+            for account in calendar_accounts {
+                super::calendar_accounts::upsert_imported_calendar_account(
+                    transaction,
+                    account,
+                    &connected_at,
+                )?;
             }
 
             split_inboxes::delete_all_split_inboxes(transaction)?;

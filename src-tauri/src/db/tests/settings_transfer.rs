@@ -57,6 +57,7 @@ fn import_transfer_preserves_local_credentials_and_marks_new_accounts_for_connec
             None,
             None,
             None,
+            &[],
             Some(90),
             None,
         )
@@ -121,6 +122,7 @@ fn importing_retention_replaces_a_new_installations_default_including_forever() 
                 None,
                 None,
                 None,
+                &[],
                 choice,
                 None,
             )
@@ -169,6 +171,7 @@ fn import_sets_up_only_the_chosen_accounts_and_never_disconnects_one() {
             None,
             None,
             None,
+            &[],
             None,
             None,
         )
@@ -226,6 +229,12 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
         database
             .create_contact_group("Original group", &[], &["old@example.com".into()])
             .unwrap();
+        database
+            .adopt_calendar_account("local-cal@example.com")
+            .unwrap();
+        database
+            .set_calendar_selection("local-cal@example.com", &["local-cal@example.com".into()])
+            .unwrap();
         database.set_retention_days(Some(30)).unwrap();
 
         let source = Database::open_memory();
@@ -270,6 +279,13 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
             .into_iter()
             .map(Into::into)
             .collect();
+        let calendar_accounts = vec![crate::transfer::TransferCalendarAccount {
+            email: "imported-cal@example.com".to_string(),
+            provider: "google".to_string(),
+            sort_order: 0,
+            calendar_ids: Some(vec!["imported-cal@example.com".to_string()]),
+            availability_calendar_ids: None,
+        }];
         assert_eq!(contacts.len(), 1);
         assert_eq!(groups.len(), 1);
 
@@ -281,6 +297,8 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
             "contact_addresses",
             "contact_groups",
             "contact_group_members",
+            "calendar_accounts",
+            "calendar_selections",
             "compose_settings",
         ];
         let before: Vec<_> = tables
@@ -311,6 +329,7 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
                 Some(&groups),
                 None,
                 None,
+                &calendar_accounts,
                 retention,
                 None,
             )
@@ -357,6 +376,23 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
                 .unwrap()
                 .status,
             "needs_reauth"
+        );
+        let imported_cal = database
+            .get_calendar_account("imported-cal@example.com")
+            .unwrap()
+            .unwrap();
+        assert_eq!(imported_cal.status, "needs_reauth");
+        assert_eq!(
+            database
+                .calendar_selection("imported-cal@example.com")
+                .unwrap(),
+            Some(vec!["imported-cal@example.com".to_string()])
+        );
+        assert_eq!(
+            database
+                .calendar_selection("local-cal@example.com")
+                .unwrap(),
+            Some(vec!["local-cal@example.com".to_string()])
         );
     }
 }

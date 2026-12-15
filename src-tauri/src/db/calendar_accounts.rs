@@ -265,6 +265,95 @@ impl Database {
     }
 }
 
+/// Settings import: adds a calendar account from the file as
+/// `needs_reauth`, or updates one already here, which keeps its status,
+/// connection, and OAuth client binding. The row is matched without regard
+/// to case, as the account's other device-local state is keyed by its
+/// stored spelling. Selected and availability calendars are written only
+/// for a new row or one that never chose calendars here, so an import
+/// never overrides this device's choices.
+pub(super) fn upsert_imported_calendar_account(
+    connection: &rusqlite::Connection,
+    account: &crate::transfer::TransferCalendarAccount,
+    connected_at: &str,
+) -> DbResult<()> {
+    let existing: Option<(String, bool)> = connection
+        .query_row(
+            "SELECT email, selection_initialized FROM calendar_accounts
+             WHERE lower(email) = lower(?1)",
+            [&account.email],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let availability = account
+        .availability_calendar_ids
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| DatabaseError::invalid("Invalid availability calendar selection"))?;
+    match existing {
+        None => {
+            connection.execute(
+                "INSERT INTO calendar_accounts(
+                     email, connected_at, status, sort_order, provider,
+                     selection_initialized, availability_calendar_ids
+                 ) VALUES (?1, ?2, 'needs_reauth', ?3, ?4, ?5, ?6)",
+                params![
+                    account.email,
+                    connected_at,
+                    account.sort_order,
+                    account.provider,
+                    account.calendar_ids.is_some(),
+                    availability,
+                ],
+            )?;
+            if let Some(ids) = &account.calendar_ids {
+                for calendar_id in ids {
+                    connection.execute(
+                        "INSERT INTO calendar_selections(account_id, calendar_id)
+                         VALUES (?1, ?2)",
+                        params![account.email, calendar_id],
+                    )?;
+                }
+            }
+        }
+        Some((email, initialized)) => {
+            connection.execute(
+                "UPDATE calendar_accounts SET sort_order = ?1 WHERE email = ?2",
+                params![account.sort_order, email],
+            )?;
+            if !initialized {
+                if let Some(ids) = &account.calendar_ids {
+                    connection.execute(
+                        "DELETE FROM calendar_selections WHERE account_id = ?1",
+                        [&email],
+                    )?;
+                    for calendar_id in ids {
+                        connection.execute(
+                            "INSERT INTO calendar_selections(account_id, calendar_id)
+                             VALUES (?1, ?2)",
+                            params![email, calendar_id],
+                        )?;
+                    }
+                    connection.execute(
+                        "UPDATE calendar_accounts SET selection_initialized = 1
+                         WHERE email = ?1",
+                        [&email],
+                    )?;
+                }
+                if availability.is_some() {
+                    connection.execute(
+                        "UPDATE calendar_accounts
+                         SET availability_calendar_ids = ?1 WHERE email = ?2",
+                        params![availability, email],
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Database {
     /// Stores a calendar account another device added or reordered.
     pub(crate) fn upsert_synced_calendar(&self, value: &Value) -> DbResult<()> {

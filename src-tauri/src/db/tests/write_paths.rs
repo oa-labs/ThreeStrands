@@ -338,6 +338,7 @@ fn settings_import_writes_exactly_these_rows() {
         Some(&groups),
         Some(&rules),
         Some(&blocks),
+        &[],
         Some(180),
         Some(&library),
     )

@@ -120,6 +120,8 @@ export function DataTransferSettings({
         this installation. Existing connected accounts stay connected. You
         choose which other imported accounts to set up on this device; they
         appear as “Connect on this device” until you sign in to them again.
+        Calendar accounts in the file are added under Calendar Accounts and
+        need reconnecting there before their events load.
       </p>
       <label className="settings-field settings-field-row">
         <span>Backup File Password</span>

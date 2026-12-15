@@ -129,6 +129,7 @@ export type SettingsImportResult = {
   contactCount: number;
   contactGroupCount: number;
   senderRuleCount: number;
+  calendarAccountCount: number;
 };
 
 export function readExportablePreferences(): ExportablePreferences {
