@@ -381,7 +381,7 @@ describe("showcase dataset", () => {
     const dataset = buildShowcaseDataset(now);
     const client = createDemoClient(dataset);
     const notes = await client.listRecentNotes(50);
-    expect(notes.map((note) => note.title)).toEqual(["2026-09-22", "Q4 launch", "2026-09-21", "Roadmap sync", "2026-09-18", "1:1 Daniel / Maya"]);
+    expect(notes.map((note) => note.title)).toEqual(["2026-09-22", "Q4 launch", "2026-09-21", "Roadmap sync - September 21st, 2026", "2026-09-18", "1:1 Daniel / Maya - September 18th, 2026"]);
     const kinds = new Set<string>();
     for (const summary of notes) {
       expect((await client.noteLinks(summary.id)).unlinked).toEqual([]);
@@ -398,7 +398,7 @@ describe("showcase dataset", () => {
     // Series links include the daily entry and its dedicated meeting note;
     // Marcus's contact lists the note that mentions him.
     const series = await client.noteBacklinks({ version: 1, kind: "event", id: "series-one-on-one", account: SHOWCASE_WORK_ACCOUNT, calendar: SHOWCASE_WORK_ACCOUNT });
-    expect(series.map((row) => row.title).sort()).toEqual(["1:1 Daniel / Maya", "2026-09-18"]);
+    expect(series.map((row) => row.title).sort()).toEqual(["1:1 Daniel / Maya - September 18th, 2026", "2026-09-18"]);
     const marcus = await client.noteBacklinks({ version: 1, kind: "contact", id: "marcus@brightwater.example" });
     expect(marcus.map((row) => row.title)).toEqual(["2026-09-21"]);
     expect((await client.listNoteTasks()).map((task) => task.title).sort()).toEqual(["Draft the onboarding v3 release notes", expect.stringMatching(/^Share the EU rollout plan with Daniel Kim/)]);

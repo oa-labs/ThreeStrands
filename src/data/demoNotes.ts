@@ -191,7 +191,7 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
       if (!DATE.test(date)) throw new Error("Invalid date");
       const id = `daily:${date}`, note = notes.get(id);
       const restoredDailyNote = Boolean(note?.trashed);
-      const title = entry.linkNote ? meetingNoteTitle(entry.name) : null;
+      const title = entry.linkNote ? meetingNoteTitle(entry.name, date, entry.dateFormat ?? "long") : null;
       const line = meetingLine(entry, title), previousBody = note?.body ?? "";
       if (note && document(note).links.some((link) => noteReferenceKey(link.reference) === noteReferenceKey(entry.event))) {
         const current = restoredDailyNote ? setTrashed(id, false) : structuredClone(note);

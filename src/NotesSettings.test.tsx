@@ -5,6 +5,9 @@ import { notePublishingClient } from "./notePublishingClient";
 import { mailClient } from "./data/client";
 import { SettingsHarness } from "./test/settingsHarness";
 import { readNoteSyntaxMode, useNoteSyntaxMode, writeNoteSyntaxMode } from "./noteSyntaxMode";
+import { readMeetingNoteDateFormat, useMeetingNoteDateFormat, writeMeetingNoteDateFormat } from "./meetingNoteDateFormat";
+import { meetingNoteTitle } from "./noteMeetings";
+import { dateInputValue } from "./keepInTouch";
 
 describe("Notes settings", () => {
   beforeEach(() => localStorage.clear());
@@ -27,6 +30,27 @@ describe("Notes settings", () => {
     expect(result.current).toBe("hide");
     act(() => writeNoteSyntaxMode("show"));
     expect(result.current).toBe("show");
+  });
+
+  it("shows each meeting note title format as today's example and keeps the choice on this device", async () => {
+    render(<SettingsHarness initialSection="notes" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const group = within(dialog).getByRole("radiogroup", { name: "Meeting note titles" });
+    const today = dateInputValue(new Date());
+    expect(within(group).getByRole("radio", { name: meetingNoteTitle("Weekly sync", today, "long") })).toBeChecked();
+    expect(within(group).getByRole("radio", { name: meetingNoteTitle("Weekly sync", today, "iso") })).not.toBeChecked();
+    expect(group).toHaveAccessibleDescription();
+    fireEvent.click(within(group).getByRole("radio", { name: meetingNoteTitle("Weekly sync", today, "iso") }));
+    expect(within(group).getByRole("radio", { name: meetingNoteTitle("Weekly sync", today, "iso") })).toBeChecked();
+    expect(readMeetingNoteDateFormat()).toBe("iso");
+  });
+
+  it("follows meeting note title changes, and ignores an unknown stored value", () => {
+    localStorage.setItem("threestrands.notes.meetingDateFormat", "sideways");
+    const { result } = renderHook(() => useMeetingNoteDateFormat());
+    expect(result.current).toBe("long");
+    act(() => writeMeetingNoteDateFormat("us"));
+    expect(result.current).toBe("us");
   });
 
   describe("Publishing", () => {

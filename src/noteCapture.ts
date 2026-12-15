@@ -8,6 +8,7 @@ import { meetingDate, meetingEventReference, primaryMeetingNote } from "./meetin
 import { noteReferenceHref } from "./noteEntities";
 import type { MeetingEntry } from "./noteMeetings";
 import { defaultMeetingEntry } from "./meetingPrep";
+import { readMeetingNoteDateFormat } from "./meetingNoteDateFormat";
 
 /** Where the user chose to add: a note (a daily note is `daily:<date>` and may not exist yet), a new note named by the user, or a note to create for a meeting. */
 export type AddToNoteChoice =
@@ -70,7 +71,7 @@ export async function addToNote(input: Omit<AddToNoteRequest, "target" | "expect
 export async function addMeetingToDailyNote(date: string, entry: MeetingEntry) {
   const id = noteTargetKey({ kind: "daily", date });
   await prepareNoteMutation(id);
-  const captured = await mailClient.addMeetingToDailyNote(date, entry);
+  const captured = await mailClient.addMeetingToDailyNote(date, { ...entry, dateFormat: entry.dateFormat ?? readMeetingNoteDateFormat() });
   const changed = captured.added || captured.restoredDailyNote;
   if (changed) {
     await notesChanged(id);
@@ -214,7 +215,7 @@ export async function saveAdhocFollowThrough(
   const dailyKey = noteTargetKey({ kind: "daily", date });
   const prepared = await prepareNoteMutation(dailyKey);
   const expected = prepared.before === expectedRevision ? prepared.after ?? expectedRevision : expectedRevision;
-  const saved = await mailClient.saveAdhocFollowThrough(date, timeLabel, expected, operationId, accepted, linkNote);
+  const saved = await mailClient.saveAdhocFollowThrough(date, timeLabel, expected, operationId, { ...accepted, dateFormat: accepted.dateFormat ?? readMeetingNoteDateFormat() }, linkNote);
   await notesChanged(dailyKey);
   if (saved.note.id !== dailyKey) await notesChanged(saved.note.id);
   return { ...saved, async undo() {
@@ -249,7 +250,7 @@ export async function saveMeetingAgenda(
   } else {
     expected = (await mailClient.getDailyNote(date))?.updatedAt ?? null;
   }
-  const entry = await defaultMeetingEntry(event, ownAddresses);
+  const entry = { ...(await defaultMeetingEntry(event, ownAddresses)), dateFormat: readMeetingNoteDateFormat() };
   const saved = await mailClient.saveMeetingAgenda(reference, destination?.noteId ?? null, date, expected, operationId, entry, [...items]);
   await notesChanged(key);
   return { ...saved, async undo() {

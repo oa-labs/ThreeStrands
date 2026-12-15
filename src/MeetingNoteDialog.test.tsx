@@ -47,15 +47,15 @@ describe("MeetingNoteDialog", () => {
   });
 
   it("says which note a backlinked note will be, and links it", async () => {
-    const find = vi.spyOn(mailClient, "findNoteByTitle").mockImplementation(async (title) => title === "Plan -Q3-" ? { id: "n1", title, dailyDate: null } : null);
+    const find = vi.spyOn(mailClient, "findNoteByTitle").mockImplementation(async (title) => title === "Plan -Q3- - November 12th, 2026" ? { id: "n1", title, dailyDate: null } : null);
     const { dialog, onSubmit } = renderDialog();
     fireEvent.click(dialog.getByRole("checkbox", { name: "Create backlinked note" }));
-    expect(await dialog.findByText("Links a new note, “CS Leadership Meeting (and Sales Mtg)”.")).toBeInTheDocument();
+    expect(await dialog.findByText("Links a new note, “CS Leadership Meeting (and Sales Mtg) - November 12th, 2026”.")).toBeInTheDocument();
     fireEvent.change(dialog.getByRole("textbox", { name: "Meeting name" }), { target: { value: "Plan [Q3]" } });
-    expect(await dialog.findByText("Links the existing note “Plan -Q3-”.")).toBeInTheDocument();
-    expect(find).toHaveBeenLastCalledWith("Plan -Q3-");
+    expect(await dialog.findByText("Links the existing note “Plan -Q3- - November 12th, 2026”.")).toBeInTheDocument();
+    expect(find).toHaveBeenLastCalledWith("Plan -Q3- - November 12th, 2026");
     fireEvent.click(dialog.getByRole("button", { name: "Add to Daily Note" }));
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith("2026-11-12", expect.objectContaining({ linkNote: true, name: "Plan [Q3]" })));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith("2026-11-12", expect.objectContaining({ linkNote: true, name: "Plan [Q3]", dateFormat: "long" })));
   });
 
   it("removes an attendee, keeps the dialog open with the reason when adding is refused, and offers the note", async () => {

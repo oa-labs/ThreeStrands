@@ -1240,16 +1240,26 @@ merging.
 
 With **Create backlinked note** checked, the meeting name becomes a
 `[[Title]]` link, and the note with that title is created if it doesn't
-exist. Recurring meetings use the same title each time, so every occurrence
-links the same running note, whose backlinks list each day's line.
+exist. Each occurrence gets its own note: the title names the meeting and
+its day, so a weekly meeting's notes stay apart by date instead of piling
+follow-through into one running note.
 
-- **Title.** The meeting name, made valid with the existing title rules:
-  `[`, `]`, and `|` become `-`, repeated spaces collapse, and the title is
-  cut to 200 characters at a character boundary. A name that is a date gets
-  " (meeting)". An empty name uses **Meeting**.
-- **Existing note.** A note outside Trash whose title matches by normalized
-  key is linked, not duplicated. That is the expected case from a meeting's
-  second occurrence on.
+- **Title.** "<meeting name> - <date>". The name part follows the existing
+  title rules: `[`, `]`, and `|` become `-`, controls become spaces,
+  repeated spaces collapse, and an empty name uses **Meeting**. It is cut
+  at a character boundary, with trailing space trimmed, so the whole title
+  fits 200 characters; the date suffix is never cut. The date is the
+  occurrence's day — the event's day for a calendar meeting, the review
+  day for ad-hoc follow-through — spelled by the device-local **Meeting
+  note titles** setting in **Settings → Notes** (default long):
+  `December 15th, 2026`, `Dec 15, 2026`, `2026-12-15`, or `12/15/2026`, in
+  English regardless of locale, because titles are content. A name that is
+  itself a date needs no marking: the title is never a bare date.
+- **Existing note.** A note outside Trash that is not a daily note and
+  whose title matches by normalized key is linked, not duplicated, so two
+  same-named meetings on one day share that day's note. Notes titled with
+  the bare meeting name by an earlier version are left as they are; nothing
+  is migrated or renamed.
 - **New note.** Created in the same transaction as the daily-note line, with
   an empty body, so it appears in Recent and search. Two devices that create
   the same meeting note offline get the existing title rule: the lowest id

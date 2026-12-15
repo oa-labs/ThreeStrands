@@ -526,7 +526,7 @@ function buildNotes(events: ScheduleEvent[], threads: Thread[]): DemoNoteSeed[] 
     const source = event(id);
     const attendees = (source.attendees ?? []).filter((address) => source.attendeeResponses?.[address] !== "declined");
     const entry = meetingEntry(source, { name: source.title, attendees, names, contactIds, linkNote });
-    return meetingLine(entry, linkNote ? meetingNoteTitle(source.title) : null);
+    return meetingLine(entry, linkNote ? meetingNoteTitle(source.title, meetingDate(source), "long") : null);
   };
   const contact = (address: string): NoteReference => ({ version: 1, kind: "contact", id: address, ...(address in contactIds ? { contact: contactIds[address as keyof typeof contactIds] } : {}) });
   const person = (address: string) => markdownEntityLink(names.get(address)!, contact(address));
@@ -537,7 +537,7 @@ function buildNotes(events: ScheduleEvent[], threads: Thread[]): DemoNoteSeed[] 
   const task = (id: string, title: string) => markdownEntityLink(title, { version: 1, kind: "task", id });
   const lines = (...text: string[]) => `${text.join("\n")}\n`;
   return [
-    { title: "1:1 Daniel / Maya", body: lines(
+    { title: meetingNoteTitle("1:1 Daniel / Maya", meetingDate(event("one-on-one-prev")), "long"), body: lines(
       "Running agenda, newest first.",
       "",
       "## Next time",
@@ -554,7 +554,7 @@ function buildNotes(events: ScheduleEvent[], threads: Thread[]): DemoNoteSeed[] 
       "",
       "Quiet Friday. Wrote up the onboarding v3 test plan.",
     ) },
-    { title: "Roadmap sync", body: lines(
+    { title: meetingNoteTitle("Roadmap sync", meetingDate(event("roadmap")), "long"), body: lines(
       "## Decisions",
       "- The analytics add-on moves to the first sprint after the [[Q4 launch]].",
       `- ${person("theo@harborlight.example")} leads discovery for onboarding v4.`,

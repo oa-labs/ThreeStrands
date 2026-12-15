@@ -9,6 +9,7 @@ import { todayTarget } from "./noteDrafts";
 import { addDays, dateInputValue } from "./calendarTime";
 import { lastEditorProps } from "./test/NoteEditorStub";
 import { mockConnectedCalendar } from "./test/appHarness";
+import { meetingNoteTitle } from "./noteMeetings";
 
 vi.mock("./NoteEditor", () => import("./test/NoteEditorStub"));
 
@@ -223,21 +224,22 @@ it("restores a trashed daily note from Add Note and opens the backlinked meeting
     const restored = await mailClient.getDailyNote(day);
     expect(restored).toMatchObject({ id: previous.note!.id, trashed: false });
     expect(restored!.body).toContain("Earlier journal entry");
-    expect(restored!.body).toContain("for [[Rail design review]]");
+    const linkedTitle = meetingNoteTitle("Rail design review", day, "long");
+    expect(restored!.body).toContain(`for [[${linkedTitle}]]`);
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(restored!.body));
     fireEvent.click(screen.getByRole("button", { name: "Open Note" }));
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Rail design review"));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(linkedTitle));
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(async () => expect(await mailClient.getDailyNote(day)).toMatchObject({
       id: previous.note!.id, body: previous.note!.body, trashed: true,
     }));
-    await waitFor(async () => expect(await mailClient.findNoteByTitle("Rail design review")).toBeNull());
+    await waitFor(async () => expect(await mailClient.findNoteByTitle(linkedTitle)).toBeNull());
   } finally {
     cleanup();
     const current = await mailClient.restoreNote(previous.note!.id);
     await mailClient.saveDailyNote(day, original?.body ?? "", current.updatedAt);
     if (original?.trashed) await mailClient.trashNote(current.id);
-    const linked = await mailClient.findNoteByTitle("Rail design review");
+    const linked = await mailClient.findNoteByTitle(meetingNoteTitle("Rail design review", day, "long"));
     if (linked) await mailClient.trashNote(linked.id);
   }
 });

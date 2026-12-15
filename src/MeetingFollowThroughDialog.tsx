@@ -20,6 +20,7 @@ import {
 import { readMeetingSummaryInstructions } from "./meetingSummaryInstructions";
 import { meetingDate, meetingEventReference } from "./meetingNoteEntry";
 import { meetingNoteTitle } from "./noteMeetings";
+import { useMeetingNoteDateFormat } from "./meetingNoteDateFormat";
 import { defaultMeetingEntry } from "./meetingPrep";
 import { addMeetingToDailyNote, saveAdhocFollowThrough, saveFollowThrough } from "./noteCapture";
 import { notePlainText } from "./notePreview";
@@ -394,7 +395,8 @@ export function MeetingFollowThroughDialog({
     }
   })();
   const eventDay = event ? meetingDate(event) : today;
-  const linkedNoteTitle = meetingNoteTitle(meetingTitle);
+  const dateFormat = useMeetingNoteDateFormat();
+  const linkedNoteTitle = meetingNoteTitle(meetingTitle, reference ? eventDay : today, dateFormat);
   const placement = reference
     ? (destination
       ? (destination.kind === "excerpt"
@@ -415,6 +417,7 @@ export function MeetingFollowThroughDialog({
     setSaving(true); setError(null);
     const accepted: AcceptedFollowThrough = {
       date: today,
+      dateFormat,
       meeting: meetingTitle,
       ...(cleanSummary ? { summary: cleanSummary } : {}),
       items: filled,
@@ -425,7 +428,7 @@ export function MeetingFollowThroughDialog({
       if (reference && destination) {
         saved = await saveFollowThrough(reference, { noteId: destination.noteId, dailyDate: destination.dailyDate, revision: destination.revision }, record.operationId, accepted);
       } else if (reference && event) {
-        const entry = { ...(await defaultMeetingEntry(event, ownAddresses)), linkNote: newNoteMode === "newLinkedNote" };
+        const entry = { ...(await defaultMeetingEntry(event, ownAddresses)), linkNote: newNoteMode === "newLinkedNote", dateFormat };
         const created = await addMeetingToDailyNote(eventDay, entry);
         const target = newNoteMode === "newLinkedNote" ? (created.meetingNote ?? created.note) : created.note;
         try {

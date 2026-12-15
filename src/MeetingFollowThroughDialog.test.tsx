@@ -84,7 +84,7 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(save).toHaveBeenCalledWith(reference, { noteId: "n-sync" }, "r9", expect.any(String), {
-      date: "2026-11-16", meeting: "Sync",
+      date: "2026-11-16", dateFormat: "long", meeting: "Sync",
       items: [{ kind: "decision", text: "Ship on Friday" }, { kind: "checklist", text: "Book the room" }, { kind: "link", title: "Review the contract", task: { version: 1, kind: "task", id: "task-9" } }, { kind: "task", text: "Book travel" }],
     });
     expect(readFollowThroughRecovery(reference)).toBeNull();
@@ -143,7 +143,7 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
 
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    expect(addMeeting).toHaveBeenCalledWith("2026-11-16", expect.objectContaining({ linkNote: true, name: "Sync" }));
+    expect(addMeeting).toHaveBeenCalledWith("2026-11-16", expect.objectContaining({ linkNote: true, name: "Sync", dateFormat: "long" }));
     expect(save).toHaveBeenCalledWith(reference, { noteId: "n-created" }, "m1", expect.any(String), expect.objectContaining({ summary: "Aligned on scope." }));
     cleanup();
 
@@ -407,6 +407,7 @@ describe("MeetingFollowThroughDialog", () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(saveAdhoc).toHaveBeenCalledWith("2026-11-16", expect.any(String), null, expect.any(String), expect.objectContaining({
       meeting: "Design Review",
+      dateFormat: "long",
       summary: "Finalized color palette.",
       recordingId: "rec-adhoc",
     }), true);

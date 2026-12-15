@@ -1,4 +1,5 @@
 import type { Note } from "./domain";
+import type { MeetingNoteDateFormat } from "./meetingNoteDateFormat";
 import { escapeMarkdownText, markdownEntityLink, parseNoteReference, type NoteReference } from "./noteEntities";
 
 /** Mirrors `src-tauri/src/note_meetings.rs` for the demo client; both are held
@@ -19,19 +20,55 @@ export type MeetingEntry = {
   name: string;
   /** Link a note named after the meeting rather than writing its name. */
   linkNote: boolean;
+  /** How the occurrence date is spelled in the linked note's title; the
+   * device's preference when absent. */
+  dateFormat?: MeetingNoteDateFormat;
 };
 export type MeetingCapture = { note: Note; added: boolean; previousBody: string; restoredDailyNote: boolean; meetingNote: Note | null; createdMeetingNote: boolean };
 
 const collapse = (text: string) => text.split(/\s+/u).filter(Boolean).join(" ");
 const link = markdownEntityLink;
-const isDateShape = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
 
-/** The title of the note a meeting links: the name made valid as a title. */
-export function meetingNoteTitle(name: string): string {
+const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const ordinal = (day: number) => {
+  const lastTwo = day % 100;
+  if (lastTwo >= 11 && lastTwo <= 13) return `${day}th`;
+  switch (day % 10) {
+    case 1: return `${day}st`;
+    case 2: return `${day}nd`;
+    case 3: return `${day}rd`;
+    default: return `${day}th`;
+  }
+};
+
+/** The occurrence date `YYYY-MM-DD` spelled for a meeting note title, in
+ * English regardless of locale. Throws on a date that is not a real day. */
+export function formatMeetingNoteDate(date: string, format: MeetingNoteDateFormat): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) throw new Error("Invalid date");
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (daysInMonth === undefined || day < 1 || day > daysInMonth) throw new Error("Invalid date");
+  switch (format) {
+    case "medium": return `${MONTHS_SHORT[month - 1]} ${day}, ${year}`;
+    case "iso": return `${match[1]}-${match[2]}-${match[3]}`;
+    case "us": return `${month}/${day}/${year}`;
+    default: return `${MONTHS_LONG[month - 1]} ${ordinal(day)}, ${year}`;
+  }
+}
+
+/** The title of the note one meeting occurrence links: the name made valid as
+ * a title, then " - " and the occurrence date. The name part is cut so the
+ * whole title fits the title limit; the date suffix is never cut. */
+export function meetingNoteTitle(name: string, date: string, format: MeetingNoteDateFormat): string {
+  const suffix = ` - ${formatMeetingNoteDate(date, format)}`;
   const replaced = name.replace(/[[\]|]/g, "-").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
-  const title = [...collapse(replaced)].slice(0, MAX_NOTE_TITLE_CHARS).join("").trimEnd();
-  if (!title) return "Meeting";
-  return isDateShape(title) ? `${title} (meeting)` : title;
+  const budget = MAX_NOTE_TITLE_CHARS - [...suffix].length;
+  const cut = [...collapse(replaced)].slice(0, budget).join("").trimEnd();
+  return `${cut || "Meeting"}${suffix}`;
 }
 
 /** The meeting's line; `title` is the meeting note's title when the name links one. */

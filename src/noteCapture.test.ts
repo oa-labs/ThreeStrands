@@ -97,7 +97,7 @@ describe("Add to Note", () => {
       vi.spyOn(mailClient, "getNote").mockResolvedValue({ ...meetingNote, updatedAt: "restored" });
       const trash = vi.spyOn(mailClient, "trashNote").mockResolvedValue({ ...meetingNote, trashed: true });
       const result = await addToNote({ choice: { kind: "meeting", date: "2026-11-12", entry }, ...request });
-      expect(addMeeting).toHaveBeenCalledExactlyOnceWith("2026-11-12", { ...entry, linkNote: true });
+      expect(addMeeting).toHaveBeenCalledExactlyOnceWith("2026-11-12", { ...entry, linkNote: true, dateFormat: "long" });
       expect(add).toHaveBeenCalledWith(expect.objectContaining({ target: { kind: "note", id: "meeting" }, expected: "created" }));
       await result.undo();
       expect(save).toHaveBeenCalledExactlyOnceWith("2026-11-12", "", "day");
@@ -151,7 +151,7 @@ describe("adding a meeting to its day's note", () => {
     vi.spyOn(mailClient, "getNote").mockResolvedValue(meetingNote);
     const trash = vi.spyOn(mailClient, "trashNote").mockResolvedValue({ ...meetingNote, trashed: true });
     const result = await addMeetingToDailyNote("2026-11-12", entry);
-    expect(add).toHaveBeenCalledExactlyOnceWith("2026-11-12", entry);
+    expect(add).toHaveBeenCalledExactlyOnceWith("2026-11-12", { ...entry, dateFormat: "long" });
     await result.undo();
     expect(save).toHaveBeenCalledExactlyOnceWith("2026-11-12", "Before\n", "added");
     expect(trash).toHaveBeenCalledExactlyOnceWith("meeting");

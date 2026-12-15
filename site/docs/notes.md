@@ -78,7 +78,7 @@ On **Today**, each meeting’s note icon opens its existing note directly. If it
 
 Lines are kept in time order, with any notes nested under a meeting staying with it.
 
-Check **Create backlinked note** to also link a note named after the meeting. Every later meeting with the same name links the same note, so the note collects that meeting's history. ThreeStrands says whether it will link an existing note or create a new one. Click **Add to Daily Note** to add the line; the message that follows offers **Open Note** and **Undo**.
+Check **Create backlinked note** to also link a note named after the meeting for that day, such as "Operations Team Meeting - December 15th, 2026" — each occurrence gets its own note, and the date format is yours to choose in **Settings → Notes → Meeting note titles**. ThreeStrands says whether it will link an existing note or create a new one. Click **Add to Daily Note** to add the line; the message that follows offers **Open Note** and **Undo**.
 
 When a meeting already has a note, its details offer **Open Note** instead of **Add Note**, and the calendar's note actions open that note rather than adding the meeting again. An event's details in **Calendar** list the notes about that meeting, and, for a recurring meeting, the notes from every other meeting in the series under **Series notes**, newest first.
 

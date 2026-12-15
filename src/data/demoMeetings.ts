@@ -462,7 +462,7 @@ export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingC
         return result;
       }
 
-      const title = meetingNoteTitle(accepted.meeting);
+      const title = meetingNoteTitle(accepted.meeting, accepted.date, accepted.dateFormat ?? "long");
       const foundNote = await sources.notes.findNoteByTitle(title);
       const createdMeetingNote = !foundNote;
       const meetingNote = foundNote

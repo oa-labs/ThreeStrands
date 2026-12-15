@@ -330,42 +330,78 @@
     }
   ],
   "titles": [
-    [
-      "CS Leadership Meeting (and Sales Mtg)",
-      "CS Leadership Meeting (and Sales Mtg)"
-    ],
-    [
-      "Plan [Q3] | review",
-      "Plan -Q3- - review"
-    ],
-    [
-      "  Standup\n weekly\t ",
-      "Standup weekly"
-    ],
-    [
-      "",
-      "Meeting"
-    ],
-    [
-      "   ",
-      "Meeting"
-    ],
-    [
-      "2026-11-10",
-      "2026-11-10 (meeting)"
-    ],
-    [
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ],
-    [
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ],
-    [
-      "Café ☕ sync",
-      "Café ☕ sync"
-    ]
+    {
+      "name": "CS Leadership Meeting (and Sales Mtg)",
+      "date": "2026-12-15",
+      "format": "long",
+      "expected": "CS Leadership Meeting (and Sales Mtg) - December 15th, 2026"
+    },
+    {
+      "name": "Plan [Q3] | review",
+      "date": "2026-12-15",
+      "format": "long",
+      "expected": "Plan -Q3- - review - December 15th, 2026"
+    },
+    {
+      "name": "  Standup\n weekly\t ",
+      "date": "2026-12-15",
+      "format": "long",
+      "expected": "Standup weekly - December 15th, 2026"
+    },
+    {
+      "name": "",
+      "date": "2026-12-15",
+      "format": "long",
+      "expected": "Meeting - December 15th, 2026"
+    },
+    {
+      "name": "   ",
+      "date": "2026-12-15",
+      "format": "long",
+      "expected": "Meeting - December 15th, 2026"
+    },
+    {
+      "name": "2026-11-10",
+      "date": "2026-11-10",
+      "format": "long",
+      "expected": "2026-11-10 - November 10th, 2026"
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "date": "2026-12-15",
+      "format": "long",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa - December 15th, 2026"
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
+      "date": "2026-12-15",
+      "format": "long",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa - December 15th, 2026"
+    },
+    {
+      "name": "Café ☕ sync",
+      "date": "2026-12-15",
+      "format": "long",
+      "expected": "Café ☕ sync - December 15th, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-12-15",
+      "format": "medium",
+      "expected": "Weekly sync - Dec 15, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-12-15",
+      "format": "iso",
+      "expected": "Weekly sync - 2026-12-15"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-12-15",
+      "format": "us",
+      "expected": "Weekly sync - 12/15/2026"
+    }
   ],
   "lines": [
     {

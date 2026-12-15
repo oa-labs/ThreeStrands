@@ -8,6 +8,7 @@ import { errorMessage, logBackgroundFailure } from "./errors";
 import { normalizeContactAddress } from "./noteEntities";
 import { MAX_MEETING_ATTENDEES, meetingNoteTitle, type MeetingEntry } from "./noteMeetings";
 import { meetingAttendees, meetingDate, meetingEntry, meetingTime } from "./meetingNoteEntry";
+import { useMeetingNoteDateFormat } from "./meetingNoteDateFormat";
 
 /** How long the dialog waits after typing before checking the meeting note's title. */
 const TITLE_CHECK_DELAY_MS = 150;
@@ -36,7 +37,8 @@ export function MeetingNoteDialog({ event, ownAddresses, onClose, onSubmit, onOp
   const [existing, setExisting] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const title = meetingNoteTitle(name);
+  const dateFormat = useMeetingNoteDateFormat();
+  const title = meetingNoteTitle(name, meetingDate(event), dateFormat);
 
   // Names of the people the event lists, from contacts and the people the user emails.
   useEffect(() => {
@@ -67,7 +69,7 @@ export function MeetingNoteDialog({ event, ownAddresses, onClose, onSubmit, onOp
     setSaving(true); setError(null);
     try {
       const contactIds = attendees.length ? await mailClient.resolveContactIds(attendees.map(normalizeContactAddress)) : {};
-      await onSubmit(meetingDate(event), meetingEntry(event, { name, attendees, names, contactIds, linkNote }));
+      await onSubmit(meetingDate(event), { ...meetingEntry(event, { name, attendees, names, contactIds, linkNote }), dateFormat });
     } catch (reason) {
       setError(errorMessage(reason));
       setSaving(false);

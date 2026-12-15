@@ -1375,6 +1375,8 @@ export type FollowThroughItem =
 /** What the user accepted: the review's date, the meeting's name for the section's link, and the items. */
 export type AcceptedFollowThrough = {
   date: string;
+  /** How the review day is spelled in a linked note's title; "long" when absent. */
+  dateFormat?: import("./meetingNoteDateFormat").MeetingNoteDateFormat;
   meeting: string;
   summary?: string | null;
   items: FollowThroughItem[];

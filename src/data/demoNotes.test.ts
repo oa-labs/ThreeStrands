@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createDemoNotes } from "./demoNotes";
+import { createDemoMeetings } from "./demoMeetings";
 import { noteReferenceHref } from "../noteEntities";
+import type { MeetingEntry } from "../noteMeetings";
 import type { ContactProfile, Thread } from "../domain";
 
 describe("demo notes", () => {
@@ -52,5 +54,54 @@ describe("demo notes", () => {
     await notes.createNote("Other", "");
     await notes.saveDailyNote("2026-11-18", body.replace("EVENT", noteReferenceHref(reference)), null);
     expect((await notes.noteBacklinks(reference)).some((row) => row.noteId === target.id)).toBe(false);
+  });
+
+  it("creates one dated note per occurrence day and reuses it the same day", async () => {
+    const notes = createDemoNotes();
+    const entry = (id: string): MeetingEntry => ({
+      event: { version: 1, kind: "event", id, account: "you@example.com", calendar: "work" },
+      time: "9:30am",
+      attendees: [],
+      name: "Operations Team Meeting",
+      linkNote: true,
+      dateFormat: "iso",
+    });
+    const first = await notes.addMeetingToDailyNote("2026-11-16", entry("evt-week-1"));
+    expect(first.createdMeetingNote).toBe(true);
+    expect(first.meetingNote?.title).toBe("Operations Team Meeting - 2026-11-16");
+
+    const sameDay = await notes.addMeetingToDailyNote("2026-11-16", entry("evt-week-1-again"));
+    expect(sameDay.createdMeetingNote).toBe(false);
+    expect(sameDay.meetingNote?.id).toBe(first.meetingNote?.id);
+
+    const nextWeek = await notes.addMeetingToDailyNote("2026-11-23", entry("evt-week-2"));
+    expect(nextWeek.createdMeetingNote).toBe(true);
+    expect(nextWeek.meetingNote?.title).toBe("Operations Team Meeting - 2026-11-23");
+    expect(nextWeek.meetingNote?.id).not.toBe(first.meetingNote?.id);
+  });
+
+  it("saves ad-hoc follow-through into the dated note for the review day", async () => {
+    const notes = createDemoNotes();
+    const meetings = createDemoMeetings({
+      events: () => [],
+      threads: () => [],
+      tasks: () => [],
+      mailAccounts: () => [],
+      ownAddresses: () => [],
+      threadForMessage: () => null,
+      notes,
+    });
+    const accepted = {
+      date: "2026-11-16",
+      dateFormat: "iso" as const,
+      meeting: "Design Review",
+      items: [{ kind: "decision" as const, text: "Ship the palette" }],
+    };
+    const first = await meetings.saveAdhocFollowThrough("2026-11-16", "2:15 PM", null, "op-dated-1", accepted, true);
+    expect(first.note.title).toBe("Design Review - 2026-11-16");
+
+    const daily = await notes.getDailyNote("2026-11-16");
+    const second = await meetings.saveAdhocFollowThrough("2026-11-16", "3:00 PM", daily?.updatedAt ?? null, "op-dated-2", accepted, true);
+    expect(second.note.id).toBe(first.note.id);
   });
 });

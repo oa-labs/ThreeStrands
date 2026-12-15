@@ -6,6 +6,9 @@ import { NotePublishingSettings } from "./NotePublishingSettings";
 import { InlineConfirm } from "./InlineConfirm";
 import { formatAttachmentSize } from "./threadPresentation";
 import { NOTE_SYNTAX_MODES, readNoteSyntaxMode, writeNoteSyntaxMode, type NoteSyntaxMode } from "./noteSyntaxMode";
+import { MEETING_NOTE_DATE_FORMATS, readMeetingNoteDateFormat, writeMeetingNoteDateFormat, type MeetingNoteDateFormat } from "./meetingNoteDateFormat";
+import { meetingNoteTitle } from "./noteMeetings";
+import { dateInputValue } from "./keepInTouch";
 
 const LABELS: Record<NoteSyntaxMode, string> = { hide: "Hide", hybrid: "Hybrid", show: "Show" };
 const HINTS: Record<NoteSyntaxMode, string> = {
@@ -166,6 +169,26 @@ function NotesStorageUsage() {
   );
 }
 
+/** How a meeting occurrence's date is spelled in its note's title, for this device. */
+function MeetingNoteTitles() {
+  const [format, setFormat] = useState<MeetingNoteDateFormat>(readMeetingNoteDateFormat);
+  const today = dateInputValue(new Date());
+  return (
+    <section className="settings-section" aria-label="Meeting notes">
+      <h3>Meeting Note Titles</h3>
+      <div className="settings-radio-row" role="radiogroup" aria-label="Meeting note titles" aria-describedby="meeting-note-titles-hint">
+        {MEETING_NOTE_DATE_FORMATS.map((value) => (
+          <label key={value}>
+            <input type="radio" name="meeting-note-date-format" checked={format === value} onChange={() => { setFormat(value); writeMeetingNoteDateFormat(value); }} />
+            {meetingNoteTitle("Weekly sync", today, value)}
+          </label>
+        ))}
+      </div>
+      <p id="meeting-note-titles-hint" className="settings-hint">Each meeting gets its own note, named for its day like this. This choice applies to this device only.</p>
+    </section>
+  );
+}
+
 /** Notes preferences for this device, export, and sync space. */
 export function NotesSettings() {
   const [mode, setMode] = useState<NoteSyntaxMode>(readNoteSyntaxMode);
@@ -183,6 +206,7 @@ export function NotesSettings() {
         </div>
         <p id="note-syntax-hint" className="settings-hint">{HINTS[mode]} This choice applies to this device only.</p>
       </section>
+      <MeetingNoteTitles />
       <NotesImport />
       <NotesExport />
       <NotePublishingSettings />
