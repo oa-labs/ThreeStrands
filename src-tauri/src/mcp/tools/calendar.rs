@@ -448,6 +448,7 @@ pub(crate) fn intent_from_metadata(metadata: &serde_json::Value) -> Option<Calen
                 location: text(metadata, "location").unwrap_or_default(),
                 description: text(metadata, "description").unwrap_or_default(),
                 attendees: strings(metadata, "attendees")?,
+                scope: crate::models::EventChangeScope::Instance,
             },
         )),
         _ => None,
@@ -1344,6 +1345,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         location: input.location.clone().unwrap_or_default(),
         description: input.description.clone().unwrap_or_default(),
         attendees: requested.clone(),
+        scope: crate::models::EventChangeScope::Instance,
     };
     if let Err(error) = crate::commands::calendar::validate_calendar_event_update(&request) {
         return fail(
@@ -1585,6 +1587,7 @@ mod tests {
             location: String::new(),
             description: String::new(),
             attendees: vec![],
+            scope: crate::models::EventChangeScope::Instance,
         };
         let snapshot = snapshot_of(&event(vec!["jane@example.com".into()]));
         let update = super::update_metadata(&update_request, &snapshot);
@@ -1683,6 +1686,7 @@ mod tests {
             location: "Room 4B".into(),
             description: "Bring the deck".into(),
             attendees: vec!["ops@example.com".into()],
+            scope: crate::models::EventChangeScope::Instance,
         };
         let update = super::update_metadata(&update_request, &snapshot_of(&event(vec![])));
         let request =

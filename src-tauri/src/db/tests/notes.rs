@@ -1378,6 +1378,69 @@ fn event_note_links_keep_provider_identity_across_rescheduling_and_account_colli
 }
 
 #[test]
+fn forgetting_a_series_drops_only_that_series_occurrences() {
+    let db = database();
+    db.adopt_calendar_account("you@example.com").unwrap();
+    db.adopt_calendar_account("other@example.com").unwrap();
+    let cached_event = |id: &str, series: Option<&str>, account: &str| {
+        let mut value = serde_json::json!({
+            "id": id, "accountId": account, "calendarId": "cal",
+            "title": "Weekly review", "start": "2026-11-10T09:00:00Z",
+            "end": "2026-11-10T10:00:00Z", "allDay": false,
+            "attendees": [], "attendeeResponses": {}, "canRespond": false,
+            "canEdit": true
+        });
+        if let Some(series) = series {
+            value["seriesId"] = serde_json::json!(series);
+        }
+        let event: crate::models::ScheduleEvent = serde_json::from_value(value).unwrap();
+        db.cache_note_events(account, &[], "", "", std::slice::from_ref(&event))
+            .unwrap();
+    };
+    cached_event("cal:inst-1", Some("cal:series"), "you@example.com");
+    cached_event("cal:inst-2", Some("cal:series"), "you@example.com");
+    cached_event("cal:series", None, "you@example.com");
+    cached_event("cal:solo", None, "you@example.com");
+    cached_event("cal:inst-9", Some("cal:series"), "other@example.com");
+    let reference = |id: &str, account: &str| crate::note_entities::NoteReference {
+        version: 1,
+        kind: "event".into(),
+        id: id.into(),
+        account: Some(account.into()),
+        calendar: Some("cal".into()),
+        note: None,
+        contact: None,
+        series: None,
+    };
+    assert!(db
+        .resolve_note_event(&reference("cal:inst-1", "you@example.com"))
+        .unwrap()
+        .is_some());
+    db.forget_note_events_for_series("you@example.com", "cal", "cal:series")
+        .unwrap();
+    assert!(db
+        .resolve_note_event(&reference("cal:inst-1", "you@example.com"))
+        .unwrap()
+        .is_none());
+    assert!(db
+        .resolve_note_event(&reference("cal:inst-2", "you@example.com"))
+        .unwrap()
+        .is_none());
+    assert!(db
+        .resolve_note_event(&reference("cal:series", "you@example.com"))
+        .unwrap()
+        .is_none());
+    assert!(db
+        .resolve_note_event(&reference("cal:solo", "you@example.com"))
+        .unwrap()
+        .is_some());
+    assert!(db
+        .resolve_note_event(&reference("cal:inst-9", "other@example.com"))
+        .unwrap()
+        .is_some());
+}
+
+#[test]
 fn conversation_note_links_follow_verified_aliases_but_never_match_subjects_or_other_accounts() {
     let db = database();
     let detail = db.get_thread("welcome").unwrap();
