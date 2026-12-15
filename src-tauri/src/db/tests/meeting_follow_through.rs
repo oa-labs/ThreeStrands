@@ -40,6 +40,7 @@ fn accepted(items: Vec<FollowThroughItem>) -> AcceptedFollowThrough {
         items,
         recording_id: None,
         attach_transcript: false,
+        date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
     }
 }
 
@@ -664,6 +665,7 @@ fn saving_with_recap_transcript_and_undo_manages_attachment_and_reviewed_flag() 
                 ],
                 recording_id: Some("rec-1".into()),
                 attach_transcript: true,
+                date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
             },
         )
         .unwrap();
@@ -719,6 +721,7 @@ fn save_adhoc_follow_through_writes_daily_note_with_transcript_and_undoes() {
                 items: vec![task("Share rubric")],
                 recording_id: Some("rec-adhoc".into()),
                 attach_transcript: true,
+                date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
             },
         )
         .unwrap();
@@ -810,12 +813,16 @@ fn save_adhoc_follow_through_with_link_creates_backlinked_note_and_undoes_atomic
                 items: vec![task("Share benchmark")],
                 recording_id: Some("rec-linked".into()),
                 attach_transcript: true,
+                date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
             },
             true,
         )
         .unwrap();
 
-    assert_eq!(saved.note.title, "Architecture Review");
+    assert_eq!(
+        saved.note.title,
+        "Architecture Review - November 16th, 2026"
+    );
     assert_eq!(saved.note.daily_date, None);
     assert!(saved.created_meeting_note);
     assert!(saved
@@ -838,7 +845,7 @@ fn save_adhoc_follow_through_with_link_creates_backlinked_note_and_undoes_atomic
     assert!(daily_after.body.contains("## Meetings"));
     assert!(daily_after
         .body
-        .contains("- 3:30 PM for [[Architecture Review]]"));
+        .contains("- 3:30 PM for [[Architecture Review - November 16th, 2026]]"));
 
     // Idempotent replay returns the saved meeting note without writing again.
     let replayed = db
@@ -854,6 +861,7 @@ fn save_adhoc_follow_through_with_link_creates_backlinked_note_and_undoes_atomic
                 items: vec![task("Share benchmark")],
                 recording_id: Some("rec-linked".into()),
                 attach_transcript: false,
+                date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
             },
             true,
         )
@@ -866,11 +874,13 @@ fn save_adhoc_follow_through_with_link_creates_backlinked_note_and_undoes_atomic
     assert!(undone.note.trashed);
     assert!(db.note_attachment(&att_id).unwrap().is_none());
     let daily_restored = db.get_daily_note(DAY).unwrap().unwrap();
-    assert!(!daily_restored.body.contains("[[Architecture Review]]"));
+    assert!(!daily_restored
+        .body
+        .contains("[[Architecture Review - November 16th, 2026]]"));
 
     // Reusing an existing note appends to it and does not trash it on undo.
     let existing_note = db
-        .create_note("Existing Chat", "Pre-existing notes.")
+        .create_note("Existing Chat - November 16th, 2026", "Pre-existing notes.")
         .unwrap();
     let saved_existing = db
         .save_adhoc_follow_through_with_link(
@@ -885,6 +895,7 @@ fn save_adhoc_follow_through_with_link_creates_backlinked_note_and_undoes_atomic
                 items: vec![],
                 recording_id: None,
                 attach_transcript: false,
+                date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
             },
             true,
         )
@@ -895,11 +906,92 @@ fn save_adhoc_follow_through_with_link_creates_backlinked_note_and_undoes_atomic
     let daily_with_existing = db.get_daily_note(DAY).unwrap().unwrap();
     assert!(daily_with_existing
         .body
-        .contains("- 4:00 PM for [[Existing Chat]]"));
+        .contains("- 4:00 PM for [[Existing Chat - November 16th, 2026]]"));
 
     let undone_existing = db.undo_meeting_follow_through(OP2).unwrap();
     assert!(!undone_existing.note.trashed);
     assert_eq!(undone_existing.note.body, "Pre-existing notes.");
     let daily_after_existing_undo = db.get_daily_note(DAY).unwrap().unwrap();
-    assert!(!daily_after_existing_undo.body.contains("[[Existing Chat]]"));
+    assert!(!daily_after_existing_undo
+        .body
+        .contains("[[Existing Chat - November 16th, 2026]]"));
+}
+
+#[test]
+fn save_adhoc_follow_through_with_link_is_per_occurrence() {
+    let db = database();
+    let accepted = |date: &str, text: &str| AcceptedFollowThrough {
+        date: date.into(),
+        meeting: "Standup".into(),
+        summary: None,
+        items: vec![task(text)],
+        recording_id: None,
+        attach_transcript: false,
+        date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
+    };
+
+    let first = db
+        .save_adhoc_follow_through_with_link(
+            DAY,
+            "9:00 AM",
+            None,
+            OP,
+            &accepted(DAY, "First"),
+            true,
+        )
+        .unwrap();
+    assert!(first.created_meeting_note);
+    assert_eq!(first.note.title, "Standup - November 16th, 2026");
+
+    // A second ad-hoc save for the same meeting on the same day lands in
+    // the same dated note.
+    let daily = db.get_daily_note(DAY).unwrap().unwrap();
+    let second = db
+        .save_adhoc_follow_through_with_link(
+            DAY,
+            "10:00 AM",
+            Some(&daily.updated_at),
+            OP2,
+            &accepted(DAY, "Second"),
+            true,
+        )
+        .unwrap();
+    assert!(!second.created_meeting_note);
+    assert_eq!(second.note.id, first.note.id);
+    assert!(second.note.body.contains("First"));
+    assert!(second.note.body.contains("Second"));
+
+    // The next day's occurrence gets its own dated note.
+    let third = db
+        .save_adhoc_follow_through_with_link(
+            "2026-11-17",
+            "9:00 AM",
+            None,
+            "33333333-3333-4333-8333-333333333333",
+            &accepted("2026-11-17", "Third"),
+            true,
+        )
+        .unwrap();
+    assert!(third.created_meeting_note);
+    assert_ne!(third.note.id, first.note.id);
+    assert_eq!(third.note.title, "Standup - November 17th, 2026");
+}
+
+#[test]
+fn accepted_follow_through_date_format_defaults_and_rejects_unknown_values() {
+    let parse = |extra: &str| {
+        serde_json::from_str::<AcceptedFollowThrough>(&format!(
+            "{{\"date\":\"2026-11-16\",\"meeting\":\"Sync\",\"items\":[]{extra}}}"
+        ))
+    };
+    assert_eq!(
+        parse("").unwrap().date_format,
+        crate::note_meetings::MeetingNoteDateFormat::Long
+    );
+    assert_eq!(
+        parse(",\"dateFormat\":\"medium\"").unwrap().date_format,
+        crate::note_meetings::MeetingNoteDateFormat::Medium
+    );
+    assert!(parse(",\"dateFormat\":\"bogus\"").is_err());
+    assert!(parse(",\"dateFormat\":\"ISO\"").is_err());
 }

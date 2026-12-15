@@ -401,6 +401,72 @@
       "date": "2026-12-15",
       "format": "us",
       "expected": "Weekly sync - 12/15/2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-05",
+      "format": "us",
+      "expected": "Weekly sync - 1/5/2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-05",
+      "format": "medium",
+      "expected": "Weekly sync - Jan 5, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-05",
+      "format": "iso",
+      "expected": "Weekly sync - 2026-01-05"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-01",
+      "format": "long",
+      "expected": "Weekly sync - January 1st, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-02",
+      "format": "long",
+      "expected": "Weekly sync - January 2nd, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-03",
+      "format": "long",
+      "expected": "Weekly sync - January 3rd, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-11",
+      "format": "long",
+      "expected": "Weekly sync - January 11th, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-12",
+      "format": "long",
+      "expected": "Weekly sync - January 12th, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-13",
+      "format": "long",
+      "expected": "Weekly sync - January 13th, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-22",
+      "format": "long",
+      "expected": "Weekly sync - January 22nd, 2026"
+    },
+    {
+      "name": "Weekly sync",
+      "date": "2026-01-31",
+      "format": "long",
+      "expected": "Weekly sync - January 31st, 2026"
     }
   ],
   "lines": [

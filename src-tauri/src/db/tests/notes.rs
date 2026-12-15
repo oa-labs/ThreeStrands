@@ -1987,6 +1987,7 @@ fn meeting(event: &str, link_note: bool) -> crate::note_meetings::MeetingEntry {
         }],
         name: "CS Leadership [Sync]".into(),
         link_note,
+        date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
     }
 }
 
@@ -2018,7 +2019,7 @@ fn note_search_snippets_highlight_visible_text_instead_of_markdown() {
     assert!(daily.match_snippet.starts_with('…'));
     assert!(daily
         .match_snippet
-        .ends_with("for Design review at \u{1}Juniper\u{2}"));
+        .contains("for Design review at \u{1}Juniper\u{2}"));
     let (leading, _) = daily.match_snippet.split_once('\u{1}').unwrap();
     assert!(leading.chars().count() <= 1 + SNIPPET_LEADING_CHARS);
     let workshop = hits.iter().find(|hit| hit.id == checklist.id).unwrap();
@@ -2099,7 +2100,7 @@ fn a_meeting_line_goes_into_its_days_meetings_section_once_per_occurrence() {
         .unwrap();
     assert!(!again.added);
     assert_eq!(again.note.updated_at, edited.updated_at);
-    assert!(notes_titled(&db, "CS Leadership -Sync-").is_empty());
+    assert!(notes_titled(&db, "CS Leadership -Sync- - November 9th, 2026").is_empty());
     let second = db
         .add_meeting_to_daily_note(DAY, &meeting("evt-2", false))
         .unwrap();
@@ -2165,7 +2166,7 @@ fn meetings_are_saved_in_time_order_with_nested_notes_and_backlinks_intact() {
 }
 
 #[test]
-fn a_linked_meeting_note_is_created_once_and_shared_by_later_occurrences() {
+fn a_linked_meeting_note_is_per_occurrence_and_shared_within_the_day() {
     let db = database();
     let first = db
         .add_meeting_to_daily_note(DAY, &meeting("evt-1", true))
@@ -2177,26 +2178,68 @@ fn a_linked_meeting_note_is_created_once_and_shared_by_later_occurrences() {
         .unwrap()
         .iter()
         .any(|row| row.note_id == created.id));
-    assert_eq!(created.title, "CS Leadership -Sync-");
+    assert_eq!(created.title, "CS Leadership -Sync- - November 9th, 2026");
     assert_eq!(created.body, "");
-    assert!(first.note.body.contains(" for [[CS Leadership -Sync-]]\n"));
+    assert!(first
+        .note
+        .body
+        .contains(" for [[CS Leadership -Sync- - November 9th, 2026]]\n"));
     assert_eq!(db.note_links(&created.id).unwrap().backlinks.len(), 1);
 
+    // Another meeting with the same name on the same day shares the note.
+    let same_day = db
+        .add_meeting_to_daily_note(DAY, &meeting("evt-2", true))
+        .unwrap();
+    assert!(!same_day.created_meeting_note);
+    assert_eq!(same_day.meeting_note.unwrap().id, created.id);
+    assert_eq!(
+        notes_titled(&db, "CS Leadership -Sync- - November 9th, 2026").len(),
+        1
+    );
+    assert_eq!(db.note_links(&created.id).unwrap().backlinks.len(), 2);
+
+    // The next occurrence gets its own dated note.
     let next_day = db
         .add_meeting_to_daily_note("2026-11-16", &meeting("evt-1b", true))
         .unwrap();
-    assert!(!next_day.created_meeting_note);
-    assert_eq!(next_day.meeting_note.unwrap().id, created.id);
-    assert_eq!(notes_titled(&db, "CS Leadership -Sync-").len(), 1);
+    assert!(next_day.created_meeting_note);
+    let next_created = next_day.meeting_note.unwrap();
+    assert_ne!(next_created.id, created.id);
+    assert_eq!(
+        next_created.title,
+        "CS Leadership -Sync- - November 16th, 2026"
+    );
+    assert_eq!(
+        notes_titled(&db, "CS Leadership -Sync- - November 16th, 2026").len(),
+        1
+    );
     assert_eq!(db.note_links(&created.id).unwrap().backlinks.len(), 2);
 
     // A same-titled note in Trash doesn't hold the title.
     db.trash_note(&created.id).unwrap();
     let after_trash = db
-        .add_meeting_to_daily_note("2026-11-23", &meeting("evt-1c", true))
+        .add_meeting_to_daily_note(DAY, &meeting("evt-1c", true))
         .unwrap();
     assert!(after_trash.created_meeting_note);
     assert_ne!(after_trash.meeting_note.unwrap().id, created.id);
+}
+
+#[test]
+fn a_linked_meeting_note_uses_the_entrys_date_format_and_rejects_bad_dates() {
+    let db = database();
+    let mut entry = meeting("evt-1", true);
+    entry.date_format = crate::note_meetings::MeetingNoteDateFormat::Iso;
+    let capture = db.add_meeting_to_daily_note(DAY, &entry).unwrap();
+    assert_eq!(
+        capture.meeting_note.unwrap().title,
+        "CS Leadership -Sync- - 2026-11-09"
+    );
+    assert!(db
+        .add_meeting_to_daily_note("2026-02-29", &meeting("evt-2", true))
+        .is_err());
+    assert!(db
+        .add_meeting_to_daily_note("not-a-date", &meeting("evt-2", true))
+        .is_err());
 }
 
 #[test]
@@ -2318,7 +2361,7 @@ fn a_refused_meeting_writes_neither_note() {
     let trashed = db.trash_note(&near.id).unwrap();
     assert!(db.add_meeting_to_daily_note(DAY, &wide).is_err());
     assert_eq!(db.get_note(&near.id).unwrap(), Some(trashed));
-    assert!(notes_titled(&db, "CS Leadership -Sync-").is_empty());
+    assert!(notes_titled(&db, "CS Leadership -Sync- - November 9th, 2026").is_empty());
     assert_eq!(db.get_note(&near.id).unwrap().unwrap().body, near.body);
     assert!(db
         .note_backlinks(&meeting("evt-1", false).event)
@@ -2343,7 +2386,7 @@ fn meeting_capture_restores_a_trashed_day_and_keeps_its_prior_body_for_undo() {
     assert!(capture
         .note
         .body
-        .contains("for [[Quarterly design review]]"));
+        .contains("for [[Quarterly design review - November 9th, 2026]]"));
     let linked = capture.meeting_note.unwrap();
     assert!(db
         .note_backlinks(&entry.event)
@@ -2384,7 +2427,7 @@ fn a_meeting_is_refused_while_its_days_note_is_in_conflict() {
         .to_string();
     assert!(error.contains("conflict"), "{error}");
     assert_eq!(a.get_daily_note(DAY).unwrap().unwrap().body, current.body);
-    assert!(notes_titled(&a, "CS Leadership -Sync-").is_empty());
+    assert!(notes_titled(&a, "CS Leadership -Sync- - November 9th, 2026").is_empty());
 }
 
 fn standup(id: &str, series: Option<&str>) -> crate::note_entities::NoteReference {

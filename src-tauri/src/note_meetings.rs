@@ -4,8 +4,8 @@
 //! these for the demo client, and `fixtures/note-meetings.json` holds both to
 //! the same output.
 use crate::note_entities::NoteReference;
-use serde::Deserialize;
-use threestrands_sync_protocol::{is_daily_note_date, MAX_NOTE_TITLE_CHARS};
+use serde::{Deserialize, Serialize};
+use threestrands_sync_protocol::MAX_NOTE_TITLE_CHARS;
 
 /// The heading meeting lines are collected under.
 pub const MEETINGS_HEADING: &str = "Meetings";
@@ -21,6 +21,22 @@ pub struct MeetingAttendee {
     pub reference: NoteReference,
 }
 
+/// How a meeting note's date is written in its title. The wire values are
+/// lowercase ("long", "medium", "iso", "us"); anything else is rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeetingNoteDateFormat {
+    /// "December 15th, 2026"
+    #[default]
+    Long,
+    /// "Dec 15, 2026"
+    Medium,
+    /// "2026-12-15"
+    Iso,
+    /// "12/15/2026", unpadded ("1/5/2026")
+    Us,
+}
+
 /// What the user chose in the Add Note dialog.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -33,6 +49,9 @@ pub struct MeetingEntry {
     pub name: String,
     /// Link a note named after the meeting rather than writing its name.
     pub link_note: bool,
+    /// How the linked note's date is written in its title.
+    #[serde(default)]
+    pub date_format: MeetingNoteDateFormat,
 }
 
 /// Escapes only the characters that would change how the note editor reads
@@ -251,11 +270,93 @@ fn link(label: &str, reference: &NoteReference) -> Result<String, String> {
     Ok(format!("[{}]({})", escape_inline(label), reference.href()?))
 }
 
-/// The title of the note a meeting links: the meeting name made valid as a
-/// note title. `[`, `]`, and `|` become `-`, spacing collapses, the title is
-/// cut to the title limit, a date gets " (meeting)", and an empty name is
-/// "Meeting".
-pub fn meeting_note_title(name: &str) -> String {
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+const MONTH_ABBREVIATIONS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+fn ordinal_suffix(day: u32) -> &'static str {
+    match day {
+        11 | 12 | 13 => "th",
+        _ => match day % 10 {
+            1 => "st",
+            2 => "nd",
+            3 => "rd",
+            _ => "th",
+        },
+    }
+}
+
+/// Parses a `YYYY-MM-DD` date into (year, month, day), or `None` when it
+/// is not that shape or not a real calendar date.
+fn parse_meeting_date(date: &str) -> Option<(i32, u32, u32)> {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let year: i32 = date[..4].parse().ok()?;
+    let month: u32 = date[5..7].parse().ok()?;
+    let day: u32 = date[8..10].parse().ok()?;
+    chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+    Some((year, month, day))
+}
+
+/// The date written in a meeting note title, in English regardless of
+/// locale, so the Rust and TS titles agree byte for byte.
+fn format_meeting_date(date: &str, format: MeetingNoteDateFormat) -> Result<String, String> {
+    let Some((year, month, day)) = parse_meeting_date(date) else {
+        return Err("Invalid meeting date".into());
+    };
+    let month = month as usize;
+    Ok(match format {
+        MeetingNoteDateFormat::Long => format!(
+            "{} {}{}, {}",
+            MONTH_NAMES[month - 1],
+            day,
+            ordinal_suffix(day),
+            year
+        ),
+        MeetingNoteDateFormat::Medium => {
+            format!("{} {}, {}", MONTH_ABBREVIATIONS[month - 1], day, year)
+        }
+        MeetingNoteDateFormat::Iso => format!("{year:04}-{month:02}-{day:02}"),
+        MeetingNoteDateFormat::Us => format!("{month}/{day}/{year:04}"),
+    })
+}
+
+/// The title of the note a meeting occurrence links: "<name> - <date>".
+/// `[`, `]`, and `|` become `-`, controls become spaces, spacing collapses,
+/// an empty name is "Meeting", and the name part is cut (at a char
+/// boundary, trailing space trimmed) so the whole title fits the title
+/// limit. The date suffix is never cut. `date` must be a valid
+/// `YYYY-MM-DD` date.
+pub fn meeting_note_title(
+    name: &str,
+    date: &str,
+    format: MeetingNoteDateFormat,
+) -> Result<String, String> {
+    let formatted = format_meeting_date(date, format)?;
     let replaced: String = name
         .chars()
         .map(|ch| match ch {
@@ -265,15 +366,16 @@ pub fn meeting_note_title(name: &str) -> String {
         })
         .collect();
     let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cut: String = collapsed.chars().take(MAX_NOTE_TITLE_CHARS).collect();
-    let title = cut.trim_end().to_string();
-    if title.is_empty() {
-        "Meeting".into()
-    } else if is_daily_note_date(&title) {
-        format!("{title} (meeting)")
+    let suffix = format!(" - {formatted}");
+    let budget = MAX_NOTE_TITLE_CHARS.saturating_sub(suffix.chars().count());
+    let cut: String = collapsed.chars().take(budget).collect();
+    let name_part = cut.trim_end();
+    let name_part = if name_part.is_empty() {
+        "Meeting"
     } else {
-        title
-    }
+        name_part
+    };
+    Ok(format!("{name_part}{suffix}"))
 }
 
 /// The meeting's line, without its list marker's trailing newline:
@@ -562,9 +664,16 @@ mod tests {
     #[serde(rename_all = "camelCase")]
     struct Fixtures {
         insert: Vec<InsertFixture>,
-        titles: Vec<(String, String)>,
+        titles: Vec<TitleFixture>,
         lines: Vec<LineFixture>,
         escapes: Vec<(String, String)>,
+    }
+    #[derive(Deserialize)]
+    struct TitleFixture {
+        name: String,
+        date: String,
+        format: MeetingNoteDateFormat,
+        expected: String,
     }
     #[derive(Deserialize)]
     struct InsertFixture {
@@ -595,10 +704,153 @@ mod tests {
     }
     #[test]
     fn shared_title_fixtures() {
-        for (name, title) in fixtures().titles {
-            assert_eq!(meeting_note_title(&name), title, "{name:?}");
-            assert!(crate::notes::clean_note_title(&title).is_ok(), "{title:?}");
+        for fixture in fixtures().titles {
+            assert_eq!(
+                meeting_note_title(&fixture.name, &fixture.date, fixture.format).unwrap(),
+                fixture.expected,
+                "{:?} {} {:?}",
+                fixture.name,
+                fixture.date,
+                fixture.format
+            );
+            assert!(
+                crate::notes::clean_note_title(&fixture.expected).is_ok(),
+                "{:?}",
+                fixture.expected
+            );
         }
+    }
+
+    #[test]
+    fn meeting_note_title_formats_the_date() {
+        use MeetingNoteDateFormat::*;
+        let cases = [
+            (Long, "Weekly sync - December 15th, 2026"),
+            (Medium, "Weekly sync - Dec 15, 2026"),
+            (Iso, "Weekly sync - 2026-12-15"),
+            (Us, "Weekly sync - 12/15/2026"),
+        ];
+        for (format, expected) in cases {
+            assert_eq!(
+                meeting_note_title("Weekly sync", "2026-12-15", format).unwrap(),
+                expected,
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn meeting_note_title_ordinals() {
+        let cases = [
+            ("2026-01-01", "Sync - January 1st, 2026"),
+            ("2026-01-02", "Sync - January 2nd, 2026"),
+            ("2026-01-03", "Sync - January 3rd, 2026"),
+            ("2026-01-04", "Sync - January 4th, 2026"),
+            ("2026-01-11", "Sync - January 11th, 2026"),
+            ("2026-01-12", "Sync - January 12th, 2026"),
+            ("2026-01-13", "Sync - January 13th, 2026"),
+            ("2026-01-21", "Sync - January 21st, 2026"),
+            ("2026-01-22", "Sync - January 22nd, 2026"),
+            ("2026-01-23", "Sync - January 23rd, 2026"),
+            ("2026-01-31", "Sync - January 31st, 2026"),
+        ];
+        for (date, expected) in cases {
+            assert_eq!(
+                meeting_note_title("Sync", date, MeetingNoteDateFormat::Long).unwrap(),
+                expected,
+                "{date}"
+            );
+        }
+    }
+
+    #[test]
+    fn meeting_note_title_truncates_the_name_never_the_date() {
+        let title =
+            meeting_note_title(&"a".repeat(300), "2026-12-15", MeetingNoteDateFormat::Iso).unwrap();
+        assert_eq!(title.chars().count(), MAX_NOTE_TITLE_CHARS);
+        assert_eq!(title, format!("{} - 2026-12-15", "a".repeat(187)));
+        // A multibyte name is cut at a char boundary, still keeping the date.
+        let title =
+            meeting_note_title(&"界".repeat(300), "2026-12-15", MeetingNoteDateFormat::Long)
+                .unwrap();
+        assert_eq!(title.chars().count(), MAX_NOTE_TITLE_CHARS);
+        assert!(title.ends_with(" - December 15th, 2026"), "{title}");
+        // A cut landing on a space trims it rather than keeping it.
+        let name = format!("{} {}", "a".repeat(177), "b".repeat(50));
+        let title = meeting_note_title(&name, "2026-12-15", MeetingNoteDateFormat::Long).unwrap();
+        assert_eq!(title, format!("{} - December 15th, 2026", "a".repeat(177)));
+    }
+
+    #[test]
+    fn meeting_note_title_sanitizes_the_name_and_defaults_empty_names() {
+        use MeetingNoteDateFormat::Iso;
+        assert_eq!(
+            meeting_note_title("Plan [Q3] | review", "2026-12-15", Iso).unwrap(),
+            "Plan -Q3- - review - 2026-12-15"
+        );
+        assert_eq!(
+            meeting_note_title("  Ops\t\n sync  ", "2026-12-15", Iso).unwrap(),
+            "Ops sync - 2026-12-15"
+        );
+        for name in ["", "   ", "\u{1}\u{2}"] {
+            assert_eq!(
+                meeting_note_title(name, "2026-12-15", Iso).unwrap(),
+                "Meeting - 2026-12-15",
+                "{name:?}"
+            );
+        }
+        // A date-shaped name needs no suffix disambiguation now.
+        assert_eq!(
+            meeting_note_title("2026-11-10", "2026-12-15", Iso).unwrap(),
+            "2026-11-10 - 2026-12-15"
+        );
+    }
+
+    #[test]
+    fn meeting_note_title_rejects_invalid_dates() {
+        for date in [
+            "",
+            "not-a-date",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-12-00",
+            "2026-12-32",
+            "2026-02-29",
+            "2026-12-5",
+            "26-12-15",
+            "2026/12/15",
+            "2026-12-15x",
+            " 2026-12-15",
+            "2026-12-15 ",
+        ] {
+            assert!(
+                meeting_note_title("Sync", date, MeetingNoteDateFormat::Long).is_err(),
+                "{date:?}"
+            );
+        }
+        assert!(meeting_note_title("Sync", "2028-02-29", MeetingNoteDateFormat::Long).is_ok());
+    }
+
+    #[test]
+    fn meeting_entry_date_format_defaults_and_rejects_unknown_values() {
+        let entry = |extra: &str| {
+            serde_json::from_str::<MeetingEntry>(&format!(
+                r#"{{"event":{{"version":1,"kind":"event","id":"e1"}},
+                    "time":"9am","attendees":[],"name":"Sync","linkNote":true{extra}}}"#
+            ))
+        };
+        assert_eq!(entry("").unwrap().date_format, MeetingNoteDateFormat::Long);
+        assert_eq!(
+            entry(r#","dateFormat":"iso""#).unwrap().date_format,
+            MeetingNoteDateFormat::Iso
+        );
+        assert_eq!(
+            entry(r#","dateFormat":"us""#).unwrap().date_format,
+            MeetingNoteDateFormat::Us
+        );
+        assert!(entry(r#","dateFormat":"bogus""#).is_err());
+        assert!(entry(r#","dateFormat":"Long""#).is_err());
+        assert!(entry(r#","dateFormat":"""#).is_err());
     }
     #[test]
     fn shared_line_fixtures() {
@@ -643,6 +895,7 @@ mod tests {
             attendees: (0..count).map(attendee).collect(),
             name: "Sync".into(),
             link_note: false,
+            date_format: MeetingNoteDateFormat::Long,
         };
         assert!(meeting_line(&entry(MAX_MEETING_ATTENDEES - 1), None).is_ok());
         assert!(meeting_line(&entry(MAX_MEETING_ATTENDEES), None).is_ok());

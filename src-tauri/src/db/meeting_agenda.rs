@@ -335,6 +335,7 @@ mod tests {
             attendees: vec![],
             name: "Marketing Power Hour".into(),
             link_note: false,
+            date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
         }
     }
 

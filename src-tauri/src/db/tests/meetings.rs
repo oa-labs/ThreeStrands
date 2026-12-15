@@ -670,6 +670,7 @@ fn prep_entry(id: &str) -> crate::note_meetings::MeetingEntry {
         attendees: Vec::new(),
         name: "Sync".into(),
         link_note: false,
+        date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
     }
 }
 

@@ -37,6 +37,9 @@ pub struct AcceptedFollowThrough {
     pub recording_id: Option<String>,
     #[serde(default)]
     pub attach_transcript: bool,
+    /// How the linked meeting note's date is written in its title.
+    #[serde(default)]
+    pub date_format: crate::note_meetings::MeetingNoteDateFormat,
 }
 
 /// A saved follow-through, as first committed.
@@ -520,7 +523,12 @@ impl Database {
             }
 
             // Dedicated backlinked meeting note + entry under ## Meetings in the daily note.
-            let title = crate::note_meetings::meeting_note_title(&accepted.meeting);
+            let title = crate::note_meetings::meeting_note_title(
+                &accepted.meeting,
+                date,
+                accepted.date_format,
+            )
+            .map_err(DatabaseError::invalid)?;
             let existing_meeting_id: Option<String> = tx
                 .query_row(
                     "SELECT id FROM notes WHERE title_key=?1 AND trashed=0 AND daily_date IS NULL ORDER BY id LIMIT 1",

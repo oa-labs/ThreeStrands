@@ -431,9 +431,14 @@ impl Database {
         let id = crate::notes::daily_note_id(date);
         const CONFLICT: &str = "Resolve that day's note conflict before adding this meeting.";
         const FENCE: &str = "That day's note has a code block that never closes where the meeting would go. Open it before adding this meeting.";
-        let title = entry
-            .link_note
-            .then(|| note_meetings::meeting_note_title(&entry.name));
+        let title = if entry.link_note {
+            Some(
+                note_meetings::meeting_note_title(&entry.name, date, entry.date_format)
+                    .map_err(DatabaseError::invalid)?,
+            )
+        } else {
+            None
+        };
         let line =
             note_meetings::meeting_line(entry, title.as_deref()).map_err(DatabaseError::invalid)?;
         let event = entry.event.target().map_err(DatabaseError::invalid)?;
