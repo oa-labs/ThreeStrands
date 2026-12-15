@@ -352,8 +352,11 @@ fn mentions_user(text: &str, own_names: &[String], own_addresses: &[String]) -> 
     false
 }
 
+/// In a 1:1 every "others" line comes from the one other attendee, so a bare
+/// "you" there addresses the user; in a group it could mean anyone.
 fn you_owner_is_supported(
     evidence: &[RecapEvidence],
+    one_on_one: bool,
     own_names: &[String],
     own_addresses: &[String],
 ) -> bool {
@@ -362,7 +365,7 @@ fn you_owner_is_supported(
         .any(|ev| ev.speaker == Some(TranscriptSpeaker::You))
         || evidence.iter().any(|ev| {
             ev.speaker == Some(TranscriptSpeaker::Others)
-                && mentions_user(&ev.text, own_names, own_addresses)
+                && (one_on_one || mentions_user(&ev.text, own_names, own_addresses))
         })
 }
 
@@ -592,7 +595,14 @@ pub(crate) fn parse_and_validate_recap(
             continue;
         }
         let mut owner = normalize_owner(&item.owner, speaker_labels);
-        if owner == "you" && !you_owner_is_supported(&evidence, own_names, own_addresses) {
+        if owner == "you"
+            && !you_owner_is_supported(
+                &evidence,
+                one_on_one_other.is_some(),
+                own_names,
+                own_addresses,
+            )
+        {
             owner = "unclear".into();
         }
         let assignee = if owner == "you" {
@@ -935,6 +945,15 @@ mod tests {
     }
 
     fn owner_recap(segment_id: usize, names: &[&str], addresses: &[&str]) -> MeetingRecap {
+        owner_recap_with(segment_id, None, names, addresses)
+    }
+
+    fn owner_recap_with(
+        segment_id: usize,
+        one_on_one_other: Option<&str>,
+        names: &[&str],
+        addresses: &[&str],
+    ) -> MeetingRecap {
         let json = serde_json::json!({
             "summary": "s",
             "decisions": [],
@@ -946,7 +965,7 @@ mod tests {
             &json,
             &owner_segments(),
             true,
-            None,
+            one_on_one_other,
             &names.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             &addresses.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             false,
@@ -977,6 +996,11 @@ mod tests {
         assert_eq!(
             owner_recap(3, &["Mike Carpenter"], &["mike@example.com"]).actions[0].owner,
             "unclear"
+        );
+        // Keep path 3: in a 1:1 the only other attendee's bare "you" means the user.
+        assert_eq!(
+            owner_recap_with(3, Some("dana@example.com"), &[], &[]).actions[0].owner,
+            "you"
         );
     }
 
