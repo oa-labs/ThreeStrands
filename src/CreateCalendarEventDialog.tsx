@@ -196,33 +196,39 @@ export function CreateCalendarEventDialog({
           keyEvent.currentTarget.requestSubmit();
         }
       }}>
-        <label>Title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={1024} required placeholder="Add title" /></label>
-        <div className="calendar-event-date-row">
-          <div className="calendar-event-time-fields">
-            <EventDateTimeField label="Starts" allDay={allDay} value={startValue} onChange={setStartValue} />
-            <EventDateTimeField label="Ends" allDay={allDay} value={endValue} onChange={setEndValue} />
+        <label>Title<input className="calendar-event-title-input" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={1024} required placeholder="Add title" /></label>
+        <div className="calendar-event-group">
+          <div className="calendar-event-date-row">
+            <div className="calendar-event-time-fields">
+              <EventDateTimeField label="Starts" allDay={allDay} value={startValue} onChange={setStartValue} />
+              <EventDateTimeField label="Ends" allDay={allDay} value={endValue} onChange={setEndValue} />
+            </div>
+            <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} onChange={(change) => changeAllDay(change.target.checked)} />All day</label>
           </div>
-          <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} onChange={(change) => changeAllDay(change.target.checked)} />All day</label>
         </div>
-        <EventLocationField value={location} disabled={saving} onChange={setLocation} />
-        <label>Calendar
-          <select value={selectedCalendarKey} onChange={(event) => setCalendarKey(event.target.value)} required>
-            {writable.length === 0 ? <option value="">No writable calendars</option> : null}
-            {calendarGroups(writable).map(({ label, options }) => {
-              const items = options.map((calendar) => (
-                <option key={`${calendar.accountId}:${calendar.id}`} value={`${calendar.accountId}\n${calendar.id}`}>
-                  {calendar.name} · {calendar.accountId}
-                </option>
-              ));
-              return label ? <optgroup key={label} label={label}>{items}</optgroup> : items;
-            })}
-          </select>
-        </label>
-        {writable.some((calendar) => `${calendar.accountId}\n${calendar.id}` === selectedCalendarKey && !calendar.selected)
-          ? <p className="modal-form-context">This calendar will be shown in your schedule.</p> : null}
-        {writable.length === 0 ? <p className="form-error">Connect or reconnect a Google Calendar account with event access to create meetings.</p> : null}
-        <EmailBadgeField label="Invite People" values={invitees} calendarAccount={selectedCalendarKey.split("\n")[0] || null} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
-        <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={5} maxLength={32768} placeholder="Add meeting details" /></label>
+        <div className="calendar-event-group">
+          <EventLocationField value={location} disabled={saving} onChange={setLocation} />
+          <label>Calendar
+            <select value={selectedCalendarKey} onChange={(event) => setCalendarKey(event.target.value)} required>
+              {writable.length === 0 ? <option value="">No writable calendars</option> : null}
+              {calendarGroups(writable).map(({ label, options }) => {
+                const items = options.map((calendar) => (
+                  <option key={`${calendar.accountId}:${calendar.id}`} value={`${calendar.accountId}\n${calendar.id}`}>
+                    {calendar.name} · {calendar.accountId}
+                  </option>
+                ));
+                return label ? <optgroup key={label} label={label}>{items}</optgroup> : items;
+              })}
+            </select>
+          </label>
+          {writable.some((calendar) => `${calendar.accountId}\n${calendar.id}` === selectedCalendarKey && !calendar.selected)
+            ? <p className="modal-form-context">This calendar will be shown in your schedule.</p> : null}
+          {writable.length === 0 ? <p className="form-error">Connect or reconnect a Google Calendar account with event access to create meetings.</p> : null}
+          <EmailBadgeField label="Invite People" values={invitees} calendarAccount={selectedCalendarKey.split("\n")[0] || null} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
+        </div>
+        <div className="calendar-event-group">
+          <label>Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={5} maxLength={32768} placeholder="Add meeting details" /></label>
+        </div>
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="modal-form-actions">
           <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
@@ -398,52 +404,56 @@ export function EditCalendarEventDialog({
         }
       }}>
         <fieldset disabled={saving} className="calendar-event-fields">
-          <label>Title<input value={title} onChange={(change) => setTitle(change.target.value)} maxLength={1024} required placeholder="Add title" /></label>
+          <label>Title<input className="calendar-event-title-input" value={title} onChange={(change) => setTitle(change.target.value)} maxLength={1024} required placeholder="Add title" /></label>
           {event.seriesId ? <p className="calendar-event-scope" role="note"><strong>Repeating event · This occurrence only</strong><br />Changes apply only to this event. Other occurrences stay unchanged.</p> : null}
-          <div className="calendar-event-schedule-toolbar">
+          <div className="calendar-event-group">
             <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} onChange={(change) => changeAllDay(change.target.checked)} />All day</label>
-            {!allDay ? <button type="button" className="btn btn-sm" aria-expanded={findingTime} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}>{findingTime ? "Hide availability" : "Find a time"}</button> : null}
+            <div className="calendar-event-date-row">
+              <div className="calendar-event-time-fields">
+                <EventDateTimeField label="Starts" allDay={allDay} value={startValue} onChange={changeStart} />
+                <EventDateTimeField label="Ends" allDay={allDay} value={endValue} onChange={changeEnd} />
+              </div>
+            </div>
+            {!allDay && Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <p className="modal-form-context calendar-event-duration">{formatEventDuration(range.endTime - range.startTime)}</p> : null}
+            {!allDay ? <div className="calendar-event-zone-row">
+              <label>Time zone<select aria-describedby={zoneHintId} value={timeZone} onChange={(change) => {
+                const zone = change.target.value;
+                setZoneChanged(true);
+                setTimeZone(zone);
+                setRange((previous) => ({ ...previous,
+                  startValue: Number.isFinite(previous.startTime) ? eventDateTimeInZone(previous.startTime, zone) : previous.startValue,
+                  endValue: Number.isFinite(previous.endTime) ? eventDateTimeInZone(previous.endTime, zone) : previous.endValue,
+                }));
+              }}>
+                <optgroup label="Common time zones">{zones.common.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
+                <optgroup label="All time zones">{zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
+              </select></label>
+            </div> : null}
+            {!allDay ? <p id={zoneHintId} className={zoneChanged ? "modal-form-context" : "sr-only"}>Changing the time zone converts these times without moving the event.</p> : null}
+            {!allDay ? <button type="button" className="btn-link" aria-expanded={findingTime} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}>{findingTime ? "Hide availability" : "Find a time"}</button> : null}
+            {findingTime && !allDay && event.calendarId ? <MeetingAvailabilityPicker
+              eventId={event.id} accountId={event.accountId} calendarId={event.calendarId} attendees={invitees}
+              originalStart={event.start} originalEnd={event.end} start={range.startTime} end={range.endTime}
+              disabled={saving} onSelect={selectTime}
+            /> : null}
           </div>
-          <div className="calendar-event-date-row">
-            <div className="calendar-event-time-fields">
-              <EventDateTimeField label="Starts" allDay={allDay} value={startValue} onChange={changeStart} />
-              <EventDateTimeField label="Ends" allDay={allDay} value={endValue} onChange={changeEnd} />
+          <div className="calendar-event-group">
+            <EventLocationField value={location} disabled={saving} onChange={setLocation} />
+            <div className="calendar-event-guests">
+              {guestsCollapsible ? <>
+                <button type="button" className="btn btn-sm calendar-event-guests-toggle" aria-expanded={guestsExpanded} aria-controls={guestsId} disabled={guestsExpanded && !!pendingInvitee.trim()} onClick={() => setGuestsExpanded((previous) => !previous)}>
+                  Guests ({invitees.length})<span className="calendar-event-guests-chevron" aria-hidden="true" />
+                </button>
+                {!guestsExpanded ? <p className="calendar-event-guest-preview">{invitees.slice(0, 2).join(", ")}{invitees.length > 2 ? ` and ${invitees.length - 2} more` : ""}</p> : null}
+              </> : null}
+              <div id={guestsId} className={guestsCollapsible ? "calendar-event-guests-list" : undefined} hidden={!guestsExpanded}>
+                <EmailBadgeField label="Invite People" values={invitees} calendarAccount={event.accountId} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
+              </div>
             </div>
           </div>
-          {!allDay && Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <p className="modal-form-context calendar-event-duration">{formatEventDuration(range.endTime - range.startTime)}</p> : null}
-          {!allDay ? <div className="calendar-event-zone-row">
-            <label>Time zone<select aria-describedby={zoneHintId} value={timeZone} onChange={(change) => {
-              const zone = change.target.value;
-              setZoneChanged(true);
-              setTimeZone(zone);
-              setRange((previous) => ({ ...previous,
-                startValue: Number.isFinite(previous.startTime) ? eventDateTimeInZone(previous.startTime, zone) : previous.startValue,
-                endValue: Number.isFinite(previous.endTime) ? eventDateTimeInZone(previous.endTime, zone) : previous.endValue,
-              }));
-            }}>
-              <optgroup label="Common time zones">{zones.common.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
-              <optgroup label="All time zones">{zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
-            </select></label>
-          </div> : null}
-          {!allDay ? <p id={zoneHintId} className={zoneChanged ? "modal-form-context" : "sr-only"}>Changing the time zone converts these times without moving the event.</p> : null}
-          {findingTime && !allDay && event.calendarId ? <MeetingAvailabilityPicker
-            eventId={event.id} accountId={event.accountId} calendarId={event.calendarId} attendees={invitees}
-            originalStart={event.start} originalEnd={event.end} start={range.startTime} end={range.endTime}
-            disabled={saving} onSelect={selectTime}
-          /> : null}
-          <EventLocationField value={location} disabled={saving} onChange={setLocation} />
-          <div className="calendar-event-guests">
-            {guestsCollapsible ? <>
-              <button type="button" className="btn btn-sm calendar-event-guests-toggle" aria-expanded={guestsExpanded} aria-controls={guestsId} disabled={guestsExpanded && !!pendingInvitee.trim()} onClick={() => setGuestsExpanded((previous) => !previous)}>
-                Guests ({invitees.length})<span className="calendar-event-guests-chevron" aria-hidden="true" />
-              </button>
-              {!guestsExpanded ? <p className="calendar-event-guest-preview">{invitees.slice(0, 2).join(", ")}{invitees.length > 2 ? ` and ${invitees.length - 2} more` : ""}</p> : null}
-            </> : null}
-            <div id={guestsId} className={guestsCollapsible ? "calendar-event-guests-list" : undefined} hidden={!guestsExpanded}>
-              <EmailBadgeField label="Invite People" values={invitees} calendarAccount={event.accountId} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
-            </div>
+          <div className="calendar-event-group">
+            <label>Description<textarea value={description} onChange={(change) => setDescription(change.target.value)} rows={5} maxLength={32768} placeholder="Add meeting details" /></label>
           </div>
-          <label>Description<textarea value={description} onChange={(change) => setDescription(change.target.value)} rows={5} maxLength={32768} placeholder="Add meeting details" /></label>
           {error ? <p className="form-error" role="alert">{error}</p> : null}
           <div className="modal-form-actions calendar-event-save-actions">
             {invitees.length ? <p className="modal-form-context">Guests are notified of changes.</p> : null}

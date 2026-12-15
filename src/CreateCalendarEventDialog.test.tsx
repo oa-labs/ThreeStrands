@@ -270,6 +270,81 @@ describe("EditCalendarEventDialog", () => {
     changeEventDateTime(screen, "Starts", "2026-10-06T23:30");
     expectEventDateTime(screen, "Ends", "2026-10-07T00:30");
   });
+
+  it("puts Find a time after the time zone controls, not in the All day row, and still toggles the picker", async () => {
+    vi.spyOn(mailClient, "meetingAvailability").mockResolvedValue({
+      own: { email: event.accountId, checked: true, busy: [] }, guests: [], candidates: [],
+    });
+    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const find = screen.getByRole("button", { name: "Find a time" });
+    expect(find).toHaveClass("btn-link");
+    expect(find).not.toHaveClass("btn");
+    expect(find).toHaveAttribute("aria-expanded", "false");
+    const allDay = screen.getByLabelText("All day");
+    // The All day label stands alone in the When group; the button is a
+    // later sibling there, after the time zone row.
+    expect(allDay.closest("label")?.parentElement).toHaveClass("calendar-event-group");
+    expect(allDay.closest("label")).not.toContainElement(find);
+    const when = find.closest(".calendar-event-group");
+    expect(when).not.toBeNull();
+    const zone = within(when as HTMLElement).getByRole("combobox", { name: "Time zone" });
+    expect(zone.compareDocumentPosition(find) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(find);
+    const hide = screen.getByRole("button", { name: "Hide availability" });
+    expect(hide).toHaveAttribute("aria-expanded", "true");
+    expect(hide.nextElementSibling).toHaveClass("meeting-availability");
+    expect(await screen.findByRole("complementary", { name: "Suggested times" })).toBeVisible();
+
+    fireEvent.click(hide);
+    expect(screen.getByRole("button", { name: "Find a time" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("complementary", { name: "Suggested times" })).not.toBeInTheDocument();
+  });
+
+  it("gives the Title input the prominence class in both dialogs", () => {
+    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByLabelText("Title")).toHaveClass("calendar-event-title-input");
+    cleanup();
+    render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts} calendars={calendars}
+      onClose={vi.fn()} onCreated={vi.fn()} />);
+    expect(screen.getByLabelText("Title")).toHaveClass("calendar-event-title-input");
+  });
+
+  it("groups fields in When, People and place, Details order in both dialogs", () => {
+    render(<EditCalendarEventDialog event={{ ...event, seriesId: "series" }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const editGroups = document.querySelectorAll(".calendar-event-group");
+    expect(editGroups).toHaveLength(3);
+    // The recurring-scope note stays right under Title, before the When group.
+    const note = screen.getByRole("note");
+    const title = screen.getByLabelText("Title");
+    expect(title.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(note.compareDocumentPosition(editGroups[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(editGroups[0] as HTMLElement).getByLabelText("All day")).toBeInTheDocument();
+    expect(within(editGroups[0] as HTMLElement).getByLabelText("Start date")).toBeInTheDocument();
+    expect(within(editGroups[0] as HTMLElement).getByLabelText("End date")).toBeInTheDocument();
+    expect(within(editGroups[0] as HTMLElement).getByRole("combobox", { name: "Time zone" })).toBeInTheDocument();
+    expect(within(editGroups[0] as HTMLElement).getByRole("button", { name: "Find a time" })).toBeInTheDocument();
+    expect(within(editGroups[1] as HTMLElement).getByRole("combobox", { name: "Location" })).toBeInTheDocument();
+    expect(within(editGroups[1] as HTMLElement).getByRole("textbox", { name: "Invite People" })).toBeInTheDocument();
+    expect(within(editGroups[2] as HTMLElement).getByLabelText("Description")).toBeInTheDocument();
+    expect(within(editGroups[0] as HTMLElement).queryByLabelText("Description")).not.toBeInTheDocument();
+    expect(within(editGroups[2] as HTMLElement).queryByRole("combobox", { name: "Time zone" })).not.toBeInTheDocument();
+    cleanup();
+
+    render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts} calendars={calendars}
+      onClose={vi.fn()} onCreated={vi.fn()} />);
+    const createGroups = document.querySelectorAll(".calendar-event-group");
+    expect(createGroups).toHaveLength(3);
+    expect(within(createGroups[0] as HTMLElement).getByLabelText("All day")).toBeInTheDocument();
+    expect(within(createGroups[0] as HTMLElement).getByLabelText("Start date")).toBeInTheDocument();
+    expect(within(createGroups[0] as HTMLElement).getByLabelText("End date")).toBeInTheDocument();
+    expect(within(createGroups[1] as HTMLElement).getByRole("combobox", { name: "Location" })).toBeInTheDocument();
+    expect(within(createGroups[1] as HTMLElement).getByRole("combobox", { name: "Calendar" })).toBeInTheDocument();
+    expect(within(createGroups[1] as HTMLElement).getByRole("textbox", { name: "Invite People" })).toBeInTheDocument();
+    expect(within(createGroups[2] as HTMLElement).getByLabelText("Description")).toBeInTheDocument();
+    expect(within(createGroups[0] as HTMLElement).queryByLabelText("Description")).not.toBeInTheDocument();
+    expect(within(createGroups[2] as HTMLElement).queryByRole("combobox", { name: "Calendar" })).not.toBeInTheDocument();
+  });
 });
 
 describe("CreateCalendarEventDialog", () => {
