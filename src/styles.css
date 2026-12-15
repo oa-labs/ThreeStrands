@@ -5030,6 +5030,8 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 
 /* Event editing keeps scheduling actions and their context together. */
 .calendar-event-schedule-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
+/* Sits under the Ends field, close to the times it measures. */
+.calendar-event-duration { margin: calc(var(--space-2) * -1) 0 0; text-align: end; }
 .calendar-event-zone-row { display: flex; align-items: end; gap: var(--space-3); flex-wrap: wrap; }
 .calendar-event-zone-row > label { flex: 1; min-width: 0; }
 .calendar-event-zone-row select { max-width: 100%; }

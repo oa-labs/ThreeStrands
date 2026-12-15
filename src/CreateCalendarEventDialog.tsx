@@ -410,7 +410,7 @@ export function EditCalendarEventDialog({
               <EventDateTimeField label="Ends" allDay={allDay} value={endValue} onChange={changeEnd} />
             </div>
           </div>
-          {!allDay && Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <p className="modal-form-context">{formatEventDuration(range.endTime - range.startTime)}</p> : null}
+          {!allDay && Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <p className="modal-form-context calendar-event-duration">{formatEventDuration(range.endTime - range.startTime)}</p> : null}
           {!allDay ? <div className="calendar-event-zone-row">
             <label>Time zone<select aria-describedby={zoneHintId} value={timeZone} onChange={(change) => {
               const zone = change.target.value;
