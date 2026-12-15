@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::{
     auth::OAuthCredential,
     models::{
-        BusyInterval, CalendarOption, CreateCalendarEventRequest, ScheduleEvent,
+        BusyInterval, CalendarOption, CreateCalendarEventRequest, EventChangeScope, ScheduleEvent,
         UpdateCalendarEventRequest,
     },
 };
@@ -1453,11 +1453,17 @@ fn events_url(calendar_id: &str) -> Result<Option<url::Url>, String> {
 }
 
 fn event_url(calendar_id: &str, event_id: &str) -> Result<url::Url, String> {
-    let mut url =
+    let base =
         events_url(calendar_id)?.ok_or_else(|| "Choose a calendar for the event".to_string())?;
+    event_url_at(&base, event_id)
+}
+
+/// The URL of one event under a calendar's events collection URL.
+fn event_url_at(base: &url::Url, event_id: &str) -> Result<url::Url, String> {
     if event_id.trim().is_empty() {
         return Err("Choose an event to respond to".into());
     }
+    let mut url = base.clone();
     url.path_segments_mut()
         .map_err(|_| "Invalid calendar event URL".to_string())?
         .push(event_id);
@@ -1645,6 +1651,239 @@ fn update_patch(
     })
 }
 
+const DOES_NOT_REPEAT: &str = "This event doesn't repeat.";
+const SERIES_TIME_SWITCH: &str =
+    "To switch a repeating event between all-day and timed, change one event at a time.";
+const SERIES_DETAILS_MISSING: &str =
+    "Google returned the series without its start or end. Refresh the calendar.";
+
+/// The Google ID of the series master an instance belongs to. Anything else
+/// is outside data, refused without touching the series.
+fn recurring_master_id(event: &serde_json::Value) -> Result<String, String> {
+    event
+        .get("recurringEventId")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| DOES_NOT_REPEAT.to_string())
+}
+
+enum OriginalStart {
+    Date(chrono::NaiveDate),
+    DateTime(chrono::DateTime<chrono::FixedOffset>),
+}
+
+/// When the edited occurrence was originally scheduled to start, as Google
+/// reports it on the instance.
+fn original_start(event: &serde_json::Value) -> Result<OriginalStart, String> {
+    let original = event
+        .get("originalStartTime")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| DOES_NOT_REPEAT.to_string())?;
+    if let Some(value) = original.get("dateTime").and_then(serde_json::Value::as_str) {
+        return chrono::DateTime::parse_from_rfc3339(value)
+            .map(OriginalStart::DateTime)
+            .map_err(|_| DOES_NOT_REPEAT.to_string());
+    }
+    if let Some(value) = original.get("date").and_then(serde_json::Value::as_str) {
+        return chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+            .map(OriginalStart::Date)
+            .map_err(|_| DOES_NOT_REPEAT.to_string());
+    }
+    Err(DOES_NOT_REPEAT.to_string())
+}
+
+/// The zone a series master's times are written in: its named time zone when
+/// Google gives one that resolves, otherwise the offset in its `dateTime`.
+enum GoogleZone {
+    Named(chrono_tz::Tz),
+    Offset(chrono::FixedOffset),
+}
+
+impl GoogleZone {
+    fn from_time(value: &serde_json::Value) -> Result<Self, String> {
+        let date_time = value
+            .get("dateTime")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| SERIES_DETAILS_MISSING.to_string())?;
+        let parsed = chrono::DateTime::parse_from_rfc3339(date_time)
+            .map_err(|_| SERIES_DETAILS_MISSING.to_string())?;
+        if let Some(name) = value
+            .get("timeZone")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            if let Ok(zone) = name.parse::<chrono_tz::Tz>() {
+                return Ok(Self::Named(zone));
+            }
+        }
+        Ok(Self::Offset(*parsed.offset()))
+    }
+
+    /// A wall-clock time in this zone as an exact moment, at its first
+    /// occurrence when the clocks fall back.
+    fn datetime(
+        &self,
+        naive: chrono::NaiveDateTime,
+    ) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+        use chrono::TimeZone as _;
+        let invalid = || "Enter a valid event start time".to_string();
+        match self {
+            Self::Named(zone) => match zone.from_local_datetime(&naive) {
+                chrono::LocalResult::Single(value) | chrono::LocalResult::Ambiguous(value, _) => {
+                    Ok(value.fixed_offset())
+                }
+                chrono::LocalResult::None => Err(invalid()),
+            },
+            Self::Offset(offset) => match offset.from_local_datetime(&naive) {
+                chrono::LocalResult::Single(value) | chrono::LocalResult::Ambiguous(value, _) => {
+                    Ok(value)
+                }
+                chrono::LocalResult::None => Err(invalid()),
+            },
+        }
+    }
+
+    /// An exact moment rendered in this zone.
+    fn render(&self, timestamp: i64) -> Result<String, String> {
+        use chrono::TimeZone as _;
+        let invalid = || "Enter a valid event start time".to_string();
+        let value =
+            match self {
+                Self::Named(zone) => match zone.timestamp_opt(timestamp, 0) {
+                    chrono::LocalResult::Single(value)
+                    | chrono::LocalResult::Ambiguous(value, _) => value.fixed_offset(),
+                    chrono::LocalResult::None => return Err(invalid()),
+                },
+                Self::Offset(offset) => match offset.timestamp_opt(timestamp, 0) {
+                    chrono::LocalResult::Single(value)
+                    | chrono::LocalResult::Ambiguous(value, _) => value,
+                    chrono::LocalResult::None => return Err(invalid()),
+                },
+            };
+        Ok(value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    }
+}
+
+/// The patch that applies an instance edit to the whole series. The master's
+/// start is its first occurrence, so the edit is applied as a wall-clock
+/// change there: the whole-day shift from the occurrence's original date to
+/// the requested date, the requested time of day, and the requested duration.
+fn series_update_patch(
+    request: &UpdateCalendarEventRequest,
+    instance: &serde_json::Value,
+    master: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let missing = || SERIES_DETAILS_MISSING.to_string();
+    let master_start = master
+        .get("start")
+        .filter(|value| value.is_object())
+        .ok_or_else(missing)?;
+    let master_end = master
+        .get("end")
+        .filter(|value| value.is_object())
+        .ok_or_else(missing)?;
+    let master_timed = master_start
+        .get("dateTime")
+        .and_then(serde_json::Value::as_str)
+        .is_some();
+    let master_all_day = !master_timed
+        && master_start
+            .get("date")
+            .and_then(serde_json::Value::as_str)
+            .is_some();
+    if !master_timed && !master_all_day {
+        return Err(missing());
+    }
+    if request.all_day != master_all_day {
+        return Err(SERIES_TIME_SWITCH.to_string());
+    }
+    let original = original_start(instance)?;
+    let (start_patch, end_patch) = if master_all_day {
+        let OriginalStart::Date(original_date) = original else {
+            return Err(DOES_NOT_REPEAT.to_string());
+        };
+        let request_start = chrono::NaiveDate::parse_from_str(&request.start, "%Y-%m-%d")
+            .map_err(|_| "Enter a valid event start date".to_string())?;
+        let request_end = chrono::NaiveDate::parse_from_str(&request.end, "%Y-%m-%d")
+            .map_err(|_| "Enter a valid event end date".to_string())?;
+        let master_start_date = chrono::NaiveDate::parse_from_str(
+            master_start
+                .get("date")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(missing)?,
+            "%Y-%m-%d",
+        )
+        .map_err(|_| missing())?;
+        let shift = (request_start - original_date).num_days();
+        let new_start = master_start_date + chrono::TimeDelta::days(shift);
+        let new_end = new_start + chrono::TimeDelta::days((request_end - request_start).num_days());
+        let day = |date: chrono::NaiveDate| serde_json::json!({ "date": date.format("%Y-%m-%d").to_string(), "dateTime": null });
+        (day(new_start), day(new_end))
+    } else {
+        let OriginalStart::DateTime(original_start) = original else {
+            return Err(DOES_NOT_REPEAT.to_string());
+        };
+        let request_start = chrono::DateTime::parse_from_rfc3339(&request.start)
+            .map_err(|_| "Enter a valid event start time".to_string())?;
+        let request_end = chrono::DateTime::parse_from_rfc3339(&request.end)
+            .map_err(|_| "Enter a valid event end time".to_string())?;
+        let start_zone = GoogleZone::from_time(master_start)?;
+        let end_zone = GoogleZone::from_time(master_end)?;
+        let master_start_value = chrono::DateTime::parse_from_rfc3339(
+            master_start
+                .get("dateTime")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(missing)?,
+        )
+        .map_err(|_| missing())?;
+        let shift = (request_start.date_naive() - original_start.date_naive()).num_days();
+        let new_naive = (master_start_value.date_naive() + chrono::TimeDelta::days(shift))
+            .and_time(request_start.naive_local().time());
+        let new_start = start_zone.datetime(new_naive)?;
+        let duration = request_end.timestamp() - request_start.timestamp();
+        let mut start_patch = serde_json::json!({
+            "dateTime": new_start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "date": null,
+        });
+        let mut end_patch = serde_json::json!({
+            "dateTime": end_zone.render(new_start.timestamp() + duration)?,
+            "date": null,
+        });
+        // Google requires the master's time zone on a recurring event.
+        if let Some(name) = master_start
+            .get("timeZone")
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+        {
+            start_patch["timeZone"] = serde_json::json!(name);
+        }
+        if let Some(name) = master_end
+            .get("timeZone")
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+        {
+            end_patch["timeZone"] = serde_json::json!(name);
+        }
+        (start_patch, end_patch)
+    };
+    let master_attendees = master
+        .get("attendees")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "summary": request.title.trim(),
+        "description": request.description.trim(),
+        "location": request.location.trim(),
+        "start": start_patch,
+        "end": end_patch,
+        "attendees": merged_attendees(master_attendees, &request.attendees),
+    }))
+}
+
 /// Reads one event, so the MCP update flow can snapshot it before an
 /// approval and re-check it at decision time. `writable` is true because
 /// the caller checks writability separately through the calendar list.
@@ -1678,21 +1917,71 @@ pub async fn update_event(
     auth: OAuthCredential,
     request: &UpdateCalendarEventRequest,
 ) -> Result<ScheduleEvent, String> {
-    let url = event_url(
-        &request.calendar_id,
-        google_event_id(&request.calendar_id, &request.event_id)?,
-    )?;
     let token = auth
         .access_token()
         .await
         .map_err(|error| error.to_string())?;
     let client = calendar_client()?;
-    let current = owned_event(&client, &token, &url).await?;
+    let base = events_url(&request.calendar_id)?
+        .ok_or_else(|| "Choose a calendar for the event".to_string())?;
+    let url = event_url_at(
+        &base,
+        google_event_id(&request.calendar_id, &request.event_id)?,
+    )?;
+    update_event_at(&client, &token, &base, &url, request).await
+}
+
+async fn update_event_at(
+    client: &reqwest::Client,
+    token: &str,
+    base: &url::Url,
+    instance_url: &url::Url,
+    request: &UpdateCalendarEventRequest,
+) -> Result<ScheduleEvent, String> {
+    if request.scope == EventChangeScope::Instance {
+        let current = owned_event(client, token, instance_url).await?;
+        return patch_event(
+            client,
+            token,
+            instance_url,
+            update_patch(request, &current),
+            &request.account_id,
+            &request.calendar_id,
+        )
+        .await;
+    }
+    // Series scope edits the master every occurrence expands from, so the
+    // instance only supplies which series and which occurrence was edited.
+    let instance = owned_event(client, token, instance_url).await?;
+    let master_id = recurring_master_id(&instance)?;
+    original_start(&instance)?;
+    let master_url = event_url_at(base, &master_id)?;
+    let master = owned_event(client, token, &master_url).await?;
+    let patch = series_update_patch(request, &instance, &master)?;
+    patch_event(
+        client,
+        token,
+        &master_url,
+        patch,
+        &request.account_id,
+        &request.calendar_id,
+    )
+    .await
+}
+
+async fn patch_event(
+    client: &reqwest::Client,
+    token: &str,
+    url: &url::Url,
+    patch: serde_json::Value,
+    account_id: &str,
+    calendar_id: &str,
+) -> Result<ScheduleEvent, String> {
     let response = client
-        .patch(url)
-        .bearer_auth(&token)
+        .patch(url.clone())
+        .bearer_auth(token)
         .query(&[("sendUpdates", "all")])
-        .json(&update_patch(request, &current))
+        .json(&patch)
         .send()
         .await
         .map_err(|error| error.to_string())?;
@@ -1700,7 +1989,7 @@ pub async fn update_event(
         return Err("Calendar write access was denied. Reconnect this calendar account in Settings to grant event access.".into());
     }
     let event: GoogleEvent = checked_json(response).await?;
-    normalize_events(vec![event], &request.account_id, &request.calendar_id, true)
+    normalize_events(vec![event], account_id, calendar_id, true)
         .into_iter()
         .next()
         .ok_or_else(|| {
@@ -1709,21 +1998,52 @@ pub async fn update_event(
         })
 }
 
+/// Deletes one occurrence, or the whole series when `scope` is
+/// [`EventChangeScope::Series`]. A series delete returns the master's
+/// schedule ID (`{calendar_id}:{master_id}`) so callers can drop every
+/// cached row of the series; an instance delete returns `None`.
 pub async fn delete_event(
     auth: OAuthCredential,
     calendar_id: &str,
     schedule_id: &str,
-) -> Result<(), String> {
-    let url = event_url(calendar_id, google_event_id(calendar_id, schedule_id)?)?;
+    scope: EventChangeScope,
+) -> Result<Option<String>, String> {
     let token = auth
         .access_token()
         .await
         .map_err(|error| error.to_string())?;
     let client = calendar_client()?;
-    owned_event(&client, &token, &url).await?;
+    let base =
+        events_url(calendar_id)?.ok_or_else(|| "Choose a calendar for the event".to_string())?;
+    let url = event_url_at(&base, google_event_id(calendar_id, schedule_id)?)?;
+    let master_id = delete_event_at(&client, &token, &base, &url, scope).await?;
+    Ok(master_id.map(|master_id| format!("{calendar_id}:{master_id}")))
+}
+
+async fn delete_event_at(
+    client: &reqwest::Client,
+    token: &str,
+    base: &url::Url,
+    instance_url: &url::Url,
+    scope: EventChangeScope,
+) -> Result<Option<String>, String> {
+    if scope == EventChangeScope::Instance {
+        owned_event(client, token, instance_url).await?;
+        delete_at(client, token, instance_url).await?;
+        return Ok(None);
+    }
+    let instance = owned_event(client, token, instance_url).await?;
+    let master_id = recurring_master_id(&instance)?;
+    let master_url = event_url_at(base, &master_id)?;
+    owned_event(client, token, &master_url).await?;
+    delete_at(client, token, &master_url).await?;
+    Ok(Some(master_id))
+}
+
+async fn delete_at(client: &reqwest::Client, token: &str, url: &url::Url) -> Result<(), String> {
     let response = client
-        .delete(url)
-        .bearer_auth(&token)
+        .delete(url.clone())
+        .bearer_auth(token)
         .query(&[("sendUpdates", "all")])
         .send()
         .await
@@ -3098,6 +3418,7 @@ mod tests {
             location: " Room 4B ".into(),
             description: " Agenda ".into(),
             attendees: vec!["jane@example.com".into()],
+            scope: Default::default(),
         }
     }
 
@@ -3360,6 +3681,409 @@ mod tests {
             all_day["attendees"],
             serde_json::json!([{ "email": "jane@example.com" }])
         );
+    }
+
+    fn series_request() -> UpdateCalendarEventRequest {
+        let mut request = update_request(false);
+        request.scope = EventChangeScope::Series;
+        request.event_id = "primary:instance-1".into();
+        request.start = "2026-07-06T10:00:00-06:00".into();
+        request.end = "2026-07-06T11:00:00-06:00".into();
+        request.attendees = vec!["jane@example.com".into(), "new@example.com".into()];
+        request
+    }
+
+    fn denver_master() -> serde_json::Value {
+        serde_json::json!({
+            "id": "master-1", "summary": "Planning",
+            "organizer": {"email": "work@example.com", "self": true},
+            "attendees": [
+                {"email": "work@example.com", "self": true, "responseStatus": "accepted"},
+                {"email": "jane@example.com", "responseStatus": "accepted"}
+            ],
+            "start": {"dateTime": "2026-01-05T09:30:00-07:00", "timeZone": "America/Denver"},
+            "end": {"dateTime": "2026-01-05T10:00:00-07:00", "timeZone": "America/Denver"}
+        })
+    }
+
+    fn denver_instance() -> serde_json::Value {
+        serde_json::json!({
+            "id": "instance-1", "summary": "Planning",
+            "organizer": {"email": "work@example.com", "self": true},
+            "attendees": [{"email": "work@example.com", "self": true}],
+            "recurringEventId": "master-1",
+            "originalStartTime": {"dateTime": "2026-07-06T09:30:00-06:00", "timeZone": "America/Denver"},
+            "start": {"dateTime": "2026-07-06T09:30:00-06:00", "timeZone": "America/Denver"},
+            "end": {"dateTime": "2026-07-06T10:30:00-06:00", "timeZone": "America/Denver"}
+        })
+    }
+
+    #[test]
+    fn series_patch_applies_wall_clock_date_time_and_duration_to_the_master() {
+        // The January master is on standard time (-07:00), the July instance
+        // on daylight time (-06:00); moving it two days later and an hour
+        // later must move the master two days and to 10:00 wall-clock.
+        let mut request = series_request();
+        request.start = "2026-07-08T10:00:00-06:00".into();
+        request.end = "2026-07-08T11:00:00-06:00".into();
+        let patch = series_update_patch(&request, &denver_instance(), &denver_master()).unwrap();
+        assert_eq!(patch["summary"], "Planning");
+        assert_eq!(
+            patch["start"],
+            serde_json::json!({"dateTime": "2026-01-07T10:00:00-07:00", "date": null, "timeZone": "America/Denver"})
+        );
+        assert_eq!(
+            patch["end"],
+            serde_json::json!({"dateTime": "2026-01-07T11:00:00-07:00", "date": null, "timeZone": "America/Denver"})
+        );
+        // Attendees merge against the master's list, keeping Jane's RSVP
+        // even though the instance copy Google returned did not list her.
+        assert_eq!(
+            patch["attendees"],
+            serde_json::json!([
+                {"email": "work@example.com", "self": true, "responseStatus": "accepted"},
+                {"email": "jane@example.com", "responseStatus": "accepted"},
+                {"email": "new@example.com"}
+            ])
+        );
+    }
+
+    #[test]
+    fn series_patch_uses_the_masters_offset_when_it_has_no_time_zone() {
+        let master = serde_json::json!({
+            "id": "master-1",
+            "start": {"dateTime": "2026-01-05T09:30:00-07:00"},
+            "end": {"dateTime": "2026-01-05T10:00:00-07:00"}
+        });
+        let patch = series_update_patch(&series_request(), &denver_instance(), &master).unwrap();
+        assert_eq!(
+            patch["start"],
+            serde_json::json!({"dateTime": "2026-01-05T10:00:00-07:00", "date": null})
+        );
+        assert_eq!(
+            patch["end"],
+            serde_json::json!({"dateTime": "2026-01-05T11:00:00-07:00", "date": null})
+        );
+        assert!(patch["start"].get("timeZone").is_none());
+        assert!(patch["end"].get("timeZone").is_none());
+    }
+
+    #[test]
+    fn series_patch_shifts_an_all_day_series_by_whole_days() {
+        let mut request = update_request(true);
+        request.scope = EventChangeScope::Series;
+        request.start = "2026-07-08".into();
+        request.end = "2026-07-10".into();
+        let instance = serde_json::json!({
+            "id": "instance-1", "recurringEventId": "master-1",
+            "originalStartTime": {"date": "2026-07-06"}
+        });
+        let master = serde_json::json!({
+            "id": "master-1",
+            "start": {"date": "2026-01-05"}, "end": {"date": "2026-01-07"}
+        });
+        let patch = series_update_patch(&request, &instance, &master).unwrap();
+        assert_eq!(
+            patch["start"],
+            serde_json::json!({"date": "2026-01-07", "dateTime": null})
+        );
+        assert_eq!(
+            patch["end"],
+            serde_json::json!({"date": "2026-01-09", "dateTime": null})
+        );
+    }
+
+    #[test]
+    fn series_patch_refuses_timed_all_day_switches_and_missing_series_data() {
+        let mut all_day_request = update_request(true);
+        all_day_request.scope = EventChangeScope::Series;
+        assert_eq!(
+            series_update_patch(&all_day_request, &denver_instance(), &denver_master())
+                .unwrap_err(),
+            SERIES_TIME_SWITCH
+        );
+        let all_day_instance = serde_json::json!({
+            "id": "instance-1", "recurringEventId": "master-1",
+            "originalStartTime": {"date": "2026-07-06"}
+        });
+        let all_day_master = serde_json::json!({
+            "id": "master-1",
+            "start": {"date": "2026-01-05"}, "end": {"date": "2026-01-06"}
+        });
+        assert_eq!(
+            series_update_patch(&series_request(), &all_day_instance, &all_day_master).unwrap_err(),
+            SERIES_TIME_SWITCH
+        );
+        let without_original = serde_json::json!({
+            "id": "instance-1", "recurringEventId": "master-1"
+        });
+        assert_eq!(
+            series_update_patch(&series_request(), &without_original, &denver_master())
+                .unwrap_err(),
+            DOES_NOT_REPEAT
+        );
+    }
+
+    #[test]
+    fn update_requests_without_a_scope_mean_the_one_instance() {
+        let base = serde_json::json!({
+            "accountId": "work@example.com", "calendarId": "primary",
+            "eventId": "primary:owned", "title": "Planning",
+            "start": "2026-09-18T09:00:00Z", "end": "2026-09-18T10:00:00Z",
+            "allDay": false, "location": "", "description": "", "attendees": []
+        });
+        let omitted: UpdateCalendarEventRequest = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(omitted.scope, EventChangeScope::Instance);
+        let mut series_value = base.clone();
+        series_value["scope"] = serde_json::json!("series");
+        let series: UpdateCalendarEventRequest = serde_json::from_value(series_value).unwrap();
+        assert_eq!(series.scope, EventChangeScope::Series);
+        let mut instance_value = base;
+        instance_value["scope"] = serde_json::json!("instance");
+        let instance: UpdateCalendarEventRequest = serde_json::from_value(instance_value).unwrap();
+        assert_eq!(instance.scope, EventChangeScope::Instance);
+    }
+
+    type SeriesRecorded = std::sync::Arc<
+        std::sync::Mutex<
+            Vec<(
+                String,
+                String,
+                HashMap<String, String>,
+                Option<serde_json::Value>,
+            )>,
+        >,
+    >;
+
+    struct SeriesMock {
+        instance: serde_json::Value,
+        master: serde_json::Value,
+        recorded: SeriesRecorded,
+    }
+
+    async fn series_instance_get(
+        axum::extract::State(mock): axum::extract::State<std::sync::Arc<SeriesMock>>,
+    ) -> axum::Json<serde_json::Value> {
+        mock.recorded.lock().unwrap().push((
+            "GET".into(),
+            "instance-1".into(),
+            HashMap::new(),
+            None,
+        ));
+        axum::Json(mock.instance.clone())
+    }
+
+    async fn series_master_get(
+        axum::extract::State(mock): axum::extract::State<std::sync::Arc<SeriesMock>>,
+    ) -> axum::Json<serde_json::Value> {
+        mock.recorded
+            .lock()
+            .unwrap()
+            .push(("GET".into(), "master-1".into(), HashMap::new(), None));
+        axum::Json(mock.master.clone())
+    }
+
+    async fn series_master_patch(
+        axum::extract::State(mock): axum::extract::State<std::sync::Arc<SeriesMock>>,
+        axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> axum::Json<serde_json::Value> {
+        mock.recorded.lock().unwrap().push((
+            "PATCH".into(),
+            "master-1".into(),
+            query,
+            Some(body.clone()),
+        ));
+        axum::Json(serde_json::json!({
+            "id": "master-1",
+            "summary": body.get("summary").cloned().unwrap_or(serde_json::Value::Null),
+            "organizer": {"email": "work@example.com", "self": true},
+            "attendees": body.get("attendees").cloned().unwrap_or(serde_json::json!([])),
+            "start": body.get("start").cloned().unwrap_or(serde_json::json!({})),
+            "end": body.get("end").cloned().unwrap_or(serde_json::json!({}))
+        }))
+    }
+
+    async fn series_instance_delete(
+        axum::extract::State(mock): axum::extract::State<std::sync::Arc<SeriesMock>>,
+        axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+    ) -> axum::http::StatusCode {
+        mock.recorded
+            .lock()
+            .unwrap()
+            .push(("DELETE".into(), "instance-1".into(), query, None));
+        axum::http::StatusCode::NO_CONTENT
+    }
+
+    async fn series_master_delete(
+        axum::extract::State(mock): axum::extract::State<std::sync::Arc<SeriesMock>>,
+        axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+    ) -> axum::http::StatusCode {
+        mock.recorded
+            .lock()
+            .unwrap()
+            .push(("DELETE".into(), "master-1".into(), query, None));
+        axum::http::StatusCode::NO_CONTENT
+    }
+
+    async fn serve_series_mock(
+        instance: serde_json::Value,
+        master: serde_json::Value,
+    ) -> (String, tokio::task::JoinHandle<()>, SeriesRecorded) {
+        let recorded: SeriesRecorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mock = std::sync::Arc::new(SeriesMock {
+            instance,
+            master,
+            recorded: recorded.clone(),
+        });
+        let router = axum::Router::new()
+            .route(
+                "/calendars/primary/events/instance-1",
+                axum::routing::get(series_instance_get).delete(series_instance_delete),
+            )
+            .route(
+                "/calendars/primary/events/master-1",
+                axum::routing::get(series_master_get)
+                    .patch(series_master_patch)
+                    .delete(series_master_delete),
+            )
+            .with_state(mock);
+        let (origin, server) = crate::test_util::serve(router).await;
+        (origin, server, recorded)
+    }
+
+    fn series_urls(origin: &str) -> (url::Url, url::Url) {
+        let base = url::Url::parse(&format!("{origin}/calendars/primary/events")).unwrap();
+        let instance_url = event_url_at(&base, "instance-1").unwrap();
+        (base, instance_url)
+    }
+
+    #[tokio::test]
+    async fn series_update_patches_the_master_with_send_updates_and_its_time_zone() {
+        let (origin, server, recorded) =
+            serve_series_mock(denver_instance(), denver_master()).await;
+        let (base, instance_url) = series_urls(&origin);
+        let event = update_event_at(
+            &calendar_client().unwrap(),
+            "test-token",
+            &base,
+            &instance_url,
+            &series_request(),
+        )
+        .await
+        .unwrap();
+        server.abort();
+        // The series master comes back, under the master's own ID.
+        assert_eq!(event.id, "primary:master-1");
+        assert_eq!(event.start, "2026-01-05T10:00:00-07:00");
+        assert_eq!(event.end, "2026-01-05T11:00:00-07:00");
+        let recorded = recorded.lock().unwrap();
+        let patches: Vec<_> = recorded.iter().filter(|entry| entry.0 == "PATCH").collect();
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].1, "master-1");
+        assert_eq!(patches[0].2["sendUpdates"], "all");
+        let body = patches[0].3.as_ref().unwrap();
+        assert_eq!(
+            body["start"],
+            serde_json::json!({"dateTime": "2026-01-05T10:00:00-07:00", "date": null, "timeZone": "America/Denver"})
+        );
+        assert_eq!(
+            body["end"],
+            serde_json::json!({"dateTime": "2026-01-05T11:00:00-07:00", "date": null, "timeZone": "America/Denver"})
+        );
+        assert!(body["attendees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|attendee| attendee["email"] == "jane@example.com"
+                && attendee["responseStatus"] == "accepted"));
+    }
+
+    #[tokio::test]
+    async fn series_update_of_a_non_repeating_event_is_refused() {
+        let mut instance = denver_instance();
+        instance.as_object_mut().unwrap().remove("recurringEventId");
+        let (origin, server, recorded) = serve_series_mock(instance, denver_master()).await;
+        let (base, instance_url) = series_urls(&origin);
+        let error = update_event_at(
+            &calendar_client().unwrap(),
+            "test-token",
+            &base,
+            &instance_url,
+            &series_request(),
+        )
+        .await
+        .unwrap_err();
+        server.abort();
+        assert_eq!(error, DOES_NOT_REPEAT);
+        assert!(recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.0 != "PATCH"));
+    }
+
+    #[tokio::test]
+    async fn series_update_refuses_a_master_this_account_does_not_organize() {
+        let mut master = denver_master();
+        master["organizer"] = serde_json::json!({"email": "other@example.com", "self": false});
+        let (origin, server, recorded) = serve_series_mock(denver_instance(), master).await;
+        let (base, instance_url) = series_urls(&origin);
+        let error = update_event_at(
+            &calendar_client().unwrap(),
+            "test-token",
+            &base,
+            &instance_url,
+            &series_request(),
+        )
+        .await
+        .unwrap_err();
+        server.abort();
+        assert_eq!(error, "Only events you organize can be changed");
+        assert!(recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.0 != "PATCH"));
+    }
+
+    #[tokio::test]
+    async fn series_delete_targets_the_master_and_instance_delete_the_instance() {
+        let (origin, server, recorded) =
+            serve_series_mock(denver_instance(), denver_master()).await;
+        let (base, instance_url) = series_urls(&origin);
+        let client = calendar_client().unwrap();
+        let series = delete_event_at(
+            &client,
+            "test-token",
+            &base,
+            &instance_url,
+            EventChangeScope::Series,
+        )
+        .await
+        .unwrap();
+        assert_eq!(series.as_deref(), Some("master-1"));
+        let instance = delete_event_at(
+            &client,
+            "test-token",
+            &base,
+            &instance_url,
+            EventChangeScope::Instance,
+        )
+        .await
+        .unwrap();
+        assert_eq!(instance, None);
+        server.abort();
+        let recorded = recorded.lock().unwrap();
+        let deletes: Vec<_> = recorded
+            .iter()
+            .filter(|entry| entry.0 == "DELETE")
+            .collect();
+        assert_eq!(deletes.len(), 2);
+        assert_eq!(deletes[0].1, "master-1");
+        assert_eq!(deletes[0].2["sendUpdates"], "all");
+        assert_eq!(deletes[1].1, "instance-1");
+        assert_eq!(deletes[1].2["sendUpdates"], "all");
     }
 
     #[test]

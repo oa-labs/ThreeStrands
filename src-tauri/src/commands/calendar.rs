@@ -6,8 +6,8 @@ use crate::auth::GoogleConnection;
 use crate::db::Database;
 use crate::models::{
     BusyInterval, CalendarAccount, CalendarOption, CheckProposedTimeRequest,
-    CreateCalendarEventRequest, CreatedEventsResult, FindAvailabilityRequest, ProposedTimeCheck,
-    ScheduleEvent, ScheduleResult, UpdateCalendarEventRequest,
+    CreateCalendarEventRequest, CreatedEventsResult, EventChangeScope, FindAvailabilityRequest,
+    ProposedTimeCheck, ScheduleEvent, ScheduleResult, UpdateCalendarEventRequest,
 };
 use tauri::State;
 
@@ -615,6 +615,7 @@ mod calendar_event_request_tests {
             location: "Room 4B".into(),
             description: "Agenda".into(),
             attendees: vec!["guest@example.com".into()],
+            scope: Default::default(),
         }
     }
 
@@ -641,6 +642,19 @@ mod calendar_event_request_tests {
         invalid = update(false);
         invalid.attendees = vec!["not-an-email".into()];
         assert!(validate_calendar_event_update(&invalid).is_err());
+    }
+
+    #[test]
+    fn deletes_without_a_scope_target_the_one_occurrence() {
+        assert_eq!(delete_change_scope(None), EventChangeScope::Instance);
+        assert_eq!(
+            delete_change_scope(Some(EventChangeScope::Instance)),
+            EventChangeScope::Instance
+        );
+        assert_eq!(
+            delete_change_scope(Some(EventChangeScope::Series)),
+            EventChangeScope::Series
+        );
     }
 }
 
@@ -763,11 +777,24 @@ pub(crate) async fn update_calendar_event_with(
     .await?;
     let credential = resolve_calendar_credential(auth_config, database, &email)?;
     let event = calendar::update_event(credential, &request).await?;
-    database.cache_note_events(&event.account_id, &[], "", "", std::slice::from_ref(&event))?;
+    if request.scope == EventChangeScope::Series {
+        // The returned master is not an occurrence another device lists, so
+        // drop the series' cached occurrences and let the next fetch refill
+        // them with the edited series.
+        database.forget_note_events_for_series(&event.account_id, &event.calendar_id, &event.id)?;
+    } else {
+        database.cache_note_events(&event.account_id, &[], "", "", std::slice::from_ref(&event))?;
+    }
     if let Some(recording) = recording {
         recording.invalidate_calendar_offers();
     }
     Ok(event)
+}
+
+/// The scope a delete runs with: callers that send none (older clients)
+/// delete the one occurrence, as before series scope existed.
+fn delete_change_scope(scope: Option<EventChangeScope>) -> EventChangeScope {
+    scope.unwrap_or_default()
 }
 
 #[tauri::command]
@@ -775,6 +802,7 @@ pub(crate) async fn delete_calendar_event(
     account_id: String,
     calendar_id: String,
     event_id: String,
+    scope: Option<EventChangeScope>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
     let email = writable_calendar_account(
@@ -785,10 +813,21 @@ pub(crate) async fn delete_calendar_event(
     )
     .await?;
     let credential = resolve_calendar_credential(&state.auth_config, &state.database, &email)?;
-    calendar::delete_event(credential, &calendar_id, &event_id).await?;
+    let series_id = calendar::delete_event(
+        credential,
+        &calendar_id,
+        &event_id,
+        delete_change_scope(scope),
+    )
+    .await?;
     state
         .database
         .forget_note_event(&account_id, &calendar_id, &event_id)?;
+    if let Some(series_id) = series_id.as_deref() {
+        state
+            .database
+            .forget_note_events_for_series(&account_id, &calendar_id, series_id)?;
+    }
     Ok(())
 }
 

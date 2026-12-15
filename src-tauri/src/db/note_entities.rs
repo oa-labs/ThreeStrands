@@ -1005,6 +1005,23 @@ impl Database {
             Ok(())
         })
     }
+    /// Drops every cached occurrence of one series (and a cached master row
+    /// under the series ID itself), so the next fetch refills them after a
+    /// series edit or delete changed what Google holds.
+    pub fn forget_note_events_for_series(
+        &self,
+        account: &str,
+        calendar: &str,
+        series_id: &str,
+    ) -> DbResult<()> {
+        self.with_connection(|c| {
+            c.execute(
+                "DELETE FROM note_event_cache WHERE account=?1 AND calendar=?2 AND (id=?3 OR json_extract(body,'$.seriesId')=?3)",
+                params![account, calendar, series_id],
+            )?;
+            Ok(())
+        })
+    }
     pub fn note_task_warnings(&self) -> DbResult<Vec<(String, String, String)>> {
         self.with_connection(|c| {
             let mut q=c.prepare("SELECT n.id,n.title,w.warning FROM note_index_warnings w JOIN notes n ON n.id=w.note_id WHERE n.trashed=0 ORDER BY n.id")?;
