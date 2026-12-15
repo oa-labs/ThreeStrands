@@ -14,7 +14,7 @@ import type {
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import {
-  adhocFollowThroughSectionText, adhocHeadingSectionText, discardFollowThroughRecovery, followThroughSectionText, followUpBody, followUpRecipients, MAX_FOLLOW_THROUGH_ITEMS,
+  adhocFollowThroughSectionText, adhocHeadingSectionText, discardFollowThroughRecovery, followThroughSectionText, followUpBody, followUpRecipients, localDay, MAX_FOLLOW_THROUGH_ITEMS,
   nestedFollowThroughText, readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, type FollowThroughRecovery, type ReviewItem,
 } from "./meetingFollowThrough";
 import { readMeetingSummaryInstructions } from "./meetingSummaryInstructions";
@@ -28,14 +28,14 @@ import { announceRecordingSettingsChanged } from "./recordingEvents";
 import { formatElapsed } from "./recordingPolicy";
 import type { MailAccountChoice } from "./MeetingPreparation";
 
-// Waiting items get their dialog controls with the Waiting On action.
-type Kind = Exclude<FollowThroughItem["kind"], "waiting">;
+type Kind = FollowThroughItem["kind"];
 
 const KIND_LABEL: Record<Exclude<Kind, "link">, string> = {
   decision: "Decision",
   task: "Task",
   checklist: "Checklist",
   action: "Not Tracked",
+  waiting: "Waiting On",
   question: "Open Question",
 };
 const ITEM_GROUPS: ReadonlyArray<{ kind: Kind; label: string }> = [
@@ -43,9 +43,28 @@ const ITEM_GROUPS: ReadonlyArray<{ kind: Kind; label: string }> = [
   { kind: "task", label: "Tasks" },
   { kind: "checklist", label: "Checklist Items" },
   { kind: "action", label: "Untracked Actions" },
+  { kind: "waiting", label: "Waiting On" },
   { kind: "question", label: "Open Questions" },
   { kind: "link", label: "Linked Tasks" },
 ];
+
+/** `date` (`YYYY-MM-DD`) shifted by whole days, still a local calendar date. */
+const addDays = (date: string, days: number): string => {
+  const parsed = new Date(`${date}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return date;
+  parsed.setDate(parsed.getDate() + days);
+  return localDay(parsed);
+};
+
+/** An others' action as waiting text: the assignee's name first, unless the
+ * text already starts with it. */
+const waitingText = (other: ReviewItem): string => {
+  const text = other.kind === "link" ? other.title : other.text;
+  const assignee = other.assignee?.trim();
+  if (!assignee) return text;
+  const prefix = `${assignee}:`;
+  return text.trimStart().toLowerCase().startsWith(prefix.toLowerCase()) ? text : `${prefix} ${text}`;
+};
 const dayLabel = (date: string) => new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const destinationLabel = (source: Pick<MeetingNoteSource, "dailyDate" | "title">) => source.dailyDate ? `Daily note, ${dayLabel(source.dailyDate)}` : source.title;
 const newId = () => crypto.randomUUID();
@@ -136,12 +155,15 @@ export function MeetingFollowThroughDialog({
   recording = null,
   todaysEvents = [],
   onSelectEvent,
+  mailAccounts: mailAccountsProp,
 }: {
   event: ScheduleEvent | null;
   context: MeetingContext | null;
   ownAddresses?: readonly string[];
   /** The review's date, written on the section. */
   today: string;
+  /** Mail accounts a Waiting On task can belong to; loaded here when omitted. */
+  mailAccounts?: readonly MailAccountChoice[];
   onClose(): void;
   onSaved(saved: FollowThroughSave & { undo(): Promise<void> }): void;
   /** Runs Add Note when the meeting has no note to save into. */
@@ -208,6 +230,34 @@ export function MeetingFollowThroughDialog({
     else next.add(id);
     return next;
   });
+
+  // The account a new Waiting On task belongs to: the meeting event's, else
+  // the first mail account. Callers that already know the accounts pass them;
+  // the recording review loads this device's own.
+  const [fetchedAccounts, setFetchedAccounts] = useState<readonly MailAccountChoice[]>([]);
+  useEffect(() => {
+    if (mailAccountsProp) return;
+    let live = true;
+    void (async () => {
+      try {
+        const accounts = await mailClient.listAccounts();
+        if (live && Array.isArray(accounts)) {
+          setFetchedAccounts(accounts
+            .filter((account) => account?.onThisDevice && account?.email)
+            .map((account) => ({ email: account.email, label: account.nickname?.trim() || account.displayName?.trim() || account.email })));
+        }
+      } catch { /* Waiting On stays unavailable until accounts load. */ }
+    })();
+    return () => { live = false; };
+  }, [mailAccountsProp]);
+  const mailAccounts = mailAccountsProp ?? fetchedAccounts;
+  const waitingAccountId = (() => {
+    const eventAccount = event?.accountId.toLowerCase();
+    const matching = eventAccount ? mailAccounts.find((account) => account.email.toLowerCase() === eventAccount) : undefined;
+    return matching?.email ?? mailAccounts[0]?.email ?? null;
+  })();
+  /** A waiting item's follow-up date starts three days after the review date. */
+  const defaultFollowUp = addDays(today, 3);
 
   const recordingId = recording?.id ?? null;
   const restoredAttach = restored?.attachTranscript;
@@ -310,20 +360,61 @@ export function MeetingFollowThroughDialog({
     }));
   };
 
-  const includeOtherAction = (other: ReviewItem, asTask: boolean) => {
-    const promoted: ReviewItem = {
-      id: other.id,
-      kind: asTask ? "task" : "action",
-      text: other.kind === "link" ? other.title : other.text,
-      suggested: other.suggested,
-      owner: asTask ? "you" : other.owner,
-      assignee: other.assignee ?? null,
-      evidence: other.evidence,
-    };
+  const includeOtherAction = (other: ReviewItem, target: "task" | "action" | "waiting") => {
+    if (target === "waiting" && !waitingAccountId) return;
+    const promoted: ReviewItem = target === "waiting"
+      ? {
+        id: other.id,
+        kind: "waiting",
+        text: waitingText(other),
+        followUp: defaultFollowUp,
+        accountId: waitingAccountId!,
+        suggested: other.suggested,
+        owner: other.owner,
+        assignee: other.assignee ?? null,
+        evidence: other.evidence,
+      }
+      : {
+        id: other.id,
+        kind: target,
+        text: other.kind === "link" ? other.title : other.text,
+        suggested: other.suggested,
+        owner: target === "task" ? "you" : other.owner,
+        assignee: other.assignee ?? null,
+        evidence: other.evidence,
+      };
     edit((current) => ({
       ...current,
       items: [...current.items, promoted],
       otherActions: (current.otherActions ?? []).filter((candidate) => candidate.id !== other.id),
+    }));
+  };
+
+  /** Changes an item's kind, giving a waiting item its date and account and
+   * dropping them again for every other kind. */
+  const convertKind = (item: ReviewItem, nextKind: Exclude<Kind, "link">) => {
+    setMovedItemId(item.id);
+    setItems((all) => all.map((other) => {
+      if (other.id !== item.id || other.kind === "link") return other;
+      if (nextKind === "waiting") {
+        if (other.kind === "waiting") return other;
+        return {
+          id: other.id,
+          text: other.text,
+          suggested: other.suggested,
+          owner: other.owner,
+          assignee: other.assignee ?? null,
+          evidence: other.evidence,
+          kind: "waiting" as const,
+          followUp: defaultFollowUp,
+          accountId: waitingAccountId ?? "",
+        };
+      }
+      if (other.kind === "waiting") {
+        const { followUp: _followUp, accountId: _accountId, ...rest } = other;
+        return { ...rest, kind: nextKind };
+      }
+      return { ...other, kind: nextKind };
     }));
   };
 
@@ -609,14 +700,19 @@ export function MeetingFollowThroughDialog({
                       className="follow-through-item-kind"
                       aria-label={`Kind of Item ${index + 1}`}
                       value={item.kind}
-                      onChange={(change) => {
-                        const nextKind = change.target.value as Exclude<Kind, "link">;
-                        setMovedItemId(item.id);
-                        setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, kind: nextKind } : other));
-                      }}
+                      onChange={(change) => convertKind(item, change.target.value as Exclude<Kind, "link">)}
                     >
-                      {(Object.keys(KIND_LABEL) as Exclude<Kind, "link">[]).map((kind) => <option key={kind} value={kind}>{KIND_LABEL[kind]}</option>)}
+                      {(Object.keys(KIND_LABEL) as Exclude<Kind, "link">[]).map((kind) => <option key={kind} value={kind} disabled={kind === "waiting" && !waitingAccountId && item.kind !== "waiting"}>{KIND_LABEL[kind]}</option>)}
                     </select> : null}
+                    {item.kind === "waiting" ? <label>Follow up
+                      <input
+                        type="date"
+                        className="follow-through-item-follow-up"
+                        aria-label={`Follow-up date for Item ${index + 1}`}
+                        value={item.followUp}
+                        onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind === "waiting" ? { ...other, followUp: change.target.value } : other))}
+                      />
+                    </label> : null}
                   </div> : null}
                   {firstEvidence && evidenceOpen ? <div className="follow-through-evidence">
                     {evidence.map((ev, evIndex) => (
@@ -647,6 +743,7 @@ export function MeetingFollowThroughDialog({
         </button>
         {showOtherActions ? <>
           <p className="modal-form-hint follow-through-suggested-hint">Not included in the saved note unless you add them.</p>
+          {!waitingAccountId ? <p className="modal-form-hint">No mail account is connected on this device, so an action can’t be saved as Waiting On.</p> : null}
           <div className="follow-through-others-list">
             {otherActions.map((other) => {
               const evidenceCount = other.evidence?.length ?? 0;
@@ -656,8 +753,9 @@ export function MeetingFollowThroughDialog({
                 <div className="follow-through-other-row">
                   <span className="follow-through-other-text">{other.kind === "link" ? other.title : other.text}</span>
                   <div className="follow-through-other-actions">
-                    <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, true)}>My Task</button>
-                    <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, false)}>Include</button>
+                    <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, "task")}>My Task</button>
+                    <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, "action")}>Include</button>
+                    <button type="button" className="btn btn-sm" disabled={saving || atLimit || !waitingAccountId} title={!waitingAccountId ? "Waiting On needs a mail account" : undefined} onClick={() => includeOtherAction(other, "waiting")}>Waiting On</button>
                   </div>
                 </div>
                 <div className="follow-through-item-meta">
