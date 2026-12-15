@@ -157,7 +157,7 @@ function TodayLayout({
   displaySchedule = schedule, scheduleDay, onChangeDay,
   onOpenThread, onOpenMessage, onDraftCommitmentReply, onDraftCommitmentFollowUp, onWriteEmail, cachedCommitmentAi = false,
   onOpenEvent, onAddNote, onEditTask, onTasksChanged, onOpenCalendar, onEventCreated, onOpenContact,
-  onOpenNote, onOpenEntity, onNotice, workingHours = null, onCreateTask, mailAccounts = [],
+  onOpenNote, onOpenEntity, onNotice, workingHours = null, onCreateTask, mailAccounts,
 }: TodayWorkspaceProps & {
   now: Date;
   schedule: Schedule | null;
@@ -352,9 +352,12 @@ function TodayLayout({
     const key = ahead.includes(event) ? preparationKey(event) : null;
     return key ? { key, row: readinessRows.get(key) } : null;
   };
+  // With no mail account, meeting rows ask for one instead of a choice of accounts.
+  // The mail account list decides when it is given; the count covers callers that omit it.
+  const noMailAccounts = mailAccounts ? mailAccounts.length === 0 : mailAccountCount === 0;
   const describeReadiness = (event: ScheduleEvent) => {
     const found = readinessOf(event);
-    return found?.row ? readinessSummary(found.row) : null;
+    return found?.row ? readinessSummary(found.row, noMailAccounts) : null;
   };
   // Unread conversations whose sender is invited to a meeting still ahead,
   // counted on that meeting in the day view (the mail rows used to say it).
@@ -387,7 +390,7 @@ function TodayLayout({
         {onAddNote && meetingEventReference(event) ? <EventNoteAction occurrence={meetingEventReference(event)!} labelSuffix={event.title} onActivate={() => onAddNote(event)} /> : null}
       </> : null,
       rowKey: `meeting:${preparationKey(event)}`,
-      description: [row ? readinessSummary(row) : null, unread ? `${unread} unread from attendees` : null].filter(Boolean).join(" · ") || null,
+      description: [row ? readinessSummary(row, noMailAccounts) : null, unread ? `${unread} unread from attendees` : null].filter(Boolean).join(" · ") || null,
       mark: !onAddNote && marks.length ? <>{marks}</> : null,
       ...state(event),
     };
@@ -917,7 +920,7 @@ function TodayLayout({
   /** The editor, opened with a title typed in the inline field when no single account can take the task. */
   const [addingTask, setAddingTask] = useState<string | null>(null);
   const [newEventRange, setNewEventRange] = useState<{ start: Date; end: Date } | null>(null);
-  const taskAccounts = mailAccounts.map((account) => account.email);
+  const taskAccounts = (mailAccounts ?? []).map((account) => account.email);
   const defaultTaskAccount = accountId && taskAccounts.includes(accountId) ? accountId : taskAccounts.length === 1 ? taskAccounts[0] : undefined;
   const startNewEvent = () => {
     const start = new Date(shownDay);

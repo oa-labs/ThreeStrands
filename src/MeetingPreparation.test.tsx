@@ -136,6 +136,26 @@ describe("MeetingPreparation", () => {
     expect(await view.findByText(/Looking in other@example.com/)).toBeInTheDocument();
   });
 
+  it("asks to connect a mail account when there is none, without offering the account chooser", async () => {
+    vi.spyOn(mailClient, "meetingContext").mockResolvedValue(context({
+      mailScope: [],
+      conversations: section([], { status: "scopeRequired", message: "Choose which mail accounts to look in for related mail." }),
+    }));
+    const onAddMailAccount = vi.fn();
+    renderPrep({ mailAccounts: [], onAddMailAccount });
+    const view = within(await screen.findByRole("region", { name: "Preparation for Meeting evt" }));
+    expect(await view.findByText("Connect a mail account to see related conversations.")).toBeInTheDocument();
+    expect(view.queryByRole("button", { name: "Choose Accounts…" })).not.toBeInTheDocument();
+    expect(view.queryByRole("button", { name: "Mail Accounts…" })).not.toBeInTheDocument();
+    expect(view.queryByText("Choose which mail accounts to look in for related mail.")).not.toBeInTheDocument();
+    // Notes, series and previous-meeting parts are unchanged.
+    expect(view.getByText(/Decided to ship/)).toBeInTheDocument();
+    expect(within(view.getByRole("region", { name: "Previous meetings" })).getByText(/Last week's notes/)).toBeInTheDocument();
+    fireEvent.click(view.getByRole("button", { name: "Add Mail Account" }));
+    expect(onAddMailAccount).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Mail Accounts for This Meeting" })).not.toBeInTheDocument();
+  });
+
   it("explains unavailable, empty, and cut sections and keeps notes for a meeting missing from the cache", async () => {
     vi.spyOn(mailClient, "meetingContext").mockResolvedValue(context({
       event: null,
@@ -392,6 +412,7 @@ describe("meeting readiness", () => {
   it("describes readiness as facts, not a score", () => {
     expect(readinessSummary(readiness())).toMatch(/^Has notes · 2 earlier meetings with notes · 1 open commitment · Last mail /);
     expect(readinessSummary(readiness({ hasOccurrenceNote: false, priorOccurrencesWithNotes: 0, openCommitments: 0, scopeRequired: true }))).toBe("No notes yet · Choose mail accounts");
+    expect(readinessSummary(readiness({ hasOccurrenceNote: false, priorOccurrencesWithNotes: 0, openCommitments: 0, scopeRequired: true }), true)).toBe("No notes yet · Connect a mail account to see related conversations");
     expect(readinessSummary(readiness({ error: "x" }))).toBe("Couldn't check this meeting");
   });
 
