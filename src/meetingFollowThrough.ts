@@ -43,6 +43,7 @@ export function itemLines(items: readonly FollowThroughItem[]): string[] {
         if (item.task.kind !== "task") throw new Error("Only a task can be linked as an action.");
         return `[${escapeMarkdownText(collapse(item.title) || "Task")}](${noteReferenceHref(item.task)})`;
       }
+      case "waiting": throw new Error("A waiting item needs its task created before it can be written.");
     }
   });
 }

@@ -28,7 +28,8 @@ import { announceRecordingSettingsChanged } from "./recordingEvents";
 import { formatElapsed } from "./recordingPolicy";
 import type { MailAccountChoice } from "./MeetingPreparation";
 
-type Kind = FollowThroughItem["kind"];
+// Waiting items get their dialog controls with the Waiting On action.
+type Kind = Exclude<FollowThroughItem["kind"], "waiting">;
 
 const KIND_LABEL: Record<Exclude<Kind, "link">, string> = {
   decision: "Decision",

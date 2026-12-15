@@ -3,7 +3,7 @@ import { createDemoNotes } from "./demoNotes";
 import { createDemoMeetings } from "./demoMeetings";
 import { noteReferenceHref } from "../noteEntities";
 import type { MeetingEntry } from "../noteMeetings";
-import type { ContactProfile, Thread } from "../domain";
+import type { ContactProfile, Thread, ThreadTask } from "../domain";
 
 describe("demo notes", () => {
   it("offers contacts by name or address and conversations by participant with stable references", async () => {
@@ -103,5 +103,39 @@ describe("demo notes", () => {
     const daily = await notes.getDailyNote("2026-11-16");
     const second = await meetings.saveAdhocFollowThrough("2026-11-16", "3:00 PM", daily?.updatedAt ?? null, "op-dated-2", accepted, true);
     expect(second.note.id).toBe(first.note.id);
+  });
+
+  it("creates a waiting-for task for a waiting item, links it, and cancels it on undo", async () => {
+    const notes = createDemoNotes();
+    const tasks: ThreadTask[] = [];
+    const meetings = createDemoMeetings({
+      events: () => [],
+      threads: () => [],
+      tasks: () => tasks,
+      mailAccounts: () => ["me@example.com"],
+      ownAddresses: () => [],
+      threadForMessage: () => null,
+      notes,
+    });
+    const saved = await meetings.saveAdhocFollowThrough("2026-11-16", "2:15 PM", null, "op-waiting-1", {
+      date: "2026-11-16",
+      meeting: "Design Review",
+      items: [{ kind: "waiting", text: "Dana sends pricing", followUp: "2026-11-20", accountId: "me@example.com" }],
+    });
+    expect(saved.waitingTaskIds).toHaveLength(1);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ title: "Dana sends pricing", kind: "waiting_for", dueKind: "date", dueValue: "2026-11-20", status: "open", accountId: "me@example.com", threadId: null });
+    expect(saved.note.body).toContain("[Dana sends pricing](threestrands:task/");
+
+    const daily = await notes.getDailyNote("2026-11-16");
+    await expect(meetings.saveAdhocFollowThrough("2026-11-16", "3:00 PM", daily?.updatedAt ?? null, "op-waiting-2", {
+      date: "2026-11-16",
+      meeting: "Design Review",
+      items: [{ kind: "waiting", text: "Dana sends pricing", followUp: "2026-11-20", accountId: "nobody@example.com" }],
+    })).rejects.toThrow("account");
+    expect(tasks).toHaveLength(1);
+
+    await meetings.undoMeetingFollowThrough("op-waiting-1");
+    expect(tasks[0].status).toBe("cancelled");
   });
 });

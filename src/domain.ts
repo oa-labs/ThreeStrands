@@ -1373,7 +1373,8 @@ export type FollowThroughState = "reviewed" | "notReviewed" | "unknown";
 export type FollowThroughItem =
   | { kind: "task"; text: string; origin?: "ai" }
   | { kind: "decision" | "checklist" | "action" | "question"; text: string }
-  | { kind: "link"; task: import("./noteEntities").NoteReference; title: string };
+  | { kind: "link"; task: import("./noteEntities").NoteReference; title: string }
+  | { kind: "waiting"; text: string; followUp: string; accountId: string };
 /** What the user accepted: the review's date, the meeting's name for the section's link, and the items. */
 export type AcceptedFollowThrough = {
   date: string;
@@ -1394,6 +1395,7 @@ export type FollowThroughSave = {
   end: number;
   taskIds: string[];
   checklistIds: string[];
+  waitingTaskIds?: string[];
   attachmentId?: string | null;
   recordingId?: string | null;
   replayed: boolean;
