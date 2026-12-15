@@ -155,6 +155,7 @@ import { useAppMenu } from "./useAppMenu";
 import { checkForAppUpdate } from "./appUpdate";
 import { useAccounts } from "./useAccounts";
 import { useCalendarAccounts } from "./useCalendarAccounts";
+import { taskOwnerAccounts } from "./taskAccounts";
 import { useGoogleOAuthClients } from "./useGoogleOAuthClients";
 import { useAiAvailability } from "./useAiAvailability";
 import { useAppCommandContext } from "./useAppCommandContext";
@@ -272,6 +273,9 @@ export function App() {
   const calendar = useCalendarAccounts({ onLastAccountRemoved: handleLastCalendarRemoved });
   const calendarOnly = accountsLoaded && accounts.length === 0
     && calendar.accountsLoaded && calendar.accounts.length > 0;
+  // Mail and calendar accounts alike can own tasks and goals, so a
+  // calendar-only user can still add them.
+  const taskOwnerIds = taskOwnerAccounts(accounts, calendar.accounts);
   const [exploringSample, setExploringSample] = useState(false);
   useEffect(() => {
     if (accounts.length > 0 || calendar.accounts.length > 0) setExploringSample(false);
@@ -673,7 +677,7 @@ export function App() {
     ownAddresses,
   } = intelligence;
   const tasks = useTaskActions({
-    correspondence, setSelectedId, setDetail, accounts, activeAccountId, rightWorkspace,
+    correspondence, setSelectedId, setDetail, taskAccountIds: taskOwnerIds, activeAccountId, rightWorkspace,
     visibleDetail, selectedId, setNotice, setTaskRevision, refreshTaskIndicators,
     updateActionProposal, removeActionProposal,
   });
@@ -2042,6 +2046,7 @@ export function App() {
             onCreateEventRequestHandled={() => setCreateCalendarEventRequested(false)}
             session={calendarSession}
             mailAccountIds={activeAccountId ? [activeAccountId] : accounts.map((account) => account.email)}
+            taskAccountIds={activeAccountId ? [activeAccountId] : taskOwnerIds}
             onOpenThread={jumpToThread}
             onOpenNote={openNote}
             onAddNote={(event) => { void openMeetingNote(event); }}
@@ -2441,7 +2446,7 @@ export function App() {
           ref={taskWorkspaceRef}
           onOpenNote={openNote}
           accountId={activeAccountId}
-          accountOptions={accounts.map((account) => account.email)}
+          accountOptions={taskOwnerIds}
           onOpenThread={jumpToThread}
           onUndoableCompletion={(result) => rememberUndo({
             id: "task.complete", title: "Complete Task", keys: [], group: "Triage",

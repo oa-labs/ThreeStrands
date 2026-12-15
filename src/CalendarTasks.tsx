@@ -49,8 +49,9 @@ export function useAccountTasks(accountIds: string[], refreshKey: number) {
     setError(null);
     void Promise.allSettled([mailClient.listTasks(ids.length === 1 ? ids[0] : undefined), mailClient.listNoteTasks()]).then(([mail, notes]) => {
       if (!current) return;
+      const owners = new Set(ids.map((id) => id.toLowerCase()));
       setTasks([
-        ...(mail.status === "fulfilled" ? mail.value.filter((task) => ids.includes(task.accountId)) : []),
+        ...(mail.status === "fulfilled" ? mail.value.filter((task) => owners.has(task.accountId.toLowerCase())) : []),
         ...(notes.status === "fulfilled" ? notes.value.map(noteTaskAsTask) : []),
       ]);
       const failed = mail.status === "rejected" ? mail.reason : notes.status === "rejected" ? notes.reason : null;

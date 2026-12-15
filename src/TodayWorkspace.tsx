@@ -34,6 +34,7 @@ import { todayTarget } from "./noteDrafts";
 import { bookedTaskFor, TASK_BLOCK_MINUTES } from "./taskBooking";
 import { bookBlock, nextFreeSlot, withinWorkingHours, type BlockTarget } from "./todayBooking";
 import { bookedSource } from "./taskBooking";
+import { isTaskOwnerAccount, taskOwnerAccounts } from "./taskAccounts";
 import type { WorkingHours } from "./todayInsights";
 import { usePlanSourcePage } from "./usePlanSourcePage";
 import type { TaskFormRequest } from "./useTaskActions";
@@ -920,8 +921,9 @@ function TodayLayout({
   /** The editor, opened with a title typed in the inline field when no single account can take the task. */
   const [addingTask, setAddingTask] = useState<string | null>(null);
   const [newEventRange, setNewEventRange] = useState<{ start: Date; end: Date } | null>(null);
-  const taskAccounts = (mailAccounts ?? []).map((account) => account.email);
-  const defaultTaskAccount = accountId && taskAccounts.includes(accountId) ? accountId : taskAccounts.length === 1 ? taskAccounts[0] : undefined;
+  const taskAccounts = taskOwnerAccounts(mailAccounts ?? [], calendarAccounts);
+  const scopedTaskAccount = accountId ? taskAccounts.find((owner) => owner.toLowerCase() === accountId.toLowerCase()) : undefined;
+  const defaultTaskAccount = scopedTaskAccount ?? (taskAccounts.length === 1 ? taskAccounts[0] : undefined);
   const startNewEvent = () => {
     const start = new Date(shownDay);
     const current = new Date();
@@ -1032,7 +1034,7 @@ function TodayLayout({
       onClose={() => setAddingTask(null)}
       onSubmit={async (values, selectedAccount) => {
         const taskAccount = defaultTaskAccount ?? selectedAccount;
-        if (!taskAccount || !taskAccounts.includes(taskAccount)) throw new Error("Choose a connected account for this task");
+        if (!taskAccount || !isTaskOwnerAccount(taskAccounts, taskAccount)) throw new Error("Choose a connected account for this task");
         await createStandaloneTask(values, taskAccount);
         setAddingTask(null);
         notice({ message: "Task added" });

@@ -128,6 +128,31 @@ impl Database {
     pub fn remove_calendar_account(&self, email: &str) -> DbResult<()> {
         self.with_transaction(|transaction| {
             transaction.execute("DELETE FROM note_event_cache WHERE account = ?1", [email])?;
+            // Tasks and goals at this address go with the calendar account,
+            // matched without regard to case, unless a mail account at the
+            // same address still owns them; tasks that supported a deleted
+            // goal are unlinked the way deleting the goal itself would.
+            transaction.execute(
+                "UPDATE tasks SET goal_id = NULL
+                 WHERE goal_id IN (
+                     SELECT id FROM goals
+                     WHERE lower(account_id) = lower(?1)
+                       AND NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?1))
+                 )",
+                [email],
+            )?;
+            transaction.execute(
+                "DELETE FROM tasks
+                 WHERE lower(account_id) = lower(?1)
+                   AND NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?1))",
+                [email],
+            )?;
+            transaction.execute(
+                "DELETE FROM goals
+                 WHERE lower(account_id) = lower(?1)
+                   AND NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?1))",
+                [email],
+            )?;
             transaction.execute("DELETE FROM calendar_accounts WHERE email = ?1", [email])?;
             Ok(())
         })
@@ -283,6 +308,79 @@ mod tests {
             .remove_calendar_account("calendar@example.com")
             .unwrap();
         assert!(database.list_calendar_accounts().unwrap().is_empty());
+    }
+
+    fn owned_task(database: &Database, account_id: &str, title: &str) -> crate::models::ThreadTask {
+        database
+            .create_task(&crate::models::CreateTaskRequest {
+                account_id: account_id.into(),
+                thread_id: None,
+                source_message_id: None,
+                subject_snapshot: None,
+                title: title.into(),
+                notes: None,
+                kind: "action".into(),
+                due_kind: "none".into(),
+                due_value: None,
+                time_zone: None,
+                repeat_interval_days: None,
+                evidence_text: None,
+                goal_id: None,
+            })
+            .unwrap()
+    }
+
+    fn owned_goal(database: &Database, account_id: &str, title: &str) -> crate::models::Goal {
+        database
+            .create_goal(&crate::models::CreateGoalRequest {
+                account_id: account_id.into(),
+                title: title.into(),
+                notes: None,
+                horizon: "quarter".into(),
+                period: "2026-Q4".into(),
+                parent_goal_id: None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn removing_a_calendar_account_deletes_its_tasks_and_goals_unless_a_mail_account_shares_the_address(
+    ) {
+        let database = Database::open_memory();
+        database.adopt_calendar_account("cal@example.com").unwrap();
+        database
+            .adopt_calendar_account("shared@example.com")
+            .unwrap();
+        // The mail account spells the shared address with capitals.
+        database.adopt_account("Shared@Example.com").unwrap();
+        let cal_task = owned_task(&database, "cal@example.com", "Calendar task");
+        let cal_goal = owned_goal(&database, "cal@example.com", "Calendar goal");
+        let shared_task = owned_task(&database, "shared@example.com", "Shared task");
+        let shared_goal = owned_goal(&database, "shared@example.com", "Shared goal");
+
+        database.remove_calendar_account("cal@example.com").unwrap();
+
+        assert!(database.get_task(&cal_task.id).unwrap().is_none());
+        assert!(!database
+            .list_goals(None)
+            .unwrap()
+            .iter()
+            .any(|goal| goal.id == cal_goal.id));
+        assert_eq!(database.list_goals(None).unwrap().len(), 1);
+        assert_eq!(database.list_goals(None).unwrap()[0].id, shared_goal.id);
+        assert!(database.get_task(&shared_task.id).unwrap().is_some());
+
+        database
+            .remove_calendar_account("shared@example.com")
+            .unwrap();
+
+        assert!(database.list_calendar_accounts().unwrap().is_empty());
+        assert!(database
+            .get_account("Shared@Example.com")
+            .unwrap()
+            .is_some());
+        assert!(database.get_task(&shared_task.id).unwrap().is_some());
+        assert_eq!(database.list_goals(None).unwrap()[0].id, shared_goal.id);
     }
 
     #[test]
