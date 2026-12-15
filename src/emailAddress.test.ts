@@ -109,6 +109,11 @@ describe("participantLine", () => {
     expect(participantLine(["<carol@example.com>", me], own)).toBe("carol, me");
   });
 
+  it("lists a person once when older stored data repeats their address", () => {
+    expect(participantLine(["Ryan <ryan@example.com>", "Paskey, Ryan <RYAN@example.com>", me], own)).toBe("Ryan, me");
+    expect(participantLine(["Joel <joel@example.com>", me], own)).toBe("me");
+  });
+
   it("matches own addresses case-insensitively by parsed email", () => {
     expect(participantLine(["Ada Lovelace <ada@example.com>", "Joel <JOEL@EXAMPLE.COM>"], ["Joel@Example.com"])).toBe("Ada, me");
   });

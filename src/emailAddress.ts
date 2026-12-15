@@ -68,7 +68,16 @@ function firstNameOf(formattedName: string): string {
 // person keeps their full display name as written; several people shorten to
 // first names, with the user shown as "me". A bare email has no display name,
 // so it contributes its local part.
-export function participantLine(participants: readonly string[], ownAddresses: readonly string[]): string {
+export function participantLine(stored: readonly string[], ownAddresses: readonly string[]): string {
+  // Conversations synced before participants were deduplicated by address can
+  // list one person under several display names; keep the first.
+  const seen = new Set<string>();
+  const participants = stored.filter((participant) => {
+    const email = parseAddress(participant).email.toLocaleLowerCase();
+    if (seen.has(email)) return false;
+    seen.add(email);
+    return true;
+  });
   if (!participants.length) return "";
   const own = new Set(ownAddresses.map((address) => parseAddress(address).email.toLocaleLowerCase()));
   const isOwn = (participant: string) => own.has(parseAddress(participant).email.toLocaleLowerCase());
