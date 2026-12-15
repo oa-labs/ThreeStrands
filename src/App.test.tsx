@@ -2258,6 +2258,22 @@ describe("calendar-only shell", () => {
     expect(screen.queryByRole("dialog", { name: "New Message" })).not.toBeInTheDocument();
   });
 
+  it("shows Getting Started in Today and reopens it there from the sidebar badge", async () => {
+    await renderCalendarOnly();
+    const panel = await screen.findByRole("region", { name: "Getting Started" });
+    // The connected calendar checks its core step off by fact; the palette remains.
+    expect(await within(panel).findByText("1 of 2")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Getting Started, / })).toBeNull();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Getting Started" }));
+    const badge = await screen.findByRole("button", { name: "Getting Started, 1 Steps Left" });
+    fireEvent.click(badge);
+
+    expect(await screen.findByRole("region", { name: "Getting Started" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Today (0)" })).toHaveClass("active");
+    expect(screen.getByRole("region", { name: "Today" })).toBeInTheDocument();
+  });
+
   it("routes an OS mailto link to Mail Accounts instead of a draft", async () => {
     await renderCalendarOnly();
     act(() => { openMessageLink("mailto:ada@example.com?subject=Hello"); });

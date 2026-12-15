@@ -5,11 +5,13 @@ import {
   completeSteps,
   CORE_GETTING_STARTED_STEPS,
   coreComplete,
+  coreStepsFor,
   docsUrl,
   GETTING_STARTED_STEPS,
   GETTING_STARTED_STORAGE_KEY,
   INITIAL_GETTING_STARTED,
   OPTIONAL_GETTING_STARTED_STEPS,
+  optionalStepsFor,
   parseGettingStarted,
   readGettingStarted,
   remainingCoreSteps,
@@ -51,6 +53,33 @@ describe("getting started checklist", () => {
     expect(remainingCoreSteps(allCore)).toHaveLength(0);
     expect(showGettingStarted(allCore)).toBe(false);
     expect(showGettingStarted({ ...INITIAL_GETTING_STARTED, dismissed: true })).toBe(false);
+  });
+
+  it("splits core and optional for a calendar-only user while mail behaviour is unchanged", () => {
+    expect(coreStepsFor().map((step) => step.id)).toEqual(["connectMail", "archive", "commandPalette"]);
+    expect(optionalStepsFor().map((step) => step.id)).toEqual(["connectCalendar", "setUpAi", "shortcuts"]);
+    expect(coreStepsFor(true).map((step) => step.id)).toEqual(["commandPalette", "connectCalendar"]);
+    expect(optionalStepsFor(true).map((step) => step.id)).toEqual(["connectMail", "archive", "setUpAi", "shortcuts"]);
+    const split = [...coreStepsFor(true).map((step) => step.id), ...optionalStepsFor(true).map((step) => step.id)].sort();
+    expect(split).toEqual(GETTING_STARTED_STEPS.map((step) => step.id).sort());
+  });
+
+  it("retires for a calendar-only user on the calendar core steps, not on the mail ones", () => {
+    const calendarCoreDone = completeSteps(INITIAL_GETTING_STARTED, ["connectCalendar", "commandPalette"]);
+    expect(coreComplete(calendarCoreDone, true)).toBe(true);
+    expect(remainingCoreSteps(calendarCoreDone, true)).toHaveLength(0);
+    expect(showGettingStarted(calendarCoreDone, true)).toBe(false);
+    // The same saved progress is still incomplete for a mail user.
+    expect(coreComplete(calendarCoreDone)).toBe(false);
+    expect(showGettingStarted(calendarCoreDone)).toBe(true);
+    expect(showGettingStarted({ ...calendarCoreDone, dismissed: true }, true)).toBe(false);
+  });
+
+  it("still parses localStorage state saved under the mail split", () => {
+    saveGettingStarted({ completed: ["connectMail", "archive"], dismissed: false });
+    expect(readGettingStarted()).toEqual({ completed: ["connectMail", "archive"], dismissed: false });
+    expect(parseGettingStarted('{"completed":["connectCalendar"],"dismissed":true}'))
+      .toEqual({ completed: ["connectCalendar"], dismissed: true });
   });
 
   it("round-trips through storage and ignores unknown or malformed values", () => {

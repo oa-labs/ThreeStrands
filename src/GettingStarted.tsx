@@ -4,9 +4,9 @@ import { Circle, CircleCheck } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   completeSteps,
-  CORE_GETTING_STARTED_STEPS,
   coreComplete,
-  OPTIONAL_GETTING_STARTED_STEPS,
+  coreStepsFor,
+  optionalStepsFor,
   readGettingStarted,
   remainingCoreSteps,
   satisfiedFactSteps,
@@ -19,9 +19,9 @@ import {
 import { ContextSectionHeader } from "./ContextSections";
 import { ICON_SIZE } from "./iconSizes";
 
-export function useGettingStarted({ mailConnected, calendarConnected, aiReady }: GettingStartedFacts) {
+export function useGettingStarted({ mailConnected, calendarConnected, aiReady, calendarOnly = false }: GettingStartedFacts & { calendarOnly?: boolean }) {
   const [state, setState] = useState<GettingStartedState>(readGettingStarted);
-  const coreDone = coreComplete(state);
+  const coreDone = coreComplete(state, calendarOnly);
   const prevCoreDone = useRef(coreDone);
   const [justCompletedCore, setJustCompletedCore] = useState(false);
 
@@ -50,7 +50,7 @@ export function useGettingStarted({ mailConnected, calendarConnected, aiReady }:
     update((current) => (current.dismissed ? current : { ...current, dismissed: true }));
   }, [update]);
 
-  const visible = showGettingStarted(state);
+  const visible = showGettingStarted(state, calendarOnly);
   const showPanel = visible || justCompletedCore;
 
   return {
@@ -59,7 +59,7 @@ export function useGettingStarted({ mailConnected, calendarConnected, aiReady }:
     showPanel,
     coreDone,
     justCompletedCore,
-    remaining: remainingCoreSteps(state).length,
+    remaining: remainingCoreSteps(state, calendarOnly).length,
     complete,
     dismiss,
   };
@@ -73,6 +73,7 @@ export function GettingStartedPanel({
   onToggle,
   onDismiss,
   canArchive = true,
+  calendarOnly = false,
 }: {
   state: GettingStartedState;
   coreDone: boolean;
@@ -81,26 +82,29 @@ export function GettingStartedPanel({
   onToggle(): void;
   onDismiss(): void;
   canArchive?: boolean;
+  calendarOnly?: boolean;
 }) {
   const bodyId = useId();
   const [expandedOverride, setExpandedOverride] = useState<GettingStartedStepId | null>(null);
-  const firstOpenCore = CORE_GETTING_STARTED_STEPS.find((step) => !state.completed.includes(step.id))?.id ?? null;
+  const coreSteps = coreStepsFor(calendarOnly);
+  const optionalSteps = optionalStepsFor(calendarOnly);
+  const firstOpenCore = coreSteps.find((step) => !state.completed.includes(step.id))?.id ?? null;
   const activeStepId = expandedOverride && !state.completed.includes(expandedOverride)
     ? expandedOverride
     : firstOpenCore;
-  const doneCoreCount = CORE_GETTING_STARTED_STEPS.filter((step) => state.completed.includes(step.id)).length;
+  const doneCoreCount = coreSteps.filter((step) => state.completed.includes(step.id)).length;
   const header = (
     <ContextSectionHeader
       title={coreDone ? "You’re All Set" : "Getting Started"}
       toggle={{ collapsed, controls: bodyId, onToggle }}
       actions={coreDone ? undefined : (
-        <span className="context-count getting-started-count">{doneCoreCount} of {CORE_GETTING_STARTED_STEPS.length}</span>
+        <span className="context-count getting-started-count">{doneCoreCount} of {coreSteps.length}</span>
       )}
     />
   );
 
   if (coreDone) {
-    const openOptional = OPTIONAL_GETTING_STARTED_STEPS.filter((step) => !state.completed.includes(step.id));
+    const openOptional = optionalSteps.filter((step) => !state.completed.includes(step.id));
     return (
       <section className="getting-started-panel" aria-label="Getting Started">
         {header}
@@ -138,10 +142,10 @@ export function GettingStartedPanel({
       {header}
       <div id={bodyId} className="getting-started-body" hidden={collapsed}>
         <div className="getting-started-progress">
-          <progress value={doneCoreCount} max={CORE_GETTING_STARTED_STEPS.length} aria-label="Getting Started progress" />
+          <progress value={doneCoreCount} max={coreSteps.length} aria-label="Getting Started progress" />
         </div>
         <ol className="getting-started-steps">
-          {CORE_GETTING_STARTED_STEPS.map((step) => {
+          {coreSteps.map((step) => {
             const done = state.completed.includes(step.id);
             const expanded = !done && step.id === activeStepId;
             const archiveBlocked = step.id === "archive" && !canArchive;
@@ -181,7 +185,7 @@ export function GettingStartedPanel({
         <div className="getting-started-optional-group">
           <h4>Optional</h4>
           <ul className="getting-started-optional-list">
-            {OPTIONAL_GETTING_STARTED_STEPS.map((step) => {
+            {optionalSteps.map((step) => {
               const done = state.completed.includes(step.id);
               return (
                 <li key={step.id} className={done ? "done" : undefined} aria-label={`${step.title}${done ? ", done" : ""}`}>

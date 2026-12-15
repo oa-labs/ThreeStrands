@@ -568,6 +568,7 @@ export function App() {
     mailConnected: accounts.length > 0,
     calendarConnected,
     aiReady: aiSummaryAvailable || aiChatAvailable || aiDraftAvailable || aiActionAvailable,
+    calendarOnly,
   });
   const completeGettingStartedStep = gettingStarted.complete;
   useEffect(() => { if (paletteOpen) completeGettingStartedStep("commandPalette"); }, [paletteOpen, completeGettingStartedStep]);
@@ -1028,10 +1029,13 @@ export function App() {
   const openGettingStartedPanel = useCallback(() => {
     setGettingStartedForcedOpen(true);
     setGettingStartedCollapsed(false);
+    // A calendar-only user reads the card in Today; opening it must not
+    // pull them out of Today into the empty Mail view.
+    if (rightWorkspace === "today" && calendarOnly) return;
     setRightWorkspace(null);
     if (narrowLayout) setSideDrawerOpen(true);
     else setMailPanelCollapsed(false);
-  }, [narrowLayout, setMailPanelCollapsed, setRightWorkspace, setSideDrawerOpen]);
+  }, [calendarOnly, narrowLayout, rightWorkspace, setMailPanelCollapsed, setRightWorkspace, setSideDrawerOpen]);
   const setGettingStartedOpen = useCallback<Dispatch<SetStateAction<boolean>>>((value) => {
     const open = typeof value === "function" ? value(false) : value;
     if (open) openGettingStartedPanel();
@@ -1298,10 +1302,12 @@ export function App() {
     && selectedThreads.every((thread) => thread.starred);
   const gettingStartedCardVisible = (gettingStarted.showPanel || gettingStartedForcedOpen) && !gettingStartedCollapsed;
   const gettingStartedInlineInContext = gettingStartedCardVisible && mailInView && !scheduleShown && !composingApart && !showWelcomeCanvas && !showSampleInbox && (!narrowLayout ? !mailPanelCollapsed : sideDrawerOpen);
+  const gettingStartedInlineInToday = calendarOnly && rightWorkspace === "today" && gettingStartedCardVisible;
   const renderGettingStartedPanel = (canArchive: boolean, collapsed = false) => (
     <GettingStartedPanel
       state={gettingStarted.state}
       coreDone={gettingStarted.coreDone}
+      calendarOnly={calendarOnly}
       canArchive={canArchive}
       onAction={runGettingStartedStep}
       collapsed={collapsed}
@@ -1424,7 +1430,7 @@ export function App() {
               <CommandIcon size={ICON_SIZE.lg} />
             </button>
           </HoverTooltip>
-          {gettingStarted.visible && !gettingStartedInlineInContext && !showSampleInbox ? (
+          {gettingStarted.visible && !gettingStartedInlineInContext && !gettingStartedInlineInToday && !showSampleInbox ? (
             <HoverTooltip title={`Getting started · ${gettingStarted.remaining} left`}>
               <button className="nav-button" aria-label={`Getting Started, ${gettingStarted.remaining} Steps Left`} onClick={openGettingStartedPanel}>
                 <ListChecks size={ICON_SIZE.lg} />
@@ -2408,6 +2414,7 @@ export function App() {
         onOpenCalendar={(day) => openCalendarView(day)}
         onEventCreated={() => void refreshCalendarOptions().catch(logBackgroundFailure("Calendar listing"))}
         onOpenContact={contactCardActions.onOpenContact}
+        onboarding={gettingStartedInlineInToday ? renderGettingStartedPanel(false, gettingStartedCollapsed) : null}
       /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "agents" ? (
         <ErrorBoundary area="Agents" variant="side">
