@@ -85,6 +85,25 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
 export const CORE_GETTING_STARTED_STEPS = GETTING_STARTED_STEPS.filter((step) => !step.optional);
 export const OPTIONAL_GETTING_STARTED_STEPS = GETTING_STARTED_STEPS.filter((step) => step.optional);
 
+/**
+ * A calendar-only user has no mail to connect or archive, so connecting the
+ * calendar is core instead and the mail steps stay available as optional.
+ * Step ids never change, so saved progress parses under either split.
+ */
+const CALENDAR_ONLY_CORE_IDS = new Set<GettingStartedStepId>(["connectCalendar", "commandPalette"]);
+
+export function coreStepsFor(calendarOnly = false): GettingStartedStep[] {
+  return calendarOnly
+    ? GETTING_STARTED_STEPS.filter((step) => CALENDAR_ONLY_CORE_IDS.has(step.id))
+    : CORE_GETTING_STARTED_STEPS;
+}
+
+export function optionalStepsFor(calendarOnly = false): GettingStartedStep[] {
+  return calendarOnly
+    ? GETTING_STARTED_STEPS.filter((step) => !CALENDAR_ONLY_CORE_IDS.has(step.id))
+    : OPTIONAL_GETTING_STARTED_STEPS;
+}
+
 export type GettingStartedState = { completed: GettingStartedStepId[]; dismissed: boolean };
 
 export const INITIAL_GETTING_STARTED: GettingStartedState = { completed: [], dismissed: false };
@@ -135,15 +154,15 @@ export function remainingSteps(state: GettingStartedState): GettingStartedStep[]
   return GETTING_STARTED_STEPS.filter((step) => !state.completed.includes(step.id));
 }
 
-export function remainingCoreSteps(state: GettingStartedState): GettingStartedStep[] {
-  return CORE_GETTING_STARTED_STEPS.filter((step) => !state.completed.includes(step.id));
+export function remainingCoreSteps(state: GettingStartedState, calendarOnly = false): GettingStartedStep[] {
+  return coreStepsFor(calendarOnly).filter((step) => !state.completed.includes(step.id));
 }
 
-export function coreComplete(state: GettingStartedState): boolean {
-  return remainingCoreSteps(state).length === 0;
+export function coreComplete(state: GettingStartedState, calendarOnly = false): boolean {
+  return remainingCoreSteps(state, calendarOnly).length === 0;
 }
 
 /** The onboarding checklist and badge stay until the core steps are done or the user hides it. */
-export function showGettingStarted(state: GettingStartedState): boolean {
-  return !state.dismissed && !coreComplete(state);
+export function showGettingStarted(state: GettingStartedState, calendarOnly = false): boolean {
+  return !state.dismissed && !coreComplete(state, calendarOnly);
 }

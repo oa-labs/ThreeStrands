@@ -104,6 +104,8 @@ export type TodayWorkspaceProps = {
   /** Opens the task editor for a new task, resolving with the task once saved, or null when cancelled. */
   onCreateTask?(request: TaskFormRequest): Promise<ThreadTask | null>;
   mailAccounts?: readonly Account[];
+  /** The Getting Started card, shown above the planning inbox for a calendar-only user. */
+  onboarding?: ReactNode;
 };
 
 /** What Write Email starts from: a mail or standalone task, or a Keep in Touch contact's address. */
@@ -158,7 +160,7 @@ function TodayLayout({
   displaySchedule = schedule, scheduleDay, onChangeDay,
   onOpenThread, onOpenMessage, onDraftCommitmentReply, onDraftCommitmentFollowUp, onWriteEmail, cachedCommitmentAi = false,
   onOpenEvent, onAddNote, onEditTask, onTasksChanged, onOpenCalendar, onEventCreated, onOpenContact,
-  onOpenNote, onOpenEntity, onNotice, workingHours = null, onCreateTask, mailAccounts,
+  onOpenNote, onOpenEntity, onNotice, workingHours = null, onCreateTask, mailAccounts, onboarding,
 }: TodayWorkspaceProps & {
   now: Date;
   schedule: Schedule | null;
@@ -966,6 +968,7 @@ function TodayLayout({
     </header>
     <div className="today-columns">
       <div className="today-column today-stack">
+      {onboarding}
       <div className="today-work">
         <PlanningInbox ref={inboxRef} onSelectionChange={setInboxSelected} onAddTask={taskAccounts.length ? async (title) => {
           if (!defaultTaskAccount) { setAddingTask(title); return; }
