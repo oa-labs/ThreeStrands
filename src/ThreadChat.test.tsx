@@ -1,7 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatAttachmentOption } from "./chatAttachments";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { QUICK_QUESTIONS, sharedChatAttachments, ThreadChat, type ChatEntry } from "./ThreadChat";
+
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
 type Props = Parameters<typeof ThreadChat>[0];
 
@@ -45,12 +48,23 @@ describe("ThreadChat", () => {
     expect(screen.getByText("Suggestions reviewed")).toBeInTheDocument();
   });
 
+  it("turns links in an answer into real links, without the sentence's punctuation, and opens them outside the app", () => {
+    const sheet = "https://docs.google.com/spreadsheets/d/1G65/edit?usp=sharing";
+    render(<ThreadChat {...props({ entries: [answer({ content: `The tracker is ${sheet}. Ask jo@example.com too.` })] })} />);
+    const link = screen.getByRole("link", { name: sheet });
+    expect(link).toHaveAttribute("href", sheet);
+    fireEvent.click(link);
+    expect(openUrl).toHaveBeenCalledWith(sheet);
+    expect(screen.getByRole("link", { name: "jo@example.com" })).toHaveAttribute("href", "mailto:jo@example.com");
+    expect(screen.getByText(/^The tracker is/).textContent).toBe(`The tracker is ${sheet}. Ask jo@example.com too.`);
+  });
+
   it("copies an answer, including any reply draft it offered", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     render(<ThreadChat {...props({ entries: [answer({ content: "Here is a draft.", replyDraft: "Hi Sam,\nFriday works." })] })} />);
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
-    await screen.findByText("Copied");
+    await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Copied"));
     expect(writeText).toHaveBeenCalledWith("Here is a draft.\n\nHi Sam,\nFriday works.");
   });
 
@@ -69,7 +83,7 @@ describe("ThreadChat", () => {
     ];
     const { rerender } = render(<ThreadChat {...props({ entries, onSaveAsNote })} />);
     fireEvent.click(screen.getByRole("button", { name: "Save as Note" }));
-    expect(await screen.findByText("Saved to Notes")).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved to Notes"));
     expect(onSaveAsNote).toHaveBeenCalledWith("Scope: the redesign.", "Create a project brief");
 
     rerender(<ThreadChat {...props({ entries })} />);

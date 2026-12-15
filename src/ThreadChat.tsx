@@ -15,6 +15,8 @@ import type { ChatAttachmentSource, ChatAvailability, ChatEvidence, ChatSource, 
 import { ICON_SIZE } from "./iconSizes";
 import { AttachmentIcon } from "./AttachmentIcon";
 import { extraSuggestionsText } from "./ThreadAssist";
+import { HoverTooltip } from "./AppChrome";
+import { linkifyText } from "./SafeMessage";
 import { chatAnswerText } from "./chatAnswerNote";
 
 export type ChatEntry =
@@ -70,7 +72,7 @@ export function sharedChatAttachments(entries: ChatEntry[]): ChatAttachmentOptio
   return [...shared.values()];
 }
 
-/** Copy and Save as Note for one answer; each reports its own outcome beside the buttons. */
+/** Copy and Save as Note for one answer: icons that appear on hover or focus, below its text on the right. */
 function AnswerActions({ text, onSaveAsNote }: { text: string; onSaveAsNote?(): Promise<void> }) {
   const [status, setStatus] = useState<"copied" | "copy-failed" | "saving" | "saved" | null>(null);
   const copy = async () => {
@@ -92,14 +94,20 @@ function AnswerActions({ text, onSaveAsNote }: { text: string; onSaveAsNote?(): 
       setStatus(null);
     }
   };
+  const copyLabel = status === "copied" ? "Copied" : "Copy";
   return <div className="thread-chat-answer-actions">
-    <button type="button" className="btn btn-sm" onClick={() => void copy()}>
-      {status === "copied" ? <Check size={ICON_SIZE.sm} aria-hidden="true" /> : <Copy size={ICON_SIZE.sm} aria-hidden="true" />} Copy
-    </button>
-    {onSaveAsNote ? <button type="button" className="btn btn-sm" disabled={status === "saving"} onClick={() => void save()}>
-      <NotebookText size={ICON_SIZE.sm} aria-hidden="true" /> Save as Note
-    </button> : null}
-    <span className="context-status" role="status">
+    <HoverTooltip title={copyLabel} placement="top">
+      <button type="button" className="btn-icon btn-icon-sm" aria-label={copyLabel} onClick={() => void copy()}>
+        {status === "copied" ? <Check size={ICON_SIZE.sm} aria-hidden="true" /> : <Copy size={ICON_SIZE.sm} aria-hidden="true" />}
+      </button>
+    </HoverTooltip>
+    {onSaveAsNote ? <HoverTooltip title="Save as Note" placement="top">
+      <button type="button" className="btn-icon btn-icon-sm" aria-label="Save as Note" disabled={status === "saving"} onClick={() => void save()}>
+        {status === "saved" ? <Check size={ICON_SIZE.sm} aria-hidden="true" /> : <NotebookText size={ICON_SIZE.sm} aria-hidden="true" />}
+      </button>
+    </HoverTooltip> : null}
+    {/* Spoken, not shown, except a failure the icons can't explain. */}
+    <span className={status === "copy-failed" ? "context-status" : "sr-only"} role="status">
       {status === "copied" ? "Copied" : status === "copy-failed" ? "Could not copy" : status === "saved" ? "Saved to Notes" : ""}
     </span>
   </div>;
@@ -331,12 +339,16 @@ export function ThreadChat({
         </p>
       ) : (
         <div key={entry.id} className="thread-chat-answer">
-          <p>{entry.content}</p>
+          <p>{linkifyText(entry.content)}</p>
           {entry.availability && renderAvailability ? renderAvailability(entry.availability, entry.id) : null}
           {entry.replyDraft ? <div className="thread-chat-draft">
             <pre>{entry.replyDraft}</pre>
             <button type="button" className="btn btn-sm" onClick={() => onUseReply(entry.replyDraft!)}>Use as Reply</button>
           </div> : null}
+          <AnswerActions
+            text={chatAnswerText(entry)}
+            onSaveAsNote={onSaveAsNote ? () => onSaveAsNote(chatAnswerText(entry), lastQuestionBefore(entries, index)) : undefined}
+          />
           {entry.addedSuggestions > 0 ? <button type="button" className="btn-link context-link-button" onClick={onShowSuggestions}>
             Added {entry.addedSuggestions === 1 ? "1 suggestion" : `${entry.addedSuggestions} suggestions`} to review
           </button> : null}
@@ -365,10 +377,6 @@ export function ThreadChat({
           {!entry.evidence?.length && entry.sources.length > 0 ? <nav className="thread-chat-sources" aria-label="Sources">
             {entry.sources.map((source) => <button type="button" className="btn-link" key={source.threadId} onClick={() => onOpenThread(source.threadId)}>{source.subject || "(no subject)"}</button>)}
           </nav> : null}
-          <AnswerActions
-            text={chatAnswerText(entry)}
-            onSaveAsNote={onSaveAsNote ? () => onSaveAsNote(chatAnswerText(entry), lastQuestionBefore(entries, index)) : undefined}
-          />
           {entry.attachments.filter((attachment) => attachment.truncated).map((attachment) => <small key={attachmentKey(attachment)}>
             {attachment.filename} is long, so only its first part was shared.
           </small>)}
