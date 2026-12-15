@@ -38,11 +38,13 @@ export function useAccountInboxCounts(syncStatus: SyncStatus | null, setSyncStat
 
 type Options = Pick<ReturnType<typeof useMailboxThreads>, "query" | "loadThreadsRef"> & {
   activeAccountId?: string | null;
+  /** Calendar account connected, no mail account: returning to the window must not sync mail. */
+  calendarOnly?: boolean;
   setSyncStatus: Dispatch<SetStateAction<SyncStatus | null>>;
   refreshTaskIndicators: () => Promise<void>;
 };
 
-export function useMailRefresh({ activeAccountId, query, loadThreadsRef, setSyncStatus, refreshTaskIndicators }: Options) {
+export function useMailRefresh({ activeAccountId, query, loadThreadsRef, setSyncStatus, refreshTaskIndicators, calendarOnly }: Options) {
   const [recoveryStatus, setRecoveryStatus] = useState<RecoveryStatus | null>(null);
   useEffect(() => {
     // One-shot: this only ever reflects what happened during this app
@@ -87,6 +89,8 @@ export function useMailRefresh({ activeAccountId, query, loadThreadsRef, setSync
   // Returning to the window only catches up; see `MailClient.sync`.
   const catchUpRef = useRef(runRefresh);
   catchUpRef.current = runRefresh;
+  const calendarOnlyRef = useRef(calendarOnly);
+  calendarOnlyRef.current = calendarOnly;
 
   useEffect(() => {
     let timer = 0;
@@ -98,7 +102,7 @@ export function useMailRefresh({ activeAccountId, query, loadThreadsRef, setSync
       }, 150);
     };
     const catchUp = createForegroundRefreshController(() => {
-      catchUpRef.current(true);
+      if (!calendarOnlyRef.current) catchUpRef.current(true);
     });
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {

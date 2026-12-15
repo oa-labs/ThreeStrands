@@ -9,6 +9,7 @@ import type { ReaderMessageBody, ThreadTask } from "./domain";
 import { SEARCH_DEBOUNCE_MS } from "./SearchField";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { contactProfile } from "./test/contactProfile";
+import { openMessageLink } from "./mailtoLink";
 import { mockConnectedCalendar, selectFolder, threadTask, withMessages, withWorkAccount } from "./test/appHarness";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
@@ -2210,6 +2211,87 @@ describe("getting started checklist", () => {
     expect(screen.getByRole("button", { name: "Today (0)" })).toHaveClass("active");
     expect(screen.queryByRole("region", { name: "Connect Your First Account" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Connect Your First Account" })).not.toBeInTheDocument();
+  });
+});
+
+describe("calendar-only shell", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  async function renderCalendarOnly() {
+    localStorage.clear();
+    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads: [], hasMore: false });
+    mockConnectedCalendar();
+    render(<App />);
+    expect(await screen.findByRole("region", { name: "Today" })).toBeInTheDocument();
+  }
+
+  async function expectWriteEmailRedirect() {
+    expect(await screen.findByText("Connect a mail account to write email.")).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Mail Accounts" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "New Message" })).not.toBeInTheDocument();
+  }
+
+  it("hides compose and Refresh Mail and shows connect-mail empty states in the Mail view", async () => {
+    await renderCalendarOnly();
+    expect(screen.queryByRole("button", { name: /New Message/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh Mail" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Inbox (1)" }));
+    const list = await screen.findByRole("listbox", { name: "Inbox" });
+    expect(within(list).getByText("Connect a mail account to see your mail here.")).toBeInTheDocument();
+    expect(list).not.toHaveTextContent(/No conversations|No mail account is configured/);
+
+    const reader = screen.getByRole("region", { name: "Conversation" });
+    expect(within(reader).getByText("Connect a mail account to see your mail here.")).toBeInTheDocument();
+
+    fireEvent.click(within(reader).getByRole("button", { name: "Add Mail Account" }));
+    expect(await screen.findByRole("region", { name: "Mail Accounts" })).toBeInTheDocument();
+  });
+
+  it("does not open a composer from the c shortcut", async () => {
+    await renderCalendarOnly();
+    fireEvent.keyDown(window, { key: "c" });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    expect(screen.queryByRole("dialog", { name: "New Message" })).not.toBeInTheDocument();
+  });
+
+  it("routes an OS mailto link to Mail Accounts instead of a draft", async () => {
+    await renderCalendarOnly();
+    act(() => { openMessageLink("mailto:ada@example.com?subject=Hello"); });
+    await expectWriteEmailRedirect();
+  });
+
+  it("routes Today's Keep in Touch Write Email to Mail Accounts instead of a draft", async () => {
+    vi.spyOn(mailClient, "listKeepInTouch").mockResolvedValue([contactProfile({
+      id: "ada", displayName: "Ada Lovelace", addresses: ["ada@example.com"],
+      keepInTouch: { intervalDays: 30, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null },
+      keepInTouchDueAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+    })]);
+    await renderCalendarOnly();
+    const inbox = within(await screen.findByRole("region", { name: "Planning Inbox" }));
+    fireEvent.click(inbox.getByRole("tab", { name: "Contacts" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Actions for Ada Lovelace" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Write Email" }));
+    await expectWriteEmailRedirect();
+  });
+
+  it("routes Contacts Email Group to Mail Accounts instead of a draft", async () => {
+    const jane = contactProfile({ id: "contact:jane@example.com", displayName: "Jane Doe", addresses: ["jane@example.com"] });
+    vi.spyOn(mailClient, "listKeepInTouch").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listContactProfiles").mockResolvedValue([jane]);
+    vi.spyOn(mailClient, "getContactProfile").mockResolvedValue(jane);
+    vi.spyOn(mailClient, "listContactGroups").mockResolvedValue([
+      { id: "board", name: "Board", memberIds: [jane.id], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
+    ]);
+    await renderCalendarOnly();
+    fireEvent.click(screen.getByRole("button", { name: "Contacts (5)" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Groups" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Email Group" }));
+    await expectWriteEmailRedirect();
   });
 });
 
