@@ -12,6 +12,7 @@ use crate::db::recordings::{MeetingRecording, RecordingState};
 use crate::note_entities::NoteReference;
 use crate::recording::capture::{AudioInputDevice, SystemAudioSupport, Track};
 use crate::recording::permissions::{self, RecordingPermissions};
+#[cfg(target_os = "macos")]
 use crate::recording::policy;
 use crate::recording::runtime::{RecordingCapabilities, RecordingsUsage};
 use crate::recording::runtime::{RecordingTranscript, TranscriptSpeaker};

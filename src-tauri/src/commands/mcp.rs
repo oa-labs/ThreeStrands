@@ -9,7 +9,7 @@ use tauri::{AppHandle, State};
 use crate::db::mcp::{McpActivityRow, McpClient, McpSettings};
 use crate::mcp::approval::{ApprovalDecision, ApprovalKind, ApprovalRequest};
 use crate::mcp::bundle;
-use crate::mcp::host::{self, BaseContext, McpHostSlot};
+use crate::mcp::host::{BaseContext, McpHostSlot};
 use crate::{run_database_task, AppResult, AppState};
 
 /// Settings with the host slot's shared copy kept in sync.
@@ -148,7 +148,7 @@ pub(crate) fn mcp_setup_info() -> AppResult<McpSetupInfo> {
     };
     #[cfg(not(windows))]
     let (socket_path, pipe_name) = {
-        let path = host::resolve_socket_path();
+        let path = crate::mcp::host::resolve_socket_path();
         (Some(path.display().to_string()), None)
     };
 

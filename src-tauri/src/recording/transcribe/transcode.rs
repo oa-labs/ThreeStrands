@@ -7,6 +7,7 @@
 //! smaller) and updates the track manifests with the exact `audioMs` length so
 //! **Retry** and usage accounting still work seamlessly.
 
+#[cfg(target_os = "macos")]
 use std::path::Path;
 
 #[cfg(target_os = "macos")]

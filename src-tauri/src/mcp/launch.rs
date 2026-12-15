@@ -210,6 +210,9 @@ mod tests {
         assert_eq!(launcher2.call_count(), 1);
     }
 
+    // A unix socket stands in for the host; on Windows the host binds
+    // a fixed per-user pipe name a test can't claim without clashing.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn fake_launcher_successful_wait_returns_before_timeout() {
         let dir = std::env::temp_dir().join(format!(

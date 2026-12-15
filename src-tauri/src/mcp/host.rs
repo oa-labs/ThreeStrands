@@ -1428,6 +1428,9 @@ mod tests {
         dir
     }
 
+    // Socket paths and the listeners behind them are unix-only; Windows
+    // uses a fixed per-user named pipe (see `transport`).
+    #[cfg(unix)]
     #[test]
     fn socket_path_is_short_for_a_normal_data_dir() {
         let path = socket_path_from_data_dir(Path::new("/tmp/data/app.threestrands.mail"));
@@ -1438,6 +1441,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn socket_path_falls_back_when_too_long() {
         let long = format!("/{}/{}", "a".repeat(100), "b".repeat(50));
@@ -1470,6 +1474,7 @@ mod tests {
         assert!(Preamble::parse_line(&json).is_none());
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn stale_socket_is_removed_and_new_one_is_0600() {
         let dir = temp_dir("host-stale");
@@ -1502,6 +1507,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn disable_via_shutdown_closes_live_sessions() {
         let dir = temp_dir("host-disable");
@@ -1542,6 +1548,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn malformed_preamble_is_refused_without_panic() {
         let dir = temp_dir("host-bad-preamble");
@@ -1572,6 +1579,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     fn valid_preamble_json() -> String {
         serde_json::json!({
             "protocol_version": "2025-11-25",
@@ -1580,6 +1588,7 @@ mod tests {
         .to_string()
     }
 
+    #[cfg(unix)]
     /// A valid preamble padded with trailing spaces to a total line
     /// length (including the `\n`) of `total_len`.
     fn padded_preamble(total_len: usize) -> String {
@@ -1588,6 +1597,7 @@ mod tests {
         format!("{json}{}\n", " ".repeat(pad))
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn preamble_at_the_byte_cap_is_admitted_and_over_it_refused() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1622,6 +1632,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn oversize_preamble_without_newline_is_refused_while_reading() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1648,6 +1659,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn handshake_that_never_arrives_is_bounded() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1702,6 +1714,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn helper_to_host_round_trip_over_a_real_socket() {
         let dir = temp_dir("host-roundtrip");
@@ -1755,6 +1768,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn path_length_fallback_uses_the_fallback_dir() {
         // With a very long data dir the primary would exceed 104 bytes.
@@ -1764,6 +1778,7 @@ mod tests {
         assert_eq!(path, fallback.join(SOCKET_NAME));
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn live_host_socket_is_not_stolen_by_a_second_start() {
         let dir = temp_dir("host-addrinuse");
@@ -1806,6 +1821,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(missing.parent().unwrap());
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn slot_starts_and_stops_the_listener() {
         let dir = temp_dir("host-slot");
@@ -1826,6 +1842,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn updated_settings_reach_new_sessions_without_restart() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
