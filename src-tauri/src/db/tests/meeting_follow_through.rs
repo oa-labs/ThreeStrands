@@ -1128,6 +1128,28 @@ fn waiting_items_refuse_a_bad_date_and_an_unknown_account_writing_nothing() {
 }
 
 #[test]
+fn waiting_items_belong_to_a_calendar_account_without_mail() {
+    let db = database();
+    db.adopt_calendar_account("Cal@Example.com").unwrap();
+    let note = daily(&db);
+    let saved = save(
+        &db,
+        &note,
+        OP,
+        vec![waiting(
+            "Dana sends pricing",
+            "2026-11-20",
+            "cal@example.com",
+        )],
+    )
+    .unwrap();
+    let task = db.get_task(&saved.waiting_task_ids[0]).unwrap().unwrap();
+    assert_eq!(task.kind, "waiting_for");
+    // Stored in the owner's own spelling, so exact-match checks keep working.
+    assert_eq!(task.account_id, "Cal@Example.com");
+}
+
+#[test]
 fn adhoc_waiting_items_create_tasks_and_undo_cancels() {
     let db = database();
     db.adopt_account(ME).unwrap();

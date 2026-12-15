@@ -173,19 +173,24 @@ fn resolve_waiting_items(
                 "That waiting follow-up date isn't a valid date.",
             ));
         }
-        let known: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM accounts WHERE lower(email) = lower(?1))",
-            [account_id],
-            |r| r.get(0),
-        )?;
-        if !known {
-            return Err(DatabaseError::invalid("That account isn't on this device."));
-        }
+        // Tasks belong to a mail account or, without one, a connected
+        // calendar account; store the owner's own spelling.
+        let account_id: String = tx
+            .query_row(
+                "SELECT email FROM accounts WHERE lower(email) = lower(?1)
+                 UNION ALL
+                 SELECT email FROM calendar_accounts WHERE lower(email) = lower(?1) AND status = 'connected'
+                 LIMIT 1",
+                [account_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| DatabaseError::invalid("That account isn't on this device."))?;
         let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let task = super::tasks::create_task_in_tx(
             tx,
             &crate::models::CreateTaskRequest {
-                account_id: account_id.clone(),
+                account_id,
                 thread_id: None,
                 source_message_id: None,
                 subject_snapshot: None,
