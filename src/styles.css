@@ -5029,14 +5029,12 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .tasks-workspace .task-toolbar .task-view-nav { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: var(--space-1); padding: 0; border: 0; overflow: visible; }
 
 /* Event editing keeps scheduling actions and their context together. */
-.modal-form input.calendar-event-title-input { font-size: var(--text-pane-title); font-weight: var(--weight-semibold); min-height: calc(var(--control-h) + var(--space-3)); }
-/* Groups sit --space-5 apart: the shared container gap is --space-3, so a
- * following group adds the difference. Help text inside a group is pulled
- * back to --space-1 from its control the same way (the duration line's own
- * --space-2 pullback is the same distance, so it is unchanged). */
+.modal-form input.calendar-event-title-input { font-size: var(--text-pane-title); font-weight: var(--weight-semibold); }
+/* Groups sit --space-5 apart (the shared --space-3 gap plus --space-2), and
+ * help text sits --space-1 from its control (the gap less --space-2). */
 .calendar-event-group { display: grid; gap: var(--space-3); min-width: 0; }
-.calendar-event-group + .calendar-event-group { margin-top: calc(var(--space-5) - var(--space-3)); }
-.calendar-event-group > .modal-form-context { margin-top: calc(var(--space-1) - var(--space-3)); }
+.calendar-event-group + .calendar-event-group { margin-top: var(--space-2); }
+.calendar-event-group > .modal-form-context { margin-top: calc(var(--space-2) * -1); }
 .calendar-event-group > .btn-link { justify-self: start; }
 /* Sits under the Ends field, close to the times it measures. */
 .calendar-event-duration { margin: calc(var(--space-2) * -1) 0 0; text-align: end; }
