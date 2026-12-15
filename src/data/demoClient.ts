@@ -2079,20 +2079,52 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const current = scheduleEvents.find((item) => item.id === request.eventId && item.accountId === request.accountId);
       if (!current || !current.canEdit) throw new Error("Only events you organize can be changed");
       if (!request.title.trim() || request.end <= request.start) throw new Error("Enter a valid event title and time");
+      const title = request.title.trim();
+      const location = request.location.trim() || null;
+      const description = request.description.trim() || null;
+      const attendees = request.attendees.map((email) => email.toLowerCase());
+      if (request.scope === "series" && current.seriesId) {
+        // Every occurrence keeps its place: the same time shift, the edited fields.
+        const startDelta = Date.parse(request.start) - Date.parse(current.start);
+        const endDelta = Date.parse(request.end) - Date.parse(current.end);
+        const shifted = (value: string, delta: number) => {
+          const instant = new Date(Date.parse(value) + delta).toISOString();
+          return /^\d{4}-\d{2}-\d{2}$/.test(value) ? instant.slice(0, 10) : instant;
+        };
+        for (const sibling of scheduleEvents) {
+          if (sibling.seriesId !== current.seriesId || sibling.accountId !== current.accountId) continue;
+          Object.assign(sibling, {
+            title,
+            start: shifted(sibling.start, startDelta),
+            end: shifted(sibling.end, endDelta),
+            location,
+            description,
+            attendees: [...attendees],
+          });
+        }
+        return structuredClone(current);
+      }
       Object.assign(current, {
-        title: request.title.trim(),
+        title,
         start: request.start,
         end: request.end,
         allDay: request.allDay,
-        location: request.location.trim() || null,
-        description: request.description.trim() || null,
-        attendees: request.attendees.map((email) => email.toLowerCase()),
+        location,
+        description,
+        attendees,
       });
       return structuredClone(current);
     },
-    async deleteCalendarEvent(event) {
+    async deleteCalendarEvent(event, scope = "instance") {
       const index = scheduleEvents.findIndex((item) => item.id === event.id && item.accountId === event.accountId);
       if (index === -1 || !scheduleEvents[index].canEdit) throw new Error("Only events you organize can be changed");
+      if (scope === "series" && event.seriesId) {
+        for (let cursor = scheduleEvents.length - 1; cursor >= 0; cursor -= 1) {
+          const sibling = scheduleEvents[cursor];
+          if (sibling.seriesId === event.seriesId && sibling.accountId === event.accountId) scheduleEvents.splice(cursor, 1);
+        }
+        return;
+      }
       scheduleEvents.splice(index, 1);
     },
     async listOfferedHolds(threadId) {

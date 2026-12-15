@@ -89,7 +89,7 @@ describe("meeting rescheduling", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("choose Save Changes again");
     expect(update).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(event));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(event, "instance"));
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ title: "Updated planning", description: "New agenda", location: "Meeting room",
       start: result.candidates[0].start.replace("Z", ".000Z"), end: result.candidates[0].end.replace("Z", ".000Z"), attendees: event.attendees }));
     expect(vi.mocked(mailClient.meetingAvailability).mock.calls.at(-1)?.[0]).toMatchObject({ rangeStart: result.candidates[0].start.replace("Z", ".000Z"), rangeEnd: result.candidates[0].end.replace("Z", ".000Z") });

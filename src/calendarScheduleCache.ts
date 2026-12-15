@@ -46,6 +46,15 @@ export function removeFromScheduleCache(removed: ScheduleEvent) {
     : events);
 }
 
+/** Drops every cached occurrence of the series deleted from this app right away. */
+export function removeSeriesFromScheduleCache(removed: ScheduleEvent) {
+  if (!removed.seriesId) return;
+  revalidate((events) => {
+    const inSeries = (event: ScheduleEvent) => event.seriesId === removed.seriesId && event.accountId === removed.accountId;
+    return events.some(inSeries) ? events.filter((event) => !inSeries(event)) : events;
+  });
+}
+
 const sameScheduleEvent = (left: ScheduleEvent, right: ScheduleEvent) =>
   left.id === right.id && left.accountId === right.accountId;
 

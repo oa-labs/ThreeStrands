@@ -144,6 +144,9 @@ export type CreateCalendarEventRequest = {
   sourcePlanKey?: string;
 };
 
+/** Whether an edit or delete applies to one occurrence or the whole series. */
+export type EventChangeScope = "instance" | "series";
+
 /** All-day events carry `YYYY-MM-DD` dates with an exclusive end; timed events carry ISO times. */
 export type UpdateCalendarEventRequest = {
   accountId: string;
@@ -156,6 +159,8 @@ export type UpdateCalendarEventRequest = {
   location: string;
   description: string;
   attendees: string[];
+  /** Omitted means a single occurrence, for callers that predate series edits. */
+  scope?: EventChangeScope;
 };
 
 export type AttendeeResponseStatus = "accepted" | "declined" | "tentative" | "needsAction";
