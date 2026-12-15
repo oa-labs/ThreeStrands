@@ -142,7 +142,11 @@ export function CalendarAccountsSettings({
       ) : (
         <ul className="accounts-list">
           {accounts.map((account, index) => {
-            const accountCalendars = calendars.filter((calendar) => calendar.accountId === account.email);
+            const accountCalendars = calendars
+              .filter((calendar) => calendar.accountId === account.email)
+              .sort((a, b) =>
+                Number(Boolean(b.primary)) - Number(Boolean(a.primary))
+                || a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
             return (
             <li className="account-card" key={account.email}>
               <div className="account-card-row">

@@ -64,6 +64,23 @@ describe("calendar account picker", () => {
     expect(within(picker).getByRole("checkbox", { name: "Me (Primary)" })).toBeChecked();
   });
 
+  it("lists the primary calendar first and the rest alphabetically in both pickers", () => {
+    renderPicker({
+      calendarsLoaded: true,
+      calendars: [
+        { id: "z", accountId: account.email, name: "Zed", primary: false, selected: false } as CalendarOption,
+        { id: "b", accountId: account.email, name: "beta", primary: false, selected: false } as CalendarOption,
+        { id: "me", accountId: account.email, name: "Me", primary: true, selected: false } as CalendarOption,
+        { id: "a", accountId: account.email, name: "Alpha", primary: false, selected: false } as CalendarOption,
+      ],
+    });
+    const names = (legend: string) => within(screen.getByRole("group", { name: legend }))
+      .getAllByRole("checkbox").map((box) => box.closest("label")?.textContent);
+    const expected = ["Me (Primary)", "Alpha", "beta", "Zed"];
+    expect(names("Calendars shown in the sidebar")).toEqual(expected);
+    expect(names("Calendars used for availability")).toEqual(expected);
+  });
+
   it("defaults availability to primary while keeping visibility separate", async () => {
     const change = vi.fn().mockResolvedValue(undefined);
     const visible = vi.fn().mockResolvedValue(undefined);
