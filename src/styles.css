@@ -1674,6 +1674,7 @@ div.message-body-plain { color: var(--body-text); font-size: var(--text-reading)
 /* Week view: full-width primary calendar screen (shortcut 2). */
 .calendar-week {
   position: relative;
+  font-size: var(--text-body);
   min-width: 0;
   min-height: 0;
   display: grid;
@@ -2008,6 +2009,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .calendar-invitation-response-actions .btn[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, var(--surface)); font-weight: var(--weight-semibold); }
 .tasks-workspace {
   grid-column: 2;
+  font-size: var(--text-body);
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -2093,7 +2095,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .task-source-conversation details { margin: var(--space-1) 0 var(--space-2) var(--space-6); color: var(--muted); font-size: var(--text-meta); }
 .task-source-conversation summary { cursor: pointer; }
 .task-source-conversation blockquote { margin: var(--space-2) 0 0; padding-left: var(--space-3); border-left: 2px solid var(--border-strong); color: var(--secondary); line-height: var(--leading-normal); white-space: pre-wrap; }
-.contacts-workspace { grid-column:2; min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:var(--background); }
+.contacts-workspace { grid-column:2; font-size:var(--text-body); min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:var(--background); }
 .contacts-header { border-bottom:1px solid var(--border); }
 .contacts-workspace-body { flex:1; min-height:0; display:grid; grid-template-columns:minmax(240px, var(--contact-list-width, 400px)) minmax(0,1fr); }
 .contacts-list-pane { min-width:0; min-height:0; position:relative; display:flex; flex-direction:column; }
@@ -2183,7 +2185,12 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .contact-read-field-label { color:var(--muted); }
 .contact-read-field-value { color:var(--text); overflow-wrap:anywhere; }
 .contact-read-field-value.multiline { white-space:pre-line; }
-.contact-read-address { display:block; }
+.contact-read-address { display:flex; align-items:center; gap:var(--space-1); min-width:0; }
+.contact-read-address-text { min-width:0; overflow-wrap:anywhere; }
+/* Copy shows on hover or keyboard focus, and always on touch, like the edit badges. */
+.contact-read-address-copy { flex-shrink:0; opacity:0; }
+.contact-read-address:hover .contact-read-address-copy,.contact-read-address-copy:focus-visible,.contact-read-address-copy[aria-label^="Copied"] { opacity:1; }
+@media (hover:none) { .contact-read-address-copy { opacity:1; } }
 .contact-read-field a { color:var(--accent); overflow-wrap:anywhere; }
 .contact-save-bar-text { display:grid; gap:var(--space-1); min-width:0; }
 .contact-identity-meta { display:flex; flex-wrap:wrap; gap:0 var(--space-1-5); margin:0; color:var(--muted); font-size:var(--text-meta); }
@@ -4148,7 +4155,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 /* Today: a planning inbox beside today's schedule, under a compact page header.
    Below Today's breakpoint the agenda list takes the day view's place and the columns stack. */
 .app-shell.today-open { grid-template-columns: 58px minmax(0, 1fr); }
-.today-workspace { grid-column: 2; min-width: 0; min-height: 0; overflow: auto; background: var(--background); }
+.today-workspace { grid-column: 2; font-size: var(--text-body); min-width: 0; min-height: 0; overflow: auto; background: var(--background); }
 /* Keep the planning inbox readable and give the schedule most of the page. */
 .today-page { width: 100%; max-width: 1600px; margin-inline: auto; container: today / inline-size; }
 .today-page-planning { height: 100%; min-height: 100%; display: flex; flex-direction: column; }
@@ -4380,7 +4387,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .meeting-prep-section-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) var(--context-row-inset) 0 calc(var(--context-row-inset) + var(--context-glyph-column)); }
 .inbox-zero-next > .context-status { margin-bottom: var(--space-2); padding-inline: var(--context-row-inset); }
 .inbox-zero-next .btn { margin-left: var(--context-row-inset); }
-.files-workspace { grid-column: 2; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--background); }
+.files-workspace { grid-column: 2; font-size: var(--text-body); min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--background); }
 .files-header { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4); padding: var(--pane-header-padding); border-bottom: 1px solid var(--border); }
 .files-header h1 { margin: var(--space-1) 0 0; font-size: var(--text-page-title); }
 .files-workspace-body { min-height: 0; flex: 1; display: grid; }

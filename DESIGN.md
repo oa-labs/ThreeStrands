@@ -64,7 +64,9 @@ The current entry modes are:
 - the Contacts profile, an in-place edit mode entered with Enter on the
   selected contact or by clicking a field. `Cmd/Ctrl+Enter` saves, and Escape
   leaves, asking first when there are unsaved changes. Saving applies only
-  inside this mode, so `Cmd/Ctrl+Enter` still sends an open draft;
+  inside this mode, so `Cmd/Ctrl+Enter` still sends an open draft. In read
+  mode each email address has a copy button, shown like a badge's, that
+  never starts editing;
 - modal forms, such as New Contact and creating or renaming a contact group;
 - the command palette, entered explicitly with its shortcut; and
 - thread chat in the context panel, entered explicitly with `q` or `Mod+J`
@@ -469,7 +471,9 @@ of roles (`--text-*`) built from them. Components use only the roles:
   field labels (regular, because they wrap inputs). Add a selector to the
   matching recipe, or use `.eyebrow`, instead of uppercasing text elsewhere.
 - Give each UI surface a `--text-body` default so new unstyled text inherits
-  UI sizing rather than the larger shell size. Give descriptions, metadata,
+  UI sizing rather than the larger shell size. Every primary workspace sets
+  it on its root element, and the typography test lists those roots by
+  workspace id, so a new workspace does not type-check until it is listed. Give descriptions, metadata,
   and controls their own roles; check that broad paragraph rules do not override
   these roles. Cover missing defaults and cascade conflicts in typography tests,
   as well as invalid token values.

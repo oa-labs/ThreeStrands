@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import postcss, { type Declaration, type Rule } from "postcss";
 import { describe, expect, it } from "vitest";
 import { readStylesheet } from "./test/readStylesheet";
+import type { RightWorkspace } from "./useWorkspaces";
 
 const css = postcss.parse(readStylesheet("src/styles.css"));
 
@@ -196,6 +197,24 @@ describe("component typography", () => {
     const subsection = css.nodes.filter((node): node is Rule => node.type === "rule" && node.selectors.includes(".account-card .settings-subsection"));
     expect(subsection).toHaveLength(1);
     expect(subsection[0].nodes.some((node) => node.type === "decl" && node.prop === "gap" && node.value === "var(--space-3)")).toBe(true);
+  });
+
+  it("gives every primary workspace a UI text default rather than the inherited shell size", () => {
+    // Keyed by workspace id, so adding a workspace fails type checking until its root is listed here.
+    const roots: Record<Exclude<RightWorkspace, null>, string> = {
+      today: ".today-workspace",
+      week: ".calendar-week",
+      tasks: ".tasks-workspace",
+      notes: ".notes-workspace",
+      contacts: ".contacts-workspace",
+      files: ".files-workspace",
+      agents: ".agents-workspace",
+    };
+    const components = readdirSync(resolve("src")).filter((name) => name.endsWith(".tsx") && !name.includes(".test.")).map((name) => readFileSync(resolve("src", name), "utf8")).join("\n");
+    for (const [workspace, selector] of Object.entries(roots)) {
+      expect(components, `${workspace} renders ${selector}`).toMatch(new RegExp(`className=[{"\`]+${selector.slice(1)}[\\s"\`$]`));
+      expect(sizeOf(selector), `${workspace} (${selector})`).toBe("--text-body");
+    }
   });
 
   it("sets every pane empty-state message in default UI text rather than the inherited shell size", () => {
