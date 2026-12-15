@@ -26,6 +26,7 @@ import type { useDraftSelection } from "./DraftsList";
 
 type Options = {
   sampleInbox: boolean;
+  calendarOnly: boolean;
   correspondence: ReturnType<typeof useCorrespondence>;
   reader: ReturnType<typeof useReaderState>;
   workspaces: ReturnType<typeof useWorkspaces>;
@@ -90,7 +91,7 @@ type Options = {
 
 /** Binds global commands to the current domain controllers and interaction scope. */
 export function useAppCommandContext({
-  sampleInbox, correspondence, reader, workspaces, navigation, selection, tasks, undo, mailboxThreads, runBrief, createCalendarEvent, addToNote, addMeetingNote, prepareMeeting, meetingPrepOpen, recording, snoozeSelected, returnSnoozedSelected,
+  sampleInbox, calendarOnly, correspondence, reader, workspaces, navigation, selection, tasks, undo, mailboxThreads, runBrief, createCalendarEvent, addToNote, addMeetingNote, prepareMeeting, meetingPrepOpen, recording, snoozeSelected, returnSnoozedSelected,
   recordTriageEvent, displayedMessages, composerBelongsToVisibleThread, outboxSelection, draftSelection, selectAllOutbox, mutateIds, view, ui,
 }: Options) {
   const outboxEditSource = useMemo(() => outboxEditAsNewSource(outboxSelection.selectedEntry), [outboxSelection.selectedEntry]);
@@ -124,6 +125,7 @@ export function useAppCommandContext({
     toggleContextPanelFocus,
     interactionScope,
     sampleInbox,
+    calendarOnly,
     focusedPane: rightWorkspace === "agents" ? "agents" : rightWorkspace === "today" ? "today" : rightWorkspace === "files" ? "files" : rightWorkspace === "notes" ? "notes" : rightWorkspace === "week" ? "calendar" : rightWorkspace === "tasks" ? "tasks" : rightWorkspace === "contacts" ? "contacts" : "mail",
     compose: () => {
       setRightWorkspace(null);
@@ -355,7 +357,7 @@ export function useAppCommandContext({
     showAllAccounts: () => switchAccount(null),
     toggleMessageFilter,
   }), [
-    createCalendarEvent, sampleInbox,
+    createCalendarEvent, sampleInbox, calendarOnly,
     addToNote, addMeetingNote, prepareMeeting, meetingPrepOpen, recording, snoozeSelected, returnSnoozedSelected, correspondence.context, parkedDraft, openDraft, openDraftRow, correspondence.pendingUndoOrder, undo.lastUndoOrder, checkedIds, setCheckedIds, draftSelection.selectAll, selectAllOutbox, targetIds, targetThreads, toggleContextPanelFocus, interactionScope, rightWorkspace, mailbox,
     selectedId, selected, canUnsubscribe, returnStep, goBack, canReturnFromCalendar, returnFromCalendar, canReturnFromContacts, returnFromContacts, displayedMessages,
     composerBelongsToVisibleThread, outboxSelection, outboxEditSource, goToInboxTab, accountSplitInboxes.length, goToNextSplitTab,

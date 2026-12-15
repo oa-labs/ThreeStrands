@@ -4,10 +4,11 @@ import { mailClient } from "./data/client";
 import { FOREGROUND_DEBOUNCE_MS, FOREGROUND_IDLE_MS } from "./foregroundRefresh";
 import { useMailRefresh } from "./useMailRefresh";
 
-function renderRefresh(activeAccountId: string | null = null) {
+function renderRefresh(activeAccountId: string | null = null, calendarOnly = false) {
   const loadThreads = vi.fn(async () => {});
   return renderHook(() => useMailRefresh({
     activeAccountId,
+    calendarOnly,
     query: "",
     loadThreadsRef: { current: loadThreads },
     setSyncStatus: vi.fn(),
@@ -40,6 +41,25 @@ describe("foreground mail refresh", () => {
     });
 
     expect(sync).toHaveBeenCalledWith({ catchUp: true });
+  });
+
+  it("does not catch up on return to the window when calendar-only", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const sync = vi.spyOn(mailClient, "sync");
+    renderRefresh(null, true);
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(FOREGROUND_IDLE_MS);
+    });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(FOREGROUND_DEBOUNCE_MS);
+    });
+
+    expect(sync).not.toHaveBeenCalled();
   });
 
   it("syncs every account when the user asks to refresh", async () => {

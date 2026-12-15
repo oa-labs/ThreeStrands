@@ -534,7 +534,7 @@ export function App() {
   const inboxChecked = inboxZero
     ? inboxCheckedLabel(syncStatus, activeAccountId ? accounts.filter((account) => account.email === activeAccountId) : accounts)
     : null;
-  const { refreshMail, refreshMailbox, recoveryStatus, syncDiagnostics } = useMailRefresh({ activeAccountId, query, loadThreadsRef, setSyncStatus, refreshTaskIndicators });
+  const { refreshMail, refreshMailbox, recoveryStatus, syncDiagnostics } = useMailRefresh({ activeAccountId, query, loadThreadsRef, setSyncStatus, refreshTaskIndicators, calendarOnly });
   const [createCalendarEventRequested, setCreateCalendarEventRequested] = useState(false);
   const [snoozeTargets, setSnoozeTargets] = useState<Thread[] | null>(null);
   const [labelTargetIds, setLabelTargetIds] = useState<string[] | null>(null);
@@ -590,7 +590,17 @@ export function App() {
     rememberUndo({ id: "drafts.discard", title: "Discard", keys: [], group: "Compose", enabled: () => true, run: async () => result, undo: undoResult }, result);
   }, [correspondence, rememberUndo]);
   const searchRef = useRef<HTMLInputElement>(null);
-  useNativeMailLinks(correspondence.composeMailto, setRightWorkspace);
+  // Writing email needs a mail account; calendar-only, every write-email
+  // entry lands on Mail Accounts with this notice instead of a draft.
+  const openMailAccountsForWriteEmail = useCallback(() => {
+    setNotice({ message: "Connect a mail account to write email." });
+    openSettingsAt("accounts");
+  }, [openSettingsAt, setNotice]);
+  const guardedComposeMailto = (request: Parameters<typeof correspondence.composeMailto>[0]) => {
+    if (calendarOnly) { openMailAccountsForWriteEmail(); return; }
+    correspondence.composeMailto(request);
+  };
+  useNativeMailLinks(guardedComposeMailto, setRightWorkspace);
 
   // Reload only when a send completes. Outbox history persists, so testing
   // `sentCount > 0` would stay true forever and turn every search keystroke
@@ -1027,6 +1037,7 @@ export function App() {
   const context = useAppCommandContext({
     correspondence, reader, workspaces, navigation, selection, tasks, undo, mailboxThreads,
     sampleInbox: showSampleInbox && rightWorkspace === null,
+    calendarOnly,
     createCalendarEvent: () => { openCalendarView(); setCreateCalendarEventRequested(true); },
     addToNote: () => openAddToNote(),
     addMeetingNote: rightWorkspace === "week" && calendarSelectedEvent && meetingEventReference(calendarSelectedEvent) ? () => { void openMeetingNote(calendarSelectedEvent); } : undefined,
@@ -1341,7 +1352,7 @@ export function App() {
         />
         <div className="sidebar-spacer" />
         <div className="sidebar-nav">
-          {!showSampleInbox ? (
+          {!showSampleInbox && !calendarOnly ? (
           <div className="sidebar-compose">
             <HoverTooltip label="New message" shortcut="c"><button className={`nav-button ${composeInView ? "active" : ""}`} aria-label={`New Message (${formatShortcut("c")})`} onClick={() => executeById("draft.new")}><Pencil size={ICON_SIZE.lg} /></button></HoverTooltip>
           </div>
@@ -1390,7 +1401,7 @@ export function App() {
             <HoverTooltip label="Agents" shortcut="7"><button className={`nav-button ${rightWorkspace === "agents" ? "active" : ""}`} aria-label={inboxAgents.pendingCount ? `Agents (7), ${inboxAgents.pendingCount} Pending` : "Agents (7)"} onClick={() => navigateFromSidebar(context.openAgentsView)}><Bot size={ICON_SIZE.lg} />{inboxAgents.pendingCount > 0 ? <span className="nav-button-badge" aria-hidden="true">{inboxAgents.pendingCount > 99 ? "99+" : inboxAgents.pendingCount}</span> : null}</button></HoverTooltip>
           </div>
           <hr className="sidebar-nav-separator" aria-hidden="true" />
-          {!showSampleInbox ? (
+          {!showSampleInbox && !calendarOnly ? (
           <HoverTooltip title={checkingMail ? "Checking for mail…" : `Refresh mail (${formatShortcut("Mod+r")})`}><button className="nav-button" aria-label="Refresh Mail" aria-keyshortcuts="Meta+R Control+R" aria-busy={checkingMail} onClick={() => executeById("mail.refresh")}>
             <RefreshCw size={ICON_SIZE.lg} className={checkingMail ? "spin" : ""} />
           </button></HoverTooltip>
@@ -1688,9 +1699,10 @@ export function App() {
           </>
           ) : (
             <>
-          {loading ? <p className="empty">Loading inbox…</p> : null}
-          {mailboxError ? <p className="empty mailbox-error" role="alert">{mailboxError}</p> : null}
-          {!loading && threads.length === 0 ? (
+          {/* Calendar-only: the reader asks for a mail account, once, as it announces inbox zero. */}
+          {!calendarOnly && loading ? <p className="empty">Loading inbox…</p> : null}
+          {!calendarOnly && mailboxError ? <p className="empty mailbox-error" role="alert">{mailboxError}</p> : null}
+          {!calendarOnly && !loading && threads.length === 0 ? (
             query.trim() && remoteSearchState === "searching" ? null : (
               // An empty Main inbox is announced once, centered in the reader.
               inboxZero || mailboxError ? null : (
@@ -1984,6 +1996,12 @@ export function App() {
               </ContactCardContext.Provider>
             ) : null}
           </OutboxDetail>
+        ) : calendarOnly ? (
+          <div className="reader-empty">
+            <Mail size={ICON_SIZE.display} />
+            <p>Connect a mail account to see your mail here.</p>
+            <button type="button" className="btn" onClick={() => openSettingsAt("accounts")}>Add Mail Account</button>
+          </div>
         ) : detailLoading ? (
           <div className="reader-empty" role="status">
             <p>Loading conversation…</p>
@@ -2350,6 +2368,7 @@ export function App() {
           })().catch((reason: unknown) => setNotice({ message: errorMessage(reason) }));
         }}
         onWriteEmail={(request) => {
+          if (calendarOnly) { openMailAccountsForWriteEmail(); return; }
           void (async () => {
             if (request.kind === "contact") {
               // A check-in is counted by the mail itself; nothing is linked.
@@ -2412,7 +2431,7 @@ export function App() {
         renderMeetingPreparation={(event, close, noteId) => renderPreparation("notes", noteId)(event, close)}
         calendars={calendar.calendars} onOpenEvent={(event) => openCalendarView(eventDate(event), event)} onAddNote={(event) => { void openMeetingNote(event); }} /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "files" ? <ErrorBoundary area="Files" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><FilesWorkspace refreshKey={syncStatus?.lastSuccessfulSync ?? ""} key={activeAccountId ?? "all"} sessions={fileSessions} accountId={activeAccountId} accountIds={accounts.map((account) => account.email)} onOpenThread={jumpToThread} onOpenNote={openNote} onOpenContact={contactCardActions.onOpenContact} onReportSpam={markFileSourceSpam} /></Suspense></ErrorBoundary> : null}
-      {rightWorkspace === "contacts" ? <ErrorBoundary area="Contacts" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><ContactsWorkspace key={`${activeAccountId ?? "all"}:${contactAddressBookTarget ?? ""}`} accountId={activeAccountId} onOpenThread={jumpToThread} onOpenNote={openNote} onCompose={(to) => { setRightWorkspace(null); correspondence.composeMailto({ to, cc: "", bcc: "", subject: "", body: "" }); }} onSaved={() => { setNotice({ message: "Contact saved" }); void refreshKeepInTouchCount(); }} initialContactId={contactAddressBookTarget} view={contactsView} onViewChange={setContactsView} onKeepInTouchChanged={() => void refreshKeepInTouchCount()} onOpenAiSettings={() => { setRightWorkspace(null); openSettingsAt("ai"); }} /></Suspense></ErrorBoundary> : null}
+      {rightWorkspace === "contacts" ? <ErrorBoundary area="Contacts" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><ContactsWorkspace key={`${activeAccountId ?? "all"}:${contactAddressBookTarget ?? ""}`} accountId={activeAccountId} onOpenThread={jumpToThread} onOpenNote={openNote} onCompose={(to) => { if (!calendarOnly) setRightWorkspace(null); guardedComposeMailto({ to, cc: "", bcc: "", subject: "", body: "" }); }} onSaved={() => { setNotice({ message: "Contact saved" }); void refreshKeepInTouchCount(); }} initialContactId={contactAddressBookTarget} view={contactsView} onViewChange={setContactsView} onKeepInTouchChanged={() => void refreshKeepInTouchCount()} onOpenAiSettings={() => { setRightWorkspace(null); openSettingsAt("ai"); }} /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "tasks" ? (
         <ErrorBoundary area="Tasks" variant="side" resetKey={activeAccountId}>
         <TaskSidebar
