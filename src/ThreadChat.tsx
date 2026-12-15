@@ -96,12 +96,12 @@ function AnswerActions({ text, onSaveAsNote }: { text: string; onSaveAsNote?(): 
   };
   const copyLabel = status === "copied" ? "Copied" : "Copy";
   return <div className="thread-chat-answer-actions">
-    <HoverTooltip title={copyLabel} placement="top">
+    <HoverTooltip title={copyLabel} placement="bottom">
       <button type="button" className="btn-icon btn-icon-sm" aria-label={copyLabel} onClick={() => void copy()}>
         {status === "copied" ? <Check size={ICON_SIZE.sm} aria-hidden="true" /> : <Copy size={ICON_SIZE.sm} aria-hidden="true" />}
       </button>
     </HoverTooltip>
-    {onSaveAsNote ? <HoverTooltip title="Save as Note" placement="top">
+    {onSaveAsNote ? <HoverTooltip title="Save as Note" placement="bottom">
       <button type="button" className="btn-icon btn-icon-sm" aria-label="Save as Note" disabled={status === "saving"} onClick={() => void save()}>
         {status === "saved" ? <Check size={ICON_SIZE.sm} aria-hidden="true" /> : <NotebookText size={ICON_SIZE.sm} aria-hidden="true" />}
       </button>
