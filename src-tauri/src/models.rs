@@ -71,6 +71,16 @@ pub struct CreateCalendarEventRequest {
     pub source_plan_key: Option<String>,
 }
 
+/// Whether an edit or delete applies to one occurrence of a repeating event
+/// or to the whole series. Omitted (older callers) means the one occurrence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventChangeScope {
+    #[default]
+    Instance,
+    Series,
+}
+
 /// Replaces an owned event's editable fields. All-day events carry `YYYY-MM-DD`
 /// dates with an exclusive end, matching Google; timed events carry RFC 3339.
 #[derive(Debug, Clone, Deserialize)]
@@ -86,6 +96,8 @@ pub struct UpdateCalendarEventRequest {
     pub location: String,
     pub description: String,
     pub attendees: Vec<String>,
+    #[serde(default)]
+    pub scope: EventChangeScope,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

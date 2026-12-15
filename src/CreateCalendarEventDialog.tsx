@@ -9,7 +9,7 @@ import { calendarDescriptionText } from "./calendarDescription";
 import { eventDateTimeInZone, eventTimeInZone } from "./eventEditorTime";
 import { addDays, dateInputValue, formatEventDuration, timeZoneChoices } from "./calendarTime";
 import { mailClient } from "./data/client";
-import type { CalendarAccount, CalendarOption, CreateCalendarEventRequest, ScheduleEvent, UpdateCalendarEventRequest } from "./domain";
+import type { CalendarAccount, CalendarOption, CreateCalendarEventRequest, EventChangeScope, ScheduleEvent, UpdateCalendarEventRequest } from "./domain";
 import { errorMessage } from "./errors";
 import { EmailBadgeField } from "./ContactAddressField";
 import { EventLocationField } from "./EventLocationField";
@@ -254,13 +254,16 @@ export function EditCalendarEventDialog({
   event: ScheduleEvent;
   initialFindingTime?: boolean;
   onClose(): void;
-  onSaved(event: ScheduleEvent): void;
+  onSaved(event: ScheduleEvent, scope: EventChangeScope): void;
 }) {
   const initialDescription = useMemo(() => event.description ? calendarDescriptionText(event.description) : "", [event.description]);
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [zoneChanged, setZoneChanged] = useState(false);
   const zoneHintId = useId();
+  const allDayHintId = useId();
+  const scopeName = useId();
   const guestsId = useId();
+  const [scope, setScope] = useState<EventChangeScope>("instance");
   const zones = useMemo(() => timeZoneChoices(timeZone), [timeZone]);
   // A short guest list is shown in full; only a long one starts collapsed
   // behind a disclosure, so there is never a toggle with nothing to hide.
@@ -369,6 +372,7 @@ export function EditCalendarEventDialog({
       location,
       description: description === initialDescription ? event.description ?? "" : description,
       attendees: [...new Set(attendees.map((email) => email.toLowerCase()))],
+      ...(scope === "series" ? { scope } : {}),
     };
     setSaving(true);
     try {
@@ -387,7 +391,7 @@ export function EditCalendarEventDialog({
           return;
         }
       }
-      onSaved(await mailClient.updateCalendarEvent(request));
+      onSaved(await mailClient.updateCalendarEvent(request), scope);
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -405,9 +409,17 @@ export function EditCalendarEventDialog({
       }}>
         <fieldset disabled={saving} className="calendar-event-fields">
           <label>Title<input className="calendar-event-title-input" value={title} onChange={(change) => setTitle(change.target.value)} maxLength={1024} required placeholder="Add title" /></label>
-          {event.seriesId ? <p className="calendar-event-scope" role="note"><strong>Repeating event · This occurrence only</strong><br />Changes apply only to this event. Other occurrences stay unchanged.</p> : null}
+          {event.seriesId ? <fieldset className="calendar-event-scope-fieldset">
+            <legend>Apply Changes To</legend>
+            <div className="calendar-event-scope-options">
+              <label><input type="radio" name={scopeName} checked={scope === "instance"} onChange={() => setScope("instance")} />This Event</label>
+              <label><input type="radio" name={scopeName} checked={scope === "series"} onChange={() => setScope("series")} />All Events</label>
+            </div>
+            <p className="calendar-event-scope">{scope === "series" ? "Changes apply to every event in the series. Events you changed one at a time keep those changes." : "Other events in the series stay unchanged."}</p>
+          </fieldset> : null}
           <div className="calendar-event-group">
-            <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} onChange={(change) => changeAllDay(change.target.checked)} />All Day</label>
+            <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} disabled={scope === "series"} aria-describedby={scope === "series" ? allDayHintId : undefined} onChange={(change) => changeAllDay(change.target.checked)} />All Day</label>
+            {scope === "series" ? <p id={allDayHintId} className="modal-form-context calendar-event-scope-hint">Switching all-day applies to one event at a time.</p> : null}
             <div className="calendar-event-date-row">
               <div className="calendar-event-time-fields">
                 <EventDateTimeField label="Starts" allDay={allDay} value={startValue} onChange={changeStart} />

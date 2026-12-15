@@ -16,9 +16,9 @@ import { EventLocation } from "./EventLocation";
 import { calendarDescriptionText } from "./calendarDescription";
 import { attendeeResponseLabel, attendeeResponseSummary } from "./calendarResponse";
 import { calendarColorStyle, useCalendarColors } from "./calendarColors";
-import { removeFromScheduleCache, revalidateScheduleCache } from "./calendarScheduleCache";
+import { removeFromScheduleCache, removeSeriesFromScheduleCache, revalidateScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
-import type { CalendarAccount, CalendarOption, ScheduleEvent } from "./domain";
+import type { CalendarAccount, CalendarOption, EventChangeScope, ScheduleEvent } from "./domain";
 import { calendarAccountVisibility, showHiddenCalendarAccounts } from "./calendarVisibility";
 import { useEscapeDismiss } from "./useEscapeDismiss";
 import { useWorkspaceCommands } from "./workspaceCommands";
@@ -172,17 +172,21 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
   const [rescheduling, setRescheduling] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
+  const [pendingDeleteScope, setPendingDeleteScope] = useState<EventChangeScope | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const deleteEvent = async () => {
+  const deleteEvent = async (scope: EventChangeScope = "instance") => {
     setDeletePending(true);
+    setPendingDeleteScope(scope);
     setDeleteError(null);
     try {
-      await mailClient.deleteCalendarEvent(event);
-      removeFromScheduleCache(event);
+      await mailClient.deleteCalendarEvent(event, scope);
+      if (scope === "series") removeSeriesFromScheduleCache(event);
+      else removeFromScheduleCache(event);
       onDismiss();
     } catch (error) {
       setDeleteError(errorMessage(error));
       setDeletePending(false);
+      setPendingDeleteScope(null);
     }
   };
   useEscapeDismiss(onDismiss, !embedded);
@@ -223,8 +227,11 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
         </div>
       </header>
       {confirmingDelete ? (
-        <InlineConfirm ariaLabel="Delete event confirmation" title="Delete this event?" stacked cancelLabel="Cancel" onCancel={() => setConfirmingDelete(false)} disabled={deletePending}
-          actions={[{ label: deletePending ? "Deleting…" : "Delete event", className: "btn-danger", onClick: () => void deleteEvent() }]}>
+        <InlineConfirm ariaLabel="Delete event confirmation" title={event.seriesId ? "Delete this repeating event?" : "Delete this event?"} stacked cancelLabel="Cancel" onCancel={() => setConfirmingDelete(false)} disabled={deletePending}
+          actions={event.seriesId ? [
+            { label: pendingDeleteScope === "instance" ? "Deleting…" : "Delete This Event", className: "btn-danger", onClick: () => void deleteEvent("instance") },
+            { label: pendingDeleteScope === "series" ? "Deleting…" : "Delete All Events", className: "btn-danger", onClick: () => void deleteEvent("series") },
+          ] : [{ label: deletePending ? "Deleting…" : "Delete event", className: "btn-danger", onClick: () => void deleteEvent() }]}>
           {event.attendees?.length ? "Guests will be notified." : "This event will be removed from your calendar."}
         </InlineConfirm>
       ) : null}
@@ -251,10 +258,17 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
         event={event}
         initialFindingTime={rescheduling}
         onClose={() => setEditing(false)}
-        onSaved={(updated) => {
+        onSaved={(updated, scope) => {
           setEditing(false);
-          onUpdated(updated);
-          revalidateScheduleCache(updated);
+          // A series save returns the series master, not this occurrence:
+          // refetch the schedule and close instead of showing the master here.
+          if (scope === "series") {
+            revalidateScheduleCache();
+            onDismiss();
+          } else {
+            onUpdated(updated);
+            revalidateScheduleCache(updated);
+          }
         }}
       /> : null}
     </div>

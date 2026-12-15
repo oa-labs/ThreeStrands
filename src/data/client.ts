@@ -42,6 +42,7 @@ import type {
   DefaultAppRole,
   DefaultAppStatus,
   DownloadSettings,
+  EventChangeScope,
   UpdateCalendarEventRequest,
   ContactSuggestion,
   SystemContactsStatus,
@@ -485,8 +486,8 @@ export interface MailClient extends CorrespondenceClient {
   createCalendarEvent(request: CreateCalendarEventRequest): Promise<ScheduleEvent>;
   /** Changes an event the user organizes and notifies its guests. */
   updateCalendarEvent(request: UpdateCalendarEventRequest): Promise<ScheduleEvent>;
-  /** Deletes an event the user organizes and notifies its guests. */
-  deleteCalendarEvent(event: ScheduleEvent): Promise<void>;
+  /** Deletes an event the user organizes and notifies its guests. Omitted scope deletes one occurrence. */
+  deleteCalendarEvent(event: ScheduleEvent, scope?: EventChangeScope): Promise<void>;
   /** `maxPerDay` spreads the candidates across days instead of the earliest slots of one day. */
   findAvailability(request: FindAvailabilityRequest): Promise<AvailabilityResult>;
   /** The conversation's active offered-time holds, earliest first. */
@@ -967,8 +968,8 @@ export const tauriClient: MailClient = {
   setDownloadPromptEachTime: (prompt) => complete("set_download_prompt_each_time", { prompt }),
   createCalendarEvent: (request) => complete("create_calendar_event", { request }),
   updateCalendarEvent: (request) => complete("update_calendar_event", { request }),
-  deleteCalendarEvent: (event) =>
-    complete("delete_calendar_event", { accountId: event.accountId, calendarId: event.calendarId, eventId: event.id }),
+  deleteCalendarEvent: (event, scope = "instance") =>
+    complete("delete_calendar_event", { accountId: event.accountId, calendarId: event.calendarId, eventId: event.id, scope }),
   findAvailability: (request) => complete("find_availability", { request }),
   listOfferedHolds: (threadId) => read("list_offered_holds", { threadId }),
   releaseOfferedHolds: (request) => complete("release_offered_holds", { request }),
