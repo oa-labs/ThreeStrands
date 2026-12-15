@@ -63,7 +63,7 @@ describe("PlanningInbox", () => {
 
   it("shows All as the union of the three categories, with a count for the selected filter", () => {
     render(<PlanningInbox {...defaults} entries={[entry("Task"), entry("Email", "emails"), entry("Contact", "contacts")]} />);
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["All", "Tasks", "Emails", "Contacts", "Commitments"]);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["All", "Tasks", "From Meetings", "Emails", "Contacts", "Commitments"]);
     expect(screen.getAllByRole("article")).toHaveLength(3);
     expect(screen.getByLabelText("3 unscheduled items")).toHaveTextContent("3");
     for (const [filter, title] of [["Tasks", "Task"], ["Emails", "Email"], ["Contacts", "Contact"]]) {
@@ -75,6 +75,37 @@ describe("PlanningInbox", () => {
     }
     expect(screen.queryByText(/^Meanwhile/)).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("shows AI-origin note tasks only under From Meetings, after Tasks", () => {
+    const onFilterChange = vi.fn();
+    const meeting = { ...entry("Send the deck"), origin: "ai" };
+    // An entry with no origin is how a planned item arrives; it stays on All and Tasks.
+    render(<PlanningInbox {...defaults} entries={[entry("My note task"), meeting, entry("Planned meeting task")]} onFilterChange={onFilterChange} />);
+    const panel = () => within(screen.getByRole("tabpanel"));
+    expect(panel().getByText("My note task")).toBeInTheDocument();
+    expect(panel().getByText("Planned meeting task")).toBeInTheDocument();
+    expect(panel().queryByText("Send the deck")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Tasks" }));
+    expect(panel().getByText("My note task")).toBeInTheDocument();
+    expect(panel().queryByText("Send the deck")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "From Meetings" }));
+    expect(onFilterChange).toHaveBeenCalledWith("meetings");
+    expect(panel().getByText("Send the deck")).toBeInTheDocument();
+    expect(panel().queryByText("My note task")).not.toBeInTheDocument();
+    expect(panel().queryByText("Planned meeting task")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("1 unscheduled item")).toHaveTextContent("1");
+  });
+
+  it("reads a stored From Meetings filter and keeps old stored values working", () => {
+    localStorage.setItem(INBOX_FILTER_KEY, "meetings");
+    const view = render(<PlanningInbox {...defaults} entries={[{ ...entry("Send the deck"), origin: "ai" }]} />);
+    expect(screen.getByRole("tab", { name: "From Meetings" })).toHaveAttribute("aria-selected", "true");
+    expect(within(screen.getByRole("tabpanel")).getByText("Send the deck")).toBeInTheDocument();
+    view.unmount();
+    localStorage.setItem(INBOX_FILTER_KEY, "tasks");
+    render(<PlanningInbox {...defaults} entries={[]} />);
+    expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("views commitments in the existing inbox and keeps speculative replies out of All", () => {
@@ -258,7 +289,11 @@ describe("PlanningInbox", () => {
       expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
       expect(document.body).toHaveFocus();
       fireEvent.keyDown(document.body, { key: "]" });
+      expect(screen.getByRole("tab", { name: "From Meetings" })).toHaveAttribute("aria-selected", "true");
+      fireEvent.keyDown(document.body, { key: "]" });
       expect(screen.getByRole("tab", { name: "Emails" })).toHaveAttribute("aria-selected", "true");
+      fireEvent.keyDown(document.body, { key: "[" });
+      expect(screen.getByRole("tab", { name: "From Meetings" })).toHaveAttribute("aria-selected", "true");
       fireEvent.keyDown(document.body, { key: "[" });
       expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
       fireEvent.keyDown(document.body, { key: "ArrowLeft" });

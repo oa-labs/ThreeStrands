@@ -212,7 +212,7 @@ export function createDemoPlans(sources: Sources): Pick<MailClient, "dailyPlan" 
         all = notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || order.indexOf(a.noteId) - order.indexOf(b.noteId))
           .map((task) => {
             const reference: NoteReference = { ...taskRef(task.markerId), note: task.noteId };
-            return { ...base(planItemKey(reference), task.title, "noteTask", link(reference, task.title)), detail: task.noteTitle, taskId: task.id };
+            return { ...base(planItemKey(reference), task.title, "noteTask", link(reference, task.title)), detail: task.noteTitle, taskId: task.id, origin: task.origin ?? null };
           });
       }
       const note = await sources.notes.getDailyNote(date);
