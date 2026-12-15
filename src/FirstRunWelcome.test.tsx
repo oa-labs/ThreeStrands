@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FirstRunWelcome } from "./FirstRunWelcome";
 
@@ -11,6 +11,7 @@ function renderWelcome(overrides: Partial<Parameters<typeof FirstRunWelcome>[0]>
     onToggleTheme: vi.fn(),
     onOpenSettings: vi.fn(),
     onAddAccount: vi.fn(async () => undefined),
+    onAddCalendarAccount: vi.fn(async () => undefined),
     onImapConnected: vi.fn(async () => undefined),
     onImportSettings: vi.fn(),
     onJoinSync: vi.fn(),
@@ -21,12 +22,18 @@ function renderWelcome(overrides: Partial<Parameters<typeof FirstRunWelcome>[0]>
 }
 
 describe("FirstRunWelcome", () => {
-  it("offers the three provider choices and secondary setup paths", () => {
+  it("offers the four provider choices and secondary setup paths", () => {
     const { props } = renderWelcome();
     expect(screen.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(screen.getByText("Fast, private mail and calendar stored on this device — built for the keyboard.")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Connect Your First Account" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Connect Your First Account" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Account Providers" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Work Gmail/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Personal Gmail/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /IMAP Account/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Google Calendar/ })).toBeInTheDocument();
+    expect(screen.getByText("Personal or work Google account · add mail later")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Import Settings" }));
     expect(props.onImportSettings).toHaveBeenCalledTimes(1);
@@ -71,5 +78,74 @@ describe("FirstRunWelcome", () => {
     fireEvent.click(screen.getByRole("button", { name: /Work Gmail/ }));
     fireEvent.click(screen.getByRole("button", { name: "Sign In with Google" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Sign-in cancelled");
+  });
+
+  const calendarAuthStatus = {
+    configured: true,
+    connected: false,
+    gmailConfigured: false,
+    calendarConfigured: true,
+    bundledCalendar: true,
+    envOverride: false,
+  };
+
+  it("connects Google Calendar with the built-in client when calendar is configured", async () => {
+    const onAddCalendarAccount = vi.fn(async () => undefined);
+    renderWelcome({ authStatus: calendarAuthStatus, onAddCalendarAccount });
+
+    fireEvent.click(screen.getByRole("button", { name: /Google Calendar/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect Google Calendar" }));
+
+    await waitFor(() => expect(onAddCalendarAccount).toHaveBeenCalledTimes(1));
+    expect(onAddCalendarAccount).toHaveBeenCalledWith(undefined);
+  });
+
+  it("opens the workspace picker for Google Calendar and connects with the picked client", async () => {
+    const onAddCalendarAccount = vi.fn(async () => undefined);
+    const orgClient = {
+      clientId: "org.apps.googleusercontent.com",
+      displayName: "Acme Org",
+      projectId: "acme-cal",
+      createdAt: "2026-11-29T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const oauthClients = {
+      clients: [orgClient],
+      refresh: vi.fn().mockResolvedValue([orgClient]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      stageOrgCode: vi.fn(),
+      saveStaged: vi.fn(),
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+      exportOrgCode: vi.fn(),
+    };
+    renderWelcome({ authStatus: calendarAuthStatus, oauthClients, onAddCalendarAccount });
+
+    fireEvent.click(screen.getByRole("button", { name: /Google Calendar/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Use Workspace Setup…" }));
+
+    expect(screen.getByRole("group", { name: "Choose a Google Sign-In Setup" })).toBeInTheDocument();
+    expect(screen.getByText("Acme Org")).toBeInTheDocument();
+    // The picker's submit is the last "Connect Google Calendar" button.
+    const connectButtons = screen.getAllByRole("button", { name: "Connect Google Calendar" });
+    fireEvent.click(connectButtons.at(-1)!);
+
+    await waitFor(() => expect(onAddCalendarAccount).toHaveBeenCalledWith(orgClient.clientId));
+  });
+
+  it("reports Google Calendar sign-in errors inline", async () => {
+    const onAddCalendarAccount = vi.fn(async () => {
+      throw new Error("Calendar sign-in cancelled");
+    });
+    renderWelcome({ authStatus: calendarAuthStatus, onAddCalendarAccount });
+
+    fireEvent.click(screen.getByRole("button", { name: /Google Calendar/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect Google Calendar" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Calendar sign-in cancelled");
+    expect(screen.getByRole("button", { name: "Connect Google Calendar" })).toBeInTheDocument();
   });
 });

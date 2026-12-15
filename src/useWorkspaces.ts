@@ -26,6 +26,8 @@ export type NotesRequest = { kind: "today"; id: number } | { kind: "note"; noteI
 const KEEP_IN_TOUCH_REFRESH_MS = 5 * 60_000;
 
 type Options = {
+  /** Calendar accounts, owned by App so the first-run gate can read them before this hook runs. */
+  calendar: ReturnType<typeof useCalendarAccounts>;
   settingsOpen: boolean;
   settingsSection: SettingsSection;
   visibleDetail: ThreadDetail | null;
@@ -42,7 +44,7 @@ type Options = {
 /** A request to start Plan Today for today's or tomorrow's date. */
 /** `review` toggles Today's evening view instead of opening the routine. */
 
-export function useWorkspaces({ settingsOpen, settingsSection, visibleDetail, readingMessageId, readingMessageIdRef, openSettingsAt, setNotice, scheduleDay = null }: Options) {
+export function useWorkspaces({ calendar, settingsOpen, settingsSection, visibleDetail, readingMessageId, readingMessageIdRef, openSettingsAt, setNotice, scheduleDay = null }: Options) {
   const [rightWorkspace, setRightWorkspace] = useState<RightWorkspace>(readLaunchWorkspace);
   useEffect(() => { writeLastWorkspace(rightWorkspace); }, [rightWorkspace]);
   const [sideColumn, setSideColumn] = useState<SideColumn>(readSideColumn);
@@ -98,7 +100,6 @@ export function useWorkspaces({ settingsOpen, settingsSection, visibleDetail, re
     return () => window.clearInterval(timer);
   }, [refreshKeepInTouchCount]);
   const showContextColumn = useCallback(() => setSideColumn("context"), []);
-  const calendar = useCalendarAccounts({ onLastAccountRemoved: showContextColumn });
   const { refreshAccounts: refreshCalendarAccounts, refreshCalendars: refreshCalendarOptions } = calendar;
   // Replicated sync can add or remove calendar accounts while the app runs,
   // so re-read them each time Settings opens, as mail accounts are.
@@ -242,7 +243,7 @@ export function useWorkspaces({ settingsOpen, settingsSection, visibleDetail, re
     setContactAddressBookTarget, contactsView, setContactsView, keepInTouchDueCount,
     refreshKeepInTouchCount, calendar, refreshCalendarOptions,
     calendarConnected, calendarSidebarStart, openCalendarAt, toggleSchedule, openTasks,
-    sideColumn, setSideColumn, scheduleShown, showMailContext, openTasksView,
+    sideColumn, setSideColumn, scheduleShown, showContextColumn, showMailContext, openTasksView,
     narrowLayout, sideDrawerOpen, setSideDrawerOpen: setDrawerRequested, mailPanel,
     openAgentsView, openFilesView, openNotesView, openTodaysNote, openNote, notesRequest, consumeNotesRequest, openTodayView, openContactsView, openKeepInTouchView, openContactGroupsView, contactCardActions,
     contextPersonEmail, openCalendarView, canReturnFromCalendar, returnFromCalendar, canReturnFromContacts, returnFromContacts,

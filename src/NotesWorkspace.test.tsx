@@ -1,6 +1,7 @@
 import { refreshSyncedData } from "./refreshSyncedData";
 import { StrictMode } from "react";
 import { useWorkspaces } from "./useWorkspaces";
+import { useCalendarAccounts } from "./useCalendarAccounts";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installTestShortcuts } from "./test/commandContext";
@@ -932,7 +933,8 @@ describe("Notes workspace", () => {
     const requested = await mailClient.createNote(uniqueTitle("Requested"), "requested body");
     const last = await mailClient.createNote(uniqueTitle("Last selected"), "last body");
     function Harness() {
-      const workspaces = useWorkspaces({ settingsOpen: false, settingsSection: "appearance", visibleDetail: null,
+      const calendar = useCalendarAccounts();
+      const workspaces = useWorkspaces({ calendar, settingsOpen: false, settingsSection: "appearance", visibleDetail: null,
         readingMessageId: null, readingMessageIdRef: { current: null }, openSettingsAt: vi.fn(), setNotice: vi.fn() });
       return <>
         <button onClick={() => kind === "today" ? workspaces.openTodaysNote() : workspaces.openNote(requested.id)}>Request note</button>

@@ -14,20 +14,31 @@ import { errorMessage, logBackgroundFailure } from "./errors";
  */
 export function useCalendarAccounts({ onLastAccountRemoved }: { onLastAccountRemoved?(): void } = {}) {
   const [accounts, setAccounts] = useState<CalendarAccount[]>([]);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [calendars, setCalendars] = useState<CalendarOption[]>([]);
   const [calendarsError, setCalendarsError] = useState<string | null>(null);
   const [calendarsLoaded, setCalendarsLoaded] = useState(false);
 
   const accountScope = useRef<string | null>(null);
+  const accountsRequest = useRef(0);
   const selectionScope = useRef<string | null>(null);
 
   const refreshAccounts = useCallback(async () => {
-    const next = await mailClient.listCalendarAccounts();
-    const scope = JSON.stringify(next);
-    if (accountScope.current !== scope) clearScheduleCache();
-    accountScope.current = scope;
-    setAccounts(next);
-    return next;
+    // Ignore stale responses when account edits trigger overlapping refreshes,
+    // mirroring useAccounts: only the latest listing marks accounts loaded.
+    const requestId = ++accountsRequest.current;
+    try {
+      const next = await mailClient.listCalendarAccounts();
+      if (requestId === accountsRequest.current) {
+        const scope = JSON.stringify(next);
+        if (accountScope.current !== scope) clearScheduleCache();
+        accountScope.current = scope;
+        setAccounts(next);
+      }
+      return next;
+    } finally {
+      if (requestId === accountsRequest.current) setAccountsLoaded(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -127,6 +138,7 @@ export function useCalendarAccounts({ onLastAccountRemoved }: { onLastAccountRem
 
   return {
     accounts,
+    accountsLoaded,
     calendars,
     calendarsError,
     calendarsLoaded,

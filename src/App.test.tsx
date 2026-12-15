@@ -9,7 +9,7 @@ import type { ReaderMessageBody, ThreadTask } from "./domain";
 import { SEARCH_DEBOUNCE_MS } from "./SearchField";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { contactProfile } from "./test/contactProfile";
-import { selectFolder, threadTask, withMessages, withWorkAccount } from "./test/appHarness";
+import { mockConnectedCalendar, selectFolder, threadTask, withMessages, withWorkAccount } from "./test/appHarness";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
@@ -2197,6 +2197,19 @@ describe("getting started checklist", () => {
     fireEvent.keyDown(window, { key: "E", shiftKey: true });
     expect(within(sampleList).getAllByRole("option")).toHaveLength(3);
     expect(screen.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+  });
+
+  it("lands a calendar-only user in Today instead of the welcome screen", async () => {
+    localStorage.removeItem("threestrands.workspace.launch");
+    localStorage.setItem("threestrands.workspace.last", "mail");
+    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([]);
+    mockConnectedCalendar();
+    render(<App />);
+
+    expect(await screen.findByRole("region", { name: "Today" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Today (0)" })).toHaveClass("active");
+    expect(screen.queryByRole("region", { name: "Connect Your First Account" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Connect Your First Account" })).not.toBeInTheDocument();
   });
 });
 

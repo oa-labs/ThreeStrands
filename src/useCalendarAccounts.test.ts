@@ -189,6 +189,29 @@ describe("useCalendarAccounts", () => {
     expect(result.current.calendarsLoaded).toBe(true);
   });
 
+  it("reports accountsLoaded only after the first account listing settles", async () => {
+    let resolveList!: (accounts: CalendarAccount[]) => void;
+    vi.spyOn(mailClient, "listCalendarAccounts").mockReturnValue(
+      new Promise<CalendarAccount[]>((resolve) => { resolveList = resolve; }),
+    );
+    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([]);
+    const { result } = renderHook(() => useCalendarAccounts());
+    expect(result.current.accountsLoaded).toBe(false);
+
+    await act(async () => { resolveList([work]); });
+
+    expect(result.current.accountsLoaded).toBe(true);
+    expect(result.current.accounts).toEqual([work]);
+  });
+
+  it("marks accounts loaded even when the first listing fails, mirroring mail accounts", async () => {
+    vi.spyOn(mailClient, "listCalendarAccounts").mockRejectedValue(new Error("calendar offline"));
+    const { result } = renderHook(() => useCalendarAccounts());
+
+    await waitFor(() => expect(result.current.accountsLoaded).toBe(true));
+    expect(result.current.accounts).toEqual([]);
+  });
+
   it("forwards explicit OAuth client choices when adding or reconnecting calendar accounts", async () => {
     const addCalendarAccount = vi.spyOn(mailClient, "addCalendarAccount").mockResolvedValue(work);
     const reconnectCalendarAccount = vi.spyOn(mailClient, "reconnectCalendarAccount").mockResolvedValue(work);
