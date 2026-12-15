@@ -154,6 +154,7 @@ import { UpdateNotice, announceAppUpdate } from "./UpdateNotice";
 import { useAppMenu } from "./useAppMenu";
 import { checkForAppUpdate } from "./appUpdate";
 import { useAccounts } from "./useAccounts";
+import { useCalendarAccounts } from "./useCalendarAccounts";
 import { useGoogleOAuthClients } from "./useGoogleOAuthClients";
 import { useAiAvailability } from "./useAiAvailability";
 import { useAppCommandContext } from "./useAppCommandContext";
@@ -262,12 +263,23 @@ export function App() {
     newlyAvailableAccounts,
     acknowledgeAvailableAccounts,
   } = mailAccounts;
+  // Calendar accounts live here, before useWorkspaces, so the first-run gate
+  // below can wait for both account lists. Removing the last calendar brings
+  // the context column back; that callback is registered once the workspace
+  // hook below exists.
+  const lastCalendarRemovedRef = useRef<() => void>(() => undefined);
+  const handleLastCalendarRemoved = useCallback(() => lastCalendarRemovedRef.current(), []);
+  const calendar = useCalendarAccounts({ onLastAccountRemoved: handleLastCalendarRemoved });
+  const calendarOnly = accountsLoaded && accounts.length === 0
+    && calendar.accountsLoaded && calendar.accounts.length > 0;
   const [exploringSample, setExploringSample] = useState(false);
   useEffect(() => {
-    if (accounts.length > 0) setExploringSample(false);
-  }, [accounts.length]);
-  const showWelcomeCanvas = accountsLoaded && accounts.length === 0 && !exploringSample;
-  const showSampleInbox = accountsLoaded && accounts.length === 0 && exploringSample;
+    if (accounts.length > 0 || calendar.accounts.length > 0) setExploringSample(false);
+  }, [accounts.length, calendar.accounts.length]);
+  const showWelcomeCanvas = accountsLoaded && calendar.accountsLoaded
+    && accounts.length === 0 && calendar.accounts.length === 0 && !exploringSample;
+  const showSampleInbox = accountsLoaded && calendar.accountsLoaded
+    && accounts.length === 0 && calendar.accounts.length === 0 && exploringSample;
   const googleOAuthClients = useGoogleOAuthClients(settingsOpen || showWelcomeCanvas);
   const refreshGoogleOAuthClients = googleOAuthClients.refresh;
   const viewingAccountSettings = settingsOpen && settingsSection === "accounts";
@@ -414,15 +426,29 @@ export function App() {
   const taskSessions = useRef(new Map<string, TaskWorkspaceSnapshot>());
   // The open conversation's invitation: t opens the schedule on its day, and the context shows that day.
   const invitation = useInvitationEvent(visibleDetail ? latestInvitationMessage(visibleDetail) : null);
-  const workspaces = useWorkspaces({ settingsOpen, settingsSection, visibleDetail, readingMessageId, readingMessageIdRef, openSettingsAt, setNotice, scheduleDay: invitation?.day ?? null });
+  const workspaces = useWorkspaces({ calendar, settingsOpen, settingsSection, visibleDetail, readingMessageId, readingMessageIdRef, openSettingsAt, setNotice, scheduleDay: invitation?.day ?? null });
   const {
     rightWorkspace, setRightWorkspace, calendarWeekAnchor, setCalendarWeekAnchor,
     calendarEventToOpen, openCalendarAt, contactAddressBookTarget, contactsView, setContactsView,
-    keepInTouchDueCount, refreshKeepInTouchCount, calendar, refreshCalendarOptions,
+    keepInTouchDueCount, refreshKeepInTouchCount, refreshCalendarOptions,
     calendarConnected, calendarSidebarStart, openContactsView, contactCardActions,
-    scheduleShown, setSideColumn, showMailContext, narrowLayout, sideDrawerOpen, setSideDrawerOpen, mailPanel,
+    scheduleShown, setSideColumn, showContextColumn, showMailContext, narrowLayout, sideDrawerOpen, setSideDrawerOpen, mailPanel,
     contextPersonEmail, openCalendarView, openTodayView, notesRequest, consumeNotesRequest, openNote,
   } = workspaces;
+  lastCalendarRemovedRef.current = showContextColumn;
+  // A calendar-only user lands in Today: when the welcome screen gives way to
+  // the shell, and at launch when the restored view is Mail. A restored
+  // non-Mail workspace at launch stays as it is.
+  const previousCalendarOnlyRef = useRef(false);
+  const previousShowWelcomeRef = useRef(false);
+  useEffect(() => {
+    const becameCalendarOnly = calendarOnly && !previousCalendarOnlyRef.current;
+    if (becameCalendarOnly && (previousShowWelcomeRef.current || rightWorkspace === null)) {
+      openTodayView();
+    }
+    previousCalendarOnlyRef.current = calendarOnly;
+    previousShowWelcomeRef.current = showWelcomeCanvas;
+  }, [calendarOnly, openTodayView, rightWorkspace, showWelcomeCanvas]);
   useEffect(() => {
     if (!visibleDetail || !reader.presentationReady || composingApart || rightWorkspace !== null) {
       setBodyDemand(null);
@@ -1288,6 +1314,7 @@ export function App() {
         onToggleTheme={toggleTheme}
         onOpenSettings={() => openSettingsAt()}
         onAddAccount={mailAccounts.addAccount}
+        onAddCalendarAccount={calendar.add}
         onImapConnected={async () => {
           await mailAccounts.refreshAccounts();
         }}

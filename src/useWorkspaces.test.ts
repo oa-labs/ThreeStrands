@@ -2,7 +2,13 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduleEvent, ThreadDetail } from "./domain";
 import { useWorkspaces } from "./useWorkspaces";
+import { useCalendarAccounts } from "./useCalendarAccounts";
 import { mailClient } from "./data/client";
+
+function useWorkspacesWithCalendar(options: Omit<Parameters<typeof useWorkspaces>[0], "calendar">) {
+  const calendar = useCalendarAccounts();
+  return useWorkspaces({ ...options, calendar });
+}
 
 vi.mock("./data/client", () => ({ mailClient: {
   listKeepInTouch: vi.fn().mockResolvedValue([]),
@@ -15,7 +21,7 @@ const thread = (id: string) => ({ thread: { id }, messages: [] }) as unknown as 
 describe("the person picked for the context panel", () => {
   function setup() {
     const readingMessageIdRef = { current: "m1" as string | null };
-    const hook = renderHook((props: { detail: ThreadDetail; reading: string | null }) => useWorkspaces({
+    const hook = renderHook((props: { detail: ThreadDetail; reading: string | null }) => useWorkspacesWithCalendar({
       settingsOpen: false,
       settingsSection: "general" as never,
       visibleDetail: props.detail,
@@ -52,7 +58,7 @@ describe("the person picked for the context panel", () => {
 describe("calendar accounts", () => {
   it("re-reads them when Settings opens, so an account synced from another device appears", async () => {
     const listCalendarAccounts = vi.mocked(mailClient.listCalendarAccounts);
-    const hook = renderHook((props: { settingsOpen: boolean }) => useWorkspaces({
+    const hook = renderHook((props: { settingsOpen: boolean }) => useWorkspacesWithCalendar({
       settingsOpen: props.settingsOpen,
       settingsSection: "calendarAccounts",
       visibleDetail: null,
@@ -72,7 +78,7 @@ describe("calendar accounts", () => {
 });
 
 describe("the remembered workspace", () => {
-  const render = () => renderHook(() => useWorkspaces({
+  const render = () => renderHook(() => useWorkspacesWithCalendar({
     settingsOpen: false,
     settingsSection: "general" as never,
     visibleDetail: null,
@@ -104,7 +110,7 @@ describe("the remembered workspace", () => {
 
 describe("Mail's right column", () => {
   const connected = [{ email: "cal@example.com", connectedAt: "2026-10-19T00:00:00Z", status: "connected" as const }];
-  const render = (detail: ThreadDetail | null = null) => renderHook(() => useWorkspaces({
+  const render = (detail: ThreadDetail | null = null) => renderHook(() => useWorkspacesWithCalendar({
     settingsOpen: false,
     settingsSection: "general" as never,
     visibleDetail: detail,
@@ -137,7 +143,7 @@ describe("Mail's right column", () => {
   it("opens Calendar Accounts instead of the schedule until a calendar is connected", async () => {
     vi.mocked(mailClient.listCalendarAccounts).mockResolvedValue([]);
     const openSettingsAt = vi.fn();
-    const hook = renderHook(() => useWorkspaces({
+    const hook = renderHook(() => useWorkspacesWithCalendar({
       settingsOpen: false, settingsSection: "general" as never, visibleDetail: null, readingMessageId: null,
       readingMessageIdRef: { current: null }, openSettingsAt, setNotice: vi.fn(),
     }));
@@ -244,7 +250,7 @@ describe("Mail's right column", () => {
   it("opens the schedule with t on the open invitation's day, and on today otherwise", async () => {
     vi.mocked(mailClient.listCalendarAccounts).mockResolvedValue(connected);
     const invitationDay = new Date(2027, 0, 5);
-    const hook = renderHook((props: { scheduleDay: Date | null }) => useWorkspaces({
+    const hook = renderHook((props: { scheduleDay: Date | null }) => useWorkspacesWithCalendar({
       settingsOpen: false,
       settingsSection: "general" as never,
       visibleDetail: thread("t1"),
@@ -283,7 +289,7 @@ describe("Mail's right column in a narrow window", () => {
   const connected = [{ email: "cal@example.com", connectedAt: "2026-10-19T00:00:00Z", status: "connected" as const }];
   const mediaListeners = new Set<() => void>();
   let narrow = true;
-  const render = () => renderHook(() => useWorkspaces({
+  const render = () => renderHook(() => useWorkspacesWithCalendar({
     settingsOpen: false,
     settingsSection: "general" as never,
     visibleDetail: thread("t1"),
@@ -350,7 +356,7 @@ describe("Mail's right column in a narrow window", () => {
 });
 
 describe("Notes requests", () => {
-  const setup = () => renderHook(() => useWorkspaces({
+  const setup = () => renderHook(() => useWorkspacesWithCalendar({
     settingsOpen: false, settingsSection: "appearance", visibleDetail: null,
     readingMessageId: null, readingMessageIdRef: { current: null },
     openSettingsAt: vi.fn(), setNotice: vi.fn(),
