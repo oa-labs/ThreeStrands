@@ -55,6 +55,14 @@ fn task(text: &str) -> FollowThroughItem {
     }
 }
 
+fn waiting(text: &str, follow_up: &str, account: &str) -> FollowThroughItem {
+    FollowThroughItem::Waiting {
+        text: text.into(),
+        follow_up: follow_up.into(),
+        account_id: account.into(),
+    }
+}
+
 /// A daily note with the meeting's line and a neighbor's.
 fn daily(db: &Database) -> Note {
     db.save_daily_note(
@@ -975,6 +983,191 @@ fn save_adhoc_follow_through_with_link_is_per_occurrence() {
     assert!(third.created_meeting_note);
     assert_ne!(third.note.id, first.note.id);
     assert_eq!(third.note.title, "Standup - November 17th, 2026");
+}
+
+#[test]
+fn waiting_items_create_linked_tasks_replay_none_and_undo_cancels_them() {
+    let db = database();
+    db.adopt_account(ME).unwrap();
+    let note = daily(&db);
+    let items = || {
+        vec![
+            decision("Ship on Friday"),
+            waiting("Dana sends pricing", "2026-11-20", ME),
+        ]
+    };
+    let saved = save(&db, &note, OP, items()).unwrap();
+    assert_eq!(saved.waiting_task_ids.len(), 1);
+    // The waiting task is a link in the section, not a note task.
+    assert!(saved.task_ids.is_empty());
+    let task = db.get_task(&saved.waiting_task_ids[0]).unwrap().unwrap();
+    assert_eq!(task.kind, "waiting_for");
+    assert_eq!(task.title, "Dana sends pricing");
+    assert_eq!(task.due_kind, "date");
+    assert_eq!(task.due_value.as_deref(), Some("2026-11-20"));
+    assert_eq!(task.status, "open");
+    assert_eq!(task.account_id, ME);
+    assert_eq!(task.thread_id, None);
+    let reference = NoteReference {
+        version: 1,
+        kind: "task".into(),
+        id: task.id.clone(),
+        account: None,
+        calendar: None,
+        note: None,
+        contact: None,
+        series: None,
+    };
+    assert!(
+        saved.section.contains(&format!(
+            "[Dana sends pricing]({})",
+            reference.href().unwrap()
+        )),
+        "{}",
+        saved.section
+    );
+
+    // A replay creates no second task.
+    let again = save(&db, &note, OP, items()).unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.waiting_task_ids, saved.waiting_task_ids);
+    assert_eq!(db.list_tasks(Some(ME), None).unwrap().len(), 1);
+
+    // Undo cancels the task it created and takes out the section.
+    db.undo_meeting_follow_through(OP).unwrap();
+    let cancelled = db.get_task(&task.id).unwrap().unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    assert_eq!(cancelled.completion_source.as_deref(), Some("user"));
+    assert_eq!(db.get_note(&note.id).unwrap().unwrap().body, note.body);
+}
+
+#[test]
+fn undo_refuses_once_a_created_waiting_task_has_changed() {
+    let db = database();
+    db.adopt_account(ME).unwrap();
+    let note = daily(&db);
+    let saved = save(
+        &db,
+        &note,
+        OP,
+        vec![waiting("Dana sends pricing", "2026-11-20", ME)],
+    )
+    .unwrap();
+    db.set_task_status(&saved.waiting_task_ids[0], "completed", "user")
+        .unwrap();
+    let error = db.undo_meeting_follow_through(OP).unwrap_err();
+    assert!(error.to_string().contains("changed"), "{error}");
+    // Nothing was undone: the section stays and the task keeps its new state.
+    assert_eq!(
+        db.get_note(&note.id).unwrap().unwrap().body,
+        saved.note.body
+    );
+    assert_eq!(
+        db.get_task(&saved.waiting_task_ids[0])
+            .unwrap()
+            .unwrap()
+            .status,
+        "completed"
+    );
+
+    // Editing the still-open task's title refuses too.
+    let current = db.get_note(&note.id).unwrap().unwrap();
+    let saved = save(
+        &db,
+        &current,
+        OP2,
+        vec![waiting("Sam sends notes", "2026-11-21", ME)],
+    )
+    .unwrap();
+    db.update_task(
+        &serde_json::from_value(serde_json::json!({
+            "id": saved.waiting_task_ids[0], "title": "Sam sends the rubric"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = db.undo_meeting_follow_through(OP2).unwrap_err();
+    assert!(error.to_string().contains("changed"), "{error}");
+    assert_eq!(
+        db.get_task(&saved.waiting_task_ids[0])
+            .unwrap()
+            .unwrap()
+            .status,
+        "open"
+    );
+}
+
+#[test]
+fn waiting_items_refuse_a_bad_date_and_an_unknown_account_writing_nothing() {
+    let db = database();
+    db.adopt_account(ME).unwrap();
+    let note = daily(&db);
+    let bad_date = save(
+        &db,
+        &note,
+        OP,
+        vec![waiting("Dana sends pricing", "2026-13-01", ME)],
+    )
+    .unwrap_err();
+    assert!(bad_date.to_string().contains("date"), "{bad_date}");
+    let bad_account = save(
+        &db,
+        &note,
+        OP,
+        vec![waiting(
+            "Dana sends pricing",
+            "2026-11-20",
+            "nobody@example.com",
+        )],
+    )
+    .unwrap_err();
+    assert!(bad_account.to_string().contains("account"), "{bad_account}");
+    assert_eq!(db.get_note(&note.id).unwrap().unwrap().body, note.body);
+    assert!(db.list_tasks(None, None).unwrap().is_empty());
+    assert_eq!(receipts(&db), 0);
+}
+
+#[test]
+fn adhoc_waiting_items_create_tasks_and_undo_cancels() {
+    let db = database();
+    db.adopt_account(ME).unwrap();
+    let saved = db
+        .save_adhoc_follow_through(
+            DAY,
+            "2:15 PM",
+            None,
+            OP,
+            &accepted(vec![waiting("Sam sends notes", "2026-11-19", ME)]),
+        )
+        .unwrap();
+    assert_eq!(saved.waiting_task_ids.len(), 1);
+    let task = db.get_task(&saved.waiting_task_ids[0]).unwrap().unwrap();
+    assert_eq!(task.kind, "waiting_for");
+    assert_eq!(task.due_value.as_deref(), Some("2026-11-19"));
+    assert!(
+        saved
+            .section
+            .contains("[Sam sends notes](threestrands:task/"),
+        "{}",
+        saved.section
+    );
+    db.undo_meeting_follow_through(OP).unwrap();
+    assert_eq!(db.get_task(&task.id).unwrap().unwrap().status, "cancelled");
+}
+
+#[test]
+fn receipts_saved_before_waiting_tasks_still_parse() {
+    let db = database();
+    let note = daily(&db);
+    let saved = save(&db, &note, OP, vec![task("Send the deck")]).unwrap();
+    let mut json = serde_json::to_value(&saved).unwrap();
+    json.as_object_mut().unwrap().remove("waitingTaskIds");
+    json.as_object_mut()
+        .unwrap()
+        .remove("waitingTaskUpdatedAts");
+    let parsed: FollowThroughSave = serde_json::from_value(json).unwrap();
+    assert!(parsed.waiting_task_ids.is_empty());
+    assert!(parsed.waiting_task_updated_ats.is_empty());
 }
 
 #[test]

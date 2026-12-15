@@ -57,6 +57,14 @@ pub struct FollowThroughSave {
     pub task_ids: Vec<String>,
     /// New checklist items, by the same kind of id.
     pub checklist_ids: Vec<String>,
+    /// Standalone `waiting_for` tasks created for waiting items, by task id.
+    #[serde(default)]
+    pub waiting_task_ids: Vec<String>,
+    /// Each waiting task's `updated_at` as this save committed it, parallel
+    /// to `waiting_task_ids`, so undo can tell a task left exactly as saved
+    /// from one changed since.
+    #[serde(default)]
+    pub waiting_task_updated_ats: Vec<String>,
     #[serde(default)]
     pub attachment_id: Option<String>,
     #[serde(default)]
@@ -134,6 +142,82 @@ fn resolve_links(
             other => Ok(other.clone()),
         })
         .collect()
+}
+
+/// Creates the standalone `waiting_for` task each waiting item asks for and
+/// rewrites the item as a link to it, so the section shows the task through
+/// the ordinary link rendering. Returns the rewritten items with the new
+/// tasks' ids and the `updated_at` each was committed at. Runs inside the
+/// save transaction: a save refused later leaves no tasks behind.
+fn resolve_waiting_items(
+    tx: &Transaction<'_>,
+    items: &[FollowThroughItem],
+) -> DbResult<(Vec<FollowThroughItem>, Vec<String>, Vec<String>)> {
+    let mut out = Vec::with_capacity(items.len());
+    let mut ids = Vec::new();
+    let mut revisions = Vec::new();
+    for item in items {
+        let FollowThroughItem::Waiting {
+            text,
+            follow_up,
+            account_id,
+        } = item
+        else {
+            out.push(item.clone());
+            continue;
+        };
+        if follow_up.len() != 10
+            || chrono::NaiveDate::parse_from_str(follow_up, "%Y-%m-%d").is_err()
+        {
+            return Err(DatabaseError::invalid(
+                "That waiting follow-up date isn't a valid date.",
+            ));
+        }
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE lower(email) = lower(?1))",
+            [account_id],
+            |r| r.get(0),
+        )?;
+        if !known {
+            return Err(DatabaseError::invalid("That account isn't on this device."));
+        }
+        let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let task = super::tasks::create_task_in_tx(
+            tx,
+            &crate::models::CreateTaskRequest {
+                account_id: account_id.clone(),
+                thread_id: None,
+                source_message_id: None,
+                subject_snapshot: None,
+                title,
+                notes: None,
+                kind: "waiting_for".into(),
+                due_kind: "date".into(),
+                due_value: Some(follow_up.clone()),
+                time_zone: None,
+                repeat_interval_days: None,
+                evidence_text: None,
+                goal_id: None,
+            },
+            false,
+        )?;
+        ids.push(task.id.clone());
+        revisions.push(task.updated_at.clone());
+        out.push(FollowThroughItem::Link {
+            task: NoteReference {
+                version: 1,
+                kind: "task".into(),
+                id: task.id,
+                account: None,
+                calendar: None,
+                note: None,
+                contact: None,
+                series: None,
+            },
+            title: task.title,
+        });
+    }
+    Ok((out, ids, revisions))
 }
 
 fn attach_transcript_in_tx(
@@ -294,7 +378,9 @@ impl Database {
                     "That note isn't about this meeting. Choose one of its notes, or add a note first.",
                 ));
             }
-            let items = resolve_links(tx, &accepted.items)?;
+            let (waiting_items, waiting_task_ids, waiting_task_updated_ats) =
+                resolve_waiting_items(tx, &accepted.items)?;
+            let items = resolve_links(tx, &waiting_items)?;
             let attached = if accepted.attach_transcript {
                 let rec_id = accepted.recording_id.as_deref().ok_or_else(|| {
                     DatabaseError::invalid("Choose a recording to attach its transcript.")
@@ -356,6 +442,8 @@ impl Database {
                 end,
                 task_ids,
                 checklist_ids,
+                waiting_task_ids,
+                waiting_task_updated_ats,
                 attachment_id: attached.map(|(id, _, _)| id),
                 recording_id: accepted.recording_id.clone(),
                 replayed: false,
@@ -440,7 +528,9 @@ impl Database {
                     "Resolve that note's conflict before saving follow-through to it.",
                 ));
             }
-            let items = resolve_links(tx, &accepted.items)?;
+            let (waiting_items, waiting_task_ids, waiting_task_updated_ats) =
+                resolve_waiting_items(tx, &accepted.items)?;
+            let items = resolve_links(tx, &waiting_items)?;
             if !link_note {
                 let attached = if accepted.attach_transcript {
                     let rec_id = accepted.recording_id.as_deref().ok_or_else(|| {
@@ -502,6 +592,8 @@ impl Database {
                     end,
                     task_ids,
                     checklist_ids,
+                    waiting_task_ids,
+                    waiting_task_updated_ats,
                     attachment_id: attached.map(|(id, _, _)| id),
                     recording_id: accepted.recording_id.clone(),
                     replayed: false,
@@ -657,6 +749,8 @@ impl Database {
                 end,
                 task_ids,
                 checklist_ids,
+                waiting_task_ids,
+                waiting_task_updated_ats,
                 attachment_id: attached.map(|(id, _, _)| id),
                 recording_id: accepted.recording_id.clone(),
                 replayed: false,
@@ -706,6 +800,20 @@ impl Database {
             if conflicted(tx, &note.id)? {
                 return Err(DatabaseError::invalid(CHANGED));
             }
+            // A waiting task changed since the save — edited, finished, or
+            // gone — keeps the whole section: undoing would cancel work
+            // that is no longer exactly what this save created.
+            for (index, id) in saved.waiting_task_ids.iter().enumerate() {
+                let expected = saved.waiting_task_updated_ats.get(index).map(String::as_str);
+                let task = super::tasks::task_by_id(tx, id)?
+                    .filter(|task| task.kind == "waiting_for")
+                    .ok_or_else(|| DatabaseError::invalid(CHANGED))?;
+                if !super::tasks::is_active_status(&task.status)
+                    || expected.is_some_and(|revision| revision != task.updated_at)
+                {
+                    return Err(DatabaseError::invalid(CHANGED));
+                }
+            }
             let mut body = note.body.clone();
             body.replace_range(saved.start..saved.end, "");
             let title = note.title.clone();
@@ -722,6 +830,11 @@ impl Database {
                     "UPDATE meeting_recordings SET reviewed_operation_id=NULL WHERE id=?1 AND reviewed_operation_id=?2",
                     params![recording_id, operation_id],
                 )?;
+            }
+            for (index, id) in saved.waiting_task_ids.iter().enumerate() {
+                let expected = saved.waiting_task_updated_ats.get(index).map(String::as_str);
+                Database::cancel_task_in_tx(tx, id, expected)
+                    .map_err(|_| DatabaseError::invalid(CHANGED))?;
             }
             if saved.created_meeting_note && note.body.is_empty() {
                 note = super::notes::set_trashed(tx, &note.id, true)?;

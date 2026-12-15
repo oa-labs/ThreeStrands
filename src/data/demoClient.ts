@@ -2545,6 +2545,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       mailAccounts: () => accounts.map((account) => account.email),
       ownAddresses: () => [...accounts.map((account) => account.email), ...calendarAccounts.map((account) => account.email)],
       threadForMessage: (id) => findMessage(id)?.threadId ?? null,
+      addTask: (task) => { tasks = [...tasks, task]; },
+      updateTask: (next) => { tasks = tasks.map((task) => task.id === next.id ? next : task); },
       notes: demoNotes,
     }),
     async listSnippets() {

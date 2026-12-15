@@ -62,6 +62,16 @@ pub enum FollowThroughItem {
     Question { text: String },
     /// A link to an existing task instead of a new one.
     Link { task: NoteReference, title: String },
+    /// Input only: on save the database creates a standalone `waiting_for`
+    /// task due `follow_up` in `account_id` and writes it into the note as
+    /// an ordinary `Link`, so this kind never renders to text itself.
+    Waiting {
+        text: String,
+        #[serde(rename = "followUp")]
+        follow_up: String,
+        #[serde(rename = "accountId")]
+        account_id: String,
+    },
 }
 
 /// A follow-through section found in a note.
@@ -151,6 +161,11 @@ pub fn item_lines(items: &[FollowThroughItem]) -> Result<Vec<String>, String> {
                         title
                     };
                     format!("[{}]({})", escape_inline(&label), task.href()?)
+                }
+                FollowThroughItem::Waiting { .. } => {
+                    return Err(
+                        "A waiting item needs its task created before it can be written.".into(),
+                    )
                 }
             })
         })
@@ -566,7 +581,8 @@ fn render_grouped_items_indented(
             FollowThroughItem::Task { .. }
             | FollowThroughItem::Checklist { .. }
             | FollowThroughItem::Action { .. }
-            | FollowThroughItem::Link { .. } => actions.push(indented),
+            | FollowThroughItem::Link { .. }
+            | FollowThroughItem::Waiting { .. } => actions.push(indented),
         }
     }
     let mut out = Vec::new();
@@ -646,7 +662,8 @@ fn render_heading_section_body(
                     FollowThroughItem::Task { .. }
                     | FollowThroughItem::Checklist { .. }
                     | FollowThroughItem::Action { .. }
-                    | FollowThroughItem::Link { .. } => actions.push(bullet),
+                    | FollowThroughItem::Link { .. }
+                    | FollowThroughItem::Waiting { .. } => actions.push(bullet),
                 }
             }
             for (heading, group) in [
@@ -1083,6 +1100,27 @@ mod tests {
             origin: Some("person".into()),
         }])
         .is_err());
+    }
+
+    #[test]
+    fn waiting_items_are_input_only() {
+        let item: FollowThroughItem = serde_json::from_str(
+            r#"{"kind":"waiting","text":"Dana sends pricing","followUp":"2026-11-20","accountId":"me@example.com"}"#,
+        )
+        .unwrap();
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["kind"], "waiting");
+        assert_eq!(json["followUp"], "2026-11-20");
+        assert_eq!(json["accountId"], "me@example.com");
+        // Unknown fields stay refused.
+        assert!(serde_json::from_str::<FollowThroughItem>(
+            r#"{"kind":"waiting","text":"x","followUp":"2026-11-20","accountId":"a","bogus":1}"#
+        )
+        .is_err());
+        // The database rewrites waiting items as links to the tasks it
+        // creates; the text layer itself never writes one.
+        let error = item_lines(&[item]).unwrap_err();
+        assert!(error.contains("waiting"), "{error}");
     }
 
     #[test]

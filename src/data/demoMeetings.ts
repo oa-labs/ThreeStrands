@@ -1,4 +1,4 @@
-import type { FollowThroughRecord, FollowThroughSave, MeetingAgendaSave, MeetingCommitment, MeetingContext, MeetingConversation, MeetingLimits, MeetingNoteSource, MeetingOccurrence, MeetingPrepBrief, MeetingPrepSelection, MeetingPrepSourceItem, MeetingReadiness, MeetingSection, MeetingSourcePreview, PrepReservation, ScheduleEvent, Thread, ThreadTask, Note } from "../domain";
+import type { FollowThroughItem, FollowThroughRecord, FollowThroughSave, MeetingAgendaSave, MeetingCommitment, MeetingContext, MeetingConversation, MeetingLimits, MeetingNoteSource, MeetingOccurrence, MeetingPrepBrief, MeetingPrepSelection, MeetingPrepSourceItem, MeetingReadiness, MeetingSection, MeetingSourcePreview, PrepReservation, ScheduleEvent, Thread, ThreadTask, Note } from "../domain";
 import { boundedText, insertPrepTask, meetingBlocks, occurrenceBlocks, PREP_TASK_PREFIX, type MeetingBlock } from "../meetingExcerpt";
 import { insertMeetingLine, meetingLine, meetingNoteTitle } from "../noteMeetings";
 import { MAX_READINESS_EVENTS } from "../meetingReadinessPolicy";
@@ -17,6 +17,8 @@ type Sources = {
   mailAccounts(): string[];
   ownAddresses(): string[];
   threadForMessage(id: string): string | null;
+  addTask?(task: ThreadTask): void;
+  updateTask?(task: ThreadTask): void;
   now?(): Date;
   notes: Pick<MailClient, "noteBacklinks" | "getNote" | "noteDocument" | "findNoteByTitle" | "getDailyNote" | "saveDailyNote" | "updateNote" | "createNote" | "trashNote">;
 };
@@ -47,6 +49,48 @@ export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingC
     createdMeetingNote?: boolean;
   }>();
   const agendaReceipts = new Map<string, { scope: string; result: MeetingAgendaSave; undone: boolean }>();
+  /** Creates each waiting item's task and rewrites it as a link to the task,
+   * as the native save does in its transaction. */
+  const resolveWaitingItems = (acceptedItems: readonly FollowThroughItem[]) => {
+    const waitingTaskIds: string[] = [];
+    const items = acceptedItems.map((item) => {
+      if (item.kind !== "waiting") return item;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(item.followUp) || Number.isNaN(Date.parse(`${item.followUp}T00:00:00Z`)) || !new Date(`${item.followUp}T00:00:00Z`).toISOString().startsWith(item.followUp)) {
+        throw new Error("That waiting follow-up date isn't a valid date.");
+      }
+      if (!sources.mailAccounts().includes(item.accountId)) throw new Error("That account isn't on this device.");
+      const title = item.text.split(/\s+/u).filter(Boolean).join(" ");
+      if (!title || [...title].length > 240) throw new Error("Task title must be between 1 and 240 characters");
+      const now = new Date().toISOString();
+      const task: ThreadTask = {
+        id: `demo-task-${crypto.randomUUID()}`,
+        accountId: item.accountId,
+        threadId: null,
+        sourceMessageId: null,
+        subjectSnapshot: null,
+        title,
+        notes: null,
+        kind: "waiting_for",
+        dueKind: "date",
+        dueValue: item.followUp,
+        timeZone: null,
+        repeatIntervalDays: null,
+        status: "open",
+        completionSource: null,
+        evidenceText: null,
+        waitAfter: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+        goalId: null,
+      };
+      if (sources.addTask) sources.addTask(task);
+      else sources.tasks().push(task);
+      waitingTaskIds.push(task.id);
+      return { kind: "link" as const, task: { version: 1 as const, kind: "task" as const, id: task.id }, title };
+    });
+    return { items, waitingTaskIds };
+  };
   const cached = (reference: NoteReference) => sources.events().find((event) => event.accountId === reference.account && event.calendarId === reference.calendar && event.id === reference.id) ?? null;
   const notesLinking = async (reference: NoteReference) => {
     const notes: Note[] = [];
@@ -402,7 +446,8 @@ export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingC
       if (note.updatedAt !== expectedRevision) throw new Error("That note changed since you started this review. Check the destination and save again.");
       const full = await context(reference);
       if (!full.thisMeeting.items.some((source) => source.noteId === note.id)) throw new Error("That note isn't about this meeting. Choose one of its notes, or add a note first.");
-      const items = accepted.items.map((item) => {
+      const waiting = resolveWaitingItems(accepted.items);
+      const items = waiting.items.map((item) => {
         if (item.kind !== "link" || item.task.note) return item;
         const task = sources.tasks().find((candidate) => candidate.id === item.task.id);
         if (!task) throw new Error("A linked task no longer exists. Remove it and try again.");
@@ -420,6 +465,7 @@ export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingC
         operationId, note: saved.note, section: saved.note.body.slice(inserted.start, end), start: inserted.start, end,
         taskIds: inside.filter((item) => item.task).map((item) => `note:${saved.note!.id}:${item.id}`),
         checklistIds: inside.filter((item) => !item.task).map((item) => `note:${saved.note!.id}:${item.id}`),
+        waitingTaskIds: waiting.waitingTaskIds,
         recordingId: accepted.recordingId ?? null,
         replayed: false,
       };
@@ -438,7 +484,8 @@ export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingC
       if ((existing?.updatedAt ?? null) !== expectedRevision) {
         throw new Error("That note changed since you started this review. Check the destination and save again.");
       }
-      const items = accepted.items.map((item) => {
+      const waiting = resolveWaitingItems(accepted.items);
+      const items = waiting.items.map((item) => {
         if (item.kind !== "link" || item.task.note) return item;
         const task = sources.tasks().find((candidate) => candidate.id === item.task.id);
         if (!task) throw new Error("A linked task no longer exists. Remove it and try again.");
@@ -455,6 +502,7 @@ export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingC
           operationId, note: saved.note, section: saved.note.body.slice(inserted.start, end), start: inserted.start, end,
           taskIds: inside.filter((item) => item.task).map((item) => `note:${saved.note!.id}:${item.id}`),
           checklistIds: inside.filter((item) => !item.task).map((item) => `note:${saved.note!.id}:${item.id}`),
+          waitingTaskIds: waiting.waitingTaskIds,
           recordingId: accepted.recordingId ?? null,
           replayed: false,
         };
@@ -491,6 +539,7 @@ export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingC
         operationId, note: savedMeeting.note, section: savedMeeting.note.body.slice(inserted.start, end), start: inserted.start, end,
         taskIds: inside.filter((item) => item.task).map((item) => `note:${savedMeeting.note!.id}:${item.id}`),
         checklistIds: inside.filter((item) => !item.task).map((item) => `note:${savedMeeting.note!.id}:${item.id}`),
+        waitingTaskIds: waiting.waitingTaskIds,
         recordingId: accepted.recordingId ?? null,
         replayed: false,
       };
@@ -512,6 +561,16 @@ export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingC
       const { result } = receipt;
       if (note.trashed || note.updatedAt !== result.note.updatedAt || note.body.slice(result.start, result.end) !== result.section) {
         throw new Error("That note changed after the follow-through was saved. Open it to change the follow-through.");
+      }
+      const waitingTasks = (result.waitingTaskIds ?? []).map((id) => sources.tasks().find((task) => task.id === id));
+      if (waitingTasks.some((task) => task && task.status !== "open" && task.status !== "in_progress")) {
+        throw new Error("That note changed after the follow-through was saved. Open it to change the follow-through.");
+      }
+      for (const task of waitingTasks) {
+        if (!task) continue;
+        const next: ThreadTask = { ...task, status: "cancelled", completionSource: "user", completedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), boardRank: null };
+        if (sources.updateTask) sources.updateTask(next);
+        else Object.assign(task, next);
       }
       const body = note.body.slice(0, result.start) + note.body.slice(result.end);
       const saved = note.dailyDate
