@@ -2242,8 +2242,7 @@ describe("calendar-only shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Inbox (1)" }));
     const list = await screen.findByRole("listbox", { name: "Inbox" });
-    expect(within(list).getByText("Connect a mail account to see your mail here.")).toBeInTheDocument();
-    expect(list).not.toHaveTextContent(/No conversations|No mail account is configured/);
+    expect(list).not.toHaveTextContent(/No conversations|No mail account is configured|Connect a mail account/);
 
     const reader = screen.getByRole("region", { name: "Conversation" });
     expect(within(reader).getByText("Connect a mail account to see your mail here.")).toBeInTheDocument();

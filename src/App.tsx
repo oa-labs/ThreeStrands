@@ -1699,12 +1699,7 @@ export function App() {
           </>
           ) : (
             <>
-          {calendarOnly ? (
-            <div className="empty">
-              <p>Connect a mail account to see your mail here.</p>
-              <button type="button" className="btn" onClick={() => openSettingsAt("accounts")}>Add Mail Account</button>
-            </div>
-          ) : null}
+          {/* Calendar-only: the reader asks for a mail account, once, as it announces inbox zero. */}
           {!calendarOnly && loading ? <p className="empty">Loading inbox…</p> : null}
           {!calendarOnly && mailboxError ? <p className="empty mailbox-error" role="alert">{mailboxError}</p> : null}
           {!calendarOnly && !loading && threads.length === 0 ? (
