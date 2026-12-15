@@ -430,6 +430,51 @@ fn goals_list_current_goals_with_open_tasks_and_planned_days_in_the_period() {
 }
 
 #[test]
+fn note_candidates_carry_the_task_origin_and_skip_it_when_absent() {
+    let db = database();
+    db.create_note(
+        "Meeting",
+        "- ( ) Send the deck <!-- threestrands-origin:ai -->\n- ( ) Mine\n",
+    )
+    .unwrap();
+
+    let notes = page(&db, PlanSource::Notes, None, None);
+    let origin_of = |title: &str| {
+        notes
+            .candidates
+            .iter()
+            .find(|candidate| candidate.title == title)
+            .unwrap()
+            .origin
+            .clone()
+    };
+    assert_eq!(origin_of("Send the deck").as_deref(), Some("ai"));
+    assert_eq!(origin_of("Mine"), None);
+    // Absent origins stay out of the JSON; a present one is named `origin`.
+    let json = |title: &str| {
+        serde_json::to_value(
+            notes
+                .candidates
+                .iter()
+                .find(|candidate| candidate.title == title)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        json("Send the deck").get("origin").and_then(|v| v.as_str()),
+        Some("ai")
+    );
+    assert!(json("Mine").get("origin").is_none());
+    // Other sources never carry an origin.
+    let tasks = page(&db, PlanSource::Tasks, None, None);
+    assert!(tasks
+        .candidates
+        .iter()
+        .all(|candidate| candidate.origin.is_none()));
+}
+
+#[test]
 fn notes_offer_open_round_tasks_including_the_current_day_newest_first() {
     let db = database();
     db.create_note("Older", "- ( ) Old chore\n- (x) Finished\n")

@@ -275,6 +275,7 @@ export function createDemoRecordings(options: {
           ? [{
             text: "Finish the migration dry run today.",
             owner: transcript.speakerLabels ? "you" : "unclear",
+            assignee: null,
             evidence: evidenceFor(Math.min(3, lines.length - 1)),
           }]
           : [],

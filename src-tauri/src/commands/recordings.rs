@@ -303,9 +303,19 @@ fn recap_segments_for(
             } else {
                 None
             };
+            let speaker_tag = if speaker_labels && row.track == Track::System {
+                row.speaker_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            };
             Some(ai::RecapTranscriptSegment {
                 id: index + 1,
                 speaker,
+                speaker_tag,
                 start_ms,
                 end_ms,
                 text: row.text,

@@ -1048,12 +1048,15 @@ describe("TodayWorkspace", () => {
     it("moves through inbox filters with arrows, Home, and End and remembers the choice", async () => {
       renderToday();
       const tabs = inbox().getAllByRole("tab");
-      expect(tabs.map((tab) => tab.textContent)).toEqual(["All", "Tasks", "Emails", "Contacts", "Commitments"]);
+      expect(tabs.map((tab) => tab.textContent)).toEqual(["All", "Tasks", "From Meetings", "Emails", "Contacts", "Commitments"]);
       expect(tabs[0]).toHaveAttribute("aria-selected", "true");
       expect(inbox().getByRole("tabpanel")).toHaveAccessibleName("All");
       expect(screen.queryByRole("button", { name: "More Sources" })).not.toBeInTheDocument();
       tabs[0].focus(); fireEvent.keyDown(tabs[0], { key: "ArrowRight" });
       expect(inbox().getByRole("tab", { name: "Tasks" })).toHaveFocus();
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+      expect(inbox().getByRole("tab", { name: "From Meetings" })).toHaveAttribute("aria-selected", "true");
+      expect(inbox().getByRole("tab", { name: "From Meetings" })).toHaveFocus();
       fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
       expect(inbox().getByRole("tab", { name: "Emails" })).toHaveAttribute("aria-selected", "true");
       expect(inbox().getByRole("tab", { name: "Emails" })).toHaveFocus();
@@ -1394,6 +1397,43 @@ describe("TodayWorkspace", () => {
       await waitFor(() => expect(add).toHaveBeenCalledWith(localDate(0), null, [addition]));
     });
 
+    it("shows AI-origin note tasks only under From Meetings, and user note tasks under Tasks", async () => {
+      const mineRef = { version: 1 as const, kind: "task" as const, id: "m1", note: "note-7" };
+      const aiRef = { version: 1 as const, kind: "task" as const, id: "m-ai", note: "note-7" };
+      serve("notes", [{ next: null, candidates: [
+        candidate("mine", { key: planItemKey(mineRef), title: "Write the agenda", reason: "noteTask", detail: "Team notes", accountId: null, taskId: "note:note-7:m1", action: { kind: "link", addition: { kind: "link", reference: mineRef, label: "Write the agenda" } } }),
+        candidate("ai", { key: planItemKey(aiRef), title: "Send the deck", reason: "noteTask", detail: "Team notes", accountId: null, taskId: "note:note-7:m-ai", origin: "ai", action: { kind: "link", addition: { kind: "link", reference: aiRef, label: "Send the deck" } } }),
+      ] }]);
+      renderToday();
+      // All (the opening filter) and Tasks carry the user's task, never the AI one.
+      expect(await inbox().findByText("Write the agenda")).toBeInTheDocument();
+      expect(inbox().queryByText("Send the deck")).not.toBeInTheDocument();
+      fireEvent.click(inbox().getByRole("tab", { name: "Tasks" }));
+      expect(inbox().getByText("Write the agenda")).toBeInTheDocument();
+      expect(inbox().queryByText("Send the deck")).not.toBeInTheDocument();
+      fireEvent.click(inbox().getByRole("tab", { name: "From Meetings" }));
+      expect(inbox().getByText("Send the deck")).toBeInTheDocument();
+      expect(inbox().queryByText("Write the agenda")).not.toBeInTheDocument();
+    });
+
+    it("keeps a planned AI-origin note task on All and Tasks, out of From Meetings", async () => {
+      const aiRef = { version: 1 as const, kind: "task" as const, id: "m-ai", note: "note-7" };
+      const key = planItemKey(aiRef);
+      serve("notes", [{ next: null, candidates: [
+        candidate("ai", { key, title: "Send the deck", reason: "noteTask", detail: "Team notes", accountId: null, taskId: "note:note-7:m-ai", origin: "ai", planned: true, action: { kind: "link", addition: { kind: "link", reference: aiRef, label: "Send the deck" } } }),
+      ] }]);
+      vi.mocked(mailClient.dailyPlan).mockImplementation(async (date) => ({
+        ...emptyPlan(date),
+        items: [{ ...planItem("ai", { title: "Send the deck", kind: "noteTask", taskId: "note:note-7:m-ai", reference: aiRef, accountId: null }), key }],
+      }));
+      renderToday();
+      expect(await inbox().findByText("Send the deck")).toBeInTheDocument();
+      fireEvent.click(inbox().getByRole("tab", { name: "Tasks" }));
+      expect(inbox().getByText("Send the deck")).toBeInTheDocument();
+      fireEvent.click(inbox().getByRole("tab", { name: "From Meetings" }));
+      expect(inbox().queryByText("Send the deck")).not.toBeInTheDocument();
+    });
+
     it("says when a source can't be read", async () => {
       serve("notes", new Error("Database is locked"));
       renderToday();
@@ -1495,7 +1535,7 @@ describe("TodayWorkspace", () => {
       fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
       expect(inbox().getByRole("tab", { name: "Contacts" })).toHaveFocus();
       expect(screen.queryByRole("button", { name: "More Sources" })).not.toBeInTheDocument();
-      expect(tabs).toHaveLength(5);
+      expect(tabs).toHaveLength(6);
     });
   });
 

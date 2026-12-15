@@ -10,11 +10,11 @@ import { useWorkspaceCommands } from "./workspaceCommands";
 import type { PlanDragSource } from "./TodayPlan";
 
 export type InboxCategory = "tasks" | "emails" | "contacts";
-export type InboxFilter = "all" | "commitments" | InboxCategory;
+export type InboxFilter = "all" | "commitments" | "meetings" | InboxCategory;
 export const INBOX_FILTER_KEY = "threestrands.today.inboxFilter";
 export const INBOX_PAGE_SIZE = 8;
 const FILTERS: { id: InboxFilter; label: string }[] = [
-  { id: "all", label: "All" }, { id: "tasks", label: "Tasks" }, { id: "emails", label: "Emails" }, { id: "contacts", label: "Contacts" }, { id: "commitments", label: "Commitments" },
+  { id: "all", label: "All" }, { id: "tasks", label: "Tasks" }, { id: "meetings", label: "From Meetings" }, { id: "emails", label: "Emails" }, { id: "contacts", label: "Contacts" }, { id: "commitments", label: "Commitments" },
 ];
 
 export type PlanningInboxHandle = {
@@ -26,6 +26,8 @@ export type InboxEntry = {
   /** All durable identities this card names, so a planned task and its starred conversation merge. */
   identities: string[];
   category: InboxCategory;
+  /** `"ai"` for an unplanned meeting follow-through note task: it shows only under From Meetings. Planned entries never carry it. */
+  origin?: string | null;
   title: string;
   row: Omit<Parameters<typeof ContextRow>[0], "title" | "onPointerDown" | "actions" | "trailing" | "current" | "tabIndex" | "allowTabShortcut" | "rowRef">;
   source: PlanDragSource | null;
@@ -105,7 +107,9 @@ export function PlanningInbox({ ref, entries, commitments = [], onFilterChange, 
   const [actionError, setActionError] = useState<string | null>(null);
   const restore = useRef<{ id: string; index: number; trigger: HTMLButtonElement } | null>(null);
   const completionFocus = useRef<{ key: string; trigger: HTMLInputElement } | null>(null);
-  const items = filter === "commitments" ? commitments : entries.filter((entry) => filter === "all" || entry.category === filter);
+  const items = filter === "commitments" ? commitments
+    : filter === "meetings" ? entries.filter((entry) => entry.origin === "ai")
+      : entries.filter((entry) => entry.origin !== "ai" && (filter === "all" || entry.category === filter));
   const busy = loading(filter);
   const more = hasMore(filter);
   const singular = items.length === 1;
@@ -278,7 +282,7 @@ export function PlanningInbox({ ref, entries, commitments = [], onFilterChange, 
   return <section aria-label="Planning Inbox" className="planning-inbox">
     <header className="today-panel-heading">
       <h2><Inbox size={ICON_SIZE.md} aria-hidden="true" />Planning Inbox <span className="context-count" aria-label={`${items.length}${more ? " or more" : ""} ${countLabel}`}>{items.length}{more ? "+" : ""}</span></h2>
-      {scope && filter !== "contacts" ? <span className="today-source-scope">Mail · {scope}</span> : null}
+      {scope && filter !== "contacts" && filter !== "meetings" ? <span className="today-source-scope">Mail · {scope}</span> : null}
     </header>
     <div ref={tabs} className="planning-inbox-tabs" role="tablist" aria-label="Planning Inbox Filters" onKeyDown={move}>
       {FILTERS.map((choice) => <button key={choice.id} type="button" className="planning-inbox-tab" role="tab" id={`${id}-${choice.id}`} data-filter={choice.id}

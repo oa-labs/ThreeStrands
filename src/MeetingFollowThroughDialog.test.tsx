@@ -217,8 +217,8 @@ describe("MeetingFollowThroughDialog", () => {
       summary: "Confirmed Friday launch and assigned deck follow-up.",
       decisions: [{ text: "Ship on Friday", evidence: [{ segmentId: 1, startMs: 12_000, speaker: "others", speakerLabel: "Ann", text: "Let's ship on Friday." }] }],
       actions: [
-        { text: "Send the deck", owner: "you", evidence: [{ segmentId: 2, startMs: 25_000, speaker: "you", speakerLabel: "You", text: "I'll send the deck." }] },
-        { text: "Dana: Check pricing", owner: "attendee", evidence: [{ segmentId: 3, startMs: 40_000, speaker: "others", speakerLabel: "Dana", text: "I will check pricing." }] },
+        { text: "Send the deck", owner: "you", assignee: null, evidence: [{ segmentId: 2, startMs: 25_000, speaker: "you", speakerLabel: "You", text: "I'll send the deck." }] },
+        { text: "Dana: Check pricing", owner: "attendee", assignee: "Dana", evidence: [{ segmentId: 3, startMs: 40_000, speaker: "others", speakerLabel: "Dana", text: "I will check pricing." }] },
       ],
       openQuestions: [{ text: "Does legal approve?", evidence: [{ segmentId: 4, startMs: 55_000, speaker: "others", speakerLabel: "Ann", text: "Does legal approve?" }] }],
       withheldCount: 1,
@@ -269,6 +269,7 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.click(othersToggle);
     expect(othersToggle).toHaveAttribute("aria-expanded", "true");
     expect(dialog.getByText("Dana: Check pricing")).toBeInTheDocument();
+    expect(dialog.getByText("Other · Dana")).toBeInTheDocument();
     fireEvent.click(dialog.getByRole("button", { name: "Include" }));
     expect(dialog.queryByRole("button", { name: /Others' Actions/ })).not.toBeInTheDocument();
     expect(dialog.getByRole("combobox", { name: "Kind of Item 4" })).toHaveValue("action");
@@ -300,6 +301,130 @@ describe("MeetingFollowThroughDialog", () => {
     expect(submitted.items).toContainEqual({ kind: "task", text: "Send the deck", origin: "ai" });
     expect(submitted.items).toContainEqual({ kind: "decision", text: "Ship on Friday" });
     expect(dialog.getByLabelText("Insertion preview").textContent).toContain("( ) Send the deck <!-- threestrands-origin:ai -->");
+  });
+
+  it("promotes another attendee's action to Waiting On with the assignee prefix, the review date plus three days, and the meeting event's account", async () => {
+    saveFollowThroughRecovery({
+      reference, reviewId: "r-waiting", operationId: "op-waiting", destinationNoteId: DAILY.noteId,
+      items: [], otherActions: [{ id: "other-1", kind: "action", text: "Check pricing", owner: "attendee", assignee: "Dana" }], updatedAt: 0,
+    });
+    const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
+    const { dialog, onSaved } = renderReview({ taskAccounts: ["other@example.com", ME] });
+    fireEvent.click(dialog.getByRole("button", { name: "Others' Actions (1)" }));
+    const waitingOn = dialog.getByRole("button", { name: "Waiting On" });
+    expect(waitingOn).toBeEnabled();
+    fireEvent.click(waitingOn);
+
+    expect(dialog.queryByRole("button", { name: /Others' Actions/ })).not.toBeInTheDocument();
+    const waiting = within(dialog.getByRole("list", { name: "Waiting On" }));
+    expect(waiting.getByRole("textbox", { name: "Item 1" })).toHaveValue("Dana: Check pricing");
+    expect(waiting.getByRole("combobox", { name: "Kind of Item 1" })).toHaveValue("waiting");
+    const followUp = waiting.getByLabelText("Follow-up date for Item 1");
+    expect(followUp).toHaveValue("2026-11-19");
+    fireEvent.change(followUp, { target: { value: "2026-11-25" } });
+    expect(dialog.getByLabelText("Insertion preview").textContent).toContain("[Dana: Check pricing](threestrands:task/");
+
+    fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    const submitted = save.mock.calls.at(-1)![4];
+    expect(submitted.items).toContainEqual({ kind: "waiting", text: "Dana: Check pricing", followUp: "2026-11-25", accountId: ME });
+  });
+
+  it("does not repeat the assignee prefix, leaves an unassigned action bare, and falls back to the first task account", async () => {
+    saveFollowThroughRecovery({
+      reference, reviewId: "r-waiting-2", operationId: "op-waiting-2", destinationNoteId: DAILY.noteId,
+      items: [],
+      otherActions: [
+        { id: "other-1", kind: "action", text: "Dana: Check pricing", owner: "attendee", assignee: "Dana" },
+        { id: "other-2", kind: "action", text: "Send the invoice", owner: "unclear", assignee: null },
+      ],
+      updatedAt: 0,
+    });
+    const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
+    const { dialog, onSaved } = renderReview({ taskAccounts: ["other@example.com"] });
+    fireEvent.click(dialog.getByRole("button", { name: "Others' Actions (2)" }));
+    fireEvent.click(dialog.getAllByRole("button", { name: "Waiting On" })[0]);
+    fireEvent.click(dialog.getAllByRole("button", { name: "Waiting On" })[0]);
+    expect(dialog.getByRole("textbox", { name: "Item 1" })).toHaveValue("Dana: Check pricing");
+    expect(dialog.getByRole("textbox", { name: "Item 2" })).toHaveValue("Send the invoice");
+
+    fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    const submitted = save.mock.calls.at(-1)![4];
+    expect(submitted.items).toContainEqual({ kind: "waiting", text: "Dana: Check pricing", followUp: "2026-11-19", accountId: "other@example.com" });
+    expect(submitted.items).toContainEqual({ kind: "waiting", text: "Send the invoice", followUp: "2026-11-19", accountId: "other@example.com" });
+  });
+
+  it("disables Waiting On with an explanation when no account can own tasks", () => {
+    saveFollowThroughRecovery({
+      reference, reviewId: "r-waiting-3", operationId: "op-waiting-3", destinationNoteId: DAILY.noteId,
+      items: [], otherActions: [{ id: "other-1", kind: "action", text: "Check pricing", owner: "attendee", assignee: "Dana" }], updatedAt: 0,
+    });
+    const { dialog } = renderReview({ taskAccounts: [] });
+    fireEvent.click(dialog.getByRole("button", { name: "Others' Actions (1)" }));
+    expect(dialog.getByRole("button", { name: "Waiting On" })).toBeDisabled();
+    expect(dialog.getByRole("button", { name: "My Task" })).toBeEnabled();
+    expect(dialog.getByRole("button", { name: "Include" })).toBeEnabled();
+    expect(dialog.getByText(/No mail or calendar account is connected on this device, so an action can’t be saved as Waiting On/)).toBeInTheDocument();
+
+    fireEvent.click(dialog.getByRole("button", { name: "Add Action" }));
+    const kindSelect = dialog.getByRole("combobox", { name: "Kind of Item 1" });
+    expect(within(kindSelect).getByRole("option", { name: "Waiting On" })).toBeDisabled();
+  });
+
+  it("loads this device's task accounts and uses the calendar account when there is no mail account", async () => {
+    saveFollowThroughRecovery({
+      reference, reviewId: "r-waiting-cal", operationId: "op-waiting-cal", destinationNoteId: DAILY.noteId,
+      items: [], otherActions: [{ id: "other-1", kind: "action", text: "Check pricing", owner: "attendee", assignee: null }], updatedAt: 0,
+    });
+    vi.spyOn(mailClient, "listAccounts").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
+      { email: "lapsed@example.com", connectedAt: "2026-11-01T00:00:00Z", status: "needs_reauth" },
+      { email: "cal@example.com", connectedAt: "2026-11-01T00:00:00Z", status: "connected" },
+    ]);
+    const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
+    const { dialog, onSaved } = renderReview();
+    fireEvent.click(dialog.getByRole("button", { name: "Others' Actions (1)" }));
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Waiting On" })).toBeEnabled());
+    fireEvent.click(dialog.getByRole("button", { name: "Waiting On" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(save.mock.calls.at(-1)![4].items).toContainEqual({ kind: "waiting", text: "Check pricing", followUp: "2026-11-19", accountId: "cal@example.com" });
+  });
+
+  it("switches a typed item to Waiting On with a default follow-up date, and back without its waiting fields", async () => {
+    const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
+    const { dialog, onSaved } = renderReview({ taskAccounts: [ME] });
+    fireEvent.click(dialog.getByRole("button", { name: "Add Action" }));
+    fireEvent.change(dialog.getByRole("textbox", { name: "Item 1" }), { target: { value: "Chase the contract" } });
+    fireEvent.change(dialog.getByRole("combobox", { name: "Kind of Item 1" }), { target: { value: "waiting" } });
+    expect(dialog.getByLabelText("Follow-up date for Item 1")).toHaveValue("2026-11-19");
+    expect(dialog.getByRole("textbox", { name: "Item 1" })).toHaveValue("Chase the contract");
+    fireEvent.change(dialog.getByRole("combobox", { name: "Kind of Item 1" }), { target: { value: "task" } });
+    expect(dialog.queryByLabelText("Follow-up date for Item 1")).not.toBeInTheDocument();
+
+    fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    const submitted = save.mock.calls.at(-1)![4];
+    expect(submitted.items).toContainEqual({ kind: "task", text: "Chase the contract" });
+  });
+
+  it("restores a waiting item from the recovery store", async () => {
+    saveFollowThroughRecovery({
+      reference, reviewId: "r-waiting-4", operationId: "op-waiting-4", destinationNoteId: DAILY.noteId,
+      items: [{ id: "w1", kind: "waiting", text: "Dana: Check pricing", followUp: "2026-11-21", accountId: ME }], updatedAt: 0,
+    });
+    const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
+    const { dialog, onSaved } = renderReview({ taskAccounts: [ME] });
+    expect(dialog.getByRole("status")).toHaveTextContent("Restored the review you hadn't saved.");
+    expect(dialog.getByRole("textbox", { name: "Item 1" })).toHaveValue("Dana: Check pricing");
+    expect(dialog.getByRole("combobox", { name: "Kind of Item 1" })).toHaveValue("waiting");
+    expect(dialog.getByLabelText("Follow-up date for Item 1")).toHaveValue("2026-11-21");
+
+    fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    const submitted = save.mock.calls.at(-1)![4];
+    expect(submitted.items).toContainEqual({ kind: "waiting", text: "Dana: Check pricing", followUp: "2026-11-21", accountId: ME });
   });
 
   it("never offers Include My Notes when the meeting's notes are excluded from AI", async () => {

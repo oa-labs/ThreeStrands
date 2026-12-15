@@ -55,6 +55,12 @@ describe("meeting follow-through format", () => {
     expect(itemsFromSection(text)).toEqual([aiTask]);
   });
 
+  it("refuses to write a waiting item directly and keeps its text for follow-ups", () => {
+    const waitingItem: FollowThroughItem = { kind: "waiting", text: "Dana sends pricing", followUp: "2026-11-20", accountId: "me@example.com" };
+    expect(() => itemLines([waitingItem])).toThrow("A waiting item needs its task created before it can be written.");
+    expect(followUpBody("Sync", [waitingItem])).toContain("- Dana sends pricing");
+  });
+
   it("limits item count and length below, at, and above the limit", () => {
     const items = (n: number): FollowThroughItem[] => Array.from({ length: n }, (_, i) => ({ kind: "checklist", text: `item ${i}` }));
     expect(() => itemLines(items(MAX_FOLLOW_THROUGH_ITEMS - 1))).not.toThrow();

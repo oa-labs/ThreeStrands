@@ -2729,6 +2729,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .follow-through-item-meta .follow-through-suggested-tag { margin-left: 0; }
 .follow-through-item > .follow-through-evidence { grid-column: 1; margin-inline-start: var(--follow-through-text-inset); }
 .modal-form select.follow-through-item-kind { width: auto; max-width: 100%; height: auto; min-height: var(--control-h-sm); margin-inline-start: auto; color: var(--muted); font-size: var(--text-control); }
+.modal-form input.follow-through-item-follow-up { width: auto; min-height: var(--control-h-sm); color: var(--muted); font-size: var(--text-control); }
 .follow-through-evidence-toggle { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: var(--text-meta); text-align: start; cursor: pointer; }
 .follow-through-evidence-toggle > svg { flex-shrink: 0; }
 .follow-through-evidence-toggle:hover { color: var(--text); }

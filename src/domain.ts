@@ -1378,7 +1378,8 @@ export type FollowThroughState = "reviewed" | "notReviewed" | "unknown";
 export type FollowThroughItem =
   | { kind: "task"; text: string; origin?: "ai" }
   | { kind: "decision" | "checklist" | "action" | "question"; text: string }
-  | { kind: "link"; task: import("./noteEntities").NoteReference; title: string };
+  | { kind: "link"; task: import("./noteEntities").NoteReference; title: string }
+  | { kind: "waiting"; text: string; followUp: string; accountId: string };
 /** What the user accepted: the review's date, the meeting's name for the section's link, and the items. */
 export type AcceptedFollowThrough = {
   date: string;
@@ -1399,6 +1400,7 @@ export type FollowThroughSave = {
   end: number;
   taskIds: string[];
   checklistIds: string[];
+  waitingTaskIds?: string[];
   attachmentId?: string | null;
   recordingId?: string | null;
   replayed: boolean;
@@ -1473,6 +1475,8 @@ export type PlanCandidate = {
   openTasks: number | null;
   /** Already a plan item on the plan's date. */
   planned: boolean;
+  /** A note task's origin (`"ai"` for a meeting follow-through task); absent for other sources and the user's own note tasks. */
+  origin?: string | null;
   action: PlanCandidateAction;
 };
 export type PlanSourcePage = { candidates: PlanCandidate[]; next: string | null };
@@ -2173,7 +2177,7 @@ export type MeetingRecording = {
 export type RecapTimeRange = { startMs: number; endMs: number };
 export type RecapEvidence = { segmentId: number; startMs: number; speaker: TranscriptSpeaker | null; speakerLabel: string; text: string };
 export type RecapDecision = { text: string; evidence: RecapEvidence[] };
-export type RecapAction = { text: string; owner: "you" | "attendee" | "unclear"; evidence: RecapEvidence[] };
+export type RecapAction = { text: string; owner: "you" | "attendee" | "unclear"; assignee?: string | null; evidence: RecapEvidence[] };
 export type RecapQuestion = { text: string; evidence: RecapEvidence[] };
 export type MeetingRecap = {
   summary: string;

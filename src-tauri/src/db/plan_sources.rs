@@ -105,6 +105,10 @@ pub struct PlanCandidate {
     pub open_tasks: Option<usize>,
     /// Already a plan item on the plan's date.
     pub planned: bool,
+    /// A note task's origin (`"ai"` for a meeting follow-through task);
+    /// absent for every other source and for the user's own note tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub action: PlanCandidateAction,
 }
 
@@ -158,6 +162,7 @@ fn candidate(
         planned_days: Vec::new(),
         open_tasks: None,
         planned: false,
+        origin: None,
         action,
     }
 }
@@ -659,7 +664,7 @@ impl Database {
     fn note_candidates(&self, offset: usize) -> DbResult<PlanSourcePage> {
         self.with_connection(|c| {
             let mut q = c.prepare(
-                "SELECT t.note_id,t.marker_id,t.title,n.title FROM note_tasks t JOIN notes n ON n.id=t.note_id
+                "SELECT t.note_id,t.marker_id,t.title,n.title,t.origin FROM note_tasks t JOIN notes n ON n.id=t.note_id
                  WHERE n.trashed=0 AND t.checked=0
                  ORDER BY n.updated_at DESC, t.note_id, t.rowid LIMIT ?1 OFFSET ?2",
             )?;
@@ -672,13 +677,16 @@ impl Database {
                             r.get::<_, String>(1)?,
                             r.get::<_, String>(2)?,
                             r.get::<_, String>(3)?,
+                            r.get::<_, Option<String>>(4)?,
                         ))
                     },
                 )?
                 .collect::<Result<Vec<_>, _>>()?;
             let more = rows.len() > PLAN_SOURCE_PAGE;
             let mut candidates = Vec::new();
-            for (note, marker, title, note_title) in rows.into_iter().take(PLAN_SOURCE_PAGE) {
+            for (note, marker, title, note_title, origin) in
+                rows.into_iter().take(PLAN_SOURCE_PAGE)
+            {
                 let reference = NoteReference {
                     note: Some(note.clone()),
                     ..task_reference(&marker)
@@ -690,6 +698,7 @@ impl Database {
                     link(reference, &title),
                 );
                 item.detail = Some(note_title);
+                item.origin = origin;
                 item.task_id = Some(format!("note:{note}:{marker}"));
                 candidates.push(item);
             }
