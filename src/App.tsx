@@ -873,6 +873,7 @@ export function App() {
     }
   };
   const meetingOwnAddresses = useMemo(() => [...ownAddresses, ...calendar.accounts.map((account) => account.email)], [ownAddresses, calendar.accounts]);
+  const ownAddressList = useMemo(() => [...ownAddresses], [ownAddresses]);
   // Add to Note: the message holding the selection, else the one being read.
   // Capture before the button takes focus and clears the message selection.
   const [addToNoteSource, setAddToNoteSource] = useState<{ thread: Thread; message: Message; quote: string | null } | null>(null);
@@ -1740,6 +1741,7 @@ export function App() {
               rowRef={thread.id === selectedId ? selectedThreadRowRef : undefined}
               hasTask={openTaskThreadIds.has(thread.id)}
               showLocation={isTabbedMailbox && includeArchived}
+              ownAddresses={ownAddressList}
             />
           ))}
           {hasMoreResults ? (

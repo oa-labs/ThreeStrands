@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAddress, formatDisplayName, invalidRecipients, isEmailAddress, isValidRecipient, normalizeAddressList, normalizePastedEmailAddresses, parseAddress, splitAddressList, splitTypedAddresses } from "./emailAddress";
+import { formatAddress, formatDisplayName, invalidRecipients, isEmailAddress, isValidRecipient, normalizeAddressList, normalizePastedEmailAddresses, participantLine, parseAddress, splitAddressList, splitTypedAddresses } from "./emailAddress";
 
 describe("parseAddress", () => {
   it("splits a display name and email out of a From-style header", () => {
@@ -71,6 +71,46 @@ describe("formatDisplayName", () => {
   it("does not mistake apostrophes or an ordinary quoted name for delegation", () => {
     expect(formatDisplayName("Conan O'Brien")).toBe("Conan O'Brien");
     expect(formatDisplayName("'The Dev Shop, LLC'")).toBe("'The Dev Shop, LLC'");
+  });
+});
+
+describe("participantLine", () => {
+  const me = "Joel Reed <joel@example.com>";
+  const own = ["joel@example.com"];
+
+  it("is empty for no participants", () => {
+    expect(participantLine([], own)).toBe("");
+  });
+
+  it("keeps a single person's name verbatim, inverted commas included", () => {
+    expect(participantLine(["Ada Lovelace <ada@example.com>"], [])).toBe("Ada Lovelace");
+    expect(participantLine(["Paskey, Ryan <ryan@example.com>"], [])).toBe("Paskey, Ryan");
+    expect(participantLine(['"Paskey, Ryan" <ryan@example.com>'], [])).toBe("Paskey, Ryan");
+  });
+
+  it("shows a lone own participant as me, ignoring case", () => {
+    expect(participantLine([me], own)).toBe("me");
+    expect(participantLine(["JOEL@EXAMPLE.COM"], ["Joel@Example.com"])).toBe("me");
+  });
+
+  it("shortens several people to first names in stored order, with me for own", () => {
+    expect(participantLine(["Paskey, Ryan <ryan@example.com>", me], own)).toBe("Ryan, me");
+    expect(participantLine(["Zoe Quinn <zoe@example.com>", "Aaron Zed <aaron@example.com>"], [])).toBe("Zoe, Aaron");
+    expect(participantLine(["Ada Lovelace <ada@example.com>", "Grace Hopper <grace@example.com>"], [])).toBe("Ada, Grace");
+  });
+
+  it("does not flip names whose comma is a credential or suffix", () => {
+    expect(participantLine(["Daniel O'Connor, CFA® <dan@example.com>", me], own)).toBe("Daniel, me");
+    expect(participantLine(["Smith, Jr. <smith@example.com>", "Ada Lovelace <ada@example.com>"], [])).toBe("Smith, Ada");
+  });
+
+  it("uses the local part for a bare email among several people", () => {
+    expect(participantLine(["bob@example.com", "Ada Lovelace <ada@example.com>"], [])).toBe("bob, Ada");
+    expect(participantLine(["<carol@example.com>", me], own)).toBe("carol, me");
+  });
+
+  it("matches own addresses case-insensitively by parsed email", () => {
+    expect(participantLine(["Ada Lovelace <ada@example.com>", "Joel <JOEL@EXAMPLE.COM>"], ["Joel@Example.com"])).toBe("Ada, me");
   });
 });
 

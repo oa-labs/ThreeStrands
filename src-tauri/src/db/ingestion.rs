@@ -37,12 +37,17 @@ impl Database {
         };
         let provider_thread_id = &latest.thread_id;
         let thread_id = local_thread_id(account_id, provider_thread_id);
-        let mut participants: Vec<String> = messages
-            .iter()
-            .map(|message| message.from.clone())
-            .collect();
-        participants.sort();
-        participants.dedup();
+        let mut chronological: Vec<&NormalizedMessage> = messages.iter().collect();
+        chronological.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.id.cmp(&b.id)));
+        // Participants in order of first appearance, deduplicated by
+        // normalized email so the thread starter leads the list.
+        let mut seen_participants = std::collections::HashSet::new();
+        let mut participants: Vec<String> = Vec::new();
+        for message in &chronological {
+            if seen_participants.insert(super::normalize_sender(&message.from).0) {
+                participants.push(message.from.clone());
+            }
+        }
         // Indexed separately from `participants`: recipients should be
         // searchable even though they aren't shown in the thread list's
         // "From" line.
@@ -100,8 +105,6 @@ impl Database {
             .max_by(|a, b| a.date.cmp(&b.date))
             .map(|message| message.date.clone())
             .unwrap_or_else(|| latest.date.clone());
-        let mut chronological: Vec<&NormalizedMessage> = messages.iter().collect();
-        chronological.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.id.cmp(&b.id)));
         let latest_html = chronological
             .last()
             .map(|message| message.body_html.as_str());

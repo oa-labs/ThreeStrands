@@ -677,3 +677,51 @@ fn deleting_or_finding_a_threads_search_row_uses_the_row_mapping_instead_of_scan
         );
     }
 }
+
+#[test]
+fn participants_follow_first_appearance_and_dedupe_by_email() {
+    let database = database();
+    let from = |id: &str, date: &str, sender: &str| {
+        let mut message = message(id, "participants-thread", date, "body");
+        message.from = sender.into();
+        message
+    };
+    // Input order is deliberately not chronological. The starter (Zoe) leads
+    // even though Aaron sorts first alphabetically; the same-date pair orders
+    // by id (Alpha's m2 before Beta's m3); Zoe's later variant dedupes by
+    // email across case, keeping her first-seen string.
+    database
+        .upsert_thread(
+            "work@example.com",
+            &[
+                from(
+                    "m5",
+                    "2026-01-04T00:00:00Z",
+                    "Aaron Zed <aaron@example.com>",
+                ),
+                from("m4", "2026-01-03T00:00:00Z", "Z. Quinn <ZOE@EXAMPLE.COM>"),
+                from("m3", "2026-01-02T00:00:00Z", "Beta Ray <beta@example.com>"),
+                from(
+                    "m2",
+                    "2026-01-02T00:00:00Z",
+                    "Alpha Ray <alpha@example.com>",
+                ),
+                from("m1", "2026-01-01T00:00:00Z", "Zoe Quinn <zoe@Example.com>"),
+            ],
+        )
+        .unwrap();
+
+    let thread = database
+        .get_thread("work@example.com:participants-thread")
+        .unwrap()
+        .thread;
+    assert_eq!(
+        thread.participants,
+        [
+            "Zoe Quinn <zoe@Example.com>",
+            "Alpha Ray <alpha@example.com>",
+            "Beta Ray <beta@example.com>",
+            "Aaron Zed <aaron@example.com>",
+        ]
+    );
+}

@@ -275,6 +275,22 @@ describe("ThreadList", () => {
     expect(fireEvent.mouseDown(row)).toBe(true);
   });
 
+  it("shows own participants as me in the participant line only when ownAddresses is passed", () => {
+    const participants = ["Paskey, Ryan <ryan@example.com>", "Joel Reed <joel@example.com>"];
+    const withOwn = render(
+      <ThreadRow thread={{ ...thread, participants }} selected={false} checked={false} showAccount={false}
+        onSelect={vi.fn()} onToggleCheck={vi.fn()} ownAddresses={["joel@example.com"]} />,
+    );
+    expect(screen.getByText("Ryan, me")).toBeInTheDocument();
+    withOwn.unmount();
+
+    render(
+      <ThreadRow thread={{ ...thread, participants }} selected={false} checked={false} showAccount={false}
+        onSelect={vi.fn()} onToggleCheck={vi.fn()} />,
+    );
+    expect(screen.getByText("Ryan, Joel")).toBeInTheDocument();
+  });
+
   it("toggles one checkbox on a click and adds a range on a Shift-click", () => {
     const onToggleCheck = vi.fn();
     const onSelectionGesture = vi.fn();

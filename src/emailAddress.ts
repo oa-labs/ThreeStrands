@@ -52,6 +52,44 @@ export function looksLikeCompleteAddress(email: string): boolean {
   return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
 }
 
+// One word of letters (apostrophes and hyphens allowed inside), as each side
+// of an inverted "Last, First" name must be to count as inverted.
+const SINGLE_WORD_NAME = /^\p{L}[\p{L}'’-]*$/u;
+
+function firstNameOf(formattedName: string): string {
+  if (formattedName.split(",").length - 1 === 1) {
+    const [last, first] = formattedName.split(",").map((part) => part.trim());
+    if (SINGLE_WORD_NAME.test(last) && SINGLE_WORD_NAME.test(first)) return first;
+  }
+  return formattedName.split(/\s+/)[0].replace(/,+$/, "") || formattedName;
+}
+
+// The thread list's participant line, in stored (first-appearance) order. One
+// person keeps their full display name as written; several people shorten to
+// first names, with the user shown as "me". A bare email has no display name,
+// so it contributes its local part.
+export function participantLine(participants: readonly string[], ownAddresses: readonly string[]): string {
+  if (!participants.length) return "";
+  const own = new Set(ownAddresses.map((address) => parseAddress(address).email.toLocaleLowerCase()));
+  const isOwn = (participant: string) => own.has(parseAddress(participant).email.toLocaleLowerCase());
+  if (participants.length === 1) {
+    const [only] = participants;
+    return isOwn(only) ? "me" : formatDisplayName(parseAddress(only).name);
+  }
+  return participants
+    .map((participant) => {
+      if (isOwn(participant)) return "me";
+      const parsed = parseAddress(participant);
+      if (!parsed.name || parsed.name === parsed.email) {
+        return parsed.email.split("@")[0] || parsed.email;
+      }
+      const formatted = formatDisplayName(parsed.name);
+      if (!formatted) return parsed.email.split("@")[0] || parsed.email;
+      return firstNameOf(formatted);
+    })
+    .join(", ");
+}
+
 // One "@", a dotted domain, and nothing that separates or wraps addresses.
 // Still not RFC 5322 validation, but strict enough to decide whether typed
 // text may become a recipient badge; the server validates again on send.

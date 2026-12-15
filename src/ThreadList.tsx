@@ -2,7 +2,7 @@ import { formatDateTime } from "./dateFormatting";
 import { SquareCheckBig, Paperclip, Square, Star } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type RefObject } from "react";
 import type { Thread } from "./domain";
-import { formatDisplayName, parseAddress } from "./emailAddress";
+import { participantLine } from "./emailAddress";
 import { formatMailTimestamp } from "./threadPresentation";
 import { decodeHtmlEntities } from "./SafeMessage";
 import { selectionGestureFor, type SelectionGesture } from "./threadSelection";
@@ -70,6 +70,7 @@ export const ThreadRow = memo(function ThreadRow({
   rowRef,
   hasTask = false,
   showLocation = false,
+  ownAddresses = [],
 }: {
   thread: Thread;
   selected: boolean;
@@ -83,6 +84,8 @@ export const ThreadRow = memo(function ThreadRow({
   hasTask?: boolean;
   /** Marks threads still in the inbox, for result lists that span all mail. */
   showLocation?: boolean;
+  /** Own addresses, shown as "me" in the participant line. */
+  ownAddresses?: readonly string[];
 }) {
   // The row can remount when Mail reopens with the same conversation selected.
   useLayoutEffect(() => {
@@ -126,11 +129,7 @@ export const ThreadRow = memo(function ThreadRow({
       <span className="thread-content">
         <span className="thread-meta">
           <span className="thread-sender">
-            <strong>
-              {thread.participants
-                .map((participant) => formatDisplayName(parseAddress(participant).name))
-                .join(", ")}
-            </strong>
+            <strong>{participantLine(thread.participants, ownAddresses)}</strong>
           </span>
           <span className="thread-meta-trailing">
             {showAccount ? <span className="account-dot" aria-hidden="true" style={{ background: accountColor }} /> : null}
