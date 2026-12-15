@@ -1335,3 +1335,14 @@ fn account_removal_and_local_disconnect_purge_only_that_accounts_imap_state() {
             .unwrap();
     }
 }
+
+#[test]
+fn a_connected_calendar_account_counts_as_signed_in_to_calendar() {
+    let db = Database::open_memory();
+    assert!(!db.has_connected_calendar_account().unwrap());
+    db.adopt_calendar_account("cal@example.com").unwrap();
+    assert!(db.has_connected_calendar_account().unwrap());
+    db.disconnect_calendar_account_locally("cal@example.com")
+        .unwrap();
+    assert!(!db.has_connected_calendar_account().unwrap());
+}

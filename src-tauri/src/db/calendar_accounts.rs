@@ -158,6 +158,17 @@ impl Database {
         })
     }
 
+    /// Whether any calendar account is signed in on this device.
+    pub fn has_connected_calendar_account(&self) -> DbResult<bool> {
+        self.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM calendar_accounts WHERE status='connected')",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     pub fn disconnect_calendar_account_locally(&self, email: &str) -> DbResult<()> {
         let changed = self.with_connection(|connection| {
             Ok(connection.execute(

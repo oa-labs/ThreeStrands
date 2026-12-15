@@ -1490,6 +1490,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       return {
         configured: googleOAuthClients.length > 0,
         connected: accounts.some((account) => account.provider === "gmail"),
+        calendarConnected: calendarAccounts.some((account) => account.status === "connected"),
         gmailConfigured: googleOAuthClients.length > 0,
         calendarConfigured: googleOAuthClients.length > 0,
         bundledCalendar: false,

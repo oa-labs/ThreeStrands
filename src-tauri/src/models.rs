@@ -1739,7 +1739,11 @@ pub struct UpdateNoteRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AuthStatus {
     pub configured: bool,
+    /// The primary mail account's Google credentials are usable. Calendar
+    /// accounts don't count; see `calendar_connected`.
     pub connected: bool,
+    /// At least one calendar account is signed in.
+    pub calendar_connected: bool,
     pub gmail_configured: bool,
     pub calendar_configured: bool,
     pub bundled_calendar: bool,

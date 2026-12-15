@@ -1662,7 +1662,7 @@ fn unreadable(reference: &NoteReference, error: &DatabaseError) -> MeetingReadin
 impl Database {
     /// Every address the user sends or is invited as: mail accounts, their
     /// sending identities, and calendar accounts.
-    fn meeting_own_addresses(&self) -> DbResult<HashSet<String>> {
+    pub(crate) fn meeting_own_addresses(&self) -> DbResult<HashSet<String>> {
         let mut own = HashSet::new();
         for account in self.list_accounts()? {
             own.insert(normalize_contact_address(&account.email));
@@ -1677,6 +1677,15 @@ impl Database {
             }
             Ok(())
         })?;
+        Ok(own)
+    }
+
+    /// The user's own addresses for a meeting recap, sorted so the prompt is
+    /// stable. Includes calendar accounts, so a calendar-only user is not
+    /// mistaken for the other person in a 1:1.
+    pub(crate) fn recap_own_addresses(&self) -> DbResult<Vec<String>> {
+        let mut own: Vec<String> = self.meeting_own_addresses()?.into_iter().collect();
+        own.sort();
         Ok(own)
     }
 

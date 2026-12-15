@@ -1652,7 +1652,10 @@ export type PublishOrgManifestResult = {
 
 export type AuthStatus = {
   configured: boolean;
+  /** The primary mail account's Google credentials are usable. */
   connected: boolean;
+  /** At least one calendar account is signed in. */
+  calendarConnected?: boolean;
   gmailConfigured?: boolean;
   calendarConfigured?: boolean;
   bundledCalendar?: boolean;

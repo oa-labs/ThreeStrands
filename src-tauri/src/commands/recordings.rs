@@ -420,7 +420,9 @@ pub(crate) async fn summarize_recording(
             }
         }
         let accounts = database.list_accounts().unwrap_or_default();
-        let own_addresses: Vec<String> = accounts.iter().map(|a| a.email.clone()).collect();
+        let own_addresses: Vec<String> = database
+            .recap_own_addresses()
+            .unwrap_or_else(|_| accounts.iter().map(|a| a.email.clone()).collect());
         let own_names: Vec<String> = accounts
             .iter()
             .filter_map(|a| a.display_name.clone())

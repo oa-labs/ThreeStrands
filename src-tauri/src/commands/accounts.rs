@@ -59,6 +59,10 @@ pub(crate) async fn google_auth_status(state: State<'_, AppState>) -> AppResult<
     Ok(AuthStatus {
         configured: gmail_configured || calendar_configured,
         connected: auth.is_ok_and(|auth| auth.available()),
+        calendar_connected: state
+            .database
+            .has_connected_calendar_account()
+            .unwrap_or(false),
         gmail_configured,
         calendar_configured,
         bundled_calendar: state.auth_config.has_bundled_calendar(),

@@ -1046,3 +1046,18 @@ fn an_attendee_is_found_in_headers_only_as_a_whole_address() {
     assert!(!mentions_address("ann@example.org.uk", "ann@example.org"));
     assert!(!mentions_address("ann@example.organic", "ann@example.org"));
 }
+
+#[test]
+fn recap_own_addresses_include_calendar_accounts_for_a_calendar_only_user() {
+    let db = Database::open_memory();
+    db.adopt_calendar_account("Cal.Only@Example.com").unwrap();
+    let own = db.recap_own_addresses().unwrap();
+    assert_eq!(own, vec!["cal.only@example.com".to_string()]);
+    assert_eq!(
+        crate::ai::meeting_recap::other_attendee_for_one_on_one(
+            &["cal.only@example.com".into(), "guest@example.com".into()],
+            &own,
+        ),
+        Some("guest@example.com".to_string())
+    );
+}
