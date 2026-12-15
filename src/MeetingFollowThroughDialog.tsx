@@ -85,7 +85,7 @@ function splitRecapItems(recap: MeetingRecap): { items: ReviewItem[]; otherActio
     if (action.owner === "you") {
       items.push({ id: newId(), kind: "task", text: action.text, suggested: true, owner: "you", evidence: action.evidence });
     } else {
-      otherActions.push({ id: newId(), kind: "action", text: action.text, suggested: true, owner: action.owner, evidence: action.evidence });
+      otherActions.push({ id: newId(), kind: "action", text: action.text, suggested: true, owner: action.owner, assignee: action.assignee ?? null, evidence: action.evidence });
     }
   }
   for (const question of recap.openQuestions) {
@@ -316,6 +316,7 @@ export function MeetingFollowThroughDialog({
       text: other.kind === "link" ? other.title : other.text,
       suggested: other.suggested,
       owner: asTask ? "you" : other.owner,
+      assignee: other.assignee ?? null,
       evidence: other.evidence,
     };
     edit((current) => ({
@@ -364,7 +365,7 @@ export function MeetingFollowThroughDialog({
     : defaultDestinationId;
   const destination = destinations.find((candidate) => candidate.noteId === effectiveDestinationId) ?? null;
   // A suggested task carries its AI origin into the saved note.
-  const items: FollowThroughItem[] = record.items.map(({ id: _id, suggested, evidence: _evidence, owner: _owner, ...item }) => (
+  const items: FollowThroughItem[] = record.items.map(({ id: _id, suggested, evidence: _evidence, owner: _owner, assignee: _assignee, ...item }) => (
     item.kind === "task" && suggested ? { ...item, origin: "ai" as const } : item
   ) as FollowThroughItem);
   const otherActions = record.otherActions ?? [];
@@ -668,7 +669,7 @@ export function MeetingFollowThroughDialog({
                     {evidenceOpen ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
                     Source · {formatElapsed(other.evidence![0]!.startMs)} ({evidenceCount} {evidenceCount === 1 ? "line" : "lines"})
                   </button> : null}
-                  <span className="follow-through-suggested-tag">{other.owner === "unclear" ? "Unassigned" : "Other"}</span>
+                  <span className="follow-through-suggested-tag">{other.assignee ? `Other · ${other.assignee}` : other.owner === "unclear" ? "Unassigned" : "Other"}</span>
                 </div>
                 {evidenceOpen ? <div className="follow-through-evidence">
                   {other.evidence!.map((ev, evIndex) => (

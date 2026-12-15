@@ -2168,7 +2168,7 @@ export type MeetingRecording = {
 export type RecapTimeRange = { startMs: number; endMs: number };
 export type RecapEvidence = { segmentId: number; startMs: number; speaker: TranscriptSpeaker | null; speakerLabel: string; text: string };
 export type RecapDecision = { text: string; evidence: RecapEvidence[] };
-export type RecapAction = { text: string; owner: "you" | "attendee" | "unclear"; evidence: RecapEvidence[] };
+export type RecapAction = { text: string; owner: "you" | "attendee" | "unclear"; assignee?: string | null; evidence: RecapEvidence[] };
 export type RecapQuestion = { text: string; evidence: RecapEvidence[] };
 export type MeetingRecap = {
   summary: string;

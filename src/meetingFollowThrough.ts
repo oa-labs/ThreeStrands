@@ -500,7 +500,7 @@ function writeList(key: string, values: unknown[]) {
 
 export type ReviewEvidence = { segmentId: number; startMs: number; speaker: "you" | "others" | null; speakerLabel: string; text: string };
 /** An item being edited in the review: its kind and text, or the task it links. */
-export type ReviewItem = { id: string; suggested?: boolean; owner?: "you" | "attendee" | "unclear"; evidence?: ReviewEvidence[] } & FollowThroughItem;
+export type ReviewItem = { id: string; suggested?: boolean; owner?: "you" | "attendee" | "unclear"; assignee?: string | null; evidence?: ReviewEvidence[] } & FollowThroughItem;
 /** A review in progress, kept on this device until it is saved or discarded. */
 export type FollowThroughRecovery = {
   reference: NoteReference | null;

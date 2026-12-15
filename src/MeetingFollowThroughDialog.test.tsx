@@ -217,8 +217,8 @@ describe("MeetingFollowThroughDialog", () => {
       summary: "Confirmed Friday launch and assigned deck follow-up.",
       decisions: [{ text: "Ship on Friday", evidence: [{ segmentId: 1, startMs: 12_000, speaker: "others", speakerLabel: "Ann", text: "Let's ship on Friday." }] }],
       actions: [
-        { text: "Send the deck", owner: "you", evidence: [{ segmentId: 2, startMs: 25_000, speaker: "you", speakerLabel: "You", text: "I'll send the deck." }] },
-        { text: "Dana: Check pricing", owner: "attendee", evidence: [{ segmentId: 3, startMs: 40_000, speaker: "others", speakerLabel: "Dana", text: "I will check pricing." }] },
+        { text: "Send the deck", owner: "you", assignee: null, evidence: [{ segmentId: 2, startMs: 25_000, speaker: "you", speakerLabel: "You", text: "I'll send the deck." }] },
+        { text: "Dana: Check pricing", owner: "attendee", assignee: "Dana", evidence: [{ segmentId: 3, startMs: 40_000, speaker: "others", speakerLabel: "Dana", text: "I will check pricing." }] },
       ],
       openQuestions: [{ text: "Does legal approve?", evidence: [{ segmentId: 4, startMs: 55_000, speaker: "others", speakerLabel: "Ann", text: "Does legal approve?" }] }],
       withheldCount: 1,
@@ -269,6 +269,7 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.click(othersToggle);
     expect(othersToggle).toHaveAttribute("aria-expanded", "true");
     expect(dialog.getByText("Dana: Check pricing")).toBeInTheDocument();
+    expect(dialog.getByText("Other · Dana")).toBeInTheDocument();
     fireEvent.click(dialog.getByRole("button", { name: "Include" }));
     expect(dialog.queryByRole("button", { name: /Others' Actions/ })).not.toBeInTheDocument();
     expect(dialog.getByRole("combobox", { name: "Kind of Item 4" })).toHaveValue("action");
