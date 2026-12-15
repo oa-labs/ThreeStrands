@@ -1746,6 +1746,16 @@ impl GoogleZone {
         }
     }
 
+    /// An exact moment as wall-clock time in this zone. The app sends times
+    /// in UTC, so the date and time of day must be read here, not from the
+    /// offset the time happened to be written with.
+    fn local(&self, moment: chrono::DateTime<chrono::FixedOffset>) -> chrono::NaiveDateTime {
+        match self {
+            Self::Named(zone) => moment.with_timezone(zone).naive_local(),
+            Self::Offset(offset) => moment.with_timezone(offset).naive_local(),
+        }
+    }
+
     /// An exact moment rendered in this zone.
     fn render(&self, timestamp: i64) -> Result<String, String> {
         use chrono::TimeZone as _;
@@ -1839,9 +1849,14 @@ fn series_update_patch(
                 .ok_or_else(missing)?,
         )
         .map_err(|_| missing())?;
-        let shift = (request_start.date_naive() - original_start.date_naive()).num_days();
-        let new_naive = (master_start_value.date_naive() + chrono::TimeDelta::days(shift))
-            .and_time(request_start.naive_local().time());
+        // Read every moment as wall-clock time in the master's zone: the
+        // request arrives in UTC and Google may write the original start
+        // with another offset.
+        let requested = start_zone.local(request_start);
+        let shift = (requested.date() - start_zone.local(original_start).date()).num_days();
+        let new_naive = (start_zone.local(master_start_value).date()
+            + chrono::TimeDelta::days(shift))
+        .and_time(requested.time());
         let new_start = start_zone.datetime(new_naive)?;
         let duration = request_end.timestamp() - request_start.timestamp();
         let mut start_patch = serde_json::json!({
@@ -3719,6 +3734,34 @@ mod tests {
     }
 
     #[test]
+    fn series_patch_reads_a_utc_request_as_wall_clock_time_in_the_series_zone() {
+        // The edit dialog sends UTC. 10:00 in Denver in July is 16:00Z, and
+        // 17:30 in Denver is 23:30Z, still the same Denver day though the
+        // instance's date in UTC differs at the evening end.
+        let mut request = series_request();
+        request.start = "2026-07-08T16:00:00.000Z".into();
+        request.end = "2026-07-08T17:00:00.000Z".into();
+        let patch = series_update_patch(&request, &denver_instance(), &denver_master()).unwrap();
+        assert_eq!(
+            patch["start"],
+            serde_json::json!({"dateTime": "2026-01-07T10:00:00-07:00", "date": null, "timeZone": "America/Denver"})
+        );
+        assert_eq!(
+            patch["end"],
+            serde_json::json!({"dateTime": "2026-01-07T11:00:00-07:00", "date": null, "timeZone": "America/Denver"})
+        );
+
+        let mut evening = series_request();
+        evening.start = "2026-07-06T23:30:00Z".into();
+        evening.end = "2026-07-07T00:30:00Z".into();
+        let patch = series_update_patch(&evening, &denver_instance(), &denver_master()).unwrap();
+        assert_eq!(
+            patch["start"],
+            serde_json::json!({"dateTime": "2026-01-05T17:30:00-07:00", "date": null, "timeZone": "America/Denver"})
+        );
+    }
+
+    #[test]
     fn series_patch_applies_wall_clock_date_time_and_duration_to_the_master() {
         // The January master is on standard time (-07:00), the July instance
         // on daylight time (-06:00); moving it two days later and an hour
@@ -3755,7 +3798,12 @@ mod tests {
             "start": {"dateTime": "2026-01-05T09:30:00-07:00"},
             "end": {"dateTime": "2026-01-05T10:00:00-07:00"}
         });
-        let patch = series_update_patch(&series_request(), &denver_instance(), &master).unwrap();
+        // With no named zone there is no daylight saving to follow: the UTC
+        // request is read at the master's fixed offset (17:00Z is 10:00 at -07:00).
+        let mut request = series_request();
+        request.start = "2026-07-06T17:00:00Z".into();
+        request.end = "2026-07-06T18:00:00Z".into();
+        let patch = series_update_patch(&request, &denver_instance(), &master).unwrap();
         assert_eq!(
             patch["start"],
             serde_json::json!({"dateTime": "2026-01-05T10:00:00-07:00", "date": null})
