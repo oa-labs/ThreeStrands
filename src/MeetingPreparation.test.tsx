@@ -412,7 +412,7 @@ describe("meeting readiness", () => {
   it("describes readiness as facts, not a score", () => {
     expect(readinessSummary(readiness())).toMatch(/^Has notes · 2 earlier meetings with notes · 1 open commitment · Last mail /);
     expect(readinessSummary(readiness({ hasOccurrenceNote: false, priorOccurrencesWithNotes: 0, openCommitments: 0, scopeRequired: true }))).toBe("No notes yet · Choose mail accounts");
-    expect(readinessSummary(readiness({ hasOccurrenceNote: false, priorOccurrencesWithNotes: 0, openCommitments: 0, scopeRequired: true }), true)).toBe("No notes yet · Connect a mail account to see related conversations");
+    expect(readinessSummary(readiness({ hasOccurrenceNote: false, priorOccurrencesWithNotes: 0, openCommitments: 0, scopeRequired: true }), true)).toBe("No notes yet");
     expect(readinessSummary(readiness({ error: "x" }))).toBe("Couldn't check this meeting");
   });
 

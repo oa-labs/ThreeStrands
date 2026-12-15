@@ -40,7 +40,8 @@ export function meetingsToPrepare(events: readonly ScheduleEvent[], now: Date): 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** One line describing what is ready, as facts rather than a score. With no
- * mail account to look in, the mail part asks for one instead of a choice. */
+ * mail account there is no mail to describe, so the mail part is left out;
+ * the preparation view asks for an account instead. */
 export function readinessSummary(readiness: MeetingReadiness | undefined, noMailAccounts = false): string {
   if (!readiness) return "Checking…";
   if (readiness.error) return "Couldn't check this meeting";
@@ -48,8 +49,8 @@ export function readinessSummary(readiness: MeetingReadiness | undefined, noMail
   if (readiness.priorOccurrencesWithNotes) parts.push(`${count(readiness.priorOccurrencesWithNotes, "earlier meeting")} with notes`);
   if (readiness.openCommitments) parts.push(count(readiness.openCommitments, "open commitment"));
   if (readiness.candidateCommitments) parts.push(`${count(readiness.candidateCommitments, "possibly related task")}`);
-  if (noMailAccounts) parts.push("Connect a mail account to see related conversations");
-  else if (readiness.scopeRequired) parts.push("Choose mail accounts");
+  if (noMailAccounts) return parts.join(" · ");
+  if (readiness.scopeRequired) parts.push("Choose mail accounts");
   else if (readiness.latestCorrespondenceAt) parts.push(`Last mail ${new Date(readiness.latestCorrespondenceAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`);
   return parts.join(" · ");
 }
