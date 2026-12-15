@@ -261,6 +261,7 @@ export function EditCalendarEventDialog({
   const [zoneChanged, setZoneChanged] = useState(false);
   const zoneHintId = useId();
   const allDayHintId = useId();
+  const scopeName = useId();
   const guestsId = useId();
   const [scope, setScope] = useState<EventChangeScope>("instance");
   const zones = useMemo(() => timeZoneChoices(timeZone), [timeZone]);
@@ -411,8 +412,8 @@ export function EditCalendarEventDialog({
           {event.seriesId ? <fieldset className="calendar-event-scope-fieldset">
             <legend>Apply Changes To</legend>
             <div className="calendar-event-scope-options">
-              <label><input type="radio" name="event-change-scope" checked={scope === "instance"} onChange={() => setScope("instance")} />This Event</label>
-              <label><input type="radio" name="event-change-scope" checked={scope === "series"} onChange={() => setScope("series")} />All Events</label>
+              <label><input type="radio" name={scopeName} checked={scope === "instance"} onChange={() => setScope("instance")} />This Event</label>
+              <label><input type="radio" name={scopeName} checked={scope === "series"} onChange={() => setScope("series")} />All Events</label>
             </div>
             <p className="calendar-event-scope">{scope === "series" ? "Changes apply to every event in the series. Events you changed one at a time keep those changes." : "Other events in the series stay unchanged."}</p>
           </fieldset> : null}
