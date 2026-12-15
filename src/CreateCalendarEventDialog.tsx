@@ -252,6 +252,7 @@ export function EditCalendarEventDialog({
 }) {
   const initialDescription = useMemo(() => event.description ? calendarDescriptionText(event.description) : "", [event.description]);
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const [zoneChanged, setZoneChanged] = useState(false);
   const zoneHintId = useId();
   const guestsId = useId();
   const zones = useMemo(() => timeZoneChoices(timeZone), [timeZone]);
@@ -413,6 +414,7 @@ export function EditCalendarEventDialog({
           {!allDay ? <div className="calendar-event-zone-row">
             <label>Time zone<select aria-describedby={zoneHintId} value={timeZone} onChange={(change) => {
               const zone = change.target.value;
+              setZoneChanged(true);
               setTimeZone(zone);
               setRange((previous) => ({ ...previous,
                 startValue: Number.isFinite(previous.startTime) ? eventDateTimeInZone(previous.startTime, zone) : previous.startValue,
@@ -423,7 +425,7 @@ export function EditCalendarEventDialog({
               <optgroup label="All time zones">{zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
             </select></label>
           </div> : null}
-          {!allDay ? <p id={zoneHintId} className="modal-form-context">Changing the time zone converts these times without moving the event.</p> : null}
+          {!allDay ? <p id={zoneHintId} className={zoneChanged ? "modal-form-context" : "sr-only"}>Changing the time zone converts these times without moving the event.</p> : null}
           {findingTime && !allDay && event.calendarId ? <MeetingAvailabilityPicker
             eventId={event.id} accountId={event.accountId} calendarId={event.calendarId} attendees={invitees}
             originalStart={event.start} originalEnd={event.end} start={range.startTime} end={range.endTime}

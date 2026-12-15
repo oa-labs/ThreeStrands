@@ -78,11 +78,35 @@ export const COMMON_TIME_ZONES = [
 ];
 
 /**
+ * Minutes east of UTC in an offset-only name such as "GMT-03:00", "GMT+5:30",
+ * or a bare "GMT", however the engine spells it, or null for a named zone.
+ */
+function offsetMinutes(name: string): number | null {
+  const normalized = name.trim().replaceAll("−", "-").replaceAll(/\s+/g, "");
+  if (/^(GMT|UTC)$/i.test(normalized)) return 0;
+  const match = /^(?:GMT|UTC|)([+-])(\d{1,2})(?::(\d{2}))?$/i.exec(normalized);
+  if (!match) return null;
+  const minutes = Number(match[2]) * 60 + Number(match[3] ?? 0);
+  return match[1] === "-" ? -minutes : minutes;
+}
+
+/** A short offset such as "GMT+0" or "GMT+5:30", with no leading zero hour. */
+function shortOffsetLabel(minutes: number): string {
+  const sign = minutes < 0 ? "-" : "+";
+  const absolute = Math.abs(minutes);
+  const rest = absolute % 60;
+  return `GMT${sign}${Math.trunc(absolute / 60)}${rest ? `:${String(rest).padStart(2, "0")}` : ""}`;
+}
+
+/**
  * A name people recognize, such as "Eastern Time (ET)", instead of the IANA
  * identifier. The generic name stays right across daylight saving changes.
+ * When an engine's generic name is only an offset, such as "GMT+00:00", the
+ * label names the place instead: "Reykjavik (GMT+0)".
  */
 export function friendlyZoneName(timeZone: string, at = new Date()): string {
-  const part = (style: "longGeneric" | "shortGeneric") => {
+  if (timeZone === "UTC" || timeZone === "Etc/UTC") return "Coordinated Universal Time (UTC)";
+  const part = (style: "longGeneric" | "shortGeneric" | "shortOffset" | "longOffset") => {
     try {
       return new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: style }).formatToParts(at)
         .find((item) => item.type === "timeZoneName")?.value ?? null;
@@ -90,6 +114,16 @@ export function friendlyZoneName(timeZone: string, at = new Date()): string {
   };
   const long = part("longGeneric");
   if (!long) return timeZone;
+  const longOffset = offsetMinutes(long);
+  if (longOffset !== null) {
+    const offset = offsetMinutes(part("shortOffset") ?? "")
+      ?? offsetMinutes(part("longOffset") ?? "")
+      ?? longOffset;
+    const label = shortOffsetLabel(offset);
+    const city = timeZoneCity(timeZone);
+    // Etc/GMT+5-style identifiers name an offset, not a place to show.
+    return offsetMinutes(city) !== null ? label : `${city} (${label})`;
+  }
   const short = part("shortGeneric");
   // Offsets such as "GMT+1" add nothing a reader recognizes.
   return short && short !== long && !/^(GMT|UTC)[+-]/.test(short) ? `${long} (${short})` : long;
@@ -110,8 +144,13 @@ export function timeZoneChoices(current: string): { common: { value: string; lab
   const all = [...new Set([...supported, current])].filter((zone) => !common.includes(zone));
   return {
     common: common.map((value) => ({ value, label: friendlyZoneName(value) })),
-    all: all.map((value) => ({ value, label: `${timeZoneCity(value)} — ${friendlyZoneName(value)}` }))
-      .sort((left, right) => left.label.localeCompare(right.label)),
+    all: all.map((value) => {
+      const city = timeZoneCity(value);
+      const friendly = friendlyZoneName(value);
+      // A place-named label such as "Reykjavik (GMT+0)" already names the city.
+      const label = friendly === city || friendly.startsWith(`${city} (`) ? friendly : `${city} — ${friendly}`;
+      return { value, label };
+    }).sort((left, right) => left.label.localeCompare(right.label)),
   };
 }
 

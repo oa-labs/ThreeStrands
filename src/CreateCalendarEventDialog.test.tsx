@@ -153,6 +153,19 @@ describe("EditCalendarEventDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("keeps the time zone hint as the description but hidden until the zone changes", () => {
+    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const zone = screen.getByRole("combobox", { name: "Time zone" });
+    const hint = screen.getByText("Changing the time zone converts these times without moving the event.");
+    expect(hint).toHaveClass("sr-only");
+    expect(zone).toHaveAccessibleDescription("Changing the time zone converts these times without moving the event.");
+    const nextZone = (zone as HTMLSelectElement).value === "America/Chicago" ? "America/New_York" : "America/Chicago";
+    fireEvent.change(zone, { target: { value: nextZone } });
+    expect(hint).not.toHaveClass("sr-only");
+    expect(hint).toHaveClass("modal-form-context");
+    expect(zone).toHaveAccessibleDescription("Changing the time zone converts these times without moving the event.");
+  });
+
   it("shows no time zone for all-day events and preserves inclusive dates", () => {
     render(<EditCalendarEventDialog event={{ ...event, allDay: true, start: "2026-11-12", end: "2026-11-14" }} onClose={vi.fn()} onSaved={vi.fn()} />);
     expect(screen.queryByRole("combobox", { name: "Time zone" })).not.toBeInTheDocument();

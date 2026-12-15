@@ -6,6 +6,21 @@ function timedEvent(id: string, start: string, end: string): ScheduleEvent {
   return { id, accountId: "a@example.com", title: id, start, end, allDay: false };
 }
 
+/** Runs `run` with a formatter that reports the given name for each `timeZoneName` style. */
+function withZoneNames(names: Partial<Record<string, string>>, run: () => void): void {
+  const original = Intl.DateTimeFormat;
+  class FakeDateTimeFormat {
+    readonly options?: Intl.DateTimeFormatOptions;
+    constructor(...args: [string?, Intl.DateTimeFormatOptions?]) { this.options = args[1]; }
+    formatToParts() {
+      const value = this.options?.timeZoneName ? names[this.options.timeZoneName] : undefined;
+      return value === undefined ? [] : [{ type: "timeZoneName", value }];
+    }
+  }
+  Intl.DateTimeFormat = FakeDateTimeFormat as unknown as typeof Intl.DateTimeFormat;
+  try { run(); } finally { Intl.DateTimeFormat = original; }
+}
+
 describe("formatUpcomingDate", () => {
   // Wednesday, 2026-10-14, mid-morning.
   const now = new Date(2026, 9, 14, 10, 0);
@@ -221,6 +236,58 @@ describe("timezone names", () => {
     }
     expect(friendlyZoneName("Europe/Paris")).not.toMatch(/GMT[+-]/);
     expect(friendlyZoneName("Not/AZone")).toBe("Not/AZone");
+  });
+
+  it("names UTC in full, whatever the engine calls it", () => {
+    withZoneNames({ longGeneric: "GMT", shortGeneric: "GMT", shortOffset: "GMT" }, () => {
+      expect(friendlyZoneName("UTC")).toBe("Coordinated Universal Time (UTC)");
+      expect(friendlyZoneName("Etc/UTC")).toBe("Coordinated Universal Time (UTC)");
+    });
+    expect(friendlyZoneName("UTC")).toBe("Coordinated Universal Time (UTC)");
+    expect(friendlyZoneName("Etc/UTC")).toBe("Coordinated Universal Time (UTC)");
+  });
+
+  it("labels offset-only generic names with the city and a short offset, however spelled", () => {
+    // V8 and WebKit spell the same offset-only generic name differently.
+    for (const [longGeneric, shortOffset] of [
+      ["GMT+00:00", "GMT"],
+      ["GMT", "GMT+00:00"],
+      ["GMT+0", "GMT+0"],
+    ] as const) {
+      withZoneNames({ longGeneric, shortGeneric: longGeneric, shortOffset, longOffset: longGeneric }, () => {
+        expect(friendlyZoneName("Atlantic/Reykjavik")).toBe("Reykjavik (GMT+0)");
+      });
+    }
+    withZoneNames({ longGeneric: "GMT-03:00", shortGeneric: "GMT-3", shortOffset: "GMT-03:00", longOffset: "GMT-03:00" }, () => {
+      expect(friendlyZoneName("America/Santiago")).toBe("Santiago (GMT-3)");
+    });
+    withZoneNames({ longGeneric: "GMT+05:30", shortGeneric: "GMT+5:30", shortOffset: "GMT+05:30", longOffset: "GMT+05:30" }, () => {
+      expect(friendlyZoneName("Asia/Kolkata")).toBe("Kolkata (GMT+5:30)");
+    });
+  });
+
+  it("keeps recognizable names unchanged and drops offset abbreviations", () => {
+    withZoneNames({ longGeneric: "Eastern Time", shortGeneric: "ET", shortOffset: "GMT-4" }, () => {
+      expect(friendlyZoneName("America/New_York")).toBe("Eastern Time (ET)");
+    });
+    withZoneNames({ longGeneric: "Eastern Time", shortGeneric: "GMT-4", shortOffset: "GMT-4" }, () => {
+      expect(friendlyZoneName("America/New_York")).toBe("Eastern Time");
+    });
+  });
+
+  it("never shows a bare offset for a real zone an engine may name only by its offset", () => {
+    const at = new Date("2026-07-01T12:00:00Z");
+    const reykjavik = friendlyZoneName("Atlantic/Reykjavik", at);
+    expect(reykjavik).not.toMatch(/^(GMT|UTC)([+-]\d{1,2}(:\d{2})?)?$/i);
+    expect(reykjavik).toMatch(/Reykjavik|Greenwich/);
+    expect(friendlyZoneName("Etc/GMT+5", at)).toBe("GMT-5");
+  });
+
+  it("does not repeat the city in choices whose label already names it", () => {
+    withZoneNames({ longGeneric: "GMT+00:00", shortGeneric: "GMT", shortOffset: "GMT", longOffset: "GMT+00:00" }, () => {
+      const { all } = timeZoneChoices("Atlantic/Reykjavik");
+      expect(all.find((choice) => choice.value === "Atlantic/Reykjavik")?.label).toBe("Reykjavik (GMT+0)");
+    });
   });
 
   afterEach(() => { vi.useRealTimers(); });
