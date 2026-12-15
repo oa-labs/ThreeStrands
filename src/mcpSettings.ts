@@ -196,7 +196,7 @@ export async function mcpTestConnection(): Promise<McpTestConnection> {
   return { enabled: false, activeSessions: 0, lastSeenClient: null };
 }
 
-/** Computes what to persist for account visibility. `None` clears the stored selection. */
+/** Computes what to persist for account visibility over the full task-owner list (mail plus connected calendar accounts). Checking every owner stores `null` ("all visible"); `None` clears the stored selection. */
 export function visibleAccountsForSave(
   checked: Set<string>,
   allAccountIds: string[],

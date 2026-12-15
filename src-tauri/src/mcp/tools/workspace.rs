@@ -416,8 +416,10 @@ fn tasks_enabled(context: &ToolContext) -> Result<(), super::ToolReturn> {
 const TASK_STATUSES: &[&str] = &["open", "in_progress", "completed", "cancelled"];
 
 /// Resolves the account a task write belongs to: an explicit account must
-/// be visible; with none given the call is only unambiguous when one
-/// account is visible.
+/// be a visible task owner (mail or connected calendar); with none given
+/// the call is only unambiguous when one owner is visible. A written
+/// owner resolves to its canonical spelling so exact-match checks such
+/// as the goal link keep working.
 async fn task_account(
     context: &ToolContext,
     requested: Option<String>,
@@ -425,20 +427,20 @@ async fn task_account(
     match requested {
         Some(account) => {
             check_id("accountId", &account)?;
-            if context.is_account_visible(&account).await {
-                Ok(account)
-            } else {
-                Err(fail(
+            let visible = context.visible_task_owner_ids().await;
+            match crate::mcp::host::canonical_task_owner(&visible, &account) {
+                Some(owner) => Ok(owner.to_string()),
+                None => Err(fail(
                     "account not visible",
                     McpActivityOutcome::Refused,
                     Some(&account),
                     None,
                     None,
-                ))
+                )),
             }
         }
         None => {
-            let visible = context.visible_account_ids().await;
+            let visible = context.visible_task_owner_ids().await;
             match visible.len() {
                 1 => Ok(visible[0].clone()),
                 0 => Err(fail(
@@ -498,23 +500,31 @@ async fn set_status_row(
 }
 
 /// The visible tasks in the pool, optionally narrowed to one account or
-/// status. A task whose account is hidden reads as not found.
+/// status. Owners are the visible task owners (mail plus connected
+/// calendar), matched without regard to case, so the account filter is
+/// applied in memory rather than by the exact-match list query. A task
+/// whose account is hidden reads as not found.
 async fn visible_tasks(
     context: &ToolContext,
     account: Option<String>,
     status: Option<String>,
 ) -> Result<Vec<crate::models::ThreadTask>, super::ToolReturn> {
-    let visible = context.visible_account_ids().await;
+    let visible = context.visible_task_owner_ids().await;
     let database = context.database.clone();
     let status = status.clone();
-    let tasks = crate::run_database_task(move || {
-        database.list_tasks(account.as_deref(), status.as_deref())
-    })
-    .await
-    .map_err(db_fail)?;
+    let tasks = crate::run_database_task(move || database.list_tasks(None, status.as_deref()))
+        .await
+        .map_err(db_fail)?;
     Ok(tasks
         .into_iter()
-        .filter(|task| visible.contains(&task.account_id))
+        .filter(|task| {
+            visible
+                .iter()
+                .any(|owner| owner.eq_ignore_ascii_case(&task.account_id))
+                && account
+                    .as_ref()
+                    .is_none_or(|want| want.eq_ignore_ascii_case(&task.account_id))
+        })
         .collect())
 }
 
@@ -638,7 +648,7 @@ async fn list_tasks(context: &ToolContext, arguments: Option<JsonObject>) -> sup
     // An explicit hidden account is refused before any task is read.
     let account = match &input.account_id {
         Some(account) => {
-            if !context.is_account_visible(account).await {
+            if !context.is_task_owner_visible(account).await {
                 return fail(
                     "account not visible",
                     McpActivityOutcome::Refused,
@@ -907,9 +917,22 @@ async fn get_today(context: &ToolContext, arguments: Option<JsonObject>) -> supe
         Ok(input) => input,
         Err(ret) => return ret,
     };
+    // A calendar-only task owner has no mail scope: its mail and
+    // promise sections are empty, but its due tasks still answer. Any
+    // other refusal (hidden or malformed account) stands.
     let scoped = match scoped_accounts(context, input.account_id.clone()).await {
         Ok(scoped) => scoped,
-        Err(ret) => return ret,
+        Err(refusal) => {
+            let calendar_only_owner = match &input.account_id {
+                Some(account) => context.is_task_owner_visible(account).await,
+                None => false,
+            };
+            if calendar_only_owner {
+                Vec::new()
+            } else {
+                return refusal;
+            }
+        }
     };
     let database = context.database.clone();
     let accounts = scoped.clone();

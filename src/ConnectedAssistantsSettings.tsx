@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Copy, Check } from "lucide-react";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
-import type { Account } from "./domain";
+import type { Account, CalendarAccount } from "./domain";
+import { taskOwnerAccounts } from "./taskAccounts";
 import {
   ACCESS_LEVELS,
   accessLevelLabel,
@@ -97,7 +98,13 @@ function setupSnippets(executablePath: string) {
   ];
 }
 
-export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] }) {
+export function ConnectedAssistantsSettings({
+  accounts,
+  calendarAccounts = [],
+}: {
+  accounts: Account[];
+  calendarAccounts?: CalendarAccount[];
+}) {
   const [settings, setSettings] = useState<McpSettings | null>(null);
   const [clients, setClients] = useState<McpClient[]>([]);
   const [activity, setActivity] = useState<McpActivityRow[]>([]);
@@ -125,13 +132,20 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
       setSettings(s);
       if (c !== null) setClients(c);
       if (a !== null) setActivity(a);
-      // Derive checked set from stored visibility. None means all visible,
-      // so every account is checked.
-      const allIds = accounts.map((a) => a.email);
+      // Derive checked set from stored visibility over the full
+      // task-owner list (mail plus connected calendar). None means all
+      // visible, so every owner is checked.
+      const allIds = taskOwnerAccounts(
+        accounts,
+        calendarAccounts.filter((a) => a.status === "connected"),
+      );
       if (s.visibleAccounts === null) {
         setAccountChecked(new Set(allIds));
       } else {
-        setAccountChecked(new Set(allIds.filter((id) => s.visibleAccounts?.includes(id))));
+        const visibleLower = new Set(s.visibleAccounts.map((id) => id.toLowerCase()));
+        setAccountChecked(
+          new Set(allIds.filter((id) => visibleLower.has(id.toLowerCase()))),
+        );
       }
     } catch (reason) {
       setLoadError(errorMessage(reason));
@@ -142,7 +156,7 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
     } catch {
       // Setup info is best-effort; the pane still works without it.
     }
-  }, [accounts]);
+  }, [accounts, calendarAccounts]);
 
   useEffect(() => {
     void refresh();
@@ -151,16 +165,24 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
   // Keep checked in sync when accounts change.
   useEffect(() => {
     if (settings === null) return;
-    const allIds = accounts.map((a) => a.email);
+    const allIds = taskOwnerAccounts(
+      accounts,
+      calendarAccounts.filter((a) => a.status === "connected"),
+    );
     // If accounts arrived after settings, recompute.
     if (accountChecked.size === 0 && allIds.length > 0) {
       if (settings.visibleAccounts === null) {
         setAccountChecked(new Set(allIds));
       } else {
-        setAccountChecked(new Set(allIds.filter((id) => settings.visibleAccounts?.includes(id))));
+        const visibleLower = new Set(
+          settings.visibleAccounts.map((id) => id.toLowerCase()),
+        );
+        setAccountChecked(
+          new Set(allIds.filter((id) => visibleLower.has(id.toLowerCase()))),
+        );
       }
     }
-  }, [accounts, settings, accountChecked.size]);
+  }, [accounts, calendarAccounts, settings, accountChecked.size]);
 
   const saveSettings = async (next: McpSettings) => {
     setActionError(null);
@@ -194,7 +216,10 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
     if (checked) nextChecked.add(accountId);
     else nextChecked.delete(accountId);
     setAccountChecked(nextChecked);
-    const allIds = accounts.map((a) => a.email);
+    const allIds = taskOwnerAccounts(
+      accounts,
+      calendarAccounts.filter((a) => a.status === "connected"),
+    );
     const visible = visibleAccountsForSave(nextChecked, allIds);
     setActionError(null);
     try {
@@ -293,7 +318,11 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
   const enabled = settings?.enabled ?? false;
   const accessLevel = settings?.accessLevel ?? "read_organize";
   const snippets = setupInfo ? setupSnippets(setupInfo.executablePath) : [];
-  const allAccountIds = accounts.map((a) => a.email);
+  const taskOwners = taskOwnerAccounts(
+    accounts,
+    calendarAccounts.filter((a) => a.status === "connected"),
+  );
+  const mailOwnerLower = new Set(accounts.map((a) => a.email.toLowerCase()));
 
   return (
     <section className="settings-section" aria-label="Connected Assistants">
@@ -351,29 +380,34 @@ export function ConnectedAssistantsSettings({ accounts }: { accounts: Account[] 
         Current level: {accessLevelLabel(accessLevel)}
       </p>
 
-      <h3>Mail Accounts</h3>
+      <h3>Accounts</h3>
       <p className="settings-hint" id="mcp-accounts-hint">
-        Which mail accounts assistants can see. Checking every account stores “all visible” so new accounts start visible. Unchecking any account hides the rest, including new ones.
+        Which accounts assistants can see. Mail accounts give mail and task access; a calendar account listed as tasks only gives access only to tasks owned by that calendar account. Checking every account stores “all visible” so new accounts start visible. Unchecking any account hides the rest, including new ones.
       </p>
       <div aria-describedby="mcp-accounts-hint">
-        {accounts.length === 0 ? (
-          <p className="settings-hint">No mail accounts are connected.</p>
+        {taskOwners.length === 0 ? (
+          <p className="settings-hint">No accounts are connected.</p>
         ) : (
-          allAccountIds.map((id) => {
+          taskOwners.map((id) => {
             const account = accounts.find((a) => a.email === id);
+            const calendarOnly = !mailOwnerLower.has(id.toLowerCase());
             const label = account?.nickname?.trim() || account?.displayName?.trim() || id;
             const checked = accountChecked.has(id);
             return (
               <label key={id} className="settings-checkbox">
                 <input
                   type="checkbox"
-                  aria-label={`${label} (${id})`}
+                  aria-label={calendarOnly ? `${id} (tasks only)` : `${label} (${id})`}
                   aria-describedby="mcp-accounts-hint"
                   checked={checked}
                   disabled={!enabled || busy !== null}
                   onChange={(event) => void toggleAccount(id, event.target.checked)}
                 />
-                <span>{label} <span className="settings-hint">({id})</span></span>
+                {calendarOnly ? (
+                  <span>{id} <span className="settings-hint">(tasks only)</span></span>
+                ) : (
+                  <span>{label} <span className="settings-hint">({id})</span></span>
+                )}
               </label>
             );
           })

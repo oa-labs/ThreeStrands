@@ -487,7 +487,7 @@ export function Settings({
             />
           ) : null}
           {section === "aiActivity" ? <AiActivitySettings /> : null}
-          {section === "connectedAssistants" ? <ConnectedAssistantsSettings accounts={mailAccounts.accounts} /> : null}
+          {section === "connectedAssistants" ? <ConnectedAssistantsSettings accounts={mailAccounts.accounts} calendarAccounts={calendarAccounts.accounts} /> : null}
           {section === "privacy" ? (
             <PrivacySettings
               loadRemoteImages={preferences.loadRemoteImages}
