@@ -50,7 +50,7 @@ function olderExport(): ExportablePreferences {
 }
 
 function result(preferences: ExportablePreferences): SettingsImportResult {
-  return { preferences, accountCount: 0, splitInboxCount: 0, contactCount: 0, contactGroupCount: 0, senderRuleCount: 0 };
+  return { preferences, accountCount: 0, splitInboxCount: 0, contactCount: 0, contactGroupCount: 0, senderRuleCount: 0, calendarAccountCount: 0 };
 }
 
 beforeEach(() => {

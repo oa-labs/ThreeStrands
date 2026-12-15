@@ -402,6 +402,7 @@ describe("settings transfer commands", () => {
       contactCount: 3,
       contactGroupCount: 1,
       senderRuleCount: 0,
+      calendarAccountCount: 2,
     };
     vi.mocked(invoke).mockResolvedValueOnce(result);
 
