@@ -2,14 +2,11 @@ import { formatDiagnosticDateTime } from "./dateFormatting";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   replicatedSyncAddFolder,
-  replicatedSyncAddIpfsRpc,
   replicatedSyncAddS3,
-  replicatedSyncProbeIpfsRpc,
   replicatedSyncProbeS3,
   replicatedSyncRemoveTransport,
   replicatedSyncUpdateConnector,
   type ConnectorKind,
-  type IpfsRpcProbeReport,
   type ReplicatedSyncTransportStatus,
   type S3ConnectionTest,
   type S3ConnectorConfig,
@@ -18,7 +15,6 @@ import {
 import { describeTransportHealth, Disclosure, formatStorageEstimate, InlineStatus, type Operation } from "./syncSettingsParts";
 import { InlineConfirm } from "./InlineConfirm";
 
-const FILEBASE_RPC_URL = "https://rpc.filebase.io";
 /** Mirrors `MAX_CONNECTOR_LABEL_CHARS` in `sync_connectors.rs`, which enforces it. */
 export const MAX_CONNECTOR_LABEL_CHARS = 60;
 
@@ -26,7 +22,6 @@ export function connectorKindLabel(kind: ConnectorKind | string): string {
   switch (kind) {
     case "folder": return "Shared folder";
     case "s3": return "S3 storage";
-    case "ipfs_rpc": return "IPFS";
     default: return kind;
   }
 }
@@ -347,70 +342,12 @@ function S3ConnectorForm({ operation, refresh, onAdded }: { operation: Operation
   );
 }
 
-function IpfsConnectorForm({ operation, refresh, onAdded }: { operation: Operation; refresh(): Promise<void>; onAdded(): void }) {
-  const { busy, setError, runFor } = operation;
-  const [baseUrl, setBaseUrl] = useState("");
-  const [token, setToken] = useState("");
-  const [probe, setProbe] = useState<IpfsRpcProbeReport | null>(null);
-
-  const test = () => {
-    setProbe(null);
-    runFor("ipfs", async () => {
-      const report = await replicatedSyncProbeIpfsRpc(baseUrl, token.trim() ? token : null);
-      setProbe(report);
-      if (!report.versionOk) setError("Could not reach an IPFS RPC endpoint at that URL.", "ipfs");
-    });
-  };
-  const add = () => runFor("ipfs", async () => {
-    const status = await replicatedSyncAddIpfsRpc(baseUrl, token.trim() ? token : null);
-    if (!status) {
-      setError("Could not add that endpoint.", "ipfs");
-      return;
-    }
-    setBaseUrl("");
-    setToken("");
-    setProbe(null);
-    await refresh();
-    onAdded();
-  });
-
-  return (
-    <>
-      <p className="settings-hint">
-        Point at a Kubo-compatible RPC endpoint or a dedicated Filebase bucket. For Filebase, create one bucket for this
-        sync group, generate its bucket-specific RPC token, and enter that same token on every device in the group. The
-        token is stored only in this device&apos;s OS keychain, never in a settings export.
-      </p>
-      <label className="settings-field">
-        <span>RPC Base URL</span>
-        <input type="text" placeholder="https://ipfs.example.com:5001" value={baseUrl} disabled={busy} onChange={(event) => { setBaseUrl(event.target.value); setProbe(null); }} />
-      </label>
-      <label className="settings-field">
-        <span>Access Token (Optional)</span>
-        <input type="password" value={token} disabled={busy} onChange={(event) => { setToken(event.target.value); setProbe(null); }} />
-      </label>
-      <div className="settings-row">
-        <button type="button" className="btn" disabled={busy} onClick={() => { setBaseUrl(FILEBASE_RPC_URL); setProbe(null); }}>
-          Fill in Filebase URL
-        </button>
-        <button type="button" className="btn" disabled={busy || !baseUrl} onClick={test}>Test Connection</button>
-      </div>
-      {probe?.versionOk ? (
-        <p className="settings-hint">{`Reachable · ${probe.headDiscoveryAvailable ? "supports sync discovery through bucket pins" : "bucket pins unavailable"}`}</p>
-      ) : null}
-      <button type="button" className="btn btn-primary" disabled={busy || !baseUrl} onClick={add}>Add IPFS RPC endpoint</button>
-      <InlineStatus operation={operation} for="ipfs" />
-    </>
-  );
-}
-
 const CONNECTOR_CHOICES: readonly { kind: ConnectorKind; pitch: string; tradeoff: string }[] = [
   { kind: "folder", pitch: "A folder your devices already sync (Dropbox, iCloud Drive, Syncthing…)", tradeoff: "Needs a folder-sync app on every device" },
   { kind: "s3", pitch: "A bucket you own on AWS, Cloudflare R2, Backblaze B2, MinIO…", tradeoff: "Needs an access key that can read and write one bucket" },
-  { kind: "ipfs_rpc", pitch: "A Kubo-compatible RPC endpoint or a dedicated Filebase bucket", tradeoff: "Advanced" },
 ];
 
-/** The three connector kinds, then the chosen kind's form. */
+/** The two connector kinds, then the chosen kind's form. */
 export function ConnectorPicker({ operation, refresh, onDone }: { operation: Operation; refresh(): Promise<void>; onDone?(): void }) {
   const [kind, setKind] = useState<ConnectorKind | null>(null);
   const finish = () => {
@@ -433,7 +370,6 @@ export function ConnectorPicker({ operation, refresh, onDone }: { operation: Ope
   const forms: Record<ConnectorKind, ReactNode> = {
     folder: <FolderConnectorForm operation={operation} refresh={refresh} onAdded={finish} />,
     s3: <S3ConnectorForm operation={operation} refresh={refresh} onAdded={finish} />,
-    ipfs_rpc: <IpfsConnectorForm operation={operation} refresh={refresh} onAdded={finish} />,
   };
   return (
     <div className="sync-connector-form" role="group" aria-label={`Add ${connectorKindLabel(kind)}`}>
@@ -460,23 +396,15 @@ function ReplaceCredentials({
   const { busy, runFor } = operation;
   const key = `transport:${transport.instanceId}`;
   const [s3, setS3] = useState<S3CredentialDraft>(EMPTY_S3_CREDENTIALS);
-  const [token, setToken] = useState("");
-  const ready = transport.kind === "s3" ? s3CredentialsComplete(s3) : token.trim() !== "";
+  const ready = s3CredentialsComplete(s3);
 
   const save = () => runFor(key, async () => {
-    if (transport.kind === "s3") {
-      if (!transport.s3Config) throw new Error("This connector’s settings aren’t available. Disconnect it and add it again.");
-      const credentials = s3CredentialsFromDraft(s3);
-      const test = await replicatedSyncProbeS3(transport.s3Config, credentials);
-      if (!s3TestPassed(test)) throw new Error(test.error ?? "Those credentials didn’t pass the connection test.");
-      await replicatedSyncUpdateConnector(transport.instanceId, { credentials: { kind: "s3", ...credentials } });
-    } else {
-      const report = await replicatedSyncProbeIpfsRpc(transport.location, token);
-      if (!report.versionOk) throw new Error("That token didn’t pass the connection test.");
-      await replicatedSyncUpdateConnector(transport.instanceId, { credentials: { kind: "ipfs_rpc", token } });
-    }
+    if (!transport.s3Config) throw new Error("This connector’s settings aren’t available. Disconnect it and add it again.");
+    const credentials = s3CredentialsFromDraft(s3);
+    const test = await replicatedSyncProbeS3(transport.s3Config, credentials);
+    if (!s3TestPassed(test)) throw new Error(test.error ?? "Those credentials didn’t pass the connection test.");
+    await replicatedSyncUpdateConnector(transport.instanceId, { credentials: { kind: "s3", ...credentials } });
     setS3(EMPTY_S3_CREDENTIALS);
-    setToken("");
     await refresh();
     onDone();
   });
@@ -484,14 +412,7 @@ function ReplaceCredentials({
   return (
     <div className="settings-inline-panel" role="group" aria-label="Replace credentials">
       <p>New credentials are tested against this connector before they replace the old ones.</p>
-      {transport.kind === "s3" ? (
-        <S3CredentialFields value={s3} disabled={busy} onChange={setS3} />
-      ) : (
-        <label className="settings-field">
-          <span>New Access Token</span>
-          <input type="password" autoComplete="off" value={token} disabled={busy} onChange={(event) => setToken(event.target.value)} />
-        </label>
-      )}
+      <S3CredentialFields value={s3} disabled={busy} onChange={setS3} />
       <span className="settings-inline-confirm-actions">
         <button className="btn" type="button" disabled={busy} onClick={onDone}>Cancel</button>
         <button type="button" className="btn btn-primary" disabled={busy || !ready} onClick={save}>Test and save</button>
@@ -517,9 +438,9 @@ export function ConnectorCard({ transport, operation, refresh }: { transport: Re
   const s3 = transport.kind === "s3";
   const nameFallback = s3 ? transport.s3Config?.bucket : undefined;
   const title = transport.label?.trim() || nameFallback || transport.location;
-  const storage = s3 ? "this bucket" : transport.kind === "folder" ? "this folder" : "this endpoint";
+  const storage = s3 ? "this bucket" : "this folder";
   const deleteLabel = s3 ? "Delete remote files and disconnect" : "Delete sync files and disconnect";
-  const hasCredentials = transport.kind === "s3" || transport.kind === "ipfs_rpc";
+  const hasCredentials = transport.kind === "s3";
 
   useLayoutEffect(() => {
     if (panel === "none" && restoreDisconnectFocus.current) {
@@ -611,9 +532,7 @@ export function ConnectorCard({ transport, operation, refresh }: { transport: Re
             { label: "Disconnect and keep files", className: "btn-primary", onClick: () => disconnect(false) },
           ]}
         >
-          This device will stop syncing through {storage}. Your data stays on this device. {transport.kind === "ipfs_rpc"
-            ? "Pinned objects will stay with the provider."
-            : "The encrypted sync files will stay there for other devices that use it."}
+          This device will stop syncing through {storage}. Your data stays on this device. The encrypted sync files will stay there for other devices that use it.
         </InlineConfirm>
       ) : null}
       {panel === "delete" ? (
@@ -654,7 +573,7 @@ export function ConnectorList({
   return (
     <>
       <p className="settings-hint">
-        Every device in a sync group uses the same connector: the same shared folder, bucket, or endpoint. Don’t reuse
+        Every device in a sync group uses the same connector: the same shared folder or bucket. Don’t reuse
         a bucket or folder for a separate sync group.
       </p>
       {transports.length > 0 ? (

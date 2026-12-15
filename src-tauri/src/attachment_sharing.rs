@@ -34,9 +34,6 @@ const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// How long a deleted row stays listed after its copy is gone.
 const DELETED_ROW_RETENTION_DAYS: i64 = 30;
 
-const FILEBASE_MESSAGE: &str = "Share links need an S3-compatible publishing destination. \
-    Filebase copies live on IPFS and cannot expire, so they can't be shared as links. \
-    Set up an S3 destination in Settings → Notes → Publishing.";
 const UNCONFIGURED_MESSAGE: &str =
     "Set up a publishing destination in Settings → Notes → Publishing before sharing files.";
 const CREDENTIALS_MESSAGE: &str =
@@ -193,25 +190,13 @@ fn readiness(loaded: Option<&LoadedDestination>) -> Readiness {
     let Some(loaded) = loaded else {
         return Readiness::Unconfigured;
     };
-    if loaded.destination.is_filebase() {
-        return Readiness::Unsupported(FILEBASE_MESSAGE.to_string());
-    }
     let credentials = match loaded.credentials.as_ref() {
         Some(Ok(credentials)) => credentials,
         Some(Err(message)) => return Readiness::CredentialsFailed(message.clone()),
         None => return Readiness::CredentialsFailed(CREDENTIALS_MESSAGE.to_string()),
     };
-    match credentials {
-        PublishingCredentials::S3(credentials) => {
-            if credentials.has_session_token() {
-                return Readiness::Unsupported(SESSION_TOKEN_SHARE_MESSAGE.to_string());
-            }
-        }
-        PublishingCredentials::Filebase { .. } => {
-            return Readiness::CredentialsFailed(
-                "Enter credentials for the selected publishing destination.".to_string(),
-            );
-        }
+    if credentials.has_session_token() {
+        return Readiness::Unsupported(SESSION_TOKEN_SHARE_MESSAGE.to_string());
     }
     let identity = PrivacyIdentity {
         destination_json: destination_json(&loaded.destination),
@@ -241,11 +226,7 @@ fn load_destination(database: &Database) -> AppResult<Option<LoadedDestination>>
     let Some((destination, credential_id)) = database.note_publishing_destination()? else {
         return Ok(None);
     };
-    let credentials = if destination.is_filebase() {
-        None
-    } else {
-        Some(read_credentials(&credential_id).map_err(|error| error.to_string()))
-    };
+    let credentials = Some(read_credentials(&credential_id).map_err(|error| error.to_string()));
     Ok(Some(LoadedDestination {
         privacy: database.shared_link_privacy_check()?,
         destination,
@@ -260,15 +241,12 @@ async fn load_destination_async(database: &Arc<Database>) -> AppResult<Option<Lo
 }
 
 fn transport_for_loaded(loaded: &LoadedDestination) -> AppResult<S3PublicationTransport> {
-    if loaded.destination.is_filebase() {
-        return Err(AppError::message(FILEBASE_MESSAGE));
-    }
     let credentials = match loaded.credentials.as_ref() {
         Some(Ok(credentials)) => credentials,
         Some(Err(message)) => return Err(AppError::message(message.clone())),
         None => return Err(AppError::message(CREDENTIALS_MESSAGE)),
     };
-    loaded.destination.s3_transport(credentials)
+    loaded.destination.transport(credentials)
 }
 
 fn privacy_record(
@@ -1131,12 +1109,10 @@ mod tests {
 
     #[test]
     fn reissued_links_follow_only_a_matching_ready_check() {
-        let credentials = Some(Ok(PublishingCredentials::S3(FakeS3Server::credentials())));
+        let fake_credentials = FakeS3Server::credentials();
+        let fingerprint = credential_fingerprint(&fake_credentials);
+        let credentials = Some(Ok(fake_credentials));
         let destination = s3_destination();
-        let fingerprint = match credentials.as_ref() {
-            Some(Ok(credentials)) => credential_fingerprint(credentials),
-            _ => unreachable!(),
-        };
         let with = |state: &str, fingerprint: &str, name: Option<&str>| {
             let mut record = record_for(&destination, "cred-1", fingerprint, state, None);
             record.link_download_name = name.map(str::to_string);
@@ -1583,20 +1559,12 @@ mod tests {
         .unwrap()
     }
 
-    fn filebase_destination() -> Destination {
-        serde_json::from_value(serde_json::json!({
-            "provider": "filebase",
-            "publicBaseUrl": "https://ipfs.example.org"
-        }))
-        .unwrap()
-    }
-
     fn s3_credentials() -> PublishingCredentials {
-        PublishingCredentials::S3(S3Credentials {
+        S3Credentials {
             access_key_id: "AKIAEXAMPLE".to_string(),
             secret_access_key: "secret".to_string(),
             session_token: None,
-        })
+        }
     }
 
     fn loaded(
@@ -1634,19 +1602,9 @@ mod tests {
     fn readiness_names_each_state() {
         assert!(matches!(readiness(None), Readiness::Unconfigured));
 
-        let filebase = loaded(filebase_destination(), None, None);
-        match readiness(Some(&filebase)) {
-            Readiness::Unsupported(message) => assert!(message.contains("Filebase"), "{message}"),
-            _ => panic!("Filebase must be unsupported"),
-        }
-
         let mut temporary = FakeS3Server::credentials();
         temporary.session_token = Some("session-token-abc".to_string());
-        let with_token = loaded(
-            s3_destination(),
-            Some(Ok(PublishingCredentials::S3(temporary))),
-            None,
-        );
+        let with_token = loaded(s3_destination(), Some(Ok(temporary)), None);
         match readiness(Some(&with_token)) {
             Readiness::Unsupported(message) => {
                 assert!(message.contains("long-lived"), "{message}")

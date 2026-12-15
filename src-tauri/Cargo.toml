@@ -36,7 +36,6 @@ calcard = { version = "0.3.13", default-features = false }
 chacha20poly1305 = "0.11"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
-cid = { version = "0.11", default-features = false, features = ["std"] }
 fontdb = "0.24"
 imagesize = "0.15"
 # Validate organization logos and encode Windows file thumbnails. This version
@@ -44,7 +43,6 @@ imagesize = "0.15"
 png = "=0.17.16"
 gethostname = "1.1"
 hmac = "0.13"
-iroh-car = "0.5"
 jiff = "0.2"
 # The default `v1` feature keeps keyring 3's entry naming (macOS login
 # keychain service/account, Windows `{user}.{service}` targets, Secret
@@ -188,8 +186,8 @@ windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_C
 # Count SQLite VM operations in the token-seeding scalability regression;
 # wall-clock timing would be noisy and would not detect extra SQL reliably.
 rusqlite = { version = "0.41", features = ["hooks"] }
-# Test-only: backs the fake Kubo-compatible RPC server the IPFS RPC
-# transport's conformance and security tests run against, so the real
+# Test-only: backs the fake HTTP servers (S3, AI providers, OAuth, ...)
+# the transport and provider tests run against, so the real
 # `reqwest`-based client code is exercised over real HTTP rather than
 # mocked at the function-call level.
 axum = { version = "0.8", features = ["multipart"] }

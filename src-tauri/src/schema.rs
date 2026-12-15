@@ -100,6 +100,8 @@ const MIGRATIONS: &[Migration] = &[
     (151, to_v151),
     (152, to_v152),
     (153, to_v153),
+    (154, to_v154),
+    (155, to_v155),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1645,6 +1647,139 @@ fn to_v144(tx: &rusqlite::Transaction) -> Result<(), String> {
     crate::db::notes::rebuild_search_index(tx).map_err(error)
 }
 
+/// Records whether share links can leave the download name out (the
+/// provider serves the stored `Content-Disposition`). Existing ready
+/// results have no value, so the privacy check runs once more.
+fn to_v155(tx: &rusqlite::Transaction) -> Result<(), String> {
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attachment_sharing_privacy') \
+             WHERE name='link_download_name')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !exists {
+        tx.execute_batch(
+            "ALTER TABLE attachment_sharing_privacy ADD COLUMN link_download_name TEXT \
+                 CHECK(link_download_name IN ('stored', 'in_link'));",
+        )
+        .map_err(error)?;
+    }
+    Ok(())
+}
+
+/// The ipfs_rpc sync connector removed. Its transport rows and every
+/// per-transport ledger row naming them go; other kinds are untouched.
+/// Keychain secrets for removed connectors cannot be reached from a
+/// migration and are left in place.
+fn to_v154(tx: &rusqlite::Transaction) -> Result<(), String> {
+    fn table_exists(tx: &rusqlite::Transaction, name: &str) -> Result<bool, String> {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(error)
+    }
+
+    if !table_exists(tx, "sync_transports")? {
+        return Ok(());
+    }
+    for table in [
+        "sync_deliveries",
+        "sync_head_publications",
+        "sync_retired_objects",
+    ] {
+        if table_exists(tx, table)? {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE transport_instance_id IN \
+                     (SELECT instance_id FROM sync_transports WHERE kind='ipfs_rpc')"
+                ),
+                [],
+            )
+            .map_err(error)?;
+        }
+    }
+    tx.execute("DELETE FROM sync_transports WHERE kind='ipfs_rpc'", [])
+        .map_err(error)?;
+    Ok(())
+}
+
+/// Filebase with IPNS publishing removed. A Filebase destination and all
+/// of its publications go; with an S3 (or no) destination, only
+/// publications carrying pins go. The pins column is dropped either way.
+/// S3 destinations and their publications are untouched.
+fn to_v153(tx: &rusqlite::Transaction) -> Result<(), String> {
+    use rusqlite::OptionalExtension;
+
+    fn table_exists(tx: &rusqlite::Transaction, name: &str) -> Result<bool, String> {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(error)
+    }
+
+    let mut filebase_destination = false;
+    if table_exists(tx, "note_publishing_destination")? {
+        let config: Option<String> = tx
+            .query_row(
+                "SELECT config_json FROM note_publishing_destination WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        filebase_destination = config.as_deref().is_some_and(|config| {
+            serde_json::from_str::<serde_json::Value>(config)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("provider")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .as_deref()
+                == Some("filebase")
+        });
+        if filebase_destination {
+            tx.execute("DELETE FROM note_publishing_destination WHERE id=1", [])
+                .map_err(error)?;
+        }
+    }
+    if table_exists(tx, "note_publications")? {
+        let pins_column: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_publications') WHERE name='filebase_pins')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if pins_column {
+            if filebase_destination {
+                tx.execute_batch("DELETE FROM note_publications")
+                    .map_err(error)?;
+            } else {
+                tx.execute_batch(
+                    "DELETE FROM note_publications
+                     WHERE filebase_pins IS NOT NULL
+                       AND REPLACE(TRIM(filebase_pins), ' ', '') NOT IN ('', '[]')",
+                )
+                .map_err(error)?;
+            }
+            tx.execute_batch("ALTER TABLE note_publications DROP COLUMN filebase_pins")
+                .map_err(error)?;
+        } else if filebase_destination {
+            tx.execute_batch("DELETE FROM note_publications")
+                .map_err(error)?;
+        }
+    }
+    Ok(())
+}
+
 /// Device-local share links for mail attachments (docs/attachment-share-links-design.md):
 /// one uploaded copy per row, its subject file named only in the object's
 /// signed download headers. The row records the latest expiry of any link
@@ -1694,28 +1829,6 @@ fn to_v152(tx: &rusqlite::Transaction) -> Result<(), String> {
          );",
     )
     .map_err(error)
-}
-
-/// Records whether share links can leave the download name out (the
-/// provider serves the stored `Content-Disposition`). Existing ready
-/// results have no value, so the privacy check runs once more.
-fn to_v153(tx: &rusqlite::Transaction) -> Result<(), String> {
-    let exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attachment_sharing_privacy') \
-             WHERE name='link_download_name')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(error)?;
-    if !exists {
-        tx.execute_batch(
-            "ALTER TABLE attachment_sharing_privacy ADD COLUMN link_download_name TEXT \
-                 CHECK(link_download_name IN ('stored', 'in_link'));",
-        )
-        .map_err(error)?;
-    }
-    Ok(())
 }
 
 fn to_v151(tx: &rusqlite::Transaction) -> Result<(), String> {
@@ -1770,7 +1883,7 @@ fn ensure_note_task_origin_column(tx: &rusqlite::Transaction) -> Result<(), Stri
     Ok(())
 }
 
-/// The IPFS roots managed for each publication. Existing S3 rows have no pins.
+/// The pinned roots managed for each publication. Existing S3 rows have no pins.
 fn to_v149(tx: &rusqlite::Transaction) -> Result<(), String> {
     let exists: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_publications') WHERE name='filebase_pins')",
@@ -3467,14 +3580,14 @@ mod tests {
     }
 
     #[test]
-    fn v153_keeps_a_ready_privacy_check_without_a_link_name_so_it_rechecks() {
+    fn v155_keeps_a_ready_privacy_check_without_a_link_name_so_it_rechecks() {
         let mut connection = Connection::open_in_memory().unwrap();
         connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
         super::migrate(&mut connection).unwrap();
         connection
             .execute_batch(
                 "ALTER TABLE attachment_sharing_privacy DROP COLUMN link_download_name;
-             PRAGMA user_version=152;
+             PRAGMA user_version=154;
              INSERT INTO attachment_sharing_privacy VALUES
                  (1, '{}', 'cred', 'fp', 'ready', NULL, '2026-12-01T00:00:00Z');",
             )
@@ -3497,27 +3610,180 @@ mod tests {
     }
 
     #[test]
-    fn v149_keeps_s3_publications_and_starts_with_no_ipfs_pins() {
+    fn v153_removes_filebase_destination_and_all_its_publications() {
         let mut connection = Connection::open_in_memory().unwrap();
         connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
         super::migrate(&mut connection).unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE note_publications DROP COLUMN filebase_pins;
-             PRAGMA user_version=148;
+                "ALTER TABLE note_publications ADD COLUMN filebase_pins TEXT NOT NULL DEFAULT '[]';
+             PRAGMA user_version=152;
+             INSERT INTO note_publishing_destination VALUES
+                 (1, '{\"provider\":\"filebase\",\"publicBaseUrl\":\"https://pins.example.org\"}', 'cred');
              INSERT INTO note_publications VALUES
-                 ('note', 'page', 'https://example.org/public.html', 'Recipe', '2030-01-01');",
+                 ('pinned', 'page-pinned', 'https://pins.example.org/key/index.html', 'Recipe', '2030-01-01', '[\"bafyone\"]'),
+                 ('plain', 'page-plain', 'https://pins.example.org/other/index.html', 'Other', '2030-01-01', '[]');",
             )
             .unwrap();
         super::migrate(&mut connection).unwrap();
-        let row: (String, String) = connection
+        let destinations: i64 = connection
             .query_row(
-                "SELECT url, filebase_pins FROM note_publications WHERE note_id = 'note'",
+                "SELECT COUNT(*) FROM note_publishing_destination",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let publications: i64 = connection
+            .query_row("SELECT COUNT(*) FROM note_publications", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let pins_column: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_publications') WHERE name='filebase_pins')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(destinations, 0);
+        assert_eq!(publications, 0);
+        assert!(!pins_column);
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, super::LATEST_VERSION);
+        // Running it again changes nothing.
+        super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v153_keeps_s3_destination_and_publications_without_pins() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE note_publications ADD COLUMN filebase_pins TEXT NOT NULL DEFAULT '[]';
+             PRAGMA user_version=152;
+             INSERT INTO note_publishing_destination VALUES
+                 (1, '{\"storage\":{\"endpoint\":\"https://example.org\",\"region\":\"auto\",\"bucket\":\"public-pages\",\"prefix\":\"notes\",\"pathStyle\":true},\"publicBaseUrl\":\"https://notes.example.org\"}', 'cred');
+             INSERT INTO note_publications VALUES
+                 ('s3-note', 'page-s3', 'https://notes.example.org/page-s3.html', 'Recipe', '2030-01-01', '[]'),
+                 ('pinned-note', 'page-pinned', 'https://pins.example.org/key/index.html', 'Other', '2030-01-01', '[\"bafyone\"]');",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        let destinations: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM note_publishing_destination",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(destinations, 1);
+        let kept: (String, String) = connection
+            .query_row(
+                "SELECT url, title FROM note_publications WHERE note_id = 's3-note'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(row, ("https://example.org/public.html".into(), "[]".into()));
+        assert_eq!(
+            kept,
+            (
+                "https://notes.example.org/page-s3.html".into(),
+                "Recipe".into()
+            )
+        );
+        let publications: i64 = connection
+            .query_row("SELECT COUNT(*) FROM note_publications", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(publications, 1);
+        let pins_column: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_publications') WHERE name='filebase_pins')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!pins_column);
+        super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v154_removes_ipfs_rpc_transports_and_their_ledger_rows() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA user_version=153;
+             INSERT INTO sync_transports(instance_id, kind, enabled) VALUES
+                 ('ipfs-1', 'ipfs_rpc', 1),
+                 ('s3-1', 's3', 1),
+                 ('folder-1', 'folder', 1);
+             INSERT INTO sync_deliveries(cid, transport_instance_id, state, attempts) VALUES
+                 ('c-ipfs', 'ipfs-1', 'pending', 0),
+                 ('c-s3', 's3-1', 'delivered', 1),
+                 ('c-folder', 'folder-1', 'failed', 2);
+             INSERT INTO sync_head_publications(transport_instance_id, head_content, published_at_ms) VALUES
+                 ('ipfs-1', 'head-ipfs', 1),
+                 ('s3-1', 'head-s3', 2);
+             INSERT INTO sync_retired_objects(cid, transport_instance_id, state_sequence) VALUES
+                 ('c-ipfs', 'ipfs-1', 1),
+                 ('c-folder', 'folder-1', 3);",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        let remaining: Vec<String> = {
+            let mut statement = connection
+                .prepare(
+                    "SELECT instance_id || ':' || kind FROM sync_transports ORDER BY instance_id",
+                )
+                .unwrap();
+            statement
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<Vec<String>, _>>()
+                .unwrap()
+        };
+        assert_eq!(remaining, ["folder-1:folder", "s3-1:s3"]);
+        for table in [
+            "sync_deliveries",
+            "sync_head_publications",
+            "sync_retired_objects",
+        ] {
+            let leaked: i64 = connection
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE transport_instance_id='ipfs-1'"),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(leaked, 0, "{table}");
+        }
+        let kept: (i64, i64, i64) = connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM sync_deliveries WHERE transport_instance_id='s3-1'),
+                        (SELECT COUNT(*) FROM sync_head_publications WHERE transport_instance_id='s3-1'),
+                        (SELECT COUNT(*) FROM sync_retired_objects WHERE transport_instance_id='folder-1')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (1, 1, 1));
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, super::LATEST_VERSION);
+        // Running it again changes nothing.
+        super::migrate(&mut connection).unwrap();
+        let transports: i64 = connection
+            .query_row("SELECT COUNT(*) FROM sync_transports", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(transports, 2);
     }
 
     #[test]

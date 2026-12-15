@@ -16,8 +16,8 @@ mutations record nothing for replication.
 ## Connectors
 
 A connector is where a device reads and writes the group's encrypted files.
-Every device in a group uses the same connector: the same shared folder,
-bucket and prefix, or endpoint. A device can have more than one connector.
+Every device in a group uses the same connector: the same shared folder
+or bucket and prefix. A device can have more than one connector.
 Changes go to all of them, and existing changes are copied to a newly added
 one automatically, so a second connector keeps devices syncing when one
 provider is down.
@@ -26,7 +26,6 @@ provider is down.
 |---|---|---|
 | **Shared folder** | A folder a sync app already replicates: Dropbox, iCloud Drive, OneDrive, Google Drive, Syncthing, and so on | The sync app, and its own copy of the folder |
 | **S3 storage** | A bucket, with an optional folder prefix, on any S3-compatible service: AWS S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO, and so on | The endpoint, region, bucket, prefix, and an access key |
-| **IPFS** | A Kubo-compatible RPC endpoint, or one dedicated Filebase bucket per group | The RPC URL and, if the endpoint needs one, its access token |
 
 Every kind stores the same bytes in the same layout
 (`threestrands-sync/objects/…` and `threestrands-sync/heads/…`), so the files
@@ -36,7 +35,7 @@ Strands never treats one provider differently from another; the provider
 choices in Settings only fill in the endpoint fields.
 
 Connector settings are per device. They are never part of a settings export.
-Secrets (S3 access keys and IPFS tokens) are stored only in the operating
+Secrets (S3 access keys) are stored only in the operating
 system's keychain, never in the app database.
 
 ### S3 storage
@@ -61,8 +60,7 @@ system's keychain, never in the app database.
 **Disconnect and keep data** stops using a connector on this device. **Delete
 files and disconnect** (shared folders and S3) also removes this group's files
 from that storage. It does not erase copies elsewhere: other devices, provider
-version history, or other connectors. Pinned IPFS data stays with the provider
-until it is removed there.
+version history, or other connectors.
 
 ## Joining a sync group
 

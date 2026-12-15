@@ -25,9 +25,8 @@ to the clipboard that stops working after **three days**. One click, no dialog.
   stopped working, because the expiry is part of the link's signature.
 - Executables can't be shared (see [Blocked files](#blocked-files)). The button
   stays visible, but it is disabled, and its description says why.
-- Sharing requires an **S3-compatible** publishing destination. **Filebase with
-  IPNS** isn't supported, because content on IPFS can't be made to expire.
-  With no destination set up, or with Filebase, the button opens **Settings →
+- Sharing requires an **S3-compatible** publishing destination.
+  With no destination set up, the button opens **Settings →
   Notes → Publishing** and explains what's needed.
 
 Today's competitors handle this by saving the file to their cloud drive and
@@ -252,7 +251,7 @@ only.
   - the button calls the command and copies the returned URL;
   - a blocked file gets a disabled button whose accessible description is
     the reason;
-  - with no destination or with Filebase, the button opens settings;
+  - with no destination, the button opens settings;
   - in the notice, picking a duration asks for a new link.
 
   Test the **Shared Links** list in the settings harness. Keep one slim App
@@ -267,7 +266,7 @@ only.
    3 days with the default set in Settings, or a small menu before anything
    is copied. The notice keeps sharing to one click, but it leaves the
    earlier 3-day link working.
-2. **Where the settings live.** If IPFS support is removed, **Settings →
+2. **Where the settings live.** **Settings →
    Notes → Publishing** could become **Settings → Publishing**, covering
    notes and shared files.
 3. **Archives.** ZIP files are allowed. Blocking archives that contain

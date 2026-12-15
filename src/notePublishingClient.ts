@@ -2,18 +2,12 @@ import type { Note, NoteAttachment } from "./domain";
 import { BOUNDED_LOCAL_READ, invokeWithPolicy, WAIT_FOR_NATIVE_COMPLETION } from "./invoke";
 import type { S3ConnectorConfig, S3Credentials } from "./replicatedSync";
 
-export type S3PublishingDestination = {
-  provider?: undefined;
+export type PublishingDestination = {
   storage: S3ConnectorConfig & { prefix: string; pathStyle: boolean };
   publicBaseUrl: string;
 };
 
-export type PublishingDestination = S3PublishingDestination | {
-  provider: "filebase";
-  publicBaseUrl: string;
-};
-
-export type PublishingCredentials = S3Credentials | { token: string };
+export type PublishingCredentials = S3Credentials;
 
 export type NotePublication = {
   noteId: string;

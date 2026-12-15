@@ -435,8 +435,8 @@ A connector holds about one snapshot per device, plus control objects.
   one snapshot per device that list stays short, but a dedicated
   control-object prefix would scale better.
 - **Deleted data at the provider:** deleted data leaves the snapshots, but
-  provider version history (S3 versioning, cloud-drive trash, other IPFS
-  pins) keeps old copies until it expires.
+  provider version history (S3 versioning, cloud-drive trash) keeps old
+  copies until it expires.
 
 *(Resolved since initial design: concurrent rotation collisions are settled via
 `must_rotate_after_collision` / `ControlObject::RotateToResolve` and tested in

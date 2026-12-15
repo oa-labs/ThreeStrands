@@ -134,7 +134,7 @@ describe("AttachmentChip share link", () => {
 
   it.each([
     ["unconfigured", null, "Set up a publishing destination in Settings → Notes → Publishing before sharing files."],
-    ["unsupported", "Share links need an S3-compatible publishing destination. Filebase copies live on IPFS and cannot expire.", "Share links need an S3-compatible publishing destination. Filebase copies live on IPFS and cannot expire."],
+    ["unsupported", "Share links need a long-lived access key. Temporary credentials would stop working when the session ends.", "Share links need a long-lived access key. Temporary credentials would stop working when the session ends."],
     ["failed", "Privacy check failed while checking that the test file is not public at the storage endpoint.", "Privacy check failed while checking that the test file is not public at the storage endpoint."],
   ] as const)("opens Publishing settings and explains the %s state instead of sharing", async (state, message, expected) => {
     vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state, message });

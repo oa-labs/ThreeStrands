@@ -6,7 +6,7 @@
 //! Requests use SigV4 authorization headers and the app's own `reqwest`
 //! client, so this adapter keeps the same
 //! origin validation, no-redirect policy, and typed error mapping as the
-//! IPFS RPC adapter.
+//! other adapters.
 //!
 //! Object layout beneath the configured bucket and optional prefix mirrors
 //! the sync folder's corpus exactly, so a user can copy a folder corpus
