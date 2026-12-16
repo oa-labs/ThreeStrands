@@ -45,8 +45,27 @@ function searchInput() {
 
 const noteList = () => within(screen.getByRole("list", { name: "Notes" }));
 
+const previousClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+const previousClipboardItem = Object.getOwnPropertyDescriptor(globalThis, "ClipboardItem");
+
+class FakeClipboardItem {
+  constructor(readonly data: Record<string, Blob>) {}
+}
+
+function restoreClipboard() {
+  if (previousClipboard) Object.defineProperty(navigator, "clipboard", previousClipboard);
+  else Reflect.deleteProperty(navigator, "clipboard");
+  if (previousClipboardItem) Object.defineProperty(globalThis, "ClipboardItem", previousClipboardItem);
+  else Reflect.deleteProperty(globalThis, "ClipboardItem");
+}
+
+function stubClipboard(write: (items: FakeClipboardItem[]) => Promise<void>, writeText: (text: string) => Promise<void>) {
+  Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: FakeClipboardItem });
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write, writeText } });
+}
+
 describe("Notes workspace", () => {
-  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.mocked(replicatedSyncConflicts).mockResolvedValue([]); localStorage.clear(); sessionStorage.clear(); });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); restoreClipboard(); vi.mocked(replicatedSyncConflicts).mockResolvedValue([]); localStorage.clear(); sessionStorage.clear(); });
 
   it("saves an unfinished note before confirmation and publishes only the confirmed snapshot", async () => {
     const note = await mailClient.createNote(uniqueTitle("Public recipe"), "Original draft");
@@ -226,6 +245,117 @@ describe("Notes workspace", () => {
     const structured = await open("## Supplies\n\n- Mulch", { noteFormattingAi: true });
     expect(structured.dialog.getByText("This note has no plain paragraphs for AI to turn into headings or lists.")).toBeVisible();
     expect(structured.dialog.queryByRole("button", { name: "Suggest Formatting with AI" })).toBeNull();
+  });
+
+  it("copies the open note as Markdown and HTML, then shows Copied", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Copy target"), "Buy **milk**");
+    const write = vi.fn(async (_items: FakeClipboardItem[]) => undefined);
+    stubClipboard(write, vi.fn(async (_text: string) => undefined));
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    const copy = await screen.findByRole("button", { name: "Copy Note" });
+    expect(copy).toHaveAttribute("title", "Copy note as Markdown and formatted text");
+    const cleanupButton = screen.getByRole("button", { name: "Cleanup formatting" });
+    expect(cleanupButton.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(copy);
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    const [item] = write.mock.calls[0]![0];
+    await expect(item!.data["text/plain"]!.text()).resolves.toBe(`# ${note.title}\n\nBuy **milk**\n`);
+    await expect(item!.data["text/html"]!.text()).resolves.toContain(`<h1>${note.title}</h1>`);
+    await expect(item!.data["text/html"]!.text()).resolves.toContain("<strong>milk</strong>");
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+  });
+
+  it("returns the Copy button to its icon after the check clears", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Copy revert"), "Text");
+    const write = vi.fn(async (_items: FakeClipboardItem[]) => undefined);
+    stubClipboard(write, vi.fn(async (_text: string) => undefined));
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    const copy = await screen.findByRole("button", { name: "Copy Note" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(copy);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(screen.getByRole("button", { name: "Copy Note" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it("copies a daily note under its formatted date, including unsaved text", async () => {
+    const write = vi.fn(async (_items: FakeClipboardItem[]) => undefined);
+    stubClipboard(write, vi.fn(async (_text: string) => undefined));
+    render(<NotesWorkspace />);
+    const body = await screen.findByRole("textbox", { name: "Note text" });
+    fireEvent.change(body, { target: { value: "Today's plans" } });
+    fireEvent.click(screen.getByRole("button", { name: "Copy Note" }));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    const [item] = write.mock.calls[0]![0];
+    await expect(item!.data["text/plain"]!.text()).resolves.toBe(`# ${formatNoteDate(todayTarget().date)}\n\nToday's plans\n`);
+    // Leave today's note as it was found; the shared store backs every test.
+    fireEvent.change(body, { target: { value: "" } });
+    fireEvent.blur(body, { relatedTarget: document.body });
+    await waitFor(async () => expect((await mailClient.getDailyNote(todayTarget().date))?.body ?? "").toBe(""));
+  });
+
+  it("falls back to plain text when ClipboardItem is unavailable", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Copy fallback"), "Buy milk");
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Reflect.deleteProperty(globalThis, "ClipboardItem");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Copy Note" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`# ${note.title}\n\nBuy milk\n`));
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+  });
+
+  it("shows the clipboard error and no checkmark when the write is rejected", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Copy refused"), "Buy milk");
+    const write = vi.fn(async (_items: FakeClipboardItem[]) => { throw new Error("Clipboard denied"); });
+    stubClipboard(write, vi.fn(async (_text: string) => undefined));
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Copy Note" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Clipboard denied");
+    expect(screen.queryByRole("button", { name: "Copied" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy Note" })).toBeInTheDocument();
+  });
+
+  it("copies a trashed note without offering Cleanup", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Copy trash"), "kept text");
+    await mailClient.trashNote(note.id);
+    const write = vi.fn(async (_items: FakeClipboardItem[]) => undefined);
+    stubClipboard(write, vi.fn(async (_text: string) => undefined));
+    render(<NotesWorkspace />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Trash/ }));
+    const trash = within(await screen.findByRole("list", { name: "Trash" }));
+    fireEvent.click(await trash.findByRole("button", { name: new RegExp(note.title) }));
+    await screen.findByRole("region", { name: "Note in Trash" });
+    expect(screen.queryByRole("button", { name: "Cleanup formatting" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Copy Note" }));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  });
+
+  it("copies through the Copy Note workspace command", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Copy command"), "Buy milk");
+    const write = vi.fn(async (_items: FakeClipboardItem[]) => undefined);
+    stubClipboard(write, vi.fn(async (_text: string) => undefined));
+    shortcuts();
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    await screen.findByRole("button", { name: "Copy Note" });
+    act(() => runWorkspaceCommand("notes.copy"));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+  });
+
+  it("hides Copy when there is no title and the body is blank", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Copy empty"), "Text");
+    render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);
+    await screen.findByRole("button", { name: "Copy Note" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Note text" }), { target: { value: "" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy Note" })).not.toBeInTheDocument());
   });
 
   it("stars the open note without saving an unfinished title, and cycles its split with Tab", async () => {

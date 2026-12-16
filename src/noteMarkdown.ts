@@ -51,7 +51,7 @@ export function createNoteMarkdownParser(externalLinks: boolean) {
 }
 
 // Notes hide terminated YAML frontmatter at the start of the document.
-const FRONTMATTER = /^---[ \t]*\n(?:[\s\S]*?\n)?---[ \t]*(?:\n|$)/;
+export const FRONTMATTER = /^---[ \t]*\n(?:[\s\S]*?\n)?---[ \t]*(?:\n|$)/;
 
 const ALLOWED_TAGS = [
   "a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6",

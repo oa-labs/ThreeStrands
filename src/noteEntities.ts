@@ -361,9 +361,9 @@ const MARKER_DATE = "\\d{4}-\\d{2}-\\d{2}";
  * id, a plan decision (`daily_plan.rs`), the follow-through section marker
  * (`meeting_follow_through.rs`), or an AI task's origin (`note_entities.rs`).
  * Anything else stays authored content. */
-const MARKER = `<!-- (?:threestrands-task:${MARKER_UUID}|threestrands-plan:(?:carried ${MARKER_DATE}|deferred ${MARKER_DATE}|dropped)|threestrands-origin:ai|${FOLLOW_THROUGH_TAG}) -->`;
-const markerSuffix = new RegExp(`((?: ${MARKER})+)$`, "i");
-const markerBlock = new RegExp(`^(?:\\r?\\n)[ \\t]*(?:\\r?\\n[ \\t]*)?(${MARKER}(?: ${MARKER})*)(?=[ \\t]*(?:\\r?\\n|$))`, "i");
+export const NOTE_METADATA_MARKER = `<!-- (?:threestrands-task:${MARKER_UUID}|threestrands-plan:(?:carried ${MARKER_DATE}|deferred ${MARKER_DATE}|dropped)|threestrands-origin:ai|${FOLLOW_THROUGH_TAG}) -->`;
+const markerSuffix = new RegExp(`((?: ${NOTE_METADATA_MARKER})+)$`, "i");
+const markerBlock = new RegExp(`^(?:\\r?\\n)[ \\t]*(?:\\r?\\n[ \\t]*)?(${NOTE_METADATA_MARKER}(?: ${NOTE_METADATA_MARKER})*)(?=[ \\t]*(?:\\r?\\n|$))`, "i");
 const planDate = (run: string) => [...run.matchAll(new RegExp(`threestrands-plan:\\w+ (${MARKER_DATE})`, "gi"))].every((m) => !Number.isNaN(Date.parse(`${m[1]}T00:00:00Z`)));
 const endsWithMarker = (line: string) => markerSuffix.test(line) && planDate(markerSuffix.exec(line)![1]);
 
