@@ -3909,7 +3909,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .recipient-suggestions li:only-child.recipient-suggestion-add { border-top: 0; }
 .recipient-suggestion-add.active, .recipient-suggestion-add:hover { color: var(--text); }
 .recipient-suggestions li.recipient-suggestion-group { justify-content: flex-start; }
-.event-location-field { position: relative; }
+.event-location-field { position: relative; min-width: 0; }
 .recipient-suggestions li.event-location-suggestion { justify-content: flex-start; color: var(--text); }
 .event-location-suggestion svg { flex: none; color: var(--muted); }
 .recipient-suggestion-group > svg { flex-shrink: 0; color: var(--muted); }

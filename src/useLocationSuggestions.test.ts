@@ -56,6 +56,24 @@ describe("useLocationSuggestions", () => {
     expect(result.current).toEqual(["Alloy 26"]);
   });
 
+  it("narrows the earlier places as the user types, until the new search answers", async () => {
+    let answer!: (value: string[]) => void;
+    vi.spyOn(mailClient, "searchEventLocations").mockImplementation((query) => query === "140"
+      ? Promise.resolve(["140 Kriess Rd, Butler, PA", "Olive Or Twist, 140 6th St, Pittsburgh, PA"])
+      : new Promise((resolve) => { answer = resolve; }));
+    const { result, rerender } = renderHook(({ text }) => useLocationSuggestions(text, true), { initialProps: { text: "140" } });
+    await settle();
+    // Still searching for "140 K": the places that already contain it stay.
+    rerender({ text: "140 K" });
+    expect(result.current).toEqual(["140 Kriess Rd, Butler, PA"]);
+    rerender({ text: "140 Kz" });
+    expect(result.current).toEqual([]);
+    rerender({ text: "140 Kr" });
+    await settle();
+    await act(async () => { answer(["140 Kriess Rd, Butler, PA", "Pittsburgh Plastics, 140 Kriess Rd, Butler, PA"]); });
+    expect(result.current).toEqual(["140 Kriess Rd, Butler, PA", "Pittsburgh Plastics, 140 Kriess Rd, Butler, PA"]);
+  });
+
   it("clears suggestions when the text becomes too short or the field is disabled", async () => {
     vi.spyOn(mailClient, "searchEventLocations").mockResolvedValue(["Alloy 26"]);
     const { result, rerender } = renderHook(({ text, enabled }) => useLocationSuggestions(text, enabled), { initialProps: { text: "alloy", enabled: true } });

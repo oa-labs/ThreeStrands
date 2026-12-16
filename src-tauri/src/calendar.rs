@@ -1182,6 +1182,7 @@ struct LocationSearchPage {
 
 #[derive(Deserialize)]
 struct LocationSearchEvent {
+    id: Option<String>,
     status: Option<String>,
     location: Option<String>,
     start: Option<GoogleEventTime>,
@@ -1224,20 +1225,73 @@ pub async fn search_event_locations(
     fetch_location_uses(&calendar_client()?, &token, url, query).await
 }
 
+/// What to ask Google for. Its search matches whole words only, so the word
+/// still being typed ("140 K" on the way to "140 Kriess Rd") finds nothing.
+/// Text of more than one word is also searched without its last word;
+/// `rank_locations` then keeps only places that contain all of the text.
+fn google_location_queries(query: &str) -> Vec<String> {
+    let words = query.split_whitespace().collect::<Vec<_>>();
+    let mut queries = vec![words.join(" ")];
+    if let Some((_, head)) = words.split_last() {
+        if !head.is_empty() {
+            queries.push(head.join(" "));
+        }
+    }
+    queries
+}
+
+/// Every search `google_location_queries` asks for, with an event both
+/// searches find counted once. A search that fails is skipped while another
+/// succeeds.
 async fn fetch_location_uses(
     client: &reqwest::Client,
     token: &str,
     url: url::Url,
     query: &str,
 ) -> Result<Vec<LocationUse>, String> {
+    let pages = futures::future::join_all(
+        google_location_queries(query)
+            .into_iter()
+            .map(|search| fetch_location_page(client, token, url.clone(), search)),
+    )
+    .await;
+    let mut seen = std::collections::HashSet::new();
+    let mut uses = Vec::new();
+    let mut error = None;
+    let mut answered = false;
+    for page in pages {
+        match page {
+            Ok(events) => {
+                answered = true;
+                for (id, place) in events {
+                    if id.is_none_or(|id| seen.insert(id)) {
+                        uses.push(place);
+                    }
+                }
+            }
+            Err(failure) => error = Some(failure),
+        }
+    }
+    match error {
+        Some(error) if !answered => Err(error),
+        _ => Ok(uses),
+    }
+}
+
+async fn fetch_location_page(
+    client: &reqwest::Client,
+    token: &str,
+    url: url::Url,
+    query: String,
+) -> Result<Vec<(Option<String>, LocationUse)>, String> {
     let max_results = crate::limits::MAX_LOCATION_SEARCH_EVENTS.to_string();
     let response = client
         .get(url)
         .bearer_auth(token)
         .query(&[
-            ("q", query),
+            ("q", query.as_str()),
             ("maxResults", max_results.as_str()),
-            ("fields", "items(status,location,start)"),
+            ("fields", "items(id,status,location,start)"),
         ])
         .send()
         .await
@@ -1253,9 +1307,14 @@ async fn fetch_location_uses(
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            (!location.is_empty()).then(|| LocationUse {
-                starts_at: event.start.as_ref().and_then(event_start_seconds),
-                location,
+            (!location.is_empty()).then(|| {
+                (
+                    event.id,
+                    LocationUse {
+                        starts_at: event.start.as_ref().and_then(event_start_seconds),
+                        location,
+                    },
+                )
             })
         })
         .collect())
@@ -2726,6 +2785,67 @@ mod tests {
                 place("Alloy 26", None),
             ]
         );
+    }
+
+    #[test]
+    fn location_search_also_asks_without_the_word_being_typed() {
+        assert_eq!(google_location_queries("alloy"), vec!["alloy"]);
+        assert_eq!(google_location_queries(" 140  k "), vec!["140 k", "140"]);
+        assert_eq!(
+            google_location_queries("140 Kriess Rd"),
+            vec!["140 Kriess Rd", "140 Kriess"]
+        );
+    }
+
+    #[tokio::test]
+    async fn location_search_finds_places_while_a_word_is_half_typed() {
+        use axum::{extract::Query, http::StatusCode, routing::get, Json, Router};
+        // Like Google, this calendar matches whole words: "k" finds nothing.
+        async fn page(
+            Query(query): Query<std::collections::HashMap<String, String>>,
+        ) -> Result<Json<serde_json::Value>, StatusCode> {
+            assert_eq!(query["fields"], "items(id,status,location,start)");
+            match query["q"].as_str() {
+                "140 k" => Ok(Json(serde_json::json!({"items": []}))),
+                "140" => Ok(Json(serde_json::json!({"items": [
+                    {"id": "kriess", "status": "confirmed", "location": "140 Kriess Rd, Butler, PA"},
+                    {"id": "sixth", "status": "confirmed", "location": "140 6th St, Pittsburgh, PA"},
+                ]}))),
+                "alloy 2" => Ok(Json(serde_json::json!({"items": [
+                    {"id": "alloy", "status": "confirmed", "location": "Alloy 26"},
+                ]}))),
+                "alloy" => Ok(Json(serde_json::json!({"items": [
+                    {"id": "alloy", "status": "confirmed", "location": "Alloy 26"},
+                    {"status": "confirmed", "location": "Alloy 26"},
+                ]}))),
+                "room 4" => Err(StatusCode::INTERNAL_SERVER_ERROR),
+                "room" => Ok(Json(serde_json::json!({"items": [
+                    {"id": "room", "status": "confirmed", "location": "Room 4B"},
+                ]}))),
+                _ => Err(StatusCode::BAD_REQUEST),
+            }
+        }
+        let (origin, server) =
+            crate::test_util::serve(Router::new().route("/events", get(page))).await;
+        let url = url::Url::parse(&format!("{origin}/events")).unwrap();
+        let client = crate::http_client::builder().build().unwrap();
+        let search = |text: &'static str| fetch_location_uses(&client, "token", url.clone(), text);
+        let half_typed = search("140 k").await.unwrap();
+        assert_eq!(
+            rank_locations(half_typed, "140 k", 8),
+            vec!["140 Kriess Rd, Butler, PA"]
+        );
+        // An event both searches find counts once; one without an ID cannot be matched up.
+        assert_eq!(
+            search("alloy 2").await.unwrap(),
+            vec![place("Alloy 26", None), place("Alloy 26", None)]
+        );
+        // One search failing still leaves the other's places.
+        assert_eq!(
+            search("room 4").await.unwrap(),
+            vec![place("Room 4B", None)]
+        );
+        server.abort();
     }
 
     #[tokio::test]

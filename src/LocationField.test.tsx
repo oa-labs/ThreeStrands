@@ -2,13 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
-import { EventLocationField } from "./EventLocationField";
+import { LocationField } from "./LocationField";
 
 function Harness({ initial = "", onSubmit = vi.fn(), onEscape = vi.fn() }: { initial?: string; onSubmit?: () => void; onEscape?: () => void }) {
   const [value, setValue] = useState(initial);
   return (
     <form onSubmit={(event) => { event.preventDefault(); onSubmit(); }} onKeyDown={(event) => { if (event.key === "Escape") onEscape(); }}>
-      <EventLocationField value={value} onChange={setValue} />
+      <LocationField value={value} onChange={setValue} />
       <output aria-label="Saved location">{value}</output>
     </form>
   );
@@ -16,7 +16,7 @@ function Harness({ initial = "", onSubmit = vi.fn(), onEscape = vi.fn() }: { ini
 
 const places = ["Alloy 26, 100 S Commons, Pittsburgh, PA", "Alloy 26"];
 
-describe("EventLocationField", () => {
+describe("LocationField", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
   const type = async (text: string) => {

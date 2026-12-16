@@ -16,7 +16,7 @@ import { errorMessage } from "./errors";
 import { recurrenceSummary } from "./recurrenceSummary";
 import { EventGuestColumn } from "./EventGuestColumn";
 import { CalendarResponseControls } from "./CalendarResponseControls";
-import { EventLocationField } from "./EventLocationField";
+import { LocationField } from "./LocationField";
 import { conferenceLink, EventConferenceRow } from "./EventConferenceRow";
 import { isEmailAddress } from "./emailAddress";
 import { defaultEventCalendar, primaryCalendarsFirst, showCalendar, writableCalendars } from "./taskBooking";
@@ -228,7 +228,7 @@ export function CreateCalendarEventDialog({
               </div>
             </EventFieldRow>
             <EventFieldRow icon={MapPin}>
-              <EventLocationField value={location} disabled={saving} onChange={setLocation} />
+              <LocationField value={location} disabled={saving} onChange={setLocation} />
             </EventFieldRow>
             <EventFieldRow icon={CalendarDays}>
               <div className="calendar-event-group">
@@ -499,7 +499,7 @@ export function EditCalendarEventDialog({
               </EventFieldRow>
               {conference ? <EventFieldRow icon={Video}><EventConferenceRow url={conference} /></EventFieldRow> : null}
               <EventFieldRow icon={MapPin}>
-                <EventLocationField value={location} disabled={saving} onChange={setLocation} />
+                <LocationField value={location} disabled={saving} onChange={setLocation} />
               </EventFieldRow>
               <EventFieldRow icon={TextAlignStart}>
                 <label><span className="sr-only">Description</span><textarea value={description} onChange={(change) => setDescription(change.target.value)} rows={5} maxLength={32768} placeholder="Add meeting details" /></label>
