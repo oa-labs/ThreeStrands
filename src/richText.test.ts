@@ -12,8 +12,10 @@ import {
   formattingShortcuts,
   forwardedComposeHtml,
   insertHtmlAtRange,
+  pastedHtmlToComposeHtml,
   pastedLinkHref,
   pastedMarkdownToComposeHtml,
+  tabSeparatedToComposeHtml,
   plainTextToHtml,
   selectionFormattingHints,
   sanitizeComposeHtml,
@@ -111,6 +113,191 @@ describe("Markdown clipboard formatting", () => {
     expect(root.textContent).toContain("<img src=x onerror=alert(1)>");
     expect(root.textContent).toContain("![photo](https://example.com/pixel)");
     expect(root.querySelector("a")).toHaveTextContent("unsafe");
+  });
+
+  it("keeps a tab after opening hashes literal instead of a heading", () => {
+    expect(pastedMarkdownToComposeHtml("#\tfoo")).toBeNull();
+    expect(pastedMarkdownToComposeHtml("  #\tfoo")).toBeNull();
+    expect(pastedMarkdownToComposeHtml("###\tfoo bar")).toBeNull();
+    const root = document.createElement("div");
+    root.innerHTML = pastedMarkdownToComposeHtml("#\tfoo **bold**")!;
+    expect(root.textContent).toBe("#\tfoo bold");
+    expect(root.querySelector("strong")).toHaveTextContent("bold");
+  });
+
+  it("still treats hashes followed by a space as a heading", () => {
+    const root = document.createElement("div");
+    root.innerHTML = pastedMarkdownToComposeHtml("# Title")!;
+    expect(root.querySelector("p > strong")).toHaveTextContent("Title");
+  });
+
+  it("keeps a #-tab line literal beside a real heading", () => {
+    const root = document.createElement("div");
+    root.innerHTML = pastedMarkdownToComposeHtml("#\tEpic\tScope\n\n# Title")!;
+    expect(root.textContent).toContain("#\tEpic\tScope");
+    expect(Array.from(root.querySelectorAll("strong"), (node) => node.textContent)).toEqual(["Title"]);
+  });
+});
+
+describe("tab-separated clipboard tables", () => {
+  it("turns the screenshot TSV into a table instead of a heading and tabbed paragraph", () => {
+    const root = document.createElement("div");
+    root.innerHTML = tabSeparatedToComposeHtml([
+      "#\tEpic\tScope\tHours",
+      "1\tHierarchy discovery and mapping\tWork with Brian …\t6–12",
+      "2\tAPI client\t…\t12–20",
+    ].join("\n"))!;
+    expect(Array.from(root.querySelectorAll("thead th"), (cell) => cell.textContent)).toEqual(["#", "Epic", "Scope", "Hours"]);
+    expect(Array.from(root.querySelectorAll("tbody tr:first-child td"), (cell) => cell.textContent))
+      .toEqual(["1", "Hierarchy discovery and mapping", "Work with Brian …", "6–12"]);
+    expect(root.querySelectorAll("tbody tr")).toHaveLength(2);
+  });
+
+  it("trims cells and accepts CRLF with one trailing newline", () => {
+    const root = document.createElement("div");
+    root.innerHTML = tabSeparatedToComposeHtml("  A  \t B \r\n1\t2\r\n")!;
+    expect(Array.from(root.querySelectorAll("th"), (cell) => cell.textContent)).toEqual(["A", "B"]);
+    expect(Array.from(root.querySelectorAll("tbody td"), (cell) => cell.textContent)).toEqual(["1", "2"]);
+  });
+
+  it("linkifies cell URLs without Markdown parsing", () => {
+    const root = document.createElement("div");
+    root.innerHTML = tabSeparatedToComposeHtml("Name\tSite\n**Literal**\thttps://example.com")!;
+    expect(root.querySelector("strong")).toBeNull();
+    expect(root.querySelector("tbody td")).toHaveTextContent("**Literal**");
+    expect(root.querySelector("a")).toHaveAttribute("href", "https://example.com");
+  });
+
+  it.each([
+    ["unequal tab counts", "A\tB\n1\t2\t3"],
+    ["one line only", "A\tB"],
+    ["one line with a trailing newline", "A\tB\n"],
+    ["a blank line in between", "A\tB\n\n1\t2"],
+    ["two trailing newlines", "A\tB\n1\t2\n\n"],
+    ["no tabs", "A B\n1 2"],
+  ])("refuses %s", (_name, text) => {
+    expect(tabSeparatedToComposeHtml(text)).toBeNull();
+  });
+});
+
+describe("clipboard HTML tables", () => {
+  const render = (html: string) => {
+    const root = document.createElement("div");
+    root.innerHTML = pastedHtmlToComposeHtml(html)!;
+    return root;
+  };
+
+  it("keeps a rendered table with formatting, cell alignment, and surrounding text", () => {
+    const root = render(
+      "<p>Before</p>"
+      + '<table><thead><tr><th>#</th><th>Epic</th><th align="right">Hours</th></tr></thead>'
+      + '<tbody><tr><td>1</td><td><strong>Hierarchy</strong> mapping</td><td style="text-align: right">6–12</td></tr></tbody></table>'
+      + "<p>After</p>",
+    );
+    expect(Array.from(root.querySelectorAll("p"), (node) => node.textContent)).toEqual(["Before", "After"]);
+    expect(Array.from(root.querySelectorAll("thead th"), (cell) => cell.textContent)).toEqual(["#", "Epic", "Hours"]);
+    expect(root.querySelectorAll<HTMLElement>("thead th")[2].style.textAlign).toBe("right");
+    expect(root.querySelector("tbody td strong")).toHaveTextContent("Hierarchy");
+    expect(root.querySelectorAll<HTMLElement>("tbody td")[2].style.textAlign).toBe("right");
+  });
+
+  it("drops document wrappers, fragment markers, and head-only elements", () => {
+    const root = render(
+      '<html><head><title>Secret title</title><style>p{color:red}</style><meta charset="utf-8">'
+      + '<link rel="stylesheet" href="https://tracker.invalid/x.css"></head><body><!--StartFragment-->'
+      + "<table><tr><th>A</th></tr><tr><td>1</td></tr></table><!--EndFragment--></body></html>",
+    );
+    expect(root.querySelector("table")).not.toBeNull();
+    expect(root.querySelector("script, style, head, meta, title, link")).toBeNull();
+    expect(root.textContent).not.toContain("Secret title");
+    expect(root.innerHTML).not.toContain("StartFragment");
+  });
+
+  it("turns headings into bold paragraphs and collapses pretty-printed whitespace outside <pre>", () => {
+    const root = render([
+      "<h2>Packing    guide</h2>",
+      "<table>",
+      "  <thead>",
+      "    <tr><th>Item</th></tr>",
+      "  </thead>",
+      "  <tbody>",
+      "    <tr><td>  Tape and",
+      "      labels  </td></tr>",
+      "  </tbody>",
+      "</table>",
+      "<pre>keep   spacing",
+      "  intact</pre>",
+    ].join("\n"));
+    expect(root.querySelector("p > strong")?.textContent).toBe("Packing guide");
+    expect(root.querySelector("tbody td")).toHaveTextContent("Tape and labels");
+    expect(root.querySelector("pre")?.textContent).toBe("keep   spacing\n  intact");
+    const stray: string[] = [];
+    root.querySelectorAll("table, thead, tbody, tr").forEach((parent) => {
+      parent.childNodes.forEach((child) => {
+        if (child instanceof Text && child.data.includes("\n") && !child.data.trim()) stray.push(child.data);
+      });
+    });
+    expect(stray).toEqual([]);
+  });
+
+  it.each([
+    ["no table", "<p>Hello <b>world</b></p>"],
+    ["empty html", ""],
+    ["a colspan over 1", '<table><tr><th colspan="2">A</th></tr><tr><td>1</td></tr></table>'],
+    ["a rowspan over 1", '<table><tr><th rowspan="2">A</th></tr><tr><td>1</td></tr></table>'],
+    ["a table nested in a cell", "<table><tr><td><table><tr><td>inner</td></tr></table></td></tr></table>"],
+  ])("falls back to plain text for %s", (_name, html) => {
+    expect(pastedHtmlToComposeHtml(html)).toBeNull();
+  });
+
+  it("keeps colspan and rowspan of 1", () => {
+    const root = render('<table><tr><th colspan="1" rowspan="1">A</th></tr><tr><td>1</td></tr></table>');
+    expect(root.querySelector("th")).toHaveTextContent("A");
+  });
+
+  it("strips active content, unsafe destinations, images, and sender styling", () => {
+    const html = pastedHtmlToComposeHtml(
+      '<p onclick="alert(1)" style="font-family: Arial; margin-left: 48px; color: red">Hi <font color="red" face="Arial">warm</font></p>'
+      + "<script>alert(1)</script><style>p{background:url(https://tracker.invalid)}</style>"
+      + '<iframe src="https://tracker.invalid"></iframe>'
+      + '<img src="https://tracker.invalid/pixel" onerror="alert(1)" alt="pixel">'
+      + '<img src="data:image/png;base64,iVBORw0KGgo=" alt="data">'
+      + '<table style="background:url(https://tracker.invalid);position:fixed" onclick="alert(1)"><tr>'
+      + '<th style="text-align: center; background:url(https://tracker.invalid); position:absolute">Item</th></tr>'
+      + '<tr><td><a href="javascript:alert(1)" onclick="alert(1)">bad</a> <a href="https://example.com">ok</a></td></tr></table>',
+    )!;
+    const root = document.createElement("div");
+    root.innerHTML = html;
+    expect(root.querySelector("script, style, iframe, img, font")).toBeNull();
+    expect(root.querySelector("[onclick], [onerror]")).toBeNull();
+    expect(html).not.toMatch(/tracker|url\(|position|background|alert|javascript:|Arial|48px/);
+    const paragraph = root.querySelector<HTMLElement>("p")!;
+    expect(paragraph).toHaveTextContent("Hi warm");
+    expect(paragraph.style.fontFamily).toBe("");
+    expect(paragraph.style.marginLeft).toBe("");
+    expect(paragraph.style.color).toBe("");
+    const header = root.querySelector<HTMLElement>("th")!;
+    expect(header.style.textAlign).toBe("center");
+    expect(header.style.backgroundImage).toBe("");
+    expect(header.style.position).toBe("");
+    expect(root.querySelector<HTMLElement>("table")!.style.borderCollapse).toBe("collapse");
+    const links = Array.from(root.querySelectorAll("a"));
+    expect(links[0]).toHaveTextContent("bad");
+    expect(links[0].hasAttribute("href")).toBe(false);
+    expect(links[1]).toHaveAttribute("href", "https://example.com");
+  });
+
+  it("removes hidden content", () => {
+    const root = render(
+      "<p>Shown</p><p hidden>hidden words</p>"
+      + '<p style="display:none">ghost words</p><p style="visibility: hidden">invisible words</p>'
+      + "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>",
+    );
+    expect(root.querySelector("p")).toHaveTextContent("Shown");
+    expect(root.querySelectorAll("p")).toHaveLength(1);
+    expect(root.textContent).not.toContain("hidden words");
+    expect(root.textContent).not.toContain("ghost words");
+    expect(root.textContent).not.toContain("invisible words");
   });
 });
 

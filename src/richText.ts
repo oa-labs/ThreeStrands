@@ -544,6 +544,16 @@ export function linkifyPlainText(text: string): string {
 const composeMarkdown = new Marked({
   gfm: true,
   breaks: true,
+  tokenizer: {
+    heading(src) {
+      // A tab right after the opening hashes is tab-separated text (a pasted
+      // table's first cell), not a heading. Vetoing the heading lets the
+      // paragraph tokenizer keep the line literal, "#" included; returning
+      // false would fall back to Marked's own heading tokenizer.
+      if (/^ {0,3}#{1,6}\t/.test(src)) return undefined;
+      return false;
+    },
+  },
   renderer: {
     heading({ tokens }) { return `<p><strong>${this.parser.parseInline(tokens)}</strong></p>\n`; },
     codespan({ text }) { return `<span style="font-family: monospace">${plainTextToHtml(text)}</span>`; },
@@ -740,6 +750,128 @@ export function forwardedComposeHtml(html: string): string {
     const next = cell.nextElementSibling;
     renameElement(cell, "span").after(next && /^T[DH]$/.test(next.tagName) ? " " : "");
   });
+  return sanitizeComposeHtml(template.innerHTML);
+}
+
+/**
+ * Turns tab-separated clipboard text into a table in compose HTML, with the
+ * first line as the header row. Spreadsheet quoting (quoted cells holding
+ * embedded newlines) is not supported: it fails the equal-tab-count or
+ * blank-line rules below and falls through to the plain-text path. Cell text
+ * is escaped and linkified like `linkifyPlainText`, with no Markdown parsing.
+ */
+export function tabSeparatedToComposeHtml(text: string): string | null {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = (normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized).split("\n");
+  if (lines.length < 2 || lines.some((line) => line === "")) return null;
+  const tabCounts = lines.map((line) => line.split("\t").length - 1);
+  if (tabCounts.some((count) => count === 0) || !tabCounts.every((count) => count === tabCounts[0])) return null;
+
+  const table = document.createElement("table");
+  const thead = document.createElement("thead");
+  const tbody = document.createElement("tbody");
+  lines.forEach((line, lineIndex) => {
+    const row = document.createElement("tr");
+    line.split("\t").forEach((cellText) => {
+      const cell = document.createElement(lineIndex === 0 ? "th" : "td");
+      cell.innerHTML = linkifyPlainText(cellText.trim());
+      row.append(cell);
+    });
+    (lineIndex === 0 ? thead : tbody).append(row);
+  });
+  table.append(thead, tbody);
+  const container = document.createElement("div");
+  container.append(table);
+  return sanitizeComposeHtml(container.innerHTML);
+}
+
+/**
+ * Turns clipboard HTML holding a rendered table into compose HTML, keeping
+ * the whole fragment (text, lists, and formatting around the table) through
+ * `sanitizeComposeHtml`. Returns null when the HTML has no table, when a
+ * table merges cells or nests another table (layout markup we cannot keep
+ * faithfully), or when nothing but whitespace remains — the caller then
+ * falls back to the plain-text paste paths. Parsing happens in an inert
+ * template: nothing loads or runs.
+ *
+ * Pasted sender styling must not leak into the editor, so this strips what
+ * `sanitizeComposeHtml` would otherwise keep — font families, left margins,
+ * and `<font>` color/face — before sanitizing. The result carries only
+ * ThreeStrands' fixed styles plus a cell's validated `text-align`. Images
+ * are removed: pasted images arrive only through the file path.
+ */
+export function pastedHtmlToComposeHtml(html: string): string | null {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const content = template.content;
+  const tables = Array.from(content.querySelectorAll("table"));
+  if (!tables.length) return null;
+  for (const table of tables) {
+    if (table.querySelector("table")) return null;
+    for (const cell of table.querySelectorAll("th, td")) {
+      for (const attribute of ["colspan", "rowspan"]) {
+        const value = cell.getAttribute(attribute);
+        if (value !== null && Number.parseInt(value.trim(), 10) > 1) return null;
+      }
+    }
+  }
+
+  content.querySelectorAll("[hidden], [style]").forEach((element) => {
+    if (element.hasAttribute("hidden") || HIDDEN_STYLE.test(element.getAttribute("style") ?? "")) element.remove();
+  });
+  content.querySelectorAll("script, style, head, meta, title, link, img").forEach((element) => element.remove());
+  const comments: Comment[] = [];
+  const commentWalker = document.createTreeWalker(content, NodeFilter.SHOW_COMMENT);
+  for (let comment: Node | null = commentWalker.nextNode(); comment; comment = commentWalker.nextNode()) {
+    comments.push(comment as Comment);
+  }
+  comments.forEach((comment) => comment.remove());
+
+  // Unwrapping <font> drops its color/face styling; any color attribute left
+  // on other elements goes too. Font families and left margins in inline
+  // styles are removed here because the sanitizer would otherwise keep them.
+  content.querySelectorAll("font").forEach((font) => font.replaceWith(...Array.from(font.childNodes)));
+  content.querySelectorAll("[color]").forEach((element) => element.removeAttribute("color"));
+  content.querySelectorAll<HTMLElement>("[style]").forEach((element) => {
+    element.style.removeProperty("font-family");
+    element.style.removeProperty("margin-left");
+    if (!element.getAttribute("style")) element.removeAttribute("style");
+  });
+  // A cell's alignment arrives as an `align` attribute or a text-align style;
+  // carry it as a text-align style the sanitizer validates, like the
+  // Markdown table path in pastedMarkdownToComposeHtml.
+  content.querySelectorAll("th[align], td[align]").forEach((cell) => {
+    const align = cell.getAttribute("align")?.trim().toLowerCase();
+    cell.removeAttribute("align");
+    if (align === "left" || align === "center" || align === "right") {
+      (cell as HTMLElement).style.textAlign = align;
+    }
+  });
+  content.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((heading) => {
+    const block = renameElement(heading, "p");
+    const bold = document.createElement("strong");
+    bold.append(...Array.from(block.childNodes));
+    block.append(bold);
+  });
+
+  // Rendered HTML pretty-printing leaves newline-only text between blocks;
+  // compose uses pre-wrap, so those would show as extra lines.
+  for (const parent of [content, ...content.querySelectorAll("blockquote, ol, ul, li, table, thead, tbody, tr")]) {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child instanceof Text && child.data.includes("\n") && !child.data.trim()) child.remove();
+    }
+  }
+  // Whitespace in rendered HTML is not significant, but compose shows it:
+  // collapse runs to single spaces everywhere except inside <pre>.
+  const texts: Text[] = [];
+  const textWalker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+  for (let text: Node | null = textWalker.nextNode(); text; text = textWalker.nextNode()) texts.push(text as Text);
+  for (const text of texts) {
+    if (text.parentElement?.closest("pre")) continue;
+    text.data = text.data.replace(/[ \t\r\n\f]+/g, " ");
+  }
+
+  if (!content.querySelector("table") && !content.textContent?.trim()) return null;
   return sanitizeComposeHtml(template.innerHTML);
 }
 

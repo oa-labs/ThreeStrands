@@ -629,6 +629,31 @@ describe("Composer pasted links", () => {
     }));
   });
 
+  it("pastes a copied rendered table from clipboard HTML over its TSV text and saves it", async () => {
+    const { editor } = renderWithSelection(false);
+    const html = "<table><thead><tr><th>#</th><th>Epic</th></tr></thead><tbody><tr><td>1</td><td><strong>FromHtml</strong></td></tr></tbody></table>";
+    const text = ["#\tEpic", "1\tFromTsv"].join("\n");
+    fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => type === "text/html" ? html : text } });
+    expect(Array.from(editor.querySelectorAll("thead th"), (cell) => cell.textContent)).toEqual(["#", "Epic"]);
+    expect(editor.querySelector("tbody td strong")).toHaveTextContent("FromHtml");
+    expect(editor).toHaveTextContent("FromHtml");
+    expect(editor.textContent).not.toContain("FromTsv");
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(mailClient.saveDraft).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.stringContaining("| # | Epic |\n| --- | --- |\n| 1 | FromHtml |"),
+      bodyHtml: expect.stringMatching(/<table[\s\S]*<th[^>]*>#<\/th>[\s\S]*<strong>FromHtml<\/strong>[\s\S]*<\/table>/),
+    }));
+  });
+
+  it("uses the plain-text Markdown path when clipboard HTML has no table", () => {
+    const { editor } = renderWithSelection(false);
+    const text = "**Packing guide**\n\n- Tape\n- Labels";
+    fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => type === "text/html" ? "<p>Rich</p>" : text } });
+    expect(editor.querySelector("strong")).toHaveTextContent("Packing guide");
+    expect(Array.from(editor.querySelectorAll("ul > li"), (item) => item.textContent)).toEqual(["Tape", "Labels"]);
+    expect(editor.textContent).not.toContain("Rich");
+  });
+
   it("preserves literal Markdown pasted inside a code block", () => {
     const { editor } = renderWithSelection(false);
     editor.innerHTML = "<pre>Replace this</pre>";

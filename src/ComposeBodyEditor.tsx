@@ -5,7 +5,7 @@ import type { Attachment, Draft } from "./correspondence";
 import type { Snippet } from "./domain";
 import {
   applyCodeBlockEnter, applyListShortcut, applyFormattingShortcut, formattingShortcutFor, forwardedComposeHtml,
-  insertHtmlAtRange, linkifyPlainText, pastedLinkHref, pastedMarkdownToComposeHtml, draftTextToComposeHtml,
+  insertHtmlAtRange, linkifyPlainText, pastedHtmlToComposeHtml, pastedLinkHref, pastedMarkdownToComposeHtml, tabSeparatedToComposeHtml, draftTextToComposeHtml,
   plainTextToHtml, sanitizeComposeHtml, selectionCodeBlock, serializeComposeBody, splitReplyQuote,
   type FormattingShortcut,
 } from "./richText";
@@ -379,9 +379,12 @@ export const ComposeBodyEditor = forwardRef<ComposeBodyEditorHandle, ComposeBody
         const insideCode = codeBlock?.contains(selection?.focusNode ?? null);
         // Keep browser undo history, but do not depend on execCommand emitting
         // an input event: some webviews apply the edit without notifying us.
+        // A copied rendered table arrives as HTML (with tab-separated text
+        // alongside); prefer it, then tab-separated rows, then Markdown.
+        // Inside a code block everything stays plain text.
         const applied = linkSelection
           ? document.execCommand("createLink", false, href)
-          : document.execCommand("insertHTML", false, (insideCode ? null : pastedMarkdownToComposeHtml(text)) ?? linkifyPlainText(text));
+          : document.execCommand("insertHTML", false, (insideCode ? null : pastedHtmlToComposeHtml(event.clipboardData.getData("text/html")) ?? tabSeparatedToComposeHtml(text) ?? pastedMarkdownToComposeHtml(text)) ?? linkifyPlainText(text));
         if (!applied) throw new Error("The editor could not apply the paste.");
         editBody();
       } catch (reason) {

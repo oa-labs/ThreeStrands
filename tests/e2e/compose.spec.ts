@@ -373,6 +373,38 @@ test("Markdown paste turns a table into an editable table that survives draft re
   await expectTable("Mapping plan");
 });
 
+test("Markdown paste keeps a copied rendered table", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "New Message (c)" }).click();
+  const composer = page.getByRole("dialog", { name: "New Message" });
+  const body = composer.getByRole("textbox", { name: "Message Body" });
+  await composer.getByRole("textbox", { name: "Subject" }).fill("Copied rendered table");
+  await body.focus();
+  await body.evaluate((editor) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "#\tEpic\tHours\n1\tHierarchy\t6–12\n");
+    clipboardData.setData("text/html", '<p>From a chat</p><table><thead><tr><th>#</th><th>Epic</th><th align="right">Hours</th></tr></thead><tbody><tr><td>1</td><td><strong>Hierarchy</strong></td><td>6–12</td></tr></tbody></table>');
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  const table = body.locator("table");
+  const expectTable = async () => {
+    await expect(table.locator("th")).toHaveText(["#", "Epic", "Hours"]);
+    await expect(table.locator("tbody tr").first().locator("td")).toHaveText(["1", "Hierarchy", "6–12"]);
+    await expect(table.locator("strong, b")).toHaveText("Hierarchy");
+    await expect(table.locator("td").nth(2)).toHaveCSS("text-align", "right");
+  };
+  await expectTable();
+  await expect(body).toContainText("From a chat");
+  await expect(composer.getByRole("status")).toHaveText("Draft saved");
+
+  await composer.getByRole("button", { name: "Save and Close Draft" }).click();
+  await expect(composer).not.toBeVisible();
+  await page.reload();
+  await (await openFolders(page)).getByRole("button", { name: "Drafts" }).click();
+  await page.getByRole("option", { name: /Copied rendered table/ }).click();
+  await expectTable();
+});
+
 test("Notes Markdown paste keeps one blank line between paragraphs", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeVisible();
