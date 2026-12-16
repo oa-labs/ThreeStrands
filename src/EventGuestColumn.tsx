@@ -118,6 +118,9 @@ export function EventGuestColumn({ invitees, attendeeNames, attendeeResponses, o
   const nameCounts = new Map<string, number>();
   for (const row of rows) nameCounts.set(row.name, (nameCounts.get(row.name) ?? 0) + 1);
 
+  // Rows without a remove button keep its space, so every response lines up.
+  const anyRemovable = rows.some((row) => row.removable !== null);
+
   const summary = responseSummaryFor(rows.map((row) => row.status));
 
   const remove = (row: GuestRow) => {
@@ -150,7 +153,7 @@ export function EventGuestColumn({ invitees, attendeeNames, attendeeResponses, o
                 <button type="button" className="btn-icon btn-icon-sm event-guest-remove" aria-label={`Remove ${row.name}`} disabled={disabled} onClick={() => remove(row)}>
                   <X size={ICON_SIZE.sm} aria-hidden="true" />
                 </button>
-              ) : null}
+              ) : anyRemovable ? <span className="event-guest-remove-slot" aria-hidden="true" /> : null}
             </li>
           );
         })}

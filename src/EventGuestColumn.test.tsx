@@ -163,6 +163,19 @@ describe("EventGuestColumn", () => {
     expect(onChange).toHaveBeenCalledWith(["ben@example.com"]);
   });
 
+  it("keeps the remove button's space on your row so every response lines up", () => {
+    renderColumn({ invitees: ["ana@example.com"], attendeeResponses: { "ana@example.com": "accepted" }, ownerResponseStatus: "accepted" });
+    const [you, ana] = guestRows();
+    expect(within(you).queryByRole("button")).not.toBeInTheDocument();
+    expect(you.lastElementChild).toHaveClass("event-guest-remove-slot");
+    expect(you.lastElementChild).toHaveAttribute("aria-hidden", "true");
+    expect(within(ana).getByRole("button", { name: /^Remove/ })).toBe(ana.lastElementChild);
+    cleanup();
+    // With no one to remove, no row reserves the space.
+    renderColumn({ ownerResponseStatus: "accepted" });
+    expect(guestRows()[0].querySelector(".event-guest-remove-slot")).toBeNull();
+  });
+
   it("disables the add field and row remove buttons while disabled", () => {
     renderColumn({ invitees: ["ana@example.com"], disabled: true });
     expect(screen.getByRole("textbox", { name: "Invite People" })).toBeDisabled();

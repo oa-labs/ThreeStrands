@@ -118,11 +118,11 @@ describe("EditCalendarEventDialog", () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     const onSaved = vi.fn();
     render(<EditCalendarEventDialog event={{ ...event, seriesId: "series" }} onClose={vi.fn()} onSaved={onSaved} />);
-    const group = screen.getByRole("group", { name: "Apply Changes To" });
-    expect(within(group).getByRole("radio", { name: "This Event" })).toBeChecked();
-    expect(within(group).getByRole("radio", { name: "All Events" })).not.toBeChecked();
-    expect(group).not.toHaveTextContent("Other events in the series stay unchanged.");
-    expect(group).not.toHaveTextContent("Changes apply to every event in the series.");
+    const group = screen.getByRole("group", { name: "Apply To" });
+    expect(within(group).getByRole("button", { name: "This Event" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(group).getByRole("button", { name: "All Events" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText("Other events in the series stay unchanged.")).not.toBeInTheDocument();
+    expect(group).not.toHaveAccessibleDescription();
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Updated occurrence" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: event.id, title: "Updated occurrence" })));
@@ -134,8 +134,8 @@ describe("EditCalendarEventDialog", () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     const onSaved = vi.fn();
     render(<EditCalendarEventDialog event={{ ...event, seriesId: "series" }} onClose={vi.fn()} onSaved={onSaved} />);
-    fireEvent.click(screen.getByRole("radio", { name: "All Events" }));
-    expect(screen.getByRole("group", { name: "Apply Changes To" })).toHaveTextContent(
+    fireEvent.click(screen.getByRole("button", { name: "All Events" }));
+    expect(screen.getByRole("group", { name: "Apply To" })).toHaveAccessibleDescription(
       "Changes apply to every event in the series. Events you changed one at a time keep those changes.");
     const allDay = screen.getByLabelText("All Day");
     expect(allDay).toBeDisabled();
@@ -143,7 +143,7 @@ describe("EditCalendarEventDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: event.id, scope: "series" })));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(event, "series"));
-    fireEvent.click(screen.getByRole("radio", { name: "This Event" }));
+    fireEvent.click(screen.getByRole("button", { name: "This Event" }));
     expect(screen.getByLabelText("All Day")).not.toBeDisabled();
     expect(screen.getByLabelText("All Day")).not.toHaveAccessibleDescription();
   });
@@ -151,9 +151,9 @@ describe("EditCalendarEventDialog", () => {
   it("shows no scope choice and sends no series scope for a one-off event", async () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(screen.queryByRole("group", { name: "Apply Changes To" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("radio", { name: "This Event" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("radio", { name: "All Events" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Apply To" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "This Event" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "All Events" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledOnce());
     expect(update.mock.calls[0][0]).not.toHaveProperty("scope");
@@ -526,7 +526,7 @@ describe("EditCalendarEventDialog", () => {
     expect(editMain).not.toBeNull();
     expect(editSide).not.toBeNull();
     // The recurring-scope choice sits in the footer after the side column.
-    const scopeGroup = screen.getByRole("group", { name: "Apply Changes To" });
+    const scopeGroup = screen.getByRole("group", { name: "Apply To" });
     expect(scopeGroup.closest(".modal-form-actions")).not.toBeNull();
     expect(scopeGroup.closest(".calendar-event-main")).toBeNull();
     expect(editSide.compareDocumentPosition(scopeGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -595,7 +595,7 @@ describe("EditCalendarEventDialog", () => {
 
   it("puts the scope choice in the footer with its explanation only for All Events", () => {
     render(<EditCalendarEventDialog event={{ ...event, seriesId: "series", attendees: ["jane@example.com"] }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const group = screen.getByRole("group", { name: "Apply Changes To" });
+    const group = screen.getByRole("group", { name: "Apply To" });
     const footer = group.closest(".modal-form-actions") as HTMLElement;
     expect(footer).not.toBeNull();
     expect(within(footer).getByText("Guests are notified of changes.")).toBeInTheDocument();
@@ -604,11 +604,12 @@ describe("EditCalendarEventDialog", () => {
     const cancel = screen.getByRole("button", { name: "Cancel" });
     expect(group.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // This Event needs no explanation; All Events explains the series scope.
-    expect(group).not.toHaveTextContent("Changes apply to every event in the series.");
-    fireEvent.click(within(group).getByRole("radio", { name: "All Events" }));
-    expect(group).toHaveTextContent("Changes apply to every event in the series. Events you changed one at a time keep those changes.");
-    fireEvent.click(within(group).getByRole("radio", { name: "This Event" }));
-    expect(group).not.toHaveTextContent("Changes apply to every event in the series.");
+    expect(group).not.toHaveAccessibleDescription();
+    fireEvent.click(within(group).getByRole("button", { name: "All Events" }));
+    expect(group).toHaveAccessibleDescription("Changes apply to every event in the series. Events you changed one at a time keep those changes.");
+    expect(within(footer).getByText("Changes apply to every event in the series. Events you changed one at a time keep those changes.")).toBeVisible();
+    fireEvent.click(within(group).getByRole("button", { name: "This Event" }));
+    expect(group).not.toHaveAccessibleDescription();
   });
 
   it("renders no event-card details element in either dialog", () => {

@@ -108,7 +108,7 @@ describe("calendar sidebar", () => {
     expect(await screen.findByRole("dialog", { name: "Weekly sync details" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Edit Event" }));
     expect(await screen.findByRole("dialog", { name: "Edit Event" })).toBeVisible();
-    fireEvent.click(screen.getByRole("radio", { name: "All Events" }));
+    fireEvent.click(screen.getByRole("button", { name: "All Events" }));
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: occurrence.id, scope: "series" })));
     // The returned master never becomes the open occurrence: details close and the grid refetches.

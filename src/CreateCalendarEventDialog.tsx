@@ -304,7 +304,8 @@ export function EditCalendarEventDialog({
   const zoneControlsId = useId();
   const zoneHintId = useId();
   const allDayHintId = useId();
-  const scopeName = useId();
+  const scopeLabelId = useId();
+  const scopeHintId = useId();
   const conference = useMemo(() => conferenceLink(event.conferenceUrl), [event.conferenceUrl]);
   const availabilityId = useId();
   const [scope, setScope] = useState<EventChangeScope>("instance");
@@ -541,14 +542,15 @@ export function EditCalendarEventDialog({
           {error ? <p className="form-error" role="alert">{error}</p> : null}
           <div className="modal-form-actions calendar-event-save-actions">
             <div className="calendar-event-save-context">
-              {event.seriesId ? <fieldset className="calendar-event-scope-fieldset">
-                <legend>Apply Changes To</legend>
-                <div className="calendar-event-scope-options">
-                  <label><input type="radio" name={scopeName} checked={scope === "instance"} onChange={() => setScope("instance")} />This Event</label>
-                  <label><input type="radio" name={scopeName} checked={scope === "series"} onChange={() => setScope("series")} />All Events</label>
+              {event.seriesId ? <div className="calendar-event-scope-row">
+                <span id={scopeLabelId}>Apply To</span>
+                {/* The same segmented choice as Going?, so one dialog asks both questions alike. */}
+                <div className="segmented" role="group" aria-labelledby={scopeLabelId} aria-describedby={scope === "series" ? scopeHintId : undefined}>
+                  <button type="button" className="segment" aria-pressed={scope === "instance"} onClick={() => setScope("instance")}>This Event</button>
+                  <button type="button" className="segment" aria-pressed={scope === "series"} onClick={() => setScope("series")}>All Events</button>
                 </div>
-                {scope === "series" ? <p className="calendar-event-scope">Changes apply to every event in the series. Events you changed one at a time keep those changes.</p> : null}
-              </fieldset> : null}
+              </div> : null}
+              {event.seriesId && scope === "series" ? <p id={scopeHintId} className="calendar-event-scope">Changes apply to every event in the series. Events you changed one at a time keep those changes.</p> : null}
               {invitees.length ? <p className="modal-form-context">Guests are notified of changes.</p> : null}
             </div>
             <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
