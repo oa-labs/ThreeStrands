@@ -3,13 +3,13 @@ import { EventDateTimeField } from "./EventDateTimeField";
 import { MeetingAvailabilityPicker } from "./MeetingAvailabilityPicker";
 import { readAvailabilityPreferencesFor } from "./settings";
 import { schedulingConflicts, schedulingCoverage } from "./meetingAvailability";
-import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { CalendarDays, Clock3, MapPin, Repeat, TextAlignStart, Users, Video, type LucideIcon } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { CalendarDays, CalendarSearch, Clock3, MapPin, Repeat, TextAlignStart, Users, Video, type LucideIcon } from "lucide-react";
 import { ICON_SIZE } from "./iconSizes";
 import { Modal } from "./AppChrome";
 import { calendarDescriptionText } from "./calendarDescription";
 import { eventDateTimeInZone, eventTimeInZone } from "./eventEditorTime";
-import { addDays, dateInputValue, formatEventDuration, timeZoneChoices } from "./calendarTime";
+import { addDays, dateInputValue, formatEventDuration, friendlyZoneName, timeZoneChoices } from "./calendarTime";
 import { mailClient } from "./data/client";
 import type { CalendarAccount, CalendarOption, CreateCalendarEventRequest, EventChangeScope, ScheduleEvent, UpdateCalendarEventRequest } from "./domain";
 import { errorMessage } from "./errors";
@@ -41,6 +41,12 @@ function eventFieldTime(value: string, allDay: boolean): number {
 function eventDuration(start: number, end: number, allDay: boolean): number | null {
   const duration = end - start;
   return Number.isFinite(duration) && (allDay ? duration >= 0 : duration > 0) ? duration : null;
+}
+
+/** Rows for the edit description: each line wraps at 60 characters, clamped to 5..12. */
+function descriptionRows(text: string): number {
+  const estimated = text.split("\n").reduce((total, line) => total + Math.max(1, Math.ceil(line.length / 60)), 0);
+  return Math.min(12, Math.max(5, estimated));
 }
 
 /**
@@ -214,7 +220,7 @@ export function CreateCalendarEventDialog({
         }
       }}>
         <div className="calendar-event-columns">
-          <div className="calendar-event-details">
+          <div className="calendar-event-main">
             <input className="calendar-event-title-input" aria-label="Title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={1024} required placeholder="Add title" />
             <EventFieldRow icon={Clock3}>
               <div className="calendar-event-group">
@@ -223,6 +229,8 @@ export function CreateCalendarEventDialog({
                     <EventDateTimeField label="Starts" allDay={allDay} value={startValue} onChange={setStartValue} />
                     <EventDateTimeField label="Ends" allDay={allDay} value={endValue} onChange={setEndValue} />
                   </div>
+                </div>
+                <div className="calendar-event-time-line">
                   <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} onChange={(change) => changeAllDay(change.target.checked)} />All Day</label>
                 </div>
               </div>
@@ -288,8 +296,12 @@ export function EditCalendarEventDialog({
   onSaved(event: ScheduleEvent, scope: EventChangeScope): void;
 }) {
   const initialDescription = useMemo(() => event.description ? calendarDescriptionText(event.description) : "", [event.description]);
+  const descriptionRowCount = descriptionRows(initialDescription);
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [zoneChanged, setZoneChanged] = useState(false);
+  const [zoneOpen, setZoneOpen] = useState(false);
+  const zoneSelectRef = useRef<HTMLSelectElement>(null);
+  const zoneControlsId = useId();
   const zoneHintId = useId();
   const allDayHintId = useId();
   const scopeName = useId();
@@ -297,6 +309,7 @@ export function EditCalendarEventDialog({
   const availabilityId = useId();
   const [scope, setScope] = useState<EventChangeScope>("instance");
   const zones = useMemo(() => timeZoneChoices(timeZone), [timeZone]);
+  const currentZoneLabel = [...zones.common, ...zones.all].find((zone) => zone.value === timeZone)?.label ?? friendlyZoneName(timeZone);
   const [title, setTitle] = useState(event.title);
   const [allDay, setAllDay] = useState(event.allDay);
   const [range, setRange] = useState(() => {
@@ -333,6 +346,10 @@ export function EditCalendarEventDialog({
     );
     return () => { current = false; };
   }, [event.accountId, event.calendarId, event.seriesId]);
+  useEffect(() => { if (zoneOpen) zoneSelectRef.current?.focus(); }, [zoneOpen]);
+  useEffect(() => {
+    if (findingTime && !allDay) document.getElementById(availabilityId)?.scrollIntoView?.({ block: "nearest" });
+  }, [allDay, availabilityId, findingTime]);
   // A rule that can't be described exactly, or can't be read, still repeats.
   const repeats = recurrenceLines === null ? null
     : (recurrenceLines !== "failed" && recurrenceSummary(recurrenceLines, new Date(event.start), timeZone)) || "Repeats";
@@ -365,6 +382,7 @@ export function EditCalendarEventDialog({
 
   function changeAllDay(next: boolean) {
     setAvailabilityReviewed(null);
+    if (next) setZoneOpen(false);
     setAllDay(next);
     const nextStart = next ? startValue.slice(0, 10) : `${startValue.slice(0, 10)}T09:00`;
     const nextEnd = next
@@ -454,34 +472,27 @@ export function EditCalendarEventDialog({
       }}>
         <fieldset disabled={saving} className="calendar-event-fields">
           <div className="calendar-event-columns">
-            <div className="calendar-event-details">
+            <div className="calendar-event-main">
               <input className="calendar-event-title-input" aria-label="Title" value={title} onChange={(change) => setTitle(change.target.value)} maxLength={1024} required placeholder="Add title" />
-              {event.seriesId ? <EventFieldRow icon={Repeat}>
-                <div className="calendar-event-series">
-                {repeats ? <p className="calendar-event-recurrence">{repeats}</p> : null}
-                <fieldset className="calendar-event-scope-fieldset">
-                  <legend>Apply Changes To</legend>
-                  <div className="calendar-event-scope-options">
-                    <label><input type="radio" name={scopeName} checked={scope === "instance"} onChange={() => setScope("instance")} />This Event</label>
-                    <label><input type="radio" name={scopeName} checked={scope === "series"} onChange={() => setScope("series")} />All Events</label>
-                  </div>
-                  <p className="calendar-event-scope">{scope === "series" ? "Changes apply to every event in the series. Events you changed one at a time keep those changes." : "Other events in the series stay unchanged."}</p>
-                </fieldset>
-                </div>
-              </EventFieldRow> : null}
               <EventFieldRow icon={Clock3}>
                 <div className="calendar-event-group">
-                  <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} disabled={scope === "series"} aria-describedby={scope === "series" ? allDayHintId : undefined} onChange={(change) => changeAllDay(change.target.checked)} />All Day</label>
-                  {scope === "series" ? <p id={allDayHintId} className="modal-form-context calendar-event-scope-hint">Switching all-day applies to one event at a time.</p> : null}
                   <div className="calendar-event-date-row">
                     <div className="calendar-event-time-fields">
                       <EventDateTimeField label="Starts" allDay={allDay} value={startValue} onChange={changeStart} />
                       <EventDateTimeField label="Ends" allDay={allDay} value={endValue} onChange={changeEnd} />
                     </div>
                   </div>
-                  {!allDay && Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <p className="modal-form-context calendar-event-duration">{formatEventDuration(range.endTime - range.startTime)}</p> : null}
-                  {!allDay ? <div className="calendar-event-zone-row">
-                    <label><span className="sr-only">Time Zone</span><select aria-describedby={zoneHintId} value={timeZone} onChange={(change) => {
+                  <div className="calendar-event-time-line">
+                    <label className="calendar-event-all-day-field"><input type="checkbox" checked={allDay} disabled={scope === "series"} aria-describedby={scope === "series" ? allDayHintId : undefined} onChange={(change) => changeAllDay(change.target.checked)} />All Day</label>
+                    {!allDay && Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <p className="modal-form-context calendar-event-duration">{formatEventDuration(range.endTime - range.startTime)}</p> : null}
+                    {!allDay ? <>
+                      <button type="button" className="btn-link" aria-expanded={zoneOpen} aria-controls={zoneControlsId} onClick={() => setZoneOpen((value) => !value)}><span className="sr-only">{`Time Zone: ${currentZoneLabel}`}</span><span aria-hidden="true">{currentZoneLabel}</span></button>
+                      <button type="button" className="btn btn-sm calendar-event-find-time" aria-expanded={findingTime} aria-controls={availabilityId} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}><CalendarSearch size={ICON_SIZE.sm} aria-hidden="true" />{findingTime ? "Hide Availability" : "Find a Time"}</button>
+                    </> : null}
+                  </div>
+                  {scope === "series" ? <p id={allDayHintId} className="modal-form-context calendar-event-scope-hint">Switching all-day applies to one event at a time.</p> : null}
+                  {!allDay && zoneOpen ? <div className="calendar-event-zone-row" id={zoneControlsId}>
+                    <label><span className="sr-only">Time Zone</span><select ref={zoneSelectRef} aria-describedby={zoneHintId} value={timeZone} onChange={(change) => {
                       const zone = change.target.value;
                       setZoneChanged(true);
                       setTimeZone(zone);
@@ -495,6 +506,7 @@ export function EditCalendarEventDialog({
                     </select></label>
                   </div> : null}
                   {!allDay ? <p id={zoneHintId} className={zoneChanged ? "modal-form-context" : "sr-only"}>Changing the time zone converts these times without moving the event.</p> : null}
+                  {event.seriesId && repeats ? <p className="calendar-event-recurrence"><Repeat size={ICON_SIZE.xs} aria-hidden="true" />{repeats}</p> : null}
                 </div>
               </EventFieldRow>
               {conference ? <EventFieldRow icon={Video}><EventConferenceRow url={conference} /></EventFieldRow> : null}
@@ -502,7 +514,7 @@ export function EditCalendarEventDialog({
                 <LocationField value={location} disabled={saving} onChange={setLocation} guests={invitees} ownAddress={event.accountId} />
               </EventFieldRow>
               <EventFieldRow icon={TextAlignStart}>
-                <label><span className="sr-only">Description</span><textarea value={description} onChange={(change) => setDescription(change.target.value)} rows={5} maxLength={32768} placeholder="Add meeting details" /></label>
+                <label><span className="sr-only">Description</span><textarea value={description} onChange={(change) => setDescription(change.target.value)} rows={descriptionRowCount} maxLength={32768} placeholder="Add meeting details" /></label>
               </EventFieldRow>
             </div>
             <div className="calendar-event-side">
@@ -510,9 +522,6 @@ export function EditCalendarEventDialog({
               <EventFieldRow icon={Users}>
                 <EventGuestColumn invitees={invitees} attendeeNames={event.attendeeNames} attendeeResponses={event.attendeeResponses} organizer={event.organizer} ownerAddress={event.accountId} ownerResponseStatus={responseStatus} calendarAccount={event.accountId} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
               </EventFieldRow>
-              {!allDay ? <div className="calendar-event-finding-time">
-                <button type="button" className="btn-link" aria-expanded={findingTime} aria-controls={availabilityId} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}>{findingTime ? "Hide Availability" : "Find a Time"}</button>
-              </div> : null}
             </div>
           </div>
           {/* The picker's day lanes need the modal's full width, so it opens
@@ -526,7 +535,17 @@ export function EditCalendarEventDialog({
           </div> : null}
           {error ? <p className="form-error" role="alert">{error}</p> : null}
           <div className="modal-form-actions calendar-event-save-actions">
-            {invitees.length ? <p className="modal-form-context">Guests are notified of changes.</p> : null}
+            <div className="calendar-event-save-context">
+              {event.seriesId ? <fieldset className="calendar-event-scope-fieldset">
+                <legend>Apply Changes To</legend>
+                <div className="calendar-event-scope-options">
+                  <label><input type="radio" name={scopeName} checked={scope === "instance"} onChange={() => setScope("instance")} />This Event</label>
+                  <label><input type="radio" name={scopeName} checked={scope === "series"} onChange={() => setScope("series")} />All Events</label>
+                </div>
+                {scope === "series" ? <p className="calendar-event-scope">Changes apply to every event in the series. Events you changed one at a time keep those changes.</p> : null}
+              </fieldset> : null}
+              {invitees.length ? <p className="modal-form-context">Guests are notified of changes.</p> : null}
+            </div>
             <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
             <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? "Saving…" : "Save Changes"}</button>
           </div>

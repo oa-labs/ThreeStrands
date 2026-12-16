@@ -14,6 +14,12 @@ const calendars: CalendarOption[] = [{ id: "primary", accountId: "you@example.co
 const person = (email: string, displayName: string | null, relatedTo: string[] = []): ContactSuggestion =>
   ({ email, displayName, sentCount: 0, receivedCount: 0, lastInteractedAt: "", pinned: false, relatedTo });
 
+/** Opens the hidden Time Zone select from its disclosure button in the time line. */
+function openTimeZoneSelect() {
+  fireEvent.click(screen.getByRole("button", { name: /^Time Zone:/ }));
+  return screen.getByRole("combobox", { name: "Time Zone" });
+}
+
 describe("EditCalendarEventDialog", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -23,11 +29,15 @@ describe("EditCalendarEventDialog", () => {
   };
 
   describe("recurrence summary", () => {
-    it("describes the series' rule beside the scope choice, reading it once", async () => {
+    it("describes the series' rule after the time line, reading it once", async () => {
       const read = vi.spyOn(mailClient, "calendarSeriesRecurrence").mockResolvedValue(["RRULE:FREQ=MONTHLY;BYDAY=3MO", "EXDATE:20261116T090000Z"]);
       render(<EditCalendarEventDialog event={{ ...event, seriesId: "primary:series" }} onClose={vi.fn()} onSaved={vi.fn()} />);
       const summary = await screen.findByText("Repeats monthly on the third Monday");
-      expect(summary.closest(".calendar-event-details")).not.toBeNull();
+      expect(summary.closest(".calendar-event-main")).not.toBeNull();
+      expect(summary.querySelector("svg")).not.toBeNull();
+      const timeLine = document.querySelector(".calendar-event-time-line");
+      expect(timeLine).not.toBeNull();
+      expect(timeLine!.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(read).toHaveBeenCalledTimes(1);
       expect(read).toHaveBeenCalledWith(event.accountId, "primary", "primary:series");
     });
@@ -84,7 +94,7 @@ describe("EditCalendarEventDialog", () => {
       const link = "https://meet.google.com/dgd-zscb-ujs";
       render(<EditCalendarEventDialog event={{ ...event, conferenceUrl: link }} onClose={vi.fn()} onSaved={vi.fn()} />);
       const join = screen.getByRole("link", { name: "Join Video Call" });
-      expect(join.closest(".calendar-event-details")).not.toBeNull();
+      expect(join.closest(".calendar-event-main")).not.toBeNull();
       expect(screen.getByText("meet.google.com/dgd-zscb-ujs")).toBeInTheDocument();
       fireEvent.click(join);
       expect(openUrl).toHaveBeenCalledWith(link);
@@ -111,7 +121,8 @@ describe("EditCalendarEventDialog", () => {
     const group = screen.getByRole("group", { name: "Apply Changes To" });
     expect(within(group).getByRole("radio", { name: "This Event" })).toBeChecked();
     expect(within(group).getByRole("radio", { name: "All Events" })).not.toBeChecked();
-    expect(group).toHaveTextContent("Other events in the series stay unchanged.");
+    expect(group).not.toHaveTextContent("Other events in the series stay unchanged.");
+    expect(group).not.toHaveTextContent("Changes apply to every event in the series.");
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Updated occurrence" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: event.id, title: "Updated occurrence" })));
@@ -148,18 +159,22 @@ describe("EditCalendarEventDialog", () => {
     expect(update.mock.calls[0][0]).not.toHaveProperty("scope");
   });
 
-  it("shows the duration by the Ends field and hides it for an invalid range", () => {
+  it("shows the duration in the time line and hides it for an invalid range", () => {
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
     const duration = screen.getByText("1 hr 30 min");
     expect(duration).toBeVisible();
+    expect(duration.closest(".calendar-event-time-line")).not.toBeNull();
     expect(duration.closest(".calendar-event-zone-row")).toBeNull();
-    expect(screen.getByRole("combobox", { name: "Time Zone" })).toBeInTheDocument();
+    // The zone disclosure is in the line; its select stays hidden until opened.
+    expect(screen.getByRole("button", { name: /^Time Zone:/ })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Time Zone" })).not.toBeInTheDocument();
+    expect(openTimeZoneSelect()).toBeInTheDocument();
     cleanup();
     render(<EditCalendarEventDialog event={{ ...event, start: "2026-10-01T10:30:00", end: "2026-10-01T09:00:00" }} onClose={vi.fn()} onSaved={vi.fn()} />);
     expect(screen.queryByText("1 hr 30 min")).not.toBeInTheDocument();
     expect(screen.queryByText(/\bmin\b/)).not.toBeInTheDocument();
     expect(screen.queryByText(/minutes/)).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Time Zone" })).toBeInTheDocument();
+    expect(openTimeZoneSelect()).toBeInTheDocument();
   });
 
   it("shows both event dates by themselves, with no weekday crowding the fields", () => {
@@ -175,7 +190,7 @@ describe("EditCalendarEventDialog", () => {
   it("converts displayed times when changing zones and edits in the chosen zone", async () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={{ ...event, start: "2026-11-12T01:00:00Z", end: "2026-11-12T02:30:00Z" }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const zone = screen.getByRole("combobox", { name: "Time Zone" });
+    const zone = openTimeZoneSelect();
     expect(zone).toHaveAccessibleDescription();
     fireEvent.change(zone, { target: { value: "America/Los_Angeles" } });
     expectEventDateTime(screen, "Starts", "2026-11-11T17:00");
@@ -197,7 +212,7 @@ describe("EditCalendarEventDialog", () => {
     const start = "2026-11-01T06:15:00.000Z";
     const end = "2026-11-01T06:45:00.000Z";
     render(<EditCalendarEventDialog event={{ ...event, start, end }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const zone = screen.getByRole("combobox", { name: "Time Zone" });
+    const zone = openTimeZoneSelect();
     fireEvent.change(zone, { target: { value: "America/New_York" } });
     expectEventDateTime(screen, "Starts", "2026-11-01T01:15");
     fireEvent.change(zone, { target: { value: "Europe/London" } });
@@ -208,7 +223,7 @@ describe("EditCalendarEventDialog", () => {
   it("blocks times skipped by DST in the selected zone", async () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
-    fireEvent.change(screen.getByRole("combobox", { name: "Time Zone" }), { target: { value: "America/New_York" } });
+    fireEvent.change(openTimeZoneSelect(), { target: { value: "America/New_York" } });
     changeEventDateTime(screen, "Starts", "2026-03-08T02:30");
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Times skipped when the clocks change cannot be used.");
@@ -297,7 +312,7 @@ describe("EditCalendarEventDialog", () => {
 
   it("keeps the time zone hint as the description but hidden until the zone changes", () => {
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const zone = screen.getByRole("combobox", { name: "Time Zone" });
+    const zone = openTimeZoneSelect();
     const hint = screen.getByText("Changing the time zone converts these times without moving the event.");
     expect(hint).toHaveClass("sr-only");
     expect(zone).toHaveAccessibleDescription("Changing the time zone converts these times without moving the event.");
@@ -311,6 +326,7 @@ describe("EditCalendarEventDialog", () => {
   it("shows no time zone for all-day events and preserves inclusive dates", () => {
     render(<EditCalendarEventDialog event={{ ...event, allDay: true, start: "2026-11-12", end: "2026-11-14" }} onClose={vi.fn()} onSaved={vi.fn()} />);
     expect(screen.queryByRole("combobox", { name: "Time Zone" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Time Zone:/ })).not.toBeInTheDocument();
     expectEventDateTime(screen, "Starts", "2026-11-12");
     expectEventDateTime(screen, "Ends", "2026-11-13");
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
@@ -424,39 +440,50 @@ describe("EditCalendarEventDialog", () => {
     expectEventDateTime(screen, "Ends", "2026-10-07T00:30");
   });
 
-  it("puts Find a time in the side column under the guest field and opens the picker below both columns", async () => {
+  it("puts Find a Time in the time line after the end date and opens the picker below both columns", async () => {
     vi.spyOn(mailClient, "meetingAvailability").mockResolvedValue({
       own: { email: event.accountId, checked: true, busy: [] }, guests: [], candidates: [],
     });
-    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const find = screen.getByRole("button", { name: "Find a Time" });
-    expect(find).toHaveClass("btn-link");
-    expect(find).not.toHaveClass("btn");
-    expect(find).toHaveAttribute("aria-expanded", "false");
-    const allDay = screen.getByLabelText("All Day");
-    expect(allDay.closest("label")).not.toContainElement(find);
-    // Find a Time lives in the side column under Invite People, after the
-    // details (and its time zone control) in document order.
-    const side = find.closest(".calendar-event-side");
-    expect(side).not.toBeNull();
-    expect(find.closest(".calendar-event-details")).toBeNull();
-    const invitePeople = within(side as HTMLElement).getByRole("textbox", { name: "Invite People" });
-    expect(invitePeople.compareDocumentPosition(find) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const zone = screen.getByRole("combobox", { name: "Time Zone" });
-    expect(zone.compareDocumentPosition(find) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+      const find = screen.getByRole("button", { name: "Find a Time" });
+      expect(find).toHaveClass("btn", "btn-sm");
+      expect(find).not.toHaveClass("btn-link");
+      expect(find.querySelector("svg")).not.toBeNull();
+      expect(find).toHaveAttribute("aria-expanded", "false");
+      // Find a Time lives at the end of the main column's time line: after the
+      // End date and before Location, never in the guest column.
+      expect(find.closest(".calendar-event-time-line")).not.toBeNull();
+      expect(find.closest(".calendar-event-main")).not.toBeNull();
+      expect(find.closest(".calendar-event-side")).toBeNull();
+      const side = document.querySelector(".calendar-event-side") as HTMLElement;
+      expect(within(side).queryByRole("button", { name: "Find a Time" })).not.toBeInTheDocument();
+      const endDate = screen.getByLabelText("End date");
+      expect(endDate.compareDocumentPosition(find) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const location = screen.getByRole("combobox", { name: "Location" });
+      expect(find.compareDocumentPosition(location) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    fireEvent.click(find);
-    const hide = screen.getByRole("button", { name: "Hide Availability" });
-    expect(hide).toHaveAttribute("aria-expanded", "true");
-    // The open picker spans the modal below both columns, not the narrow guest column.
-    const picker = document.getElementById(hide.getAttribute("aria-controls") ?? "");
-    expect(picker?.querySelector(".meeting-availability")).not.toBeNull();
-    expect(picker?.closest(".calendar-event-columns")).toBeNull();
-    expect(await screen.findByRole("complementary", { name: "Suggested times" })).toBeVisible();
+      fireEvent.click(find);
+      const hide = screen.getByRole("button", { name: "Hide Availability" });
+      expect(hide).toHaveAttribute("aria-expanded", "true");
+      // The open picker spans the modal below both columns, not the narrow guest column.
+      const picker = document.getElementById(hide.getAttribute("aria-controls") ?? "");
+      expect(picker?.querySelector(".meeting-availability")).not.toBeNull();
+      expect(picker?.closest(".calendar-event-columns")).toBeNull();
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+      expect(scrollIntoView.mock.contexts).toContain(picker);
+      expect(await screen.findByRole("complementary", { name: "Suggested times" })).toBeVisible();
 
-    fireEvent.click(hide);
-    expect(screen.getByRole("button", { name: "Find a Time" })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("complementary", { name: "Suggested times" })).not.toBeInTheDocument();
+      fireEvent.click(hide);
+      expect(screen.getByRole("button", { name: "Find a Time" })).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("complementary", { name: "Suggested times" })).not.toBeInTheDocument();
+    } finally {
+      if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
   });
 
   it("gives the Title input the prominence class in both dialogs", () => {
@@ -468,45 +495,52 @@ describe("EditCalendarEventDialog", () => {
     expect(screen.getByLabelText("Title")).toHaveClass("calendar-event-title-input");
   });
 
-  it("arranges fields in details and side columns in both dialogs", () => {
+  it("arranges fields in main and side columns in both dialogs", () => {
     render(<EditCalendarEventDialog event={{ ...event, seriesId: "series" }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    const editDetails = document.querySelector(".calendar-event-details") as HTMLElement;
+    const editMain = document.querySelector(".calendar-event-main") as HTMLElement;
     const editSide = document.querySelector(".calendar-event-side") as HTMLElement;
-    expect(editDetails).not.toBeNull();
+    expect(editMain).not.toBeNull();
     expect(editSide).not.toBeNull();
-    // The recurring-scope choice stays right under Title in the details column.
+    // The recurring-scope choice sits in the footer after the side column.
     const scopeGroup = screen.getByRole("group", { name: "Apply Changes To" });
+    expect(scopeGroup.closest(".modal-form-actions")).not.toBeNull();
+    expect(scopeGroup.closest(".calendar-event-main")).toBeNull();
+    expect(editSide.compareDocumentPosition(scopeGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const title = screen.getByLabelText("Title");
-    expect(title.compareDocumentPosition(scopeGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(editDetails).getByLabelText("All Day")).toBeInTheDocument();
-    expect(within(editDetails).getByLabelText("Start date")).toBeInTheDocument();
-    expect(within(editDetails).getByLabelText("End date")).toBeInTheDocument();
-    expect(within(editDetails).getByRole("combobox", { name: "Time Zone" })).toBeInTheDocument();
-    expect(within(editDetails).getByRole("combobox", { name: "Location" })).toBeInTheDocument();
-    expect(within(editDetails).getByLabelText("Description")).toBeInTheDocument();
-    expect(within(editDetails).queryByRole("textbox", { name: "Invite People" })).not.toBeInTheDocument();
-    expect(within(editDetails).queryByRole("button", { name: "Find a Time" })).not.toBeInTheDocument();
+    expect(within(editMain).getByLabelText("All Day")).toBeInTheDocument();
+    expect(within(editMain).getByLabelText("All Day").closest(".calendar-event-time-line")).not.toBeNull();
+    expect(within(editMain).getByLabelText("Start date")).toBeInTheDocument();
+    expect(within(editMain).getByLabelText("End date")).toBeInTheDocument();
+    // The time zone select opens from its disclosure button in the time line.
+    expect(within(editMain).getByRole("button", { name: /^Time Zone:/ })).toBeInTheDocument();
+    expect(within(editMain).getByRole("button", { name: "Find a Time" })).toBeInTheDocument();
+    openTimeZoneSelect();
+    expect(within(editMain).getByRole("combobox", { name: "Time Zone" })).toBeInTheDocument();
+    expect(within(editMain).getByRole("combobox", { name: "Location" })).toBeInTheDocument();
+    expect(within(editMain).getByLabelText("Description")).toBeInTheDocument();
+    expect(within(editMain).queryByRole("textbox", { name: "Invite People" })).not.toBeInTheDocument();
     expect(within(editSide).getByRole("textbox", { name: "Invite People" })).toBeInTheDocument();
-    expect(within(editSide).getByRole("button", { name: "Find a Time" })).toBeInTheDocument();
+    expect(within(editSide).queryByRole("button", { name: "Find a Time" })).not.toBeInTheDocument();
     expect(within(editSide).queryByLabelText("Description")).not.toBeInTheDocument();
     expect(within(editSide).queryByRole("combobox", { name: "Time Zone" })).not.toBeInTheDocument();
-    // Details come before the side column, so stacking puts guests after them.
+    // Main comes before the side column, so stacking puts guests after it.
     expect(title.compareDocumentPosition(editSide) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     cleanup();
 
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts} calendars={calendars}
       onClose={vi.fn()} onCreated={vi.fn()} />);
-    const createDetails = document.querySelector(".calendar-event-details") as HTMLElement;
+    const createMain = document.querySelector(".calendar-event-main") as HTMLElement;
     const createSide = document.querySelector(".calendar-event-side") as HTMLElement;
-    expect(createDetails).not.toBeNull();
+    expect(createMain).not.toBeNull();
     expect(createSide).not.toBeNull();
-    expect(within(createDetails).getByLabelText("All Day")).toBeInTheDocument();
-    expect(within(createDetails).getByLabelText("Start date")).toBeInTheDocument();
-    expect(within(createDetails).getByLabelText("End date")).toBeInTheDocument();
-    expect(within(createDetails).getByRole("combobox", { name: "Location" })).toBeInTheDocument();
-    expect(within(createDetails).getByRole("combobox", { name: "Calendar" })).toBeInTheDocument();
-    expect(within(createDetails).getByLabelText("Description")).toBeInTheDocument();
-    expect(within(createDetails).queryByRole("textbox", { name: "Invite People" })).not.toBeInTheDocument();
+    expect(within(createMain).getByLabelText("All Day")).toBeInTheDocument();
+    expect(within(createMain).getByLabelText("All Day").closest(".calendar-event-time-line")).not.toBeNull();
+    expect(within(createMain).getByLabelText("Start date")).toBeInTheDocument();
+    expect(within(createMain).getByLabelText("End date")).toBeInTheDocument();
+    expect(within(createMain).getByRole("combobox", { name: "Location" })).toBeInTheDocument();
+    expect(within(createMain).getByRole("combobox", { name: "Calendar" })).toBeInTheDocument();
+    expect(within(createMain).getByLabelText("Description")).toBeInTheDocument();
+    expect(within(createMain).queryByRole("textbox", { name: "Invite People" })).not.toBeInTheDocument();
     expect(within(createSide).getByRole("textbox", { name: "Invite People" })).toBeInTheDocument();
     // The new event's guest column opens with its organizer: you.
     expect(within(createSide).getByRole("heading", { name: "1 guest" })).toBeInTheDocument();
@@ -514,6 +548,68 @@ describe("EditCalendarEventDialog", () => {
     expect(within(createSide).getByText("Organizer")).toBeInTheDocument();
     expect(within(createSide).queryByLabelText("Description")).not.toBeInTheDocument();
     expect(within(createSide).queryByRole("combobox", { name: "Calendar" })).not.toBeInTheDocument();
+  });
+
+  it("opens the time zone select from its disclosure button and moves focus to it", () => {
+    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const button = screen.getByRole("button", { name: /^Time Zone: \S/ });
+    expect(button).toHaveClass("btn-link");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("combobox", { name: "Time Zone" })).not.toBeInTheDocument();
+
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const controls = document.getElementById(button.getAttribute("aria-controls") ?? "");
+    const zone = screen.getByRole("combobox", { name: "Time Zone" });
+    expect(controls).toContainElement(zone);
+    expect(zone).toHaveFocus();
+
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("combobox", { name: "Time Zone" })).not.toBeInTheDocument();
+  });
+
+  it("puts the scope choice in the footer with its explanation only for All Events", () => {
+    render(<EditCalendarEventDialog event={{ ...event, seriesId: "series", attendees: ["jane@example.com"] }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const group = screen.getByRole("group", { name: "Apply Changes To" });
+    const footer = group.closest(".modal-form-actions") as HTMLElement;
+    expect(footer).not.toBeNull();
+    expect(within(footer).getByText("Guests are notified of changes.")).toBeInTheDocument();
+    const side = document.querySelector(".calendar-event-side") as HTMLElement;
+    expect(side.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(group.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // This Event needs no explanation; All Events explains the series scope.
+    expect(group).not.toHaveTextContent("Changes apply to every event in the series.");
+    fireEvent.click(within(group).getByRole("radio", { name: "All Events" }));
+    expect(group).toHaveTextContent("Changes apply to every event in the series. Events you changed one at a time keep those changes.");
+    fireEvent.click(within(group).getByRole("radio", { name: "This Event" }));
+    expect(group).not.toHaveTextContent("Changes apply to every event in the series.");
+  });
+
+  it("renders no event-card details element in either dialog", () => {
+    render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(document.querySelector(".calendar-event-details")).toBeNull();
+    cleanup();
+    render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts} calendars={calendars}
+      onClose={vi.fn()} onCreated={vi.fn()} />);
+    expect(document.querySelector(".calendar-event-details")).toBeNull();
+    // New Event keeps its five-row description.
+    expect(screen.getByLabelText("Description")).toHaveAttribute("rows", "5");
+  });
+
+  it("sizes the description from its initial length, clamped to five and twelve rows", () => {
+    render(<EditCalendarEventDialog event={{ ...event, description: "Short note" }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByLabelText("Description")).toHaveAttribute("rows", "5");
+    cleanup();
+    render(<EditCalendarEventDialog event={{ ...event, description: Array.from({ length: 7 }, (_, index) => `Line ${index + 1}`).join("\n") }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByLabelText("Description")).toHaveAttribute("rows", "7");
+    cleanup();
+    render(<EditCalendarEventDialog event={{ ...event, description: "x".repeat(600) }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByLabelText("Description")).toHaveAttribute("rows", "10");
+    cleanup();
+    render(<EditCalendarEventDialog event={{ ...event, description: Array.from({ length: 20 }, (_, index) => `Line ${index + 1}`).join("\n") }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByLabelText("Description")).toHaveAttribute("rows", "12");
   });
 });
 
