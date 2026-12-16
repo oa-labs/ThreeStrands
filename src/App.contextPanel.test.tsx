@@ -512,7 +512,7 @@ describe("conversation brief", () => {
       const dialog = await screen.findByRole("dialog", { name: "New Event" });
       expect(within(dialog).getByLabelText("Title")).toHaveValue("Budget review");
       expect(within(dialog).getByLabelText("Location")).toHaveValue("Alloy26");
-      expect(within(dialog).getByRole("button", { name: "Remove jane@example.com" })).toBeInTheDocument();
+      expect(within(dialog).getAllByRole("button", { name: "Remove jane@example.com" })[0]).toBeInTheDocument();
       expect(screen.queryByRole("dialog", { name: "Reply Message" })).not.toBeInTheDocument();
       await waitFor(() => expect(within(dialog).getByLabelText("Calendar")).toHaveValue("calendar@example.com\nprimary"));
       fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
@@ -536,7 +536,7 @@ describe("conversation brief", () => {
 
       const dialog = await screen.findByRole("dialog", { name: "New Event" });
       expect(within(dialog).getByLabelText("Title")).toHaveValue("Budget review");
-      expect(within(dialog).getByRole("button", { name: "Remove jane@example.com" })).toBeInTheDocument();
+      expect(within(dialog).getAllByRole("button", { name: "Remove jane@example.com" })[0]).toBeInTheDocument();
       expect(within(dialog).getByLabelText("Description")).toHaveValue("Scheduled from “Welcome to ThreeStrands”.\n\n“command palette”");
       expect(create).not.toHaveBeenCalled();
       await waitFor(() => expect(within(dialog).getByLabelText("Calendar")).toHaveValue("calendar@example.com\nprimary"));

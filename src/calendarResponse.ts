@@ -18,12 +18,19 @@ export function attendeeResponseLabel(status: AttendeeResponseStatus | undefined
   return ATTENDEE_RESPONSES.find(([candidate]) => candidate === status)?.[1] ?? null;
 }
 
-/** Counts of the other attendees' RSVPs, for example "2 going, 1 not going". */
-export function attendeeResponseSummary(event: ScheduleEvent): string | null {
-  const statuses = (event.attendees ?? []).map((email) => event.attendeeResponses?.[email]);
+/**
+ * Counts a list of RSVPs, for example "2 going, 1 not going". People who
+ * have not answered (undefined or null) are not counted.
+ */
+export function responseSummaryFor(statuses: readonly (AttendeeResponseStatus | undefined | null)[]): string | null {
   const counts = ATTENDEE_RESPONSES.flatMap(([status, label]) => {
     const count = statuses.filter((candidate) => candidate === status).length;
     return count ? [`${count} ${label.toLocaleLowerCase()}`] : [];
   });
   return counts.length ? counts.join(", ") : null;
+}
+
+/** Counts of the other attendees' RSVPs, for example "2 going, 1 not going". */
+export function attendeeResponseSummary(event: ScheduleEvent): string | null {
+  return responseSummaryFor((event.attendees ?? []).map((email) => event.attendeeResponses?.[email]));
 }

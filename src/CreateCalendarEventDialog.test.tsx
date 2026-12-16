@@ -128,31 +128,52 @@ describe("EditCalendarEventDialog", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it("keeps all guests while collapsed and preserves edits when hiding and reopening", async () => {
+  it("shows every guest in the guest column and saves removals", async () => {
     const attendees = ["one@example.com", "two@example.com", "three@example.com", "four@example.com"];
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={{ ...event, attendees }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(screen.queryByRole("textbox", { name: "Invite People" })).not.toBeInTheDocument();
-    const toggle = screen.getByRole("button", { name: "Guests (4)" });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    // No disclosure: the column heads the list (owner included) and the
+    // invite field is there at once, however long the list is.
+    expect(screen.queryByRole("button", { name: /^Guests \(\d+\)$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "5 guests" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Invite People" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Remove four@example.com" }));
-    fireEvent.click(screen.getByRole("button", { name: "Guests (3)" }));
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(toggle);
-    expect(screen.queryByRole("button", { name: "Remove four@example.com" })).not.toBeInTheDocument();
-    fireEvent.click(toggle);
+    const column = screen.getByRole("region", { name: "5 guests" });
+    const rows = within(column).getAllByRole("listitem");
+    expect(rows).toHaveLength(5);
+    fireEvent.click(within(rows[4]).getByRole("button", { name: "Remove four@example.com" }));
+    expect(screen.getByRole("heading", { name: "4 guests" })).toBeInTheDocument();
+    expect(within(column).queryByText("four@example.com")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ attendees: attendees.slice(0, 3) })));
   });
 
-  it("shows a short guest list without a disclosure", () => {
+  it("shows a short guest list in the guest column", () => {
     render(<EditCalendarEventDialog event={{ ...event, attendees: ["one@example.com", "two@example.com"] }} onClose={vi.fn()} onSaved={vi.fn()} />);
-    expect(screen.queryByRole("button", { name: /^Guests/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Guests \(\d+\)$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "3 guests" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Invite People" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Remove two@example.com" })).toBeVisible();
+    const rows = within(screen.getByRole("region", { name: "3 guests" })).getAllByRole("listitem");
+    expect(within(rows[2]).getByRole("button", { name: "Remove two@example.com" })).toBeVisible();
+  });
+
+  it("shows the event's guests with their names, answers, and organizer in the guest column", () => {
+    render(<EditCalendarEventDialog event={{ ...event,
+      attendees: ["boss@example.com", "ana@example.com"],
+      attendeeNames: { "boss@example.com": "Boss Lady", "ana@example.com": "Ana Diaz" },
+      attendeeResponses: { "boss@example.com": "accepted", "ana@example.com": "needsAction" },
+      organizer: "boss@example.com",
+      responseStatus: "declined",
+    }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const column = screen.getByRole("region", { name: "3 guests" });
+    expect(column).toHaveTextContent("1 going, 1 not going, 1 awaiting");
+    const rows = within(column).getAllByRole("listitem");
+    expect(within(rows[0]).getByText("You")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("Not going")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Boss Lady")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Organizer")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Going")).toBeInTheDocument();
+    expect(within(rows[2]).getByText("Ana Diaz")).toBeInTheDocument();
+    expect(within(rows[2]).getByText("Awaiting")).toBeInTheDocument();
   });
 
   it("says guests are notified only when the event has guests", () => {
@@ -164,11 +185,11 @@ describe("EditCalendarEventDialog", () => {
     fireEvent.change(input, { target: { value: "jane@example.com" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByText("Guests are notified of changes.")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Remove jane@example.com" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove jane@example.com" })[0]);
     expect(screen.queryByText("Guests are notified of changes.")).not.toBeInTheDocument();
   });
 
-  it("saves every guest when the list stays collapsed", async () => {
+  it("saves every guest shown in the guest column", async () => {
     const attendees = ["one@example.com", "two@example.com", "three@example.com", "four@example.com"];
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     render(<EditCalendarEventDialog event={{ ...event, attendees }} onClose={vi.fn()} onSaved={vi.fn()} />);
@@ -389,6 +410,10 @@ describe("EditCalendarEventDialog", () => {
     expect(within(createDetails).getByLabelText("Description")).toBeInTheDocument();
     expect(within(createDetails).queryByRole("textbox", { name: "Invite People" })).not.toBeInTheDocument();
     expect(within(createSide).getByRole("textbox", { name: "Invite People" })).toBeInTheDocument();
+    // The new event's guest column opens with its organizer: you.
+    expect(within(createSide).getByRole("heading", { name: "1 guest" })).toBeInTheDocument();
+    expect(within(createSide).getByText("You")).toBeInTheDocument();
+    expect(within(createSide).getByText("Organizer")).toBeInTheDocument();
     expect(within(createSide).queryByLabelText("Description")).not.toBeInTheDocument();
     expect(within(createSide).queryByRole("combobox", { name: "Calendar" })).not.toBeInTheDocument();
   });
@@ -429,8 +454,9 @@ describe("CreateCalendarEventDialog", () => {
 
     const dialog = screen.getByRole("dialog", { name: "New Event" });
     expect(within(dialog).getByLabelText("Title")).toHaveValue("Website kickoff");
-    expect(within(dialog).getByRole("button", { name: "Remove jane@example.com" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Remove bob@example.com" })).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("button", { name: "Remove jane@example.com" })[0]).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("button", { name: "Remove bob@example.com" })[0]).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "3 guests" })).toBeInTheDocument();
     expect(within(dialog).getByRole("textbox", { name: "Invite People" })).toHaveValue("");
     expect(within(dialog).getByLabelText("Description")).toHaveValue("From: Please set up the website by Friday.");
     expectEventDateTime(within(dialog), "Starts", "2026-10-01T15:00");
@@ -584,8 +610,8 @@ describe("CreateCalendarEventDialog", () => {
     const input = screen.getByRole("textbox", { name: "Invite People" });
 
     fireEvent.paste(input, { clipboardData: { getData: () => 'omar@example.com; "Doe, Jane" <jane@example.com>, bob carl@example' } });
-    expect(screen.getByRole("button", { name: "Remove omar@example.com" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove Doe, Jane" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Remove omar@example.com" })[0]).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Remove Doe, Jane" })[0]).toBeInTheDocument();
     expect(input).toHaveValue("bob carl@example");
     expect(screen.getByRole("alert")).toHaveTextContent("“bob carl@example” isn't an email address.");
 
@@ -605,15 +631,15 @@ describe("CreateCalendarEventDialog", () => {
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 15, 0)} end={new Date(2026, 9, 1, 15, 30)} accounts={accounts}
       calendars={calendars} initialTitle="Sync" initialInvitees={["jane@example.com", "Bob"]} onClose={vi.fn()} onCreated={vi.fn()} />);
     const dialog = screen.getByRole("dialog", { name: "New Event" });
-    expect(within(dialog).getByText("Bob").closest(".recipient-chip")).toHaveClass("invalid");
-    expect(within(dialog).getByText("jane@example.com").closest(".recipient-chip")).not.toHaveClass("invalid");
+    expect(within(dialog).getAllByText("Bob").find((text) => text.closest(".recipient-chip"))?.closest(".recipient-chip")).toHaveClass("invalid");
+    expect(within(dialog).getAllByText("jane@example.com").find((text) => text.closest(".recipient-chip"))?.closest(".recipient-chip")).not.toHaveClass("invalid");
     expect(within(dialog).getByRole("alert")).toHaveTextContent("“Bob” isn't an email address. Remove it or type a full address.");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     expect(await within(dialog).findByText("Check these invitee email addresses: Bob.")).toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Bob" }));
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Remove Bob" })[0]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ attendees: ["jane@example.com"] })));
   });
@@ -651,8 +677,8 @@ describe("CreateCalendarEventDialog", () => {
     expect(within(list).getByRole("option", { name: "janet@example.com" })).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(input, { key: "ArrowUp" });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(within(dialog).getByRole("button", { name: "Remove Jane Doe" })).toBeInTheDocument();
-    expect(within(dialog).getByText("Jane Doe")).toHaveAttribute("title", "jane.doe@work.example");
+    expect(within(dialog).getAllByRole("button", { name: "Remove Jane Doe" })[0]).toBeInTheDocument();
+    expect(within(dialog).getAllByText("Jane Doe").find((text) => text.hasAttribute("title"))).toHaveAttribute("title", "jane.doe@work.example");
     expect(input).toHaveValue("");
     expect(within(dialog).queryByRole("listbox")).not.toBeInTheDocument();
 
@@ -665,7 +691,7 @@ describe("CreateCalendarEventDialog", () => {
 
     fireEvent.change(input, { target: { value: "jane" } });
     fireEvent.mouseDown(within(await within(dialog).findByRole("listbox")).getByRole("option", { name: "janet@example.com" }));
-    expect(within(dialog).getByRole("button", { name: "Remove janet@example.com" })).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("button", { name: "Remove janet@example.com" })[0]).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
@@ -698,8 +724,8 @@ describe("CreateCalendarEventDialog", () => {
     expect(within(list).getAllByRole("option").map((option) => option.getAttribute("aria-label"))).toEqual(["Board, group of 3 members"]);
     fireEvent.keyDown(input, { key: "Enter" });
 
-    expect(within(dialog).getByRole("button", { name: "Remove Omar Ali" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Remove lee@example.com" })).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("button", { name: "Remove Omar Ali" })[0]).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("button", { name: "Remove lee@example.com" })[0]).toBeInTheDocument();
     expect(within(dialog).getByRole("status")).toHaveTextContent("Added 2 people from Board · 1 already in Invite People");
     expect(input).toHaveValue("");
 
@@ -742,7 +768,7 @@ describe("CreateCalendarEventDialog", () => {
     const input = screen.getByRole("textbox", { name: "Invite People" });
     fireEvent.change(input, { target: { value: "theo@example.com" } });
     fireEvent.keyDown(input, { key: " " });
-    expect(screen.getByRole("button", { name: "Remove theo@example.com" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Remove theo@example.com" })[0]).toBeInTheDocument();
     expect(input).toHaveValue("");
   });
 
