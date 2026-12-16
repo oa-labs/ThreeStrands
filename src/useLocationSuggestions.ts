@@ -8,7 +8,7 @@ export const MIN_LOCATION_QUERY_CHARS = 3;
 export const LOCATION_SEARCH_DELAY_MS = 250;
 
 /** Letters and digits only, lowercased: how the native search decides that a place contains the text. */
-function placeKey(text: string): string {
+export function placeKey(text: string): string {
   return text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 

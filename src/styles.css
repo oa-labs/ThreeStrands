@@ -3912,6 +3912,8 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .event-location-field { position: relative; min-width: 0; }
 .recipient-suggestions li.event-location-suggestion { justify-content: flex-start; color: var(--text); }
 .event-location-suggestion svg { flex: none; color: var(--muted); }
+.event-location-suggestion-people { flex: none; max-width: 40%; overflow: hidden; font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.event-location-suggestion-place { min-width: 0; overflow-wrap: anywhere; }
 .recipient-suggestion-group > svg { flex-shrink: 0; color: var(--muted); }
 /* What choosing a group added, on its own line under that field's row. */
 .recipient-field-hint { flex-shrink: 0; margin: 0; padding-bottom: var(--space-1-5); color: var(--error); font-size: var(--text-meta); }

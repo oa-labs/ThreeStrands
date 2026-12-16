@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CreateCalendarEventDialog, EditCalendarEventDialog } from "./CreateCalendarEventDialog";
 import { mailClient } from "./data/client";
+import { contactProfile } from "./test/contactProfile";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
@@ -325,6 +326,17 @@ describe("EditCalendarEventDialog", () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ location: "Alloy 26, 100 S Commons, Pittsburgh, PA" })));
   });
 
+  it("offers the guests' and the account owner's contact Locations", async () => {
+    vi.spyOn(mailClient, "searchEventLocations").mockResolvedValue([]);
+    const lookup = vi.spyOn(mailClient, "listContactProfiles").mockImplementation(async (query = "") => query === "priya@harborlight.example"
+      ? [contactProfile({ id: "priya", displayName: "Priya Natarajan", addresses: [query], location: "140 Kriess Rd, Butler, PA" })]
+      : []);
+    render(<EditCalendarEventDialog event={{ ...event, attendees: ["priya@harborlight.example"] }} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "priya" } });
+    expect(await screen.findByRole("option", { name: "140 Kriess Rd, Butler, PA" })).toHaveAccessibleDescription("Priya Natarajan");
+    expect(lookup).toHaveBeenCalledWith(accounts[0].email, expect.anything());
+  });
+
   it("ranks Invite People suggestions by the event's account", async () => {
     const lookup = vi.spyOn(mailClient, "listInviteeSuggestions").mockResolvedValue([person("omar@example.com", "Omar Ali")]);
     render(<EditCalendarEventDialog event={{ ...event, attendees: ["jane@example.com"] }} onClose={vi.fn()} onSaved={vi.fn()} />);
@@ -507,6 +519,18 @@ describe("EditCalendarEventDialog", () => {
 
 describe("CreateCalendarEventDialog", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it("offers the guests' and the calendar owner's contact Locations", async () => {
+    vi.spyOn(mailClient, "searchEventLocations").mockResolvedValue([]);
+    const lookup = vi.spyOn(mailClient, "listContactProfiles").mockImplementation(async (query = "") => query === "priya@harborlight.example"
+      ? [contactProfile({ id: "priya", displayName: "Priya Natarajan", addresses: [query], location: "140 Kriess Rd, Butler, PA" })]
+      : []);
+    render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts} calendars={calendars}
+      initialInvitees={["priya@harborlight.example"]} onClose={vi.fn()} onCreated={vi.fn()} />);
+    fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "priya" } });
+    expect(await screen.findByRole("option", { name: "140 Kriess Rd, Butler, PA" })).toHaveAccessibleDescription("Priya Natarajan");
+    expect(lookup).toHaveBeenCalledWith(accounts[0].email, expect.anything());
+  });
 
   it("saves a location chosen from the calendar's places", async () => {
     vi.spyOn(mailClient, "searchEventLocations").mockResolvedValue(["Alloy 26, 100 S Commons, Pittsburgh, PA"]);

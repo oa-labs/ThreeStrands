@@ -997,13 +997,13 @@ describe("ContactsWorkspace",()=>{
     const location=field("Location");
     expect(location).toHaveRole("combobox");
     fireEvent.change(location,{target:{value:"6480"}});
-    const places=await screen.findByRole("listbox",{name:"Places from your calendar"});
+    const places=await screen.findByRole("listbox",{name:"Suggested places"});
     expect(mailClient.searchEventLocations).toHaveBeenCalledWith("6480");
     fireEvent.keyDown(location,{key:"Escape"});
     expect(places).not.toBeInTheDocument();
     expect(screen.getByRole("textbox",{name:"Name"})).toBeInTheDocument();
     fireEvent.change(location,{target:{value:"6480 "}});
-    await screen.findByRole("listbox",{name:"Places from your calendar"});
+    await screen.findByRole("listbox",{name:"Suggested places"});
     fireEvent.keyDown(location,{key:"ArrowDown"});
     fireEvent.keyDown(location,{key:"Enter"});
     expect(location).toHaveValue("6480 Steubenville Pike, Pittsburgh, PA");

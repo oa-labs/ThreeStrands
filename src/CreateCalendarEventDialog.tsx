@@ -228,7 +228,7 @@ export function CreateCalendarEventDialog({
               </div>
             </EventFieldRow>
             <EventFieldRow icon={MapPin}>
-              <LocationField value={location} disabled={saving} onChange={setLocation} />
+              <LocationField value={location} disabled={saving} onChange={setLocation} guests={invitees} ownAddress={ownerAddress || undefined} />
             </EventFieldRow>
             <EventFieldRow icon={CalendarDays}>
               <div className="calendar-event-group">
@@ -499,7 +499,7 @@ export function EditCalendarEventDialog({
               </EventFieldRow>
               {conference ? <EventFieldRow icon={Video}><EventConferenceRow url={conference} /></EventFieldRow> : null}
               <EventFieldRow icon={MapPin}>
-                <LocationField value={location} disabled={saving} onChange={setLocation} />
+                <LocationField value={location} disabled={saving} onChange={setLocation} guests={invitees} ownAddress={event.accountId} />
               </EventFieldRow>
               <EventFieldRow icon={TextAlignStart}>
                 <label><span className="sr-only">Description</span><textarea value={description} onChange={(change) => setDescription(change.target.value)} rows={5} maxLength={32768} placeholder="Add meeting details" /></label>
