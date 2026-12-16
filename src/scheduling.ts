@@ -57,6 +57,11 @@ export type SchedulePlan = {
   undated?: boolean;
   /** Days and hours a range search starts limited to. */
   bounds?: DayBounds;
+  /**
+   * The range came from the email, a chat answer, or the AI search, so only
+   * it is searched: Show More never offers days after what was asked for.
+   */
+  rangeStated?: boolean;
 };
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -125,7 +130,8 @@ export function planMeeting(proposal: MeetingProposal, now: Date, defaultDuratio
     // Days the email named, such as "Tuesday or Thursday", narrow the range; the card can widen it again.
     const weekdays = (proposal.weekdays ?? []).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6);
     const bounds = weekdays.length ? { bounds: { ...ANY_TIME, weekdays: [...new Set(weekdays)].sort((left, right) => left - right) } } : {};
-    return { query: boundedRange(new Date(proposal.searchRangeStart), new Date(proposal.searchRangeEnd), now), ...length, ...bounds, timeZoneAssumed, ...kind };
+    const query = boundedRange(new Date(proposal.searchRangeStart), new Date(proposal.searchRangeEnd), now);
+    return { query, ...(query ? { rangeStated: true } : {}), ...length, ...bounds, timeZoneAssumed, ...kind };
   }
   if (announced) return { query: null, undated: true, durationMinutes, timeZoneAssumed, announced };
   return { query: lookaheadRange(now), ...length, timeZoneAssumed };
@@ -183,8 +189,10 @@ export function offersFindTimes({ replying, suggestionsAvailable, loading }: {
 
 /** Plans the calendar search a chat answer asked for, with any weekdays and hours it named. */
 export function planChatAvailability(request: ChatAvailability, now: Date, defaultDurationMinutes: number): SchedulePlan {
+  const query = boundedRange(new Date(request.rangeStart), new Date(request.rangeEnd), now);
   return {
-    query: boundedRange(new Date(request.rangeStart), new Date(request.rangeEnd), now),
+    query,
+    ...(query ? { rangeStated: true } : {}),
     durationMinutes: clampMeetingMinutes(request.durationMinutes, defaultDurationMinutes),
     ...defaultLength(request.durationMinutes),
     timeZoneAssumed: false,
@@ -224,12 +232,14 @@ export function windowsWithin(windows: AvailabilityWindow[], bounds: DayBounds):
 
 /** Plans the calendar search Find Times read from a conversation. */
 export function planTimeSearch(search: TimeSearch, now: Date, defaultDurationMinutes: number): SchedulePlan {
+  const stated = boundedRange(new Date(search.rangeStart), new Date(search.rangeEnd), now);
   return {
     ...(search.meetingType ? { meetingType: search.meetingType } : {}),
     ...(search.proposedTimes?.length ? { proposedTimes: search.proposedTimes } : {}),
     // The provider only returns ranges that end in the future; one that has
     // since passed falls back to the coming week.
-    query: boundedRange(new Date(search.rangeStart), new Date(search.rangeEnd), now) ?? lookaheadRange(now),
+    query: stated ?? lookaheadRange(now),
+    ...(stated ? { rangeStated: true } : {}),
     durationMinutes: clampMeetingMinutes(search.durationMinutes, defaultDurationMinutes),
     ...defaultLength(search.durationMinutes),
     timeZoneAssumed: false,
@@ -244,9 +254,12 @@ export function shiftedRange(query: ScheduleQuery, steps: number): ScheduleQuery
   return { kind: "range", start: new Date(start + steps * span).toISOString(), end: new Date(start + (steps + 1) * span).toISOString() };
 }
 
-/** The range a search covers: the shown range plus one more span after it, which Show More draws later days from. */
-export function searchedRange(query: ScheduleQuery): ScheduleQuery {
-  return { kind: "range", start: query.start, end: shiftedRange(query, 1).end };
+/**
+ * The range a search covers: the shown range plus one more span after it,
+ * which Show More draws later days from. A stated range is searched alone.
+ */
+export function searchedRange(query: ScheduleQuery, stated = false): ScheduleQuery {
+  return { kind: "range", start: query.start, end: stated ? query.end : shiftedRange(query, 1).end };
 }
 
 /**

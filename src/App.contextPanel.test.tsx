@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { clearInvitationEventCache } from "./useInvitationEvent";
 import { clearAiApiKey, DEFAULT_AI_FEATURES, saveAiFeatures, saveAiProvider, setAiApiKey, type AiFeatureFlags } from "./aiSettings";
-import { searchedRange, SLOTS_PER_DAY } from "./scheduling";
+import { SLOTS_PER_DAY } from "./scheduling";
 import { App } from "./App";
 import { mailClient } from "./data/client";
 import { DEMO_ACCOUNT_ID } from "./data/demoDataset";
@@ -737,7 +737,7 @@ describe("conversation brief", () => {
       const times = await within(availability).findByRole("group", { name: "Open times" });
       expect(within(panel).getAllByRole("group", { name: "Open times" })).toHaveLength(1);
       expect(within(times).getAllByRole("button")).toHaveLength(1);
-      expect(find).toHaveBeenCalledWith(expect.objectContaining({ rangeStart, rangeEnd: searchedRange({ kind: "range", start: rangeStart, end: rangeEnd }).end, maxPerDay: SLOTS_PER_DAY, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }) }));
+      expect(find).toHaveBeenCalledWith(expect.objectContaining({ rangeStart, rangeEnd: new Date(rangeEnd).toISOString(), maxPerDay: SLOTS_PER_DAY, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }) }));
     });
   });
 
@@ -898,7 +898,7 @@ describe("conversation brief", () => {
 
     expect(await within(availability).findByText("From the suggested meeting: “early next week”.")).toBeInTheDocument();
     await waitFor(() => expect(find).toHaveBeenCalledWith(expect.objectContaining({
-      rangeStart: searchRangeStart, rangeEnd: searchedRange({ kind: "range", start: searchRangeStart, end: searchRangeEnd }).end, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
+      rangeStart: searchRangeStart, rangeEnd: new Date(searchRangeEnd).toISOString(), preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
     })));
     expect(findTimes).not.toHaveBeenCalled();
   });
@@ -929,7 +929,7 @@ describe("conversation brief", () => {
       "openai", expect.any(String), null, expect.any(String),
     );
     await waitFor(() => expect(find).toHaveBeenCalledWith(expect.objectContaining({
-      rangeStart, rangeEnd: searchedRange({ kind: "range", start: rangeStart, end: rangeEnd }).end, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
+      rangeStart, rangeEnd: new Date(rangeEnd).toISOString(), preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
     })));
     expect(within(availability).getByRole("textbox", { name: "Adjust times" })).toBeInTheDocument();
   });

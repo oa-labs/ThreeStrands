@@ -274,6 +274,8 @@ export function MeetingScheduler({
   const [shift, setShift] = useAdjustment(session, sessionKey, "shift", 0);
   // A shifted range is rebuilt on each render; effects follow the times it covers.
   const query = useStableValue(baseQuery?.kind === "range" && shift !== 0 ? shiftedRange(baseQuery, shift) : baseQuery, sameQuery);
+  // The range the email or search asked for is searched alone; moving away from it searches past it again.
+  const rangeStated = plan.rangeStated === true && !override && shift === 0;
   const [visibleCount, setVisibleCount] = useState(SUGGESTED_SLOT_COUNT);
   const [state, setState] = useState<CheckState>({ phase: "idle" });
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
@@ -381,9 +383,9 @@ export function MeetingScheduler({
       } else {
         const request = {
           rangeStart: target.start,
-          // One more span than shown, so Show More can offer later days.
-          rangeEnd: searchedRange(target).end,
-          shownRangeEnd: target.end,
+          // One more span than shown, so Show More can offer later days, unless the range was stated.
+          rangeEnd: searchedRange(target, rangeStated).end,
+          ...(rangeStated ? {} : { shownRangeEnd: target.end }),
           preferences: {
             ...preferences,
             workingWindows: windowsWithin(preferences.workingWindows, bounds),
@@ -416,7 +418,7 @@ export function MeetingScheduler({
     } finally {
       if (isCurrent()) setCheckingWindows(false);
     }
-  }, [bounds, coworkers, identity, durationMinutes, flexibleWindows, inPerson, preferences, timeZone, threadId, sessionKey]);
+  }, [bounds, coworkers, identity, durationMinutes, flexibleWindows, inPerson, preferences, rangeStated, timeZone, threadId, sessionKey]);
 
   // The user's choices among the shown times outlast the card.
   useEffect(() => {
@@ -443,7 +445,7 @@ export function MeetingScheduler({
   // The range's meetings, read once, flag a time with little break beside it before its day is opened.
   const [rangeEvents, setRangeEvents] = useState<ScheduleEvent[] | null>(null);
   const rangeStart = state.phase === "range" && query?.kind === "range" ? query.start : null;
-  const rangeEnd = rangeStart && query ? searchedRange(query).end : null;
+  const rangeEnd = rangeStart && query ? searchedRange(query, rangeStated).end : null;
   useEffect(() => {
     setRangeEvents(rangeStart && rangeEnd ? cachedEventsInRange(rangeStart, rangeEnd) : null);
     if (!rangeStart || !rangeEnd) return;

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { ComposeContext, ReplyChecks } from "./ComposeContext";
 import { AvailabilitySection, PersonSummary } from "./RecipientSections";
 import { mailClient } from "./data/client";
-import { offersFindTimes, searchedRange, SLOTS_PER_DAY } from "./scheduling";
+import { offersFindTimes, SLOTS_PER_DAY } from "./scheduling";
 import { draftSessionKey, readSchedulingSession, seedComingWeek, startSchedulingSession, threadSessionKey } from "./schedulingSession";
 import { saveAiProvider } from "./aiSettings";
 import type { Draft } from "./correspondence";
@@ -371,7 +371,9 @@ describe("Find Times with AI", () => {
     await waitFor(() => expect(mailClient.findAvailability).toHaveBeenCalled());
     const request = vi.mocked(mailClient.findAvailability).mock.calls[0][0];
     expect(request.rangeStart).toBe(search.rangeStart);
-    expect(request.rangeEnd).toBe(searchedRange({ kind: "range", start: search.rangeStart, end: search.rangeEnd }).end);
+    // The range the conversation asked for is searched alone, with nothing past it for Show More.
+    expect(request.rangeEnd).toBe(new Date(search.rangeEnd).toISOString());
+    expect(request.shownRangeEnd).toBeUndefined();
     expect(request.preferences.workingWindows).toEqual([
       { weekday: 4, start: "13:00", end: "17:00" },
       { weekday: 5, start: "13:00", end: "17:00" },
@@ -472,7 +474,7 @@ describe("Find Times with AI", () => {
   it("first reuses the range a meeting suggestion already found, then reads afresh on Re-read once the draft changes", async () => {
     vi.mocked(mailClient.findTimes).mockResolvedValue({ ...search, reason: "A fresh read." });
     const suggested = {
-      plan: { query: { kind: "range" as const, start: search.rangeStart, end: search.rangeEnd }, durationMinutes: 45, timeZoneAssumed: false },
+      plan: { query: { kind: "range" as const, start: search.rangeStart, end: search.rangeEnd }, rangeStated: true, durationMinutes: 45, timeZoneAssumed: false },
       reason: "From the suggested meeting: “next week”.",
       proposalKey: JSON.stringify(["m1", "Kickoff", search.rangeStart, search.rangeEnd]),
     };
@@ -485,7 +487,7 @@ describe("Find Times with AI", () => {
     fireEvent.click(within(section()).getByRole("button", { name: "Find Times" }));
     expect(await within(section()).findByText("From the suggested meeting: “next week”.")).toBeInTheDocument();
     await waitFor(() => expect(mailClient.findAvailability).toHaveBeenCalledWith(expect.objectContaining({
-      rangeStart: search.rangeStart, rangeEnd: searchedRange({ kind: "range", start: search.rangeStart, end: search.rangeEnd }).end, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
+      rangeStart: search.rangeStart, rangeEnd: search.rangeEnd, preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
     })));
     // Nothing was sent to the AI provider; the suggestion's search is adjustable like any other.
     expect(mailClient.findTimes).not.toHaveBeenCalled();

@@ -98,7 +98,7 @@ describe("meeting scheduling plans", () => {
   it("plans a chat availability request from the calendar rather than the model's words", () => {
     const plan = planChatAvailability({ rangeStart: "2026-10-05T13:00:00Z", rangeEnd: "2026-10-09T21:00:00Z", durationMinutes: null, weekdays: [], dayStart: null, dayEnd: null }, now, 30);
     expect(plan).toEqual({
-      query: { kind: "range", start: "2026-10-05T13:00:00.000Z", end: "2026-10-09T21:00:00.000Z" }, durationMinutes: 30, durationIsDefault: true, timeZoneAssumed: false,
+      query: { kind: "range", start: "2026-10-05T13:00:00.000Z", end: "2026-10-09T21:00:00.000Z" }, rangeStated: true, durationMinutes: 30, durationIsDefault: true, timeZoneAssumed: false,
       bounds: { weekdays: [], dayStart: null, dayEnd: null },
     });
     // "Thursday afternoon" arrives already narrowed, the same way Find Times narrows a search.
@@ -135,7 +135,7 @@ describe("reusing a meeting suggestion's search", () => {
   it("offers the first meeting still to be arranged over a range, saying where it came from", () => {
     const found = suggestedSearch([task, meeting({ ...nextWeek, durationMinutes: 45 }), meeting({ searchRangeStart: "2026-11-01T00:00:00Z", searchRangeEnd: "2026-11-02T00:00:00Z" })], now, 30);
     expect(found).toEqual({
-      plan: { query: { kind: "range", start: "2026-10-05T04:00:00.000Z", end: "2026-10-12T04:00:00.000Z" }, durationMinutes: 45, timeZoneAssumed: false },
+      plan: { query: { kind: "range", start: "2026-10-05T04:00:00.000Z", end: "2026-10-12T04:00:00.000Z" }, rangeStated: true, durationMinutes: 45, timeZoneAssumed: false },
       reason: "From the suggested meeting: “next week”.",
       // The same key the suggestion's own Find Times starts its session with.
       proposalKey: JSON.stringify(["m1", "Kickoff", "2026-10-05T04:00:00Z", "2026-10-12T04:00:00Z"]),
@@ -198,6 +198,8 @@ describe("adjusting open-time searches", () => {
     };
     expect(planTimeSearch(search, now, 30)).toEqual({
       query: { kind: "range", start: "2026-10-19T04:00:00.000Z", end: "2026-10-26T04:00:00.000Z" },
+      // The conversation asked for this range, so Show More stays inside it.
+      rangeStated: true,
       durationMinutes: 45,
       timeZoneAssumed: false,
       bounds: { weekdays: [4, 5], dayStart: "13:00", dayEnd: null },

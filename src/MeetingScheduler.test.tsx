@@ -10,7 +10,7 @@ import { clearScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
 import type { AvailabilityCandidate, AvailabilityPreferences, OfferedTimeHold } from "./domain";
 import { OFFERED_HOLDS_CHANGED } from "./offeredHolds";
-import { searchedRange, SLOTS_PER_DAY, TIGHT_BREAK_MINUTES, type SchedulePlan } from "./scheduling";
+import { searchedRange, shiftedRange, SLOTS_PER_DAY, TIGHT_BREAK_MINUTES, type SchedulePlan } from "./scheduling";
 
 const preferences: AvailabilityPreferences = {
   timeZone: "America/New_York",
@@ -159,6 +159,23 @@ describe("MeetingScheduler", () => {
     expect(await screen.findByRole("group", { name: "Open times" })).toBeInTheDocument();
     // The search starts at the conflict's local midnight, but never in the past.
     expect(find).toHaveBeenCalledWith(expect.objectContaining({ rangeStart, rangeEnd, maxPerDay: SLOTS_PER_DAY }));
+  });
+
+  it("searches a range the email asked for alone, and past it again after moving to later days", async () => {
+    const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({
+      candidates: [candidate(20)], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
+    });
+    renderScheduler({ ...range, rangeStated: true });
+    await screen.findByRole("group", { name: "Open times" });
+    // Show More never offers days after the ones asked for.
+    const stated = find.mock.lastCall![0];
+    expect(stated).toMatchObject({ rangeStart: range.query!.start, rangeEnd: range.query!.end });
+    expect(stated.shownRangeEnd).toBeUndefined();
+    // Later days are the user's own range, searched one span further like any other.
+    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    await waitFor(() => expect(find).toHaveBeenCalledTimes(2));
+    const shifted = shiftedRange(range.query!, 1);
+    expect(find.mock.lastCall![0]).toMatchObject({ rangeStart: shifted.start, rangeEnd: searchedRange(shifted).end, shownRangeEnd: shifted.end });
   });
 
   it("offers open times spread across the range, each with a checkbox to include it, without booking any", async () => {
