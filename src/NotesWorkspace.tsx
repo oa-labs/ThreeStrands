@@ -7,7 +7,7 @@ import { markdownEntityLink, parseNoteReference, type NoteDocument } from "./not
 import { changeNoteItem, NOTES_CHANGED, prepareNoteMutation } from "./noteMutations";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeft, Broom, CalendarDays, ClipboardList, ChevronLeft, ChevronRight, CircleCheck, FilePlus, FileUp, GitCompareArrows, Globe, Mail, NotebookText, Plus, RotateCcw, Search, Star, Trash2, UserRound, X } from "lucide-react";
+import { ArrowLeft, Broom, CalendarDays, Check, ClipboardList, ChevronLeft, ChevronRight, CircleCheck, Copy, FilePlus, FileUp, GitCompareArrows, Globe, Mail, NotebookText, Plus, RotateCcw, Search, Star, Trash2, UserRound, X } from "lucide-react";
 import type { CalendarOption, ContactProfile, Note, NoteLinks, NoteRelink, NoteSearchHit, NoteSearchScope, NoteSummary, ScheduleEvent } from "./domain";
 import { mailClient } from "./data/client";
 import { errorMessage, logBackgroundFailure } from "./errors";
@@ -28,6 +28,7 @@ import { noteTitleKey } from "./noteWikiLinks";
 import { notePreview } from "./notePreview";
 import { PublishNoteDialog } from "./PublishNoteDialog";
 import { notePublishingClient, type PublishingPreview } from "./notePublishingClient";
+import { copyNoteToClipboard } from "./noteClipboard";
 import { NoteCleanupDialog } from "./NoteCleanupDialog";
 import { NewNoteDialog } from "./NewNoteDialog";
 import { NoteConflictBanner } from "./NoteConflictBanner";
@@ -65,6 +66,8 @@ const SEARCH_LIMIT = 50;
 const SEARCH_DELAY_MS = 150;
 /** How long "Saved" stays after a save before it clears. */
 const SAVED_SHOWN_MS = 2000;
+/** How long "Copied" stays after copying a note before it clears. */
+const COPIED_SHOWN_MS = 1500;
 const summaryTarget = (note: { id: string; dailyDate: string | null }): NoteTarget => note.dailyDate ? { kind: "daily", date: note.dailyDate } : { kind: "note", id: note.id };
 const formatTime = (value: string) => formatTimeOrDate(new Date(value));
 const exactTime = (value: string) => formatDateTime(new Date(value));
@@ -177,6 +180,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const [agendaEventsByKey, setAgendaEventsByKey] = useState<Map<string, ScheduleEvent>>(() => new Map());
   const [resolvedLinkEvents, setResolvedLinkEvents] = useState<Map<string, ScheduleEvent | null>>(() => new Map());
   const [relinkNotice, setRelinkNotice] = useState<string | null>(null);
+  /** The note Copy last succeeded for, while its check is showing. */
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   /** The note last saved here, so "Saved" confirms typing rather than greeting every note opened. */
   const [lastSave, setLastSave] = useState<{ noteId: string } | null>(null);
   // Each save is a new object, so a later save restarts the wait.
@@ -192,6 +197,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const focusSearchOnOpen = useRef(false);
   const titleInput = useRef<HTMLInputElement>(null);
   const body = useRef<NoteEditorHandle>(null);
+  const copiedTimer = useRef<number | null>(null);
   const syntaxMode = useNoteSyntaxMode();
   const listSize = useNoteListWidth();
   const today = todayTarget();
@@ -201,6 +207,9 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const openKey = useRef(selectedKey);
   useEffect(() => { openKey.current = selectedKey; });
   const files = useMemo(() => noteFiles(() => openKey.current, setActionError), []);
+  useEffect(() => () => {
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+  }, []);
 
   const loadRecent = useCallback(() => {
     return mailClient.listRecentNotes(RECENT_LIMIT).then((notes) => { setRecent(notes); setListError(null); return true; }, (reason) => { setListError(errorMessage(reason)); return false; });
@@ -570,6 +579,10 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const stale = editor.saveState.kind === "stale" ? editor.saveState : null;
   const daily = target.kind === "daily";
   const readOnly = Boolean(stale) || editor.loading || inTrash || versionConflicts.length > 0;
+  const editorTitle = daily ? formatNoteDate(target.date) : editor.text.title;
+  // A daily note always has its date, so it has something to copy only once written in.
+  const canCopy = Boolean(editor.text.body.trim() || (!daily && editorTitle.trim()));
+  const copied = copiedKey === selectedKey;
   const preparationVisible = Boolean(preparing?.noteId === selectedKey && !inTrash && renderMeetingPreparation && railVisible);
   useLayoutEffect(() => {
     onPreparationVisibilityChange?.(preparationVisible);
@@ -604,6 +617,13 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       else focusSelectedRow();
     });
   };
+  const copyNote = () => act(async () => {
+    if (!canCopy) return;
+    await copyNoteToClipboard(editorTitle, editor.text.body);
+    setCopiedKey(selectedKey);
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopiedKey(null), COPIED_SHOWN_MS);
+  });
   useWorkspaceCommands({
     "meetings.closePrepare": closePreparation,
     "notes.next": () => moveSelection(1),
@@ -611,6 +631,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     "notes.new": () => setCreating(true),
     "notes.search": openSearch,
     "notes.star": () => { if (editor.note && !inTrash && !readOnly && !starConflict) void toggleStar(editor.note.id); },
+    "notes.copy": () => void copyNote(),
     ...(canCycleViews ? { "notes.nextView": () => cycleList(1), "notes.previousView": () => cycleList(-1) } : {}),
     "notes.trash": () => void moveToTrash(),
     "notes.link": () => { if (!readOnly) setLinkPicker(true); },
@@ -656,7 +677,6 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     });
     return () => { active = false; };
   }, [entityLinks, daily, agendaEventsByKey]);
-  const editorTitle = daily ? formatNoteDate(target.date) : editor.text.title;
 
   return <section className="notes-workspace" aria-label="Notes" onKeyDown={(event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
@@ -806,6 +826,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
               {!inTrash ? <button type="button" className="btn btn-icon" title="Cleanup formatting" aria-label="Cleanup formatting"
                 disabled={busy || readOnly || !editor.text.body.trim()}
                 onClick={() => setCleanup({ key: selectedKey, source: editor.text.body })}><Broom size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
+              {canCopy ? <button type="button" className="btn btn-icon" title="Copy note as Markdown and formatted text"
+                aria-label={copied ? "Copied" : "Copy Note"} disabled={busy} onClick={() => void copyNote()}>{copied ? <Check size={ICON_SIZE.lg} aria-hidden="true" /> : <Copy size={ICON_SIZE.lg} aria-hidden="true" />}</button> : null}
               {editor.note && !inTrash ? <button type="button" className={`btn btn-icon${starredIds.has(editor.note.id) ? " starred" : ""}`}
                 aria-label={starredIds.has(editor.note.id) ? "Unstar Note" : "Star Note"} aria-pressed={starredIds.has(editor.note.id)}
                 title={`Star note (${formatShortcut("s")})`} aria-keyshortcuts="s" disabled={busy || readOnly || Boolean(starConflict)} onClick={() => void toggleStar(editor.note!.id)}><Star size={ICON_SIZE.lg} fill={starredIds.has(editor.note.id) ? "currentColor" : "none"} aria-hidden="true" /></button> : null}

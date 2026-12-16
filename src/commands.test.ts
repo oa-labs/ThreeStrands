@@ -493,7 +493,7 @@ describe("command registry", () => {
     expect(today.enabled({ ...context, composerActive: true })).toBe(false);
   });
 
-  it.each([["notes.star", ["s"]], ["notes.next", ["j", "ArrowDown"]], ["notes.previous", ["k", "ArrowUp"]], ["notes.new", ["Shift+n"]], ["notes.trash", ["#"]], ["notes.link", []], ["notes.pageDown", ["Space"]], ["notes.pageUp", ["Shift+Space"]], ["notes.write", ["Enter"]]])("offers %s only in Notes, outside text fields", (id, keys) => {
+  it.each([["notes.star", ["s"]], ["notes.copy", []], ["notes.next", ["j", "ArrowDown"]], ["notes.previous", ["k", "ArrowUp"]], ["notes.new", ["Shift+n"]], ["notes.trash", ["#"]], ["notes.link", []], ["notes.pageDown", ["Space"]], ["notes.pageUp", ["Shift+Space"]], ["notes.write", ["Enter"]]])("offers %s only in Notes, outside text fields", (id, keys) => {
     const command = commands.find((item) => item.id === id)!;
     expect(command.keys).toEqual(keys);
     expect(command.allowInEditable).toBe(false);

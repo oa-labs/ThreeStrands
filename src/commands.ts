@@ -271,6 +271,7 @@ export const commands: Command[] = [
   { ...workspaceCommand("notes.previous", "Previous Note", ["k", "ArrowUp"], "notes"), group: "Navigation", repeatable: true },
   workspaceCommand("notes.new", "New Note", ["Shift+n"], "notes"),
   workspaceCommand("notes.star", "Star or Unstar Note", ["s"], "notes"),
+  workspaceCommand("notes.copy", "Copy Note", [], "notes"),
   { ...workspaceCommand("notes.nextView", "Next Notes View", ["Tab"], "notes"), group: "Navigation", enabled: (c) => c.focusedPane === "notes" && !c.composerActive && workspaceCommandAvailable("notes.nextView") },
   { ...workspaceCommand("notes.previousView", "Previous Notes View", ["Shift+Tab"], "notes"), group: "Navigation", enabled: (c) => c.focusedPane === "notes" && !c.composerActive && workspaceCommandAvailable("notes.previousView") },
   workspaceCommand("notes.trash", "Move Note to Trash", ["#"], "notes"),
