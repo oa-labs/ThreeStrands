@@ -288,6 +288,25 @@ describe("adjusting open-time searches", () => {
       .toEqual(["2026-12-01T14:00:00Z", "2026-12-02T14:00:00Z"]);
   });
 
+  it("leads each day with its longest flexible window", () => {
+    const window = (start: string, end: string) => ({ start, end });
+    // Monday has short morning gaps and an open afternoon; Tuesday two equal hours; Wednesday a short gap and a long morning.
+    const candidates = [
+      window("2026-12-21T09:00:00Z", "2026-12-21T09:30:00Z"), window("2026-12-21T10:00:00Z", "2026-12-21T10:30:00Z"),
+      window("2026-12-21T13:00:00Z", "2026-12-21T17:00:00Z"),
+      window("2026-12-22T09:00:00Z", "2026-12-22T10:00:00Z"), window("2026-12-22T14:00:00Z", "2026-12-22T15:00:00Z"),
+      window("2026-12-23T08:00:00Z", "2026-12-23T08:30:00Z"), window("2026-12-23T09:30:00Z", "2026-12-23T11:45:00Z"),
+    ];
+    const ordered = spreadAcrossDays(candidates, "UTC", 3, undefined, { longestFirst: true }).map((candidate) => candidate.start);
+    // Each day's longest leads, and the middle day's equal lengths keep the earlier one rather than switching to its afternoon.
+    expect(ordered.slice(0, 3)).toEqual(["2026-12-21T13:00:00Z", "2026-12-22T09:00:00Z", "2026-12-23T09:30:00Z"]);
+    // Show More: every day's second longest, then Monday's last.
+    expect(ordered.slice(3)).toEqual(["2026-12-21T09:00:00Z", "2026-12-22T14:00:00Z", "2026-12-23T08:00:00Z", "2026-12-21T10:00:00Z"]);
+    // Specific Times keep the earliest-first order.
+    expect(spreadAcrossDays(candidates, "UTC", 3).slice(0, 3).map((candidate) => candidate.start))
+      .toEqual(["2026-12-21T09:00:00Z", "2026-12-22T14:00:00Z", "2026-12-23T08:00:00Z"]);
+  });
+
   it("searches one more span past the shown range", () => {
     const week = { kind: "range" as const, start: "2026-10-12T04:00:00.000Z", end: "2026-10-19T04:00:00.000Z" };
     expect(searchedRange(week)).toEqual({ kind: "range", start: week.start, end: "2026-10-26T04:00:00.000Z" });

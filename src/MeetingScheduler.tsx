@@ -340,7 +340,7 @@ export function MeetingScheduler({
       const view = (sessionKey ? readSchedulingSession(sessionKey)?.selection : null) ?? cachedView;
       // Times past the range are only for Show More; a range with none of its own shows the empty state.
       const inRange = result.candidates.some((candidate) => Date.parse(candidate.start) < Date.parse(target.end));
-      const candidates = inRange ? spreadAcrossDays(result.candidates, timeZone, SUGGESTED_SLOT_COUNT, target.end) : [];
+      const candidates = inRange ? spreadAcrossDays(result.candidates, timeZone, SUGGESTED_SLOT_COUNT, target.end, { longestFirst: flexibleWindows }) : [];
       const keys = new Set(candidates.map(slotKey));
       const defaults = () => new Set(candidates.filter((candidate) => Date.parse(candidate.start) < Date.parse(target.end)).slice(0, SUGGESTED_SLOT_COUNT).map(slotKey));
       setState({

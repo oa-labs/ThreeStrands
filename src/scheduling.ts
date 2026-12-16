@@ -263,8 +263,13 @@ export function searchedRange(query: ScheduleQuery): ScheduleQuery {
  * but the leading times come from unheld ones, and held times follow the
  * unheld ones after them. Held times lead only when there aren't enough
  * unheld ones.
+ *
+ * With `longestFirst`, for flexible windows, a day's windows rank by length,
+ * earliest among equal lengths: each offered day leads with its longest
+ * window, morning or afternoon, and a day's longest comes before any day's
+ * second longest.
  */
-export function spreadAcrossDays<T extends Pick<AvailabilityCandidate, "start"> & { heldBy?: readonly unknown[] }>(candidates: T[], timeZone: string, leading = SUGGESTED_SLOT_COUNT, rangeEnd?: string): T[] {
+export function spreadAcrossDays<T extends Pick<AvailabilityCandidate, "start"> & { end?: string; heldBy?: readonly unknown[] }>(candidates: T[], timeZone: string, leading = SUGGESTED_SLOT_COUNT, rangeEnd?: string, { longestFirst = false }: { longestFirst?: boolean } = {}): T[] {
   const dayOf = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone });
   const hourOf = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hourCycle: "h23", timeZone });
   const held = (candidate: T) => Boolean(candidate.heldBy?.length);
@@ -274,14 +279,15 @@ export function spreadAcrossDays<T extends Pick<AvailabilityCandidate, "start"> 
     const day = dayOf.format(new Date(candidate.start));
     days.set(day, [...(days.get(day) ?? []), candidate]);
   }
-  const seen = new Map<string, number>();
+  if (longestFirst) {
+    const minutes = (candidate: T) => (Date.parse(candidate.end ?? candidate.start) - Date.parse(candidate.start)) || 0;
+    // A stable sort keeps equal lengths in time order.
+    for (const slots of days.values()) slots.sort((left, right) => minutes(right) - minutes(left));
+  }
+  const rankOf = new Map<T, number>();
+  for (const slots of days.values()) slots.forEach((slot, rank) => rankOf.set(slot, rank));
   const byRank = chronological
-    .map((candidate) => {
-      const day = dayOf.format(new Date(candidate.start));
-      const rank = seen.get(day) ?? 0;
-      seen.set(day, rank + 1);
-      return { candidate, rank };
-    })
+    .map((candidate) => ({ candidate, rank: rankOf.get(candidate) ?? 0 }))
     .sort((left, right) => left.rank - right.rank || Date.parse(left.candidate.start) - Date.parse(right.candidate.start))
     .map(({ candidate }) => candidate);
   const end = rangeEnd === undefined ? Infinity : Date.parse(rangeEnd);
@@ -292,7 +298,7 @@ export function spreadAcrossDays<T extends Pick<AvailabilityCandidate, "start"> 
   const picks: T[] = [];
   for (let index = 0; index < count; index += 1) {
     const daySlots = slotsByDay[count === 1 ? 0 : Math.round(index * (slotsByDay.length - 1) / (count - 1))];
-    const afternoon = index % 2 === 1 ? daySlots.find((slot) => Number(hourOf.format(new Date(slot.start))) >= Number(MIDDAY.slice(0, 2))) : undefined;
+    const afternoon = !longestFirst && index % 2 === 1 ? daySlots.find((slot) => Number(hourOf.format(new Date(slot.start))) >= Number(MIDDAY.slice(0, 2))) : undefined;
     picks.push(afternoon ?? daySlots[0]);
   }
   // Too few unheld times in the range: held ones fill the leading places.

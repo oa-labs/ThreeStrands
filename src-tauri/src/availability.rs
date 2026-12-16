@@ -201,6 +201,9 @@ fn held_by(start: DateTime<Utc>, end: DateTime<Utc>, holds: &[HeldSlot]) -> Vec<
 /// stays a candidate and says who it was offered to. When a day has more
 /// slots than `max_per_day`, its unheld slots are kept ahead of its held
 /// ones; the kept slots still come back in time order.
+///
+/// With `flexible_windows`, each free stretch of working hours is one
+/// candidate, and a day keeps its longest windows under `max_per_day`.
 #[allow(clippy::too_many_arguments)]
 pub fn find_candidates_for(
     range_start: &str,
@@ -357,7 +360,12 @@ fn find_candidates_at(
             }
         }
         // Unheld slots rank first within the day, so the per-day cap and the
-        // overall cap drop held slots before unheld ones.
+        // overall cap drop held slots before unheld ones. Flexible windows
+        // rank longest first, earliest among equal lengths, so a short gap
+        // between meetings never crowds out an open afternoon.
+        if flexible_windows {
+            candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate_minutes(candidate)));
+        }
         let (unheld, held): (Vec<_>, Vec<_>) = candidates
             .into_iter()
             .partition(|candidate| candidate.held_by.is_empty());
@@ -382,6 +390,16 @@ fn find_candidates_at(
             .unwrap_or_default()
     });
     Ok(kept)
+}
+
+/// A candidate's length in minutes; its times were written by this module.
+fn candidate_minutes(candidate: &AvailabilityCandidate) -> i64 {
+    let start = DateTime::parse_from_rfc3339(&candidate.start);
+    let end = DateTime::parse_from_rfc3339(&candidate.end);
+    match (start, end) {
+        (Ok(start), Ok(end)) => (end - start).num_minutes(),
+        _ => 0,
+    }
 }
 
 /// Where a flexible window may start: offered windows begin on the quarter
@@ -790,6 +808,64 @@ mod tests {
                 // Tuesday's 12:05 to 1:10 gap starts at 12:15, leaving less
                 // than the hour, and the rest of the day is busy.
             ]
+        );
+    }
+
+    #[test]
+    fn a_day_keeps_its_longest_flexible_windows_under_the_per_day_cap() {
+        let mut preferences = preferences();
+        preferences.working_windows = vec![AvailabilityWindow {
+            weekday: 1,
+            start: "09:00".into(),
+            end: "17:00".into(),
+        }];
+        // Monday in New York (UTC-4): meetings at 9:30, 11:00, 12:00 and 1:00
+        // leave 30, 60, 30 and 30 minute gaps in the morning, then 1:30 to 5:00.
+        let busy = [
+            ("2099-09-21T13:30:00Z", "2099-09-21T14:00:00Z"),
+            ("2099-09-21T15:00:00Z", "2099-09-21T15:30:00Z"),
+            ("2099-09-21T16:00:00Z", "2099-09-21T16:30:00Z"),
+            ("2099-09-21T17:00:00Z", "2099-09-21T17:30:00Z"),
+        ]
+        .map(|(start, end)| BusyInterval {
+            start: start.into(),
+            end: end.into(),
+        });
+        let search = |per_day| {
+            find_candidates_for(
+                "2099-09-21T04:00:00Z",
+                "2099-09-22T04:00:00Z",
+                &preferences,
+                &busy,
+                1,
+                1,
+                Some(per_day),
+                false,
+                true,
+                &[],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|candidate| (candidate.start, candidate.end))
+            .collect::<Vec<_>>()
+        };
+        let window = |start: &str, end: &str| (start.to_string(), end.to_string());
+        // The afternoon and the hour are kept, then the earliest half hour;
+        // the kept windows still come back in time order.
+        assert_eq!(
+            search(3),
+            [
+                window("2099-09-21T13:00:00+00:00", "2099-09-21T13:30:00+00:00"),
+                window("2099-09-21T14:00:00+00:00", "2099-09-21T15:00:00+00:00"),
+                window("2099-09-21T17:30:00+00:00", "2099-09-21T21:00:00+00:00"),
+            ]
+        );
+        assert_eq!(
+            search(1),
+            [window(
+                "2099-09-21T17:30:00+00:00",
+                "2099-09-21T21:00:00+00:00"
+            )]
         );
     }
 
