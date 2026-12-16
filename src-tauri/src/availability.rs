@@ -23,6 +23,10 @@ pub(crate) const MAX_WORKING_WINDOWS: usize = 28;
 pub(crate) const MAX_DRIVE_TIME_BUFFER_MINUTES: u32 = 120;
 /// One week, matching `MAX_MINIMUM_NOTICE_MINUTES` in src/settings.ts.
 pub(crate) const MAX_MINIMUM_NOTICE_MINUTES: u32 = 7 * 24 * 60;
+/// Matches `MAX_MEETING_BREAK_MINUTES` in src/settings.ts.
+pub(crate) const MAX_MEETING_BREAK_MINUTES: u32 = 120;
+/// Matches `MAX_MEETINGS_PER_DAY` in src/settings.ts; zero means no limit.
+pub(crate) const MAX_MEETINGS_PER_DAY: u32 = 20;
 /// Matches `MAX_AVAILABILITY_PROFILES` in src/settings.ts; counts the default profile.
 pub(crate) const MAX_AVAILABILITY_PROFILES: usize = 8;
 /// Matches `MAX_AVAILABILITY_PROFILE_NAME_CHARS` in src/settings.ts.
@@ -116,6 +120,16 @@ pub(crate) fn validate_preferences(preferences: &AvailabilityPreferences) -> Res
             "Minimum notice must be between 0 and {MAX_MINIMUM_NOTICE_MINUTES} minutes"
         ));
     }
+    if preferences.meeting_break_minutes > MAX_MEETING_BREAK_MINUTES {
+        return Err(format!(
+            "Break between meetings must be between 0 and {MAX_MEETING_BREAK_MINUTES} minutes"
+        ));
+    }
+    if preferences.max_meetings_per_day > MAX_MEETINGS_PER_DAY {
+        return Err(format!(
+            "Daily meeting limit must be between 0 and {MAX_MEETINGS_PER_DAY}"
+        ));
+    }
     let zone = preferences
         .time_zone
         .parse::<Tz>()
@@ -186,6 +200,19 @@ pub(crate) fn meeting_padding(in_person: bool, drive_time_buffer_minutes: u32) -
     }
 }
 
+/// The free time generated suggestions keep on each side of the slot: the
+/// break between meetings, widened to the drive time buffer for an in-person
+/// meeting when that is longer. Checking a proposed time never uses the
+/// break; it keeps `meeting_padding` and its current meaning.
+pub(crate) fn generated_meeting_padding(
+    preferences: &AvailabilityPreferences,
+    in_person: bool,
+) -> Duration {
+    let drive = meeting_padding(in_person, preferences.drive_time_buffer_minutes);
+    let meeting_break = Duration::minutes(i64::from(preferences.meeting_break_minutes));
+    drive.max(meeting_break)
+}
+
 fn local_datetime(zone: Tz, date: NaiveDate, time: NaiveTime) -> Option<DateTime<Utc>> {
     let local = NaiveDateTime::new(date, time);
     match zone.from_local_datetime(&local) {
@@ -250,6 +277,10 @@ pub struct CandidateSearch<'a> {
     /// Times that do not work, avoided without drive time padding and
     /// without counting as checked calendars.
     pub excluded_times: &'a [BusyInterval],
+    /// Counted meetings per local day on the user's own availability
+    /// calendars, for the daily meeting limit. A day whose count reaches
+    /// `AvailabilityPreferences::max_meetings_per_day` offers no times.
+    pub meeting_day_counts: &'a [(NaiveDate, u32)],
 }
 
 /// Who has been offered a time that overlaps the slot, one entry per hold
@@ -317,9 +348,10 @@ fn find_candidates_at(
         shown_end,
         dates,
         excluded_times,
+        meeting_day_counts,
     } = *search;
     let shown_end = shown_end.map(parse_range).transpose()?;
-    let padding = meeting_padding(in_person, preferences.drive_time_buffer_minutes);
+    let padding = generated_meeting_padding(preferences, in_person);
     if max_per_day.is_some_and(|limit| !(1..=MAX_CANDIDATES).contains(&limit)) {
         return Err(format!(
             "Slots per day must be between 1 and {MAX_CANDIDATES}"
@@ -398,6 +430,18 @@ fn find_candidates_at(
             continue;
         }
         let weekday = date.weekday().num_days_from_sunday() as u8;
+        // A day already holding the daily meeting limit offers no times.
+        let daily_limit = preferences.max_meetings_per_day;
+        if daily_limit > 0
+            && meeting_day_counts
+                .iter()
+                .find(|(day, _)| *day == date)
+                .is_some_and(|(_, count)| *count >= daily_limit)
+        {
+            by_day.push(Vec::new());
+            date += Duration::days(1);
+            continue;
+        }
         let mut candidates = Vec::new();
         for (start, end) in merged_windows(preferences, weekday)? {
             if flexible_windows {
@@ -634,6 +678,8 @@ mod tests {
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 0,
             minimum_notice_minutes: 60,
+            meeting_break_minutes: 0,
+            max_meetings_per_day: 0,
         }
     }
 
@@ -688,6 +734,199 @@ mod tests {
             None,
         )
         .is_err());
+    }
+
+    #[test]
+    fn break_and_daily_limit_limits_are_validated() {
+        for minutes in [0, 15, MAX_MEETING_BREAK_MINUTES] {
+            let mut prefs = preferences();
+            prefs.meeting_break_minutes = minutes;
+            assert!(validate_preferences(&prefs).is_ok(), "{minutes}");
+        }
+        let mut prefs = preferences();
+        prefs.meeting_break_minutes = MAX_MEETING_BREAK_MINUTES + 1;
+        assert!(validate_preferences(&prefs).is_err());
+        for limit in [0, 1, MAX_MEETINGS_PER_DAY] {
+            let mut prefs = preferences();
+            prefs.max_meetings_per_day = limit;
+            assert!(validate_preferences(&prefs).is_ok(), "{limit}");
+        }
+        let mut prefs = preferences();
+        prefs.max_meetings_per_day = MAX_MEETINGS_PER_DAY + 1;
+        assert!(validate_preferences(&prefs).is_err());
+        assert!(find_candidates(
+            "2099-09-21T04:00:00Z",
+            "2099-09-22T04:00:00Z",
+            &prefs,
+            &[],
+            1,
+            1,
+            None,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn generated_slots_keep_the_meeting_break_free_beside_busy_times() {
+        let mut prefs = preferences();
+        prefs.time_zone = "UTC".into();
+        prefs.working_windows = vec![window(1, "09:00", "12:00")];
+        prefs.minimum_notice_minutes = 0;
+        let busy = vec![BusyInterval {
+            start: "2099-09-21T10:00:00+00:00".into(),
+            end: "2099-09-21T10:30:00+00:00".into(),
+        }];
+        let starts = |prefs: &AvailabilityPreferences, search: &CandidateSearch| {
+            find_candidates_at(
+                "2099-09-21T00:00:00Z",
+                "2099-09-21T13:00:00Z",
+                prefs,
+                &busy,
+                1,
+                1,
+                search,
+                instant("2099-09-21T00:00:00Z"),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|candidate| candidate.start)
+            .collect::<Vec<_>>()
+        };
+        // No break: only the busy half hour itself is skipped.
+        assert_eq!(
+            starts(&prefs, &CandidateSearch::default()),
+            vec![
+                "2099-09-21T09:00:00+00:00",
+                "2099-09-21T09:30:00+00:00",
+                "2099-09-21T10:30:00+00:00",
+                "2099-09-21T11:00:00+00:00",
+                "2099-09-21T11:30:00+00:00",
+            ]
+        );
+        // A quarter-hour break also drops the slots touching the busy time.
+        prefs.meeting_break_minutes = 15;
+        assert_eq!(
+            starts(&prefs, &CandidateSearch::default()),
+            vec![
+                "2099-09-21T09:00:00+00:00",
+                "2099-09-21T11:00:00+00:00",
+                "2099-09-21T11:30:00+00:00",
+            ]
+        );
+        // Checking a proposed time keeps its old meaning: no break applies.
+        assert_eq!(
+            check_time_padded(
+                "2099-09-21T09:30:00Z",
+                "2099-09-21T10:00:00Z",
+                &busy,
+                1,
+                1,
+                meeting_padding(false, 30),
+            )
+            .unwrap(),
+            "free"
+        );
+        // In person, the longer of break and drive buffer is kept free.
+        prefs.meeting_break_minutes = 15;
+        prefs.drive_time_buffer_minutes = 45;
+        let in_person = CandidateSearch {
+            in_person: true,
+            ..CandidateSearch::default()
+        };
+        assert_eq!(
+            starts(&prefs, &in_person),
+            vec!["2099-09-21T11:30:00+00:00"]
+        );
+        prefs.meeting_break_minutes = 45;
+        prefs.drive_time_buffer_minutes = 15;
+        assert_eq!(
+            starts(&prefs, &in_person),
+            vec!["2099-09-21T11:30:00+00:00"]
+        );
+    }
+
+    #[test]
+    fn flexible_windows_keep_the_meeting_break_free_beside_busy_times() {
+        let mut prefs = preferences();
+        prefs.time_zone = "UTC".into();
+        prefs.working_windows = vec![window(1, "09:00", "12:00")];
+        prefs.minimum_notice_minutes = 0;
+        let busy = vec![BusyInterval {
+            start: "2099-09-21T10:00:00+00:00".into(),
+            end: "2099-09-21T10:30:00+00:00".into(),
+        }];
+        let mut starts = |break_minutes: u32| {
+            prefs.meeting_break_minutes = break_minutes;
+            find_candidates_at(
+                "2099-09-21T00:00:00Z",
+                "2099-09-21T13:00:00Z",
+                &prefs,
+                &busy,
+                1,
+                1,
+                &CandidateSearch {
+                    flexible_windows: true,
+                    ..CandidateSearch::default()
+                },
+                instant("2099-09-21T00:00:00Z"),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|candidate| candidate.start)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            starts(0),
+            vec!["2099-09-21T09:00:00+00:00", "2099-09-21T10:30:00+00:00",]
+        );
+        assert_eq!(
+            starts(15),
+            vec!["2099-09-21T09:00:00+00:00", "2099-09-21T10:45:00+00:00",]
+        );
+    }
+
+    #[test]
+    fn a_day_at_the_daily_meeting_limit_offers_no_times() {
+        let mut prefs = preferences();
+        prefs.time_zone = "UTC".into();
+        prefs.working_windows = vec![window(1, "09:00", "12:00"), window(2, "09:00", "12:00")];
+        prefs.minimum_notice_minutes = 0;
+        let monday = NaiveDate::from_ymd_opt(2099, 9, 21).unwrap();
+        let counts = [(monday, 2)];
+        let days = |prefs: &AvailabilityPreferences, flexible_windows: bool| {
+            find_candidates_at(
+                "2099-09-21T00:00:00Z",
+                "2099-09-23T00:00:00Z",
+                prefs,
+                &[],
+                1,
+                1,
+                &CandidateSearch {
+                    flexible_windows,
+                    meeting_day_counts: &counts,
+                    ..CandidateSearch::default()
+                },
+                instant("2099-09-21T00:00:00Z"),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|candidate| candidate.start[..10].to_string())
+            .collect::<std::collections::HashSet<_>>()
+        };
+        prefs.max_meetings_per_day = 2;
+        assert_eq!(
+            days(&prefs, false),
+            std::collections::HashSet::from(["2099-09-22".to_string()])
+        );
+        assert_eq!(
+            days(&prefs, true),
+            std::collections::HashSet::from(["2099-09-22".to_string()])
+        );
+        // One below the limit still offers the day, and zero disables the cap.
+        prefs.max_meetings_per_day = 3;
+        assert_eq!(days(&prefs, false).len(), 2);
+        prefs.max_meetings_per_day = 0;
+        assert_eq!(days(&prefs, false).len(), 2);
     }
 
     #[test]

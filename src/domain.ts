@@ -236,6 +236,8 @@ export type AvailabilityPreferences = {
   slotIncrementMinutes: number;
   driveTimeBufferMinutes: number;
   minimumNoticeMinutes: number;
+  meetingBreakMinutes: number;
+  maxMeetingsPerDay: number;
 };
 
 /** Meeting purposes that can select explicitly configured hours. */

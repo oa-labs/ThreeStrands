@@ -83,6 +83,8 @@ describe("settings import navigation", () => {
           slotIncrementMinutes: 15,
           driveTimeBufferMinutes: 0,
           minimumNoticeMinutes: 120,
+          meetingBreakMinutes: 15,
+          maxMeetingsPerDay: 3,
         },
       },
       accountCount: 2,
@@ -123,6 +125,8 @@ describe("settings import navigation", () => {
     expect(localStorage.getItem("threestrands.settings.emailZoom")).toBe("125");
     fireEvent.click(within(dialog).getByRole("button", { name: "Profiles" }));
     expect(within(dialog).getByRole("combobox", { name: "Minimum Notice" })).toHaveValue("120");
+    expect(within(dialog).getByRole("combobox", { name: "Break Between Meetings" })).toHaveValue("15");
+    expect(within(dialog).getByRole("combobox", { name: "Daily Meeting Limit" })).toHaveValue("3");
     expect(document.documentElement).toHaveAttribute("data-theme", "dark");
     expect(document.documentElement).toHaveAttribute("data-accent", "rose");
   });

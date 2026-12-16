@@ -2144,6 +2144,26 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const candidates: AvailabilityResult["candidates"] = [];
       const perDay = new Map<string, number>();
       const busy = demoBusyIntervals(request.preferences.driveTimeBufferMinutes);
+      // A day holding the daily meeting limit offers no times, as native does.
+      const dayKeyFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: request.preferences.timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+      const fullDays = new Set<string>();
+      if (request.preferences.maxMeetingsPerDay > 0) {
+        const connected = new Set(calendarAccounts.filter((account) => account.status === "connected").map((account) => account.email));
+        const counts = new Map<string, number>();
+        for (const event of scheduleEvents) {
+          if (event.allDay || !connected.has(event.accountId)) continue;
+          const option = calendarOptions.find((candidate) => candidate.accountId === event.accountId
+            && (event.calendarId ? candidate.id === event.calendarId : candidate.primary));
+          if (!option || isHolidayCalendar(option.id) || !(option.availabilitySelected ?? option.primary)) continue;
+          const at = Date.parse(event.start);
+          if (Number.isNaN(at)) continue;
+          const key = dayKeyFormat.format(at);
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+        for (const [key, count] of counts) {
+          if (count >= request.preferences.maxMeetingsPerDay) fullDays.add(key);
+        }
+      }
       const now = Date.now();
       const earliest = earliestMeetingSuggestion(request.preferences.minimumNoticeMinutes, now);
       // Times offered in other conversations stay candidates, marked as held.
@@ -2156,7 +2176,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       if (request.flexibleWindows) {
         const { timeZone, workingWindows, defaultDurationMinutes, driveTimeBufferMinutes } = request.preferences;
         const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
-        const padding = request.inPerson ? driveTimeBufferMinutes * 60_000 : 0;
+        const padding = Math.max(request.preferences.meetingBreakMinutes, request.inPerson ? driveTimeBufferMinutes : 0) * 60_000;
         const blocked = [
           ...busy.map(([start, end]) => [start - padding, end + padding]),
           ...holds.map((hold) => [Date.parse(hold.start), Date.parse(hold.end)]),
@@ -2172,7 +2192,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         for (let day = first; day <= last; day += 86_400_000) {
           const date = new Date(day);
           const dayKey = date.toISOString().slice(0, 10);
-          if (onlyDays && !onlyDays.has(dayKey)) {
+          if ((onlyDays && !onlyDays.has(dayKey)) || fullDays.has(dayKey)) {
             byDay.push([]);
             continue;
           }
@@ -2225,7 +2245,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
           && minutes >= clock(window.start) && minutes + request.preferences.defaultDurationMinutes <= clock(window.end));
         if (!fits || cursor.getTime() <= now || cursor.getTime() < earliest) continue;
         const slotEnd = new Date(cursor.getTime() + request.preferences.defaultDurationMinutes * 60_000);
-        if (busy.some(([busyStart, busyEnd]) => busyStart < slotEnd.getTime() && busyEnd > cursor.getTime())) continue;
+        if (fullDays.has(dayKeyFormat.format(cursor))) continue;
+        const pad = Math.max(request.preferences.meetingBreakMinutes, request.inPerson ? request.preferences.driveTimeBufferMinutes : 0) * 60_000;
+        if (busy.some(([busyStart, busyEnd]) => busyStart < slotEnd.getTime() + pad && busyEnd > cursor.getTime() - pad)) continue;
         if (excluded.some(([excludedStart, excludedEnd]) => excludedStart < slotEnd.getTime() && excludedEnd > cursor.getTime())) continue;
         const day = cursor.toDateString();
         if ((perDay.get(day) ?? 0) >= (request.maxPerDay ?? 20)) continue;

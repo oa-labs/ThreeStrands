@@ -26,6 +26,8 @@ const preferences: AvailabilityPreferences = {
   slotIncrementMinutes: 30,
   driveTimeBufferMinutes: 0,
   minimumNoticeMinutes: 60,
+  meetingBreakMinutes: 0,
+  maxMeetingsPerDay: 0,
 };
 const ann: ContactProfile = contactProfile({
   id: "contact:ann", displayName: "Ann Lee", role: "CTO", company: "Partner Co",
