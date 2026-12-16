@@ -1946,10 +1946,13 @@ pub(crate) async fn find_availability_with(
         &busy,
         checked,
         total,
-        request.max_per_day,
-        request.in_person,
-        request.flexible_windows,
-        &holds,
+        &availability::CandidateSearch {
+            max_per_day: request.max_per_day,
+            in_person: request.in_person,
+            flexible_windows: request.flexible_windows,
+            holds: &holds,
+            shown_end: request.shown_range_end.as_deref(),
+        },
     )?;
     Ok(models::AvailabilityResult {
         candidates,

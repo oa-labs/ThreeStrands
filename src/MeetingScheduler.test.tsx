@@ -171,7 +171,8 @@ describe("MeetingScheduler", () => {
     const slots = within(await screen.findByRole("group", { name: "Open times" })).getAllByRole("checkbox");
     expect(slots).toHaveLength(3);
     expect(find).toHaveBeenCalledWith({
-      rangeStart: range.query!.start, rangeEnd: searchedRange(range.query!).end, maxPerDay: SLOTS_PER_DAY,
+      // One more span is searched for Show More, and the cap keeps the shown range's times first.
+      rangeStart: range.query!.start, rangeEnd: searchedRange(range.query!).end, shownRangeEnd: range.query!.end, maxPerDay: SLOTS_PER_DAY,
       preferences: { ...preferences, defaultDurationMinutes: 45 },
     });
     expect(screen.queryByText(/assumed/i)).not.toBeInTheDocument();

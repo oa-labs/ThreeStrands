@@ -383,6 +383,7 @@ export function MeetingScheduler({
           rangeStart: target.start,
           // One more span than shown, so Show More can offer later days.
           rangeEnd: searchedRange(target).end,
+          shownRangeEnd: target.end,
           preferences: {
             ...preferences,
             workingWindows: windowsWithin(preferences.workingWindows, bounds),

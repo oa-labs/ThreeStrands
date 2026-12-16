@@ -393,6 +393,10 @@ pub struct FindAvailabilityRequest {
     /// Returns continuous free windows long enough for the requested duration.
     #[serde(default)]
     pub flexible_windows: bool,
+    /// The end of the range shown, when `range_end` runs past it for Show
+    /// More: the result cap keeps times before it ahead of later ones.
+    #[serde(default)]
+    pub shown_range_end: Option<String>,
     /// The conversation the search is for. Its own offered times are not
     /// marked as held.
     #[serde(default)]

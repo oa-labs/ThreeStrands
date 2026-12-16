@@ -1156,6 +1156,7 @@ async fn find_availability(context: &ToolContext, arguments: Option<JsonObject>)
         max_per_day: None,
         flexible_windows: false,
         in_person: input.in_person.unwrap_or(false),
+        shown_range_end: None,
         thread_id: None,
     };
     let deps = CalendarDeps::from_context(context);

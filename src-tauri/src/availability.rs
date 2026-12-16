@@ -175,11 +175,29 @@ pub fn find_candidates(
         busy,
         checked_calendar_count,
         total_calendar_count,
-        max_per_day,
-        false,
-        false,
-        &[],
+        &CandidateSearch {
+            max_per_day,
+            ..CandidateSearch::default()
+        },
     )
+}
+
+/// How `find_candidates_for` searches, beyond the range, preferences, and
+/// busy times. The default is a plain earliest-first search.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CandidateSearch<'a> {
+    /// Spreads candidates across days; `None` keeps the earliest slots.
+    pub max_per_day: Option<usize>,
+    /// Keeps the drive time buffer free beside every busy interval.
+    pub in_person: bool,
+    /// Returns continuous free windows rather than exact slots.
+    pub flexible_windows: bool,
+    /// Times already offered in other conversations.
+    pub holds: &'a [HeldSlot],
+    /// The end of the range shown to the user when the search runs past it
+    /// for Show More: under `MAX_CANDIDATES`, every candidate starting before
+    /// it is kept ahead of any later one.
+    pub shown_end: Option<&'a str>,
 }
 
 /// Who has been offered a time that overlaps the slot, one entry per hold
@@ -212,10 +230,7 @@ pub fn find_candidates_for(
     busy: &[BusyInterval],
     checked_calendar_count: usize,
     total_calendar_count: usize,
-    max_per_day: Option<usize>,
-    in_person: bool,
-    flexible_windows: bool,
-    holds: &[HeldSlot],
+    search: &CandidateSearch,
 ) -> Result<Vec<AvailabilityCandidate>, String> {
     find_candidates_at(
         range_start,
@@ -224,10 +239,7 @@ pub fn find_candidates_for(
         busy,
         checked_calendar_count,
         total_calendar_count,
-        max_per_day,
-        in_person,
-        flexible_windows,
-        holds,
+        search,
         Utc::now(),
     )
 }
@@ -242,12 +254,17 @@ fn find_candidates_at(
     busy: &[BusyInterval],
     checked_calendar_count: usize,
     total_calendar_count: usize,
-    max_per_day: Option<usize>,
-    in_person: bool,
-    flexible_windows: bool,
-    holds: &[HeldSlot],
+    search: &CandidateSearch,
     now: DateTime<Utc>,
 ) -> Result<Vec<AvailabilityCandidate>, String> {
+    let CandidateSearch {
+        max_per_day,
+        in_person,
+        flexible_windows,
+        holds,
+        shown_end,
+    } = *search;
+    let shown_end = shown_end.map(parse_range).transpose()?;
     let padding = meeting_padding(in_person, preferences.drive_time_buffer_minutes);
     if max_per_day.is_some_and(|limit| !(1..=MAX_CANDIDATES).contains(&limit)) {
         return Err(format!(
@@ -374,10 +391,22 @@ fn find_candidates_at(
         by_day.push(candidates);
         date += Duration::days(1);
     }
+    // Candidates in the shown range come first; without one, all are shown.
+    let shown = |candidate: &AvailabilityCandidate| {
+        shown_end.is_none_or(|end| parse_range(&candidate.start).is_ok_and(|start| start < end))
+    };
     let mut kept = Vec::new();
     let deepest = by_day.iter().map(Vec::len).max().unwrap_or(0);
-    for rank in 0..deepest {
-        kept.extend(by_day.iter().filter_map(|day| day.get(rank)).cloned());
+    for in_shown_range in [true, false] {
+        for rank in 0..deepest {
+            kept.extend(
+                by_day
+                    .iter()
+                    .filter_map(|day| day.get(rank))
+                    .filter(|candidate| shown(candidate) == in_shown_range)
+                    .cloned(),
+            );
+        }
     }
     if max_per_day.is_none() {
         // One rank per day would otherwise reorder a plain earliest-first search.
@@ -551,10 +580,7 @@ mod tests {
                 &[],
                 1,
                 1,
-                None,
-                false,
-                false,
-                &[],
+                &CandidateSearch::default(),
                 instant("2099-09-21T09:55:00Z"),
             )
             .unwrap()
@@ -595,10 +621,7 @@ mod tests {
             &[],
             1,
             1,
-            None,
-            false,
-            false,
-            &[],
+            &CandidateSearch::default(),
             instant("2099-09-21T09:55:00Z"),
         )
         .unwrap()
@@ -626,10 +649,10 @@ mod tests {
                 &[],
                 1,
                 1,
-                None,
-                false,
-                true,
-                &[],
+                &CandidateSearch {
+                    flexible_windows: true,
+                    ..CandidateSearch::default()
+                },
                 instant("2099-09-21T09:55:00Z"),
             )
             .unwrap()
@@ -731,10 +754,13 @@ mod tests {
             &busy,
             1,
             1,
-            Some(3),
-            true,
-            true,
-            &holds,
+            &CandidateSearch {
+                max_per_day: Some(3),
+                in_person: true,
+                flexible_windows: true,
+                holds: &holds,
+                ..CandidateSearch::default()
+            },
         )
         .unwrap();
         let windows: Vec<_> = found
@@ -790,10 +816,11 @@ mod tests {
             &busy,
             1,
             1,
-            Some(3),
-            false,
-            true,
-            &[],
+            &CandidateSearch {
+                max_per_day: Some(3),
+                flexible_windows: true,
+                ..CandidateSearch::default()
+            },
         )
         .unwrap();
         let windows: Vec<_> = found
@@ -839,10 +866,11 @@ mod tests {
                 &busy,
                 1,
                 1,
-                Some(per_day),
-                false,
-                true,
-                &[],
+                &CandidateSearch {
+                    max_per_day: Some(per_day),
+                    flexible_windows: true,
+                    ..CandidateSearch::default()
+                },
             )
             .unwrap()
             .into_iter()
@@ -887,10 +915,10 @@ mod tests {
                 &busy,
                 1,
                 1,
-                None,
-                in_person,
-                false,
-                &[],
+                &CandidateSearch {
+                    in_person,
+                    ..CandidateSearch::default()
+                },
             )
             .unwrap()
             .into_iter()
@@ -921,10 +949,10 @@ mod tests {
             &early,
             1,
             1,
-            None,
-            true,
-            false,
-            &[],
+            &CandidateSearch {
+                in_person: true,
+                ..CandidateSearch::default()
+            },
         )
         .unwrap();
         assert!(before
@@ -1020,6 +1048,60 @@ mod tests {
             sorted,
             found.iter().map(|c| c.start.clone()).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn the_cap_fills_from_the_shown_range_before_days_searched_past_it() {
+        let mut preferences = preferences();
+        preferences.working_windows = (1..=5).map(|day| window(day, "09:00", "12:00")).collect();
+        // Four weeks searched, two shown: ten weekdays each, three slots a day.
+        let shown_end = "2099-10-05T04:00:00Z";
+        let search = |shown_end| {
+            find_candidates_for(
+                "2099-09-21T04:00:00Z",
+                "2099-10-19T04:00:00Z",
+                &preferences,
+                &[],
+                1,
+                1,
+                &CandidateSearch {
+                    max_per_day: Some(3),
+                    shown_end,
+                    ..CandidateSearch::default()
+                },
+            )
+            .unwrap()
+        };
+        let days = |found: &[AvailabilityCandidate]| {
+            found
+                .iter()
+                .map(|candidate| candidate.start[..10].to_string())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        };
+        // Without a shown range, each of the twenty days' first slot fills the cap.
+        let all = search(None);
+        assert_eq!((all.len(), days(&all)), (MAX_CANDIDATES, 20));
+        // With one, the shown days keep two slots each and later days wait.
+        let shown = search(Some(shown_end));
+        assert_eq!((shown.len(), days(&shown)), (MAX_CANDIDATES, 10));
+        assert!(shown
+            .iter()
+            .all(|candidate| candidate.start.as_str() < shown_end));
+        // A shown end that isn't a time is refused rather than ignored.
+        assert!(find_candidates_for(
+            "2099-09-21T04:00:00Z",
+            "2099-10-19T04:00:00Z",
+            &preferences,
+            &[],
+            1,
+            1,
+            &CandidateSearch {
+                shown_end: Some("next week"),
+                ..CandidateSearch::default()
+            },
+        )
+        .is_err());
     }
 
     #[test]
@@ -1144,10 +1226,11 @@ mod tests {
                 &[],
                 1,
                 1,
-                per_day,
-                false,
-                false,
-                &holds,
+                &CandidateSearch {
+                    max_per_day: per_day,
+                    holds: &holds,
+                    ..CandidateSearch::default()
+                },
             )
             .unwrap()
         };

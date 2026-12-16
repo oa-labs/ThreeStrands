@@ -358,6 +358,8 @@ export type FindAvailabilityRequest = {
   preferences: AvailabilityPreferences;
   maxPerDay?: number;
   flexibleWindows?: boolean;
+  /** The end of the range shown, when `rangeEnd` runs past it for Show More: the result cap keeps times before it first. */
+  shownRangeEnd?: string;
   coworkers?: CoworkerCalendars;
   /** An in-person meeting, whose time needs the drive time buffer free beside every other event. */
   inPerson?: boolean;
