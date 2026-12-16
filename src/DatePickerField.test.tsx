@@ -5,9 +5,9 @@ import { DatePickerField, parseCalendarDate } from "./DatePickerField";
 import { Modal } from "./AppChrome";
 import axe from "axe-core";
 
-function Field({ value = "2026-01-31", showWeekday = false }: { value?: string; showWeekday?: boolean }) {
+function Field({ value = "2026-01-31" }: { value?: string }) {
   const [date, setDate] = useState(value);
-  return <DatePickerField label="Start date" value={date} showWeekday={showWeekday} onChange={setDate} />;
+  return <DatePickerField label="Start date" value={date} onChange={setDate} />;
 }
 
 const open = () => {
@@ -24,19 +24,6 @@ describe("DatePickerField", () => {
     const result = await axe.run(picker, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa"] } });
     expect(result.violations).toEqual([]);
   });
-  it("shows the weekday and a full-date description only when showWeekday is set", () => {
-    const view = render(<Field />);
-    expect(view.container.querySelector(".date-picker-weekday")).toBeNull();
-    expect(screen.getByLabelText("Start date")).not.toHaveAccessibleDescription();
-    cleanup();
-    render(<Field showWeekday />);
-    const day = new Date(2026, 0, 31, 12);
-    expect(screen.getByText(new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day))).toHaveClass("date-picker-weekday");
-    expect(screen.getByLabelText("Start date")).toHaveAccessibleDescription(
-      new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(day),
-    );
-  });
-
   it("opens on the selected day, moves between months, and chooses a day without submitting", () => {
     const submit = vi.fn((event) => event.preventDefault());
     render(<form onSubmit={submit}><Field /></form>);

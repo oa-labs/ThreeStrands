@@ -82,7 +82,7 @@ describe("EditCalendarEventDialog", () => {
       Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
       const link = "https://meet.google.com/dgd-zscb-ujs";
       render(<EditCalendarEventDialog event={{ ...event, conferenceUrl: link }} onClose={vi.fn()} onSaved={vi.fn()} />);
-      const join = screen.getByRole("link", { name: "Join video call" });
+      const join = screen.getByRole("link", { name: "Join Video Call" });
       expect(join.closest(".calendar-event-details")).not.toBeNull();
       expect(screen.getByText("meet.google.com/dgd-zscb-ujs")).toBeInTheDocument();
       fireEvent.click(join);
@@ -96,7 +96,7 @@ describe("EditCalendarEventDialog", () => {
     it("offers nothing without a link or for one that is not https", () => {
       for (const conferenceUrl of [undefined, null, "", "http://meet.example.com/abc", "javascript:alert(1)", "not a url"]) {
         render(<EditCalendarEventDialog event={{ ...event, conferenceUrl }} onClose={vi.fn()} onSaved={vi.fn()} />);
-        expect(screen.queryByRole("link", { name: "Join video call" }), String(conferenceUrl)).not.toBeInTheDocument();
+        expect(screen.queryByRole("link", { name: "Join Video Call" }), String(conferenceUrl)).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "Copy Video Link" })).not.toBeInTheDocument();
         cleanup();
       }
@@ -161,13 +161,14 @@ describe("EditCalendarEventDialog", () => {
     expect(screen.getByRole("combobox", { name: "Time Zone" })).toBeInTheDocument();
   });
 
-  it("gives both event dates their weekday and a full-date description", () => {
+  it("shows both event dates by themselves, with no weekday crowding the fields", () => {
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+    for (const name of ["Start date", "End date"]) {
+      expect(screen.getByLabelText(name)).toHaveValue("2026-10-01");
+      expect(screen.getByLabelText(name)).not.toHaveAccessibleDescription();
+    }
     const day = new Date(2026, 9, 1, 12);
-    const long = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(day);
-    expect(screen.getByLabelText("Start date")).toHaveAccessibleDescription(long);
-    expect(screen.getByLabelText("End date")).toHaveAccessibleDescription(long);
-    expect(screen.getAllByText(new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day))).toHaveLength(2);
+    expect(screen.queryByText(new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day))).not.toBeInTheDocument();
   });
 
   it("converts displayed times when changing zones and edits in the chosen zone", async () => {

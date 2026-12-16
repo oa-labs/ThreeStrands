@@ -5018,8 +5018,6 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .event-date-time-all-day .event-date-time-inputs { grid-template-columns: minmax(0, 1fr); }
 .date-picker-field { position: relative; min-width: 0; }
 .modal-form .date-picker-field input { height: var(--control-h); padding-right: var(--control-h-sm); font-variant-numeric: tabular-nums; }
-.date-picker-field.date-picker-field-show-weekday input { height: var(--control-h); padding-right: calc(var(--control-h-sm) + var(--space-10)); }
-.date-picker-weekday { position: absolute; right: calc(var(--control-h-sm) + var(--space-2)); top: 50%; transform: translateY(-50%); color: var(--muted); font-size: var(--text-secondary); pointer-events: none; }
 .date-picker-trigger { position: absolute; right: 0; top: 0; width: var(--control-h-sm); height: var(--control-h); color: var(--muted); }
 .date-picker-panel { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--z-local-popover); width: 280px; max-width: calc(100vw - var(--dialog-edge) - 2 * var(--dialog-inset)); box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: var(--shadow-popover); }
 .event-date-time-field:last-child .date-picker-panel { left: auto; right: 0; }

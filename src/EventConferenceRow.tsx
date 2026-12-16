@@ -32,7 +32,7 @@ export function EventConferenceRow({ url }: { url: URL }) {
   return (
     <div className="calendar-event-conference">
       <div className="calendar-event-conference-text">
-        <a href={url.href} onClick={(click) => { click.preventDefault(); void openUrl(url.href); }}>Join video call</a>
+        <a className="btn-link" href={url.href} onClick={(click) => { click.preventDefault(); void openUrl(url.href); }}>Join Video Call</a>
         <span className="calendar-event-conference-host">{`${url.host}${url.pathname === "/" ? "" : url.pathname}`}</span>
       </div>
       <button type="button" className="btn-icon btn-icon-sm" aria-label={copied ? "Copied Video Link" : "Copy Video Link"} title="Copy video link" onClick={() => { void copy(); }}>

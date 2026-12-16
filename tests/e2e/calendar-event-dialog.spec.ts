@@ -44,6 +44,11 @@ for (const { width, columns } of [{ width: 1440, columns: 2 }, { width: 800, col
       expect(guests!.y).toBeGreaterThan(description!.y + description!.height);
       expect(guests!.x).toBeLessThan(description!.x + description!.width / 2);
     }
+    // Each date shows in full rather than clipped by its field.
+    for (const name of ["Start date", "End date"]) {
+      const date = dialog.getByRole("textbox", { name });
+      expect(await date.evaluate((input) => input.scrollWidth <= input.clientWidth)).toBe(true);
+    }
     // Nothing in the dialog scrolls sideways at either width.
     expect(await dialog.evaluate((modal) => modal.scrollWidth <= modal.clientWidth)).toBe(true);
   });

@@ -12,23 +12,15 @@ export function parseCalendarDate(value: string): Date | null {
   return Number.isFinite(date.getTime()) && dateInputValue(date) === value ? date : null;
 }
 
-export function DatePickerField({ label, value, onChange, showWeekday = false }: {
+export function DatePickerField({ label, value, onChange }: {
   label: string;
   value: string;
   onChange(value: string): void;
-  /** Show the short weekday in the field and describe the full date for assistive tech. */
-  showWeekday?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const popupId = useId();
-  const weekdayDescriptionId = useId();
-  const parsedDate = showWeekday ? parseCalendarDate(value) : null;
-  const shortWeekday = parsedDate ? new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(parsedDate) : null;
-  const longDate = parsedDate
-    ? new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(parsedDate)
-    : null;
   const close = () => { setOpen(false); input.current?.focus(); };
   useEffect(() => {
     input.current?.setCustomValidity(value && !parseCalendarDate(value) ? "Enter a valid date (YYYY-MM-DD)." : "");
@@ -42,22 +34,17 @@ export function DatePickerField({ label, value, onChange, showWeekday = false }:
     return () => document.removeEventListener("pointerdown", outside);
   }, [open]);
 
-  return <div className={`date-picker-field${showWeekday ? " date-picker-field-show-weekday" : ""}`} ref={root} onBlur={(event) => {
+  return <div className="date-picker-field" ref={root} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
   }}>
     <label><span className="sr-only">{label}</span><input
       ref={input} type="text" value={value} required placeholder="YYYY-MM-DD"
       pattern="\d{4}-\d{2}-\d{2}" maxLength={10} autoComplete="off"
-      aria-describedby={longDate ? weekdayDescriptionId : undefined}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={(event) => {
         if (event.key === "ArrowDown") { event.preventDefault(); setOpen(true); }
       }}
     /></label>
-    {parsedDate && shortWeekday && longDate ? <>
-      <span className="date-picker-weekday" aria-hidden="true">{shortWeekday}</span>
-      <span id={weekdayDescriptionId} className="sr-only">{longDate}</span>
-    </> : null}
     <button type="button" className="btn-icon btn-icon-sm date-picker-trigger" aria-label={`Choose ${label.toLowerCase()}`}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? popupId : undefined}
       onClick={() => setOpen(!open)}><CalendarDays size={ICON_SIZE.sm} /></button>
