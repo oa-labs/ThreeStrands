@@ -54,4 +54,20 @@ describe("UnsubscribeConfirm", () => {
     ).toBeInTheDocument();
     expect(within(dialog).queryByText(/no unsubscribe header/)).not.toBeInTheDocument();
   });
+
+  it("focuses the unsubscribe action so Enter confirms it", () => {
+    render(<UnsubscribeConfirm message={message} onClose={vi.fn()} onConfirm={vi.fn().mockResolvedValue(undefined)} />);
+    expect(screen.getByRole("button", { name: "Open Unsubscribe Page" })).toHaveFocus();
+  });
+
+  it("does not focus a disabled action when the message has no unsubscribe method", () => {
+    render(
+      <UnsubscribeConfirm
+        message={{ ...message, unsubscribe: { methods: [], listId: null, bodyLinkHost: null } }}
+        onClose={vi.fn()}
+        onConfirm={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Open Unsubscribe Page" })).not.toHaveFocus();
+  });
 });
