@@ -313,6 +313,11 @@ export function MeetingScheduler({
   const query = useStableValue(baseQuery?.kind === "range" && shift !== 0 ? shiftedRange(baseQuery, shift) : baseQuery, sameQuery);
   // The range the email or search asked for is searched alone; moving away from it searches past it again.
   const rangeStated = plan.rangeStated === true && !override && shift === 0;
+  // Named days are more specific than weekdays, so the note names the ones the weekdays still allow.
+  const shownDates = rangeStated ? namedDates.filter((date) => {
+    const [year, month, day] = date.split("-").map(Number);
+    return !bounds.weekdays.length || bounds.weekdays.includes(new Date(Date.UTC(year, month - 1, day)).getUTCDay());
+  }) : NO_DATES;
   const [visibleCount, setVisibleCount] = useState(SUGGESTED_SLOT_COUNT);
   const [state, setState] = useState<CheckState>({ phase: "idle" });
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
@@ -610,10 +615,8 @@ export function MeetingScheduler({
           .map((minutes) => <option key={minutes} value={minutes}>{formatLength(minutes)}</option>)}</select>}
     </div>
     {/* Days the email named narrow the search; the user can still look at the others. */}
-    {bounds.weekdays.length || (rangeStated && namedDates.length) ? <p className="meeting-scheduler-note">
-      Only {bounds.weekdays.length && namedDates.length && rangeStated
-        ? `${formatWeekdays(bounds.weekdays)} and ${formatNamedDates(namedDates)}`
-        : bounds.weekdays.length ? formatWeekdays(bounds.weekdays) : formatNamedDates(namedDates)}{" "}
+    {bounds.weekdays.length || shownDates.length ? <p className="meeting-scheduler-note">
+      Only {shownDates.length ? formatNamedDates(shownDates) : formatWeekdays(bounds.weekdays)}{" "}
       <button type="button" className="btn-link" onClick={() => {
         setBounds((current) => ({ ...current, weekdays: [] }));
         setDates([]);

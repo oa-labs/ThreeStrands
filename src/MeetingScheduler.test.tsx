@@ -966,6 +966,14 @@ describe("MeetingScheduler", () => {
       expect(screen.queryByRole("button", { name: "Include These Times" })).not.toBeInTheDocument();
     });
 
+    it("names only the named dates its weekdays still allow", async () => {
+      pinClock();
+      vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
+      // Thursday and Friday only: Monday the 5th is named but not searched.
+      renderScheduler({ ...week, rangeStated: true, dates: ["2026-10-01", "2026-10-02", "2026-10-05"], bounds: { weekdays: [4, 5], dayStart: null, dayEnd: null } });
+      expect(await screen.findByText(/^Only Thu, Oct 1 – Fri, Oct 2$/)).toBeInTheDocument();
+    });
+
     it("keeps the meeting length beside the part of the day rather than in the range row", async () => {
       pinClock();
       vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
