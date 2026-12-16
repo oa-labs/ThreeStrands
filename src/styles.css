@@ -2685,6 +2685,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .modal-form input:not(.contact-multi-value-input), .modal-form textarea { box-sizing: border-box; width: 100%; min-width: 0; padding: var(--space-2) var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font: inherit; font-size: var(--text-body); }
 .modal-form select { width: 100%; }
 .modal-form input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not(.contact-multi-value-input), .modal-form select { height: var(--control-h); }
+.modal-form input[type="checkbox"], .modal-form input[type="radio"] { accent-color: var(--accent); }
 .modal-form textarea { resize: vertical; }
 .modal-form-context { margin: 0; overflow: hidden; color: var(--muted); font-size: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
 .modal-form-evidence { display: grid; gap: var(--space-1); color: var(--muted); font-size: var(--text-meta); }
@@ -5062,33 +5063,34 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 /* Event editing keeps scheduling actions and their context together. */
 .modal-form input.calendar-event-title-input { height: var(--control-h); font-size: var(--text-pane-title); font-weight: var(--weight-semibold); padding: var(--space-2) var(--space-1); border: 0; border-bottom: 1px solid var(--border-strong); border-radius: 0; background: transparent; }
 .modal-form input.calendar-event-title-input:focus-visible { border-bottom-color: var(--accent); }
-/* Details on the left, guests and scheduling on the right; one column when the
+/* Details on the left (3fr), guests on the right (2fr); one column when the
  * modal cannot fit two columns of about 28rem. DOM order keeps the right
  * column after the details when stacked. */
-.calendar-event-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); align-items: start; }
+.calendar-event-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-5); align-items: start; }
 @container (max-width: 920px) { .calendar-event-columns { grid-template-columns: minmax(0, 1fr); } }
-.calendar-event-details, .calendar-event-side { display: grid; gap: var(--space-4); min-width: 0; align-content: start; }
+.calendar-event-main, .calendar-event-side { display: grid; gap: var(--space-4); min-width: 0; align-content: start; }
 .calendar-event-field-row { display: grid; grid-template-columns: var(--space-5) minmax(0, 1fr); gap: var(--space-2-5); align-items: start; min-width: 0; }
 .calendar-event-field-icon { margin-top: var(--space-1-5); color: var(--muted); }
 .calendar-event-conference { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .calendar-event-conference-text { display: grid; min-width: 0; }
 .calendar-event-conference-host { overflow: hidden; color: var(--muted); font-size: var(--text-meta); text-overflow: ellipsis; white-space: nowrap; }
-.calendar-event-finding-time { display: grid; gap: var(--space-3); min-width: 0; }
 .calendar-event-availability { min-width: 0; }
 /* Help text sits --space-1 from its control (the group gap less --space-2). */
 .calendar-event-group { display: grid; gap: var(--space-3); min-width: 0; }
 .calendar-event-group > .modal-form-context { margin-top: calc(var(--space-2) * -1); }
-.calendar-event-group > .btn-link { justify-self: start; }
-/* Sits under the Ends field, close to the times it measures. */
-.calendar-event-duration { margin: calc(var(--space-2) * -1) 0 0; text-align: end; }
+.calendar-event-time-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.calendar-event-time-line .calendar-event-all-day-field { min-height: 0; }
+.calendar-event-find-time { margin-inline-start: auto; }
+/* Quiet meta text in the time line, beside All Day and the zone. */
+.calendar-event-duration { margin: 0; color: var(--secondary); font-size: var(--text-meta); }
 .calendar-event-zone-row { display: flex; align-items: end; gap: var(--space-3); flex-wrap: wrap; }
 .calendar-event-zone-row > label { flex: 1; min-width: 0; }
 .calendar-event-zone-row select { max-width: 100%; }
-.calendar-event-scope { margin: 0; color: var(--secondary); font-size: var(--text-meta); line-height: var(--leading-normal); }
-.calendar-event-series { display: grid; gap: var(--space-2); min-width: 0; }
-.calendar-event-recurrence { margin: 0; color: var(--text); font-size: var(--text-body); }
-.calendar-event-scope-fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: var(--space-2); min-width: 0; }
-.calendar-event-scope-fieldset legend { padding: 0; color: var(--muted); font-size: var(--text-meta); }
+.calendar-event-scope { flex-basis: 100%; margin: 0; color: var(--secondary); font-size: var(--text-meta); line-height: var(--leading-normal); }
+.calendar-event-recurrence { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--secondary); font-size: var(--text-secondary); line-height: var(--leading-normal); }
+.calendar-event-scope-fieldset { margin: 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1-5) var(--space-3); min-width: 0; }
+/* Floated, the legend is an ordinary flex item, so it shares a line with the radios. */
+.calendar-event-scope-fieldset legend { float: left; padding: 0; color: var(--muted); font-size: var(--text-meta); }
 .calendar-event-scope-options { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
 .calendar-event-scope-options label { display: flex; align-items: center; gap: var(--space-2); color: var(--text); font-size: var(--text-body); }
 .calendar-event-scope-options input[type="radio"] { width: auto; flex: 0 0 auto; margin: 0; padding: 0; }
@@ -5111,7 +5113,7 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .event-guest-response[data-response-status="accepted"] { color: var(--accent); }
 .event-guest-remove { flex: none; }
 .calendar-event-save-actions { flex-wrap: wrap; align-items: center; }
-.calendar-event-save-actions > p { flex: 1; margin: 0; }
+.calendar-event-save-context { flex: 1; display: grid; gap: var(--space-2); min-width: 0; }
 .time-picker-field { position: relative; min-width: 0; }
 .time-picker-field input { font-variant-numeric: tabular-nums; }
 .time-picker-options { position: absolute; top: calc(100% + var(--space-1)); left: 0; right: 0; z-index: var(--z-local-popover); max-height: 14rem; overflow-y: auto; padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: var(--shadow-popover); }
