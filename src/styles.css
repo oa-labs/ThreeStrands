@@ -4546,10 +4546,37 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .note-editor-surface .ProseMirror[contenteditable="false"], input.notes-editor-title[readonly] { color: var(--muted); }
 /* Reserve the Trash button's height even for an empty daily note, so saving or switching notes cannot shift the title and body. */
 .note-publishing-attachments { min-inline-size: 0; margin: 0; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.note-publishing-settings-form, .note-publication-list { display: grid; gap: var(--space-2); }
-.note-publication-list { margin: 0; padding: 0; list-style: none; }
-.note-publishing-folder { min-inline-size: 0; overflow-wrap: anywhere; }
-.note-publication-list .settings-row { flex-wrap: wrap; overflow-wrap: anywhere; }
+.note-publishing.settings-section { width: 100%; align-items: stretch; gap: var(--space-3); }
+.note-publishing-card { width: 100%; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.note-publishing-card-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2-5) var(--space-3); }
+.note-publishing-settings-form { display: grid; gap: var(--space-2-5); width: 100%; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.note-publishing-group { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; margin-top: var(--space-1); }
+.note-publishing-group-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; }
+.note-publishing-group-header h4 { display: inline-flex; align-items: center; gap: var(--space-1-5); margin: 0; font-size: var(--text-body); font-weight: var(--weight-semibold); color: var(--text); }
+.note-publishing-count { color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-regular); font-variant-numeric: tabular-nums; }
+.note-publication-list { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; margin: 0; padding: 0; list-style: none; }
+.note-publishing-item { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; padding: var(--space-2-5) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); transition: border-color var(--duration-base) ease; }
+.note-publishing-item:hover { border-color: var(--border-strong); }
+.note-publishing-item--inactive { background: var(--surface); }
+.note-publishing-item--inactive .note-publishing-filename { color: var(--muted); font-weight: var(--weight-medium); }
+.note-publishing-item-row { display: flex; align-items: center; gap: var(--space-2-5); min-width: 0; }
+.note-publishing-file-icon { display: inline-flex; flex-shrink: 0; align-items: center; color: var(--muted); }
+.note-publishing-item-main { display: flex; flex: 1; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.note-publishing-item-title { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.note-publishing-folder { min-inline-size: 0; color: var(--text); font-size: var(--text-body); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.note-publishing-filename { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--text-body); font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.note-publishing-item-meta { min-width: 0; color: var(--muted); font-size: var(--text-secondary); overflow-wrap: anywhere; }
+.note-publishing-item-actions { display: flex; flex-shrink: 0; align-items: center; gap: var(--space-1-5); }
+.note-publishing-copied { border-color: color-mix(in srgb, var(--success) 50%, var(--border-strong)); color: var(--success); }
+.note-publishing-badge { display: inline-flex; flex-shrink: 0; align-items: center; padding: var(--space-0-5) var(--space-2); border-radius: var(--radius-pill); color: var(--muted); background: var(--hover); font-size: var(--text-meta); font-weight: var(--weight-medium); white-space: nowrap; }
+.note-publishing-badge--ready { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
+.note-publishing-badge--warning { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
+.note-publishing-badge--error { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); }
+.note-publishing-badge--neutral { color: var(--muted); background: var(--hover); }
+.settings-section p.note-publishing-notice { width: 100%; padding: var(--space-2) var(--space-2-5); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--secondary); font-size: var(--text-secondary); line-height: var(--leading-normal); }
+.settings-section p.note-publishing-notice--error { border-color: color-mix(in srgb, var(--error) 40%, var(--border)); background: color-mix(in srgb, var(--error) 12%, transparent); color: var(--error); }
+.note-publishing-past > summary { color: var(--muted); font-size: var(--text-secondary); font-weight: var(--weight-medium); }
+.note-publishing-past > summary:hover { color: var(--text); }
 .notes-editor-heading { display: flex; flex-shrink: 0; align-items: center; min-height: var(--control-h); gap: var(--space-2); padding-inline: var(--note-gutter); }
 .note-editor-surface { --meowdown-gutter: var(--note-gutter); }
 /* The pane's gap alone separates the title from the text; the editor's own top padding made them read as unrelated. */

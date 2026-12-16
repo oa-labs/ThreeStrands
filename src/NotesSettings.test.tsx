@@ -98,7 +98,11 @@ describe("Notes settings", () => {
       const unpublish = vi.spyOn(notePublishingClient, "unpublish").mockResolvedValue(undefined);
       render(<SettingsHarness initialSection="notes" />);
       const section = within(await screen.findByRole("region", { name: "Note publishing" }));
-      fireEvent.click(await section.findByRole("button", { name: "Unpublish Shared notes" }));
+      expect(await section.findByText("sample-bucket/pages · storage.example.org")).toBeInTheDocument();
+      const pubList = within(section.getByRole("list", { name: "Managed public notes" }));
+      expect(pubList.getByText(/notes\.example\.org\/pages\/test\.html/)).toBeInTheDocument();
+      expect(pubList.getByRole("button", { name: "Open Public Link for Shared notes" })).toBeEnabled();
+      fireEvent.click(pubList.getByRole("button", { name: "Unpublish Shared notes" }));
       const confirm = within(section.getByRole("group", { name: "Unpublish note" }));
       expect(unpublish).not.toHaveBeenCalled();
       fireEvent.click(confirm.getByRole("button", { name: "Unpublish" }));
@@ -106,6 +110,22 @@ describe("Notes settings", () => {
       expect(unpublish).toHaveBeenCalledWith("deleted-note");
       expect(section.queryByRole("list", { name: "Managed public notes" })).not.toBeInTheDocument();
       expect(section.getByRole("button", { name: "Edit Destination" })).toBeEnabled();
+    });
+
+    it("marks a publication without a confirmed timestamp and omits Open Public Link", async () => {
+      vi.spyOn(notePublishingClient, "available").mockReturnValue(true);
+      vi.spyOn(notePublishingClient, "settings").mockResolvedValue({ destination: {
+        storage: { endpoint: "https://storage.example.org", region: "auto", bucket: "sample-bucket", prefix: "pages", pathStyle: false },
+        publicBaseUrl: "https://notes.example.org/pages",
+      }, publications: [{
+        title: "Draft upload", noteId: "pending-note", url: "https://notes.example.org/pages/draft.html", publishedAt: null,
+      }] });
+      render(<SettingsHarness initialSection="notes" />);
+      const section = within(await screen.findByRole("region", { name: "Note publishing" }));
+      const pubList = within(await section.findByRole("list", { name: "Managed public notes" }));
+      expect(pubList.getByText("Draft upload")).toBeInTheDocument();
+      expect(pubList.getByText("Upload unconfirmed")).toBeInTheDocument();
+      expect(pubList.queryByRole("button", { name: "Open Public Link for Draft upload" })).not.toBeInTheDocument();
     });
 
     describe("Shared Links", () => {
@@ -141,25 +161,38 @@ describe("Notes settings", () => {
         return within(await screen.findByRole("region", { name: "Note publishing" }));
       }
 
-      it("shows the sharing status and each row's expiry state with the right actions", async () => {
+      it("shows the sharing status and groups active and past links with the right actions", async () => {
         vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
         vi.spyOn(attachmentSharingClient, "list").mockResolvedValue([liveRow, expiredUncleanedRow, stoppedRow]);
         const section = await openPublishing();
 
         expect(await section.findByText(/Share links are ready/)).toBeInTheDocument();
+        expect(section.getByText("Ready")).toBeInTheDocument();
         const list = within(await section.findByRole("list", { name: "Shared Links" }));
-        expect(list.getByText(/report\.pdf/)).toBeInTheDocument();
-        expect(list.getByText(/old-photo\.png.*Expired/)).toBeInTheDocument();
-        expect(list.getByText(/contract\.docx.*Stopped/)).toBeInTheDocument();
-        expect(list.getByRole("button", { name: "Copy Link for report.pdf" })).toBeEnabled();
-        expect(list.getByRole("button", { name: "Stop Sharing report.pdf" })).toBeEnabled();
-        // Expired but not yet cleaned up: still stoppable, but no new link.
-        expect(list.queryByRole("button", { name: "Copy Link for old-photo.png" })).not.toBeInTheDocument();
-        expect(list.getByRole("button", { name: "Stop Sharing old-photo.png" })).toBeEnabled();
-        expect(list.queryByRole("button", { name: /contract\.docx/ })).not.toBeInTheDocument();
+        const items = list.getAllByRole("listitem");
+        expect(items).toHaveLength(2);
+        const liveItem = within(items[0]!);
+        expect(liveItem.getByText("report.pdf")).toBeInTheDocument();
+        expect(liveItem.getByText(/Expires /)).toBeInTheDocument();
+        expect(liveItem.getByRole("button", { name: "Copy Link for report.pdf" })).toBeEnabled();
+        expect(liveItem.getByRole("button", { name: "Stop Sharing report.pdf" })).toBeEnabled();
+        // Expired but not yet cleaned up: stays in active list as stoppable, with no new link.
+        const expiredItem = within(items[1]!);
+        expect(expiredItem.getByText("old-photo.png")).toBeInTheDocument();
+        expect(expiredItem.getByText("Expired")).toBeInTheDocument();
+        expect(expiredItem.queryByRole("button", { name: "Copy Link for old-photo.png" })).not.toBeInTheDocument();
+        expect(expiredItem.getByRole("button", { name: "Stop Sharing old-photo.png" })).toBeEnabled();
+
+        // Stopped/cleaned-up links are grouped in the Past links disclosure with no actions.
+        fireEvent.click(section.getByText("Past links (1)"));
+        const pastList = within(section.getByRole("list", { name: "Past shared links" }));
+        const pastItem = within(pastList.getByRole("listitem"));
+        expect(pastItem.getByText("contract.docx")).toBeInTheDocument();
+        expect(pastItem.getByText("Stopped")).toBeInTheDocument();
+        expect(pastItem.queryByRole("button")).not.toBeInTheDocument();
       });
 
-      it("shows the failed privacy-check message as the sharing status", async () => {
+      it("shows the failed privacy-check message and badge as the sharing status", async () => {
         vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({
           state: "failed",
           message: "Privacy check failed while checking that the test file is not public at the storage endpoint: the folder is public.",
@@ -167,10 +200,11 @@ describe("Notes settings", () => {
         vi.spyOn(attachmentSharingClient, "list").mockResolvedValue([]);
         const section = await openPublishing();
         expect(await section.findByText(/Privacy check failed while checking/)).toBeInTheDocument();
+        expect(section.getByText("Check failed")).toBeInTheDocument();
         expect(section.queryByRole("list", { name: "Shared Links" })).not.toBeInTheDocument();
       });
 
-      it("copies a fresh link for a live row", async () => {
+      it("copies a fresh link for a live row and shows inline copied feedback", async () => {
         vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
         vi.spyOn(attachmentSharingClient, "list").mockResolvedValue([liveRow]);
         const reissue = vi.spyOn(attachmentSharingClient, "reissue").mockResolvedValue({
@@ -180,14 +214,16 @@ describe("Notes settings", () => {
         });
         const section = await openPublishing();
 
-        fireEvent.click(await section.findByRole("button", { name: "Copy Link for report.pdf" }));
+        const copyButton = await section.findByRole("button", { name: "Copy Link for report.pdf" });
+        fireEvent.click(copyButton);
 
         await waitFor(() => expect(reissue).toHaveBeenCalledWith("share-live", null));
         expect(writeText).toHaveBeenCalledWith("https://storage.example/shared/abc?expires=259200");
         expect(await section.findByRole("status")).toHaveTextContent(/Link copied · expires/);
+        expect(copyButton).toHaveTextContent("Copied");
       });
 
-      it("stops sharing only after confirmation, then lists the row as stopped", async () => {
+      it("stops sharing only after confirmation, then moves the row into Past links as stopped", async () => {
         vi.spyOn(attachmentSharingClient, "status").mockResolvedValue({ state: "ready", message: null });
         const list = vi.spyOn(attachmentSharingClient, "list")
           .mockResolvedValueOnce([liveRow])
@@ -202,8 +238,12 @@ describe("Notes settings", () => {
 
         await waitFor(() => expect(stop).toHaveBeenCalledWith("share-live"));
         await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-        expect(await section.findByText(/report\.pdf.*Stopped/)).toBeInTheDocument();
+        expect(section.queryByRole("list", { name: "Shared Links" })).not.toBeInTheDocument();
         expect(section.queryByRole("button", { name: "Copy Link for report.pdf" })).not.toBeInTheDocument();
+        fireEvent.click(await section.findByText("Past links (1)"));
+        const pastItem = within(within(section.getByRole("list", { name: "Past shared links" })).getByRole("listitem"));
+        expect(pastItem.getByText("report.pdf")).toBeInTheDocument();
+        expect(pastItem.getByText("Stopped")).toBeInTheDocument();
         expect(await section.findByRole("status")).toHaveTextContent("Stopped sharing report.pdf.");
       });
 
@@ -273,7 +313,11 @@ describe("Notes settings", () => {
         await waitFor(() => expect(save).toHaveBeenCalledWith(changedDestination, { accessKeyId: "sample-key", secretAccessKey: "sample-secret", sessionToken: null }, true));
         expect(await section.findByRole("status")).toHaveTextContent("Publishing destination saved.");
         await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-        expect(await section.findByText(/report\.pdf.*Stopped/)).toBeInTheDocument();
+        expect(section.getByText("other-bucket/pages · storage.example.org")).toBeInTheDocument();
+        fireEvent.click(await section.findByText("Past links (2)"));
+        const pastItems = within(section.getByRole("list", { name: "Past shared links" })).getAllByRole("listitem");
+        expect(within(pastItems[0]!).getByText("report.pdf")).toBeInTheDocument();
+        expect(within(pastItems[0]!).getByText("Stopped")).toBeInTheDocument();
         expect(section.queryByRole("group", { name: "Change publishing destination" })).not.toBeInTheDocument();
       });
 

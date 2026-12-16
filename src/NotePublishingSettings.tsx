@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { Check, Copy, ExternalLink } from "lucide-react";
+import { AttachmentIcon } from "./AttachmentIcon";
 import { attachmentSharingClient, type SharedLinkSummary, type SharingStatus } from "./attachmentSharingClient";
 import { copyTextWhenReady } from "./copyTextWhenReady";
-import { formatDateTime } from "./dateFormatting";
+import { formatCompactDate, formatDateTime } from "./dateFormatting";
 import { errorMessage } from "./errors";
+import { ICON_SIZE } from "./iconSizes";
 import { InlineConfirm } from "./InlineConfirm";
 import { NOTES_CHANGED } from "./noteMutations";
-import { notePublishingClient, type PublishingDestination, type PublishingSettings } from "./notePublishingClient";
+import { notePublishingClient, type NotePublication, type PublishingDestination, type PublishingSettings } from "./notePublishingClient";
 import { formatAttachmentSize, formatShareLinkExpiry } from "./threadPresentation";
 import { EMPTY_S3_CREDENTIALS, S3CredentialFields, s3CredentialsComplete, s3CredentialsFromDraft } from "./SyncConnectors";
-import { Disclosure } from "./syncSettingsParts";
+import { Disclosure, formatTimeUntil } from "./syncSettingsParts";
 
 const EMPTY_DESTINATION: PublishingDestination = {
   storage: { endpoint: "", region: "", bucket: "", prefix: "published-notes", pathStyle: false },
@@ -55,15 +58,64 @@ function destinationsEqual(saved: PublishingDestination, candidate: PublishingDe
     && (saved.storage.label ?? null) === (candidate.storage.label ?? null);
 }
 
+/** Compact S3 target summary for the destination card (e.g. `my-bucket/published-notes · s3.us-east-1.amazonaws.com`). */
+function formatStorageTarget(destination: PublishingDestination): string {
+  const prefix = withoutBorderSlashes(destination.storage.prefix ?? "");
+  const path = prefix ? `${destination.storage.bucket}/${prefix}` : destination.storage.bucket;
+  try {
+    const host = new URL(destination.storage.endpoint).host;
+    return host ? `${path} · ${host}` : path;
+  } catch {
+    return path;
+  }
+}
+
+/** Public URL path and optional publish date for a managed public note. */
+function formatPublicationMeta(page: NotePublication): string {
+  const displayUrl = page.url.replace(/^https?:\/\//, "");
+  if (!page.publishedAt) return displayUrl;
+  const parsed = Date.parse(page.publishedAt);
+  if (!Number.isFinite(parsed)) return displayUrl;
+  return `${displayUrl} · Published ${formatCompactDate(new Date(parsed))}`;
+}
+
+type SharedLinkLifecycle = "live" | "expired-stored" | "expired" | "stopped";
+
 /**
- * How a Shared Links row ended, or when its stored copy goes. A copy deleted
- * after its expiry ran out is "Expired"; one removed while still live is
- * "Stopped". A row past its expiry but not yet cleaned up is also "Expired".
+ * How a Shared Links row stands. A copy deleted after its expiry ran out is
+ * "expired"; one removed while still live is "stopped". A row past its expiry
+ * but not yet cleaned up is "expired-stored" so it remains stoppable.
  */
-function sharedLinkExpiryLabel(link: SharedLinkSummary): string {
+function sharedLinkLifecycle(link: SharedLinkSummary, now: number): SharedLinkLifecycle {
   const storedUntil = Date.parse(link.storedUntil);
-  if (link.deletedAt) return storedUntil <= Date.parse(link.deletedAt) ? "Expired" : "Stopped";
-  return storedUntil <= Date.now() ? "Expired" : formatDateTime(new Date(link.storedUntil));
+  if (link.deletedAt) return storedUntil <= Date.parse(link.deletedAt) ? "expired" : "stopped";
+  return storedUntil <= now ? "expired-stored" : "live";
+}
+
+function formatSharedLinkMeta(link: SharedLinkSummary, lifecycle: SharedLinkLifecycle, now: number): string {
+  const size = formatAttachmentSize(link.size);
+  if (lifecycle === "live") {
+    const until = formatTimeUntil(link.storedUntil, now);
+    const exact = formatDateTime(new Date(link.storedUntil));
+    return until === "now" ? `${size} · Expires ${exact}` : `${size} · Expires ${until} · ${exact}`;
+  }
+  if (lifecycle === "expired-stored") {
+    return `${size} · Stored copy awaiting cleanup`;
+  }
+  const verb = lifecycle === "expired" ? "Expired" : "Stopped";
+  const timestamp = link.deletedAt ? Date.parse(link.deletedAt) : Number.NaN;
+  return Number.isFinite(timestamp)
+    ? `${size} · ${verb} ${formatDateTime(new Date(timestamp))}`
+    : `${size} · ${verb}`;
+}
+
+function sharingStatusBadge(state: SharingStatus["state"]): { label: string; modifier: string } | null {
+  switch (state) {
+    case "ready": return { label: "Ready", modifier: "ready" };
+    case "unchecked": return { label: "Check pending", modifier: "neutral" };
+    case "failed": return { label: "Check failed", modifier: "error" };
+    default: return null;
+  }
 }
 
 export function NotePublishingSettings() {
@@ -78,9 +130,14 @@ export function NotePublishingSettings() {
   const [confirmStopId, setConfirmStopId] = useState<string | null>(null);
   const [confirmDestinationKey, setConfirmDestinationKey] = useState<string | null>(null);
   const [sharingBusy, setSharingBusy] = useState(false);
+  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const available = notePublishingClient.available();
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
   useEffect(() => {
     if (!available) return;
     let active = true;
@@ -183,6 +240,12 @@ export function NotePublishingSettings() {
       copied.catch(() => undefined);
       const issued = await reissued;
       await copied;
+      setCopiedLinkId(link.id);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedLinkId((current) => current === link.id ? null : current);
+        copyTimerRef.current = null;
+      }, 2500);
       setStatus(`Link copied · expires ${formatShareLinkExpiry(issued.linkExpiresAt)}`);
     } catch (reason) {
       setError(errorMessage(reason));
@@ -199,6 +262,7 @@ export function NotePublishingSettings() {
     try {
       await attachmentSharingClient.stop(link.id);
       setConfirmStopId(null);
+      setCopiedLinkId((current) => current === link.id ? null : current);
       await loadSharing();
       setStatus(`Stopped sharing ${link.filename}.`);
     } catch (reason) {
@@ -208,18 +272,71 @@ export function NotePublishingSettings() {
     }
   };
 
-  return <section className="settings-section" aria-label="Note publishing">
+  const now = Date.now();
+  const activeSharedLinks = sharedLinks.filter((link) => !link.deletedAt);
+  const pastSharedLinks = sharedLinks.filter((link) => Boolean(link.deletedAt));
+  const statusBadge = sharingStatus ? sharingStatusBadge(sharingStatus.state) : null;
+
+  const renderSharedLinkRow = (link: SharedLinkSummary) => {
+    const lifecycle = sharedLinkLifecycle(link, now);
+    const live = lifecycle === "live";
+    const inactive = lifecycle === "expired" || lifecycle === "stopped";
+    const copied = copiedLinkId === link.id;
+    return <li key={link.id} className={`note-publishing-item${inactive ? " note-publishing-item--inactive" : ""}`}>
+      <div className="note-publishing-item-row">
+        <span className="note-publishing-file-icon" aria-hidden="true">
+          <AttachmentIcon filename={link.filename} size="sm" />
+        </span>
+        <div className="note-publishing-item-main">
+          <div className="note-publishing-item-title">
+            <strong className="note-publishing-filename" title={link.filename}>{link.filename}</strong>
+            {lifecycle === "expired-stored" ? <span className="note-publishing-badge note-publishing-badge--warning">Expired</span> : null}
+            {lifecycle === "expired" ? <span className="note-publishing-badge note-publishing-badge--neutral">Expired</span> : null}
+            {lifecycle === "stopped" ? <span className="note-publishing-badge note-publishing-badge--neutral">Stopped</span> : null}
+          </div>
+          <span className="note-publishing-item-meta">{formatSharedLinkMeta(link, lifecycle, now)}</span>
+        </div>
+        {!link.deletedAt ? <div className="note-publishing-item-actions">
+          {live ? <button type="button" className={`btn btn-sm${copied ? " note-publishing-copied" : ""}`} disabled={sharingBusy}
+            aria-label={`Copy Link for ${link.filename}`} onClick={() => void copySharedLink(link)}>
+            {copied ? <><Check size={ICON_SIZE.sm} aria-hidden="true" />Copied</> : <><Copy size={ICON_SIZE.sm} aria-hidden="true" />Copy Link</>}
+          </button> : null}
+          {confirmStopId !== link.id ? <button type="button" className="btn btn-sm btn-danger" disabled={sharingBusy}
+            aria-label={`Stop Sharing ${link.filename}`} onClick={() => setConfirmStopId(link.id)}>Stop Sharing</button> : null}
+        </div> : null}
+      </div>
+      {confirmStopId === link.id ? <InlineConfirm ariaLabel="Stop sharing" stacked title={`Stop sharing “${link.filename}”?`}
+        focusCancel cancelLabel="Cancel" onCancel={() => setConfirmStopId(null)} disabled={sharingBusy}
+        actions={[{ label: "Stop Sharing", className: "btn-danger", onClick: () => void stopSharing(link) }]}>
+        Anyone with a link to this file will no longer be able to download it. The stored copy is deleted from your storage.
+      </InlineConfirm> : null}
+    </li>;
+  };
+
+  return <section className="settings-section note-publishing" aria-label="Note publishing">
     <h3>Publishing</h3>
-    {settings && !editing ? <div className="settings-row">
-      <p className="settings-hint note-publishing-folder">{settings.destination?.publicBaseUrl ?? "Publish individual notes to your own storage."}</p>
-      <button type="button" className="btn" disabled={busy} onClick={() => {
-        setDestination(settings.destination ?? EMPTY_DESTINATION);
-        setCredentials(EMPTY_S3_CREDENTIALS);
-        setConfirmDestinationKey(null);
-        setError(null);
-        setStatus(null);
-        setEditing(true);
-      }}>{settings.destination ? locked ? "Update Access Key" : "Edit Destination" : "Set Up Publishing"}</button>
+    {settings && !editing ? <div className="note-publishing-card">
+      <div className="note-publishing-card-row">
+        <div className="note-publishing-item-main">
+          {settings.destination ? <>
+            <strong className="note-publishing-folder">{settings.destination.publicBaseUrl}</strong>
+            <span className="note-publishing-item-meta">{formatStorageTarget(settings.destination)}</span>
+          </> : <>
+            <strong className="note-publishing-folder">No publishing destination</strong>
+            <span className="note-publishing-item-meta">Publish individual notes to your own storage.</span>
+          </>}
+        </div>
+        <div className="note-publishing-item-actions">
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+            setDestination(settings.destination ?? EMPTY_DESTINATION);
+            setCredentials(EMPTY_S3_CREDENTIALS);
+            setConfirmDestinationKey(null);
+            setError(null);
+            setStatus(null);
+            setEditing(true);
+          }}>{settings.destination ? locked ? "Update Access Key" : "Edit Destination" : "Set Up Publishing"}</button>
+        </div>
+      </div>
     </div> : null}
     {editing ? <form className="note-publishing-settings-form" onSubmit={(event) => void save(event)}>
       {locked ? <p className="settings-hint">Unpublish all managed pages to change the destination.</p> : null}
@@ -254,49 +371,65 @@ export function NotePublishingSettings() {
         <button type="button" className="btn" disabled={busy} onClick={() => { setEditing(false); setConfirmDestinationKey(null); setCredentials(EMPTY_S3_CREDENTIALS); setError(null); }}>Cancel</button>
         <button type="submit" className="btn btn-primary" disabled={busy || !ready}>Save Publishing Destination</button>
       </div>
-      {showDestinationConfirm ? <InlineConfirm ariaLabel="Change publishing destination"
+      {showDestinationConfirm ? <InlineConfirm ariaLabel="Change publishing destination" stacked
         title={`Changing the destination stops ${storedSharedLinkCount} shared ${storedSharedLinkCount === 1 ? "link" : "links"}.`}
         focusCancel cancelLabel="Cancel" onCancel={() => setConfirmDestinationKey(null)} disabled={busy}
-        actions={[{ label: "Stop Sharing and Change", onClick: () => void performSave(true) }]}>
+        actions={[{ label: "Stop Sharing and Change", className: "btn-danger", onClick: () => void performSave(true) }]}>
         Anyone with those links can no longer download the files. Their stored copies are deleted from the old destination before the new one is saved.
       </InlineConfirm> : null}
     </form> : null}
-    {settings?.publications.length ? <ul className="note-publication-list" aria-label="Managed public notes">
-      {settings.publications.map((page) => <li key={page.noteId}>
-        <div className="settings-row">
-          <span>{page.title}{page.publishedAt ? "" : " (upload unconfirmed)"}</span>
-          {page.publishedAt ? <button type="button" className="btn" disabled={busy} aria-label={`Open Public Link for ${page.title}`}
-            onClick={() => void openUrl(page.url).catch((reason) => setError(errorMessage(reason)))}>Open Public Link</button> : null}
-          {confirmNoteId !== page.noteId ? <button type="button" className="btn" disabled={busy || editing} aria-label={`Unpublish ${page.title}`}
-            onClick={() => setConfirmNoteId(page.noteId)}>Unpublish…</button> : null}
-        </div>
-        {confirmNoteId === page.noteId ? <InlineConfirm ariaLabel="Unpublish note" title={`Remove the public copy of “${page.title}”?`}
-          focusCancel cancelLabel="Cancel" onCancel={() => setConfirmNoteId(null)} disabled={busy}
-          actions={[{ label: "Unpublish", onClick: () => void unpublish(page.noteId) }]}>
-          The page and included attachments will be removed from your publishing storage.
-        </InlineConfirm> : null}
-      </li>)}
-    </ul> : null}
-    {sharingStatus ? <p className="settings-hint">{sharingStatus.message ?? SHARING_STATUS_TEXT[sharingStatus.state]}</p> : null}
-    {sharedLinks.length ? <ul className="note-publication-list" aria-label="Shared Links">
-      {sharedLinks.map((link) => {
-        const live = !link.deletedAt && Date.parse(link.storedUntil) > Date.now();
-        return <li key={link.id}>
-          <div className="settings-row">
-            <span>{link.filename} · {formatAttachmentSize(link.size)} · {sharedLinkExpiryLabel(link)}</span>
-            {live ? <button type="button" className="btn" disabled={sharingBusy} aria-label={`Copy Link for ${link.filename}`}
-              onClick={() => void copySharedLink(link)}>Copy Link</button> : null}
-            {!link.deletedAt && confirmStopId !== link.id ? <button type="button" className="btn" disabled={sharingBusy} aria-label={`Stop Sharing ${link.filename}`}
-              onClick={() => setConfirmStopId(link.id)}>Stop Sharing</button> : null}
+    {settings?.publications.length ? <div className="note-publishing-group">
+      <div className="note-publishing-group-header">
+        <h4>Published Notes <span className="note-publishing-count">{settings.publications.length}</span></h4>
+      </div>
+      <ul className="note-publication-list" aria-label="Managed public notes">
+        {settings.publications.map((page) => <li key={page.noteId} className="note-publishing-item">
+          <div className="note-publishing-item-row">
+            <div className="note-publishing-item-main">
+              <div className="note-publishing-item-title">
+                <strong className="note-publishing-filename" title={page.title}>{page.title}</strong>
+                {page.publishedAt ? null : <span className="note-publishing-badge note-publishing-badge--warning">Upload unconfirmed</span>}
+              </div>
+              <span className="note-publishing-item-meta">{formatPublicationMeta(page)}</span>
+            </div>
+            <div className="note-publishing-item-actions">
+              {page.publishedAt ? <button type="button" className="btn btn-sm" disabled={busy} aria-label={`Open Public Link for ${page.title}`}
+                onClick={() => void openUrl(page.url).catch((reason) => setError(errorMessage(reason)))}>
+                <ExternalLink size={ICON_SIZE.sm} aria-hidden="true" />Open Link
+              </button> : null}
+              {confirmNoteId !== page.noteId ? <button type="button" className="btn btn-sm btn-danger" disabled={busy || editing} aria-label={`Unpublish ${page.title}`}
+                onClick={() => setConfirmNoteId(page.noteId)}>Unpublish</button> : null}
+            </div>
           </div>
-          {confirmStopId === link.id ? <InlineConfirm ariaLabel="Stop sharing" title={`Stop sharing “${link.filename}”?`}
-            focusCancel cancelLabel="Cancel" onCancel={() => setConfirmStopId(null)} disabled={sharingBusy}
-            actions={[{ label: "Stop Sharing", onClick: () => void stopSharing(link) }]}>
-            Anyone with a link to this file will no longer be able to download it. The stored copy is deleted from your storage.
+          {confirmNoteId === page.noteId ? <InlineConfirm ariaLabel="Unpublish note" stacked title={`Remove the public copy of “${page.title}”?`}
+            focusCancel cancelLabel="Cancel" onCancel={() => setConfirmNoteId(null)} disabled={busy}
+            actions={[{ label: "Unpublish", className: "btn-danger", onClick: () => void unpublish(page.noteId) }]}>
+            The page and included attachments will be removed from your publishing storage.
           </InlineConfirm> : null}
-        </li>;
-      })}
-    </ul> : null}
+        </li>)}
+      </ul>
+    </div> : null}
+    {sharingStatus || sharedLinks.length ? <div className="note-publishing-group">
+      <div className="note-publishing-group-header">
+        <h4>Shared File Links{activeSharedLinks.length > 0 ? <> <span className="note-publishing-count">{activeSharedLinks.length}</span></> : null}</h4>
+        {statusBadge ? <span className={`note-publishing-badge note-publishing-badge--${statusBadge.modifier}`}>{statusBadge.label}</span> : null}
+      </div>
+      {sharingStatus ? (
+        sharingStatus.state === "failed"
+          ? <p className="note-publishing-notice note-publishing-notice--error">{sharingStatus.message ?? SHARING_STATUS_TEXT.failed}</p>
+          : sharingStatus.state === "unsupported"
+            ? <p className="note-publishing-notice">{sharingStatus.message ?? SHARING_STATUS_TEXT.unsupported}</p>
+            : <p className="settings-hint">{sharingStatus.message ?? SHARING_STATUS_TEXT[sharingStatus.state]}</p>
+      ) : null}
+      {activeSharedLinks.length ? <ul className="note-publication-list" aria-label="Shared Links">
+        {activeSharedLinks.map(renderSharedLinkRow)}
+      </ul> : null}
+      {pastSharedLinks.length ? <Disclosure summary={`Past links (${pastSharedLinks.length})`} className="note-publishing-past">
+        <ul className="note-publication-list" aria-label="Past shared links">
+          {pastSharedLinks.map(renderSharedLinkRow)}
+        </ul>
+      </Disclosure> : null}
+    </div> : null}
     {status ? <p role="status" className="settings-hint">{status}</p> : null}
     {error ? <p role="alert" className="form-error">{error}</p> : null}
   </section>;
