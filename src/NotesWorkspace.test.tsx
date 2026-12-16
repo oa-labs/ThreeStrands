@@ -358,6 +358,18 @@ describe("Notes workspace", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Copy Note" })).not.toBeInTheDocument());
   });
 
+  it("hides Copy for a daily note with nothing written yet", async () => {
+    writeLastNoteTarget({ kind: "daily", date: "2031-09-14" });
+    render(<NotesWorkspace />);
+    const body = await screen.findByRole("textbox", { name: "Note text" });
+    expect(screen.queryByRole("button", { name: "Copy Note" })).not.toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "Plans" } });
+    expect(await screen.findByRole("button", { name: "Copy Note" })).toBeInTheDocument();
+    fireEvent.change(body, { target: { value: "" } });
+    fireEvent.blur(body, { relatedTarget: document.body });
+    await waitFor(async () => expect((await mailClient.getDailyNote("2031-09-14"))?.body ?? "").toBe(""));
+  });
+
   it("stars the open note without saving an unfinished title, and cycles its split with Tab", async () => {
     const note = await mailClient.createNote(uniqueTitle("Star target"), "Keep this body");
     vi.spyOn(mailClient, "listStarredNotes").mockImplementation(async () => {

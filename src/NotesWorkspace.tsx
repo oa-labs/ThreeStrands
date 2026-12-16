@@ -580,7 +580,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const daily = target.kind === "daily";
   const readOnly = Boolean(stale) || editor.loading || inTrash || versionConflicts.length > 0;
   const editorTitle = daily ? formatNoteDate(target.date) : editor.text.title;
-  const canCopy = Boolean(editorTitle.trim() || editor.text.body.trim());
+  // A daily note always has its date, so it has something to copy only once written in.
+  const canCopy = Boolean(editor.text.body.trim() || (!daily && editorTitle.trim()));
   const copied = copiedKey === selectedKey;
   const preparationVisible = Boolean(preparing?.noteId === selectedKey && !inTrash && renderMeetingPreparation && railVisible);
   useLayoutEffect(() => {
