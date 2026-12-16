@@ -336,6 +336,43 @@ test("Markdown paste supports undo and redo and survives draft reopening", async
   await expectFormatting();
 });
 
+test("Markdown paste turns a table into an editable table that survives draft reopening", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "New Message (c)" }).click();
+  const composer = page.getByRole("dialog", { name: "New Message" });
+  const body = composer.getByRole("textbox", { name: "Message Body" });
+  await composer.getByRole("textbox", { name: "Subject" }).fill("Markdown table");
+  await body.focus();
+  await body.evaluate((editor) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "| # | Epic | Hours |\n|---|------|------:|\n| 1 | **Mapping** | 6–12 |\n| 2 | API client | 12–20 |\n");
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  const table = body.locator("table");
+  const expectTable = async (firstEpic: string) => {
+    await expect(table.locator("th")).toHaveText(["#", "Epic", "Hours"]);
+    await expect(table.locator("tbody tr").first().locator("td")).toHaveText(["1", firstEpic, "6–12"]);
+    await expect(table.locator("strong, b")).toHaveText(firstEpic);
+    await expect(table.locator("td").nth(2)).toHaveCSS("text-align", "right");
+  };
+  await expectTable("Mapping");
+
+  // Cell text is editable in place.
+  await table.locator("strong, b").click();
+  // End does not move to the line end in macOS WebKit; place the caret directly.
+  await table.locator("strong, b").evaluate((bold) => window.getSelection()?.collapse(bold.firstChild, bold.textContent?.length ?? 0));
+  await page.keyboard.type(" plan");
+  await expectTable("Mapping plan");
+  await expect(composer.getByRole("status")).toHaveText("Draft saved");
+
+  await composer.getByRole("button", { name: "Save and Close Draft" }).click();
+  await expect(composer).not.toBeVisible();
+  await page.reload();
+  await (await openFolders(page)).getByRole("button", { name: "Drafts" }).click();
+  await page.getByRole("option", { name: /Markdown table/ }).click();
+  await expectTable("Mapping plan");
+});
+
 test("Notes Markdown paste keeps one blank line between paragraphs", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeVisible();
