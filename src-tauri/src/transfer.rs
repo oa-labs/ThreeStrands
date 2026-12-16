@@ -2511,9 +2511,6 @@ mod tests {
     /// - `v5-0.211`: last export before blocked senders (0.211.0).
     /// - `v5-0.214`: last export before minimum meeting notice (0.214.2).
     /// - `v5-0.215`: last export before calendar accounts (0.215.0).
-    /// - `v5-0.216`: last export before the meeting break and daily meeting
-    ///   limit. The 0.215 name was already taken by the export above, so
-    ///   this post-0.215 development schema is named for the next minor.
     /// - `v5-current`: what this build exports. The only fixture with a
     ///   regenerate helper (`regenerate_current_settings_transfer_fixture`).
     ///
@@ -2562,8 +2559,6 @@ mod tests {
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.214.dispatch-settings");
         pub(super) const V5_0_215: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.215.dispatch-settings");
-        pub(super) const V5_0_216: &[u8] =
-            include_bytes!("../tests/fixtures/settings-transfer/v5-0.216.dispatch-settings");
         pub(super) const V5_0_132: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.132.dispatch-settings");
         pub(super) const V5_CURRENT: &[u8] =
@@ -4158,9 +4153,10 @@ mod tests {
     }
 
     #[test]
-    fn frozen_v5_0_216_export_imports_without_break_or_daily_limit() {
-        assert_eq!(envelope_version(fixtures::V5_0_216), VERSION);
-        let (_, result) = import_fixture(fixtures::V5_0_216);
+    fn the_last_released_export_imports_without_break_or_daily_limit() {
+        // 0.215.0 is the last release; it predates both settings.
+        assert_eq!(envelope_version(fixtures::V5_0_215), VERSION);
+        let (_, result) = import_fixture(fixtures::V5_0_215);
         result.preferences.validate().unwrap();
         let availability = &result.preferences.availability_preferences;
         assert_eq!(

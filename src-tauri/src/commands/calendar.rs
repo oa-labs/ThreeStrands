@@ -427,6 +427,36 @@ pub(crate) async fn freebusy_coverage(
 /// checked: its events simply do not count, and an error line names it.
 /// Account-level failures were already reported by `freebusy_coverage`, so
 /// they only log here.
+/// The range widened to the local midnights around it, so every day it
+/// touches is counted whole. `None` when a time doesn't parse or a midnight
+/// falls in a clock change, and the caller keeps the range as given.
+fn whole_local_days(
+    time_min: &str,
+    time_max: &str,
+    zone: chrono_tz::Tz,
+) -> Option<(String, String)> {
+    use chrono::TimeZone;
+    let start = chrono::DateTime::parse_from_rfc3339(time_min)
+        .ok()?
+        .with_timezone(&zone);
+    let end = chrono::DateTime::parse_from_rfc3339(time_max)
+        .ok()?
+        .with_timezone(&zone);
+    let midnight = |date: chrono::NaiveDate| {
+        zone.from_local_datetime(&date.and_time(chrono::NaiveTime::MIN))
+            .earliest()
+    };
+    let last_day = if end.time() == chrono::NaiveTime::MIN {
+        end.date_naive()
+    } else {
+        end.date_naive().succ_opt()?
+    };
+    Some((
+        midnight(start.date_naive())?.to_rfc3339(),
+        midnight(last_day)?.to_rfc3339(),
+    ))
+}
+
 pub(crate) async fn daily_meeting_counts(
     auth_config: &auth::AuthConfig,
     database: &Database,
@@ -446,6 +476,10 @@ pub(crate) async fn daily_meeting_counts(
     if !auth_config.has_calendar_oauth() {
         return (Vec::new(), Vec::new());
     }
+    // A search starting this afternoon still counts this morning's meetings.
+    let (time_min, time_max) = whole_local_days(time_min, time_max, zone)
+        .unwrap_or_else(|| (time_min.to_string(), time_max.to_string()));
+    let (time_min, time_max) = (time_min.as_str(), time_max.as_str());
     let accounts = match connected_calendar_accounts(auth_config, database) {
         Ok(accounts) => accounts,
         Err(error) => {
@@ -1477,6 +1511,29 @@ pub(crate) async fn find_calendar_invitation(
 
 #[cfg(test)]
 mod meeting_availability_tests {
+    #[test]
+    fn daily_meeting_counts_read_whole_local_days() {
+        let zone: chrono_tz::Tz = "America/New_York".parse().unwrap();
+        // 2:30 PM Monday to 9:00 AM Wednesday, New York (UTC-4).
+        assert_eq!(
+            super::whole_local_days("2099-09-21T18:30:00Z", "2099-09-23T13:00:00Z", zone),
+            Some((
+                "2099-09-21T00:00:00-04:00".to_string(),
+                "2099-09-24T00:00:00-04:00".to_string()
+            ))
+        );
+        // A range already ending at local midnight isn't stretched a day.
+        assert_eq!(
+            super::whole_local_days("2099-09-21T04:00:00Z", "2099-09-22T04:00:00Z", zone)
+                .map(|(_, end)| end),
+            Some("2099-09-22T00:00:00-04:00".to_string())
+        );
+        assert_eq!(
+            super::whole_local_days("soon", "2099-09-22T04:00:00Z", zone),
+            None
+        );
+    }
+
     use super::*;
 
     fn request() -> models::MeetingAvailabilityRequest {

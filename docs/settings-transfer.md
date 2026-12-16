@@ -125,8 +125,8 @@ toggles (`markReadOnArchive`, `markReadOnOpen`, `markReadOnTrash`,
 (`proactiveBriefs`, `threadChat`, `meetingAssistance`), and calendar
 accounts. Frozen fixtures under
 `src-tauri/tests/fixtures/settings-transfer/` (`v5-0.101`, `v5-0.121`,
-`v5-0.132`, `v5-0.140`, `v5-0.170`, `v5-0.181`, `v5-0.211`, `v5-0.214`,
-`v5-0.215`, and `v5-0.216`)
+`v5-0.132`, `v5-0.140`, `v5-0.170`, `v5-0.181`, `v5-0.211`, `v5-0.214`, and
+`v5-0.215`)
 cover preceding schemas alongside v1–v4 fixtures. CSV/vCard interchange, profile merging,
 and device-local suggestion suppression in 0.83.0 do not change this
 encrypted format.
