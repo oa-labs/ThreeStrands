@@ -557,7 +557,7 @@ describe("component sizes", () => {
       if (!rule.selectors.some((selector) => /-modal$|^\.modal$|^\.composer$/.test(selector))) return;
       rule.walkDecls("width", (declaration) => {
         // A narrow-window override may fill the window less a spacing step.
-        const scaled = /^min\(var\(--dialog-w-(sm|md|lg|xl|full)\), (calc\(100vw - var\(--dialog-edge\)\)|100%)\)$/.test(declaration.value);
+        const scaled = /^min\(var\(--dialog-w-(sm|md|lg|xl|full|event)\), (calc\(100vw - var\(--dialog-edge\)\)|100%)\)$/.test(declaration.value);
         const fill = /^calc\(100vw - var\(--space-\d+\)\)$/.test(declaration.value);
         if (!scaled && !fill) raw.push(describeDeclaration(declaration));
       });

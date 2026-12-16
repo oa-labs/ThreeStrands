@@ -551,8 +551,8 @@ the `white` or `black` keyword.
 ## Component sizes
 
 Dialogs take their width from `--dialog-w-sm` (440), `-md` (560, the
-default), `-lg` (640), `-xl` (720: composer, reply assist, shortcut help), or
-`-full` (940: Settings), written as
+default), `-lg` (640), `-xl` (720: composer, reply assist, shortcut help),
+`-full` (940: Settings), or `-event` (1024: the event editor), written as
 `min(var(--dialog-w-…), calc(100vw - var(--dialog-edge)))`. Cards and pickers
 that float beside their trigger use `--popover-w`.
 

@@ -128,6 +128,7 @@
   --dialog-w-lg: 640px;     /* a form with two-column rows */
   --dialog-w-xl: 720px;     /* the composer, reply assist, shortcut help */
   --dialog-w-full: 940px;   /* Settings */
+  --dialog-w-event: 1024px; /* the event editor's two columns */
   --dialog-edge: var(--space-10); /* room kept around a dialog on a narrow window */
   --popover-w: 440px;       /* cards and pickers that float beside their trigger */
   --badge-size: 18px;       /* count badges */
@@ -2661,7 +2662,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .modal > header h2 { font-size: var(--text-pane-title); }
 .task-editor-modal { overflow-y: auto; }
 .task-editor-modal { width: min(var(--dialog-w-lg), calc(100vw - var(--dialog-edge))); }
-.calendar-event-modal { width: min(var(--dialog-w-lg), calc(100vw - var(--dialog-edge))); overflow-y: auto; }
+.calendar-event-modal { width: min(var(--dialog-w-event), calc(100vw - var(--dialog-edge))); overflow-y: auto; container-type: inline-size; }
 /* Title, Cancel and Save stay in view while the fields scroll between them. */
 .calendar-event-modal > header { position: sticky; top: 0; z-index: var(--z-local-front); background: var(--raised); }
 .calendar-event-modal .modal-form-actions { position: sticky; bottom: 0; z-index: var(--z-local-front); margin: 0 calc(var(--dialog-inset) * -1) calc(var(--space-4) * -1); padding: var(--space-3) var(--dialog-inset); border-top: 1px solid var(--border); background: var(--raised); }
@@ -4758,7 +4759,6 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .signature-more .btn { margin-top: var(--space-2); }
 
 /* Scheduling keeps busy details private and distinguishes unknown coverage. */
-.calendar-event-modal.calendar-event-modal-scheduling { width: min(76rem, calc(100vw - var(--dialog-edge))); }
 .meeting-availability { min-width: 0; border-block: 1px solid var(--border-strong); padding-block: var(--space-3); }
 .meeting-availability-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 .meeting-availability-toolbar > span { color: var(--muted); font-size: var(--text-secondary); }
@@ -5030,11 +5030,19 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .tasks-workspace .task-toolbar .task-view-nav { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: var(--space-1); padding: 0; border: 0; overflow: visible; }
 
 /* Event editing keeps scheduling actions and their context together. */
-.modal-form input.calendar-event-title-input { font-size: var(--text-pane-title); font-weight: var(--weight-semibold); }
-/* Groups sit --space-5 apart (the shared --space-3 gap plus --space-2), and
- * help text sits --space-1 from its control (the gap less --space-2). */
+.modal-form input.calendar-event-title-input { height: var(--control-h); font-size: var(--text-pane-title); font-weight: var(--weight-semibold); padding: var(--space-2) var(--space-1); border: 0; border-bottom: 1px solid var(--border-strong); border-radius: 0; background: transparent; }
+.modal-form input.calendar-event-title-input:focus-visible { border-bottom-color: var(--accent); }
+/* Details on the left, guests and scheduling on the right; one column when the
+ * modal cannot fit two columns of about 28rem. DOM order keeps the right
+ * column after the details when stacked. */
+.calendar-event-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); align-items: start; }
+@container (max-width: 920px) { .calendar-event-columns { grid-template-columns: minmax(0, 1fr); } }
+.calendar-event-details, .calendar-event-side { display: grid; gap: var(--space-4); min-width: 0; align-content: start; }
+.calendar-event-field-row { display: grid; grid-template-columns: var(--space-5) minmax(0, 1fr); gap: var(--space-2-5); align-items: start; min-width: 0; }
+.calendar-event-field-icon { margin-top: var(--space-1-5); color: var(--muted); }
+.calendar-event-finding-time { display: grid; gap: var(--space-3); min-width: 0; }
+/* Help text sits --space-1 from its control (the group gap less --space-2). */
 .calendar-event-group { display: grid; gap: var(--space-3); min-width: 0; }
-.calendar-event-group + .calendar-event-group { margin-top: var(--space-2); }
 .calendar-event-group > .modal-form-context { margin-top: calc(var(--space-2) * -1); }
 .calendar-event-group > .btn-link { justify-self: start; }
 /* Sits under the Ends field, close to the times it measures. */
