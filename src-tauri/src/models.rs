@@ -128,6 +128,11 @@ pub struct ScheduleEvent {
     /// with no names.
     #[serde(default)]
     pub attendee_names: BTreeMap<String, String>,
+    /// Lowercased organizer address, kept even when the organizer is the
+    /// calendar owner. None when the provider omits it or it is no address.
+    /// Saved events from before this field read with no organizer.
+    #[serde(default)]
+    pub organizer: Option<String>,
     pub response_status: Option<String>,
     pub can_respond: bool,
     /// The connected calendar organizes this event and can write to it, so it

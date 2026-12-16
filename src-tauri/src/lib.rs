@@ -2053,6 +2053,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::calendar::list_events_created_between,
         commands::calendar::search_event_locations,
         commands::calendar::update_calendar_response,
+        commands::calendar::calendar_series_recurrence,
         commands::calendar::find_availability,
         commands::calendar::list_offered_holds,
         commands::calendar::release_offered_holds,

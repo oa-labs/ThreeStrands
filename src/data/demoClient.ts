@@ -2007,6 +2007,10 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     async findCalendarInvitation(_uid) {
       return null;
     },
+    async calendarSeriesRecurrence(accountId, calendarId, seriesId) {
+      const known = scheduleEvents.some((event) => event.accountId === accountId && event.calendarId === calendarId && event.seriesId === seriesId);
+      return known ? ["RRULE:FREQ=MONTHLY;BYDAY=3MO"] : [];
+    },
     async searchEventLocations(query) {
       // Mirrors the native ranking: letters and digits decide a match, most used first.
       const key = (text: string) => text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, "");

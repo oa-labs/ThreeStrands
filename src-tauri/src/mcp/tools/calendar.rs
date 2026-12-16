@@ -1554,6 +1554,7 @@ mod tests {
             attendees,
             attendee_responses: BTreeMap::new(),
             attendee_names: BTreeMap::new(),
+            organizer: Some("you@example.com".into()),
             response_status: None,
             can_respond: false,
             can_edit: true,

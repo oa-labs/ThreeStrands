@@ -582,6 +582,16 @@ describe("demoClient series scope", () => {
     expect(byId(afterInstance, "w1").title).toBe("Standup moved");
   });
 
+  it("series recurrence returns the demo monthly rule for a known series and nothing otherwise", async () => {
+    const client = seriesClient();
+    await expect(client.calendarSeriesRecurrence(DEMO_ACCOUNT_ID, "primary", "series-1"))
+      .resolves.toEqual(["RRULE:FREQ=MONTHLY;BYDAY=3MO"]);
+    await expect(client.calendarSeriesRecurrence(DEMO_ACCOUNT_ID, "primary", "series-unknown"))
+      .resolves.toEqual([]);
+    await expect(client.calendarSeriesRecurrence(DEMO_ACCOUNT_ID, "other-calendar", "series-1"))
+      .resolves.toEqual([]);
+  });
+
   it("series delete removes every occurrence of the series, instance delete only one", async () => {
     const client = seriesClient();
     const events = await listed(client);

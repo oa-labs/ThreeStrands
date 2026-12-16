@@ -474,6 +474,8 @@ export interface MailClient extends CorrespondenceClient {
   updateCalendarResponse(event: ScheduleEvent, responseStatus: "accepted" | "declined" | "tentative"): Promise<ScheduleEvent>;
   /** Finds an invitation on the connected calendars by its iCalendar UID; null when none has it. */
   findCalendarInvitation(uid: string): Promise<ScheduleEvent | null>;
+  /** The recurrence lines of a series master (`seriesId` as the app formats it); empty when none. */
+  calendarSeriesRecurrence(accountId: string, calendarId: string, seriesId: string): Promise<string[]>;
   /** Places written on the user's events that contain `query`, most used first; empty for fewer than three characters. */
   searchEventLocations(query: string): Promise<string[]>;
   defaultAppStatus(): Promise<DefaultAppStatus>;
@@ -959,6 +961,8 @@ export const tauriClient: MailClient = {
   updateCalendarResponse: (event, responseStatus) =>
     complete("update_calendar_response", { accountId: event.accountId, calendarId: event.calendarId, eventId: event.id, responseStatus }),
   findCalendarInvitation: (uid) => complete("find_calendar_invitation", { uid }),
+  calendarSeriesRecurrence: (accountId, calendarId, seriesId) =>
+    complete("calendar_series_recurrence", { accountId, calendarId, seriesId }),
   searchEventLocations: (query) => complete("search_event_locations", { query }),
   defaultAppStatus: () => read("default_app_status"),
   makeDefaultApp: (role) => complete("make_default_app", { role }),

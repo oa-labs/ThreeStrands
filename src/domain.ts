@@ -189,6 +189,8 @@ export type ScheduleEvent = {
   attendeeResponses?: Record<string, AttendeeResponseStatus>;
   /** Display names for attendees, keyed by lowercased address, when their calendar reports them. */
   attendeeNames?: Record<string, string>;
+  /** Lowercased organizer address, set even when the user organizes the event. */
+  organizer?: string | null;
   /** The email ThreeStrands added this event from, when it did. */
   sourceMessageId?: string | null;
   /** The task ThreeStrands booked this event for, when it did. */

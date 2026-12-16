@@ -1335,6 +1335,29 @@ pub(crate) async fn update_calendar_response_with(
     .map_err(AppError::from)
 }
 
+/// The recurrence lines of a series master, for the read-only summary in
+/// the event editor. Empty when the series has no recurrence.
+#[tauri::command]
+pub(crate) async fn calendar_series_recurrence(
+    account_id: String,
+    calendar_id: String,
+    series_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<String>> {
+    if !state
+        .database
+        .list_calendar_accounts()?
+        .iter()
+        .any(|account| account.email == account_id)
+    {
+        return Err("Calendar account is not connected".into());
+    }
+    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &account_id)?;
+    calendar::fetch_series_recurrence(credential, &calendar_id, &series_id)
+        .await
+        .map_err(AppError::from)
+}
+
 /// Finds an opened invitation on the connected calendars by its iCalendar
 /// UID, so the user can RSVP to the copy their calendar already holds. Ok(None)
 /// means every connected calendar was checked and none has it.
