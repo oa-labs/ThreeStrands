@@ -54,7 +54,7 @@ export function EventLocationField({ value, disabled, onChange }: {
 
   return (
     <div className="event-location-field">
-      <label>Location<input
+      <label><span className="sr-only">Location</span><input
         role="combobox"
         aria-autocomplete="list"
         aria-expanded={open}
