@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { X } from "lucide-react";
 import { EmailBadgeField } from "./ContactAddressField";
+import { isEmailAddress } from "./emailAddress";
 import { attendeeResponseLabel, responseSummaryFor } from "./calendarResponse";
 import type { AttendeeResponseStatus } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
@@ -129,16 +130,17 @@ export function EventGuestColumn({ invitees, attendeeNames, attendeeResponses, o
     <section className="event-guest-column" aria-labelledby={headingId}>
       <h3 id={headingId} className="event-guest-heading">{rows.length} {rows.length === 1 ? "guest" : "guests"}</h3>
       {summary ? <p className="event-guest-summary">{summary}</p> : null}
-      <EmailBadgeField label="Invite People" values={invitees} calendarAccount={calendarAccount ?? null} disabled={disabled} onChange={onChange} onPendingChange={onPendingChange} knownNames={namesByAddress} onNamesChange={setChosenNames} />
+      <EmailBadgeField label="Invite People" values={invitees} calendarAccount={calendarAccount ?? null} disabled={disabled} onChange={onChange} onPendingChange={onPendingChange} knownNames={namesByAddress} onNamesChange={setChosenNames} showBadges={false} />
       <ul className="event-guest-list">
         {rows.map((row) => {
           const badge = attendeeResponseLabel(row.status);
           const showAddress = (nameCounts.get(row.name) ?? 0) > 1 && row.name !== row.address;
           return (
-            <li key={row.key} className="event-guest-row" data-guest-kind={row.kind}>
+            // Without badges, the row is where a value that isn't an address shows as invalid.
+            <li key={row.key} className={`event-guest-row${row.kind === "guest" && !isEmailAddress(row.address) ? " invalid" : ""}`} data-guest-kind={row.kind}>
               <span className="event-guest-row-text">
                 <span className="event-guest-name-line">
-                  <span className="event-guest-name">{row.name}</span>
+                  <span className="event-guest-name" title={row.kind !== "owner" && row.name !== row.address ? row.address : undefined}>{row.name}</span>
                   {row.isOrganizer ? <span className="event-guest-organizer-tag">Organizer</span> : null}
                 </span>
                 {showAddress ? <span className="event-guest-address">{row.address}</span> : null}

@@ -194,4 +194,16 @@ describe("EventGuestColumn", () => {
     await vi.waitFor(() => expect(screen.getByRole("heading", { name: "2 guests" })).toBeInTheDocument());
     expect(guestRows().map((row) => row.textContent)).not.toContain("new@example.com");
   });
+
+  it("lists each guest once, with one Remove, and Backspace in the empty field removes no one", () => {
+    const onChange = vi.fn();
+    renderColumn({ invitees: ["ana@example.com", "Bob"], onChange });
+    expect(guestSection().querySelector(".recipient-chip")).toBeNull();
+    expect(within(guestSection()).getAllByRole("button", { name: "Remove ana@example.com" })).toHaveLength(1);
+    expect(screen.getByText("Bob").closest(".event-guest-row")).toHaveClass("invalid");
+    expect(screen.getByText("ana@example.com").closest(".event-guest-row")).not.toHaveClass("invalid");
+
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Invite People" }), { key: "Backspace" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

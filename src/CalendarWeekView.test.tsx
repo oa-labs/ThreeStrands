@@ -666,14 +666,14 @@ describe("CalendarWeekView", () => {
       expectEventDateTime(within(form), "Starts", "2026-09-22T09:00");
       expectEventDateTime(within(form), "Ends", "2026-09-22T10:00");
       expect(within(form).getByLabelText("Location")).toHaveValue("Room 4B");
-      expect(within(form).getAllByRole("button", { name: "Remove jane@example.com" })[0]).toBeInTheDocument();
+      expect(within(form).getByRole("button", { name: "Remove jane@example.com" })).toBeInTheDocument();
       expect(within(form).getByLabelText("All Day")).not.toBeChecked();
       fireEvent.change(within(form).getByLabelText("Title"), { target: { value: "Quarterly planning" } });
       changeEventDateTime(within(form), "Ends", "2026-09-22T11:00");
       const invitees = within(form).getByRole("textbox", { name: "Invite People" });
       fireEvent.change(invitees, { target: { value: "Theo@Example.com" } });
       fireEvent.blur(invitees);
-      expect(within(form).getAllByRole("button", { name: "Remove Theo@Example.com" })[0]).toBeInTheDocument();
+      expect(within(form).getByRole("button", { name: "Remove Theo@Example.com" })).toBeInTheDocument();
       vi.mocked(mailClient.listScheduleEvents).mockImplementation(() => new Promise(() => {}));
       fireEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
       await waitFor(() => expect(update).toHaveBeenCalledWith({
