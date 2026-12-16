@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Message } from "./domain";
 import { Modal } from "./AppChrome";
 import { parseAddress } from "./emailAddress";
@@ -13,6 +13,8 @@ export function UnsubscribeConfirm({
   onConfirm(): Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
+  // Focus the action so Enter confirms it, not the header close button.
+  const confirmRef = useRef<HTMLButtonElement>(null);
   const method = message.unsubscribe?.methods[0];
   const sender = parseAddress(message.sender);
   const action = method === "oneClick"
@@ -22,7 +24,7 @@ export function UnsubscribeConfirm({
       : "Open Unsubscribe Page";
 
   return (
-    <Modal title="Unsubscribe" className="unsubscribe-modal" onClose={onClose}>
+    <Modal title="Unsubscribe" className="unsubscribe-modal" initialFocusRef={method ? confirmRef : undefined} onClose={onClose}>
       <div className="unsubscribe-content">
         <p>
           Unsubscribe from <strong>{sender.name}</strong>?
@@ -44,6 +46,7 @@ export function UnsubscribeConfirm({
         <div className="unsubscribe-actions">
           <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
           <button
+            ref={confirmRef}
             type="button"
             className="btn btn-primary"
             disabled={busy || !method}
