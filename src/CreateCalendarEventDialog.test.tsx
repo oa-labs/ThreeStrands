@@ -51,6 +51,31 @@ describe("EditCalendarEventDialog", () => {
     });
   });
 
+  describe("your response", () => {
+    it("lets you answer from the editor at once and shows it on your guest row", async () => {
+      const respond = vi.spyOn(mailClient, "updateCalendarResponse").mockImplementation(async (current, responseStatus) => ({ ...current, responseStatus }));
+      const update = vi.spyOn(mailClient, "updateCalendarEvent");
+      render(<EditCalendarEventDialog event={{ ...event, canRespond: true, responseStatus: "accepted" }} onClose={vi.fn()} onSaved={vi.fn()} />);
+      const going = screen.getByRole("group", { name: "Going?" });
+      expect(going.closest(".calendar-event-side")).not.toBeNull();
+      expect(within(going).getByRole("button", { name: "Yes" })).toHaveAttribute("aria-pressed", "true");
+
+      fireEvent.click(within(going).getByRole("button", { name: "No" }));
+      await waitFor(() => expect(within(going).getByRole("button", { name: "No" })).toHaveAttribute("aria-pressed", "true"));
+      expect(respond).toHaveBeenCalledWith(expect.objectContaining({ id: event.id }), "declined");
+      // The answer is sent on its own; nothing is saved until Save Changes.
+      expect(update).not.toHaveBeenCalled();
+      const you = within(screen.getByRole("region", { name: /guests?/ })).getAllByRole("listitem")[0];
+      expect(within(you).getByText("You")).toBeInTheDocument();
+      expect(within(you).getByText("Not going")).toBeInTheDocument();
+    });
+
+    it("offers no answer when you can't respond", () => {
+      render(<EditCalendarEventDialog event={{ ...event, canRespond: false, responseStatus: "accepted" }} onClose={vi.fn()} onSaved={vi.fn()} />);
+      expect(screen.queryByRole("group", { name: "Going?" })).not.toBeInTheDocument();
+    });
+  });
+
   describe("video call link", () => {
     it("offers Join and Copy for an existing https link", async () => {
       const writeText = vi.fn(() => Promise.resolve());

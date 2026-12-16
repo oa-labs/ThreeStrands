@@ -15,6 +15,7 @@ import type { CalendarAccount, CalendarOption, CreateCalendarEventRequest, Event
 import { errorMessage } from "./errors";
 import { recurrenceSummary } from "./recurrenceSummary";
 import { EventGuestColumn } from "./EventGuestColumn";
+import { CalendarResponseControls } from "./CalendarResponseControls";
 import { EventLocationField } from "./EventLocationField";
 import { conferenceLink, EventConferenceRow } from "./EventConferenceRow";
 import { isEmailAddress } from "./emailAddress";
@@ -311,6 +312,9 @@ export function EditCalendarEventDialog({
   const [location, setLocation] = useState(event.location ?? "");
   const [invitees, setInvitees] = useState<string[]>(() => event.attendees ?? []);
   const [pendingInvitee, setPendingInvitee] = useState("");
+  // Your RSVP is sent as soon as you pick it, like everywhere else, not on
+  // Save; the guest column's "You" row follows it.
+  const [responseStatus, setResponseStatus] = useState(event.responseStatus);
   const [description, setDescription] = useState(initialDescription);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -502,8 +506,9 @@ export function EditCalendarEventDialog({
               </EventFieldRow>
             </div>
             <div className="calendar-event-side">
+              {event.canRespond ? <CalendarResponseControls event={{ ...event, responseStatus }} onUpdated={(updated) => setResponseStatus(updated.responseStatus)} /> : null}
               <EventFieldRow icon={Users}>
-                <EventGuestColumn invitees={invitees} attendeeNames={event.attendeeNames} attendeeResponses={event.attendeeResponses} organizer={event.organizer} ownerAddress={event.accountId} ownerResponseStatus={event.responseStatus} calendarAccount={event.accountId} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
+                <EventGuestColumn invitees={invitees} attendeeNames={event.attendeeNames} attendeeResponses={event.attendeeResponses} organizer={event.organizer} ownerAddress={event.accountId} ownerResponseStatus={responseStatus} calendarAccount={event.accountId} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
               </EventFieldRow>
               {!allDay ? <div className="calendar-event-finding-time">
                 <button type="button" className="btn-link" aria-expanded={findingTime} aria-controls={availabilityId} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}>{findingTime ? "Hide Availability" : "Find a Time"}</button>
