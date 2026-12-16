@@ -28,6 +28,13 @@ const MINIMUM_NOTICE_OPTIONS = new Map([
   [2880, "2 days"],
   [MAX_MINIMUM_NOTICE_MINUTES, "1 week"],
 ]);
+const MEETING_BREAK_OPTIONS = [0, 5, 10, 15, 30, 60];
+const DAILY_MEETING_LIMIT_OPTIONS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+function dailyMeetingLimitLabel(value: number): string {
+  if (value === 0) return "No Limit";
+  return value === 1 ? "1 Meeting" : `${value} Meetings`;
+}
 
 function clockMinutes(value: string): number {
   const [hour, minute] = value.split(":").map(Number);
@@ -220,6 +227,8 @@ export function AvailabilityProfilesSettings({
   const sharedHintId = useId();
   const driveHintId = useId();
   const noticeHintId = useId();
+  const breakHintId = useId();
+  const dailyLimitHintId = useId();
   const profilesHintId = useId();
   const editorHeadingId = useId();
   const sharedHeadingId = useId();
@@ -491,6 +500,20 @@ export function AvailabilityProfilesSettings({
           </select>
         </label>
         <p className="settings-hint" id={noticeHintId}>Find Times offers specific times and flexible windows that start at least this far in the future.</p>
+        <label className="settings-field settings-field-inline settings-field-fixed">
+          <span>Break Between Meetings</span>
+          <select value={preferences.meetingBreakMinutes} aria-describedby={`${sharedHintId} ${breakHintId}`} onChange={(event) => onChange({ ...preferences, meetingBreakMinutes: Number(event.target.value) })}>
+            {[...new Set([...MEETING_BREAK_OPTIONS, preferences.meetingBreakMinutes])].sort((x, y) => x - y).map((value) => <option key={value} value={value}>{value === 0 ? "None" : `${value} Minutes`}</option>)}
+          </select>
+        </label>
+        <p className="settings-hint" id={breakHintId}>Find Times keeps this much time free before and after other meetings when suggesting times.</p>
+        <label className="settings-field settings-field-inline settings-field-fixed">
+          <span>Daily Meeting Limit</span>
+          <select value={preferences.maxMeetingsPerDay} aria-describedby={`${sharedHintId} ${dailyLimitHintId}`} onChange={(event) => onChange({ ...preferences, maxMeetingsPerDay: Number(event.target.value) })}>
+            {[...new Set([...DAILY_MEETING_LIMIT_OPTIONS, preferences.maxMeetingsPerDay])].sort((x, y) => x - y).map((value) => <option key={value} value={value}>{dailyMeetingLimitLabel(value)}</option>)}
+          </select>
+        </label>
+        <p className="settings-hint" id={dailyLimitHintId}>Find Times offers no times on a day that already has this many meetings.</p>
         <label className="settings-field settings-field-inline settings-field-fixed"><span>Slot Increment</span><select value={preferences.slotIncrementMinutes} aria-describedby={sharedHintId} onChange={(event) => onChange({ ...preferences, slotIncrementMinutes: Number(event.target.value) })}>{[5, 10, 15, 30, 60].map((value) => <option key={value} value={value}>{value} Minutes</option>)}</select></label>
       </section>
     </section>

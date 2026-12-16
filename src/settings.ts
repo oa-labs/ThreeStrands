@@ -141,6 +141,10 @@ export const MAX_DRIVE_TIME_BUFFER_MINUTES = 120;
 /** Matches the default and limit in the native availability policy. */
 export const DEFAULT_MINIMUM_NOTICE_MINUTES = 60;
 export const MAX_MINIMUM_NOTICE_MINUTES = 7 * 24 * 60;
+/** Matches MAX_MEETING_BREAK_MINUTES in the native availability policy. */
+export const MAX_MEETING_BREAK_MINUTES = 120;
+/** Matches MAX_MEETINGS_PER_DAY in the native availability policy; zero means no limit. */
+export const MAX_MEETINGS_PER_DAY = 20;
 export const DEFAULT_MEETING_DURATION_OPTIONS = [15, 30, 45, 60, 75, 90, 120];
 export const DRIVE_TIME_BUFFER_OPTIONS = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 /** Matches `MAX_WORKING_WINDOWS` in src-tauri/src/availability.rs. */
@@ -155,6 +159,8 @@ export const DEFAULT_AVAILABILITY_PREFERENCES: AvailabilityPreferencesSetting = 
   slotIncrementMinutes: 15,
   driveTimeBufferMinutes: 0,
   minimumNoticeMinutes: DEFAULT_MINIMUM_NOTICE_MINUTES,
+  meetingBreakMinutes: 0,
+  maxMeetingsPerDay: 0,
 };
 
 const AVAILABILITY_PREFERENCES_KEY = "threestrands.settings.availabilityPreferences";
@@ -169,6 +175,10 @@ function validAvailabilityPreferences(value: unknown): value is AvailabilityPref
   if (!Number.isInteger(candidate.driveTimeBufferMinutes) || (candidate.driveTimeBufferMinutes as number) < 0 || (candidate.driveTimeBufferMinutes as number) > MAX_DRIVE_TIME_BUFFER_MINUTES) return false;
   if (typeof candidate.minimumNoticeMinutes !== "number" || !Number.isInteger(candidate.minimumNoticeMinutes)
     || candidate.minimumNoticeMinutes < 0 || candidate.minimumNoticeMinutes > MAX_MINIMUM_NOTICE_MINUTES) return false;
+  if (typeof candidate.meetingBreakMinutes !== "number" || !Number.isInteger(candidate.meetingBreakMinutes)
+    || candidate.meetingBreakMinutes < 0 || candidate.meetingBreakMinutes > MAX_MEETING_BREAK_MINUTES) return false;
+  if (typeof candidate.maxMeetingsPerDay !== "number" || !Number.isInteger(candidate.maxMeetingsPerDay)
+    || candidate.maxMeetingsPerDay < 0 || candidate.maxMeetingsPerDay > MAX_MEETINGS_PER_DAY) return false;
   return candidate.workingWindows.every((window) => {
     if (typeof window !== "object" || window === null) return false;
     const item = window as Record<string, unknown>;
@@ -199,7 +209,7 @@ export function readAvailabilityPreferences(): AvailabilityPreferencesSetting {
 
 function normalizeAvailabilityPreferences(value: unknown): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
-  return { driveTimeBufferMinutes: 0, minimumNoticeMinutes: DEFAULT_MINIMUM_NOTICE_MINUTES, ...value };
+  return { driveTimeBufferMinutes: 0, minimumNoticeMinutes: DEFAULT_MINIMUM_NOTICE_MINUTES, meetingBreakMinutes: 0, maxMeetingsPerDay: 0, ...value };
 }
 
 export function saveAvailabilityPreferences(value: AvailabilityPreferencesSetting): AvailabilityPreferencesSetting {

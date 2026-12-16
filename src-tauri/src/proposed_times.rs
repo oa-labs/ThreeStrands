@@ -233,6 +233,8 @@ mod tests {
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 0,
             minimum_notice_minutes: 60,
+            meeting_break_minutes: 0,
+            max_meetings_per_day: 0,
         }
     }
     fn option(local: &str) -> ProposedTime {

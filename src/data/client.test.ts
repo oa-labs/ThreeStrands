@@ -197,7 +197,7 @@ describe("native account requests", () => {
   it("checks meeting guests through the event's calendar account", async () => {
     const request = { eventId: "meeting", accountId: "work@example.com", calendarId: "team", attendees: ["guest@example.com"],
       rangeStart: "2099-09-21T00:00:00Z", rangeEnd: "2099-09-28T00:00:00Z",
-      preferences: { timeZone: "UTC", workingWindows: [], defaultDurationMinutes: 30, slotIncrementMinutes: 15, driveTimeBufferMinutes: 0, minimumNoticeMinutes: 60 } };
+      preferences: { timeZone: "UTC", workingWindows: [], defaultDurationMinutes: 30, slotIncrementMinutes: 15, driveTimeBufferMinutes: 0, minimumNoticeMinutes: 60, meetingBreakMinutes: 0, maxMeetingsPerDay: 0 } };
     await client.meetingAvailability(request);
     expect(invoke).toHaveBeenCalledWith("meeting_availability", { request });
   });

@@ -12,6 +12,8 @@ import {
   readAvailabilityProfiles,
   saveAvailabilityProfiles,
   MAX_DRIVE_TIME_BUFFER_MINUTES,
+  MAX_MEETING_BREAK_MINUTES,
+  MAX_MEETINGS_PER_DAY,
   MAX_MINIMUM_NOTICE_MINUTES,
   DEFAULT_AUTO_READ_DELAY_SECONDS,
   DEFAULT_FONT_FAMILY,
@@ -55,11 +57,11 @@ describe("availability preferences", () => {
   });
 
   it("restores old working hours and defaults to no drive time and one hour of notice", () => {
-    const { driveTimeBufferMinutes: _buffer, minimumNoticeMinutes: _notice, ...previous } = {
+    const { driveTimeBufferMinutes: _buffer, minimumNoticeMinutes: _notice, meetingBreakMinutes: _break, maxMeetingsPerDay: _limit, ...previous } = {
       ...DEFAULT_AVAILABILITY_PREFERENCES, timeZone: "Asia/Tokyo", workingWindows: [],
     };
     localStorage.setItem("threestrands.settings.availabilityPreferences", JSON.stringify(previous));
-    expect(readAvailabilityPreferences()).toEqual({ ...previous, driveTimeBufferMinutes: 0, minimumNoticeMinutes: 60 });
+    expect(readAvailabilityPreferences()).toEqual({ ...previous, driveTimeBufferMinutes: 0, minimumNoticeMinutes: 60, meetingBreakMinutes: 0, maxMeetingsPerDay: 0 });
   });
 
   it("persists valid notice including zero and rejects invalid values", () => {
@@ -83,6 +85,27 @@ describe("availability preferences", () => {
     const saved = readAvailabilityPreferences();
     for (const minutes of [-1, 1.5, MAX_DRIVE_TIME_BUFFER_MINUTES + 1, NaN]) {
       expect(saveAvailabilityPreferences({ ...saved, driveTimeBufferMinutes: minutes })).toEqual(saved);
+    }
+  });
+
+  it("persists the meeting break and daily limit and rejects values outside their ranges", () => {
+    for (const meetingBreakMinutes of [0, 15, MAX_MEETING_BREAK_MINUTES]) {
+      const next = { ...DEFAULT_AVAILABILITY_PREFERENCES, meetingBreakMinutes };
+      expect(saveAvailabilityPreferences(next)).toEqual(next);
+      expect(readAvailabilityPreferences()).toEqual(next);
+    }
+    const saved = readAvailabilityPreferences();
+    for (const meetingBreakMinutes of [-1, 1.5, MAX_MEETING_BREAK_MINUTES + 1, NaN]) {
+      expect(saveAvailabilityPreferences({ ...saved, meetingBreakMinutes })).toEqual(saved);
+    }
+    for (const maxMeetingsPerDay of [0, 1, MAX_MEETINGS_PER_DAY]) {
+      const next = { ...DEFAULT_AVAILABILITY_PREFERENCES, maxMeetingsPerDay };
+      expect(saveAvailabilityPreferences(next)).toEqual(next);
+      expect(readAvailabilityPreferences()).toEqual(next);
+    }
+    const savedLimit = readAvailabilityPreferences();
+    for (const maxMeetingsPerDay of [-1, 1.5, MAX_MEETINGS_PER_DAY + 1, NaN]) {
+      expect(saveAvailabilityPreferences({ ...savedLimit, maxMeetingsPerDay })).toEqual(savedLimit);
     }
   });
 
@@ -191,6 +214,8 @@ describe("availability profiles", () => {
       defaultDurationMinutes: 60,
       driveTimeBufferMinutes: work.driveTimeBufferMinutes,
       minimumNoticeMinutes: 120,
+      meetingBreakMinutes: 0,
+      maxMeetingsPerDay: 0,
     });
     expect(readAvailabilityPreferencesFor("work@example.com")).toEqual(work);
     expect(readAvailabilityPreferencesFor(null)).toEqual(work);

@@ -19,6 +19,8 @@ const preferences: AvailabilityPreferences = {
   slotIncrementMinutes: 30,
   driveTimeBufferMinutes: 0,
   minimumNoticeMinutes: 60,
+  meetingBreakMinutes: 0,
+  maxMeetingsPerDay: 0,
 };
 const later = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
 const specific: SchedulePlan = { query: { kind: "specific", start: later(26), end: later(26.5) }, durationMinutes: 30, timeZoneAssumed: false };

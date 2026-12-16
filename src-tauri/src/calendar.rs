@@ -266,6 +266,188 @@ struct DriveTimeEvent {
     attendees: Vec<GoogleAttendee>,
 }
 
+/// One event as the daily meeting limit sees it. Separate from the agenda
+/// model: counting needs only identity and the rules in
+/// `counted_meeting_days`.
+#[derive(Deserialize)]
+pub(crate) struct MeetingCountEvent {
+    id: Option<String>,
+    #[serde(rename = "iCalUID", default)]
+    ical_uid: Option<String>,
+    status: Option<String>,
+    transparency: Option<String>,
+    #[serde(rename = "eventType", default)]
+    event_type: Option<String>,
+    start: Option<GoogleEventTime>,
+    end: Option<GoogleEventTime>,
+    #[serde(default)]
+    attendees: Vec<GoogleAttendee>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingCountEvents {
+    #[serde(default)]
+    items: Vec<MeetingCountEvent>,
+    next_page_token: Option<String>,
+}
+
+/// The local days a counted meeting occupies, or `None` when the event does
+/// not count toward the daily limit. Counted meetings are timed (not
+/// all-day), opaque, not cancelled, not declined by the user, and ordinary
+/// events (`eventType` absent or `default`). Malformed wire times skip the
+/// event instead of failing the calendar.
+fn counted_meeting_days(
+    event: &MeetingCountEvent,
+    zone: chrono_tz::Tz,
+) -> Option<Vec<chrono::NaiveDate>> {
+    if event.status.as_deref() == Some("cancelled")
+        || event.transparency.as_deref() == Some("transparent")
+        || !matches!(event.event_type.as_deref(), None | Some("default"))
+        || event.attendees.iter().any(|attendee| {
+            attendee.is_self && attendee.response_status.as_deref() == Some("declined")
+        })
+    {
+        return None;
+    }
+    let start_text = event.start.as_ref()?.date_time.as_deref()?;
+    let end_text = event.end.as_ref()?.date_time.as_deref()?;
+    let start = chrono::DateTime::parse_from_rfc3339(start_text).ok()?;
+    let end = chrono::DateTime::parse_from_rfc3339(end_text).ok()?;
+    if end <= start {
+        return None;
+    }
+    let first = start.with_timezone(&zone).date_naive();
+    let end_local = end.with_timezone(&zone);
+    // An event ending exactly at local midnight occupies no part of the
+    // next day.
+    let last = if end_local.time() == chrono::NaiveTime::MIN {
+        end_local
+            .date_naive()
+            .checked_sub_signed(chrono::Duration::days(1))?
+    } else {
+        end_local.date_naive()
+    };
+    // Defensive bound: a counted span beyond a year is wire nonsense here,
+    // and the search range never runs that long.
+    if last.signed_duration_since(first).num_days() > 366 {
+        return None;
+    }
+    let mut days = Vec::new();
+    let mut day = first;
+    while day <= last {
+        days.push(day);
+        if day == last {
+            break;
+        }
+        day += chrono::Duration::days(1);
+    }
+    Some(days)
+}
+
+/// Counted meetings per local day across every given calendar's events.
+/// Copies of one meeting on several calendars (same iCalUID and start, or
+/// the same id) count once; instances of a recurring series share an
+/// iCalUID but start at different times and each counts.
+pub(crate) fn count_meetings_per_day(
+    events: &[MeetingCountEvent],
+    zone: chrono_tz::Tz,
+) -> Vec<(chrono::NaiveDate, u32)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut counts: BTreeMap<chrono::NaiveDate, u32> = BTreeMap::new();
+    for event in events {
+        let Some(days) = counted_meeting_days(event, zone) else {
+            continue;
+        };
+        let identity = event
+            .ical_uid
+            .as_deref()
+            .filter(|uid| !uid.is_empty())
+            .map(|uid| {
+                format!(
+                    "{uid}|{}",
+                    event
+                        .start
+                        .as_ref()
+                        .and_then(|start| start.date_time.as_deref())
+                        .unwrap_or_default()
+                )
+            })
+            .or_else(|| event.id.clone());
+        if let Some(identity) = identity {
+            if !seen.insert(identity) {
+                continue;
+            }
+        }
+        for day in days {
+            *counts.entry(day).or_insert(0) += 1;
+        }
+    }
+    counts.into_iter().collect()
+}
+
+/// Every page of one calendar's events in the range, for meeting counting.
+/// Paging is bounded exactly as in `fetch_busy_pages`.
+async fn fetch_meeting_count_pages(
+    client: &reqwest::Client,
+    access_token: &str,
+    url: url::Url,
+    time_min: &str,
+    time_max: &str,
+    time_zone: &str,
+) -> Result<Vec<MeetingCountEvent>, String> {
+    let mut page_token = None;
+    let mut seen_tokens = std::collections::HashSet::new();
+    let mut events = Vec::new();
+    loop {
+        let mut request = client.get(url.clone()).bearer_auth(access_token).query(&[
+            ("timeMin", time_min), ("timeMax", time_max),
+            ("timeZone", time_zone), ("singleEvents", "true"),
+            ("maxResults", "2500"),
+            ("fields", "nextPageToken,items(id,iCalUID,status,transparency,eventType,start,end,attendees(self,responseStatus))"),
+        ]);
+        if let Some(token) = &page_token {
+            request = request.query(&[("pageToken", token)]);
+        }
+        let page: MeetingCountEvents =
+            checked_json(request.send().await.map_err(|error| error.to_string())?).await?;
+        events.extend(page.items);
+        match page.next_page_token.filter(|token| !token.is_empty()) {
+            None => return Ok(events),
+            Some(token) => {
+                if !seen_tokens.insert(token.clone()) {
+                    return Err("Calendar repeated an event page".into());
+                }
+                page_token = Some(token);
+            }
+        }
+    }
+}
+
+/// One calendar's events in the range, for the daily meeting limit.
+pub(crate) async fn fetch_meeting_count_events(
+    auth: OAuthCredential,
+    calendar_id: &str,
+    time_min: &str,
+    time_max: &str,
+    time_zone: &str,
+) -> Result<Vec<MeetingCountEvent>, String> {
+    let token = auth
+        .access_token()
+        .await
+        .map_err(|error| error.to_string())?;
+    let url = events_url(calendar_id)?.ok_or("Calendar has no ID")?;
+    fetch_meeting_count_pages(
+        &calendar_client()?,
+        &token,
+        url,
+        time_min,
+        time_max,
+        time_zone,
+    )
+    .await
+}
+
 fn drive_time_interval(
     event: DriveTimeEvent,
     minutes: u32,
@@ -4610,6 +4792,8 @@ mod tests {
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 0,
             minimum_notice_minutes: 60,
+            meeting_break_minutes: 0,
+            max_meetings_per_day: 0,
         };
         let slots = crate::availability::find_candidates(
             "2099-09-21T00:00:00Z",
@@ -4664,6 +4848,8 @@ mod tests {
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 30,
             minimum_notice_minutes: 60,
+            meeting_break_minutes: 0,
+            max_meetings_per_day: 0,
         };
         let slots = crate::availability::find_candidates(
             "2099-09-21T17:00:00Z",
@@ -4708,6 +4894,141 @@ mod tests {
         assert!(drive_time_interval(serde_json::from_value(malformed).unwrap(), 30).is_err());
     }
 
+    fn counted_event() -> serde_json::Value {
+        serde_json::json!({
+            "id": "evt-1",
+            "iCalUID": "uid-1",
+            "status": "confirmed",
+            "transparency": "opaque",
+            "eventType": "default",
+            "start": {"dateTime": "2099-09-21T14:00:00Z"},
+            "end": {"dateTime": "2099-09-21T15:00:00Z"},
+            "attendees": [{"self": true, "responseStatus": "accepted"}]
+        })
+    }
+
+    fn counted(events: Vec<serde_json::Value>, zone: &str) -> Vec<(chrono::NaiveDate, u32)> {
+        let parsed: Vec<MeetingCountEvent> = events
+            .into_iter()
+            .map(|event| serde_json::from_value(event).unwrap())
+            .collect();
+        count_meetings_per_day(&parsed, zone.parse().unwrap())
+    }
+
+    fn day(month_day: (i32, u32, u32)) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(month_day.0, month_day.1, month_day.2).unwrap()
+    }
+
+    #[test]
+    fn daily_limit_counts_only_ordinary_timed_opaque_meetings() {
+        assert_eq!(
+            counted(vec![counted_event()], "UTC"),
+            vec![(day((2099, 9, 21)), 1)]
+        );
+        // Absent transparency and eventType still count, as does a tentative
+        // answer and another guest declining.
+        let mutations: [fn(&mut serde_json::Value); 4] = [
+            |event: &mut serde_json::Value| {
+                event.as_object_mut().unwrap().remove("transparency");
+            },
+            |event: &mut serde_json::Value| {
+                event.as_object_mut().unwrap().remove("eventType");
+            },
+            |event: &mut serde_json::Value| {
+                event["attendees"][0]["responseStatus"] = serde_json::json!("tentative");
+            },
+            |event: &mut serde_json::Value| {
+                event["attendees"] = serde_json::json!([{"responseStatus": "declined"}]);
+            },
+        ];
+        for mutate in mutations {
+            let mut event = counted_event();
+            mutate(&mut event);
+            assert_eq!(counted(vec![event], "UTC"), vec![(day((2099, 9, 21)), 1)]);
+        }
+        // Transparent, cancelled, declined-by-me, all-day, non-default event
+        // types, and malformed times never count.
+        let mut skipped = vec![counted_event(); 12];
+        skipped[0]["transparency"] = serde_json::json!("transparent");
+        skipped[1]["status"] = serde_json::json!("cancelled");
+        skipped[2]["attendees"] = serde_json::json!([{"self": true, "responseStatus": "declined"}]);
+        skipped[3]["start"] = serde_json::json!({"date": "2099-09-21"});
+        skipped[3]["end"] = serde_json::json!({"date": "2099-09-22"});
+        for (index, event_type) in [
+            "focusTime",
+            "outOfOffice",
+            "workingLocation",
+            "birthday",
+            "fromGmail",
+        ]
+        .iter()
+        .enumerate()
+        {
+            skipped[4 + index]["eventType"] = serde_json::json!(event_type);
+        }
+        skipped[9]["start"]["dateTime"] = serde_json::json!("invalid");
+        skipped[10]["end"] = serde_json::json!({"dateTime": "2099-09-21T13:00:00Z"});
+        skipped[11].as_object_mut().unwrap().remove("start");
+        for event in skipped {
+            assert_eq!(counted(vec![event], "UTC"), vec![]);
+        }
+    }
+
+    #[test]
+    fn daily_limit_deduplicates_copies_but_counts_recurring_instances() {
+        // The same meeting on two calendars: one iCalUID and start, two ids.
+        let mut copy = counted_event();
+        copy["id"] = serde_json::json!("evt-copy");
+        assert_eq!(
+            counted(vec![counted_event(), copy], "UTC"),
+            vec![(day((2099, 9, 21)), 1)]
+        );
+        // Instances of one series share the iCalUID but start a day apart.
+        let mut instance = counted_event();
+        instance["id"] = serde_json::json!("evt-2");
+        instance["start"] = serde_json::json!({"dateTime": "2099-09-22T14:00:00Z"});
+        instance["end"] = serde_json::json!({"dateTime": "2099-09-22T15:00:00Z"});
+        assert_eq!(
+            counted(vec![counted_event(), instance], "UTC"),
+            vec![(day((2099, 9, 21)), 1), (day((2099, 9, 22)), 1)]
+        );
+        // Without an iCalUID the event id is the identity.
+        let mut bare = counted_event();
+        bare.as_object_mut().unwrap().remove("iCalUID");
+        assert_eq!(
+            counted(vec![bare.clone(), bare], "UTC"),
+            vec![(day((2099, 9, 21)), 1)]
+        );
+    }
+
+    #[test]
+    fn daily_limit_counts_each_local_day_a_meeting_spans() {
+        let mut overnight = counted_event();
+        overnight["start"] = serde_json::json!({"dateTime": "2099-09-21T23:00:00Z"});
+        overnight["end"] = serde_json::json!({"dateTime": "2099-09-22T01:00:00Z"});
+        assert_eq!(
+            counted(vec![overnight], "UTC"),
+            vec![(day((2099, 9, 21)), 1), (day((2099, 9, 22)), 1)]
+        );
+        // Ending at local midnight occupies only the first day.
+        let mut to_midnight = counted_event();
+        to_midnight["start"] = serde_json::json!({"dateTime": "2099-09-21T23:00:00Z"});
+        to_midnight["end"] = serde_json::json!({"dateTime": "2099-09-22T00:00:00Z"});
+        assert_eq!(
+            counted(vec![to_midnight], "UTC"),
+            vec![(day((2099, 9, 21)), 1)]
+        );
+        // Days are local to the profile zone: 01:00Z is the prior evening in
+        // New York.
+        let mut early = counted_event();
+        early["start"] = serde_json::json!({"dateTime": "2099-09-21T01:00:00Z"});
+        early["end"] = serde_json::json!({"dateTime": "2099-09-21T02:00:00Z"});
+        assert_eq!(
+            counted(vec![early], "America/New_York"),
+            vec![(day((2099, 9, 20)), 1)]
+        );
+    }
+
     #[tokio::test]
     async fn drive_time_fetches_every_page_and_widens_the_query_for_neighboring_events() {
         use axum::{extract::Query, routing::get, Json, Router};
@@ -4740,6 +5061,65 @@ mod tests {
         server.abort();
         assert_eq!(busy.len(), 1);
         assert_eq!(busy[0].end, "2099-09-21T19:30:00+00:00");
+    }
+
+    #[tokio::test]
+    async fn meeting_count_fetch_reads_every_page() {
+        use axum::{extract::Query, routing::get, Json, Router};
+        async fn page(Query(query): Query<HashMap<String, String>>) -> Json<serde_json::Value> {
+            assert_eq!(query["timeMin"], "2099-09-21T00:00:00Z");
+            assert_eq!(query["timeMax"], "2099-09-22T00:00:00Z");
+            assert_eq!(query["timeZone"], "UTC");
+            assert_eq!(query["singleEvents"], "true");
+            assert!(query["fields"].contains("iCalUID"));
+            if query.contains_key("pageToken") {
+                assert_eq!(query["pageToken"], "second");
+                Json(serde_json::json!({"items":[counted_event()]}))
+            } else {
+                Json(serde_json::json!({"items":[],"nextPageToken":"second"}))
+            }
+        }
+        let (origin, server) =
+            crate::test_util::serve(Router::new().route("/events", get(page))).await;
+        let url = url::Url::parse(&format!("{origin}/events")).unwrap();
+        let events = fetch_meeting_count_pages(
+            &reqwest::Client::new(),
+            "test-token",
+            url,
+            "2099-09-21T00:00:00Z",
+            "2099-09-22T00:00:00Z",
+            "UTC",
+        )
+        .await
+        .unwrap();
+        server.abort();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            count_meetings_per_day(&events, "UTC".parse().unwrap()),
+            vec![(day((2099, 9, 21)), 1)]
+        );
+    }
+
+    #[tokio::test]
+    async fn meeting_count_fetch_reports_an_unreadable_calendar_as_an_error() {
+        use axum::{http::StatusCode, routing::get, Router};
+        let (origin, server) = crate::test_util::serve(Router::new().route(
+            "/events",
+            get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "broken") }),
+        ))
+        .await;
+        let url = url::Url::parse(&format!("{origin}/events")).unwrap();
+        let result = fetch_meeting_count_pages(
+            &reqwest::Client::new(),
+            "test-token",
+            url,
+            "2099-09-21T00:00:00Z",
+            "2099-09-22T00:00:00Z",
+            "UTC",
+        )
+        .await;
+        server.abort();
+        assert!(result.is_err());
     }
 
     #[tokio::test]
@@ -4892,6 +5272,8 @@ mod tests {
             slot_increment_minutes: 30,
             drive_time_buffer_minutes: 0,
             minimum_notice_minutes: 60,
+            meeting_break_minutes: 0,
+            max_meetings_per_day: 0,
         };
         let candidates = crate::availability::find_candidates(
             "2099-09-21T00:00:00Z",

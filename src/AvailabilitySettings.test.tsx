@@ -15,6 +15,8 @@ const basePreferences: AvailabilityPreferences = {
   slotIncrementMinutes: 15,
   driveTimeBufferMinutes: 0,
   minimumNoticeMinutes: 60,
+  meetingBreakMinutes: 0,
+  maxMeetingsPerDay: 0,
 };
 
 function renderSettings(initial: AvailabilityPreferences = basePreferences) {
@@ -98,6 +100,30 @@ describe("AvailabilitySettings working hours", () => {
     fireEvent.click(screen.getByRole("button", { name: "Church" }));
     expect(notice).toHaveValue("1440");
     expect(latest.preferences.minimumNoticeMinutes).toBe(1440);
+  });
+
+  it("sets the break between meetings once for every profile", () => {
+    const latest = renderWithProfiles();
+    const meetingBreak = within(screen.getByRole("region", { name: "Shared Settings" })).getByRole("combobox", { name: "Break Between Meetings" });
+    expect(meetingBreak).toHaveAccessibleDescription(/Shared by every profile/);
+    expect(meetingBreak).toHaveAccessibleDescription(/before and after/);
+    expect(meetingBreak).toHaveValue("0");
+    fireEvent.change(meetingBreak, { target: { value: "15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Church" }));
+    expect(meetingBreak).toHaveValue("15");
+    expect(latest.preferences.meetingBreakMinutes).toBe(15);
+  });
+
+  it("sets the daily meeting limit once for every profile", () => {
+    const latest = renderWithProfiles();
+    const dailyLimit = within(screen.getByRole("region", { name: "Shared Settings" })).getByRole("combobox", { name: "Daily Meeting Limit" });
+    expect(dailyLimit).toHaveAccessibleDescription(/Shared by every profile/);
+    expect(dailyLimit).toHaveAccessibleDescription(/already has/);
+    expect(dailyLimit).toHaveValue("0");
+    fireEvent.change(dailyLimit, { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Church" }));
+    expect(dailyLimit).toHaveValue("3");
+    expect(latest.preferences.maxMeetingsPerDay).toBe(3);
   });
 
   it("sets the drive time buffer under Shared Settings, described as shared and by what it reserves", () => {

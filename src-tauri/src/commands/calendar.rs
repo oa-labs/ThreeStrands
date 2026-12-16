@@ -422,6 +422,85 @@ pub(crate) async fn freebusy_coverage(
     Ok(coverage)
 }
 
+/// Counted meetings per local day for the daily meeting limit, read only
+/// when the limit is set. A calendar whose events cannot be read stays
+/// checked: its events simply do not count, and an error line names it.
+/// Account-level failures were already reported by `freebusy_coverage`, so
+/// they only log here.
+pub(crate) async fn daily_meeting_counts(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
+    time_min: &str,
+    time_max: &str,
+    time_zone: &str,
+) -> (Vec<(chrono::NaiveDate, u32)>, Vec<String>) {
+    let zone: chrono_tz::Tz = match time_zone.parse() {
+        Ok(zone) => zone,
+        Err(_) => {
+            return (
+                Vec::new(),
+                vec![format!("Unknown IANA timezone: {time_zone}")],
+            );
+        }
+    };
+    if !auth_config.has_calendar_oauth() {
+        return (Vec::new(), Vec::new());
+    }
+    let accounts = match connected_calendar_accounts(auth_config, database) {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            log::warn!(target: "availability", "daily meeting counts could not be read: {error}");
+            return (Vec::new(), Vec::new());
+        }
+    };
+    let mut events = Vec::new();
+    let mut errors = Vec::new();
+    for account in accounts {
+        let credential = match resolve_calendar_credential(auth_config, database, &account.email) {
+            Ok(credential) => credential,
+            Err(error) => {
+                log::warn!(target: "availability", "daily meeting count for {} could not be read: {error}", account.email);
+                continue;
+            }
+        };
+        let calendar_ids = match availability_calendar_ids(database, &account.email) {
+            Ok(ids) => ids,
+            Err(error) => {
+                log::warn!(target: "availability", "daily meeting count for {} could not be read: {error}", account.email);
+                continue;
+            }
+        };
+        for calendar_id in &calendar_ids {
+            match calendar::fetch_meeting_count_events(
+                credential.clone(),
+                calendar_id,
+                time_min,
+                time_max,
+                time_zone,
+            )
+            .await
+            {
+                Ok(mut fetched) => events.append(&mut fetched),
+                Err(error) => {
+                    log::warn!(target: "availability", "daily meeting count for calendar {calendar_id} could not be read: {error}");
+                    let names = calendar_names(
+                        auth_config,
+                        database,
+                        &account.email,
+                        std::slice::from_ref(calendar_id),
+                    )
+                    .await;
+                    errors.push(format!(
+                        "{}: {error}",
+                        names.first().map_or(calendar_id.as_str(), String::as_str)
+                    ));
+                }
+            }
+        }
+    }
+    (calendar::count_meetings_per_day(&events, zone), errors)
+}
+
 #[tauri::command]
 pub(crate) async fn list_calendar_options(
     state: State<'_, AppState>,
@@ -1415,6 +1494,8 @@ mod meeting_availability_tests {
                 slot_increment_minutes: 15,
                 drive_time_buffer_minutes: 0,
                 minimum_notice_minutes: 60,
+                meeting_break_minutes: 0,
+                max_meetings_per_day: 0,
             },
         }
     }
@@ -1925,8 +2006,24 @@ pub(crate) async fn find_availability_with(
         checked,
         total,
         unchecked,
-        errors,
+        mut errors,
     } = coverage;
+    // The daily meeting limit reads events only when it is set; a calendar
+    // that cannot be read stays checked without counting toward the limit.
+    let meeting_counts = if request.preferences.max_meetings_per_day > 0 {
+        let (counts, count_errors) = daily_meeting_counts(
+            auth_config,
+            database,
+            &request.range_start,
+            &request.range_end,
+            &request.preferences.time_zone,
+        )
+        .await;
+        errors.extend(count_errors);
+        counts
+    } else {
+        Vec::new()
+    };
     // A flexible offer commits the whole interval, so its search needs to
     // know which parts have already been offered. Exact slots can still be
     // shown with their existing best-effort hold labels.
@@ -1952,6 +2049,7 @@ pub(crate) async fn find_availability_with(
             flexible_windows: request.flexible_windows,
             holds: &holds,
             shown_end: request.shown_range_end.as_deref(),
+            meeting_day_counts: &meeting_counts,
         },
     )?;
     Ok(models::AvailabilityResult {

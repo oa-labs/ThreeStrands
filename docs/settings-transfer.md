@@ -107,6 +107,13 @@ Availability preferences include `minimumNoticeMinutes`, with a range of
 0 to 10,080 minutes. Earlier exports get the default of 60 minutes. The
 nested availability object ignores unknown keys when read by earlier builds.
 
+Availability preferences also include `meetingBreakMinutes`, with a range of
+0 to 120 minutes defaulting to `0`, and `maxMeetingsPerDay`, with a range of
+0 to 20 defaulting to `0` (no limit). Earlier exports get both defaults.
+Generated meeting times keep the break free beside other meetings and offer
+no times on a day already holding the daily limit; checking an exact
+proposed time never applies either setting.
+
 Optional v5 fields include `aiFastModel` (0.53), `emailMinimumFontSize`
 (0.56, defaulting to `0`), birthdays and Keep in Touch (0.67), calendar colors
 (0.73), contact groups (0.79), account `nickname` (0.102.0), `emailZoom`
@@ -118,8 +125,8 @@ toggles (`markReadOnArchive`, `markReadOnOpen`, `markReadOnTrash`,
 (`proactiveBriefs`, `threadChat`, `meetingAssistance`), and calendar
 accounts. Frozen fixtures under
 `src-tauri/tests/fixtures/settings-transfer/` (`v5-0.101`, `v5-0.121`,
-`v5-0.132`, `v5-0.140`, `v5-0.170`, `v5-0.181`, `v5-0.211`, `v5-0.214`, and
-`v5-0.215`)
+`v5-0.132`, `v5-0.140`, `v5-0.170`, `v5-0.181`, `v5-0.211`, `v5-0.214`,
+`v5-0.215`, and `v5-0.216`)
 cover preceding schemas alongside v1–v4 fixtures. CSV/vCard interchange, profile merging,
 and device-local suggestion suppression in 0.83.0 do not change this
 encrypted format.

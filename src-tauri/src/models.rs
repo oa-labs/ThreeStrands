@@ -366,6 +366,14 @@ pub struct AvailabilityPreferences {
     /// not deny unknown fields, so earlier builds still import the export.
     #[serde(default = "default_minimum_notice_minutes")]
     pub minimum_notice_minutes: u32,
+    /// Free time kept beside every busy interval when generating suggestions.
+    /// Exports before this setting omit it and import at zero (no break).
+    #[serde(default)]
+    pub meeting_break_minutes: u32,
+    /// Most meetings already on the user's calendars for a day to still offer
+    /// times; zero means no limit. Earlier exports import at zero.
+    #[serde(default)]
+    pub max_meetings_per_day: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]

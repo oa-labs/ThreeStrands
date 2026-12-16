@@ -93,6 +93,8 @@ describe("exportable preferences", () => {
         slotIncrementMinutes: 15,
         driveTimeBufferMinutes: 30,
         minimumNoticeMinutes: 120,
+        meetingBreakMinutes: 15,
+        maxMeetingsPerDay: 3,
       },
       availabilityProfiles: {
         defaultProfile: { id: "default", name: "Work" },
@@ -118,10 +120,10 @@ describe("exportable preferences", () => {
   });
 
   it("imports older availability preferences with drive time disabled", () => {
-    const { driveTimeBufferMinutes: _buffer, ...previous } = nativeContractFixture.availabilityPreferences;
+    const { driveTimeBufferMinutes: _buffer, meetingBreakMinutes: _break, maxMeetingsPerDay: _limit, ...previous } = nativeContractFixture.availabilityPreferences;
     applyExportablePreferences(nativeContractFixture);
     applyExportablePreferences({ ...nativeContractFixture, availabilityPreferences: previous, availabilityProfiles: undefined } as ExportablePreferences);
-    expect(readExportablePreferences().availabilityPreferences).toEqual({ ...previous, driveTimeBufferMinutes: 0 });
+    expect(readExportablePreferences().availabilityPreferences).toEqual({ ...previous, driveTimeBufferMinutes: 0, meetingBreakMinutes: 0, maxMeetingsPerDay: 0 });
   });
 
   it("imports an export whose non-default profile has the larger buffer, keeping the largest as the shared one", () => {

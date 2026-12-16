@@ -119,6 +119,8 @@ describe("useAppPreferences", () => {
       defaultDurationMinutes: 60,
       driveTimeBufferMinutes: shared.driveTimeBufferMinutes,
       minimumNoticeMinutes: shared.minimumNoticeMinutes,
+      meetingBreakMinutes: shared.meetingBreakMinutes,
+      maxMeetingsPerDay: shared.maxMeetingsPerDay,
     });
     expect(result.current.availabilityFor("work@example.com")).toBe(result.current.availabilityPreferences);
     expect(result.current.availabilityFor(null)).toBe(result.current.availabilityPreferences);

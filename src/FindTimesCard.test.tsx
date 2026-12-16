@@ -17,6 +17,8 @@ const preferences: AvailabilityPreferences = {
   slotIncrementMinutes: 30,
   driveTimeBufferMinutes: 0,
   minimumNoticeMinutes: 60,
+  meetingBreakMinutes: 0,
+  maxMeetingsPerDay: 0,
 };
 const key = threadSessionKey("t1");
 const later = (hours: number) => new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000 + hours * 3_600_000).toISOString();

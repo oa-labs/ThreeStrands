@@ -45,7 +45,9 @@
     "defaultDurationMinutes": 30,
     "slotIncrementMinutes": 15,
     "driveTimeBufferMinutes": 30,
-    "minimumNoticeMinutes": 60
+    "minimumNoticeMinutes": 60,
+    "meetingBreakMinutes": 15,
+    "maxMeetingsPerDay": 3
   },
   "availabilityProfiles": {
     "defaultProfile": {

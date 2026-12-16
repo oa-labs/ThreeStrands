@@ -318,6 +318,8 @@ fn default_availability_preferences() -> AvailabilityPreferences {
         slot_increment_minutes: 15,
         drive_time_buffer_minutes: 0,
         minimum_notice_minutes: crate::models::DEFAULT_MINIMUM_NOTICE_MINUTES,
+        meeting_break_minutes: 0,
+        max_meetings_per_day: 0,
     }
 }
 
@@ -484,6 +486,8 @@ fn validate_availability_profiles(
             slot_increment_minutes: shared.slot_increment_minutes,
             drive_time_buffer_minutes: profile.drive_time_buffer_minutes,
             minimum_notice_minutes: shared.minimum_notice_minutes,
+            meeting_break_minutes: shared.meeting_break_minutes,
+            max_meetings_per_day: shared.max_meetings_per_day,
         })
         .map_err(|_| invalid())?;
     }
@@ -2507,6 +2511,9 @@ mod tests {
     /// - `v5-0.211`: last export before blocked senders (0.211.0).
     /// - `v5-0.214`: last export before minimum meeting notice (0.214.2).
     /// - `v5-0.215`: last export before calendar accounts (0.215.0).
+    /// - `v5-0.216`: last export before the meeting break and daily meeting
+    ///   limit. The 0.215 name was already taken by the export above, so
+    ///   this post-0.215 development schema is named for the next minor.
     /// - `v5-current`: what this build exports. The only fixture with a
     ///   regenerate helper (`regenerate_current_settings_transfer_fixture`).
     ///
@@ -2555,6 +2562,8 @@ mod tests {
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.214.dispatch-settings");
         pub(super) const V5_0_215: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.215.dispatch-settings");
+        pub(super) const V5_0_216: &[u8] =
+            include_bytes!("../tests/fixtures/settings-transfer/v5-0.216.dispatch-settings");
         pub(super) const V5_0_132: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.132.dispatch-settings");
         pub(super) const V5_CURRENT: &[u8] =
@@ -2606,6 +2615,8 @@ mod tests {
         assert_eq!(availability.default_duration_minutes, 30);
         assert_eq!(availability.slot_increment_minutes, 15);
         assert_eq!(availability.drive_time_buffer_minutes, 0);
+        assert_eq!(availability.meeting_break_minutes, 0);
+        assert_eq!(availability.max_meetings_per_day, 0);
         let weekdays: Vec<u8> = availability
             .working_windows
             .iter()
@@ -3155,6 +3166,8 @@ mod tests {
                     slot_increment_minutes: 5,
                     drive_time_buffer_minutes: 30,
                     minimum_notice_minutes: 60,
+                    meeting_break_minutes: 15,
+                    max_meetings_per_day: 3,
                 },
                 calendar_colors: CalendarColors::from([
                     (
@@ -4141,6 +4154,40 @@ mod tests {
         assert_eq!(
             actual.drive_time_buffer_minutes,
             expected.drive_time_buffer_minutes
+        );
+    }
+
+    #[test]
+    fn frozen_v5_0_216_export_imports_without_break_or_daily_limit() {
+        assert_eq!(envelope_version(fixtures::V5_0_216), VERSION);
+        let (_, result) = import_fixture(fixtures::V5_0_216);
+        result.preferences.validate().unwrap();
+        let availability = &result.preferences.availability_preferences;
+        assert_eq!(
+            availability.meeting_break_minutes, 0,
+            "the last export before the settings omits them"
+        );
+        assert_eq!(availability.max_meetings_per_day, 0);
+        // Everything else in the preceding export still round-trips.
+        let expected = &current_fixture_payload()
+            .preferences
+            .availability_preferences;
+        assert_eq!(availability.time_zone, expected.time_zone);
+        assert_eq!(
+            availability.working_windows.len(),
+            expected.working_windows.len()
+        );
+        assert_eq!(
+            availability.default_duration_minutes,
+            expected.default_duration_minutes
+        );
+        assert_eq!(
+            availability.drive_time_buffer_minutes,
+            expected.drive_time_buffer_minutes
+        );
+        assert_eq!(
+            availability.minimum_notice_minutes,
+            expected.minimum_notice_minutes
         );
     }
 
@@ -5518,6 +5565,36 @@ mod tests {
         );
         serialized["availabilityPreferences"]["minimumNoticeMinutes"] =
             serde_json::json!(crate::availability::MAX_MINIMUM_NOTICE_MINUTES + 1);
+        let restored: TransferPreferences = serde_json::from_value(serialized).unwrap();
+        assert!(restored.validate().is_err());
+    }
+
+    #[test]
+    fn an_export_without_break_or_daily_limit_defaults_to_zero_and_bounds_apply() {
+        let mut serialized = serde_json::to_value(current_fixture_payload().preferences).unwrap();
+        let availability = serialized["availabilityPreferences"]
+            .as_object_mut()
+            .unwrap();
+        availability.remove("meetingBreakMinutes");
+        availability.remove("maxMeetingsPerDay");
+        let restored: TransferPreferences = serde_json::from_value(serialized.clone()).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.availability_preferences.meeting_break_minutes, 0);
+        assert_eq!(restored.availability_preferences.max_meetings_per_day, 0);
+        // A newer export carries the fields, and the limits are enforced here.
+        serialized["availabilityPreferences"]["meetingBreakMinutes"] = serde_json::json!(15);
+        serialized["availabilityPreferences"]["maxMeetingsPerDay"] = serde_json::json!(3);
+        let restored: TransferPreferences = serde_json::from_value(serialized.clone()).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.availability_preferences.meeting_break_minutes, 15);
+        assert_eq!(restored.availability_preferences.max_meetings_per_day, 3);
+        serialized["availabilityPreferences"]["meetingBreakMinutes"] =
+            serde_json::json!(crate::availability::MAX_MEETING_BREAK_MINUTES + 1);
+        let restored: TransferPreferences = serde_json::from_value(serialized.clone()).unwrap();
+        assert!(restored.validate().is_err());
+        serialized["availabilityPreferences"]["meetingBreakMinutes"] = serde_json::json!(15);
+        serialized["availabilityPreferences"]["maxMeetingsPerDay"] =
+            serde_json::json!(crate::availability::MAX_MEETINGS_PER_DAY + 1);
         let restored: TransferPreferences = serde_json::from_value(serialized).unwrap();
         assert!(restored.validate().is_err());
     }
