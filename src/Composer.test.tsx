@@ -615,6 +615,20 @@ describe("Composer pasted links", () => {
     }));
   });
 
+  it("pastes a Markdown table as a table and saves its HTML and plain-text rows", async () => {
+    const { editor } = renderWithSelection(false);
+    const text = ["| # | Epic | Hours |", "| --- | :---: | ---: |", "| **1** | Alpha | 6–12 |"].join("\n");
+    fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => type === "text/plain" ? text : "" } });
+    expect(editor.querySelector("table thead th")).toHaveTextContent("#");
+    expect(editor.querySelector("tbody td strong")).toHaveTextContent("1");
+    expect(editor.querySelectorAll<HTMLElement>("th")[1].style.textAlign).toBe("center");
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(mailClient.saveDraft).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.stringContaining("| # | Epic | Hours |\n| --- | --- | --- |\n| 1 | Alpha | 6–12 |"),
+      bodyHtml: expect.stringMatching(/<table[\s\S]*<th[^>]*>#<\/th>[\s\S]*<strong>1<\/strong>[\s\S]*<\/table>/),
+    }));
+  });
+
   it("preserves literal Markdown pasted inside a code block", () => {
     const { editor } = renderWithSelection(false);
     editor.innerHTML = "<pre>Replace this</pre>";

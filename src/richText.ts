@@ -350,6 +350,15 @@ const CITATION_STYLE = "margin: 0px 0px 0px 0.8ex; border-left: 1px solid rgb(20
 /** Inline style for a code block (`<pre>`) in compose HTML; see sanitizeComposeHtml. */
 const CODE_BLOCK_STYLE = "margin: 8px 0px; padding: 8px 12px; border: 1px solid rgb(204, 204, 204); border-radius: 4px; font-family: monospace; white-space: pre-wrap;";
 
+/** Inline style for a table (`<table>`) in compose HTML; see sanitizeComposeHtml. */
+const TABLE_STYLE = "border-collapse: collapse; margin: 8px 0px;";
+
+/** Inline style for a table cell (`<th>`/`<td>`) in compose HTML; see sanitizeComposeHtml. */
+const CELL_STYLE = "border: 1px solid rgb(204, 204, 204); padding: 4px 8px; vertical-align: top;";
+
+/** Table elements whose own styles sanitizeComposeHtml replaces with the fixed styles above. */
+const TABLE_ELEMENT_TAGS = new Set(["TABLE", "THEAD", "TBODY", "TR", "TH", "TD"]);
+
 function appendCitation(parent: Element, lines: string[]) {
   const quote = document.createElement("blockquote");
   quote.setAttribute("type", "cite");
@@ -441,9 +450,12 @@ export function splitReplyQuote(html: string): { authoredHtml: string; quotedHtm
  * editor is serialized from a detached clone, where engines fall back to
  * `textContent` and drop the line breaks that blocks and (in Chromium) `<br>`
  * render. Blocks and `<br>` break lines the way the editor shows them, and
- * each blockquote level prefixes its lines with "> ".
+ * each blockquote level prefixes its lines with "> ". A table becomes
+ * Markdown pipe rows; callers whose tables are layout, not data (signature
+ * text), pass `markdownTables: false` to keep the flat cell text instead.
  */
-export function composeHtmlToText(root: Node): string {
+export function composeHtmlToText(root: Node, options: { markdownTables?: boolean } = {}): string {
+  const markdownTables = options.markdownTables ?? true;
   let text = "";
   let pendingBreak = false;
   const emit = (value: string) => {
@@ -462,8 +474,23 @@ export function composeHtmlToText(root: Node): string {
       emit("\n");
       return;
     }
+    if (node.tagName === "TABLE" && markdownTables) {
+      const lines: string[] = [];
+      const rows = Array.from(node.querySelectorAll("tr")).filter((row) => row.closest("table") === node);
+      rows.forEach((row, rowIndex) => {
+        const cells = Array.from(row.querySelectorAll("th, td")).filter((cell) => cell.closest("tr") === row);
+        lines.push(`| ${cells.map((cell) => composeHtmlToText(cell, options).replace(/\n+/g, " ").replace(/\|/g, "\\|")).join(" | ")} |`);
+        if (rowIndex === 0 && cells.length && cells.every((cell) => cell.tagName === "TH")) {
+          lines.push(`| ${cells.map(() => "---").join(" | ")} |`);
+        }
+      });
+      pendingBreak = true;
+      if (lines.length) emit(lines.join("\n"));
+      pendingBreak = true;
+      return;
+    }
     if (node.tagName === "BLOCKQUOTE") {
-      const inner = composeHtmlToText(node).replace(/\n+$/, "");
+      const inner = composeHtmlToText(node, options).replace(/\n+$/, "");
       pendingBreak = true;
       emit(inner.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n"));
       pendingBreak = true;
@@ -523,7 +550,6 @@ const composeMarkdown = new Marked({
     del({ tokens }) { return `<strike>${this.parser.parseInline(tokens)}</strike>`; },
     html({ raw }) { return plainTextToHtml(raw); },
     image({ raw }) { return plainTextToHtml(raw); },
-    table({ raw }) { return `<p>${plainTextToHtml(raw.trimEnd())}</p>\n`; },
     hr({ raw }) { return `<p>${plainTextToHtml(raw.trimEnd())}</p>\n`; },
     checkbox({ checked }) { return checked ? "[x] " : "[ ] "; },
   },
@@ -538,6 +564,7 @@ export function pastedMarkdownToComposeHtml(text: string): string | null {
     // A lone dash item, indented text, email quotes, and automatic links are
     // common in plain-text clipboard content.
     detected ||= markdownFormatting.has(token.type)
+      || token.type === "table"
       || (token.type === "list" && token.items.length > 1)
       || (token.type === "code" && token.codeBlockStyle !== "indented")
       || (token.type === "link" && !token.autolink);
@@ -549,11 +576,22 @@ export function pastedMarkdownToComposeHtml(text: string): string | null {
   }
 
   const fragment = document.createElement("template");
-  fragment.innerHTML = sanitizeComposeHtml(composeMarkdown.parser(tokens));
+  fragment.innerHTML = composeMarkdown.parser(tokens);
+  // Marked writes column alignment as an `align` attribute, which the compose
+  // sanitizer does not allow. Carried as `text-align` instead, the sanitizer
+  // keeps exactly that one declaration on cells (see sanitizeComposeHtml).
+  fragment.content.querySelectorAll("th[align], td[align]").forEach((cell) => {
+    const align = cell.getAttribute("align")?.trim().toLowerCase();
+    cell.removeAttribute("align");
+    if (align === "left" || align === "center" || align === "right") {
+      (cell as HTMLElement).style.textAlign = align;
+    }
+  });
+  fragment.innerHTML = sanitizeComposeHtml(fragment.innerHTML);
   // Marked pretty-prints blocks with newlines. Compose uses pre-wrap, so
   // those become extra lines on top of the spacing from the blocks themselves.
   // Remove the separators while retaining inline breaks and preformatted text.
-  for (const parent of [fragment.content, ...fragment.content.querySelectorAll("blockquote, ol, ul, li")]) {
+  for (const parent of [fragment.content, ...fragment.content.querySelectorAll("blockquote, ol, ul, li, table, thead, tbody, tr")]) {
     for (const child of Array.from(parent.childNodes)) {
       if (child instanceof Text && child.data.includes("\n") && !child.data.trim()) child.remove();
     }
@@ -563,7 +601,7 @@ export function pastedMarkdownToComposeHtml(text: string): string | null {
 
 export function sanitizeComposeHtml(html: string): string {
   const clean = DOMPurify.sanitize(html, {
-    ALLOWED_TAGS: ["a", "b", "blockquote", "br", "div", "em", "font", "i", "img", "li", "ol", "p", "pre", "span", "strike", "strong", "u", "ul"],
+    ALLOWED_TAGS: ["a", "b", "blockquote", "br", "div", "em", "font", "i", "img", "li", "ol", "p", "pre", "span", "strike", "strong", "table", "tbody", "td", "th", "thead", "tr", "u", "ul"],
     ALLOWED_ATTR: ["alt", "color", "face", "href", "src", "start", "style", "type", "width"],
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
@@ -590,7 +628,20 @@ export function sanitizeComposeHtml(html: string): string {
     while (font.firstChild) span.append(font.firstChild);
     font.replaceWith(span);
   });
+  const cellTextAlign = new Map<Element, string>();
   container.querySelectorAll<HTMLElement>("[style]").forEach((element) => {
+    if (TABLE_ELEMENT_TAGS.has(element.tagName)) {
+      // Table elements get fixed styles below. Of their incoming styles only
+      // a cell's text alignment survives, and only exactly left, center or
+      // right; every other declaration on a table element is dropped.
+      const align = element.style.textAlign.trim().toLowerCase();
+      if ((element.tagName === "TH" || element.tagName === "TD")
+        && (align === "left" || align === "center" || align === "right")) {
+        cellTextAlign.set(element, align);
+      }
+      element.removeAttribute("style");
+      return;
+    }
     const margin = element.style.marginLeft;
     const family = element.style.fontFamily;
     element.removeAttribute("style");
@@ -615,6 +666,21 @@ export function sanitizeComposeHtml(html: string): string {
   // A code block gets ThreeStrands' fixed style so recipients see monospace,
   // kept spacing, and a frame, without colors that fight their theme.
   container.querySelectorAll<HTMLElement>("pre").forEach((pre) => pre.setAttribute("style", CODE_BLOCK_STYLE));
+  // Tables get fixed frame and cell styles, like code blocks above, so
+  // recipients see a grid that does not fight their theme. A cell keeps a
+  // validated text alignment after the fixed cell style. Table elements
+  // carry no other attributes: the global allowlist's width, href and src
+  // are for other elements (images, links), not table structure.
+  container.querySelectorAll("table, thead, tbody, tr, th, td").forEach((element) => {
+    Array.from(element.attributes).forEach((attr) => {
+      if (attr.name !== "style") element.removeAttribute(attr.name);
+    });
+  });
+  container.querySelectorAll<HTMLElement>("table").forEach((table) => table.setAttribute("style", TABLE_STYLE));
+  container.querySelectorAll<HTMLElement>("th, td").forEach((cell) => {
+    const align = cellTextAlign.get(cell);
+    cell.setAttribute("style", align ? `${CELL_STYLE} text-align: ${align};` : CELL_STYLE);
+  });
   container.querySelectorAll<HTMLAnchorElement>("a").forEach((link) => {
     if (!/^(https?:\/\/|mailto:|tel:)/i.test(link.getAttribute("href") ?? "")) {
       link.removeAttribute("href");

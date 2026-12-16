@@ -65,6 +65,42 @@ describe("Markdown clipboard formatting", () => {
     expect(root.innerHTML).not.toMatch(/>\n[ \t]*</);
   });
 
+  it("converts a pasted table to a styled HTML table with alignment and inline formatting", () => {
+    const html = pastedMarkdownToComposeHtml([
+      "| # | Epic | Hours |",
+      "| :--- | :---: | ---: |",
+      "| **1** | `get-quote` | 6–12 |",
+      "| 2 | [Notes](https://example.com/notes) | 3 |",
+    ].join("\n"))!;
+    const root = document.createElement("div");
+    root.innerHTML = html;
+    const table = root.querySelector<HTMLElement>("table")!;
+    const headerCells = root.querySelectorAll<HTMLElement>("thead th");
+    const bodyCells = root.querySelectorAll<HTMLElement>("tbody td");
+    expect(table).not.toBeNull();
+    expect(headerCells).toHaveLength(3);
+    expect(root.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(headerCells[0]).toHaveTextContent("#");
+    expect(headerCells[0].style.textAlign).toBe("left");
+    expect(headerCells[1].style.textAlign).toBe("center");
+    expect(headerCells[2].style.textAlign).toBe("right");
+    expect(bodyCells[0].querySelector("strong")).toHaveTextContent("1");
+    expect(bodyCells[1].querySelector("span")).toHaveTextContent("get-quote");
+    expect(bodyCells[2]).toHaveTextContent("6–12");
+    expect(bodyCells[4].querySelector("a")).toHaveAttribute("href", "https://example.com/notes");
+    expect(table.style.borderCollapse).toBe("collapse");
+    expect(bodyCells[0].style.verticalAlign).toBe("top");
+    expect(bodyCells[0].style.paddingTop).toBe("4px");
+    const stray: string[] = [];
+    root.querySelectorAll("table, thead, tbody, tr").forEach((parent) => {
+      parent.childNodes.forEach((child) => {
+        if (child instanceof Text && child.data.includes("\n") && !child.data.trim()) stray.push(child.data);
+      });
+    });
+    expect(stray).toEqual([]);
+    expect(html).not.toMatch(/>\n[ \t]*</);
+  });
+
   it("keeps clipboard HTML and images inert and strips unsafe link destinations", () => {
     const root = document.createElement("div");
     root.innerHTML = pastedMarkdownToComposeHtml(
@@ -422,6 +458,40 @@ it("converts plain drafts and sanitizes rich compose HTML", () => {
     .toBe("<b>Hi</b><a>bad</a>");
 });
 
+it("keeps tables in compose HTML with fixed styles and strips unsafe attributes and styles", () => {
+  const html = sanitizeComposeHtml(
+    '<table border="1" width="999" style="background:url(https://tracker.invalid);position:fixed" onclick="alert(1)">'
+    + '<thead><tr>'
+    + '<th colspan="2" rowspan="2" align="center" style="text-align: center; background:url(https://tracker.invalid)">Item<script>alert(1)</script></th>'
+    + '<th style="text-align: justify; background:url(https://tracker.invalid)">Owner</th>'
+    + "</tr></thead>"
+    + '<tbody><tr><td bgcolor="#ffffff" width="50%" href="https://tracker.invalid" style="text-align: right; position:absolute">Clubs</td><td style="color:red">Sam</td></tr></tbody>'
+    + "</table>",
+  );
+  const container = document.createElement("div");
+  container.innerHTML = html;
+  const table = container.querySelector<HTMLElement>("table")!;
+  const [item, owner] = Array.from(container.querySelectorAll<HTMLElement>("th"));
+  const [clubs, sam] = Array.from(container.querySelectorAll<HTMLElement>("td"));
+
+  expect(table).not.toBeNull();
+  expect(item).toHaveTextContent("Item");
+  expect(container.querySelector("script")).toBeNull();
+  expect(html).not.toMatch(/colspan|rowspan|border=|bgcolor|onclick|tracker|url\(|position|background|alert/);
+  expect(item.hasAttribute("align")).toBe(false);
+  expect(table.hasAttribute("width")).toBe(false);
+  expect(clubs.hasAttribute("width")).toBe(false);
+  expect(clubs.hasAttribute("href")).toBe(false);
+  expect(item.style.textAlign).toBe("center");
+  expect(owner.style.textAlign).toBe("");
+  expect(clubs.style.textAlign).toBe("right");
+  expect(sam.style.textAlign).toBe("");
+  expect(sam.style.color).toBe("");
+  expect(table.style.borderCollapse).toBe("collapse");
+  expect(item.style.verticalAlign).toBe("top");
+  expect(sanitizeComposeHtml(html)).toBe(html);
+});
+
 describe("fixed-width selection", () => {
   const fixedWidth = formattingShortcuts.find(({ id }) => id === "format.fixedWidth")!;
 
@@ -607,6 +677,22 @@ describe("reply citations", () => {
     const editor = document.createElement("div");
     editor.innerHTML = "Hi<div>there</div><div><br></div><div>a&nbsp;b</div><blockquote>q1<br>q2<blockquote><div>deep</div></blockquote></blockquote><div>after</div>";
     expect(composeHtmlToText(editor)).toBe("Hi\nthere\n\na b\n> q1\n> q2\n> > deep\nafter");
+  });
+
+  it("serializes a table with a header row as Markdown pipe rows, as a block", () => {
+    const editor = document.createElement("div");
+    editor.innerHTML = "Before<table><thead><tr><th>#</th><th>Epic</th><th>Hours</th></tr></thead><tbody><tr><td>1</td><td>Alpha</td><td>6–12</td></tr></tbody></table>After";
+    expect(composeHtmlToText(editor)).toBe("Before\n| # | Epic | Hours |\n| --- | --- | --- |\n| 1 | Alpha | 6–12 |\nAfter");
+  });
+
+  it("serializes a table without an all-header first row, escaping pipes and collapsing cell line breaks", () => {
+    const editor = document.createElement("div");
+    editor.innerHTML = "<table><tbody><tr><td>a|b</td><td>one<br>two</td></tr><tr><td><strong>bold</strong> cell</td><td></td></tr></tbody></table>";
+    expect(composeHtmlToText(editor)).toBe("| a\\|b | one two |\n| bold cell |  |");
+
+    const mixed = document.createElement("div");
+    mixed.innerHTML = "<table><tbody><tr><th>Item</th><td>Clubs</td></tr></tbody></table>";
+    expect(composeHtmlToText(mixed)).toBe("| Item | Clubs |");
   });
 
   it("produces a reply the reader folds at its attribution", () => {

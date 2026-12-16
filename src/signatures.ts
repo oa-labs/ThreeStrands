@@ -170,7 +170,9 @@ export function readSignatureHtml(source: string, allowCid = false): { html: str
   });
   clone.querySelectorAll("td,th").forEach((cell) => cell.append(document.createTextNode(" ")));
   clone.querySelectorAll("tr").forEach((row) => row.append(document.createElement("br")));
-  return { html, text: composeHtmlToText(clone).trim() };
+  // Signature tables are layout (logos beside names), not data tables, so
+  // their text stays the flat cell text prepared above, not pipe rows.
+  return { html, text: composeHtmlToText(clone, { markdownTables: false }).trim() };
 }
 
 export function validateSignature(signature: Signature): void {
