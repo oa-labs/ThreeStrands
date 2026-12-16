@@ -289,6 +289,7 @@ export function EditCalendarEventDialog({
   const allDayHintId = useId();
   const scopeName = useId();
   const guestsId = useId();
+  const availabilityId = useId();
   const [scope, setScope] = useState<EventChangeScope>("instance");
   const zones = useMemo(() => timeZoneChoices(timeZone), [timeZone]);
   // A short guest list is shown in full; only a long one starts collapsed
@@ -497,15 +498,19 @@ export function EditCalendarEventDialog({
                 </div>
               </EventFieldRow>
               {!allDay ? <div className="calendar-event-finding-time">
-                <button type="button" className="btn-link" aria-expanded={findingTime} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}>{findingTime ? "Hide Availability" : "Find a Time"}</button>
-                {findingTime && !allDay && event.calendarId ? <MeetingAvailabilityPicker
-                  eventId={event.id} accountId={event.accountId} calendarId={event.calendarId} attendees={invitees}
-                  originalStart={event.start} originalEnd={event.end} start={range.startTime} end={range.endTime}
-                  disabled={saving} onSelect={selectTime}
-                /> : null}
+                <button type="button" className="btn-link" aria-expanded={findingTime} aria-controls={availabilityId} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}>{findingTime ? "Hide Availability" : "Find a Time"}</button>
               </div> : null}
             </div>
           </div>
+          {/* The picker's day lanes need the modal's full width, so it opens
+            * below both columns rather than inside the guest column. */}
+          {findingTime && !allDay && event.calendarId ? <div id={availabilityId} className="calendar-event-availability">
+            <MeetingAvailabilityPicker
+              eventId={event.id} accountId={event.accountId} calendarId={event.calendarId} attendees={invitees}
+              originalStart={event.start} originalEnd={event.end} start={range.startTime} end={range.endTime}
+              disabled={saving} onSelect={selectTime}
+            />
+          </div> : null}
           {error ? <p className="form-error" role="alert">{error}</p> : null}
           <div className="modal-form-actions calendar-event-save-actions">
             {invitees.length ? <p className="modal-form-context">Guests are notified of changes.</p> : null}

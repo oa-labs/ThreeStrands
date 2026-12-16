@@ -305,7 +305,7 @@ describe("EditCalendarEventDialog", () => {
     expectEventDateTime(screen, "Ends", "2026-10-07T00:30");
   });
 
-  it("puts Find a time in the side column under the guest field, not in the date row, and still toggles the picker", async () => {
+  it("puts Find a time in the side column under the guest field and opens the picker below both columns", async () => {
     vi.spyOn(mailClient, "meetingAvailability").mockResolvedValue({
       own: { email: event.accountId, checked: true, busy: [] }, guests: [], candidates: [],
     });
@@ -329,7 +329,10 @@ describe("EditCalendarEventDialog", () => {
     fireEvent.click(find);
     const hide = screen.getByRole("button", { name: "Hide Availability" });
     expect(hide).toHaveAttribute("aria-expanded", "true");
-    expect(hide.nextElementSibling).toHaveClass("meeting-availability");
+    // The open picker spans the modal below both columns, not the narrow guest column.
+    const picker = document.getElementById(hide.getAttribute("aria-controls") ?? "");
+    expect(picker?.querySelector(".meeting-availability")).not.toBeNull();
+    expect(picker?.closest(".calendar-event-columns")).toBeNull();
     expect(await screen.findByRole("complementary", { name: "Suggested times" })).toBeVisible();
 
     fireEvent.click(hide);
