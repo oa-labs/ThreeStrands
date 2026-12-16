@@ -9,7 +9,7 @@ import { clearAiApiKey, setAiApiKey } from "./aiSettings";
 import { expectPrimaryActionLast, expectSharedButtons } from "./test/sharedButtons";
 import { contactProfile } from "./test/contactProfile";
 
-vi.mock("./data/client",()=>({mailClient:{rankContactGroupCandidates:vi.fn().mockResolvedValue([]),listContactProfiles:vi.fn(),getContactProfile:vi.fn(),saveContactProfile:vi.fn(),deleteContactProfile:vi.fn(),contactTimeline:vi.fn(),contactGroupTimeline:vi.fn(),enrichContact:vi.fn(),listKeepInTouch:vi.fn(),setKeepInTouch:vi.fn(),snoozeKeepInTouch:vi.fn(),markContacted:vi.fn(),contactFiles:vi.fn(),fileStars:vi.fn().mockResolvedValue([]),setFileStar:vi.fn().mockResolvedValue(undefined),openAttachment:vi.fn(),resolveContactIds:vi.fn(),listContactGroups:vi.fn(),createContactGroup:vi.fn(),renameContactGroup:vi.fn(),addContactGroupMembers:vi.fn(),removeContactGroupMembers:vi.fn(),deleteContactGroup:vi.fn(),mergeContacts:vi.fn(),noteBacklinks:vi.fn()}}));
+vi.mock("./data/client",()=>({mailClient:{rankContactGroupCandidates:vi.fn().mockResolvedValue([]),searchEventLocations:vi.fn().mockResolvedValue([]),listContactProfiles:vi.fn(),getContactProfile:vi.fn(),saveContactProfile:vi.fn(),deleteContactProfile:vi.fn(),contactTimeline:vi.fn(),contactGroupTimeline:vi.fn(),enrichContact:vi.fn(),listKeepInTouch:vi.fn(),setKeepInTouch:vi.fn(),snoozeKeepInTouch:vi.fn(),markContacted:vi.fn(),contactFiles:vi.fn(),fileStars:vi.fn().mockResolvedValue([]),setFileStar:vi.fn().mockResolvedValue(undefined),openAttachment:vi.fn(),resolveContactIds:vi.fn(),listContactGroups:vi.fn(),createContactGroup:vi.fn(),renameContactGroup:vi.fn(),addContactGroupMembers:vi.fn(),removeContactGroupMembers:vi.fn(),deleteContactGroup:vi.fn(),mergeContacts:vi.fn(),noteBacklinks:vi.fn()}}));
 
 const jane:ContactProfile=contactProfile({id:"contact:jane@example.com",displayName:"Jane Doe",role:"Founder",addresses:["jane@example.com"],sentCount:3,receivedCount:2,lastInteractedAt:"2026-09-20T00:00:00Z"});
 const favoriteContact:ContactProfile={...jane,id:"contact:favorite@example.com",displayName:"Favorite Person",favorite:true,addresses:["favorite@example.com"],lastInteractedAt:"2026-09-10T00:00:00Z"};
@@ -986,6 +986,28 @@ describe("ContactsWorkspace",()=>{
     await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({id:derived.id,company:"Acme",location:"Boston"})));
     await waitFor(()=>expect(screen.getByRole("heading",{name:"Jane Doe"})).toBeInTheDocument());
     await waitFor(()=>expect(screen.getByRole("button",{name:/Jane Doe/})).toHaveAttribute("aria-pressed","true"));
+  });
+
+  it("offers places from the calendar in Location, choosing one with Enter and closing the list on Escape without leaving the editor",async()=>{
+    vi.mocked(mailClient.listContactProfiles).mockResolvedValue([jane]);
+    vi.mocked(mailClient.getContactProfile).mockResolvedValue(jane);
+    vi.mocked(mailClient.searchEventLocations).mockResolvedValue(["6480 Hamilton Ave, Pittsburgh, PA","6480 Steubenville Pike, Pittsburgh, PA"]);
+    render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    const location=field("Location");
+    expect(location).toHaveRole("combobox");
+    fireEvent.change(location,{target:{value:"6480"}});
+    const places=await screen.findByRole("listbox",{name:"Places from your calendar"});
+    expect(mailClient.searchEventLocations).toHaveBeenCalledWith("6480");
+    fireEvent.keyDown(location,{key:"Escape"});
+    expect(places).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox",{name:"Name"})).toBeInTheDocument();
+    fireEvent.change(location,{target:{value:"6480 "}});
+    await screen.findByRole("listbox",{name:"Places from your calendar"});
+    fireEvent.keyDown(location,{key:"ArrowDown"});
+    fireEvent.keyDown(location,{key:"Enter"});
+    expect(location).toHaveValue("6480 Steubenville Pike, Pittsburgh, PA");
+    expect(mailClient.saveContactProfile).not.toHaveBeenCalled();
   });
 
   it("keeps an edited contact open when a suggestion removes them from the search results",async()=>{

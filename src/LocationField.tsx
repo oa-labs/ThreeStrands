@@ -5,15 +5,18 @@ import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
 import { useLocationSuggestions } from "./useLocationSuggestions";
 
 /**
- * The Location field of the event dialogs. As the user types, it offers places
- * written on their other events; whatever they type is still saved as-is.
- * Suggestions appear only after the user edits the field, never for a
- * location the dialog opened with.
+ * A Location field, in the event dialogs and the contact editor. As the user
+ * types, it offers places written on their calendar events; whatever they type
+ * is still saved as-is. Suggestions appear only after the user edits the
+ * field, never for the location it opened with.
  */
-export function EventLocationField({ value, disabled, onChange }: {
+export function LocationField({ value, disabled, onChange, visibleLabel = false, placeholder = "Add location" }: {
   value: string;
   disabled?: boolean;
   onChange(value: string): void;
+  /** Show "Location" above the field, as the contact editor's fields do, instead of only naming it for assistive tech. */
+  visibleLabel?: boolean;
+  placeholder?: string;
 }) {
   const listId = useId();
   const [edited, setEdited] = useState(false);
@@ -54,7 +57,7 @@ export function EventLocationField({ value, disabled, onChange }: {
 
   return (
     <div className="event-location-field">
-      <label><span className="sr-only">Location</span><input
+      <label>{visibleLabel ? "Location" : <span className="sr-only">Location</span>}<input
         role="combobox"
         aria-autocomplete="list"
         aria-expanded={open}
@@ -64,7 +67,7 @@ export function EventLocationField({ value, disabled, onChange }: {
         value={value}
         disabled={disabled}
         maxLength={4096}
-        placeholder="Add location"
+        placeholder={placeholder || undefined}
         onChange={(event) => change(event.target.value)}
         onKeyDown={onKeyDown}
         onBlur={() => setDismissed(true)}

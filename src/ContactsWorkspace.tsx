@@ -31,6 +31,7 @@ import type { ContactsView } from "./contactsView";
 import { ICON_SIZE } from "./iconSizes";
 import { NoteBacklinkSection, useNoteBacklinks } from "./NoteEntityContext";
 import { contactNoteReferences } from "./noteEntities";
+import { LocationField } from "./LocationField";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
 import { formatShortcut } from "./shortcutLabels";
 
@@ -361,7 +362,7 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
           <div className="contact-editor-grid"><ContactAddressField addresses={draft.addresses} disabled={busy} onChange={addresses=>setField("addresses",addresses)}/>
             {showField("phone")?<label data-contact-field="phone">Phone<input type="tel" autoComplete="tel" placeholder="+1 (555) 123-4567" maxLength={64} value={draft.phone??""} onChange={event=>setField("phone",event.target.value)}/></label>:null}
             {showField("company")?<label data-contact-field="company">Company<input value={draft.company??""} onChange={event=>setField("company",event.target.value)}/></label>:null}
-            {showField("location")?<label data-contact-field="location">Location<input value={draft.location??""} onChange={event=>setField("location",event.target.value)}/></label>:null}
+            {showField("location")?<div data-contact-field="location" className="contact-field-slot"><LocationField visibleLabel placeholder="" value={draft.location??""} onChange={location=>setField("location",location)}/></div>:null}
             {showField("birthday")?<label data-contact-field="birthday">Birthday<input value={draft.birthday??""} placeholder="MM-DD or YYYY-MM-DD" inputMode="numeric" maxLength={10} onChange={event=>setField("birthday",event.target.value)}/></label>:null}
             {showField("links")?<div data-contact-field="links" className="contact-field-slot"><ContactLinksField links={draft.links} disabled={busy} onChange={links=>setField("links",links)}/></div>:null}
             {showField("bio")?<label data-contact-field="bio" className="wide">About<GrowingTextarea value={draft.bio??""} onChange={event=>setField("bio",event.target.value)}/></label>:null}
