@@ -5040,6 +5040,9 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .calendar-event-details, .calendar-event-side { display: grid; gap: var(--space-4); min-width: 0; align-content: start; }
 .calendar-event-field-row { display: grid; grid-template-columns: var(--space-5) minmax(0, 1fr); gap: var(--space-2-5); align-items: start; min-width: 0; }
 .calendar-event-field-icon { margin-top: var(--space-1-5); color: var(--muted); }
+.calendar-event-conference { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.calendar-event-conference-text { display: grid; min-width: 0; }
+.calendar-event-conference-host { overflow: hidden; color: var(--muted); font-size: var(--text-meta); text-overflow: ellipsis; white-space: nowrap; }
 .calendar-event-finding-time { display: grid; gap: var(--space-3); min-width: 0; }
 .calendar-event-availability { min-width: 0; }
 /* Help text sits --space-1 from its control (the group gap less --space-2). */

@@ -3,6 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CreateCalendarEventDialog, EditCalendarEventDialog } from "./CreateCalendarEventDialog";
 import { mailClient } from "./data/client";
+import { openUrl } from "@tauri-apps/plugin-opener";
+
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 import type { CalendarAccount, CalendarOption, ContactSuggestion, ScheduleEvent } from "./domain";
 
 const accounts: CalendarAccount[] = [{ email: "you@example.com", connectedAt: "2026-09-01T00:00:00Z", status: "connected" }];
@@ -45,6 +48,33 @@ describe("EditCalendarEventDialog", () => {
       render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
       expect(read).not.toHaveBeenCalled();
       expect(screen.queryByText(/^Repeats/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("video call link", () => {
+    it("offers Join and Copy for an existing https link", async () => {
+      const writeText = vi.fn(() => Promise.resolve());
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+      const link = "https://meet.google.com/dgd-zscb-ujs";
+      render(<EditCalendarEventDialog event={{ ...event, conferenceUrl: link }} onClose={vi.fn()} onSaved={vi.fn()} />);
+      const join = screen.getByRole("link", { name: "Join video call" });
+      expect(join.closest(".calendar-event-details")).not.toBeNull();
+      expect(screen.getByText("meet.google.com/dgd-zscb-ujs")).toBeInTheDocument();
+      fireEvent.click(join);
+      expect(openUrl).toHaveBeenCalledWith(link);
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy Video Link" }));
+      expect(writeText).toHaveBeenCalledWith(link);
+      expect(await screen.findByRole("button", { name: "Copied Video Link" })).toBeInTheDocument();
+    });
+
+    it("offers nothing without a link or for one that is not https", () => {
+      for (const conferenceUrl of [undefined, null, "", "http://meet.example.com/abc", "javascript:alert(1)", "not a url"]) {
+        render(<EditCalendarEventDialog event={{ ...event, conferenceUrl }} onClose={vi.fn()} onSaved={vi.fn()} />);
+        expect(screen.queryByRole("link", { name: "Join video call" }), String(conferenceUrl)).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Copy Video Link" })).not.toBeInTheDocument();
+        cleanup();
+      }
     });
   });
 
