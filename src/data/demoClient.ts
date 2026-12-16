@@ -2150,6 +2150,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const holds = demoActiveHolds().filter((hold) => hold.threadId !== request.threadId);
       const status = total > 0 ? (request.coworkers?.emails.length ? "partiallyChecked" : "verified") : "unverified";
       const coverage = { checkedCalendarCount: total, totalCalendarCount: total + (request.coworkers?.emails.length ?? 0), uncheckedCalendars: request.coworkers?.emails ?? [], errors: [] };
+      // Named days limit the search; excluded times block without padding.
+      const onlyDays = request.dates?.length ? new Set(request.dates) : null;
+      const excluded = (request.excludedTimes ?? []).map((time): [number, number] => [Date.parse(time.start), Date.parse(time.end)]);
       if (request.flexibleWindows) {
         const { timeZone, workingWindows, defaultDurationMinutes, driveTimeBufferMinutes } = request.preferences;
         const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
@@ -2157,6 +2160,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         const blocked = [
           ...busy.map(([start, end]) => [start - padding, end + padding]),
           ...holds.map((hold) => [Date.parse(hold.start), Date.parse(hold.end)]),
+          ...excluded,
         ].sort(([left], [right]) => left - right);
         const instant = (day: string, time: string) => {
           try { return previewScheduleChoices(`${day}T${time}`, timeZone)[0]?.scheduledAt; }
@@ -2168,6 +2172,10 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         for (let day = first; day <= last; day += 86_400_000) {
           const date = new Date(day);
           const dayKey = date.toISOString().slice(0, 10);
+          if (onlyDays && !onlyDays.has(dayKey)) {
+            byDay.push([]);
+            continue;
+          }
           const hours = workingWindows.filter((window) => window.weekday === date.getUTCDay())
             .sort((left, right) => left.start.localeCompare(right.start));
           const merged: { start: string; end: string }[] = [];
@@ -2204,7 +2212,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         }
         return { ...coverage, candidates: candidates.slice(0, 20).sort((left, right) => left.start.localeCompare(right.start)) };
       }
+      const dayInZone = new Intl.DateTimeFormat("sv-SE", { timeZone: request.preferences.timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
       for (let cursor = new Date(start); cursor < end && candidates.length < 20; cursor.setMinutes(cursor.getMinutes() + request.preferences.slotIncrementMinutes)) {
+        if (onlyDays && !onlyDays.has(dayInZone.format(cursor))) continue;
         const weekday = cursor.getDay();
         const minutes = cursor.getHours() * 60 + cursor.getMinutes();
         const clock = (value: string) => {
@@ -2216,6 +2226,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         if (!fits || cursor.getTime() <= now || cursor.getTime() < earliest) continue;
         const slotEnd = new Date(cursor.getTime() + request.preferences.defaultDurationMinutes * 60_000);
         if (busy.some(([busyStart, busyEnd]) => busyStart < slotEnd.getTime() && busyEnd > cursor.getTime())) continue;
+        if (excluded.some(([excludedStart, excludedEnd]) => excludedStart < slotEnd.getTime() && excludedEnd > cursor.getTime())) continue;
         const day = cursor.toDateString();
         if ((perDay.get(day) ?? 0) >= (request.maxPerDay ?? 20)) continue;
         // A per-day search never offers two times that overlap, as the native search does.

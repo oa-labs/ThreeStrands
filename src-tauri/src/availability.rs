@@ -31,6 +31,52 @@ pub(crate) const MAX_AVAILABILITY_PROFILE_NAME_CHARS: usize = 40;
 pub(crate) const MAX_AVAILABILITY_PROFILE_ID_CHARS: usize = 64;
 /// Matches `MAX_AVAILABILITY_ACCOUNT_DEFAULTS` in src/settings.ts.
 pub(crate) const MAX_AVAILABILITY_ACCOUNT_DEFAULTS: usize = 200;
+/// Most named days one availability search may limit itself to.
+pub(crate) const MAX_AVAILABILITY_SEARCH_DATES: usize = 31;
+/// Most excluded times one availability search may avoid.
+pub(crate) const MAX_AVAILABILITY_EXCLUDED_TIMES: usize = 50;
+
+/// A local `YYYY-MM-DD` day, exactly as written; anything else is refused.
+pub(crate) fn parse_search_date(value: &str) -> Result<NaiveDate, String> {
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map_err(|_| format!("Availability dates must be YYYY-MM-DD days: {value}"))?;
+    if date.format("%Y-%m-%d").to_string() != value {
+        return Err(format!(
+            "Availability dates must be YYYY-MM-DD days: {value}"
+        ));
+    }
+    Ok(date)
+}
+
+/// The named days and excluded times a search request carries, checked where
+/// the request enters: counts, day formats, and excluded intervals that end
+/// after they start.
+pub(crate) fn validate_search_limits(
+    dates: &[String],
+    excluded_times: &[BusyInterval],
+) -> Result<(), String> {
+    if dates.len() > MAX_AVAILABILITY_SEARCH_DATES {
+        return Err(format!(
+            "Availability dates must name at most {MAX_AVAILABILITY_SEARCH_DATES} days"
+        ));
+    }
+    for date in dates {
+        parse_search_date(date)?;
+    }
+    if excluded_times.len() > MAX_AVAILABILITY_EXCLUDED_TIMES {
+        return Err(format!(
+            "Excluded times must number at most {MAX_AVAILABILITY_EXCLUDED_TIMES}"
+        ));
+    }
+    for interval in excluded_times {
+        let start = parse_range(&interval.start)?;
+        let end = parse_range(&interval.end)?;
+        if end <= start {
+            return Err("Excluded times must end after they start".to_string());
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn validate_drive_time_buffer(minutes: u32) -> Result<(), String> {
     if minutes > MAX_DRIVE_TIME_BUFFER_MINUTES {
@@ -198,6 +244,12 @@ pub struct CandidateSearch<'a> {
     /// for Show More: under `MAX_CANDIDATES`, every candidate starting before
     /// it is kept ahead of any later one.
     pub shown_end: Option<&'a str>,
+    /// Local `YYYY-MM-DD` days to search; a day not listed offers nothing.
+    /// Empty allows every day.
+    pub dates: &'a [String],
+    /// Times that do not work, avoided without drive time padding and
+    /// without counting as checked calendars.
+    pub excluded_times: &'a [BusyInterval],
 }
 
 /// Who has been offered a time that overlaps the slot, one entry per hold
@@ -263,6 +315,8 @@ fn find_candidates_at(
         flexible_windows,
         holds,
         shown_end,
+        dates,
+        excluded_times,
     } = *search;
     let shown_end = shown_end.map(parse_range).transpose()?;
     let padding = meeting_padding(in_person, preferences.drive_time_buffer_minutes);
@@ -278,6 +332,10 @@ fn find_candidates_at(
         return Err("Availability range must end after it starts".to_string());
     }
     let zone = validate_preferences(preferences)?;
+    let allowed_dates: Vec<NaiveDate> = dates
+        .iter()
+        .map(|date| parse_search_date(date))
+        .collect::<Result<_, _>>()?;
     let cutoff = now + Duration::minutes(i64::from(preferences.minimum_notice_minutes));
     let range_start = range_start.max(cutoff);
     if range_start >= range_end {
@@ -305,6 +363,12 @@ fn find_candidates_at(
                 ))
             })
             .chain(holds.iter().map(|hold| (hold.start, hold.end)))
+            // Excluded times block a window without drive time padding.
+            .chain(excluded_times.iter().filter_map(|interval| {
+                let start = parse_range(&interval.start).ok()?;
+                let end = parse_range(&interval.end).ok()?;
+                (end > start).then_some((start, end))
+            }))
             .collect();
         blocked.sort_unstable();
         blocked
@@ -327,6 +391,12 @@ fn find_candidates_at(
 
     // Without a per-day limit the earliest slots fill the cap, so stop early.
     while date <= last_date && (max_per_day.is_some() || total < MAX_CANDIDATES) {
+        // Named dates limit the searched days.
+        if !allowed_dates.is_empty() && !allowed_dates.contains(&date) {
+            by_day.push(Vec::new());
+            date += Duration::days(1);
+            continue;
+        }
         let weekday = date.weekday().num_days_from_sunday() as u8;
         let mut candidates = Vec::new();
         for (start, end) in merged_windows(preferences, weekday)? {
@@ -370,6 +440,8 @@ fn find_candidates_at(
                     && slot_end <= range_end
                     && slot_start > now
                     && !busy_overlaps(slot_start - padding, slot_end + padding, busy)
+                    // Excluded times block the slot itself, without padding.
+                    && !busy_overlaps(slot_start, slot_end, excluded_times)
                 {
                     candidates.push(candidate(slot_start, slot_end));
                 }
@@ -740,6 +812,156 @@ mod tests {
         assert!(!candidates
             .iter()
             .any(|candidate| candidate.start == "2099-09-21T13:30:00+00:00"));
+    }
+
+    fn utc_morning_preferences() -> AvailabilityPreferences {
+        let mut preferences = preferences();
+        preferences.time_zone = "UTC".into();
+        preferences.working_windows =
+            vec![window(1, "09:00", "12:00"), window(2, "09:00", "12:00")];
+        preferences.minimum_notice_minutes = 0;
+        preferences
+    }
+
+    #[test]
+    fn named_dates_offer_nothing_on_other_days() {
+        let prefs = utc_morning_preferences();
+        let tuesday_only = ["2099-09-22".to_string()];
+        let found = find_candidates_at(
+            "2099-09-21T00:00:00Z",
+            "2099-09-23T00:00:00Z",
+            &prefs,
+            &[],
+            1,
+            1,
+            &CandidateSearch {
+                dates: &tuesday_only,
+                ..CandidateSearch::default()
+            },
+            instant("2099-09-20T00:00:00Z"),
+        )
+        .unwrap();
+        assert!(!found.is_empty());
+        assert!(found
+            .iter()
+            .all(|candidate| candidate.start.starts_with("2099-09-22")));
+        let malformed = ["09/22/2099".to_string()];
+        assert!(find_candidates_at(
+            "2099-09-21T00:00:00Z",
+            "2099-09-23T00:00:00Z",
+            &prefs,
+            &[],
+            1,
+            1,
+            &CandidateSearch {
+                dates: &malformed,
+                ..CandidateSearch::default()
+            },
+            instant("2099-09-20T00:00:00Z"),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn search_limits_are_validated_at_the_request_boundary() {
+        let interval = |start: &str, end: &str| BusyInterval {
+            start: start.to_string(),
+            end: end.to_string(),
+        };
+        assert!(validate_search_limits(&[], &[]).is_ok());
+        assert!(validate_search_limits(
+            &["2099-09-22".to_string()],
+            &[interval("2099-09-22T10:00:00Z", "2099-09-22T11:00:00Z")]
+        )
+        .is_ok());
+        assert!(validate_search_limits(&["2099-9-22".to_string()], &[]).is_err());
+        assert!(validate_search_limits(
+            &vec!["2099-09-22".to_string(); MAX_AVAILABILITY_SEARCH_DATES + 1],
+            &[]
+        )
+        .is_err());
+        assert!(validate_search_limits(
+            &[],
+            &[interval("2099-09-22T11:00:00Z", "2099-09-22T11:00:00Z")]
+        )
+        .is_err());
+        assert!(validate_search_limits(&[], &[interval("soon", "2099-09-22T11:00:00Z")]).is_err());
+        assert!(validate_search_limits(
+            &[],
+            &vec![
+                interval("2099-09-22T10:00:00Z", "2099-09-22T11:00:00Z");
+                MAX_AVAILABILITY_EXCLUDED_TIMES + 1
+            ]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn excluded_times_block_slots_without_drive_time_padding() {
+        let mut prefs = utc_morning_preferences();
+        prefs.drive_time_buffer_minutes = 60;
+        let excluded = [BusyInterval {
+            start: "2099-09-21T10:00:00Z".into(),
+            end: "2099-09-21T11:00:00Z".into(),
+        }];
+        let search = |flexible_windows: bool| CandidateSearch {
+            in_person: true,
+            flexible_windows,
+            excluded_times: &excluded,
+            ..CandidateSearch::default()
+        };
+        let slots = find_candidates_at(
+            "2099-09-21T00:00:00Z",
+            "2099-09-22T00:00:00Z",
+            &prefs,
+            &[],
+            1,
+            1,
+            &search(false),
+            instant("2099-09-20T00:00:00Z"),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|candidate| candidate.start)
+        .collect::<Vec<_>>();
+        // 09:30–10:00 touches the exclusion but is kept: no padding is applied
+        // against excluded times, unlike busy intervals.
+        assert_eq!(
+            slots,
+            [
+                "2099-09-21T09:00:00+00:00",
+                "2099-09-21T09:30:00+00:00",
+                "2099-09-21T11:00:00+00:00",
+                "2099-09-21T11:30:00+00:00"
+            ]
+        );
+        let windows = find_candidates_at(
+            "2099-09-21T00:00:00Z",
+            "2099-09-22T00:00:00Z",
+            &prefs,
+            &[],
+            1,
+            1,
+            &search(true),
+            instant("2099-09-20T00:00:00Z"),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|candidate| (candidate.start, candidate.end))
+        .collect::<Vec<_>>();
+        assert_eq!(
+            windows,
+            [
+                (
+                    "2099-09-21T09:00:00+00:00".to_string(),
+                    "2099-09-21T10:00:00+00:00".to_string()
+                ),
+                (
+                    "2099-09-21T11:00:00+00:00".to_string(),
+                    "2099-09-21T12:00:00+00:00".to_string()
+                )
+            ]
+        );
     }
 
     #[test]

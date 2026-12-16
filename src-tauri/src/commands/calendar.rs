@@ -1551,6 +1551,26 @@ mod meeting_availability_tests {
     }
 
     #[test]
+    fn availability_requests_default_to_no_dates_or_excluded_times() {
+        let request = find_request();
+        assert!(request.dates.is_empty());
+        assert!(request.excluded_times.is_empty());
+        let request: FindAvailabilityRequest = serde_json::from_value(serde_json::json!({
+            "rangeStart": "2099-09-21T09:00:00Z", "rangeEnd": "2099-09-21T12:00:00Z",
+            "preferences": { "timeZone": "UTC", "workingWindows": [{"weekday":1,"start":"09:00","end":"12:00"}],
+                "defaultDurationMinutes":30,"slotIncrementMinutes":30 },
+            "dates": ["2099-09-21"],
+            "excludedTimes": [{"start": "2099-09-21T10:00:00Z", "end": "2099-09-21T11:00:00Z"}],
+        }))
+        .unwrap();
+        assert_eq!(request.dates, ["2099-09-21"]);
+        assert_eq!(request.excluded_times.len(), 1);
+        assert!(
+            availability::validate_search_limits(&request.dates, &request.excluded_times).is_ok()
+        );
+    }
+
+    #[test]
     fn coworker_requests_default_to_none_and_validate_before_querying() {
         let mut value = find_request();
         assert!(coworker_emails(&value).unwrap().is_empty());
@@ -1901,6 +1921,7 @@ pub(crate) async fn find_availability_with(
     request: FindAvailabilityRequest,
 ) -> AppResult<models::AvailabilityResult> {
     availability::validate_preferences(&request.preferences)?;
+    availability::validate_search_limits(&request.dates, &request.excluded_times)?;
     availability::buffered_range(
         &request.range_start,
         &request.range_end,
@@ -1952,6 +1973,8 @@ pub(crate) async fn find_availability_with(
             flexible_windows: request.flexible_windows,
             holds: &holds,
             shown_end: request.shown_range_end.as_deref(),
+            dates: &request.dates,
+            excluded_times: &request.excluded_times,
         },
     )?;
     Ok(models::AvailabilityResult {

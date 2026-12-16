@@ -934,6 +934,38 @@ describe("MeetingScheduler", () => {
       expect(screen.queryByRole("button", { name: "Show All Days" })).not.toBeInTheDocument();
     });
 
+    it("names the AI search's dates and excluded times, limits only the stated range, and can clear both", async () => {
+      pinClock();
+      const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
+      const dates = ["2026-10-01", "2026-10-02", "2026-10-05"];
+      const excludedTimes = [{ start: "2026-10-01T17:00:00Z", end: "2026-10-01T18:00:00Z" }];
+      renderScheduler({ ...week, rangeStated: true, dates, excludedTimes });
+      expect(await screen.findByText(/Only Thu, Oct 1 – Fri, Oct 2 and Mon, Oct 5/)).toBeInTheDocument();
+      expect(screen.getByText(/Excluding Thu, Oct 1 · 1:00 – 2:00 PM/)).toBeInTheDocument();
+      await waitFor(() => expect(find).toHaveBeenCalledWith(expect.objectContaining({ dates, excludedTimes })));
+
+      // Moving past the stated range drops the dates but never the exclusions.
+      fireEvent.click(screen.getByRole("button", { name: "Later" }));
+      await waitFor(() => expect(find).toHaveBeenCalledTimes(2));
+      expect(find.mock.lastCall![0]).toMatchObject({ excludedTimes });
+      expect(find.mock.lastCall![0].dates).toBeUndefined();
+      expect(screen.queryByText(/^Only /)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Earlier" }));
+      await waitFor(() => expect(find).toHaveBeenCalledTimes(3));
+      expect(find.mock.lastCall![0]).toMatchObject({ dates, excludedTimes });
+
+      fireEvent.click(screen.getByRole("button", { name: "Show All Days" }));
+      await waitFor(() => expect(find).toHaveBeenCalledTimes(4));
+      expect(find.mock.lastCall![0].dates).toBeUndefined();
+      expect(find.mock.lastCall![0]).toMatchObject({ excludedTimes });
+      expect(screen.queryByRole("button", { name: "Show All Days" })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Include These Times" }));
+      await waitFor(() => expect(find).toHaveBeenCalledTimes(5));
+      expect(find.mock.lastCall![0].excludedTimes).toBeUndefined();
+      expect(screen.queryByRole("button", { name: "Include These Times" })).not.toBeInTheDocument();
+    });
+
     it("keeps the meeting length beside the part of the day rather than in the range row", async () => {
       pinClock();
       vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });

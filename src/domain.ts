@@ -365,6 +365,10 @@ export type FindAvailabilityRequest = {
   inPerson?: boolean;
   /** The conversation the search is for; its own held times are not marked. */
   threadId?: string;
+  /** Local `YYYY-MM-DD` days to search; absent allows every day. */
+  dates?: string[];
+  /** Times that do not work, avoided without padding. */
+  excludedTimes?: BusyInterval[];
 };
 
 export type AvailabilityResult = {
@@ -1102,6 +1106,10 @@ export type TimeSearch = {
   dayEnd: string | null;
   /** One line telling the user what the search is based on. */
   reason: string;
+  /** Local `YYYY-MM-DD` days to search; absent allows every day. */
+  dates?: string[];
+  /** Times a participant said do not work. */
+  excludedTimes?: BusyInterval[];
 };
 
 export type FindTimesRequest = {

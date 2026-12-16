@@ -222,7 +222,7 @@ pub struct AvailabilityResult {
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BusyInterval {
     pub start: String,
@@ -401,6 +401,12 @@ pub struct FindAvailabilityRequest {
     /// marked as held.
     #[serde(default)]
     pub thread_id: Option<String>,
+    /// Local `YYYY-MM-DD` days to search; empty allows every day.
+    #[serde(default)]
+    pub dates: Vec<String>,
+    /// Times that do not work, avoided without drive time padding.
+    #[serde(default)]
+    pub excluded_times: Vec<BusyInterval>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

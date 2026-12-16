@@ -127,6 +127,8 @@ export function FindTimesCard({
           durationMinutes: current.durationMinutes,
           meetingType: basePlan?.meetingType ?? null,
           ...current.bounds,
+          ...(current.dates?.length ? { dates: current.dates } : {}),
+          ...(current.excludedTimes?.length ? { excludedTimes: current.excludedTimes } : {}),
           reason: shownReason ?? "The days shown.",
         },
       });

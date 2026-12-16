@@ -106,6 +106,29 @@ describe("scheduling sessions", () => {
     expect(readSchedulingSession(key)).toMatchObject({ revision: 3, source: { kind: "findTimes" }, readFrom: "read-2" });
   });
 
+  it("keeps the AI search's dates and excluded times until cleared, and reads older adjustments without them", () => {
+    const excludedTimes = [{ start: "2027-01-05T18:00:00Z", end: "2027-01-05T19:00:00Z" }];
+    const session = startSchedulingSession(key, seedFromTimeSearch({
+      rangeStart: "2027-01-04T05:00:00Z", rangeEnd: "2027-01-11T05:00:00Z", durationMinutes: null,
+      weekdays: [], dayStart: null, dayEnd: null, reason: "Early January.",
+      dates: ["2027-01-05", "2027-01-07"], excludedTimes,
+    }, null, now, 30));
+    expect(session.adjustments.dates).toEqual(["2027-01-05", "2027-01-07"]);
+    expect(session.adjustments.excludedTimes).toEqual(excludedTimes);
+    expect(session.adjustments.excludedTimes).not.toBe(excludedTimes);
+
+    adjustSchedulingSession(key, { dates: [], excludedTimes: [] });
+    expect(readSchedulingSession(key)?.adjustments).toMatchObject({ dates: [], excludedTimes: [] });
+
+    // A session written before these fields existed still adjusts.
+    const stored = readSchedulingSession(key)!;
+    delete stored.adjustments.dates;
+    delete stored.adjustments.excludedTimes;
+    adjustSchedulingSession(key, { shift: 1 });
+    expect(readSchedulingSession(key)?.adjustments.shift).toBe(1);
+    expect(readSchedulingSession(key)?.adjustments.dates).toBeUndefined();
+  });
+
   it("changes nothing for a session that hasn't started", () => {
     adjustSchedulingSession(key, { shift: 1 });
     selectInSchedulingSession(key, { selected: [], previewing: null, visibleCount: 3 });

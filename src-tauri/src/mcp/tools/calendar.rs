@@ -1158,6 +1158,8 @@ async fn find_availability(context: &ToolContext, arguments: Option<JsonObject>)
         in_person: input.in_person.unwrap_or(false),
         shown_range_end: None,
         thread_id: None,
+        dates: Vec::new(),
+        excluded_times: Vec::new(),
     };
     let deps = CalendarDeps::from_context(context);
     let result = crate::commands::calendar::find_availability_with(

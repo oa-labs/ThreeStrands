@@ -211,6 +211,12 @@ describe("adjusting open-time searches", () => {
     // A range that has since passed falls back to the coming week.
     const passed = planTimeSearch({ ...search, rangeStart: "2026-09-01T00:00:00Z", rangeEnd: "2026-09-02T00:00:00Z" }, now, 30);
     expect(passed.query).toEqual({ kind: "range", start: now.toISOString(), end: new Date(now.getTime() + SCHEDULE_LOOKAHEAD_DAYS * 86_400_000).toISOString() });
+    // Named days and excluded times ride along, copied rather than shared.
+    const excludedTimes = [{ start: "2026-10-20T17:00:00Z", end: "2026-10-20T18:00:00Z" }];
+    const limited = planTimeSearch({ ...search, dates: ["2026-10-19", "2026-10-22"], excludedTimes }, now, 30);
+    expect(limited.dates).toEqual(["2026-10-19", "2026-10-22"]);
+    expect(limited.excludedTimes).toEqual(excludedTimes);
+    expect(limited.excludedTimes).not.toBe(excludedTimes);
   });
 
   it("shifts a range by its own length, and caps the step at the longest range", () => {

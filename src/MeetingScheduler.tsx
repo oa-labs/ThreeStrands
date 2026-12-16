@@ -3,7 +3,7 @@ import { CalendarCheck, CalendarPlus, ChevronLeft, ChevronRight, CircleCheck, Ci
 import { type ReactNode, type SetStateAction, useContext, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { useStableValue } from "./useStableValue";
 import { availabilityKey, readAvailability, rememberAvailabilityView, sameAvailability, storeAvailability, type AvailabilityView } from "./availabilityCache";
-import { IN_PERSON_MEETING_TYPES, type AvailabilityCandidate, type AvailabilityPreferences, type AvailabilityResult, type CoworkerCalendars, type OfferedTimeHold, type ProposedTimeCheck, type ReleaseOfferedHoldsRequest, type ScheduleEvent } from "./domain";
+import { IN_PERSON_MEETING_TYPES, type AvailabilityCandidate, type AvailabilityPreferences, type AvailabilityResult, type BusyInterval, type CoworkerCalendars, type OfferedTimeHold, type ProposedTimeCheck, type ReleaseOfferedHoldsRequest, type ScheduleEvent } from "./domain";
 import { announceOfferedHoldsChanged, heldChip, holdPeople, OFFERED_HOLDS_CHANGED, peopleFull, peopleShort } from "./offeredHolds";
 import { findCalendarMatch, findDayMatch, SAME_EVENT_START_TOLERANCE_MINUTES, type CalendarMatch, type EventIdentity } from "./eventMatching";
 import { mailClient } from "./data/client";
@@ -86,11 +86,42 @@ function formatWeekdays(weekdays: number[]): string {
 }
 
 /** The search a range card is showing, after any adjustments. */
-export type EffectiveSearch = { query: ScheduleQuery; durationMinutes: number; bounds: DayBounds };
+export type EffectiveSearch = {
+  query: ScheduleQuery;
+  durationMinutes: number;
+  bounds: DayBounds;
+  /** Named days still limiting the stated range, when any stand. */
+  dates?: string[];
+  /** Excluded times still standing, when any stand. */
+  excludedTimes?: BusyInterval[];
+};
 
 function formatDay(date: string): string {
   const [year, month, day] = date.split("-").map(Number);
   return new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" }).format(new Date(year, month - 1, day));
+}
+
+const NO_DATES: string[] = [];
+const NO_EXCLUDED_TIMES: BusyInterval[] = [];
+
+/** Named days as ranges, such as "Thu, Dec 17 and Mon, Dec 21 – Wed, Dec 23". */
+function formatNamedDates(dates: string[]): string {
+  const days = [...new Set(dates)].sort();
+  const parts: string[] = [];
+  let first = days[0];
+  let previous = days[0];
+  const flush = () => parts.push(first === previous ? formatDay(first) : `${formatDay(first)} – ${formatDay(previous)}`);
+  for (const day of days.slice(1)) {
+    if (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${previous}T00:00:00Z`) === 86_400_000) {
+      previous = day;
+    } else {
+      flush();
+      first = day;
+      previous = day;
+    }
+  }
+  if (days.length) flush();
+  return new Intl.ListFormat(undefined, { type: "conjunction" }).format(parts);
 }
 
 /** One adjustment to a search: the session's when the card has one, otherwise the card's own. */
@@ -272,6 +303,12 @@ export function MeetingScheduler({
   // Adjustments to a range search: part of the day, and ranges later or earlier.
   const [bounds, setBounds] = useAdjustment(session, sessionKey, "bounds", (plan.bounds ?? ANY_TIME) as DayBounds);
   const [shift, setShift] = useAdjustment(session, sessionKey, "shift", 0);
+  // The AI search's named days and excluded times, until the user clears them.
+  // A session written before these fields existed reads as the plan's.
+  const [storedDates, setDates] = useAdjustment(session, sessionKey, "dates", (plan.dates ?? NO_DATES) as string[]);
+  const [storedExcludedTimes, setExcludedTimes] = useAdjustment(session, sessionKey, "excludedTimes", (plan.excludedTimes ?? NO_EXCLUDED_TIMES) as BusyInterval[]);
+  const namedDates = storedDates ?? plan.dates ?? NO_DATES;
+  const excludedTimes = storedExcludedTimes ?? plan.excludedTimes ?? NO_EXCLUDED_TIMES;
   // A shifted range is rebuilt on each render; effects follow the times it covers.
   const query = useStableValue(baseQuery?.kind === "range" && shift !== 0 ? shiftedRange(baseQuery, shift) : baseQuery, sameQuery);
   // The range the email or search asked for is searched alone; moving away from it searches past it again.
@@ -395,6 +432,9 @@ export function MeetingScheduler({
           ...(flexibleWindows ? { flexibleWindows } : {}),
           ...(inPerson ? { inPerson } : {}),
           ...(coworkers ? { coworkers } : {}),
+          // Named dates limit only the stated range; excluded times always apply.
+          ...(rangeStated && namedDates.length ? { dates: namedDates } : {}),
+          ...(excludedTimes.length ? { excludedTimes } : {}),
           // This conversation's own offered times show plainly.
           ...(threadId ? { threadId } : {}),
         };
@@ -418,7 +458,7 @@ export function MeetingScheduler({
     } finally {
       if (isCurrent()) setCheckingWindows(false);
     }
-  }, [bounds, coworkers, identity, durationMinutes, flexibleWindows, inPerson, preferences, rangeStated, timeZone, threadId, sessionKey]);
+  }, [bounds, coworkers, identity, durationMinutes, flexibleWindows, inPerson, preferences, rangeStated, timeZone, threadId, sessionKey, namedDates, excludedTimes]);
 
   // The user's choices among the shown times outlast the card.
   useEffect(() => {
@@ -503,8 +543,12 @@ export function MeetingScheduler({
   // Reported once per distinct search and length, not when the caller's callback changes.
   const reportSearch = useEffectEvent((search: EffectiveSearch) => onSearchChange?.(search));
   useEffect(() => {
-    if (query?.kind === "range") reportSearch({ query, durationMinutes, bounds });
-  }, [query, durationMinutes, bounds]);
+    if (query?.kind === "range") reportSearch({
+      query, durationMinutes, bounds,
+      ...(rangeStated && namedDates.length ? { dates: namedDates } : {}),
+      ...(excludedTimes.length ? { excludedTimes } : {}),
+    });
+  }, [query, durationMinutes, bounds, rangeStated, namedDates, excludedTimes]);
 
   // Each held time can be released from the ⋯ menu, or all at once from the note.
   const holdActions = holds.map((hold) => ({ label: `Release ${formatHoldTime(hold, timeZone)}`, onSelect: () => void releaseHolds({ reason: "manual", holdIds: [hold.id] }) }));
@@ -566,9 +610,18 @@ export function MeetingScheduler({
           .map((minutes) => <option key={minutes} value={minutes}>{formatLength(minutes)}</option>)}</select>}
     </div>
     {/* Days the email named narrow the search; the user can still look at the others. */}
-    {bounds.weekdays.length ? <p className="meeting-scheduler-note">
-      Only {formatWeekdays(bounds.weekdays)}{" "}
-      <button type="button" className="btn-link" onClick={() => setBounds((current) => ({ ...current, weekdays: [] }))}>Show All Days</button>
+    {bounds.weekdays.length || (rangeStated && namedDates.length) ? <p className="meeting-scheduler-note">
+      Only {bounds.weekdays.length && namedDates.length && rangeStated
+        ? `${formatWeekdays(bounds.weekdays)} and ${formatNamedDates(namedDates)}`
+        : bounds.weekdays.length ? formatWeekdays(bounds.weekdays) : formatNamedDates(namedDates)}{" "}
+      <button type="button" className="btn-link" onClick={() => {
+        setBounds((current) => ({ ...current, weekdays: [] }));
+        setDates([]);
+      }}>Show All Days</button>
+    </p> : null}
+    {excludedTimes.length ? <p className="meeting-scheduler-note">
+      Excluding {new Intl.ListFormat(undefined, { type: "conjunction" }).format(excludedTimes.map((time) => formatSlot(time, timeZone)))}{" "}
+      <button type="button" className="btn-link" onClick={() => setExcludedTimes([])}>Include These Times</button>
     </p> : null}
     {adjustInput}
   </div>;

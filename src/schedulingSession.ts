@@ -6,7 +6,7 @@
 // quits; they are never stored, synced, or exported.
 
 import { useEffect, useSyncExternalStore } from "react";
-import type { ChatAvailability, MeetingProposal, OfferedTimes, TimeSearch } from "./domain";
+import type { BusyInterval, ChatAvailability, MeetingProposal, OfferedTimes, TimeSearch } from "./domain";
 import type { EventIdentity } from "./eventMatching";
 import {
   ANY_TIME, clampMeetingMinutes, defaultLength, lookaheadRange, meetingProposalKey, planChatAvailability, planMeeting, planTimeSearch,
@@ -48,6 +48,17 @@ export type SchedulingAdjustments = {
   chosenLength: number | null;
   /** "Find Other Times" or "Find New Times" replacing the plan's query. */
   override: ScheduleQuery | null;
+  /**
+   * The AI search's named days still standing; empty once cleared with
+   * "Show All Days". Optional so sessions written before the field existed
+   * still restore, reading as the plan's dates.
+   */
+  dates?: string[];
+  /**
+   * The AI search's excluded times still standing; empty once cleared with
+   * "Include These Times". Optional like `dates`.
+   */
+  excludedTimes?: BusyInterval[];
 };
 
 /** Which shown times are ticked, which day is open, and how many show. */
@@ -103,7 +114,11 @@ function put(session: SchedulingSession) {
   notify();
 }
 
-const initialAdjustments = (plan: SchedulePlan): SchedulingAdjustments => ({ bounds: plan.bounds ?? ANY_TIME, shift: 0, chosenLength: null, override: null });
+const initialAdjustments = (plan: SchedulePlan): SchedulingAdjustments => ({
+  bounds: plan.bounds ?? ANY_TIME, shift: 0, chosenLength: null, override: null,
+  ...(plan.dates ? { dates: [...plan.dates] } : {}),
+  ...(plan.excludedTimes ? { excludedTimes: plan.excludedTimes.map((time) => ({ ...time })) } : {}),
+});
 
 export function readSchedulingSession(key: SchedulingSessionKey): SchedulingSession | null {
   return sessions.get(key) ?? null;

@@ -1,4 +1,4 @@
-import type { MeetingType, ActionProposal, AvailabilityCandidate, AvailabilityWindow, ChatAvailability, MeetingProposal, ProposedTime, TimeSearch } from "./domain";
+import type { BusyInterval, MeetingType, ActionProposal, AvailabilityCandidate, AvailabilityWindow, ChatAvailability, MeetingProposal, ProposedTime, TimeSearch } from "./domain";
 import { dateInputValue } from "./calendarTime";
 
 /** Days searched when a meeting names no usable time or range. */
@@ -62,6 +62,10 @@ export type SchedulePlan = {
    * it is searched: Show More never offers days after what was asked for.
    */
   rangeStated?: boolean;
+  /** Local `YYYY-MM-DD` days the AI search named; searched only while the stated range is shown. */
+  dates?: string[];
+  /** Times a participant said do not work; always avoided while they stand. */
+  excludedTimes?: BusyInterval[];
 };
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -240,6 +244,8 @@ export function planTimeSearch(search: TimeSearch, now: Date, defaultDurationMin
     // since passed falls back to the coming week.
     query: stated ?? lookaheadRange(now),
     ...(stated ? { rangeStated: true } : {}),
+    ...(search.dates?.length ? { dates: [...search.dates] } : {}),
+    ...(search.excludedTimes?.length ? { excludedTimes: search.excludedTimes.map((time) => ({ ...time })) } : {}),
     durationMinutes: clampMeetingMinutes(search.durationMinutes, defaultDurationMinutes),
     ...defaultLength(search.durationMinutes),
     timeZoneAssumed: false,
