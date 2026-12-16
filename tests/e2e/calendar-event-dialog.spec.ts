@@ -21,3 +21,30 @@ test("the event dialog keeps its title and actions in view while the fields scro
   await dialog.evaluate((modal) => { modal.scrollTop = 0; });
   await expect(dialog.getByRole("textbox", { name: "Description" })).not.toBeInViewport({ ratio: 1 });
 });
+
+for (const { width, columns } of [{ width: 1440, columns: 2 }, { width: 800, columns: 1 }]) {
+  test(`the event dialog lays out guests beside the details when wide and after them when narrow (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Calendar (2)" }).click();
+    await expect(page.getByRole("button", { name: "New Event…", exact: true })).toBeVisible();
+    await page.keyboard.press("Shift+n");
+    const dialog = page.getByRole("dialog", { name: "New Event" });
+    await expect(dialog).toBeVisible();
+    const title = await dialog.getByRole("textbox", { name: "Title" }).boundingBox();
+    const description = await dialog.getByRole("textbox", { name: "Description" }).boundingBox();
+    const guests = await dialog.getByRole("region", { name: /guests?$/ }).boundingBox();
+    expect(title && description && guests).toBeTruthy();
+    if (columns === 2) {
+      // Guests start at the top of the right column, beside the title, not under the details.
+      expect(guests!.x).toBeGreaterThanOrEqual(title!.x + title!.width);
+      expect(guests!.y).toBeLessThan(description!.y);
+    } else {
+      // One column: guests follow the details, aligned with them.
+      expect(guests!.y).toBeGreaterThan(description!.y + description!.height);
+      expect(guests!.x).toBeLessThan(description!.x + description!.width / 2);
+    }
+    // Nothing in the dialog scrolls sideways at either width.
+    expect(await dialog.evaluate((modal) => modal.scrollWidth <= modal.clientWidth)).toBe(true);
+  });
+}
