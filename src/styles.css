@@ -5063,14 +5063,23 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .calendar-event-scope-options label { display: flex; align-items: center; gap: var(--space-2); color: var(--text); font-size: var(--text-body); }
 .calendar-event-scope-options input[type="radio"] { width: auto; flex: 0 0 auto; margin: 0; padding: 0; }
 .calendar-event-scope-hint { white-space: normal; overflow: visible; }
-.calendar-event-guests { display: grid; gap: var(--space-2); min-width: 0; }
-.calendar-event-guests-toggle { justify-self: start; display: inline-flex; align-items: center; gap: var(--space-1-5); }
-.calendar-event-guests-chevron { width: 0.4em; height: 0.4em; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-0.1em) rotate(45deg); }
-.calendar-event-guests-toggle[aria-expanded="false"] .calendar-event-guests-chevron { transform: rotate(-45deg); }
-/* The disclosure button names the list; keep the field's label for assistive tech only. */
-.calendar-event-guests-list .contact-multi-value-field > span:first-child { position: absolute; width: 1px; height: 1px; margin: calc(var(--space-0-5) * -1); overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-.calendar-event-guest-preview { margin: 0; color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
-.calendar-event-guests .contact-multi-value-box { max-height: 14rem; overflow-y: auto; }
+/* The guest column heads its list, keeps the invite field's label visible,
+ * and scrolls the rows inside the column instead of collapsing them. */
+.event-guest-column { display: grid; gap: var(--space-3); min-width: 0; align-content: start; }
+.event-guest-heading { margin: 0; }
+.event-guest-summary { margin: 0; color: var(--secondary); font-size: var(--text-meta); line-height: var(--leading-normal); }
+.event-guest-column .contact-multi-value-box { max-height: 14rem; overflow-y: auto; }
+.event-guest-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; max-height: 14rem; overflow-y: auto; min-width: 0; }
+.event-guest-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.event-guest-row.invalid .event-guest-name { color: var(--error); }
+.event-guest-row-text { display: grid; flex: 1; min-width: 0; }
+.event-guest-name-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
+.event-guest-name { color: var(--text); font-size: var(--text-body); overflow-wrap: anywhere; }
+.event-guest-organizer-tag { color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
+.event-guest-address { color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
+.event-guest-response { flex: none; color: var(--muted); font-size: var(--text-meta); }
+.event-guest-response[data-response-status="accepted"] { color: var(--accent); }
+.event-guest-remove { flex: none; }
 .calendar-event-save-actions { flex-wrap: wrap; align-items: center; }
 .calendar-event-save-actions > p { flex: 1; margin: 0; }
 .time-picker-field { position: relative; min-width: 0; }

@@ -14,7 +14,7 @@ import { mailClient } from "./data/client";
 import type { CalendarAccount, CalendarOption, CreateCalendarEventRequest, EventChangeScope, ScheduleEvent, UpdateCalendarEventRequest } from "./domain";
 import { errorMessage } from "./errors";
 import { recurrenceSummary } from "./recurrenceSummary";
-import { EmailBadgeField } from "./ContactAddressField";
+import { EventGuestColumn } from "./EventGuestColumn";
 import { EventLocationField } from "./EventLocationField";
 import { conferenceLink, EventConferenceRow } from "./EventConferenceRow";
 import { isEmailAddress } from "./emailAddress";
@@ -117,6 +117,8 @@ export function CreateCalendarEventDialog({
   const [calendarKey, setCalendarKey] = useState(() => defaultCalendar ? `${defaultCalendar.accountId}\n${defaultCalendar.id}` : "");
   const selectedCalendarKey = writable.some((calendar) => `${calendar.accountId}\n${calendar.id}` === calendarKey)
     ? calendarKey : defaultCalendar ? `${defaultCalendar.accountId}\n${defaultCalendar.id}` : "";
+  // The chosen calendar's account is the new event's owner and organizer.
+  const ownerAddress = (selectedCalendarKey.split("\n")[0] ?? "").toLocaleLowerCase();
   const [title, setTitle] = useState(initialTitle);
   const [allDay, setAllDay] = useState(initialAllDay);
   const [startValue, setStartValue] = useState(() => (initialAllDay || initialTimeUnspecified) ? dateInputValue(start) : localDateTimeValue(start));
@@ -253,7 +255,7 @@ export function CreateCalendarEventDialog({
           </div>
           <div className="calendar-event-side">
             <EventFieldRow icon={Users}>
-              <EmailBadgeField label="Invite People" values={invitees} calendarAccount={selectedCalendarKey.split("\n")[0] || null} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
+              <EventGuestColumn invitees={invitees} organizer={ownerAddress || null} ownerAddress={ownerAddress} calendarAccount={selectedCalendarKey.split("\n")[0] || null} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
             </EventFieldRow>
           </div>
         </div>
@@ -290,15 +292,10 @@ export function EditCalendarEventDialog({
   const zoneHintId = useId();
   const allDayHintId = useId();
   const scopeName = useId();
-  const guestsId = useId();
   const conference = useMemo(() => conferenceLink(event.conferenceUrl), [event.conferenceUrl]);
   const availabilityId = useId();
   const [scope, setScope] = useState<EventChangeScope>("instance");
   const zones = useMemo(() => timeZoneChoices(timeZone), [timeZone]);
-  // A short guest list is shown in full; only a long one starts collapsed
-  // behind a disclosure, so there is never a toggle with nothing to hide.
-  const [guestsCollapsible] = useState(() => (event.attendees?.length ?? 0) > 3);
-  const [guestsExpanded, setGuestsExpanded] = useState(() => !guestsCollapsible);
   const [title, setTitle] = useState(event.title);
   const [allDay, setAllDay] = useState(event.allDay);
   const [range, setRange] = useState(() => {
@@ -377,7 +374,6 @@ export function EditCalendarEventDialog({
   async function submit(formEvent: FormEvent<HTMLFormElement>) {
     formEvent.preventDefault();
     setError(null);
-    if (pendingInvitee.trim()) setGuestsExpanded(true);
     if (blockedByPendingInvitee(formEvent.currentTarget, pendingInvitee)) return;
     const attendees = invitees;
     if (!event.calendarId) { setError("This event's calendar is unknown. Refresh the calendar and try again."); return; }
@@ -507,17 +503,7 @@ export function EditCalendarEventDialog({
             </div>
             <div className="calendar-event-side">
               <EventFieldRow icon={Users}>
-                <div className="calendar-event-guests">
-                  {guestsCollapsible ? <>
-                    <button type="button" className="btn btn-sm calendar-event-guests-toggle" aria-expanded={guestsExpanded} aria-controls={guestsId} disabled={guestsExpanded && !!pendingInvitee.trim()} onClick={() => setGuestsExpanded((previous) => !previous)}>
-                      Guests ({invitees.length})<span className="calendar-event-guests-chevron" aria-hidden="true" />
-                    </button>
-                    {!guestsExpanded ? <p className="calendar-event-guest-preview">{invitees.slice(0, 2).join(", ")}{invitees.length > 2 ? ` and ${invitees.length - 2} more` : ""}</p> : null}
-                  </> : null}
-                  <div id={guestsId} className={guestsCollapsible ? "calendar-event-guests-list" : undefined} hidden={!guestsExpanded}>
-                    <EmailBadgeField label="Invite People" values={invitees} calendarAccount={event.accountId} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
-                  </div>
-                </div>
+                <EventGuestColumn invitees={invitees} attendeeNames={event.attendeeNames} attendeeResponses={event.attendeeResponses} organizer={event.organizer} ownerAddress={event.accountId} ownerResponseStatus={event.responseStatus} calendarAccount={event.accountId} disabled={saving} onChange={setInvitees} onPendingChange={setPendingInvitee} />
               </EventFieldRow>
               {!allDay ? <div className="calendar-event-finding-time">
                 <button type="button" className="btn-link" aria-expanded={findingTime} aria-controls={availabilityId} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}>{findingTime ? "Hide Availability" : "Find a Time"}</button>

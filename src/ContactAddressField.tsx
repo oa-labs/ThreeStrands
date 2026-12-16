@@ -99,8 +99,10 @@ export function ContactReadAddresses({ addresses }: { addresses: string[] }) {
  * badges: anything else stays in the field with a hint, and is reported
  * through `onPendingChange` so the form can refuse to submit with it.
  */
-export function EmailBadgeField({ label, values, calendarAccount, disabled, onChange, onPendingChange, knownNames, onNamesChange }: {
+export function EmailBadgeField({ label, values, calendarAccount, disabled, onChange, onPendingChange, knownNames, onNamesChange, showBadges = true }: {
   label: string;
+  /** False when the caller lists the values itself, such as the event guest column; the field is then only for adding. */
+  showBadges?: boolean;
   /** The account whose calendar holds the event; its mail history ranks suggestions. */
   calendarAccount?: string | null;
   values: string[];
@@ -113,7 +115,7 @@ export function EmailBadgeField({ label, values, calendarAccount, disabled, onCh
   /** Names of people chosen from suggestions or typed with a name, by lowercase address. */
   onNamesChange?(names: ReadonlyMap<string, string>): void;
 }) {
-  return <ContactMultiValueField kind="email" label={label} inputLabel={label} suggestContacts calendarAccount={calendarAccount} requireAddresses values={values} disabled={disabled} onChange={onChange} onPendingChange={onPendingChange} knownNames={knownNames} onNamesChange={onNamesChange} />;
+  return <ContactMultiValueField kind="email" label={label} inputLabel={label} suggestContacts calendarAccount={calendarAccount} requireAddresses values={values} disabled={disabled} onChange={onChange} onPendingChange={onPendingChange} knownNames={knownNames} onNamesChange={onNamesChange} showBadges={showBadges} />;
 }
 
 /** Suggestions describe people by name or address; only event invitees require addresses. */
@@ -132,7 +134,9 @@ export function ContactLinksField({ links, disabled, onChange }: {
   return <ContactMultiValueField kind="link" label="Links" inputLabel="Links" values={links} disabled={disabled} onChange={onChange} />;
 }
 
-function ContactMultiValueField({ kind, label, inputLabel, primary = false, suggestContacts = false, calendarAccount = null, requireAddresses = false, values, disabled, onChange, onPendingChange, knownNames, onNamesChange }: {
+function ContactMultiValueField({ kind, label, inputLabel, primary = false, suggestContacts = false, calendarAccount = null, requireAddresses = false, values, disabled, onChange, onPendingChange, knownNames, onNamesChange, showBadges = true }: {
+  /** Draw each value as a removable badge; off when the caller lists them itself. */
+  showBadges?: boolean;
   knownNames?: ReadonlyMap<string, string>;
   onNamesChange?(names: ReadonlyMap<string, string>): void;
   kind: "email" | "link" | "participant";
@@ -343,7 +347,8 @@ function ContactMultiValueField({ kind, label, inputLabel, primary = false, sugg
     if ((isParticipant ? PARTICIPANT_SEPARATOR_KEYS : isEmail ? EMAIL_SEPARATOR_KEYS : LINK_SEPARATOR_KEYS).has(event.key)) {
       event.preventDefault();
       commit(draft);
-    } else if (event.key === "Backspace" && !draft && values.length) {
+    } else if (event.key === "Backspace" && !draft && values.length && showBadges) {
+      // Without badges nothing shows which value Backspace would remove.
       event.preventDefault();
       onChange(values.slice(0, -1));
     }
@@ -362,7 +367,7 @@ function ContactMultiValueField({ kind, label, inputLabel, primary = false, sugg
     <div className={`contact-multi-value-field${suggestContacts ? " has-suggestions" : ""}`}>
       <span id={labelId}>{label}</span>
       <div className="contact-multi-value-box" onClick={(event) => { if (event.target === event.currentTarget) inputRef.current?.focus(); }}>
-        {values.map((value, index) => (
+        {showBadges ? values.map((value, index) => (
           <span key={value} className={`recipient-chip contact-multi-value-chip${invalidValues.includes(value) ? " invalid" : ""}`}>
             <span className="recipient-chip-label" title={value}>{badgeName(value)}</span>
             {primary && values.length > 1 ? index === 0
@@ -377,7 +382,7 @@ function ContactMultiValueField({ kind, label, inputLabel, primary = false, sugg
               <X size={ICON_SIZE.xs} aria-hidden="true" />
             </button>
           </span>
-        ))}
+        )) : null}
         <input
           ref={inputRef}
           className="contact-multi-value-input"
