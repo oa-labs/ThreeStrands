@@ -347,8 +347,13 @@ export function EditCalendarEventDialog({
     return () => { current = false; };
   }, [event.accountId, event.calendarId, event.seriesId]);
   useEffect(() => { if (zoneOpen) zoneSelectRef.current?.focus(); }, [zoneOpen]);
+  // Only pressing Find a Time scrolls to the picker; opening the dialog with
+  // availability already shown keeps the title in view.
+  const scrollToAvailability = useRef(false);
   useEffect(() => {
-    if (findingTime && !allDay) document.getElementById(availabilityId)?.scrollIntoView?.({ block: "nearest" });
+    if (!findingTime || allDay || !scrollToAvailability.current) return;
+    scrollToAvailability.current = false;
+    document.getElementById(availabilityId)?.scrollIntoView?.({ block: "nearest" });
   }, [allDay, availabilityId, findingTime]);
   // A rule that can't be described exactly, or can't be read, still repeats.
   const repeats = recurrenceLines === null ? null
@@ -487,7 +492,7 @@ export function EditCalendarEventDialog({
                     {!allDay && Number.isFinite(range.endTime - range.startTime) && range.endTime > range.startTime ? <p className="modal-form-context calendar-event-duration">{formatEventDuration(range.endTime - range.startTime)}</p> : null}
                     {!allDay ? <>
                       <button type="button" className="btn-link" aria-expanded={zoneOpen} aria-controls={zoneControlsId} onClick={() => setZoneOpen((value) => !value)}><span className="sr-only">{`Time Zone: ${currentZoneLabel}`}</span><span aria-hidden="true">{currentZoneLabel}</span></button>
-                      <button type="button" className="btn btn-sm calendar-event-find-time" aria-expanded={findingTime} aria-controls={availabilityId} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); setFindingTime((value) => !value); }}><CalendarSearch size={ICON_SIZE.sm} aria-hidden="true" />{findingTime ? "Hide Availability" : "Find a Time"}</button>
+                      <button type="button" className="btn btn-sm calendar-event-find-time" aria-expanded={findingTime} aria-controls={availabilityId} disabled={saving || !event.calendarId} onClick={() => { setAvailabilityUsed(true); scrollToAvailability.current = !findingTime; setFindingTime(!findingTime); }}><CalendarSearch size={ICON_SIZE.sm} aria-hidden="true" />{findingTime ? "Hide Availability" : "Find a Time"}</button>
                     </> : null}
                   </div>
                   {scope === "series" ? <p id={allDayHintId} className="modal-form-context calendar-event-scope-hint">Switching all-day applies to one event at a time.</p> : null}
@@ -505,7 +510,7 @@ export function EditCalendarEventDialog({
                       <optgroup label="All Time Zones">{zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}</optgroup>
                     </select></label>
                   </div> : null}
-                  {!allDay ? <p id={zoneHintId} className={zoneChanged ? "modal-form-context" : "sr-only"}>Changing the time zone converts these times without moving the event.</p> : null}
+                  {!allDay && zoneOpen ? <p id={zoneHintId} className={zoneChanged ? "modal-form-context" : "sr-only"}>Changing the time zone converts these times without moving the event.</p> : null}
                   {event.seriesId && repeats ? <p className="calendar-event-recurrence"><Repeat size={ICON_SIZE.xs} aria-hidden="true" />{repeats}</p> : null}
                 </div>
               </EventFieldRow>

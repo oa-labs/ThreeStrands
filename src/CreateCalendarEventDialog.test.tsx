@@ -321,6 +321,30 @@ describe("EditCalendarEventDialog", () => {
     expect(hint).not.toHaveClass("sr-only");
     expect(hint).toHaveClass("modal-form-context");
     expect(zone).toHaveAccessibleDescription("Changing the time zone converts these times without moving the event.");
+    // Closing the select takes its hint with it; the button still names the zone.
+    fireEvent.click(screen.getByRole("button", { name: /^Time Zone:/ }));
+    expect(screen.queryByText("Changing the time zone converts these times without moving the event.")).not.toBeInTheDocument();
+  });
+
+  it("scrolls to the availability only when Find a Time is pressed, not when the dialog opens with it", () => {
+    vi.spyOn(mailClient, "meetingAvailability").mockResolvedValue({
+      own: { email: event.accountId, checked: true, busy: [] }, guests: [], candidates: [],
+    });
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      render(<EditCalendarEventDialog event={event} initialFindingTime onClose={vi.fn()} onSaved={vi.fn()} />);
+      expect(screen.getByRole("button", { name: "Hide Availability" })).toHaveAttribute("aria-expanded", "true");
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Hide Availability" }));
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Find a Time" }));
+      expect(scrollIntoView).toHaveBeenCalledOnce();
+    } finally {
+      if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
   });
 
   it("shows no time zone for all-day events and preserves inclusive dates", () => {
