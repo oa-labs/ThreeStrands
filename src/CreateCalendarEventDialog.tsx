@@ -3,7 +3,7 @@ import { EventDateTimeField } from "./EventDateTimeField";
 import { MeetingAvailabilityPicker } from "./MeetingAvailabilityPicker";
 import { readAvailabilityPreferencesFor } from "./settings";
 import { schedulingConflicts, schedulingCoverage } from "./meetingAvailability";
-import { useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { CalendarDays, Clock3, MapPin, Repeat, TextAlignStart, Users, type LucideIcon } from "lucide-react";
 import { ICON_SIZE } from "./iconSizes";
 import { Modal } from "./AppChrome";
@@ -13,6 +13,7 @@ import { addDays, dateInputValue, formatEventDuration, timeZoneChoices } from ".
 import { mailClient } from "./data/client";
 import type { CalendarAccount, CalendarOption, CreateCalendarEventRequest, EventChangeScope, ScheduleEvent, UpdateCalendarEventRequest } from "./domain";
 import { errorMessage } from "./errors";
+import { recurrenceSummary } from "./recurrenceSummary";
 import { EmailBadgeField } from "./ContactAddressField";
 import { EventLocationField } from "./EventLocationField";
 import { isEmailAddress } from "./emailAddress";
@@ -317,6 +318,21 @@ export function EditCalendarEventDialog({
   const [findingTime, setFindingTime] = useState(initialFindingTime);
   const [availabilityUsed, setAvailabilityUsed] = useState(initialFindingTime);
   const [availabilityReviewed, setAvailabilityReviewed] = useState<string | null>(null);
+  // The series' rule, read once on open: null while loading, "failed" when it
+  // could not be read. The summary follows the time zone shown in the editor.
+  const [recurrenceLines, setRecurrenceLines] = useState<string[] | "failed" | null>(null);
+  useEffect(() => {
+    if (!event.seriesId || !event.calendarId) return;
+    let current = true;
+    mailClient.calendarSeriesRecurrence(event.accountId, event.calendarId, event.seriesId).then(
+      (lines) => { if (current) setRecurrenceLines(lines); },
+      () => { if (current) setRecurrenceLines("failed"); },
+    );
+    return () => { current = false; };
+  }, [event.accountId, event.calendarId, event.seriesId]);
+  // A rule that can't be described exactly, or can't be read, still repeats.
+  const repeats = recurrenceLines === null ? null
+    : (recurrenceLines !== "failed" && recurrenceSummary(recurrenceLines, new Date(event.start), timeZone)) || "Repeats";
 
   function selectTime(startTime: number, endTime: number) {
     setRange({ startTime, endTime, startValue: eventDateTimeInZone(startTime, timeZone), endValue: eventDateTimeInZone(endTime, timeZone), duration: endTime - startTime });
@@ -439,6 +455,8 @@ export function EditCalendarEventDialog({
             <div className="calendar-event-details">
               <input className="calendar-event-title-input" aria-label="Title" value={title} onChange={(change) => setTitle(change.target.value)} maxLength={1024} required placeholder="Add title" />
               {event.seriesId ? <EventFieldRow icon={Repeat}>
+                <div className="calendar-event-series">
+                {repeats ? <p className="calendar-event-recurrence">{repeats}</p> : null}
                 <fieldset className="calendar-event-scope-fieldset">
                   <legend>Apply Changes To</legend>
                   <div className="calendar-event-scope-options">
@@ -447,6 +465,7 @@ export function EditCalendarEventDialog({
                   </div>
                   <p className="calendar-event-scope">{scope === "series" ? "Changes apply to every event in the series. Events you changed one at a time keep those changes." : "Other events in the series stay unchanged."}</p>
                 </fieldset>
+                </div>
               </EventFieldRow> : null}
               <EventFieldRow icon={Clock3}>
                 <div className="calendar-event-group">

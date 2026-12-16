@@ -18,6 +18,36 @@ describe("EditCalendarEventDialog", () => {
     start: "2026-10-01T09:00:00", end: "2026-10-01T10:30:00", allDay: false,
   };
 
+  describe("recurrence summary", () => {
+    it("describes the series' rule beside the scope choice, reading it once", async () => {
+      const read = vi.spyOn(mailClient, "calendarSeriesRecurrence").mockResolvedValue(["RRULE:FREQ=MONTHLY;BYDAY=3MO", "EXDATE:20261116T090000Z"]);
+      render(<EditCalendarEventDialog event={{ ...event, seriesId: "primary:series" }} onClose={vi.fn()} onSaved={vi.fn()} />);
+      const summary = await screen.findByText("Repeats monthly on the third Monday");
+      expect(summary.closest(".calendar-event-details")).not.toBeNull();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledWith(event.accountId, "primary", "primary:series");
+    });
+
+    it("says only that the event repeats when the rule can't be described or read", async () => {
+      vi.spyOn(mailClient, "calendarSeriesRecurrence").mockResolvedValue(["RRULE:FREQ=MONTHLY;BYSETPOS=-1;BYDAY=MO,FR"]);
+      render(<EditCalendarEventDialog event={{ ...event, seriesId: "primary:series" }} onClose={vi.fn()} onSaved={vi.fn()} />);
+      expect(await screen.findByText("Repeats")).toBeInTheDocument();
+      cleanup();
+
+      vi.spyOn(mailClient, "calendarSeriesRecurrence").mockRejectedValue(new Error("Google returned more recurrence lines than expected"));
+      render(<EditCalendarEventDialog event={{ ...event, seriesId: "primary:series" }} onClose={vi.fn()} onSaved={vi.fn()} />);
+      expect(await screen.findByText("Repeats")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("reads no rule for a single event", () => {
+      const read = vi.spyOn(mailClient, "calendarSeriesRecurrence");
+      render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
+      expect(read).not.toHaveBeenCalled();
+      expect(screen.queryByText(/^Repeats/)).not.toBeInTheDocument();
+    });
+  });
+
   it("offers This Event and All Events for recurring edits, defaulting to This Event", async () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     const onSaved = vi.fn();
