@@ -1123,9 +1123,12 @@ kbd {
 .attachment-badge { min-width: 0; flex: 1 1 auto; gap: var(--space-2); padding: var(--space-2) var(--space-2); }
 /* The tooltip anchors wrap the segments inside .message-attachment; without
    min-width: 0 the open target cannot shrink below the nowrap filename's
-   full width. Only the filename may yield to a squeeze. */
-.message-attachment .tooltip-anchor { min-width: 0; }
-.message-attachment > .tooltip-anchor:first-child { flex: 1 1 auto; }
+   full width. Only the filename may yield to a squeeze: a chip narrower than
+   its content (several chips sharing a grid column) would otherwise shrink
+   the save and share anchors too, and their fixed-width buttons would spill
+   under the next segment, pushing each icon off centre. */
+.message-attachment > .tooltip-anchor:first-child { flex: 1 1 auto; min-width: 0; }
+.message-attachment > .tooltip-anchor:not(:first-child) { flex-shrink: 0; }
 .message-attachment .attachment-badge {
   border-top-left-radius: var(--radius-sm);
   border-bottom-left-radius: var(--radius-sm);
