@@ -36,6 +36,10 @@ const MAX_EXTENDED_PROPERTY_VALUE_BYTES: usize = 1024;
 /// Bounds the attendee addresses kept per event; Google may list hundreds on
 /// large meetings and the client only matches them against contacts.
 const MAX_EVENT_ATTENDEES: usize = 100;
+/// Bounds a series master's recurrence lines before they reach the client;
+/// Google sends an RRULE plus any EXDATE/RDATE lines, far fewer than this.
+const MAX_RECURRENCE_LINES: usize = 32;
+const MAX_RECURRENCE_LINE_BYTES: usize = 1024;
 // Calendar IDs are untrusted path data. Encode every reserved URI character so
 // IDs containing `@`, `#`, or `/` remain exactly one path segment.
 const CALENDAR_ID_ENCODE_SET: &AsciiSet = &CONTROLS
@@ -585,6 +589,15 @@ struct ResponsePatch<'a> {
 struct ResponseAttendee<'a> {
     email: &'a str,
     response_status: &'a str,
+}
+
+/// The organizer's lowercased address, kept even when the organizer is the
+/// calendar owner (unlike `event_people`, which leaves the owner out of the
+/// other people on the event). None when Google omits the organizer or the
+/// address has no `@`.
+fn organizer_address(organizer: Option<&GoogleAttendee>) -> Option<String> {
+    let email = organizer?.email.as_deref()?.trim().to_ascii_lowercase();
+    email.contains('@').then_some(email)
 }
 
 /// The lowercased addresses of the other people on an event: the organizer
@@ -1185,6 +1198,59 @@ pub async fn validate_rescheduling_event(
     validate_rescheduling_resource(&event)
 }
 
+/// The recurrence lines of a series master event, as Google reports them.
+/// The response is untrusted: a master with no recurrence reads as no
+/// lines, non-string entries are dropped, and a list past the bounds is
+/// refused rather than truncated so a garbled reply never reads as a rule.
+fn recurrence_lines(event: &serde_json::Value) -> Result<Vec<String>, String> {
+    let Some(recurrence) = event.get("recurrence") else {
+        return Ok(Vec::new());
+    };
+    let Some(lines) = recurrence.as_array() else {
+        return Err("Google returned the series recurrence in an unexpected form".into());
+    };
+    if lines.len() > MAX_RECURRENCE_LINES {
+        return Err("Google returned more recurrence lines than expected".into());
+    }
+    let mut rules = Vec::new();
+    for line in lines {
+        let Some(line) = line.as_str() else {
+            continue;
+        };
+        if line.len() > MAX_RECURRENCE_LINE_BYTES {
+            return Err("Google returned a recurrence line that is too long".into());
+        }
+        rules.push(line.to_string());
+    }
+    Ok(rules)
+}
+
+/// Reads a series master's recurrence lines so the editor can summarize the
+/// rule. Read-only, so unlike `owned_event` this does not require the
+/// calendar to organize the series; it reuses the same token, event URL,
+/// and schedule-ID helpers to load the master.
+pub async fn fetch_series_recurrence(
+    auth: OAuthCredential,
+    calendar_id: &str,
+    series_id: &str,
+) -> Result<Vec<String>, String> {
+    let token = auth
+        .access_token()
+        .await
+        .map_err(|error| error.to_string())?;
+    let url = event_url(calendar_id, google_event_id(calendar_id, series_id)?)?;
+    let event: serde_json::Value = checked_json(
+        calendar_client()?
+            .get(url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|error| error.to_string())?,
+    )
+    .await?;
+    recurrence_lines(&event)
+}
+
 fn validate_rescheduling_resource(event: &serde_json::Value) -> Result<(), String> {
     if event
         .get("recurrence")
@@ -1543,6 +1609,9 @@ pub async fn update_response(
         &current.attendees,
         &updated.attendees,
     );
+    if updated.organizer.is_none() {
+        updated.organizer = organizer_address(current.organizer.as_ref());
+    }
     Ok(updated)
 }
 
@@ -2140,6 +2209,7 @@ fn normalize_events(
                 attendees,
                 attendee_responses,
                 attendee_names,
+                organizer: organizer_address(event.organizer.as_ref()),
                 response_status,
                 can_respond,
                 can_edit: writable && organized_by_self,
@@ -2878,6 +2948,7 @@ mod tests {
         .unwrap();
         assert_eq!(event.event_type, None);
         assert_eq!(event.working_location_type, None);
+        assert_eq!(event.organizer, None);
     }
 
     fn organized_event(organizer_self: bool) -> GoogleEvent {
@@ -4220,6 +4291,124 @@ mod tests {
             event_people(None, &attendees(MAX_EVENT_ATTENDEES + 1)).len(),
             MAX_EVENT_ATTENDEES
         );
+    }
+
+    #[test]
+    fn organizer_is_kept_for_self_and_other_organizers() {
+        let google_event = |organizer: Option<serde_json::Value>| {
+            let mut value = serde_json::json!({
+                "id": "e1",
+                "summary": "Planning",
+                "start": {"dateTime": "2026-09-18T09:30:00Z"},
+                "end": {"dateTime": "2026-09-18T10:00:00Z"},
+                "attendees": [{"email": "guest@example.com"}],
+            });
+            if let Some(organizer) = organizer {
+                value["organizer"] = organizer;
+            }
+            serde_json::from_value::<GoogleEvent>(value).unwrap()
+        };
+        let normalized = |organizer: Option<serde_json::Value>| {
+            normalize_events(
+                vec![google_event(organizer)],
+                "me@example.com",
+                "primary",
+                true,
+            )
+            .remove(0)
+        };
+
+        // Self-organized: the organizer is kept (lowercased) even though
+        // attendees still leave the calendar owner out.
+        let self_organized = normalized(Some(
+            serde_json::json!({"email": " Me@Example.com ", "self": true}),
+        ));
+        assert_eq!(self_organized.organizer.as_deref(), Some("me@example.com"));
+        assert_eq!(self_organized.attendees, vec!["guest@example.com"]);
+        assert!(self_organized.can_edit);
+
+        // Organized by someone else: kept too, and not editable here.
+        let other_organized = normalized(Some(
+            serde_json::json!({"email": "Boss@Example.com", "self": false}),
+        ));
+        assert_eq!(
+            other_organized.organizer.as_deref(),
+            Some("boss@example.com")
+        );
+        assert_eq!(
+            other_organized.attendees,
+            vec!["boss@example.com", "guest@example.com"]
+        );
+        assert!(!other_organized.can_edit);
+
+        // Missing organizer, and one whose address has no `@`, read as none.
+        assert_eq!(normalized(None).organizer, None);
+        assert_eq!(
+            normalized(Some(serde_json::json!({"email": "not-an-address"}))).organizer,
+            None
+        );
+        assert_eq!(
+            normalized(Some(serde_json::json!({"self": true}))).organizer,
+            None
+        );
+    }
+
+    #[test]
+    fn reads_series_recurrence_lines_and_refuses_untrusted_shapes() {
+        assert_eq!(
+            recurrence_lines(&serde_json::json!({
+                "recurrence": ["RRULE:FREQ=MONTHLY;BYDAY=3MO", "EXDATE:20261215T170000Z"]
+            }))
+            .unwrap(),
+            vec![
+                "RRULE:FREQ=MONTHLY;BYDAY=3MO".to_string(),
+                "EXDATE:20261215T170000Z".to_string()
+            ]
+        );
+        // A master with no recurrence has no lines.
+        assert_eq!(
+            recurrence_lines(&serde_json::json!({})).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            recurrence_lines(&serde_json::json!({"recurrence": []})).unwrap(),
+            Vec::<String>::new()
+        );
+        // A recurrence that is not a list is refused, never guessed at.
+        assert!(recurrence_lines(&serde_json::json!({"recurrence": "RRULE:FREQ=DAILY"})).is_err());
+        assert!(recurrence_lines(&serde_json::json!({"recurrence": {"rule": "DAILY"}})).is_err());
+        assert!(recurrence_lines(&serde_json::json!({"recurrence": null})).is_err());
+        // Non-string entries are dropped; the strings around them survive.
+        assert_eq!(
+            recurrence_lines(&serde_json::json!({
+                "recurrence": ["RRULE:FREQ=WEEKLY", 42, null, {"rule": "DAILY"}, "EXDATE:20261215T170000Z"]
+            }))
+            .unwrap(),
+            vec![
+                "RRULE:FREQ=WEEKLY".to_string(),
+                "EXDATE:20261215T170000Z".to_string()
+            ]
+        );
+        // Past either bound is an error, never a silent truncation.
+        let too_many = serde_json::json!({
+            "recurrence": (0..=MAX_RECURRENCE_LINES).map(|_| "RRULE:FREQ=DAILY").collect::<Vec<_>>()
+        });
+        assert!(recurrence_lines(&too_many).is_err());
+        let at_the_count_bound = serde_json::json!({
+            "recurrence": (0..MAX_RECURRENCE_LINES).map(|_| "RRULE:FREQ=DAILY").collect::<Vec<_>>()
+        });
+        assert_eq!(
+            recurrence_lines(&at_the_count_bound).unwrap().len(),
+            MAX_RECURRENCE_LINES
+        );
+        let too_long = serde_json::json!({
+            "recurrence": ["x".repeat(MAX_RECURRENCE_LINE_BYTES + 1)]
+        });
+        assert!(recurrence_lines(&too_long).is_err());
+        let at_the_length_bound = serde_json::json!({
+            "recurrence": ["x".repeat(MAX_RECURRENCE_LINE_BYTES)]
+        });
+        assert_eq!(recurrence_lines(&at_the_length_bound).unwrap().len(), 1);
     }
 
     #[test]
