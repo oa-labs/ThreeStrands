@@ -175,6 +175,8 @@ describe("tab-separated clipboard tables", () => {
     ["a blank line in between", "A\tB\n\n1\t2"],
     ["two trailing newlines", "A\tB\n1\t2\n\n"],
     ["no tabs", "A B\n1 2"],
+    ["tab-indented lines", "\tconst a = 1;\n\tconst b = 2;"],
+    ["an empty header cell", "A\t\n1\t2"],
   ])("refuses %s", (_name, text) => {
     expect(tabSeparatedToComposeHtml(text)).toBeNull();
   });
@@ -199,6 +201,13 @@ describe("clipboard HTML tables", () => {
     expect(root.querySelectorAll<HTMLElement>("thead th")[2].style.textAlign).toBe("right");
     expect(root.querySelector("tbody td strong")).toHaveTextContent("Hierarchy");
     expect(root.querySelectorAll<HTMLElement>("tbody td")[2].style.textAlign).toBe("right");
+  });
+
+  it("trims pretty-printed indentation at the edges of cells and paragraphs", () => {
+    const root = render("<p>\n  Intro\n</p>\n<table>\n  <tr>\n    <th>\n      Epic\n    </th>\n  </tr>\n  <tr>\n    <td>\n      <strong>Mapping</strong> work\n    </td>\n  </tr>\n</table>");
+    expect(root.querySelector("p")!.innerHTML).toBe("Intro");
+    expect(root.querySelector("th")!.innerHTML).toBe("Epic");
+    expect(root.querySelector("td")!.innerHTML).toBe("<strong>Mapping</strong> work");
   });
 
   it("drops document wrappers, fragment markers, and head-only elements", () => {

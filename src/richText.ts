@@ -766,6 +766,9 @@ export function tabSeparatedToComposeHtml(text: string): string | null {
   if (lines.length < 2 || lines.some((line) => line === "")) return null;
   const tabCounts = lines.map((line) => line.split("\t").length - 1);
   if (tabCounts.some((count) => count === 0) || !tabCounts.every((count) => count === tabCounts[0])) return null;
+  // A header row names every column. An empty header cell is far more often
+  // tab-indented text or code than a table, so leave that as plain text.
+  if (lines[0].split("\t").some((cell) => !cell.trim())) return null;
 
   const table = document.createElement("table");
   const thead = document.createElement("thead");
@@ -870,6 +873,14 @@ export function pastedHtmlToComposeHtml(html: string): string | null {
     if (text.parentElement?.closest("pre")) continue;
     text.data = text.data.replace(/[ \t\r\n\f]+/g, " ");
   }
+  // Indentation inside a cell or paragraph collapses to a space at its edges;
+  // trim it so the editor shows no leading or trailing blank.
+  content.querySelectorAll("th, td, p, li, div").forEach((block) => {
+    const first = block.firstChild;
+    if (first instanceof Text) first.data = first.data.replace(/^ +/, "");
+    const last = block.lastChild;
+    if (last instanceof Text) last.data = last.data.replace(/ +$/, "");
+  });
 
   if (!content.querySelector("table") && !content.textContent?.trim()) return null;
   return sanitizeComposeHtml(template.innerHTML);

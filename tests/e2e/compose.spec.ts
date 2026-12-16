@@ -383,7 +383,7 @@ test("Markdown paste keeps a copied rendered table", async ({ page }) => {
   await body.evaluate((editor) => {
     const clipboardData = new DataTransfer();
     clipboardData.setData("text/plain", "#\tEpic\tHours\n1\tHierarchy\t6–12\n");
-    clipboardData.setData("text/html", '<p>From a chat</p><table><thead><tr><th>#</th><th>Epic</th><th align="right">Hours</th></tr></thead><tbody><tr><td>1</td><td><strong>Hierarchy</strong></td><td>6–12</td></tr></tbody></table>');
+    clipboardData.setData("text/html", '<p>From a chat</p><table><thead><tr><th>#</th><th>Epic</th><th align="right">Hours</th></tr></thead><tbody><tr><td>1</td><td><strong>Hierarchy</strong></td><td style="text-align: right">6–12</td></tr></tbody></table>');
     editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
   });
   const table = body.locator("table");
@@ -391,6 +391,7 @@ test("Markdown paste keeps a copied rendered table", async ({ page }) => {
     await expect(table.locator("th")).toHaveText(["#", "Epic", "Hours"]);
     await expect(table.locator("tbody tr").first().locator("td")).toHaveText(["1", "Hierarchy", "6–12"]);
     await expect(table.locator("strong, b")).toHaveText("Hierarchy");
+    await expect(table.locator("th").nth(2)).toHaveCSS("text-align", "right");
     await expect(table.locator("td").nth(2)).toHaveCSS("text-align", "right");
   };
   await expectTable();
