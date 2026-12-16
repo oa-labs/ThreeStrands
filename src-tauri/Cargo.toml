@@ -214,8 +214,18 @@ name = "imap_spike"
 path = "examples/imap_spike.rs"
 
 # Line tables keep file/line backtraces while making debug builds far
-# smaller than full debug info. Test builds inherit this.
+# smaller than full debug info.
 [profile.dev]
 debug = "line-tables-only"
 # Pack debug info into bundles instead of retaining loose objects on macOS.
 split-debuginfo = "packed"
+
+# Test builds leave out debug info, so the large test binaries link and pack
+# faster (about 7 s, or 12%, off each src-tauri test rebuild in the VM). A
+# failing assertion still names its file and line. For line numbers in a
+# backtrace, or to step through a test in a debugger, run cargo test with
+# CARGO_PROFILE_TEST_DEBUG=line-tables-only. Because the two profiles now
+# differ, cargo test builds its own copy of the dependencies instead of reusing
+# cargo build's.
+[profile.test]
+debug = false

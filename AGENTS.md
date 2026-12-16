@@ -68,6 +68,12 @@ repository root (mail parsing lives in `crates/mail-mime`). CI runs these only
 on pull requests, so a branch landed with `tart-vm mac land` gets no other
 check.
 
+The pnpm commands and the cargo commands don't depend on each other: run them
+as two chains at once (in the VM this took a full run from about 4½ minutes to
+under 4). Within each chain, run the commands one after another. The two cargo
+commands share the target directory, so a second cargo would only wait for the
+first one's lock.
+
 Before committing Rust changes, run `cargo fmt --all` at the repository root
 and `cargo fmt --all --manifest-path src-tauri/Cargo.toml`; CI rejects
 unformatted code.
