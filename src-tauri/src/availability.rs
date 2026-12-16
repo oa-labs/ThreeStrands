@@ -386,7 +386,16 @@ fn find_candidates_at(
         let (unheld, held): (Vec<_>, Vec<_>) = candidates
             .into_iter()
             .partition(|candidate| candidate.held_by.is_empty());
-        let candidates: Vec<_> = unheld.into_iter().chain(held).take(per_day).collect();
+        let candidates: Vec<_> = if flexible_windows || max_per_day.is_none() {
+            unheld.into_iter().chain(held).take(per_day).collect()
+        } else {
+            let afternoon =
+                NaiveTime::from_hms_opt(12, 0, 0).and_then(|noon| local_datetime(zone, date, noon));
+            let mut kept = Vec::new();
+            keep_spread(&mut kept, &unheld, afternoon, per_day);
+            keep_spread(&mut kept, &held, afternoon, per_day);
+            kept
+        };
         total += candidates.len();
         by_day.push(candidates);
         date += Duration::days(1);
@@ -419,6 +428,49 @@ fn find_candidates_at(
             .unwrap_or_default()
     });
     Ok(kept)
+}
+
+/// Adds a day's exact slots to `kept` until it holds `limit`: the earliest
+/// slot, the earliest one from `afternoon` on, then the earliest others,
+/// skipping any that overlap a slot already kept. Without this, a free
+/// morning offers 9:00, 9:15, and 9:30, three versions of one time.
+fn keep_spread(
+    kept: &mut Vec<AvailabilityCandidate>,
+    slots: &[AvailabilityCandidate],
+    afternoon: Option<DateTime<Utc>>,
+    limit: usize,
+) {
+    let span = |slot: &AvailabilityCandidate| {
+        parse_range(&slot.start)
+            .ok()
+            .zip(parse_range(&slot.end).ok())
+    };
+    let first_afternoon = afternoon.and_then(|noon| {
+        slots
+            .iter()
+            .position(|slot| span(slot).is_some_and(|(start, _)| start >= noon))
+    });
+    let order = std::iter::once(0)
+        .chain(first_afternoon)
+        .chain(0..slots.len());
+    for index in order {
+        if kept.len() >= limit {
+            break;
+        }
+        let Some((slot, (start, end))) =
+            slots.get(index).and_then(|slot| Some((slot, span(slot)?)))
+        else {
+            continue;
+        };
+        // A slot already kept overlaps itself, so it is never added twice.
+        let overlaps = kept
+            .iter()
+            .filter_map(span)
+            .any(|(kept_start, kept_end)| kept_start < end && start < kept_end);
+        if !overlaps {
+            kept.push(slot.clone());
+        }
+    }
 }
 
 /// A candidate's length in minutes; its times were written by this module.
@@ -1047,6 +1099,56 @@ mod tests {
         assert_eq!(
             sorted,
             found.iter().map(|c| c.start.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn exact_slots_on_one_day_never_overlap_and_reach_the_afternoon() {
+        let mut preferences = preferences();
+        preferences.working_windows = vec![window(1, "09:00", "17:00")];
+        preferences.slot_increment_minutes = 15;
+        // Monday in New York (UTC-4), free all day; 9:00 is taken.
+        let busy = [BusyInterval {
+            start: "2099-09-21T13:00:00Z".into(),
+            end: "2099-09-21T13:30:00Z".into(),
+        }];
+        let search = |max_per_day| {
+            find_candidates_for(
+                "2099-09-21T04:00:00Z",
+                "2099-09-22T04:00:00Z",
+                &preferences,
+                &busy,
+                1,
+                1,
+                &CandidateSearch {
+                    max_per_day,
+                    ..CandidateSearch::default()
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .map(|candidate| candidate.start)
+            .collect::<Vec<_>>()
+        };
+        // The first morning time, the first afternoon time, then the next
+        // morning time that doesn't overlap: not 9:30, 9:45, and 10:00.
+        assert_eq!(
+            search(Some(3)),
+            [
+                "2099-09-21T13:30:00+00:00",
+                "2099-09-21T14:00:00+00:00",
+                "2099-09-21T16:00:00+00:00",
+            ]
+        );
+        assert_eq!(search(Some(1)), ["2099-09-21T13:30:00+00:00"]);
+        // A plain earliest-first search still lists every start.
+        assert_eq!(
+            search(None)[..3],
+            [
+                "2099-09-21T13:30:00+00:00",
+                "2099-09-21T13:45:00+00:00",
+                "2099-09-21T14:00:00+00:00",
+            ]
         );
     }
 

@@ -2218,6 +2218,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         if (busy.some(([busyStart, busyEnd]) => busyStart < slotEnd.getTime() && busyEnd > cursor.getTime())) continue;
         const day = cursor.toDateString();
         if ((perDay.get(day) ?? 0) >= (request.maxPerDay ?? 20)) continue;
+        // A per-day search never offers two times that overlap, as the native search does.
+        if (request.maxPerDay && candidates.some((kept) => Date.parse(kept.start) < slotEnd.getTime() && Date.parse(kept.end) > cursor.getTime())) continue;
         perDay.set(day, (perDay.get(day) ?? 0) + 1);
         const heldBy = holds
           .filter((hold) => Date.parse(hold.start) < slotEnd.getTime() && Date.parse(hold.end) > cursor.getTime())
