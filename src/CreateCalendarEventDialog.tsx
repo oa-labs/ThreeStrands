@@ -4,7 +4,7 @@ import { MeetingAvailabilityPicker } from "./MeetingAvailabilityPicker";
 import { readAvailabilityPreferencesFor } from "./settings";
 import { schedulingConflicts, schedulingCoverage } from "./meetingAvailability";
 import { useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { CalendarDays, Clock3, MapPin, Repeat, TextAlignStart, Users, type LucideIcon } from "lucide-react";
+import { CalendarDays, Clock3, MapPin, Repeat, TextAlignStart, Users, Video, type LucideIcon } from "lucide-react";
 import { ICON_SIZE } from "./iconSizes";
 import { Modal } from "./AppChrome";
 import { calendarDescriptionText } from "./calendarDescription";
@@ -15,6 +15,7 @@ import type { CalendarAccount, CalendarOption, CreateCalendarEventRequest, Event
 import { errorMessage } from "./errors";
 import { EmailBadgeField } from "./ContactAddressField";
 import { EventLocationField } from "./EventLocationField";
+import { conferenceLink, EventConferenceRow } from "./EventConferenceRow";
 import { isEmailAddress } from "./emailAddress";
 import { defaultEventCalendar, primaryCalendarsFirst, showCalendar, writableCalendars } from "./taskBooking";
 
@@ -289,6 +290,7 @@ export function EditCalendarEventDialog({
   const allDayHintId = useId();
   const scopeName = useId();
   const guestsId = useId();
+  const conference = useMemo(() => conferenceLink(event.conferenceUrl), [event.conferenceUrl]);
   const availabilityId = useId();
   const [scope, setScope] = useState<EventChangeScope>("instance");
   const zones = useMemo(() => timeZoneChoices(timeZone), [timeZone]);
@@ -476,6 +478,7 @@ export function EditCalendarEventDialog({
                   {!allDay ? <p id={zoneHintId} className={zoneChanged ? "modal-form-context" : "sr-only"}>Changing the time zone converts these times without moving the event.</p> : null}
                 </div>
               </EventFieldRow>
+              {conference ? <EventFieldRow icon={Video}><EventConferenceRow url={conference} /></EventFieldRow> : null}
               <EventFieldRow icon={MapPin}>
                 <EventLocationField value={location} disabled={saving} onChange={setLocation} />
               </EventFieldRow>
