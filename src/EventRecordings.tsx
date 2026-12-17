@@ -96,6 +96,7 @@ export function EventRecordings({ occurrence, onReview }: { occurrence: NoteRefe
       count={rows.length}
       rows={rows.map((row) => {
         const canTranscribe = canRequestTranscription(row);
+        const canContinue = row.continuable === true && recording.enabled && recording.status.state === "idle";
         return <ContextRow
           key={row.id}
           icon={<AttachmentIcon filename="recording.m4a" mimeType="audio/mp4" size="sm" />}
@@ -103,7 +104,11 @@ export function EventRecordings({ occurrence, onReview }: { occurrence: NoteRefe
           date={formatCompactDate(new Date(row.startedAt))}
           detail={recordingDetail(row, recording.transcriptionModel, percents[row.id] ?? null, recording.usingSpeechAnalyzer)}
           className={canTranscribe ? "event-recording-queued" : undefined}
-          trailing={canTranscribe ? (
+          trailing={canContinue ? (
+            <button type="button" className="btn btn-sm" onClick={() => void recording.continueRecording(row)}>
+              Continue Recording
+            </button>
+          ) : canTranscribe ? (
             <button type="button" className="btn btn-sm" disabled={requesting} onClick={() => void requestTranscription(row)}>
               Transcribe Now
             </button>

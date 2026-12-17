@@ -539,6 +539,7 @@ export interface MailClient extends CorrespondenceClient {
   openSystemAudioSettings(): Promise<void>;
   recordingStatus(): Promise<RecordingStatus>;
   startRecording(request: RecordingStartRequest): Promise<RecordingStatus>;
+  continueRecording(recordingId: string): Promise<RecordingStatus>;
   pauseRecording(): Promise<RecordingStatus>;
   resumeRecording(): Promise<RecordingStatus>;
   stopRecording(): Promise<RecordingStatus>;
@@ -1018,6 +1019,7 @@ export const tauriClient: MailClient = {
   openSystemAudioSettings: () => complete("open_system_audio_settings"),
   recordingStatus: () => read("recording_status"),
   startRecording: (request) => complete("recording_start", request),
+  continueRecording: (recordingId) => complete("recording_continue", { recordingId }),
   pauseRecording: () => complete("recording_pause"),
   resumeRecording: () => complete("recording_resume"),
   stopRecording: () => complete("recording_stop"),

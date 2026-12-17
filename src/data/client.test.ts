@@ -127,6 +127,7 @@ describe("native account requests", () => {
       [() => client.recordingStatus(), "recording_status", undefined],
       [() => client.startRecording({ eventRef, title: "Weekly Sync" }), "recording_start", { eventRef, title: "Weekly Sync" }],
       [() => client.startRecording({ eventRef: null, title: "Meeting at 3:04 PM" }), "recording_start", { eventRef: null, title: "Meeting at 3:04 PM" }],
+      [() => client.continueRecording("r1"), "recording_continue", { recordingId: "r1" }],
       [() => client.pauseRecording(), "recording_pause", undefined],
       [() => client.resumeRecording(), "recording_resume", undefined],
       [() => client.stopRecording(), "recording_stop", undefined],
