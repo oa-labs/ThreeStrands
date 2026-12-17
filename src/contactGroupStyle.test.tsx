@@ -36,6 +36,8 @@ describe("contact group style vocabulary", () => {
     expect(normalizeGroupIcon("briefcase")).toBe("briefcase");
     expect(normalizeGroupIcon("users")).toBeNull();
     expect(normalizeGroupIcon("not-an-icon")).toBeNull();
+    expect(normalizeGroupIcon("constructor")).toBeNull();
+    expect(normalizeGroupIcon("toString")).toBeNull();
     expect(normalizeGroupIcon(null)).toBeNull();
   });
 });

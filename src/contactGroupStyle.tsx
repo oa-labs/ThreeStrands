@@ -110,7 +110,7 @@ export function normalizeGroupColor(color: string | null | undefined): string | 
 
 /** The stored icon id to show and edit: a known id, or null for the default people icon. */
 export function normalizeGroupIcon(icon: string | null | undefined): string | null {
-  return icon && icon in GROUP_ICONS ? icon : null;
+  return icon && Object.hasOwn(GROUP_ICONS, icon) ? icon : null;
 }
 
 export function groupColorLabel(color: string | null | undefined): string {
