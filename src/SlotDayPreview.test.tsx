@@ -169,9 +169,9 @@ describe("SlotDayPreview", () => {
   });
 
   it("flags a time back-to-back with a meeting or with a break under the tight limit, but not one at it", () => {
-    expect(breakWarning([event("before", "Planning", at(12, 30), at(13))], slot)).toBe("Back-to-back");
-    expect(breakWarning([event("after", "Interview", at(13, 30), at(14))], slot)).toBe("Back-to-back");
-    expect(breakWarning([event("before", "Planning", at(12, 30), at(12, 60 - TIGHT_BREAK_MINUTES + 1))], slot)).toBe("Short break");
+    expect(breakWarning([event("before", "Planning", at(12, 30), at(13))], slot)).toBe("Tight");
+    expect(breakWarning([event("after", "Interview", at(13, 30), at(14))], slot)).toBe("Tight");
+    expect(breakWarning([event("before", "Planning", at(12, 30), at(12, 60 - TIGHT_BREAK_MINUTES + 1))], slot)).toBe("Tight");
     expect(breakWarning([event("before", "Planning", at(12, 0), at(12, 60 - TIGHT_BREAK_MINUTES))], slot)).toBeNull();
     expect(breakWarning([], slot)).toBeNull();
   });
@@ -180,10 +180,28 @@ describe("SlotDayPreview", () => {
     // The slot starts at 13:00; a 30 minute break is fine for a call but short for a 45 minute drive.
     const before = [event("before", "Planning", at(12, 0), at(12, 30))];
     expect(breakWarning(before, slot)).toBeNull();
-    expect(breakWarning(before, slot, {}, 45)).toBe("Short break");
+    expect(breakWarning(before, slot, {}, 45)).toBe("Tight");
     expect(breakWarning(before, slot, {}, 30)).toBeNull();
     // A buffer under the tight limit changes nothing.
     expect(breakWarning(before, slot, {}, 5)).toBeNull();
+  });
+
+  it("flags a flexible window only when the meeting can't fit in it with a break from its neighbors", () => {
+    // The window runs 13:00 – 14:00 between two meetings, so it touches both.
+    const window = { start: at(13), end: at(14) };
+    const between = [event("before", "Planning", at(12), at(13)), event("after", "Interview", at(14), at(15))];
+    // A 30 minute meeting leaves 30 minutes, enough for the tight limit on each side.
+    expect(breakWarning(between, window, {}, 0, 60 - 2 * TIGHT_BREAK_MINUTES)).toBeNull();
+    expect(breakWarning(between, window, {}, 0, 60 - 2 * TIGHT_BREAK_MINUTES + 1)).toBe("Tight");
+    // With a meeting on one side only, only that side needs the break.
+    expect(breakWarning(between.slice(0, 1), window, {}, 0, 60 - TIGHT_BREAK_MINUTES)).toBeNull();
+    expect(breakWarning(between.slice(0, 1), window, {}, 0, 60)).toBe("Tight");
+    // A break already outside the window counts toward the limit.
+    expect(breakWarning([event("before", "Planning", at(12), at(12, 50))], window, {}, 0, 60 - (TIGHT_BREAK_MINUTES - 10))).toBeNull();
+    // An in-person meeting needs its drive time instead, when that is longer.
+    expect(breakWarning(between.slice(0, 1), window, {}, 45, 30)).toBe("Tight");
+    expect(breakWarning(between.slice(0, 1), window, {}, 30, 30)).toBeNull();
+    expect(breakWarning([], window, {}, 0, 60)).toBeNull();
   });
 
   it("says when nothing else is on the calendar that day", async () => {

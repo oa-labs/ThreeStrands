@@ -58,18 +58,29 @@ export async function eventsInRange(start: string, end: string): Promise<Schedul
   return result.events;
 }
 
+/** The badge an offered time shows when its breaks are too short. */
+export const TIGHT_LABEL = "Tight";
+
 /**
- * Whether an offered time leaves too little break beside another meeting,
- * such as "Back-to-back" with no break at all, so it shows before the day
- * is opened. Null when every break is at least the tight limit.
+ * Whether an offered time leaves too little break beside another meeting, so
+ * "Tight" shows before the day is opened. Null when every break is at least
+ * the tight limit, or the drive time buffer when that is longer.
+ *
+ * A flexible window starts and ends at other meetings by its nature, so with
+ * `meetingMinutes` it is tight only when the meeting cannot fit inside it with
+ * that much break from the meetings on either side.
  */
-export function breakWarning(events: readonly ScheduleEvent[], slot: Slot, context: SlotContext = {}, driveTimeBufferMinutes = 0): string | null {
-  const breaks = slotNeighborhood(events, slot, false, context).rows.flatMap((row) => row.kind === "break" ? [row.minutes] : []);
-  if (breaks.some((minutes) => minutes <= 0)) return "Back-to-back";
+export function breakWarning(events: readonly ScheduleEvent[], slot: Slot, context: SlotContext = {}, driveTimeBufferMinutes = 0, meetingMinutes?: number): string | null {
+  const { rows } = slotNeighborhood(events, slot, false, context);
   // An in-person meeting needs its drive time buffer, when that is longer than a tight break.
   const shortest = Math.max(TIGHT_BREAK_MINUTES, driveTimeBufferMinutes);
-  if (breaks.some((minutes) => minutes < shortest)) return "Short break";
-  return null;
+  if (meetingMinutes === undefined) {
+    return rows.some((row) => row.kind === "break" && row.minutes < shortest) ? TIGHT_LABEL : null;
+  }
+  // Break still missing on each side with a meeting next to the window.
+  const needed = rows.reduce((total, row) => row.kind === "break" ? total + Math.max(0, shortest - row.minutes) : total, 0);
+  const spare = Math.round((Date.parse(slot.end) - Date.parse(slot.start)) / 60_000) - meetingMinutes;
+  return spare < needed ? TIGHT_LABEL : null;
 }
 
 /** A length of free time, such as "30 min" or "1 hr 15 min". */

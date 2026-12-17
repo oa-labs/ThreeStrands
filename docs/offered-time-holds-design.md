@@ -45,7 +45,7 @@ per-day cap forces a choice, a day's unheld slots are kept ahead of its held
 ones, then the kept slots return in time order. Other callers pass no holds.
 `spreadAcrossDays` leads with unheld slots for the suggested, default-checked
 times and falls back to held ones only when there aren't enough. A held row
-shows **Offered to Stan** (or "Stan and Ana", "3 people") where **Back-to-back**
+shows **Offered to Stan** (or "Stan and Ana", "3 people") where **Tight**
 shows, with everyone in its accessible description. The user can still check a
 held time and send it.
 

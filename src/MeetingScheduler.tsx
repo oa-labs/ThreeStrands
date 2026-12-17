@@ -787,7 +787,8 @@ export function MeetingScheduler({
               const open = previewing === key;
               const label = formatSlot(candidate, timeZone);
               const id = `${previewId}-${index}`;
-              const warning = rangeEvents ? breakWarning(rangeEvents, candidate, {}, inPerson ? preferences.driveTimeBufferMinutes : 0) : null;
+              // A window is tight only when the meeting can't fit in it with a break from its neighbors.
+              const warning = rangeEvents ? breakWarning(rangeEvents, candidate, {}, inPerson ? preferences.driveTimeBufferMinutes : 0, state.flexibleWindows ? durationMinutes : undefined) : null;
               // Offered in another conversation: still offered here, but marked.
               const held = heldChip(candidate.heldBy);
               // Including a time and looking at its day are separate choices.

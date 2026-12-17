@@ -206,7 +206,7 @@ describe("proposed times", () => {
     render(<ProposedTimesCard {...props()} times={times.slice(0, 2)} />);
     await screen.findAllByText(/Outside your usual hours/);
     expect(screen.queryByText("This time")).not.toBeInTheDocument();
-    expect(await screen.findByText("Back-to-back")).toBeInTheDocument();
+    expect(await screen.findByText("Tight")).toBeInTheDocument();
     const toggles = screen.getAllByRole("button", { name: /^\d+\./ });
     expect(toggles).toHaveLength(2);
     expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
