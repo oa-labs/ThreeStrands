@@ -85,6 +85,11 @@
      that rows, section labels, notes, and links all share. */
   --context-row-inset: var(--space-1);
   --context-glyph-column: calc(var(--check-size) + var(--space-1-5));
+  /* An expanded context panel section keeps this much room under its last line, so every
+     rule has the same space above it. A small icon button sits this far inside its box,
+     so it is pulled out by the same amount to put its glyph on the dates' right edge. */
+  --context-section-pad-end: var(--space-4);
+  --context-icon-button-bleed: var(--space-1-5);
   --follow-through-text-inset: calc(var(--space-2) + 1px); /* item editor padding plus its border */
   --dialog-inset: var(--space-4);     /* horizontal inset of a dialog's header, body, and footer */
   --settings-label-width: 150px;      /* the label column of a settings row */
@@ -1588,8 +1593,8 @@ div.message-body-plain { color: var(--body-text); font-size: var(--text-reading)
 .ai-usage-prices input { min-width: 0; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font: inherit; }
 .action-proposal-card p { margin: 0; color: var(--muted); }
 .action-proposal-card[hidden] { display: none; }
-/* The sentence reads first, with its check beside it; the actions sit below, lined up with the words. */
-.proposal-on-calendar { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--space-1) var(--space-1-5); margin: 0; color: var(--muted); font-size: var(--text-secondary); overflow-wrap: anywhere; }
+/* The sentence reads first, with its check beside it in the glyph column, so its text starts at the edge the Brief and rows use; the actions sit below, lined up with the words. */
+.proposal-on-calendar { display: grid; grid-template-columns: var(--context-glyph-column) minmax(0, 1fr); align-items: start; gap: var(--space-1) 0; margin: 0; color: var(--muted); font-size: var(--text-secondary); overflow-wrap: anywhere; }
 .proposal-on-calendar > svg { margin-top: 0.2em; color: var(--success); }
 .proposal-on-calendar strong { color: var(--text); font-weight: var(--weight-semibold); }
 .proposal-on-calendar-actions { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
@@ -2296,21 +2301,30 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .context-contact-body .contact-sidebar-notes { margin-top:var(--space-2-5); }
 .context-section { padding:var(--space-3) 0; border-bottom:1px solid var(--border); }
 .context-panel > .context-section:last-of-type { border-bottom:0; }
+/* Every section in the panel ends the same distance above its rule. A collapsed one is only
+   its heading, so it takes the same padding above and below it. */
+.context-panel > .context-section { padding-bottom:var(--context-section-pad-end); }
+.context-panel .context-collapsible:has(> [hidden]) > .context-section-header { margin-bottom:0; }
+.context-panel > .context-collapsible:has(> [hidden]) { padding-bottom:var(--space-3); }
 .context-section-header { display:flex; align-items:center; justify-content:space-between; gap:var(--space-2); min-height:26px; margin-bottom:var(--space-1-5); padding-inline:var(--context-row-inset); }
 .context-section-header h3 { display:flex; align-items:center; min-width:0; margin:0; color:var(--muted); }
 .context-section-header-actions { display:flex; flex:0 0 auto; align-items:center; gap:var(--space-0-5); }
 .context-section-header-actions:has(.btn-link) { gap:var(--space-2-5); }
 .context-section-header-actions .btn-link { white-space:nowrap; }
+/* Counts, icon buttons, and row dates end on one right edge: the row inset. */
+.context-section-header-actions:has(.btn-icon-sm), .context-person-header > .btn-icon { margin-right:calc(var(--context-icon-button-bleed) * -1); }
 /* A heading's count is plain text, so it never reads as a keyboard key like the shortcut hints. */
-.context-section-header .context-count:not(.getting-started-count) { min-width:0; margin-right:var(--space-1); padding:0; border:0; font-size:var(--text-meta); }
+.context-section-header .context-count:not(.getting-started-count) { min-width:0; margin-right:0; padding:0; border:0; font-size:var(--text-meta); }
 /* A bordered badge, matching the key hint in the question box. */
 .context-count { display:inline-grid; place-items:center; min-width:1.6em; margin-right:var(--space-0-5); padding:var(--space-0-5) var(--space-1-5) var(--space-0-5); border:1px solid var(--border); border-radius:var(--radius-xs); color:var(--muted); font-size:var(--text-micro); font-weight:var(--weight-medium); letter-spacing:normal; line-height:var(--leading-snug); font-variant-numeric:tabular-nums; }
 .context-status { margin:0; color:var(--muted); font-size:var(--text-meta); line-height:var(--leading-normal); }
 :is(.context-status, .context-section-note) + .ai-cancel-button { margin-top:var(--space-1-5); }
 .context-link-button { margin-top: var(--space-1-5); }
-.thread-assist-summary { margin:0 0 var(--space-1-5); padding:0 var(--context-row-inset); list-style:none; color:var(--secondary); font-size:var(--text-body); line-height:var(--leading-normal); }
+/* The padding above the first line, and the first bullet's margin dropped, put it the same distance under the heading as a row's text. */
+.thread-assist-summary { margin:0 0 var(--space-1-5); padding:var(--space-1-5) var(--context-row-inset) 0; list-style:none; color:var(--secondary); font-size:var(--text-body); line-height:var(--leading-normal); }
 .thread-assist-summary-paragraph { padding-left:calc(var(--context-row-inset) + var(--context-glyph-column)); overflow-wrap:anywhere; }
 .thread-assist-summary li { display:grid; grid-template-columns:var(--context-glyph-column) minmax(0,1fr); margin:var(--space-1) 0; overflow-wrap:anywhere; }
+.thread-assist-summary li:first-child { margin-top:0; }
 /* The marker and chevron share an icon width inside the same glyph column. */
 .thread-assist-summary-marker { height:calc(var(--text-body) * var(--leading-normal)); }
 .thread-assist-summary-lead { color:var(--text); font-weight:var(--weight-medium); }
@@ -2329,7 +2343,8 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .thread-assist-run { white-space: nowrap; }
 .context-section-header-actions .thread-assist-run { margin-right:var(--space-1); }
 /* Suggested belongs to the Brief: its label and notes start at the brief's text edge, its cards at the chevrons'. */
-.thread-assist-suggestions-body { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:var(--space-2); padding-inline:var(--context-row-inset); }
+.thread-assist-suggestions-body { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:var(--space-2); padding:var(--space-1-5) var(--context-row-inset) 0; }
+.thread-assist-suggestions-body > .action-proposals { margin-top:0; }
 .thread-assist-suggestions-body[hidden] { display:none; }
 .thread-assist-suggestions-body > .context-status { margin:0; padding-left:var(--context-glyph-column); color:var(--muted); }
 /* Copy is a secondary action: it shows on hover or focus, and stays while it confirms a copy. */
@@ -2338,7 +2353,9 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .thread-assist:focus-within .thread-assist-copy,
 .thread-assist-copy[aria-label^="Copied"] { opacity:1; }
 .context-meeting-details { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-.context-chat-dock { position:sticky; bottom:0; display:flex; flex-direction:column; margin:auto calc(var(--space-4) * -1) 0; padding:0 var(--space-4) var(--space-1); border-top:1px solid var(--border); background:var(--surface); }
+/* The question box has as much room below it as above it. The panel's own end padding would add to the dock's, so a panel with a dock has none. */
+.context-chat-dock { position:sticky; bottom:0; display:flex; flex-direction:column; margin:auto calc(var(--space-4) * -1) 0; padding:0 var(--space-4) var(--space-2-5); border-top:1px solid var(--border); background:var(--surface); }
+.context-panel:has(> .context-chat-dock) { padding-bottom:0; }
 /* Once there is a conversation, it takes whatever height the collapsed sections leave free. */
 .context-chat-dock:has(.thread-chat-log) { flex:1 0 auto; }
 .thread-chat { display:flex; flex:1 1 auto; flex-direction:column; min-height:0; border-bottom:0; }
@@ -2450,6 +2467,8 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .context-collapsible > div > .context-section-note,
 .context-collapsible > div > .context-status,
 .context-collapsible > div > .context-link-button { margin-left:calc(var(--context-row-inset) + var(--context-glyph-column)); }
+/* A caption under a heading belongs to it: it cancels the heading's margin and leaves more room before the rows. */
+.context-panel .context-collapsible > div > .context-section-note:first-child { margin-top:calc(var(--space-1-5) * -1); margin-bottom:var(--space-2); }
 .context-section-note { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--space-1) var(--space-2); margin:0 0 var(--space-1-5); color:var(--muted); font-size:var(--text-meta); line-height:var(--leading-normal); }
 .context-file-base { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .context-section-disclosure { display:flex; align-items:center; width:100%; min-height:var(--control-h); margin-top:var(--space-1); padding:var(--space-1-5) var(--context-row-inset); border:0; border-top:1px solid var(--border); border-end-start-radius:var(--radius-sm); border-end-end-radius:var(--radius-sm); color:var(--accent); background:transparent; font:inherit; font-size:var(--text-control); text-align:start; cursor:pointer; }
@@ -2511,7 +2530,7 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .draft-review-profile h4 { margin:0; }
 .draft-review-profile p { white-space:pre-wrap; }
 /* The person heads the panel; Find Times, Delegate Work, and Get Brief share one row of buttons under them, and a section with something to show opens below. */
-.context-ai-row { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-1); padding:var(--space-3) 0; border-bottom:1px solid var(--border); }
+.context-ai-row { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-1); padding:var(--space-3) 0 var(--context-section-pad-end); border-bottom:1px solid var(--border); }
 .context-ai-row:empty { display:none; }
 .context-ai-row > .context-ai-launcher { flex:0 0 auto; padding-left:var(--context-row-inset); }
 .context-ai-launcher .btn > svg { flex-shrink:0; }
@@ -2524,8 +2543,9 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .context-person-role, .context-person-email { margin:var(--space-0-5) 0 0; color:var(--muted); font-size:var(--text-meta); line-height:var(--leading-normal); overflow-wrap:anywhere; }
 .context-person-notes { display:-webkit-box; margin:var(--space-1) 0 0; overflow:hidden; color:var(--secondary); font-size:var(--text-meta); line-height:var(--leading-normal); white-space:pre-wrap; -webkit-box-orient:vertical; -webkit-line-clamp:3; }
 /* Expanded sections sit below the person and the action buttons, each set off by a rule. */
-.context-ai-row > .context-section { order:1; flex:1 1 100%; min-width:0; padding:var(--space-3) 0 0; border-top:1px solid var(--border); border-bottom:0; }
-.context-ai-row > .context-section:first-child { padding-top:0; border-top:0; }
+/* The row gap plus this margin (two space-2 steps) equal --context-section-pad-end, so a rule has the same space above it here as in a section, including under the buttons. */
+.context-ai-row > .context-section { order:1; flex:1 1 100%; min-width:0; margin-top:var(--space-2); padding:var(--space-3) 0 0; border-top:1px solid var(--border); border-bottom:0; }
+.context-ai-row > .context-section:first-child { margin-top:0; padding-top:0; border-top:0; }
 .compose-context-empty { padding:var(--space-3) 0; }
 .tasks-sidebar-header {
   min-height: 90px;
