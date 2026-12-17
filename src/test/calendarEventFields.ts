@@ -1,6 +1,6 @@
 import { fireEvent, type screen } from "@testing-library/react";
 import { expect } from "vitest";
-import { formatEventDate } from "../DatePickerField";
+import { formatCalendarDate } from "../DatePickerField";
 import { formatEventTime } from "../TimePickerField";
 
 type FieldQueries = Pick<typeof screen, "getByLabelText" | "queryByLabelText">;
@@ -22,6 +22,6 @@ export function changeEventDateTime(queries: FieldQueries, label: string, value:
 export function expectEventDateTime(queries: FieldQueries, label: string, value: string) {
   const prefix = label === "Starts" ? "Start" : "End";
   const [date, time] = value.split("T");
-  expect(queries.getByLabelText(`${prefix} date`)).toHaveValue(formatEventDate(date));
+  expect(queries.getByLabelText(`${prefix} date`)).toHaveValue(formatCalendarDate(date));
   if (time !== undefined) expect(queries.getByLabelText(`${prefix} time`)).toHaveValue(formatEventTime(time));
 }

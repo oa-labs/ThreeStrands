@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { DatePickerField, formatEventDate, parseCalendarDate, parseEventDate } from "./DatePickerField";
+import { DatePickerField, formatCalendarDate, parseCalendarDate, parseEventDate } from "./DatePickerField";
 import { Modal } from "./AppChrome";
 import axe from "axe-core";
 
@@ -39,7 +39,7 @@ describe("DatePickerField", () => {
     fireEvent.click(within(picker).getByRole("button", { name: "Next Month" }));
     expect(within(picker).getByRole("grid", { name: "February 2026" })).toBeInTheDocument();
     fireEvent.click(within(picker).getByRole("button", { name: "Saturday, February 28, 2026" }));
-    expect(screen.getByLabelText("Start date")).toHaveValue(formatEventDate("2026-02-28"));
+    expect(screen.getByLabelText("Start date")).toHaveValue(formatCalendarDate("2026-02-28"));
     expect(screen.getByLabelText("Start date")).toHaveFocus();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(submit).not.toHaveBeenCalled();
@@ -65,7 +65,7 @@ describe("DatePickerField", () => {
     move("ArrowLeft", "Saturday, February 28, 2026");
     move("PageUp", "Friday, February 28, 2025", true);
     fireEvent.click(document.activeElement!);
-    expect(screen.getByLabelText("Start date")).toHaveValue(formatEventDate("2025-02-28"));
+    expect(screen.getByLabelText("Start date")).toHaveValue(formatCalendarDate("2025-02-28"));
   });
 
   it("dismisses with outside clicks and focus leaving the field", () => {
@@ -103,14 +103,14 @@ describe("DatePickerField", () => {
     expect(input).toBeValid();
     open();
     fireEvent.click(screen.getByRole("button", { name: "Today" }));
-    expect(input).toHaveValue(formatEventDate(todayIso()));
+    expect(input).toHaveValue(formatCalendarDate(todayIso()));
   });
 
   it("shows a formatted date with a formatted placeholder and no ISO pattern", () => {
     render(<Field />);
     const input = screen.getByLabelText("Start date");
-    expect(input).toHaveValue(formatEventDate("2026-01-31"));
-    expect(input).toHaveAttribute("placeholder", formatEventDate(todayIso()));
+    expect(input).toHaveValue(formatCalendarDate("2026-01-31"));
+    expect(input).toHaveAttribute("placeholder", formatCalendarDate(todayIso()));
     expect(input.getAttribute("pattern")).toBeNull();
   });
 
@@ -120,8 +120,18 @@ describe("DatePickerField", () => {
     fireEvent.change(input, { target: { value: "Dec 23" } });
     expect(input).toHaveValue("Dec 23");
     fireEvent.blur(input);
-    expect(input).toHaveValue(formatEventDate("2026-12-23"));
+    expect(input).toHaveValue(formatCalendarDate("2026-12-23"));
     expect(input).toBeValid();
+  });
+
+  it("keeps the field's year for a date typed without one, even after typing cleared the value", () => {
+    render(<Field value="2028-06-10" />);
+    const input = screen.getByLabelText("Start date");
+    // Typing over the selected date passes through text that is not yet a date.
+    fireEvent.change(input, { target: { value: "M" } });
+    fireEvent.change(input, { target: { value: "Mar 3" } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue(formatCalendarDate("2028-03-03"));
   });
 
   it("keeps unparsable text on blur and sets the custom validity message", () => {
@@ -130,7 +140,7 @@ describe("DatePickerField", () => {
     fireEvent.change(input, { target: { value: "garbage" } });
     expect(input).toHaveValue("garbage");
     expect(input).toBeInvalid();
-    expect((input as HTMLInputElement).validationMessage).toBe(`Enter a date such as ${formatEventDate(todayIso())}.`);
+    expect((input as HTMLInputElement).validationMessage).toBe(`Enter a date such as ${formatCalendarDate(todayIso())}.`);
     fireEvent.blur(input);
     expect(input).toHaveValue("garbage");
     expect(input).toBeInvalid();
@@ -143,7 +153,7 @@ describe("DatePickerField", () => {
     const picker = open();
     expect(within(picker).getByRole("grid", { name: "December 2026" })).toBeInTheDocument();
     fireEvent.click(within(picker).getByRole("button", { name: "Friday, December 25, 2026" }));
-    expect(input).toHaveValue(formatEventDate("2026-12-25"));
+    expect(input).toHaveValue(formatCalendarDate("2026-12-25"));
   });
 });
 
@@ -159,15 +169,15 @@ describe("parseCalendarDate", () => {
   });
 });
 
-describe("formatEventDate", () => {
+describe("formatCalendarDate", () => {
   it("formats a valid ISO day with the short month, day, and year", () => {
     const expected = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" })
       .format(new Date(2026, 11, 22, 12));
-    expect(formatEventDate("2026-12-22")).toBe(expected);
-    expect(parseEventDate(formatEventDate("2026-12-22"), 1999)).toBe("2026-12-22");
+    expect(formatCalendarDate("2026-12-22")).toBe(expected);
+    expect(parseEventDate(formatCalendarDate("2026-12-22"), 1999)).toBe("2026-12-22");
   });
   it.each(["", "2026-02-30", "2026-2-01", "0000-01-01", "not a date"])("returns %s unchanged", (value) => {
-    expect(formatEventDate(value)).toBe(value);
+    expect(formatCalendarDate(value)).toBe(value);
   });
 });
 

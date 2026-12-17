@@ -4,7 +4,7 @@ import { installTestShortcuts } from "./test/commandContext";
 import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CALENDAR_SCROLL_TOP_KEY, CalendarSidebar, EventViewer, eventCalendarLabel, scheduleRequestFor } from "./CalendarSidebar";
-import { formatEventDate } from "./DatePickerField";
+import { formatCalendarDate } from "./DatePickerField";
 import { HOUR_HEIGHT } from "./calendarTime";
 import { mailClient } from "./data/client";
 import { clearScheduleCache } from "./calendarScheduleCache";
@@ -671,9 +671,9 @@ describe("calendar sidebar creating events", () => {
     press(column, 13 * 60 + 20);
     release(column, 13 * 60 + 20);
     const dialog = await screen.findByRole("dialog", { name: "New Event" });
-    expect(within(dialog).getByLabelText("Start date")).toHaveValue(formatEventDate("2026-10-28"));
+    expect(within(dialog).getByLabelText("Start date")).toHaveValue(formatCalendarDate("2026-10-28"));
     expect(within(dialog).getByLabelText("Start time")).toHaveValue("1:15 PM");
-    expect(within(dialog).getByLabelText("End date")).toHaveValue(formatEventDate("2026-10-28"));
+    expect(within(dialog).getByLabelText("End date")).toHaveValue(formatCalendarDate("2026-10-28"));
     expect(within(dialog).getByLabelText("End time")).toHaveValue("2:15 PM");
     expect(column.querySelector(".calendar-create-selection")).toBeNull();
   });
@@ -704,7 +704,7 @@ describe("calendar sidebar creating events", () => {
     press(nextColumn, 9 * 60);
     release(nextColumn, 9 * 60);
     const dialog = await screen.findByRole("dialog", { name: "New Event" });
-    expect(within(dialog).getByLabelText("Start date")).toHaveValue(formatEventDate("2026-10-29"));
+    expect(within(dialog).getByLabelText("Start date")).toHaveValue(formatCalendarDate("2026-10-29"));
     expect(within(dialog).getByLabelText("Start time")).toHaveValue("9:00 AM");
   });
 

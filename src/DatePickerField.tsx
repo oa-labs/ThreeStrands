@@ -13,7 +13,7 @@ export function parseCalendarDate(value: string): Date | null {
 }
 
 /** Show a canonical YYYY-MM-DD value as a readable date, such as "Dec 22, 2026". A non-date value is returned unchanged. */
-export function formatEventDate(value: string): string {
+export function formatCalendarDate(value: string): string {
   const date = parseCalendarDate(value);
   return date
     ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(date)
@@ -136,10 +136,15 @@ export function DatePickerField({ label, value, onChange }: {
   const input = useRef<HTMLInputElement>(null);
   const popupId = useId();
   const close = () => { setOpen(false); input.current?.focus(); };
-  const referenceYear = parseCalendarDate(value)?.getFullYear() ?? new Date().getFullYear();
-  const example = formatEventDate(dateInputValue(new Date()));
+  // Typing replaces the selected date, which empties the value; a date typed
+  // without a year keeps the year the field last held, not today's.
+  const lastYear = useRef<number | null>(null);
+  const valueYear = parseCalendarDate(value)?.getFullYear();
+  if (valueYear !== undefined) lastYear.current = valueYear;
+  const referenceYear = valueYear ?? lastYear.current ?? new Date().getFullYear();
+  const example = formatCalendarDate(dateInputValue(new Date()));
   const validityMessage = `Enter a date such as ${example}.`;
-  const text = draft?.value === value ? draft.text : formatEventDate(value);
+  const text = draft?.value === value ? draft.text : formatCalendarDate(value);
   useLayoutEffect(() => {
     input.current?.setCustomValidity(text && !parseEventDate(text, referenceYear) ? validityMessage : "");
   }, [text, referenceYear, validityMessage]);
