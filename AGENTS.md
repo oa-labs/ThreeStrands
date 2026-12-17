@@ -6,6 +6,17 @@ Before planning in Beads, delegating, or working as a delegated agent, read the
 [agent workflow runbook](docs/agent-workflow.md) for this project's worker
 commands and sandbox settings.
 
+## Worktree
+
+Do every file-changing task in its own worktree on a new branch from `master`,
+under `../dispatch-worktrees/<branch>` from the primary checkout — never edit
+the primary checkout. This applies even when the shared `tart-vm` rules are not
+installed in the current CLI (for example on the host or after reinstalling a
+CLI). In the Tart VM, run `git fetch origin` first and branch from
+`origin/master`; branch names contain no `/`. Commit on the branch and leave
+the worktree and branch for `land`/`prune`. Started inside a task worktree? Work
+there; don't create another.
+
 ## In the Tart VM (`origin` under `~/Source/.host/`)
 
 - Read [Landing work from the VM](DEVELOPERS.md#landing-work-from-the-vm)
