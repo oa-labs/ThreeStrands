@@ -5,6 +5,9 @@ fn main() {
     // Before the MCP helper, so `threestrands mcp --help` prints help
     // instead of waiting on standard input.
     threestrands_lib::print_cli_help_if_requested();
+    // After help, so `threestrands profiles --help` prints help instead of
+    // listing profiles.
+    threestrands_lib::print_profiles_if_requested();
     threestrands_lib::run_mcp_bridge_if_requested();
     threestrands_lib::run();
 }

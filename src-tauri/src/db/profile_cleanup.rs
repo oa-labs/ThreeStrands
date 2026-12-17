@@ -24,6 +24,48 @@ pub(crate) fn collect_profile_keychain_entries(db_path: &Path) -> Vec<(KeychainD
     collect_from_connection(&connection)
 }
 
+/// Reads the mail and calendar account addresses recorded in `db_path`
+/// (opened strictly read-only), mail first ordered by its stored sort
+/// order then address, calendar ordered by address. Missing, unreadable,
+/// or corrupt databases and missing tables yield empty lists rather than
+/// an error, so callers can inspect inactive profiles best-effort.
+pub(crate) fn collect_profile_account_emails(db_path: &Path) -> (Vec<String>, Vec<String>) {
+    if !db_path.is_file() {
+        return (Vec::new(), Vec::new());
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(connection) = Connection::open_with_flags(db_path, flags) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mail_accounts = if table_exists(&connection, "accounts") {
+        read_email_column(
+            &connection,
+            "SELECT email FROM accounts ORDER BY sort_order, email",
+        )
+    } else {
+        Vec::new()
+    };
+    let calendar_accounts = if table_exists(&connection, "calendar_accounts") {
+        read_email_column(
+            &connection,
+            "SELECT email FROM calendar_accounts ORDER BY email",
+        )
+    } else {
+        Vec::new()
+    };
+    (mail_accounts, calendar_accounts)
+}
+
+fn read_email_column(connection: &Connection, sql: &str) -> Vec<String> {
+    let Ok(mut stmt) = connection.prepare(sql) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.flatten().collect()
+}
+
 pub(crate) fn collect_from_connection(connection: &Connection) -> Vec<(KeychainDomain, String)> {
     let mut entries: BTreeSet<(u8, String)> = BTreeSet::new();
     let mut push = |domain: KeychainDomain, account: String| {
@@ -181,7 +223,7 @@ pub(crate) fn collect_from_connection(connection: &Connection) -> Vec<(KeychainD
         .collect()
 }
 
-fn table_exists(connection: &Connection, name: &str) -> bool {
+pub(crate) fn table_exists(connection: &Connection, name: &str) -> bool {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
