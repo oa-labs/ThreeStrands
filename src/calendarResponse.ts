@@ -19,10 +19,13 @@ export function attendeeResponseLabel(status: AttendeeResponseStatus | undefined
 }
 
 /**
- * Counts a list of RSVPs, for example "2 going, 1 not going". People who
- * have not answered (undefined or null) are not counted.
+ * Counts a list of RSVPs, for example "2 going, 1 not going", or "All going"
+ * when two or more people all accepted. People who have not answered
+ * (undefined or null) are not counted.
  */
 export function responseSummaryFor(statuses: readonly (AttendeeResponseStatus | undefined | null)[]): string | null {
+  // A count that only repeats the number of people says less than "All going".
+  if (statuses.length > 1 && statuses.every((status) => status === "accepted")) return "All going";
   const counts = ATTENDEE_RESPONSES.flatMap(([status, label]) => {
     const count = statuses.filter((candidate) => candidate === status).length;
     return count ? [`${count} ${label.toLocaleLowerCase()}`] : [];

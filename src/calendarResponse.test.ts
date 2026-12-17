@@ -22,6 +22,13 @@ describe("responseSummaryFor", () => {
     expect(responseSummaryFor(["accepted", "accepted", "declined"])).toBe("2 going, 1 not going");
   });
 
+  it("says All going when two or more people all accepted", () => {
+    expect(responseSummaryFor(["accepted", "accepted", "accepted"])).toBe("All going");
+    // One person going is a count, and someone yet to answer means not all.
+    expect(responseSummaryFor(["accepted"])).toBe("1 going");
+    expect(responseSummaryFor(["accepted", "accepted", undefined])).toBe("2 going");
+  });
+
   it("does not count people who have not answered", () => {
     expect(responseSummaryFor(["accepted", undefined, null])).toBe("1 going");
     expect(responseSummaryFor([undefined, null])).toBeNull();

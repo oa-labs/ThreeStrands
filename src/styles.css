@@ -2002,7 +2002,9 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .calendar-event-attendees-toggle > .calendar-event-disclosure { margin-left: 0; }
 .calendar-event-attendee-summary { color: var(--secondary); font-weight: var(--weight-regular); }
 .calendar-event-attendee-response { color: var(--muted); }
-.calendar-event-attendee-response[data-response-status="accepted"] { color: var(--accent); }
+/* Going is the expected answer, so it stays quiet; the answers worth a look stand out. */
+.calendar-event-attendee-response:is([data-response-status="tentative"], [data-response-status="needsAction"]) { color: var(--text); }
+.calendar-event-attendee-response[data-response-status="declined"] { color: var(--warning); }
 .calendar-event-viewer-details > details p { margin: var(--space-1) 0 0; }
 .calendar-event-response { display: grid; min-width: 0; gap: var(--space-2); color: var(--secondary); font-size: var(--text-body); }
 .calendar-response-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
@@ -5107,7 +5109,8 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .event-guest-organizer-tag { color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
 .event-guest-address { color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
 .event-guest-response { flex: none; color: var(--muted); font-size: var(--text-meta); }
-.event-guest-response[data-response-status="accepted"] { color: var(--accent); }
+.event-guest-response:is([data-response-status="tentative"], [data-response-status="needsAction"]) { color: var(--text); }
+.event-guest-response[data-response-status="declined"] { color: var(--warning); }
 .event-guest-remove { flex: none; }
 .event-guest-remove-slot { flex: none; width: var(--control-h-xs); }
 .calendar-event-save-actions { flex-wrap: wrap; align-items: center; }

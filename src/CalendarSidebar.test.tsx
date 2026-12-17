@@ -216,6 +216,13 @@ describe("calendar sidebar", () => {
       "sam@example.com",
     ]);
     expect(within(rows[1]).getByText("· Not going")).toHaveAttribute("data-response-status", "declined");
+    // Going is the expected answer and stays quiet; Not going, Maybe, and Awaiting stand out,
+    // in the viewer and in the editor's guest column alike.
+    for (const base of [".calendar-event-attendee-response", ".event-guest-response"]) {
+      expect(declarations(`${base}[data-response-status="accepted"]`)).toEqual({});
+      expect(declarations(`${base}[data-response-status="declined"]`)).toMatchObject({ color: "var(--warning)" });
+      expect(declarations(`${base}:is([data-response-status="tentative"], [data-response-status="needsAction"])`)).toMatchObject({ color: "var(--text)" });
+    }
 
     // A response for someone not listed is not counted.
     rerender(<EventViewer event={{ ...event, attendees: ["sam@example.com"], attendeeResponses: { "jane@example.com": "accepted", "sam@example.com": "needsAction" } }} onDismiss={() => {}} onUpdated={() => {}} />);
