@@ -14,8 +14,8 @@ import type {
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import {
-  adhocFollowThroughSectionText, adhocHeadingSectionText, discardFollowThroughRecovery, followThroughSectionText, followUpBody, followUpRecipients, localDay, MAX_FOLLOW_THROUGH_ITEMS,
-  nestedFollowThroughText, readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, type FollowThroughRecovery, type ReviewEvidence, type ReviewItem,
+  discardFollowThroughRecovery, followUpBody, followUpRecipients, localDay, MAX_FOLLOW_THROUGH_ITEMS,
+  readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, type FollowThroughRecovery, type ReviewEvidence, type ReviewItem,
 } from "./meetingFollowThrough";
 import { readMeetingSummaryInstructions } from "./meetingSummaryInstructions";
 import { meetingDate, meetingEventReference } from "./meetingNoteEntry";
@@ -69,8 +69,6 @@ const waitingText = (other: ReviewItem): string => {
 const dayLabel = (date: string) => new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const destinationLabel = (source: Pick<MeetingNoteSource, "dailyDate" | "title">) => source.dailyDate ? `Daily note, ${dayLabel(source.dailyDate)}` : source.title;
 const newId = () => crypto.randomUUID();
-/** Stands in for a waiting task's id in the preview, before the save creates it. */
-const PENDING_TASK_ID = "00000000-0000-4000-8000-000000000000";
 const submitOnModEnter = (event: KeyboardEvent<HTMLFormElement>) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); event.currentTarget.requestSubmit(); }
 };
@@ -208,6 +206,7 @@ export function MeetingFollowThroughDialog({
   const firstRef = useRef<HTMLButtonElement>(null);
   const lastText = useRef<HTMLTextAreaElement>(null);
   const summaryId = useId();
+  const placementId = useId();
   const groupsId = useId();
   const sourcePanelId = useId();
   const [sideBySide, setSideBySide] = useState(false);
@@ -536,29 +535,6 @@ export function MeetingFollowThroughDialog({
   const linkedIds = new Set(record.items.flatMap((item) => item.kind === "link" ? [item.task.note ? `note:${item.task.note}:${item.task.id}` : item.task.id] : []));
   const commitments = (context?.commitments.items ?? []).filter((item) => !item.candidate && !linkedIds.has(item.id));
   const hasContent = filled.length > 0 || Boolean(cleanSummary) || Boolean(recording && attachTranscript);
-  const transcriptPreview = recording && attachTranscript ? { label: `Transcript – ${meetingTitle} – ${today}.md`, href: "attachment:pending" } : null;
-  // A waiting item is saved as a link to the waiting task the save creates,
-  // so the preview shows it as that link.
-  const previewItems: FollowThroughItem[] = filled.map((item) => item.kind === "waiting"
-    ? { kind: "link", task: { version: 1, kind: "task", id: PENDING_TASK_ID }, title: item.text }
-    : item);
-  const preview = (() => {
-    if (!hasContent) return "";
-    try {
-      const extras = { summary: cleanSummary || null, transcript: transcriptPreview };
-      if (reference) {
-        const useHeadings = destination ? destination.kind !== "excerpt" : newNoteMode === "newLinkedNote";
-        return useHeadings
-          ? followThroughSectionText(reference, meetingTitle, today, previewItems, extras)
-          : nestedFollowThroughText(previewItems, extras);
-      }
-      return newNoteMode === "newLinkedNote"
-        ? adhocHeadingSectionText(timeLabel, meetingTitle, previewItems, extras)
-        : adhocFollowThroughSectionText(timeLabel, meetingTitle, previewItems, extras);
-    } catch {
-      return "";
-    }
-  })();
   const eventDay = event ? meetingDate(event) : today;
   const dateFormat = useMeetingNoteDateFormat();
   const linkedNoteTitle = meetingNoteTitle(meetingTitle, reference ? eventDay : today, dateFormat);
@@ -791,7 +767,8 @@ export function MeetingFollowThroughDialog({
                           Source · {formatElapsed(firstEvidence.startMs)} ({evidence.length} {evidence.length === 1 ? "line" : "lines"})
                           {evidenceShown ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
                         </button> : null}
-                        {item.suggested ? <span className="follow-through-suggested-tag">{item.owner === "you" ? "Suggested · Yours" : "Suggested"}</span> : null}
+                        {/* The column hint and the Source toggle already say an item came from the transcript; the tag only names an owner. */}
+                        {item.suggested && item.owner === "you" ? <span className="follow-through-owner-tag">Yours</span> : null}
                         {item.kind !== "link" ? <select
                           ref={item.id === movedItemId ? movedKind : undefined}
                           className="follow-through-item-kind"
@@ -869,7 +846,7 @@ export function MeetingFollowThroughDialog({
                         {evidenceShown ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
                         Source · {formatElapsed(other.evidence![0]!.startMs)} ({evidenceCount} {evidenceCount === 1 ? "line" : "lines"})
                       </button> : null}
-                      <span className="follow-through-suggested-tag">{other.assignee ? `Other · ${other.assignee}` : other.owner === "unclear" ? "Unassigned" : "Other"}</span>
+                      <span className="follow-through-owner-tag">{other.assignee ? `Other · ${other.assignee}` : other.owner === "unclear" ? "Unassigned" : "Other"}</span>
                     </div>
                     {evidenceOpen && !sideBySide ? <div className="follow-through-evidence">
                       {other.evidence!.map((ev, evIndex) => (
@@ -881,46 +858,33 @@ export function MeetingFollowThroughDialog({
               </div>
             </> : null}
           </div> : null}
-
-          {preview ? <div className="modal-form-evidence">
-            <span>{placement}</span>
-            <pre className="follow-through-preview" aria-label="Insertion preview">{preview}</pre>
-          </div> : null}
         </div>
       </div>
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       <div className="modal-form-actions follow-through-save-actions">
-        <div className="follow-through-save-context">
-          {recording ? <label className="modal-form-check">
-            <input type="checkbox" checked={attachTranscript} disabled={saving} onChange={(change) => toggleAttachTranscript(change.target.checked)} />
-            Attach Transcript
-          </label> : null}
-
-          {reference ? (
-            destinations.length ? <label>Save To
-              <select value={effectiveDestinationId ?? ""} disabled={saving} onChange={(change) => edit((current) => ({ ...current, destinationNoteId: change.target.value }))}>
+        {recording ? <label className="modal-form-check">
+          <input type="checkbox" checked={attachTranscript} disabled={saving} onChange={(change) => toggleAttachTranscript(change.target.checked)} />
+          Attach Transcript
+        </label> : null}
+        {/* Cancel and Save share the Save To row, so they line up with its menu. */}
+        <div className="follow-through-save-row">
+          <label className="follow-through-save-to">Save To
+            {reference && destinations.length
+              ? <select value={effectiveDestinationId ?? ""} disabled={saving} aria-describedby={placementId} onChange={(change) => edit((current) => ({ ...current, destinationNoteId: change.target.value }))}>
                 {destinations.map((item) => <option key={item.noteId} value={item.noteId}>{destinationLabel(item)}</option>)}
               </select>
-            </label> : <>
-              <label>Save To
-                <select value={newNoteMode} disabled={saving} onChange={(change) => setNewNoteMode(change.target.value as "newLinkedNote" | "dailyNote")}>
-                  <option value="newLinkedNote">New meeting note “{linkedNoteTitle}” (linked from daily note)</option>
-                  <option value="dailyNote">Daily note, {dayLabel(eventDay)}</option>
-                </select>
-              </label>
-              {onAddNote ? <p className="modal-form-hint">Or <button type="button" className="btn-link" onClick={() => { onClose(); onAddNote(); }}>Add Note</button> manually to customize attendees first.</p> : null}
-            </>
-          ) : (
-            <label>Save To
-              <select value={newNoteMode} disabled={saving} onChange={(change) => setNewNoteMode(change.target.value as "newLinkedNote" | "dailyNote")}>
+              : <select value={newNoteMode} disabled={saving} aria-describedby={placementId} onChange={(change) => setNewNoteMode(change.target.value as "newLinkedNote" | "dailyNote")}>
                 <option value="newLinkedNote">New meeting note “{linkedNoteTitle}” (linked from daily note)</option>
-                <option value="dailyNote">Daily note, {dayLabel(today)}</option>
-              </select>
-            </label>
-          )}
+                <option value="dailyNote">Daily note, {dayLabel(reference ? eventDay : today)}</option>
+              </select>}
+          </label>
+          <button type="button" className="btn" onClick={close} disabled={saving}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={saving || !canSave}>{saving ? "Saving…" : "Save Follow-through"}</button>
         </div>
-        <button type="button" className="btn" onClick={close} disabled={saving}>Cancel</button>
-        <button type="submit" className="btn btn-primary" disabled={saving || !canSave}>{saving ? "Saving…" : "Save Follow-through"}</button>
+        <p className="modal-form-hint follow-through-save-hint">
+          <span id={placementId}>{placement}</span>
+          {reference && !destinations.length && onAddNote ? <> Or <button type="button" className="btn-link" onClick={() => { onClose(); onAddNote(); }}>Add Note</button> manually to customize attendees first.</> : null}
+        </p>
       </div>
     </form>
   </Modal>;

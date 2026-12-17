@@ -52,7 +52,7 @@ function renderReview(overrides: Partial<Parameters<typeof MeetingFollowThroughD
 }
 
 describe("MeetingFollowThroughDialog", () => {
-  it("records typed and picked items, previews the exact section, and saves once to the chosen note", async () => {
+  it("records typed and picked items, says where they go, and saves once to the chosen note", async () => {
     const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
     const { dialog, onSaved } = renderReview();
     expect(screen.getByRole("dialog", { name: "Review Follow-through" }).parentElement).toHaveClass("modal-backdrop", "follow-through-backdrop");
@@ -60,6 +60,8 @@ describe("MeetingFollowThroughDialog", () => {
     expect(dialog.getByLabelText("Source excerpt")).toHaveTextContent("Ship on Friday");
     expect(dialog.getByRole("button", { name: "Save Follow-through" })).toBeDisabled();
     expectPrimaryActionLast(dialog.getByRole("button", { name: "Save Follow-through" }).parentElement!);
+    // Cancel and Save sit on the Save To row.
+    expect(dialog.getByRole("button", { name: "Save Follow-through" }).parentElement).toContainElement(dialog.getByRole("combobox", { name: "Save To" }));
 
     fireEvent.click(within(dialog.getByRole("list", { name: "Lines in the source" })).getAllByRole("button", { name: "Add as Decision" })[0]);
     fireEvent.click(dialog.getByRole("button", { name: "Add Action" }));
@@ -71,13 +73,14 @@ describe("MeetingFollowThroughDialog", () => {
     expect(checklist.getByRole("textbox", { name: "Item 2" })).toHaveValue("Book the room");
     expect(checklist.getByRole("combobox", { name: "Kind of Item 2" })).toHaveFocus();
     fireEvent.click(dialog.getByRole("button", { name: "Link Task" }));
-    expect(dialog.getByText("Adds after this meeting's line in Daily note, Mon, Nov 16.")).toBeInTheDocument();
-    expect(dialog.getByLabelText("Insertion preview").textContent).toMatch(/^ {2}- Decision: Ship on Friday <!-- threestrands-follow-through -->\n {2}- \[ \] Book the room\n {2}- \[Review the contract\]\(threestrands:task\/.*\)$/);
+    expect(dialog.getByRole("combobox", { name: "Save To" })).toHaveAccessibleDescription("Adds after this meeting's line in Daily note, Mon, Nov 16.");
+    // The dialog shows the items themselves, not the markdown the save writes
+    // (that format is covered in meetingFollowThrough.test.ts and the Rust tests).
+    expect(dialog.queryByLabelText("Insertion preview")).not.toBeInTheDocument();
     expect(save).not.toHaveBeenCalled();
 
     fireEvent.change(dialog.getByRole("combobox", { name: "Save To" }), { target: { value: "n-sync" } });
-    expect(dialog.getByText("Adds at the end of “Sync notes”, linking this meeting.")).toBeInTheDocument();
-    expect(dialog.getByLabelText("Insertion preview").textContent).toMatch(/^## Follow-through 2026-11-16: \[Sync\]\(threestrands:event\/.*\) <!-- threestrands-follow-through -->\n\n- Decision: Ship on Friday\n- \[ \] Book the room\n- \[Review the contract\]\(threestrands:task\/.*\)$/);
+    expect(dialog.getByRole("combobox", { name: "Save To" })).toHaveAccessibleDescription("Adds at the end of “Sync notes”, linking this meeting.");
     // A task the user types carries no AI origin into the save.
     fireEvent.click(dialog.getByRole("button", { name: "Add Action" }));
     fireEvent.change(dialog.getByRole("textbox", { name: "Item 4" }), { target: { value: "Book travel" } });
@@ -242,8 +245,10 @@ describe("MeetingFollowThroughDialog", () => {
     expect(dialog.getByText(/1 suggestion was withheld/)).toBeInTheDocument();
     expect(dialog.getByText(/Suggested from the transcript/)).toBeInTheDocument();
     // Decisions, user's own tasks, and open questions are pre-selected; others' actions are opt-in.
-    expect(dialog.getAllByText("Suggested")).toHaveLength(2);
-    expect(dialog.getByText("Suggested · Yours")).toBeInTheDocument();
+    // Only the user's own task is tagged; "Suggested" is left to the column hint and Source toggles.
+    expect(dialog.getAllByText("Yours")).toHaveLength(1);
+    expect(within(dialog.getByRole("list", { name: "Tasks" })).getByText("Yours")).toBeInTheDocument();
+    expect(dialog.queryByText("Suggested")).not.toBeInTheDocument();
     expect(dialog.getByRole("textbox", { name: "Item 1" }).tagName).toBe("TEXTAREA");
     // Evidence is collapsed by default behind a source disclosure toggle.
     expect(dialog.queryByText("[0:12] Ann: “Let's ship on Friday.”")).not.toBeInTheDocument();
@@ -286,8 +291,6 @@ describe("MeetingFollowThroughDialog", () => {
     expect(attach).not.toBeChecked();
     fireEvent.click(attach);
     await waitFor(() => expect(setRecSettings).toHaveBeenCalledWith(expect.objectContaining({ attachTranscript: true })));
-    expect(dialog.getByLabelText("Insertion preview").textContent).toContain("Summary: Confirmed Friday launch");
-    expect(dialog.getByLabelText("Insertion preview").textContent).toContain("Transcript: [Transcript – Sync – 2026-11-16.md](attachment:pending)");
 
     fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
@@ -300,7 +303,6 @@ describe("MeetingFollowThroughDialog", () => {
     const submitted = save.mock.calls.at(-1)![4];
     expect(submitted.items).toContainEqual({ kind: "task", text: "Send the deck", origin: "ai" });
     expect(submitted.items).toContainEqual({ kind: "decision", text: "Ship on Friday" });
-    expect(dialog.getByLabelText("Insertion preview").textContent).toContain("( ) Send the deck <!-- threestrands-origin:ai -->");
   });
 
   it("promotes another attendee's action to Waiting On with the assignee prefix, the review date plus three days, and the meeting event's account", async () => {
@@ -322,7 +324,6 @@ describe("MeetingFollowThroughDialog", () => {
     const followUp = waiting.getByLabelText("Follow-up date for Item 1");
     expect(followUp).toHaveValue("2026-11-19");
     fireEvent.change(followUp, { target: { value: "2026-11-25" } });
-    expect(dialog.getByLabelText("Insertion preview").textContent).toContain("[Dana: Check pricing](threestrands:task/");
 
     fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
