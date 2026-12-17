@@ -4,6 +4,7 @@ import { installTestShortcuts } from "./test/commandContext";
 import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CALENDAR_SCROLL_TOP_KEY, CalendarSidebar, EventViewer, eventCalendarLabel, scheduleRequestFor } from "./CalendarSidebar";
+import { formatCalendarDate } from "./DatePickerField";
 import { HOUR_HEIGHT } from "./calendarTime";
 import { mailClient } from "./data/client";
 import { clearScheduleCache } from "./calendarScheduleCache";
@@ -216,6 +217,13 @@ describe("calendar sidebar", () => {
       "sam@example.com",
     ]);
     expect(within(rows[1]).getByText("· Not going")).toHaveAttribute("data-response-status", "declined");
+    // Going is the expected answer and stays quiet; Not going, Maybe, and Awaiting stand out,
+    // in the viewer and in the editor's guest column alike.
+    for (const base of [".calendar-event-attendee-response", ".event-guest-response"]) {
+      expect(declarations(`${base}[data-response-status="accepted"]`)).toEqual({});
+      expect(declarations(`${base}[data-response-status="declined"]`)).toMatchObject({ color: "var(--warning)" });
+      expect(declarations(`${base}:is([data-response-status="tentative"], [data-response-status="needsAction"])`)).toMatchObject({ color: "var(--text)" });
+    }
 
     // A response for someone not listed is not counted.
     rerender(<EventViewer event={{ ...event, attendees: ["sam@example.com"], attendeeResponses: { "jane@example.com": "accepted", "sam@example.com": "needsAction" } }} onDismiss={() => {}} onUpdated={() => {}} />);
@@ -670,9 +678,9 @@ describe("calendar sidebar creating events", () => {
     press(column, 13 * 60 + 20);
     release(column, 13 * 60 + 20);
     const dialog = await screen.findByRole("dialog", { name: "New Event" });
-    expect(within(dialog).getByLabelText("Start date")).toHaveValue("2026-10-28");
+    expect(within(dialog).getByLabelText("Start date")).toHaveValue(formatCalendarDate("2026-10-28"));
     expect(within(dialog).getByLabelText("Start time")).toHaveValue("1:15 PM");
-    expect(within(dialog).getByLabelText("End date")).toHaveValue("2026-10-28");
+    expect(within(dialog).getByLabelText("End date")).toHaveValue(formatCalendarDate("2026-10-28"));
     expect(within(dialog).getByLabelText("End time")).toHaveValue("2:15 PM");
     expect(column.querySelector(".calendar-create-selection")).toBeNull();
   });
@@ -703,7 +711,7 @@ describe("calendar sidebar creating events", () => {
     press(nextColumn, 9 * 60);
     release(nextColumn, 9 * 60);
     const dialog = await screen.findByRole("dialog", { name: "New Event" });
-    expect(within(dialog).getByLabelText("Start date")).toHaveValue("2026-10-29");
+    expect(within(dialog).getByLabelText("Start date")).toHaveValue(formatCalendarDate("2026-10-29"));
     expect(within(dialog).getByLabelText("Start time")).toHaveValue("9:00 AM");
   });
 
