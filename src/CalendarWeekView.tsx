@@ -10,7 +10,7 @@ import { ContextSectionHeader } from "./ContextSections";
 import { CalendarAgenda } from "./CalendarAgenda";
 import { BookedTask, CalendarTasks, useAccountTasks } from "./CalendarTasks";
 import { calendarRange, CALENDAR_RANGES, CALENDAR_RANGE_KEY, readCalendarRange, rangeForEvent, type CalendarRangeMode } from "./calendarRange";
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Mail, Plus, Calendar1 } from "lucide-react";
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Mail, Plus } from "lucide-react";
 import { meetingEventReference } from "./meetingNoteEntry";
 import { isPreparable, preparationKey, type MeetingPreparationHost } from "./meetingPrep";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
@@ -20,7 +20,6 @@ import {
   HOUR_HEIGHT,
   addDays,
   formatEventTime,
-  dateInputValue,
   isSameDay,
   occursOnDay,
   startOfLocalDay,
@@ -34,8 +33,6 @@ import { mailClient } from "./data/client";
 import type { CalendarAccount, CalendarOption, ScheduleEvent, ThreadTask } from "./domain";
 import { errorMessage } from "./errors";
 import { CalendarGoToDate } from "./CalendarGoToDate";
-import { MonthGrid, shiftMonth } from "./MonthGrid";
-import { parseCalendarDate } from "./DatePickerField";
 import { useDrawerDismiss } from "./useDrawerDismiss";
 import { ICON_SIZE } from "./iconSizes";
 import { bookedTaskFor, defaultEventCalendar, openTasksFor, showCalendar, TASK_BLOCK_MINUTES, taskBlockRequest, writableCalendars } from "./taskBooking";
@@ -77,45 +74,6 @@ function monthTitle(date: Date): string {
   return new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(date);
 }
 
-function MiniMonth({
-  month,
-  selected,
-  weekStart,
-  onSelect,
-  onMonthChange,
-  onToday,
-}: {
-  month: Date;
-  selected: Date;
-  weekStart: number;
-  onSelect(date: Date): void;
-  onMonthChange(month: Date): void;
-  onToday(): void;
-}) {
-  const titleId = useId();
-  return (
-    <section className="calendar-mini-month" aria-label="Month picker">
-      <header>
-        <h3 id={titleId}>{monthTitle(month)}</h3>
-        <div>
-          <button type="button" className="btn-icon btn-icon-sm" aria-label="Previous Month" title="Previous Month" onClick={() => onMonthChange(shiftMonth(month, -1))}><ChevronLeft size={ICON_SIZE.sm} aria-hidden="true" /></button>
-          <button type="button" className="btn-icon btn-icon-sm" aria-label="Jump to Today" title={`Jump to Today (${formatShortcut("t")})`} aria-keyshortcuts="t" onClick={onToday}><Calendar1 size={ICON_SIZE.sm} aria-hidden="true" /></button>
-          <button type="button" className="btn-icon btn-icon-sm" aria-label="Next Month" title="Next Month" onClick={() => onMonthChange(shiftMonth(month, 1))}><ChevronRight size={ICON_SIZE.sm} aria-hidden="true" /></button>
-        </div>
-      </header>
-      <MonthGrid
-        labelledBy={titleId}
-        cursor={month}
-        onCursorChange={onMonthChange}
-        selected={dateInputValue(selected)}
-        onSelect={(value) => { const day = parseCalendarDate(value); if (day) onSelect(day); }}
-        weekStart={weekStart}
-        weekdays="narrow"
-      />
-    </section>
-  );
-}
-
 function CalendarList({
   accounts,
   calendars,
@@ -130,7 +88,7 @@ function CalendarList({
   const [collapsed, setCollapsed] = useLocalStorageState<Set<string>>(COLLAPSED_CALENDAR_ACCOUNTS_KEY, readCollapsedCalendarAccounts, serializeAccounts);
   const { hidden } = calendarAccountVisibility(accounts, calendars);
   return (
-    <section className="calendar-list" aria-label="Calendars">
+    <section className="calendar-list">
       <header>
         <CalendarDays size={ICON_SIZE.lg} />
         <h3>Calendars</h3>
@@ -243,7 +201,6 @@ export function CalendarWeekView({
   onOpenSettings(): void;
   onCreated?(): void;
 }) {
-  const [month, setMonth] = useState(() => startOfLocalDay(anchor));
   const [selectedEvent, setSelectedEvent] = useState<ScheduleEvent | null>(() => session?.current?.initialEvent===initialEvent ? session?.current?.selected ?? initialEvent ?? null : initialEvent ?? null);
   const sourceThreadId = useEventSourceThread(selectedEvent?.sourceMessageId, mailAccountIds);
   const [mode, setMode] = useState<CalendarRangeMode>(() => session?.current?.initialEvent===initialEvent && session?.current ? session.current.mode : initialEvent ? rangeForEvent(initialEvent, readCalendarRange()) : readCalendarRange());
@@ -310,7 +267,6 @@ export function CalendarWeekView({
       // A weekend agenda remains available even when the preferred grid is Workweek.
       if (mode === "workweek" && [0, 6].includes(today.getDay())) setMode("day");
       onAnchorChange(today);
-      setMonth(today);
     }
     setSelectedEvent(event);
     if (!event.allDay && gridRef.current) {
@@ -338,7 +294,6 @@ export function CalendarWeekView({
 
   const moveWeek = useCallback((offset: number) => {
     const next = addDays(anchor, offset * range.step);
-    setMonth(next);
     onAnchorChange(next);
   }, [anchor, onAnchorChange, range.step]);
 
@@ -347,7 +302,6 @@ export function CalendarWeekView({
   const goToToday = useCallback(() => {
     const target = startOfLocalDay(new Date());
     onAnchorChange(target);
-    setMonth(target);
   }, [onAnchorChange]);
 
   const newEventAtAnchor = useCallback(() => {
@@ -430,7 +384,6 @@ export function CalendarWeekView({
   const selectDate = useCallback((date: Date) => {
     const target = startOfLocalDay(date);
     onAnchorChange(target);
-    setMonth(target);
   }, [onAnchorChange]);
 
   // Calendar week navigation is centralized via workspace commands (calendar.nextWeek/previousWeek),
@@ -527,15 +480,7 @@ export function CalendarWeekView({
           onCreated={(event) => { setNewEventRange(null); setSelectedEvent(event); revalidateScheduleCache(); onCreated?.(); }}
         /> : null}
       </div>
-      {navigationOpen ? <aside ref={navigationDismiss.drawer} className="calendar-week-side workspace-calendar-navigation" aria-label="Calendar navigation">
-        <MiniMonth
-          month={month}
-          selected={anchor}
-          weekStart={0}
-          onSelect={selectDate}
-          onMonthChange={setMonth}
-          onToday={goToToday}
-        />
+      {navigationOpen ? <aside ref={navigationDismiss.drawer} className="calendar-week-side workspace-calendar-navigation" aria-label="Calendars">
         <CalendarList
           accounts={accounts}
           calendars={calendars}

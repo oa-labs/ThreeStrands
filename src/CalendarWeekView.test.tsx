@@ -130,14 +130,25 @@ describe("CalendarWeekView", () => {
     expect(screen.getByRole("dialog", { name: "Go to Date" })).toBeInTheDocument();
   });
 
+  it("dots days with events in Go to Date", async () => {
+    vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [
+      event("planning", "2026-09-25T10:00:00", "2026-09-25T11:00:00", "Planning"),
+    ], errors: [] });
+    renderWeek();
+    fireEvent.click(screen.getByRole("button", { name: "September 2026" }));
+    const dialog = screen.getByRole("dialog", { name: "Go to Date" });
+    expect(await within(dialog).findByRole("button", { name: /September 25, 2026, has events/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /September 24, 2026, has events/ })).not.toBeInTheDocument();
+  });
+
   it("closes only the Go to Date popover on Escape when the Calendars drawer is open", async () => {
     renderWeek();
     installTestShortcuts({ focusedPane: "calendar", calendarWeekActive: true });
     fireEvent.keyDown(document.body, { key: "T", shiftKey: true });
-    expect(screen.getByRole("region", { name: "Month picker" })).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Calendars" })).toBeInTheDocument();
     fireEvent.keyDown(screen.getByLabelText("Date"), { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "Go to Date" })).not.toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Month picker" })).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Calendars" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "September 2026" })).toHaveFocus();
   });
 
@@ -417,7 +428,7 @@ describe("CalendarWeekView", () => {
         { id: "chores", accountId: "caldav@example.com", name: "Chores", primary: false, selected: false, writable: true },
       ],
     });
-    const list = screen.getByRole("region", { name: "Calendars" });
+    const list = screen.getByRole("complementary", { name: "Calendars" });
     expect(list).toHaveTextContent("2 accounts hidden");
     fireEvent.click(within(list).getByRole("button", { name: "Show All" }));
     expect(onToggleCalendar.mock.calls).toEqual([
@@ -428,7 +439,7 @@ describe("CalendarWeekView", () => {
 
   it("offers no Show All when every account shows a calendar, even with some calendars off", () => {
     renderWeek({ calendars: [calendars[0], { ...calendars[1], selected: false }] });
-    expect(within(screen.getByRole("region", { name: "Calendars" })).queryByRole("button", { name: "Show All" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("complementary", { name: "Calendars" })).queryByRole("button", { name: "Show All" })).not.toBeInTheDocument();
   });
 
   it("says none selected when no calendar is selected", () => {
@@ -925,65 +936,67 @@ describe("CalendarWeekView", () => {
     expect(container.querySelectorAll("[data-testid='calendar-now-indicator']")).toHaveLength(0);
   });
 
-  it("jumps to the week of a day picked in the mini month", async () => {
+  it("jumps to the week of a day picked in Go to Date", async () => {
     renderWeek();
     await screen.findByText("Sun 20");
 
+    fireEvent.click(screen.getByRole("button", { name: "September 2026" }));
     fireEvent.click(screen.getByRole("button", { name: /September 8, 2026/ }));
     await screen.findByText("Sun 6");
   });
 
-  it("pages the mini month without changing the displayed week", async () => {
+  it("pages Go to Date without changing the displayed week", async () => {
     renderWeek();
     await screen.findByText("Sun 20");
 
+    fireEvent.click(screen.getByRole("button", { name: "September 2026" }));
     fireEvent.click(screen.getByRole("button", { name: "Next Month" }));
-    expect(screen.getByRole("heading", { level: 3, name: "October 2026" })).toBeInTheDocument();
+    expect(screen.getByRole("grid", { name: "October 2026" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "September 2026" })).toBeInTheDocument();
     expect(screen.getByText("Sun 20")).toBeInTheDocument();
   });
 
-  it("jumps the mini month and the displayed week back to today", async () => {
+  it("jumps the displayed week back to today with the Today button", async () => {
     renderWeek();
     await screen.findByText("Sun 20");
+    fireEvent.click(screen.getByRole("button", { name: "September 2026" }));
     fireEvent.click(screen.getByRole("button", { name: "Next Month" }));
     fireEvent.click(screen.getByRole("button", { name: /October 8, 2026/ }));
     await screen.findByText("Sun 4");
-    fireEvent.click(screen.getByRole("button", { name: "Next Month" }));
-    expect(screen.getByRole("heading", { level: 3, name: "November 2026" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Jump to Today" }));
-    expect(screen.getByRole("heading", { level: 3, name: "September 2026" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    expect(screen.getByRole("heading", { level: 1, name: "September 2026" })).toBeInTheDocument();
     await screen.findByText("Sun 20");
   });
 
-  it("shows the month as a Sunday-first grid with leading and trailing days", async () => {
+  it("shows no month grid in the Calendars drawer", async () => {
     renderWeek();
     await screen.findByText("Sun 20");
-    const grid = within(screen.getByRole("region", { name: "Month picker" })).getByRole("grid");
-    const cells = within(grid).getAllByRole("gridcell");
-    // September 2026 starts on a Tuesday and ends on a Wednesday: five weeks from August 30.
-    expect(cells).toHaveLength(35);
-    expect(within(cells[0]).getByRole("button")).toHaveAccessibleName(/August 30, 2026/);
-    expect(within(cells[34]).getByRole("button")).toHaveAccessibleName(/October 3, 2026/);
+    const drawer = screen.getByRole("complementary", { name: "Calendars" });
+    expect(within(drawer).queryByRole("grid")).not.toBeInTheDocument();
+    expect(within(drawer).queryByRole("button", { name: "Jump to Today" })).not.toBeInTheDocument();
+    expect(within(drawer).getByRole("heading", { name: "Calendars" })).toBeInTheDocument();
   });
 
-  it("marks today and the displayed day in the mini month", async () => {
+  it("marks today and the displayed day in Go to Date", async () => {
     renderWeek();
     await screen.findByText("Sun 20");
+    fireEvent.click(screen.getByRole("button", { name: "September 2026" }));
     const day = (n: number) => screen.getByRole("button", { name: new RegExp(`September ${n}, 2026`) });
     const cell = (n: number) => day(n).closest("[role=gridcell]") as HTMLElement;
     expect(day(22)).toHaveAttribute("aria-current", "date");
     expect(cell(22)).toHaveAttribute("aria-selected", "true");
     fireEvent.click(day(8));
     await screen.findByText("Sun 6");
+
+    fireEvent.click(screen.getByRole("button", { name: "September 2026" }));
     expect(cell(8)).toHaveAttribute("aria-selected", "true");
     expect(cell(22)).not.toHaveAttribute("aria-selected", "true");
     expect(day(22)).toHaveAttribute("aria-current", "date");
   });
 
   describe("calendars drawer dismissal", () => {
-    const drawer = () => screen.queryByRole("complementary", { name: "Calendar navigation" });
+    const drawer = () => screen.queryByRole("complementary", { name: "Calendars" });
 
     it("has no corner close button", async () => {
       renderWeek();
@@ -994,7 +1007,7 @@ describe("CalendarWeekView", () => {
     it("closes on a pointerdown outside but not inside", async () => {
       renderWeek();
       await screen.findByText("Sun 20");
-      fireEvent.pointerDown(screen.getByRole("button", { name: "Next Month" }));
+      fireEvent.pointerDown(screen.getByRole("checkbox", { name: "Holidays in United States" }));
       expect(drawer()).toBeInTheDocument();
       fireEvent.pointerDown(document.body);
       expect(drawer()).not.toBeInTheDocument();
@@ -1015,9 +1028,9 @@ describe("CalendarWeekView", () => {
     it("closes on Escape from inside", async () => {
       renderWeek();
       await screen.findByText("Sun 20");
-      const next = screen.getByRole("button", { name: "Next Month" });
-      next.focus();
-      fireEvent.keyDown(next, { key: "Escape" });
+      const checkbox = screen.getByRole("checkbox", { name: "Holidays in United States" });
+      checkbox.focus();
+      fireEvent.keyDown(checkbox, { key: "Escape" });
       expect(drawer()).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: /^Calendars/ })).toHaveFocus();
     });
@@ -1034,7 +1047,7 @@ describe("CalendarWeekView", () => {
     const { props } = renderWeek();
     await screen.findByText("Sun 20");
 
-    const list = screen.getByRole("region", { name: "Calendars" });
+    const list = screen.getByRole("complementary", { name: "Calendars" });
     expect(within(list).getByText("jody@example.com", { selector: ".calendar-list-account-toggle span" })).toBeInTheDocument();
     const holidays = within(list).getByRole("checkbox", { name: "Holidays in United States" });
     expect(holidays).toBeChecked();
@@ -1048,7 +1061,7 @@ describe("CalendarWeekView", () => {
       accounts: [...accounts, { ...accounts[0], email: "work@example.com" }],
       calendars: [...calendars, { id: "work", accountId: "work@example.com", name: "Work", primary: true, selected: true, writable: true }],
     };
-    const toggle = (email: string) => within(screen.getByRole("region", { name: "Calendars" })).getByRole("button", { name: email });
+    const toggle = (email: string) => within(screen.getByRole("complementary", { name: "Calendars" })).getByRole("button", { name: email });
     const { unmount } = renderWeek(twoAccounts);
     await screen.findByText("Sun 20");
     expect(toggle("jody@example.com")).toHaveAttribute("aria-expanded", "true");
@@ -1602,7 +1615,7 @@ describe("CalendarWeekView", () => {
     const meeting = await calendarGrid().findByRole("button", { name: /^Standup/ });
     expect(meeting.style.getPropertyValue("--calendar-color")).toBe("");
 
-    const list = screen.getByRole("region", { name: "Calendars" });
+    const list = screen.getByRole("complementary", { name: "Calendars" });
     const trigger = within(list).getByRole("button", { name: "Options for jody@example.com" });
     expect(trigger).toHaveAttribute("aria-haspopup", "menu");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -1635,7 +1648,7 @@ describe("CalendarWeekView", () => {
   it("closes the calendar color menu on Escape or a click elsewhere", async () => {
     renderWeek();
     await screen.findByText("Sun 20");
-    const list = screen.getByRole("region", { name: "Calendars" });
+    const list = screen.getByRole("complementary", { name: "Calendars" });
     const trigger = within(list).getByRole("button", { name: "Options for jody@example.com" });
 
     fireEvent.click(trigger);
@@ -1643,14 +1656,14 @@ describe("CalendarWeekView", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(within(list).queryByRole("menu")).not.toBeInTheDocument();
     // The menu takes Escape first; the Calendars drawer around it stays open.
-    expect(screen.getByRole("complementary", { name: "Calendar navigation" })).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Calendars" })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("complementary", { name: "Calendar navigation" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Calendars" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Calendars/ }));
 
-    fireEvent.click(within(screen.getByRole("region", { name: "Calendars" })).getByRole("button", { name: "Options for jody@example.com" }));
+    fireEvent.click(within(screen.getByRole("complementary", { name: "Calendars" })).getByRole("button", { name: "Options for jody@example.com" }));
     fireEvent.mouseDown(screen.getByText("Sun 20"));
-    expect(within(screen.getByRole("region", { name: "Calendars" })).queryByRole("menu")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("complementary", { name: "Calendars" })).queryByRole("menu")).not.toBeInTheDocument();
     expect(localStorage.getItem(CALENDAR_COLORS_KEY)).toBeNull();
   });
 

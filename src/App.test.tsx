@@ -951,16 +951,14 @@ describe("keyboard-first task and action workspaces", () => {
     const week = await screen.findByRole("region", { name: "Calendar week" });
     expect(container.querySelector("main")).toHaveClass("week-open");
     fireEvent.click(within(week).getByRole("button", { name: "Calendars" }));
-    expect(within(week).getByRole("region", { name: "Month picker" })).toBeInTheDocument();
-    expect(within(week).getByRole("region", { name: "Calendars" })).toBeInTheDocument();
+    expect(within(week).getByRole("complementary", { name: "Calendars" })).toBeInTheDocument();
+    expect(within(within(week).getByRole("complementary", { name: "Calendars" })).queryByRole("grid")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Inbox" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Conversation" })).not.toBeInTheDocument();
 
     fireEvent.click(within(week).getByRole("button", { name: "Next Week (=)" }));
     const selectedWeekStart = week.querySelector(".calendar-week-day-label")?.textContent;
-    const selectedMonth = within(week).getByRole("region", { name: "Month picker" }).querySelector("h3")?.textContent;
     expect(selectedWeekStart).toBeTruthy();
-    expect(selectedMonth).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "1" });
     expect(await screen.findByRole("region", { name: "Inbox" })).toBeInTheDocument();
@@ -969,7 +967,7 @@ describe("keyboard-first task and action workspaces", () => {
     fireEvent.keyDown(window, { key: "2" });
     const restoredWeek = await screen.findByRole("region", { name: "Calendar week" });
     expect(restoredWeek.querySelector(".calendar-week-day-label")).toHaveTextContent(selectedWeekStart!);
-    expect(within(restoredWeek).getByRole("region", { name: "Month picker" })).toHaveTextContent(selectedMonth!);
+    expect(within(restoredWeek).getByRole("complementary", { name: "Calendars" })).toBeInTheDocument();
   });
 
   it("restores the email reading position after visiting Contacts", async () => {

@@ -1836,10 +1836,6 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
   border-left: 1px solid var(--border);
   background: var(--surface);
 }
-.calendar-mini-month > header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.calendar-mini-month h3 { margin: 0; font-size: var(--text-pane-title); font-weight: var(--weight-semibold); }
-.calendar-mini-month > header > div { display: flex; gap: var(--space-0-5); }
-.calendar-mini-month .month-grid { margin-top: var(--space-3); }
 .calendar-shown-count { color: var(--muted); font-variant-numeric: tabular-nums; }
 .calendar-list > header { display: flex; align-items: center; gap: var(--space-2); }
 .calendar-list > header svg { color: var(--muted); }
