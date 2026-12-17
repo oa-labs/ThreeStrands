@@ -543,6 +543,8 @@ fn group_ranking_counts_a_members_addresses_as_one_person() {
             "Team",
             &[],
             &["alice@example.com".into(), "dave@example.com".into()],
+            None,
+            None,
         )
         .unwrap()
         .group;
@@ -565,6 +567,8 @@ fn group_ranking_counts_a_members_addresses_as_one_person() {
             "Others",
             &[],
             &["zed@example.com".into(), "yan@example.com".into()],
+            None,
+            None,
         )
         .unwrap()
         .group;
@@ -612,11 +616,11 @@ fn group_profile_ranking_uses_secondary_addresses_and_shared_accounts_without_sa
         sent(&db, id, &["alice@example.com", "bob-work@example.com"]);
     }
     let alice = db
-        .create_contact_group("Team", &[], &["alice@example.com".into()])
+        .create_contact_group("Team", &[], &["alice@example.com".into()], None, None)
         .unwrap()
         .group;
     let bob = db
-        .create_contact_group("Other", &[], &["bob@example.com".into()])
+        .create_contact_group("Other", &[], &["bob@example.com".into()], None, None)
         .unwrap()
         .group;
     db.with_connection(|c| {c.execute("INSERT INTO contact_addresses(contact_id,email,position) VALUES(?1,'bob-work@example.com',1)",[&bob.member_ids[0]])?;Ok(())}).unwrap();
@@ -626,7 +630,10 @@ fn group_profile_ranking_uses_secondary_addresses_and_shared_accounts_without_sa
     assert_eq!(ranked[0].id, bob.member_ids[0]);
     assert_eq!(ranked[0].related_to, vec!["alice@example.com"]);
     let before = db.list_contact_profiles("", 5000).unwrap().len();
-    let empty = db.create_contact_group("Empty", &[], &[]).unwrap().group;
+    let empty = db
+        .create_contact_group("Empty", &[], &[], None, None)
+        .unwrap()
+        .group;
     assert_eq!(
         db.rank_contact_group_candidates(&empty.id, &[], &["alice@example.com".into()])
             .unwrap()[0]

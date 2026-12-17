@@ -9,7 +9,7 @@ import { clearAiApiKey, setAiApiKey } from "./aiSettings";
 import { expectPrimaryActionLast, expectSharedButtons } from "./test/sharedButtons";
 import { contactProfile } from "./test/contactProfile";
 
-vi.mock("./data/client",()=>({mailClient:{rankContactGroupCandidates:vi.fn().mockResolvedValue([]),searchEventLocations:vi.fn().mockResolvedValue([]),listContactProfiles:vi.fn(),getContactProfile:vi.fn(),saveContactProfile:vi.fn(),deleteContactProfile:vi.fn(),contactTimeline:vi.fn(),contactGroupTimeline:vi.fn(),enrichContact:vi.fn(),listKeepInTouch:vi.fn(),setKeepInTouch:vi.fn(),snoozeKeepInTouch:vi.fn(),markContacted:vi.fn(),contactFiles:vi.fn(),fileStars:vi.fn().mockResolvedValue([]),setFileStar:vi.fn().mockResolvedValue(undefined),openAttachment:vi.fn(),resolveContactIds:vi.fn(),listContactGroups:vi.fn(),createContactGroup:vi.fn(),renameContactGroup:vi.fn(),addContactGroupMembers:vi.fn(),removeContactGroupMembers:vi.fn(),deleteContactGroup:vi.fn(),mergeContacts:vi.fn(),noteBacklinks:vi.fn()}}));
+vi.mock("./data/client",()=>({mailClient:{rankContactGroupCandidates:vi.fn().mockResolvedValue([]),searchEventLocations:vi.fn().mockResolvedValue([]),listContactProfiles:vi.fn(),getContactProfile:vi.fn(),saveContactProfile:vi.fn(),deleteContactProfile:vi.fn(),contactTimeline:vi.fn(),contactGroupTimeline:vi.fn(),enrichContact:vi.fn(),listKeepInTouch:vi.fn(),setKeepInTouch:vi.fn(),snoozeKeepInTouch:vi.fn(),markContacted:vi.fn(),contactFiles:vi.fn(),fileStars:vi.fn().mockResolvedValue([]),setFileStar:vi.fn().mockResolvedValue(undefined),openAttachment:vi.fn(),resolveContactIds:vi.fn(),listContactGroups:vi.fn(),createContactGroup:vi.fn(),updateContactGroup:vi.fn(),addContactGroupMembers:vi.fn(),removeContactGroupMembers:vi.fn(),deleteContactGroup:vi.fn(),mergeContacts:vi.fn(),noteBacklinks:vi.fn()}}));
 
 const jane:ContactProfile=contactProfile({id:"contact:jane@example.com",displayName:"Jane Doe",role:"Founder",addresses:["jane@example.com"],sentCount:3,receivedCount:2,lastInteractedAt:"2026-09-20T00:00:00Z"});
 const favoriteContact:ContactProfile={...jane,id:"contact:favorite@example.com",displayName:"Favorite Person",favorite:true,addresses:["favorite@example.com"],lastInteractedAt:"2026-09-10T00:00:00Z"};
@@ -1728,7 +1728,7 @@ describe("ContactsWorkspace",()=>{
       expect(within(dialog).getByRole("button",{name:"Create Group"})).toBeDisabled();
       fireEvent.change(name,{target:{value:"Family"}});
       fireEvent.submit(name);
-      await waitFor(()=>expect(mailClient.createContactGroup).toHaveBeenCalledWith("Family"));
+      await waitFor(()=>expect(mailClient.createContactGroup).toHaveBeenCalledWith("Family",[],[],{color:null,icon:null}));
       expect(await screen.findByRole("button",{name:/Family.*0 members/})).toHaveAttribute("aria-pressed","true");
       expect(screen.getByRole("heading",{name:"Family"})).toBeInTheDocument();
       expect(screen.queryByRole("dialog",{name:"New Group"})).not.toBeInTheDocument();
@@ -1955,40 +1955,41 @@ describe("ContactsWorkspace",()=>{
       expect(options.map(option=>option.getAttribute("aria-label"))).toEqual(["Newer Person"]);
     });
 
-    it("saves a group rename and keeps the typed name in the dialog when it fails",async()=>{
+    it("saves a group edit and keeps the typed name in the dialog when it fails",async()=>{
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([board]);
-      vi.mocked(mailClient.renameContactGroup).mockResolvedValueOnce({...board,name:"Directors"}).mockRejectedValueOnce(new Error("A group named “Family” already exists"));
+      vi.mocked(mailClient.updateContactGroup).mockResolvedValueOnce({...board,name:"Directors"}).mockRejectedValueOnce(new Error("A group named “Family” already exists"));
       groupsView();
       // The workspace reloads its list on a 120 ms debounce, and that reload clears the error banner when it
-      // starts. Let it finish first, or under load it can wipe the rename error this test waits to see.
+      // starts. Let it finish first, or under load it can wipe the edit error this test waits to see.
       await waitFor(()=>expect(mailClient.listContactProfiles).toHaveBeenCalledWith("",500,undefined));
       await act(async()=>{});
       expect(await screen.findByRole("heading",{name:"Board"})).toBeInTheDocument();
-      // The rename field flow is covered directly in ContactGroupViews.test.tsx.
+      // The edit field flow is covered directly in ContactGroupViews.test.tsx.
       // Keep this async workspace test focused on persistence and recovery.
-      fireEvent.click(screen.getByRole("button",{name:"Rename…"}));
-      const dialog=screen.getByRole("dialog",{name:"Rename Group"});
+      fireEvent.click(screen.getByRole("button",{name:"Edit…"}));
+      const dialog=screen.getByRole("dialog",{name:"Edit Group"});
       const name=within(dialog).getByRole("textbox",{name:"Group Name"});
       expect(name).toHaveValue("Board");
       fireEvent.change(name,{target:{value:"Directors"}});
-      fireEvent.click(within(dialog).getByRole("button",{name:"Rename"}));
-      await waitFor(()=>expect(mailClient.renameContactGroup).toHaveBeenCalledWith(board.id,"Directors"));
+      fireEvent.click(within(dialog).getByRole("radio",{name:"Teal"}));
+      fireEvent.click(within(dialog).getByRole("button",{name:"Save"}));
+      await waitFor(()=>expect(mailClient.updateContactGroup).toHaveBeenCalledWith(board.id,{name:"Directors",color:"teal",icon:null}));
       expect(await screen.findByRole("button",{name:/Directors/})).toBeInTheDocument();
-      expect(screen.queryByRole("dialog",{name:"Rename Group"})).not.toBeInTheDocument();
-      // A failed rename keeps the dialog open with the typed name and reports why.
-      fireEvent.click(screen.getByRole("button",{name:"Rename…"}));
-      const retry=screen.getByRole("dialog",{name:"Rename Group"});
+      expect(screen.queryByRole("dialog",{name:"Edit Group"})).not.toBeInTheDocument();
+      // A failed edit keeps the dialog open with the typed name and reports why.
+      fireEvent.click(screen.getByRole("button",{name:"Edit…"}));
+      const retry=screen.getByRole("dialog",{name:"Edit Group"});
       const retryName=within(retry).getByRole("textbox",{name:"Group Name"});
       expect(retryName).toHaveValue("Directors");
       fireEvent.change(retryName,{target:{value:"Family"}});
-      fireEvent.click(within(retry).getByRole("button",{name:"Rename"}));
+      fireEvent.click(within(retry).getByRole("button",{name:"Save"}));
       expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
       expect(retryName).toHaveValue("Family");
-      // Leaving the name unchanged saves nothing.
+      // Leaving everything unchanged saves nothing.
       fireEvent.change(retryName,{target:{value:"Directors"}});
-      fireEvent.click(within(retry).getByRole("button",{name:"Rename"}));
-      expect(screen.queryByRole("dialog",{name:"Rename Group"})).not.toBeInTheDocument();
-      expect(mailClient.renameContactGroup).toHaveBeenCalledTimes(2);
+      fireEvent.click(within(retry).getByRole("button",{name:"Save"}));
+      expect(screen.queryByRole("dialog",{name:"Edit Group"})).not.toBeInTheDocument();
+      expect(mailClient.updateContactGroup).toHaveBeenCalledTimes(2);
     });
 
     it("confirms before deleting a group",async()=>{

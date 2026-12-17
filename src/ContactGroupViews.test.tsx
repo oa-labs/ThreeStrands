@@ -12,24 +12,24 @@ const group: ContactGroup = { id: "team", name: "Team", memberIds: ["alice"], cr
 const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(150); });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
 
-describe("group rename dialog", () => {
-  const detail = (rename: (name: string) => Promise<boolean>, error?: string) => <ContactGroupDetail group={group} profiles={profiles} busy={false} error={error}
-    onOpenContact={vi.fn()} onRename={rename} onDelete={vi.fn()}
+describe("group edit dialog", () => {
+  const detail = (update: (changes: { name: string; color: string | null; icon: string | null }) => Promise<boolean>, error?: string, styled?: ContactGroup) => <ContactGroupDetail group={styled ?? group} profiles={profiles} busy={false} error={error}
+    onOpenContact={vi.fn()} onUpdate={update} onDelete={vi.fn()}
     onAddMembers={vi.fn()} onRemoveMember={vi.fn()} />;
-  const openRename = () => {
-    const trigger = screen.getByRole("button", { name: "Rename…" });
+  const openEdit = () => {
+    const trigger = screen.getByRole("button", { name: "Edit…" });
     act(() => trigger.focus());
     fireEvent.click(trigger);
-    return screen.getByRole("dialog", { name: "Rename Group" });
+    return screen.getByRole("dialog", { name: "Edit Group" });
   };
 
   it("shows the name as a heading and saves an edited name exactly once", async () => {
-    const rename = vi.fn().mockResolvedValue(true);
-    render(detail(rename));
+    const update = vi.fn().mockResolvedValue(true);
+    render(detail(update));
     expect(screen.getByRole("heading", { name: "Team" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Group Name" })).not.toBeInTheDocument();
 
-    const dialog = openRename();
+    const dialog = openEdit();
     const name = within(dialog).getByRole("textbox", { name: "Group Name" });
     expect(name).toHaveValue("Team");
     expect(name).toHaveFocus();
@@ -37,71 +37,92 @@ describe("group rename dialog", () => {
     expect((name as HTMLInputElement).selectionEnd).toBe("Team".length);
     fireEvent.change(name, { target: { value: "Directors" } });
     expect(name).toHaveValue("Directors");
-    expect(rename).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await act(async () => {});
 
-    expect(rename).toHaveBeenCalledExactlyOnceWith("Directors");
-    expect(screen.queryByRole("dialog", { name: "Rename Group" })).not.toBeInTheDocument();
+    expect(update).toHaveBeenCalledExactlyOnceWith({ name: "Directors", color: null, icon: null });
+    expect(screen.queryByRole("dialog", { name: "Edit Group" })).not.toBeInTheDocument();
   });
 
-  it("writes nothing on Cancel or Escape and returns focus to the Rename button", async () => {
-    const rename = vi.fn().mockResolvedValue(true);
-    render(detail(rename));
-    const dialog = openRename();
+  it("saves a picked color and icon with the name", async () => {
+    const update = vi.fn().mockResolvedValue(true);
+    render(detail(update));
+    const dialog = openEdit();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Teal" }));
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Briefcase" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await act(async () => {});
+
+    expect(update).toHaveBeenCalledExactlyOnceWith({ name: "Team", color: "teal", icon: "briefcase" });
+    expect(screen.queryByRole("dialog", { name: "Edit Group" })).not.toBeInTheDocument();
+  });
+
+  it("opens on the group's current color and icon", () => {
+    render(detail(vi.fn(), undefined, { ...group, color: "teal", icon: "briefcase" }));
+    const dialog = openEdit();
+    expect(within(dialog).getByRole("radio", { name: "Teal" })).toHaveAttribute("aria-checked", "true");
+    expect(within(dialog).getByRole("radio", { name: "Briefcase" })).toHaveAttribute("aria-checked", "true");
+    expect(within(within(dialog).getByRole("radiogroup", { name: "Color" })).getByRole("radio", { name: "Default" })).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("writes nothing on Cancel or Escape and returns focus to the Edit button", async () => {
+    const update = vi.fn().mockResolvedValue(true);
+    render(detail(update));
+    const dialog = openEdit();
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Group Name" }), { target: { value: "Directors" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(rename).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Rename…" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Edit…" })).toHaveFocus();
 
-    const reopened = openRename();
+    const reopened = openEdit();
     fireEvent.change(within(reopened).getByRole("textbox", { name: "Group Name" }), { target: { value: "Directors" } });
     fireEvent.keyDown(window, { key: "Escape" });
     await act(async () => {});
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Rename…" })).toHaveFocus();
-    expect(rename).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Edit…" })).toHaveFocus();
+    expect(update).not.toHaveBeenCalled();
   });
 
-  it("keeps the dialog open with the typed name and shows the error when the rename fails", async () => {
-    const rename = vi.fn().mockResolvedValue(false);
-    const view = render(detail(rename));
-    const dialog = openRename();
+  it("keeps the dialog open with the typed name and shows the error when the edit fails", async () => {
+    const update = vi.fn().mockResolvedValue(false);
+    const view = render(detail(update));
+    const dialog = openEdit();
     const name = within(dialog).getByRole("textbox", { name: "Group Name" });
     fireEvent.change(name, { target: { value: "Directors" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await act(async () => {});
     // The workspace reports the failure through its error state after the call.
-    view.rerender(detail(rename, "A group named “Directors” already exists"));
+    view.rerender(detail(update, "A group named “Directors” already exists"));
 
-    expect(rename).toHaveBeenCalledExactlyOnceWith("Directors");
-    expect(screen.getByRole("dialog", { name: "Rename Group" })).toBeInTheDocument();
+    expect(update).toHaveBeenCalledExactlyOnceWith({ name: "Directors", color: null, icon: null });
+    expect(screen.getByRole("dialog", { name: "Edit Group" })).toBeInTheDocument();
     expect(within(dialog).getByRole("textbox", { name: "Group Name" })).toHaveValue("Directors");
     expect(screen.getByRole("alert")).toHaveTextContent("already exists");
   });
 
   it("does not show an earlier action's error when the dialog opens", () => {
     render(detail(vi.fn(), "Could not delete the group"));
-    openRename();
+    openEdit();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("closes without saving when the name is unchanged or blank", async () => {
-    const rename = vi.fn().mockResolvedValue(true);
-    render(detail(rename));
-    let dialog = openRename();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+  it("closes without saving when nothing changed and disables Save for a blank name", async () => {
+    const update = vi.fn().mockResolvedValue(true);
+    render(detail(update));
+    let dialog = openEdit();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await act(async () => {});
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
 
-    dialog = openRename();
+    dialog = openEdit();
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Group Name" }), { target: { value: "  " } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
-    await act(async () => {});
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(rename).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(update).not.toHaveBeenCalled();
   });
 });
 
@@ -131,7 +152,7 @@ describe("new group dialog", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Create Group" }));
     await act(async () => {});
 
-    expect(create).toHaveBeenCalledExactlyOnceWith("Family");
+    expect(create).toHaveBeenCalledExactlyOnceWith("Family", { color: null, icon: null });
     expect(within(dialog).getByRole("textbox", { name: "Group Name" })).toHaveValue("Family");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -152,6 +173,47 @@ describe("new group dialog", () => {
     await act(async () => {});
     view.rerender(list("A group named “Family” already exists"));
     expect(within(dialog).getByRole("alert")).toHaveTextContent("already exists");
+  });
+
+  it("passes a picked color and icon to create", async () => {
+    const create = vi.fn().mockResolvedValue(true);
+    render(<ContactGroupList groups={[]} selectedId={null} busy={false} searching={false} creating
+      onCreatingChange={vi.fn()} onSelect={vi.fn()} onCreate={create} />);
+    const dialog = screen.getByRole("dialog", { name: "New Group" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Group Name" }), { target: { value: "Family" } });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Teal" }));
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Briefcase" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Group" }));
+    await act(async () => {});
+
+    expect(create).toHaveBeenCalledExactlyOnceWith("Family", { color: "teal", icon: "briefcase" });
+  });
+});
+
+describe("group avatars", () => {
+  afterEach(() => { cleanup(); });
+  const styled: ContactGroup = { ...group, color: "teal", icon: "briefcase" };
+
+  it("shows the chosen icon and color in the list avatar", () => {
+    const { container } = render(<ContactGroupList groups={[styled]} selectedId={null} busy={false} searching={false} creating={false}
+      onCreatingChange={vi.fn()} onSelect={vi.fn()} onCreate={vi.fn()} />);
+    const avatar = container.querySelector(".contact-group-avatar") as HTMLElement | null;
+    expect(avatar?.querySelector("svg.lucide-briefcase")).not.toBeNull();
+    expect(avatar?.style.getPropertyValue("--group-color")).toBe("#1f9a8f");
+  });
+
+  it("shows the chosen icon and color in the detail avatar, and the defaults when unstyled", () => {
+    const view = render(<ContactGroupDetail group={styled} profiles={profiles} busy={false}
+      onOpenContact={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onAddMembers={vi.fn()} onRemoveMember={vi.fn()} />);
+    let avatar = view.container.querySelector(".contact-group-avatar.large") as HTMLElement | null;
+    expect(avatar?.querySelector("svg.lucide-briefcase")).not.toBeNull();
+    expect(avatar?.style.getPropertyValue("--group-color")).toBe("#1f9a8f");
+
+    view.rerender(<ContactGroupDetail group={group} profiles={profiles} busy={false}
+      onOpenContact={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onAddMembers={vi.fn()} onRemoveMember={vi.fn()} />);
+    avatar = view.container.querySelector(".contact-group-avatar.large") as HTMLElement | null;
+    expect(avatar?.querySelector("svg.lucide-users")).not.toBeNull();
+    expect(avatar?.style.getPropertyValue("--group-color")).toBe("");
   });
 });
 

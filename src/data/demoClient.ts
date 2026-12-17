@@ -28,6 +28,7 @@ import { TODAY_MAIL_LIMIT } from "../todayMail";
 import { isCalendarAttachment } from "../calendarInvitations";
 import { MAX_KEEP_IN_TOUCH_DAYS } from "../keepInTouch";
 import { MAX_CONTACT_GROUP_MEMBERS, MAX_CONTACT_GROUP_NAME, MAX_CONTACT_GROUPS } from "../contactGroups";
+import contactGroupStyles from "../contactGroupStyles.json";
 import type {
   AccountInboxCounts,
   ContactGroup,
@@ -188,6 +189,14 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     const existing = contactGroups.find((group) => group.id !== exceptId && group.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase());
     if (existing) throw new Error(`A group named \u201c${existing.name}\u201d already exists`);
     return trimmed;
+  };
+  /** Mirrors the backend: only ids from `contactGroupStyles.json`, and an empty id is the default. */
+  const validGroupStyle = (color: string | null | undefined, icon: string | null | undefined) => {
+    const normalizedColor = color || null;
+    const normalizedIcon = icon || null;
+    if (normalizedColor !== null && !contactGroupStyles.colors.includes(normalizedColor)) throw new Error("That group color isn't available");
+    if (normalizedIcon !== null && !contactGroupStyles.icons.some((option) => option.id === normalizedIcon)) throw new Error("That group icon isn't available");
+    return { color: normalizedColor, icon: normalizedIcon };
   };
   const resolveGroupMembers = async (contactIds: string[], emails: string[]) => {
     const resolved: string[] = [];
@@ -1127,11 +1136,12 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     async listContactGroups() {
       return [...contactGroups].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id)).map(presentGroup);
     },
-    async createContactGroup(name, contactIds = [], emails = []) {
+    async createContactGroup(name, contactIds = [], emails = [], style = {}) {
       if (contactGroups.length >= MAX_CONTACT_GROUPS) throw new Error(`You can have at most ${MAX_CONTACT_GROUPS} groups`);
       const trimmed = validGroupName(name);
+      const { color, icon } = validGroupStyle(style.color, style.icon);
       const now = new Date().toISOString();
-      const group: ContactGroup = { id: `group-${crypto.randomUUID()}`, name: trimmed, memberIds: [], createdAt: now, updatedAt: now };
+      const group: ContactGroup = { id: `group-${crypto.randomUUID()}`, name: trimmed, memberIds: [], color, icon, createdAt: now, updatedAt: now };
       contactGroups = [...contactGroups, group];
       if (!contactIds.length && !emails.length) return presentGroup(group);
       try {
@@ -1145,6 +1155,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       return (await client.listContactGroups()).map((group) => ({
         id: group.id,
         name: group.name,
+        color: group.color ?? null,
+        icon: group.icon ?? null,
         members: group.memberIds.flatMap((contactId) => {
           const profile = savedContactProfiles.find((item) => item.id === contactId);
           return profile?.addresses[0] ? [{ contactId, displayName: profile.displayName, email: profile.addresses[0], addresses: [...profile.addresses] }] : [];
@@ -1155,6 +1167,13 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const group = contactGroups.find((candidate) => candidate.id === id);
       if (!group) throw new Error("Group not found");
       const next = { ...group, name: validGroupName(name, id), updatedAt: new Date().toISOString() };
+      contactGroups = contactGroups.map((candidate) => candidate.id === id ? next : candidate);
+      return presentGroup(next);
+    },
+    async updateContactGroup(id, changes) {
+      const group = contactGroups.find((candidate) => candidate.id === id);
+      if (!group) throw new Error("Group not found");
+      const next = { ...group, name: validGroupName(changes.name, id), ...validGroupStyle(changes.color, changes.icon), updatedAt: new Date().toISOString() };
       contactGroups = contactGroups.map((candidate) => candidate.id === id ? next : candidate);
       return presentGroup(next);
     },

@@ -24,7 +24,9 @@ Current exports contain:
 - signatures and signature defaults (`signatures`, optional for earlier exports);
 - saved contact profiles, ordered linked addresses, photos, favorites, birthdays,
   and Keep in Touch settings;
-- named contact groups and their membership;
+- named contact groups and their membership, with an optional color and
+  icon per group (omitted while unset, so an unstyled group still imports
+  into builds before 0.216.0);
 - muted senders (an address, or everyone at a domain, per account);
 - blocked senders (an address per account, with when its mail last arrived),
   in a separate `blockedSenders` field that is left out when nothing is
@@ -122,11 +124,11 @@ Optional v5 fields include `aiFastModel` (0.53), `emailMinimumFontSize`
 profiles, IMAP settings/label bindings, `showStarredInbox`, reading/snooze
 toggles (`markReadOnArchive`, `markReadOnOpen`, `markReadOnTrash`,
 `markReadOnSnooze`, `snoozeReturnsUnread`, `afterTriage`), and AI toggles
-(`proactiveBriefs`, `threadChat`, `meetingAssistance`), and calendar
-accounts. Frozen fixtures under
+(`proactiveBriefs`, `threadChat`, `meetingAssistance`), calendar
+accounts, and contact group `color` and `icon` (0.216.0). Frozen fixtures under
 `src-tauri/tests/fixtures/settings-transfer/` (`v5-0.101`, `v5-0.121`,
-`v5-0.132`, `v5-0.140`, `v5-0.170`, `v5-0.181`, `v5-0.211`, `v5-0.214`, and
-`v5-0.215`)
+`v5-0.132`, `v5-0.140`, `v5-0.170`, `v5-0.181`, `v5-0.211`, `v5-0.214`,
+`v5-0.215`, and `v5-0.216`)
 cover preceding schemas alongside v1–v4 fixtures. CSV/vCard interchange, profile merging,
 and device-local suggestion suppression in 0.83.0 do not change this
 encrypted format.

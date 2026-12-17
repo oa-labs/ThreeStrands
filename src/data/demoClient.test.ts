@@ -610,3 +610,22 @@ describe("demoClient contact groups", () => {
     expect(group.memberIds).toEqual(["contact:marcus@brightwater.example", "contact:priya@harborlight.example"]);
   });
 });
+
+describe("demoClient contact group styles", () => {
+  it("creates and updates a group's color and icon, mirroring the backend's checks", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const plain = await client.createContactGroup("Plain");
+    expect(plain).toMatchObject({ color: null, icon: null });
+
+    const created = await client.createContactGroup("Board", [], [], { color: "teal", icon: "briefcase" });
+    expect(created).toMatchObject({ name: "Board", color: "teal", icon: "briefcase" });
+
+    const updated = await client.updateContactGroup(created.id, { name: "Directors", color: "", icon: "crown" });
+    expect(updated).toMatchObject({ name: "Directors", color: null, icon: "crown" });
+    expect((await client.listContactGroupRecipients()).find((group) => group.id === created.id)).toMatchObject({ color: null, icon: "crown" });
+
+    await expect(client.updateContactGroup(created.id, { name: "Directors", color: "#ff0000", icon: null })).rejects.toThrow("color");
+    await expect(client.createContactGroup("Odd", [], [], { icon: "users" })).rejects.toThrow("icon");
+    expect((await client.listContactGroups()).map((group) => group.name)).not.toContain("Odd");
+  });
+});

@@ -2125,6 +2125,25 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .contact-avatar.small { --avatar-size:38px; }
 .contact-avatar.large { --avatar-size:96px; }
 .contact-avatar.large input { position:absolute; inset:0; opacity:0; cursor:pointer; }
+/* A group's chosen color replaces the avatar's accent tint, at the same 13% mix. */
+.contact-avatar.group-avatar-colored { color:var(--group-color); background:color-mix(in srgb,var(--group-color) 13%,var(--surface)); }
+.group-icon { display:inline-flex; flex:0 0 auto; }
+/* The Color and Icon pickers in New Group and Edit Group. */
+.contact-group-style-field { display:grid; gap:var(--space-1); min-width:0; }
+.contact-group-style-label { color:var(--muted); font-size:var(--text-meta); }
+.contact-group-color-picker { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2); }
+.contact-group-icon-picker { display:grid; grid-template-columns:repeat(auto-fill,minmax(40px,1fr)); gap:var(--space-1-5); max-height:248px; overflow:auto; padding:var(--space-0-5); }
+.contact-group-style-option { display:grid; place-items:center; border:0; border-radius:var(--radius-sm); padding:0; background:transparent; color:var(--text); cursor:pointer; }
+.contact-group-style-option:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.contact-group-style-option:disabled { cursor:default; opacity:var(--opacity-disabled); }
+.contact-group-color-swatch { display:block; width:max(var(--swatch-size),28px); height:max(var(--swatch-size),28px); border-radius:var(--radius-circle); background:var(--swatch-color); }
+.contact-group-color-picker .contact-group-style-option.selected .contact-group-color-swatch { box-shadow:0 0 0 2px var(--raised),0 0 0 4px var(--swatch-color); }
+.contact-group-style-default-tile { display:inline-flex; align-items:center; gap:var(--space-1-5); border:1px solid var(--border); border-radius:var(--radius-pill); padding:var(--space-1) var(--space-2-5); font-size:var(--text-body); }
+.contact-group-style-default-swatch { display:block; width:var(--swatch-size); height:var(--swatch-size); border-radius:var(--radius-circle); background:color-mix(in srgb,var(--accent) 55%,white); }
+.contact-group-color-picker .contact-group-style-option.selected .contact-group-style-default-tile { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+.contact-group-icon-picker .contact-group-style-option { height:40px; border:1px solid var(--border); background:transparent; }
+.contact-group-icon-picker .contact-group-style-option:hover { background:var(--hover); }
+.contact-group-icon-picker .contact-group-style-option.selected { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,transparent); color:var(--accent); }
 /* The panel is the size container; the layout inside splits into the form and
    a context rail, and stacks them when the panel is too narrow for both. */
 .contact-profile-panel { min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:var(--surface); container-type:inline-size; }

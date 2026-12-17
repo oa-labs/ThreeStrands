@@ -388,11 +388,17 @@ pub(crate) fn create_contact_group(
     name: String,
     contact_ids: Vec<String>,
     emails: Vec<String>,
+    color: Option<String>,
+    icon: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<ContactGroup> {
-    let write = state
-        .database
-        .create_contact_group(&name, &contact_ids, &emails)?;
+    let write = state.database.create_contact_group(
+        &name,
+        &contact_ids,
+        &emails,
+        color.as_deref(),
+        icon.as_deref(),
+    )?;
     record_contact_group_write(&state, write)
 }
 
@@ -403,6 +409,21 @@ pub(crate) fn rename_contact_group(
     state: State<'_, AppState>,
 ) -> AppResult<ContactGroup> {
     let write = state.database.rename_contact_group(&id, &name)?;
+    record_contact_group_write(&state, write)
+}
+
+#[tauri::command(async)]
+pub(crate) fn update_contact_group(
+    id: String,
+    name: String,
+    color: Option<String>,
+    icon: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<ContactGroup> {
+    let write =
+        state
+            .database
+            .update_contact_group(&id, &name, color.as_deref(), icon.as_deref())?;
     record_contact_group_write(&state, write)
 }
 
