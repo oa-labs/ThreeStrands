@@ -4,11 +4,12 @@
 
 Use Muse for self-contained subtasks, with opencode as a fallback.
 
-1. Create the feature worktree and branch as the shared rules describe. In the
-   VM, run `git fetch origin` and branch from `origin/master`.
+1. Create the feature worktree and branch under `../dispatch-worktrees/` from
+   `origin/master`. In the VM, run `git fetch origin` first:
+   `git worktree add ../dispatch-worktrees/<feature-branch> -b <feature-branch> origin/master`.
+   Branch names contain no `/`, since changelog files are named after them.
 2. For each subtask, create a worktree on a branch from the feature branch:
    `git worktree add ../dispatch-worktrees/<id> -b <id> <feature-branch>`.
-   Branch names contain no `/`, since changelog files are named after them.
    Use absolute paths in later commands: `../dispatch-worktrees/...` resolves
    differently from the primary checkout and from a worktree.
 3. Claim the bead for the worker (`bd update <id> --claim`), check the
