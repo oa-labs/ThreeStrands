@@ -2761,6 +2761,16 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .follow-through-evidence-toggle:hover { color: var(--text); }
 .follow-through-suggested-tag { color: var(--muted); font-size: var(--text-meta); margin-left: auto; }
 .follow-through-evidence { margin: 0; padding: var(--space-1-5) var(--space-2); border-left: 2px solid var(--border); color: var(--muted); font-size: var(--text-meta); line-height: var(--leading-normal); display: grid; gap: var(--space-1); }
+.follow-through-item-sourced { padding-inline-start: var(--space-2); box-shadow: inset 2px 0 0 var(--accent); }
+.follow-through-source-panel { position: sticky; top: calc(var(--follow-through-header-h, 0px) + var(--space-2)); z-index: var(--z-local-event); display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--space-2); max-height: 50dvh; min-height: 0; padding: var(--space-2-5) var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-raised); }
+.follow-through-source-panel-header { display: flex; align-items: start; gap: var(--space-2); min-width: 0; }
+.follow-through-source-panel-header > .btn-icon { flex-shrink: 0; }
+.follow-through-source-panel-label { flex-shrink: 0; color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-medium); }
+.follow-through-source-panel-text { display: -webkit-box; flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text); font-size: var(--text-secondary); line-height: var(--leading-normal); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.follow-through-source-panel-body { display: grid; gap: var(--space-1); min-height: 0; overflow-y: auto; }
+.follow-through-source-line { color: var(--muted); font-size: var(--text-meta); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.follow-through-source-time { font-variant-numeric: tabular-nums; }
+.follow-through-source-speaker { font-weight: var(--weight-medium); }
 .follow-through-add { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .follow-through-others { display: grid; gap: var(--space-1-5); padding-top: var(--space-1); }
 .follow-through-others-toggle { font-weight: var(--weight-medium); color: var(--text); }
@@ -2779,8 +2789,10 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .follow-through-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-5); align-items: start; min-width: 0; }
 @container (max-width: 920px) { .follow-through-columns { grid-template-columns: minmax(0, 1fr); } }
 .follow-through-context-column, .follow-through-items-column { display: grid; gap: var(--space-3); min-width: 0; align-content: start; }
-/* Side by side the summary grows down its column instead of scrolling. */
-@container (min-width: 921px) { .follow-through-review .follow-through-summary { max-height: none; } }
+/* Side by side the summary grows down its column instead of scrolling, and
+ * the context column stretches the row's height so the sticky source panel
+ * can travel it (its children stay top-aligned via align-content above). */
+@container (min-width: 921px) { .follow-through-review .follow-through-summary { max-height: none; } .follow-through-context-column { align-self: stretch; } }
 .follow-through-save-actions { flex-wrap: wrap; align-items: center; }
 .follow-through-save-context { flex: 1 1 16rem; display: grid; gap: var(--space-2); min-width: 0; }
 .follow-through-save-context select { max-width: 100%; min-width: 0; }

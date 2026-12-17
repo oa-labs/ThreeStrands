@@ -15,7 +15,7 @@ import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import {
   adhocFollowThroughSectionText, adhocHeadingSectionText, discardFollowThroughRecovery, followThroughSectionText, followUpBody, followUpRecipients, localDay, MAX_FOLLOW_THROUGH_ITEMS,
-  nestedFollowThroughText, readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, type FollowThroughRecovery, type ReviewItem,
+  nestedFollowThroughText, readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, type FollowThroughRecovery, type ReviewEvidence, type ReviewItem,
 } from "./meetingFollowThrough";
 import { readMeetingSummaryInstructions } from "./meetingSummaryInstructions";
 import { meetingDate, meetingEventReference } from "./meetingNoteEntry";
@@ -209,6 +209,11 @@ export function MeetingFollowThroughDialog({
   const lastText = useRef<HTMLTextAreaElement>(null);
   const summaryId = useId();
   const groupsId = useId();
+  const sourcePanelId = useId();
+  const [sideBySide, setSideBySide] = useState(false);
+  const columnsRef = useRef<HTMLDivElement>(null);
+  const contextColumnRef = useRef<HTMLDivElement>(null);
+  const itemsColumnRef = useRef<HTMLDivElement>(null);
   const movedKind = useRef<HTMLSelectElement>(null);
   const [movedItemId, setMovedItemId] = useState<string | null>(null);
   const [focusNew, setFocusNew] = useState(false);
@@ -228,12 +233,31 @@ export function MeetingFollowThroughDialog({
       setMovedItemId(null);
     }
   }, [movedItemId]);
-  const toggleEvidence = (id: string) => setExpandedEvidence((current) => {
-    const next = new Set(current);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    return next;
-  });
+  // The two-column switch is a CSS container query, so JS mirrors it from the
+  // columns' measured positions: side by side the items column starts to the
+  // right of the context column. Equal lefts (stacked, or unmeasured) are
+  // stacked. The dialog header's height rides along as a custom property so
+  // the sticky source panel can clear the sticky header.
+  useEffect(() => {
+    const columns = columnsRef.current;
+    const contextColumn = contextColumnRef.current;
+    const itemsColumn = itemsColumnRef.current;
+    if (!columns || !contextColumn || !itemsColumn || typeof ResizeObserver === "undefined") return;
+    const modal = columns.closest<HTMLElement>(".follow-through-modal");
+    const header = modal?.querySelector<HTMLElement>(":scope > header");
+    const measure = () => {
+      setSideBySide(itemsColumn.getBoundingClientRect().left > contextColumn.getBoundingClientRect().left);
+      if (modal && header) {
+        const height = `${Math.round(header.getBoundingClientRect().height)}px`;
+        if (modal.style.getPropertyValue("--follow-through-header-h") !== height) modal.style.setProperty("--follow-through-header-h", height);
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(columns);
+    if (header) observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
 
   // The account a new Waiting On task belongs to: the meeting event's when
   // it can own tasks, else the first task owner, the same accounts the rest
@@ -467,6 +491,43 @@ export function MeetingFollowThroughDialog({
     item.kind === "task" && suggested ? { ...item, origin: "ai" as const } : item
   ) as FollowThroughItem);
   const otherActions = record.otherActions ?? [];
+  // The source the left-column panel shows: the most recently opened id that
+  // still resolves to an item or other action with evidence. Stacked, the same
+  // set drives each item's inline expansion instead.
+  const shownSource = ((): { id: string; label: string; text: string; evidence: ReviewEvidence[] } | null => {
+    for (const id of [...expandedEvidence].reverse()) {
+      const index = record.items.findIndex((item) => item.id === id);
+      const item = record.items[index];
+      if (item?.evidence?.length) {
+        return { id, label: `Source for Item ${index + 1}`, text: item.kind === "link" ? item.title : item.text, evidence: item.evidence };
+      }
+      const other = otherActions.find((candidate) => candidate.id === id);
+      if (other?.evidence?.length) {
+        const text = other.kind === "link" ? other.title : other.text;
+        return { id, label: `Source for ${text.slice(0, 40)}`, text, evidence: other.evidence };
+      }
+    }
+    return null;
+  })();
+  const panelSource = sideBySide ? shownSource : null;
+  const sourceToggleId = (id: string) => `${sourcePanelId}-toggle-${id}`;
+  const toggleEvidence = (id: string) => setExpandedEvidence((current) => {
+    if (sideBySide) {
+      return panelSource?.id === id ? new Set<string>() : new Set([id]);
+    }
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+  const closeSourcePanel = (id: string) => {
+    setExpandedEvidence((current) => {
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+    document.getElementById(sourceToggleId(id))?.focus();
+  };
   const filled = items.filter((item) => item.kind === "link" || item.text.trim());
   const summaryText = record.summary ?? "";
   const cleanSummary = summaryText.trim();
@@ -597,8 +658,24 @@ export function MeetingFollowThroughDialog({
         </label> : null}
       </> : null}
 
-      <div className="follow-through-columns">
-        <div className="follow-through-context-column">
+      <div className="follow-through-columns" ref={columnsRef}>
+        <div className="follow-through-context-column" ref={contextColumnRef}>
+          {panelSource ? <section id={sourcePanelId} className="follow-through-source-panel" aria-label={panelSource.label}>
+            <div className="follow-through-source-panel-header">
+              <span className="follow-through-source-panel-label">Source · {formatElapsed(panelSource.evidence[0]!.startMs)}</span>
+              <span className="follow-through-source-panel-text">{panelSource.text}</span>
+              <button type="button" className="btn-icon btn-icon-sm" aria-label="Close Source" onClick={() => closeSourcePanel(panelSource.id)}><X size={ICON_SIZE.sm} aria-hidden="true" /></button>
+            </div>
+            <div className="follow-through-source-panel-body">
+              {panelSource.evidence.map((ev, evIndex) => (
+                <span key={`${ev.segmentId}:${evIndex}`} className="follow-through-source-line">
+                  <span className="follow-through-source-time">[{formatElapsed(ev.startMs)}]</span>{" "}
+                  <span className="follow-through-source-speaker">{ev.speakerLabel}:</span>{" "}
+                  <span>“{ev.text}”</span>
+                </span>
+              ))}
+            </div>
+          </section> : null}
           <div className="follow-through-summary-field">
             <div className="follow-through-summary-header">
               <label htmlFor={summaryId}>Summary</label>
@@ -669,7 +746,7 @@ export function MeetingFollowThroughDialog({
             </ul> : null}
           </div> : null}
         </div>
-        <div className="follow-through-items-column">
+        <div className="follow-through-items-column" ref={itemsColumnRef}>
           <fieldset className="follow-through-items" disabled={saving}>
             <legend>Decisions and Actions</legend>
             {hasSuggested ? <p className="modal-form-hint follow-through-suggested-hint">Suggested from the transcript — edit or remove any item before saving.</p> : null}
@@ -687,7 +764,9 @@ export function MeetingFollowThroughDialog({
                     const evidence = item.evidence ?? [];
                     const firstEvidence = evidence[0];
                     const evidenceOpen = expandedEvidence.has(item.id);
-                    return <li key={item.id} className="follow-through-item">
+                    const sourceShown = panelSource?.id === item.id;
+                    const evidenceShown = sideBySide ? sourceShown : evidenceOpen;
+                    return <li key={item.id} className={`follow-through-item${sourceShown ? " follow-through-item-sourced" : ""}`}>
                       {item.kind === "link"
                         ? <span className="follow-through-linked">{item.title}</span>
                         : <AutoGrowingTextarea
@@ -703,12 +782,14 @@ export function MeetingFollowThroughDialog({
                       {item.kind !== "link" || item.suggested || firstEvidence ? <div className="follow-through-item-meta">
                         {firstEvidence ? <button
                           type="button"
+                          id={sourceToggleId(item.id)}
                           className="follow-through-evidence-toggle"
-                          aria-expanded={evidenceOpen}
+                          aria-expanded={evidenceShown}
+                          aria-controls={sourceShown ? sourcePanelId : undefined}
                           onClick={() => toggleEvidence(item.id)}
                         >
                           Source · {formatElapsed(firstEvidence.startMs)} ({evidence.length} {evidence.length === 1 ? "line" : "lines"})
-                          {evidenceOpen ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
+                          {evidenceShown ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
                         </button> : null}
                         {item.suggested ? <span className="follow-through-suggested-tag">{item.owner === "you" ? "Suggested · Yours" : "Suggested"}</span> : null}
                         {item.kind !== "link" ? <select
@@ -730,7 +811,7 @@ export function MeetingFollowThroughDialog({
                           />
                         </label> : null}
                       </div> : null}
-                      {firstEvidence && evidenceOpen ? <div className="follow-through-evidence">
+                      {firstEvidence && evidenceOpen && !sideBySide ? <div className="follow-through-evidence">
                         {evidence.map((ev, evIndex) => (
                           <span key={`${ev.segmentId}:${evIndex}`}>[{formatElapsed(ev.startMs)}] {ev.speakerLabel}: “{ev.text}”</span>
                         ))}
@@ -764,8 +845,10 @@ export function MeetingFollowThroughDialog({
                 {otherActions.map((other) => {
                   const evidenceCount = other.evidence?.length ?? 0;
                   const evidenceOpen = evidenceCount > 0 && expandedEvidence.has(other.id);
+                  const sourceShown = panelSource?.id === other.id;
+                  const evidenceShown = sideBySide ? sourceShown : evidenceOpen;
                   const atLimit = record.items.length >= MAX_FOLLOW_THROUGH_ITEMS;
-                  return <div key={other.id} className="follow-through-other-card">
+                  return <div key={other.id} className={`follow-through-other-card${sourceShown ? " follow-through-item-sourced" : ""}`}>
                     <div className="follow-through-other-row">
                       <span className="follow-through-other-text">{other.kind === "link" ? other.title : other.text}</span>
                       <div className="follow-through-other-actions">
@@ -777,16 +860,18 @@ export function MeetingFollowThroughDialog({
                     <div className="follow-through-item-meta">
                       {evidenceCount > 0 ? <button
                         type="button"
+                        id={sourceToggleId(other.id)}
                         className="follow-through-evidence-toggle"
-                        aria-expanded={evidenceOpen}
+                        aria-expanded={evidenceShown}
+                        aria-controls={sourceShown ? sourcePanelId : undefined}
                         onClick={() => toggleEvidence(other.id)}
                       >
-                        {evidenceOpen ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
+                        {evidenceShown ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
                         Source · {formatElapsed(other.evidence![0]!.startMs)} ({evidenceCount} {evidenceCount === 1 ? "line" : "lines"})
                       </button> : null}
                       <span className="follow-through-suggested-tag">{other.assignee ? `Other · ${other.assignee}` : other.owner === "unclear" ? "Unassigned" : "Other"}</span>
                     </div>
-                    {evidenceOpen ? <div className="follow-through-evidence">
+                    {evidenceOpen && !sideBySide ? <div className="follow-through-evidence">
                       {other.evidence!.map((ev, evIndex) => (
                         <span key={`${ev.segmentId}:${evIndex}`}>[{formatElapsed(ev.startMs)}] {ev.speakerLabel}: “{ev.text}”</span>
                       ))}

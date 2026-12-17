@@ -43,7 +43,7 @@ const saved = (operationId: string): FollowThroughSave => ({
   section: "- Follow-through", start: 0, end: 10, taskIds: ["note:daily:2026-11-16:m"], checklistIds: [], replayed: false,
 });
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); resetMeetingSummaryInstructionsForTests(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); resetMeetingSummaryInstructionsForTests(); });
 
 function renderReview(overrides: Partial<Parameters<typeof MeetingFollowThroughDialog>[0]> = {}) {
   const handlers = { onClose: vi.fn(), onSaved: vi.fn(), onAddNote: vi.fn() };
@@ -574,6 +574,170 @@ describe("MeetingFollowThroughDialog", () => {
     expect(dialogElement).not.toHaveClass("follow-through-review-wide");
     expect(dialog.getByRole("combobox", { name: "Save To" }).closest(".modal-form-actions")).not.toBeNull();
     expect(dialog.getByRole("textbox", { name: "Summary" }).closest(".follow-through-context-column")).not.toBeNull();
+  });
+
+  // Side-by-side source panel: jsdom has no layout, so the tests stub
+  // ResizeObserver to call back on observe and stub each column's rect; the
+  // dialog compares the columns' left edges to decide.
+  let notifyColumnsResize: (() => void) | null = null;
+  const stubResizeObserver = () => {
+    notifyColumnsResize = null;
+    vi.stubGlobal("ResizeObserver", class {
+      callback: () => void;
+      constructor(callback: () => void) { this.callback = callback; notifyColumnsResize = callback; }
+      observe() { this.callback(); }
+      disconnect() {}
+    });
+  };
+  const rectAt = (left: number): DOMRect => ({
+    x: left, y: 0, left, top: 0, right: left + 200, bottom: 40, width: 200, height: 40,
+    toJSON: () => ({}),
+  }) as unknown as DOMRect;
+  const stubColumnRects = (dialogElement: HTMLElement, itemsLeft: number) => {
+    const contextColumn = dialogElement.querySelector(".follow-through-context-column") as HTMLElement;
+    const itemsColumn = dialogElement.querySelector(".follow-through-items-column") as HTMLElement;
+    vi.spyOn(contextColumn, "getBoundingClientRect").mockReturnValue(rectAt(0));
+    const itemsRect = vi.spyOn(itemsColumn, "getBoundingClientRect").mockReturnValue(rectAt(itemsLeft));
+    return { contextColumn, itemsColumn, itemsRect };
+  };
+  const resizeColumns = () => act(() => { notifyColumnsResize?.(); });
+  const seedSources = () => saveFollowThroughRecovery({
+    reference, reviewId: "r-src", operationId: "op-src", destinationNoteId: DAILY.noteId,
+    items: [
+      { id: "i1", kind: "decision", text: "Ship on Friday", suggested: true, evidence: [{ segmentId: 1, startMs: 12_000, speaker: "others", speakerLabel: "Ann", text: "Let's ship on Friday." }] },
+      { id: "i2", kind: "task", text: "Send the deck", suggested: true, owner: "you", evidence: [{ segmentId: 2, startMs: 25_000, speaker: "you", speakerLabel: "You", text: "I'll send the deck." }] },
+    ],
+    otherActions: [
+      { id: "o1", kind: "action", text: "Dana: Check pricing", owner: "attendee", assignee: "Dana", evidence: [{ segmentId: 3, startMs: 40_000, speaker: "others", speakerLabel: "Dana", text: "I will check pricing." }] },
+    ],
+    updatedAt: 0,
+  });
+  const renderSideBySide = () => {
+    stubResizeObserver();
+    seedSources();
+    const rendered = renderReview();
+    const dialogElement = screen.getByRole("dialog", { name: "Review Follow-through" });
+    const columns = stubColumnRects(dialogElement, 400);
+    resizeColumns();
+    return { ...rendered, dialogElement, columns };
+  };
+
+  it("shows an item's source in a labelled panel at the top of the left column when side by side, with no inline evidence", () => {
+    const { dialog } = renderSideBySide();
+    const toggle = dialog.getByRole("button", { name: "Source · 0:12 (1 line)" });
+    fireEvent.click(toggle);
+
+    const panel = dialog.getByRole("region", { name: "Source for Item 1" });
+    expect(panel.closest(".follow-through-context-column")).not.toBeNull();
+    expect(panel.parentElement?.firstElementChild).toBe(panel);
+    expect(panel.id).toBeTruthy();
+    expect(panel).toHaveTextContent("[0:12] Ann: “Let's ship on Friday.”");
+    expect(within(panel).getByText(/Let's ship on Friday/)).toBeInTheDocument();
+    expect(panel).toHaveTextContent("Source · 0:12");
+    expect(panel).toHaveTextContent("Ship on Friday");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-controls", panel.id);
+    const item = toggle.closest(".follow-through-item")!;
+    expect(item).toHaveClass("follow-through-item-sourced");
+    expect(item.querySelector(".follow-through-evidence")).toBeNull();
+  });
+
+  it("replaces the panel source when a second item is opened side by side, and closes it from the shown toggle", () => {
+    const { dialog } = renderSideBySide();
+    const first = dialog.getByRole("button", { name: "Source · 0:12 (1 line)" });
+    fireEvent.click(first);
+    expect(dialog.getByRole("region", { name: "Source for Item 1" })).toBeInTheDocument();
+
+    const second = dialog.getByRole("button", { name: "Source · 0:25 (1 line)" });
+    fireEvent.click(second);
+    expect(dialog.queryByRole("region", { name: "Source for Item 1" })).not.toBeInTheDocument();
+    expect(dialog.getByRole("region", { name: "Source for Item 2" })).toBeInTheDocument();
+    expect(dialog.getAllByRole("region", { name: /Source for/ })).toHaveLength(1);
+    expect(first).toHaveAttribute("aria-expanded", "false");
+    expect(second).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(second);
+    expect(dialog.queryByRole("region", { name: /Source for/ })).not.toBeInTheDocument();
+    expect(second).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closes the side-by-side panel from Close Source and returns focus to its toggle", () => {
+    const { dialog } = renderSideBySide();
+    const toggle = dialog.getByRole("button", { name: "Source · 0:12 (1 line)" });
+    fireEvent.click(toggle);
+    expect(dialog.getByRole("region", { name: "Source for Item 1" })).toBeInTheDocument();
+
+    fireEvent.click(dialog.getByRole("button", { name: "Close Source" }));
+    expect(dialog.queryByRole("region", { name: /Source for/ })).not.toBeInTheDocument();
+    expect(toggle).toHaveFocus();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("removes the side-by-side panel when the item whose source it shows is removed", () => {
+    const { dialog } = renderSideBySide();
+    fireEvent.click(dialog.getByRole("button", { name: "Source · 0:12 (1 line)" }));
+    expect(dialog.getByRole("region", { name: "Source for Item 1" })).toBeInTheDocument();
+
+    fireEvent.click(dialog.getByRole("button", { name: "Remove Item 1" }));
+    expect(dialog.queryByRole("region", { name: /Source for/ })).not.toBeInTheDocument();
+    expect(dialog.queryByText("[0:12] Ann: “Let's ship on Friday.”")).not.toBeInTheDocument();
+  });
+
+  it("opens an Others' Action source in the same left-column panel", () => {
+    const { dialog } = renderSideBySide();
+    fireEvent.click(dialog.getByRole("button", { name: "Others' Actions (1)" }));
+    const toggle = dialog.getByRole("button", { name: /Source · 0:40 \(1 line\)/ });
+    fireEvent.click(toggle);
+
+    const panel = dialog.getByRole("region", { name: "Source for Dana: Check pricing" });
+    expect(panel.closest(".follow-through-context-column")).not.toBeNull();
+    expect(panel).toHaveTextContent("[0:40] Dana: “I will check pricing.”");
+    expect(within(panel).getByText(/I will check pricing/)).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-controls", panel.id);
+    const card = toggle.closest(".follow-through-other-card")!;
+    expect(card).toHaveClass("follow-through-item-sourced");
+    expect(card.querySelector(".follow-through-evidence")).toBeNull();
+  });
+
+  it("moves an open source back inline when a resize reports the columns stacked", () => {
+    const { dialog, columns } = renderSideBySide();
+    const toggle = dialog.getByRole("button", { name: "Source · 0:12 (1 line)" });
+    fireEvent.click(toggle);
+    expect(dialog.getByRole("region", { name: "Source for Item 1" })).toBeInTheDocument();
+
+    columns.itemsRect.mockReturnValue(rectAt(0));
+    resizeColumns();
+
+    expect(dialog.queryByRole("region", { name: "Source for Item 1" })).not.toBeInTheDocument();
+    expect(dialog.getByText("[0:12] Ann: “Let's ship on Friday.”")).toBeInTheDocument();
+    expect(toggle.closest(".follow-through-item")!.querySelector(".follow-through-evidence")).not.toBeNull();
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).not.toHaveAttribute("aria-controls");
+    expect(toggle.closest(".follow-through-item")).not.toHaveClass("follow-through-item-sourced");
+  });
+
+  it("shows the last opened source in the panel after switching from stacked multi-open to side by side", () => {
+    stubResizeObserver();
+    seedSources();
+    const { dialog } = renderReview();
+    const first = dialog.getByRole("button", { name: "Source · 0:12 (1 line)" });
+    const second = dialog.getByRole("button", { name: "Source · 0:25 (1 line)" });
+    fireEvent.click(first);
+    fireEvent.click(second);
+    expect(dialog.getByText("[0:12] Ann: “Let's ship on Friday.”")).toBeInTheDocument();
+    expect(dialog.getByText("[0:25] You: “I'll send the deck.”")).toBeInTheDocument();
+
+    const dialogElement = screen.getByRole("dialog", { name: "Review Follow-through" });
+    stubColumnRects(dialogElement, 400);
+    resizeColumns();
+
+    expect(dialog.getByRole("region", { name: "Source for Item 2" })).toBeInTheDocument();
+    expect(dialog.queryByRole("region", { name: "Source for Item 1" })).not.toBeInTheDocument();
+    expect(dialog.queryByText("[0:12] Ann: “Let's ship on Friday.”")).not.toBeInTheDocument();
+    expect(dialogElement.querySelector(".follow-through-item .follow-through-evidence")).toBeNull();
+    expect(first).toHaveAttribute("aria-expanded", "false");
+    expect(second).toHaveAttribute("aria-expanded", "true");
   });
 });
 
