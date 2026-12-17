@@ -65,6 +65,7 @@ type SafeMessageProps = {
   tone?: "default" | "current" | "muted";
   /** Text from earlier messages in the conversation; lets repeated text (such as a signature) fold. */
   priorThreadText?: PriorThreadText;
+  senderEmail?: string;
   /** A forward preview shows the complete content that will be sent. */
   foldQuotes?: boolean;
   quoteExpanded?: boolean;
@@ -646,7 +647,7 @@ const LINK_REVEAL_MS = 2000;
  * with this `href`. Links are compared exactly as the sanitized markup wrote
  * them, which is how the Trust section read them.
  */
-export function findMessageLink(frameDoc: Document, link: { href: string; text: string }): HTMLAnchorElement | null {
+export function findMessageLink(frameDoc: ParentNode, link: { href: string; text: string }): HTMLAnchorElement | null {
   const anchors = [...frameDoc.querySelectorAll<HTMLAnchorElement>("a[href]")].filter((anchor) => anchor.getAttribute("href") === link.href);
   return anchors.find((anchor) => (anchor.textContent ?? "").trim() === link.text) ?? anchors[0] ?? null;
 }
@@ -684,6 +685,7 @@ export function SafeMessage({
   fontFamily = "system",
   tone = "default",
   priorThreadText,
+  senderEmail,
   foldQuotes = true,
   quoteExpanded,
   onQuoteExpandedChange,
@@ -718,7 +720,7 @@ export function SafeMessage({
   const quotedHistoryExpanded = quoteExpanded ?? localQuoteExpanded;
   const imagesAllowed = loadImages || imagesAllowedForMessage;
   const sanitized = useMemo(() => sanitizeMessageHtml(html), [html]);
-  const htmlFold = useMemo(() => foldQuotes ? foldQuotedHistoryHtml(sanitized, priorThreadText) : null, [foldQuotes, sanitized, priorThreadText]);
+  const htmlFold = useMemo(() => foldQuotes ? foldQuotedHistoryHtml(sanitized, priorThreadText, senderEmail) : null, [foldQuotes, sanitized, priorThreadText, senderEmail]);
   const textFold = useMemo(() => foldQuotes ? foldQuotedHistoryText(text, priorThreadText) : null, [foldQuotes, text, priorThreadText]);
   const hasCollapsedHistory = htmlFold !== null || (!sanitized.trim() && textFold !== null);
   const renderedHtml = htmlFold ? (quotedHistoryExpanded ? htmlFold.expanded : htmlFold.visible) : sanitized;
@@ -824,7 +826,24 @@ export function SafeMessage({
     revealedKeyRef.current = request.key;
     revealMessageLink(link);
   }, []);
-  useEffect(() => { showRequestedLink(); }, [revealLink, showRequestedLink]);
+  useEffect(() => {
+    setLocalQuoteExpanded(false);
+  }, [html, text]);
+
+  const expandedForLinkKey = useRef<number | null>(null);
+  useEffect(() => {
+    showRequestedLink();
+    if (!revealLink || !htmlFold || quotedHistoryExpanded
+      || revealedKeyRef.current === revealLink.key || expandedForLinkKey.current === revealLink.key) return;
+    const body = document.createElement("template");
+    body.innerHTML = htmlFold.visible;
+    if (findMessageLink(body.content, revealLink)) return;
+    body.innerHTML = htmlFold.expanded;
+    if (!findMessageLink(body.content, revealLink)) return;
+    expandedForLinkKey.current = revealLink.key;
+    if (onQuoteExpandedChange) onQuoteExpandedChange(true);
+    else setLocalQuoteExpanded(true);
+  }, [revealLink, htmlFold, quotedHistoryExpanded, onQuoteExpandedChange, showRequestedLink]);
 
   const handleLoad = useCallback(() => {
     cleanupRef.current?.();
@@ -990,10 +1009,6 @@ export function SafeMessage({
     const frameDoc = frameRef.current?.contentDocument;
     if (frameDoc) fillResolvedImages(frameDoc, resolvedImages);
   }, [resolvedImages]);
-
-  useEffect(() => {
-    setLocalQuoteExpanded(false);
-  }, [html, text]);
 
   const quotedHistoryLabel = quotedHistoryExpanded ? "Hide quoted content" : "Show quoted content";
   const renderQuotedHistoryButton = (top: number | null) => hasCollapsedHistory ? (

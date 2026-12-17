@@ -49,7 +49,25 @@ const legacyDimensionAttributes = "<p>Legacy dimension attributes</p>" + legacyD
     <td width="${value}" height="${value}"></td><td></td>
   </tr></table>`).join("");
 
+const paddedSignature = `<div><div><br></div><div>&nbsp;</div>
+  <p>Sam Rivera <img src="https://example.com/signature-logo.png" alt="Company logo" width="24"></p>
+  <p>Field Operations, Example Workshop</p><p>Workshop scheduling and <a href="https://example.com/support">support</a></p></div>`;
+const signatureReplyHeader = (sender: string) =>
+  `<hr><div>From: ${sender}<br>Sent: Monday 10:00<br>To: Team<br>Subject: Workshop</div>`;
+
 export const emailRenderingFixtures = {
+  replyWithPaddedSignature: `<p>The workshop is booked.</p>${paddedSignature}<div><br></div>
+    ${signatureReplyHeader("other@example.com")}<p>Can we book it?</p>
+    <div>On Monday, Sam Rivera &lt;sam@example.com&gt; wrote:</div>
+    <blockquote><p>Earlier workshop arrangements.</p>${paddedSignature}</blockquote>`,
+  replyWithLayoutSignature: `<p>The workshop is booked.</p>
+    <section><p><br></p><table><tr><td>Sam Rivera</td><td>Field Operations, Example Workshop</td></tr>
+    <tr><td colspan="2">Workshop scheduling and support</td></tr></table></section>
+    ${signatureReplyHeader("sam@example.com")}<p>Earlier workshop arrangements.</p>
+    <p>Sam Rivera<br>Field Operations, Example Workshop<br>Workshop scheduling and support</p>
+    ${signatureReplyHeader("other@example.com")}<p>Original workshop question.</p>`,
+  earlierWorkshopSignature: `<p>Earlier workshop arrangements.</p>${paddedSignature}`,
+
   gradientTable: `<table bgcolor="#f6f6f6"><tr><td><table style="background:#f6f6f6 linear-gradient(-12deg, #f6f6f6 35%, #0b2157 35.3%) repeat-x;background-size:auto 500px"><tr><td><div style="background:#0b2157"><div style="height:30px">&nbsp;</div><table align="left"><tr><td><h2 style="color:#fefefe">Gradient headline</h2><p style="color:#fefefe">Readable table content</p></td></tr></table></div></td></tr></table></td></tr></table>`,
   gradientFlow: `<style>.gradient-panel {background:radial-gradient(circle at center, #223366, #0b2157);color:#ffffff;padding:24px}</style><section class="gradient-panel"><h2>Gradient headline</h2><p>Readable flow content</p></section>`,
   // Nested fixed-width tables with mobile overrides: the outer table's
