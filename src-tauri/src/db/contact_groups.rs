@@ -858,6 +858,31 @@ mod tests {
             .is_empty());
     }
 
+    /// The embedded vocabulary is the frontend's file: every id it lists is
+    /// accepted, so a parse failure (which leaves no known ids) can't pass.
+    #[test]
+    fn every_shared_style_id_is_accepted() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../../../src/contactGroupStyles.json")).unwrap();
+        let colors = file["colors"].as_array().unwrap();
+        let icons = file["icons"].as_array().unwrap();
+        assert!(!colors.is_empty() && !icons.is_empty());
+        for color in colors {
+            let color = color.as_str().unwrap();
+            assert_eq!(
+                normalize_group_color(Some(color)).unwrap().as_deref(),
+                Some(color)
+            );
+        }
+        for icon in icons {
+            let icon = icon["id"].as_str().unwrap();
+            assert_eq!(
+                normalize_group_icon(Some(icon)).unwrap().as_deref(),
+                Some(icon)
+            );
+        }
+    }
+
     #[test]
     fn groups_round_trip_with_members_listed_by_name() {
         let database = Database::open_memory();
