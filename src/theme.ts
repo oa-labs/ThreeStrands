@@ -1,3 +1,5 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
+
 export type Theme = "light" | "dark" | "system";
 export type EffectiveTheme = "light" | "dark";
 const storageKey = "threestrands.theme";
@@ -12,7 +14,7 @@ export function effectiveTheme(theme: Theme): EffectiveTheme {
 
 export function readTheme(): Theme {
   try {
-    const saved = localStorage.getItem(storageKey);
+    const saved = getStorageItem(storageKey);
     if (saved === "light" || saved === "dark" || saved === "system") return saved;
   } catch {
     // A blocked storage backend should not prevent the app from opening.
@@ -27,7 +29,7 @@ export function applyTheme(theme: Theme) {
 export function saveTheme(theme: Theme) {
   applyTheme(theme);
   try {
-    localStorage.setItem(storageKey, theme);
+    setStorageItem(storageKey, theme);
   } catch {
     // The toggle still works for this session when storage is unavailable.
   }

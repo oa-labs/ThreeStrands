@@ -35,6 +35,7 @@ mod http_client;
 mod image_format;
 mod image_proxy;
 mod imap_diagnostics;
+mod keychain;
 mod launch_args;
 mod limits;
 mod mail_links;
@@ -78,7 +79,6 @@ mod services;
 mod sync;
 mod sync_connectors;
 mod sync_folder;
-mod sync_key_store;
 mod sync_policy;
 mod sync_projection;
 #[cfg(test)]
@@ -1369,6 +1369,12 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
         app.manage(slot);
     }
+    let storage_snapshot =
+        log_failure("loading client storage", database.load_client_storage()).unwrap_or_default();
+    let storage_bootstrap = commands::client_storage::bootstrap_script(
+        &storage_snapshot,
+        matches!(keychain::active_scope(), keychain::KeychainScope::Default),
+    )?;
     app.manage(AppState {
         agent_runner,
         database,
@@ -1391,6 +1397,16 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         recording,
         _recording_sleep_observer,
     });
+    // Create the main window after AppState and all subsystems are managed so
+    // early webview IPC calls never race startup, with preferences hydrated
+    // synchronously before first paint.
+    tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
+        .title("ThreeStrands")
+        .disable_drag_drop_handler()
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(900.0, 600.0)
+        .initialization_script(&storage_bootstrap)
+        .build()?;
     // Expired share-link copies delete on launch and then hourly.
     attachment_sharing::spawn_shared_link_cleanup(app.handle().clone());
     Ok(())
@@ -1881,6 +1897,9 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::replicated_sync::replicated_sync_conflicts,
         commands::replicated_sync::replicated_sync_resolve_conflict,
         // App lifecycle
+        commands::client_storage::client_storage_load,
+        commands::client_storage::client_storage_update,
+        commands::client_storage::client_storage_migrate_legacy,
         commands::mail::correspondence_request,
         commands::mail::finish_exit,
         commands::sync::recovery_status,

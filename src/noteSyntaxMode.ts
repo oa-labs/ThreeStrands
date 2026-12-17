@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { getStorageItem, setStorageItem } from "./clientStorage";
 
 /**
  * How much Markdown syntax the note editor shows, set in
@@ -17,7 +18,7 @@ const CHANGED = "threestrands:note-syntax-mode";
 
 export function readNoteSyntaxMode(): NoteSyntaxMode {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
+    const saved = getStorageItem(STORAGE_KEY);
     return NOTE_SYNTAX_MODES.includes(saved as NoteSyntaxMode) ? saved as NoteSyntaxMode : DEFAULT_NOTE_SYNTAX_MODE;
   } catch {
     return DEFAULT_NOTE_SYNTAX_MODE;
@@ -25,7 +26,7 @@ export function readNoteSyntaxMode(): NoteSyntaxMode {
 }
 
 export function writeNoteSyntaxMode(mode: NoteSyntaxMode): void {
-  try { localStorage.setItem(STORAGE_KEY, mode); } catch { /* the choice lasts until the window closes */ }
+  try { setStorageItem(STORAGE_KEY, mode); } catch { /* the choice lasts until the window closes */ }
   window.dispatchEvent(new CustomEvent(CHANGED, { detail: mode }));
 }
 

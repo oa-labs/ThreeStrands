@@ -180,12 +180,12 @@ impl ConnectorCredentials {
     }
 }
 
-const S3_CREDENTIALS_KEYCHAIN_SERVICE: &str = "app.threestrands.replicated-sync.s3";
+use crate::keychain::KeychainDomain;
 
-/// The keychain service holding secrets for `kind`, if that kind has any.
-fn secret_service(kind: &str) -> Option<&'static str> {
+/// The keychain domain holding secrets for `kind`, if that kind has any.
+fn secret_domain(kind: &str) -> Option<KeychainDomain> {
     match kind {
-        S3_KIND => Some(S3_CREDENTIALS_KEYCHAIN_SERVICE),
+        S3_KIND => Some(KeychainDomain::ReplicatedSyncS3),
         _ => None,
     }
 }
@@ -219,23 +219,22 @@ impl TransportSecrets {
     }
 
     pub fn store(&self, instance_id: &str) -> Result<(), String> {
-        let service =
-            secret_service(self.kind()).expect("every secret kind has a keychain service");
+        let domain = secret_domain(self.kind()).expect("every secret kind has a keychain domain");
         let value = match self {
             Self::S3(credentials) => {
                 serde_json::to_string(credentials).map_err(|error| error.to_string())?
             }
         };
-        secret_store::set(service, instance_id, &value)
+        secret_store::set(domain, instance_id, &value)
     }
 
     /// Loads the stored secret for a connector of `kind`. `Ok(None)` when
     /// nothing is stored or the kind has no secret.
     pub fn load(kind: &str, instance_id: &str) -> Result<Option<Self>, String> {
-        let Some(service) = secret_service(kind) else {
+        let Some(domain) = secret_domain(kind) else {
             return Ok(None);
         };
-        let Some(value) = secret_store::get(service, instance_id)? else {
+        let Some(value) = secret_store::get(domain, instance_id)? else {
             return Ok(None);
         };
         match kind {
@@ -252,8 +251,8 @@ impl TransportSecrets {
     /// Deletes whatever secret a connector of `kind` has; a no-op when
     /// nothing is stored.
     pub fn delete(kind: &str, instance_id: &str) -> Result<(), String> {
-        match secret_service(kind) {
-            Some(service) => secret_store::delete(service, instance_id),
+        match secret_domain(kind) {
+            Some(domain) => secret_store::delete(domain, instance_id),
             None => Ok(()),
         }
     }
@@ -269,39 +268,37 @@ impl TransportSecrets {
 }
 
 #[cfg(not(test))]
-use crate::sync_key_store as secret_store;
+use crate::keychain as secret_store;
 
 #[cfg(test)]
 pub(crate) mod secret_store {
+    use crate::keychain::KeychainDomain;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    fn map() -> &'static Mutex<HashMap<(String, String), String>> {
-        static MAP: OnceLock<Mutex<HashMap<(String, String), String>>> = OnceLock::new();
+    fn map() -> &'static Mutex<HashMap<(KeychainDomain, String), String>> {
+        static MAP: OnceLock<Mutex<HashMap<(KeychainDomain, String), String>>> = OnceLock::new();
         MAP.get_or_init(Default::default)
     }
 
-    pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
+    pub fn get(domain: KeychainDomain, account: &str) -> Result<Option<String>, String> {
         Ok(map()
             .lock()
             .unwrap()
-            .get(&(service.to_string(), account.to_string()))
+            .get(&(domain, account.to_string()))
             .cloned())
     }
 
-    pub fn set(service: &str, account: &str, value: &str) -> Result<(), String> {
-        map().lock().unwrap().insert(
-            (service.to_string(), account.to_string()),
-            value.to_string(),
-        );
-        Ok(())
-    }
-
-    pub fn delete(service: &str, account: &str) -> Result<(), String> {
+    pub fn set(domain: KeychainDomain, account: &str, value: &str) -> Result<(), String> {
         map()
             .lock()
             .unwrap()
-            .remove(&(service.to_string(), account.to_string()));
+            .insert((domain, account.to_string()), value.to_string());
+        Ok(())
+    }
+
+    pub fn delete(domain: KeychainDomain, account: &str) -> Result<(), String> {
+        map().lock().unwrap().remove(&(domain, account.to_string()));
         Ok(())
     }
 
@@ -609,7 +606,7 @@ mod tests {
     fn unreadable_s3_credentials_are_reported_without_echoing_them() {
         let id = format!("garbled-{}", uuid::Uuid::new_v4());
         secret_store::set(
-            S3_CREDENTIALS_KEYCHAIN_SERVICE,
+            KeychainDomain::ReplicatedSyncS3,
             &id,
             "garbled-secret-material",
         )

@@ -1,3 +1,4 @@
+import { getStorageItem } from "./clientStorage";
 import type { SplitInbox } from "./domain";
 import type { SavedSearch } from "./savedSearches";
 
@@ -15,7 +16,7 @@ export function savedSearchView(search: SavedSearch): SavedSearchView {
 export function orderedMailViews(splits: SplitInbox[], searches: SavedSearch[], displayOrder?: string[] | null): MailView[] {
   const views: MailView[] = [...splits, ...searches.map(savedSearchView)];
   try {
-    const order: unknown = displayOrder ?? JSON.parse(localStorage.getItem(MAIL_VIEW_ORDER_KEY) ?? "[]");
+    const order: unknown = displayOrder ?? JSON.parse(getStorageItem(MAIL_VIEW_ORDER_KEY) ?? "[]");
     if (Array.isArray(order) && order.every((id) => typeof id === "string")) {
       const rank = new Map(order.map((id, index) => [id, index]));
       views.sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length));

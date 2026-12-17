@@ -1,3 +1,4 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
 import { formatShortcut } from "./shortcutLabels";
 
 /**
@@ -125,7 +126,7 @@ export function parseGettingStarted(raw: string | null): GettingStartedState {
 
 export function readGettingStarted(): GettingStartedState {
   try {
-    return parseGettingStarted(localStorage.getItem(GETTING_STARTED_STORAGE_KEY));
+    return parseGettingStarted(getStorageItem(GETTING_STARTED_STORAGE_KEY));
   } catch {
     return INITIAL_GETTING_STARTED;
   }
@@ -133,7 +134,7 @@ export function readGettingStarted(): GettingStartedState {
 
 export function saveGettingStarted(state: GettingStartedState): void {
   try {
-    localStorage.setItem(GETTING_STARTED_STORAGE_KEY, JSON.stringify(state));
+    setStorageItem(GETTING_STARTED_STORAGE_KEY, JSON.stringify(state));
   } catch {
     // Storage can be unavailable; progress still counts for this session.
   }

@@ -1,3 +1,4 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
 import type { ReaderAnchor } from "./returnNavigation";
 
 /**
@@ -48,7 +49,7 @@ function isPosition(value: unknown): value is ReadingPosition {
 
 export function readReadingPositions(): ReadingPosition[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(READING_POSITIONS_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(getStorageItem(READING_POSITIONS_KEY) ?? "[]");
     return Array.isArray(parsed) ? parsed.filter(isPosition).slice(0, READING_POSITION_LIMIT) : [];
   } catch {
     return [];
@@ -73,7 +74,7 @@ export function updateReadingPositions(
 
 export function saveReadingPlace(place: ReadingPlace, now = Date.now()) {
   try {
-    localStorage.setItem(READING_POSITIONS_KEY, JSON.stringify(updateReadingPositions(readReadingPositions(), place, now)));
+    setStorageItem(READING_POSITIONS_KEY, JSON.stringify(updateReadingPositions(readReadingPositions(), place, now)));
   } catch {
     // Reopening simply starts at the latest message.
   }

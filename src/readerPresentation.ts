@@ -1,3 +1,5 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
+
 /** Device-local conversation presentation; deliberately excluded from settings transfer. */
 export const READER_PRESENTATION_KEY = "threestrands.readerPresentation";
 export const READER_PRESENTATION_LIMIT = 100;
@@ -11,7 +13,7 @@ export type ReaderPresentation = {
 
 function readPresentations(): ReaderPresentation[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(READER_PRESENTATION_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(getStorageItem(READER_PRESENTATION_KEY) ?? "[]");
     if (!Array.isArray(parsed)) return [];
     return parsed.filter((entry): entry is ReaderPresentation => entry && typeof entry === "object"
       && typeof entry.threadId === "string" && typeof entry.latestMessageId === "string"
@@ -35,7 +37,7 @@ export function readReaderPresentation(threadId: string): ReaderPresentation | u
 
 export function saveReaderPresentation(presentation: ReaderPresentation) {
   try {
-    localStorage.setItem(READER_PRESENTATION_KEY, JSON.stringify([
+    setStorageItem(READER_PRESENTATION_KEY, JSON.stringify([
       presentation, ...readPresentations().filter((entry) => entry.threadId !== presentation.threadId),
     ].slice(0, READER_PRESENTATION_LIMIT)));
   } catch {

@@ -6,6 +6,7 @@
 // quits; they are never stored, synced, or exported.
 
 import { useEffect, useSyncExternalStore } from "react";
+import { subscribeStorageKey } from "./clientStorage";
 import type { BusyInterval, ChatAvailability, MeetingProposal, OfferedTimes, TimeSearch } from "./domain";
 import type { EventIdentity } from "./eventMatching";
 import {
@@ -302,9 +303,8 @@ export function saveOfferFormat(format: OfferFormat): void {
 
 function subscribeFormat(listener: () => void): () => void {
   formatListeners.add(listener);
-  const onStorage = (event: StorageEvent) => { if (event.key === null || event.key === OFFER_FORMAT_KEY) listener(); };
-  window.addEventListener("storage", onStorage);
-  return () => { formatListeners.delete(listener); window.removeEventListener("storage", onStorage); };
+  const unsubscribeStorage = subscribeStorageKey(OFFER_FORMAT_KEY, listener);
+  return () => { formatListeners.delete(listener); unsubscribeStorage(); };
 }
 
 /** The remembered offer format, followed when any card changes it. */

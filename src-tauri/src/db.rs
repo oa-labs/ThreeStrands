@@ -22,6 +22,7 @@ pub(crate) use accounts::switch_to_imap::{GmailImapSwitchPreview, SplitLabelChoi
 mod agents;
 mod ai;
 mod calendar_accounts;
+pub(crate) mod client_storage;
 mod co_recipients;
 mod compose_settings;
 pub(crate) mod contact_groups;

@@ -104,6 +104,7 @@ const MIGRATIONS: &[Migration] = &[
     (155, to_v155),
     (156, to_v156),
     (157, to_v157),
+    (158, to_v158),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1718,6 +1719,19 @@ fn to_v157(tx: &rusqlite::Transaction) -> Result<(), String> {
         .map_err(error)?;
     }
     Ok(())
+}
+
+/// Frontend UI preferences and local UI state moved out of WebView
+/// `localStorage` into SQLite so every profile directory is self-contained.
+fn to_v158(tx: &rusqlite::Transaction) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS client_storage (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+    )
+    .map_err(error)
 }
 
 /// The ipfs_rpc sync connector removed. Its transport rows and every
@@ -3415,6 +3429,7 @@ mod tests {
         "index:shared_attachment_links_by_expiry",
         "index:shared_attachment_links_by_deleted",
         "table:attachment_sharing_privacy",
+        "table:client_storage",
     ];
 
     #[test]
@@ -6025,5 +6040,51 @@ mod tests {
             })
             .unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn v158_creates_client_storage_table_and_is_idempotent() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(crate::schema::INITIAL_SCHEMA)
+            .unwrap();
+        {
+            let tx = connection.transaction().unwrap();
+            for &(version, step) in super::MIGRATIONS {
+                if version < 158 {
+                    step(&tx).unwrap();
+                }
+            }
+            tx.pragma_update(None, "user_version", 157).unwrap();
+            tx.commit().unwrap();
+        }
+
+        super::migrate(&mut connection).unwrap();
+        super::migrate(&mut connection).unwrap();
+
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'client_storage')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(exists);
+
+        connection
+            .execute(
+                "INSERT INTO client_storage(key, value, updated_at)
+                 VALUES ('threestrands.theme', 'dark', '2026-12-17T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        let value: String = connection
+            .query_row(
+                "SELECT value FROM client_storage WHERE key = 'threestrands.theme'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, "dark");
     }
 }

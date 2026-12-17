@@ -1,3 +1,4 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
 import type { RightWorkspace } from "./useWorkspaces";
 
 // The views the navigation rail switches between; Mail is the absence of one.
@@ -14,7 +15,7 @@ export type LaunchView = "last" | "today";
 
 export function readLastWorkspace(): RightWorkspace {
   try {
-    const stored = localStorage.getItem(LAST_WORKSPACE_KEY);
+    const stored = getStorageItem(LAST_WORKSPACE_KEY);
     return RESTORABLE_WORKSPACES.find((name) => name === stored) ?? null;
   } catch {
     return null;
@@ -24,7 +25,7 @@ export function readLastWorkspace(): RightWorkspace {
 export function writeLastWorkspace(workspace: RightWorkspace) {
   try {
     const restorable = RESTORABLE_WORKSPACES.includes(workspace) ? workspace : null;
-    localStorage.setItem(LAST_WORKSPACE_KEY, restorable ?? "mail");
+    setStorageItem(LAST_WORKSPACE_KEY, restorable ?? "mail");
   } catch {
     // The view still applies for this session; launch falls back to Mail.
   }
@@ -37,7 +38,7 @@ export function readLaunchWorkspace(): RightWorkspace {
 
 export function readLaunchView(): LaunchView {
   try {
-    return localStorage.getItem(LAUNCH_VIEW_KEY) === "today" ? "today" : "last";
+    return getStorageItem(LAUNCH_VIEW_KEY) === "today" ? "today" : "last";
   } catch {
     return "last";
   }
@@ -45,7 +46,7 @@ export function readLaunchView(): LaunchView {
 
 export function writeLaunchView(view: LaunchView) {
   try {
-    localStorage.setItem(LAUNCH_VIEW_KEY, view);
+    setStorageItem(LAUNCH_VIEW_KEY, view);
   } catch {
     // Launch keeps reopening the last view.
   }
@@ -54,7 +55,7 @@ export function writeLaunchView(view: LaunchView) {
 /** The right column chosen last, kept across views and launches. */
 export function readSideColumn(): SideColumn {
   try {
-    return localStorage.getItem(SIDE_COLUMN_KEY) === "schedule" ? "schedule" : "context";
+    return getStorageItem(SIDE_COLUMN_KEY) === "schedule" ? "schedule" : "context";
   } catch {
     return "context";
   }
@@ -62,7 +63,7 @@ export function readSideColumn(): SideColumn {
 
 export function writeSideColumn(column: SideColumn) {
   try {
-    localStorage.setItem(SIDE_COLUMN_KEY, column);
+    setStorageItem(SIDE_COLUMN_KEY, column);
   } catch {
     // The column still applies for this session; launch shows the context.
   }

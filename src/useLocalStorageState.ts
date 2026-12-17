@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { getStorageItem, setStorageItem } from "./clientStorage";
 
 /** Parsing and storage access both fail back to a usable session preference. */
 export function readLocalStorage<T>(key: string, parse: (raw: string | null) => T, fallback: T): T {
-  try { return parse(localStorage.getItem(key)); } catch { return fallback; }
+  try { return parse(getStorageItem(key)); } catch { return fallback; }
 }
 
 export function writeLocalStorage(key: string, value: string): void {
-  try { localStorage.setItem(key, value); } catch { /* The session preference still applies. */ }
+  try { setStorageItem(key, value); } catch { /* The session preference still applies. */ }
 }
 
 /** Keep existing storage formats via the caller's reader and serializer. */

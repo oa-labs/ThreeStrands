@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState, type SetStateAction } from "react";
+import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 import type { ContactsView } from "./contactsView";
 
 function readSelection(key: string): string | null {
   try {
-    return localStorage.getItem(key) || null;
+    return getStorageItem(key) || null;
   } catch {
     return null;
   }
@@ -17,8 +18,8 @@ export function useContactsSelection(view: ContactsView, accountId: string | nul
 
   useEffect(() => {
     try {
-      if (selection.id) localStorage.setItem(selection.key, selection.id);
-      else localStorage.removeItem(selection.key);
+      if (selection.id) setStorageItem(selection.key, selection.id);
+      else removeStorageItem(selection.key);
     } catch {
       // Navigation still works when storage is unavailable.
     }

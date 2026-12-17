@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use keyring::Entry;
 use oauth2::{
     basic::{BasicClient, BasicErrorResponse},
     AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointNotSet,
@@ -21,11 +20,13 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::{credentials::StoredCredential, error_text::display, models::MailProviderKind};
+use crate::{
+    credentials::StoredCredential,
+    error_text::display,
+    keychain::{self, KeychainDomain},
+    models::MailProviderKind,
+};
 
-const MAIL_SERVICE: &str = "app.threestrands.mail";
-const CALENDAR_SERVICE: &str = "app.threestrands.calendar";
-const OAUTH_CLIENT_SERVICE: &str = "app.threestrands.oauth-client";
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
@@ -203,32 +204,23 @@ fn save_oauth_client_secret(client_id: &str, client_secret: &str) -> Result<(), 
         client_secret: client_secret.to_string(),
     }
     .encode()?;
-    Entry::new(OAUTH_CLIENT_SERVICE, client_id)
-        .map_err(display)?
-        .set_password(&value)
-        .map_err(display)
+    keychain::set(KeychainDomain::OAuthClient, client_id, &value)
 }
 
 fn load_oauth_client_secret(client_id: &str) -> Result<Option<String>, String> {
-    let entry = Entry::new(OAUTH_CLIENT_SERVICE, client_id).map_err(display)?;
-    match entry.get_password() {
-        Ok(raw) => match StoredCredential::decode(&raw)? {
-            StoredCredential::GoogleOAuthClientSecret { client_secret } => Ok(Some(client_secret)),
-            _ => Err(format!(
-                "Keychain entry for OAuth client `{client_id}` has an unexpected credential type"
-            )),
-        },
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(display(error)),
+    let Some(raw) = keychain::get(KeychainDomain::OAuthClient, client_id)? else {
+        return Ok(None);
+    };
+    match StoredCredential::decode(&raw)? {
+        StoredCredential::GoogleOAuthClientSecret { client_secret } => Ok(Some(client_secret)),
+        _ => Err(format!(
+            "Keychain entry for OAuth client `{client_id}` has an unexpected credential type"
+        )),
     }
 }
 
 fn delete_oauth_client_secret(client_id: &str) -> Result<(), String> {
-    let entry = Entry::new(OAUTH_CLIENT_SERVICE, client_id).map_err(display)?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(display(error)),
-    }
+    keychain::delete(KeychainDomain::OAuthClient, client_id)
 }
 
 pub fn scoped_keychain_account(email: &str, client_id: Option<&str>) -> String {
@@ -242,27 +234,23 @@ pub fn delete_mail_oauth_keychain_entry(
     email: &str,
     client_id: Option<&str>,
 ) -> Result<(), String> {
-    delete_oauth_keychain_entry(MAIL_SERVICE, email, client_id)
+    delete_oauth_keychain_entry(KeychainDomain::Mail, email, client_id)
 }
 
 pub fn delete_calendar_oauth_keychain_entry(
     email: &str,
     client_id: Option<&str>,
 ) -> Result<(), String> {
-    delete_oauth_keychain_entry(CALENDAR_SERVICE, email, client_id)
+    delete_oauth_keychain_entry(KeychainDomain::Calendar, email, client_id)
 }
 
 fn delete_oauth_keychain_entry(
-    service: &str,
+    domain: KeychainDomain,
     email: &str,
     client_id: Option<&str>,
 ) -> Result<(), String> {
     let account = scoped_keychain_account(email, client_id);
-    let entry = Entry::new(service, &account).map_err(display)?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(display(error)),
-    }
+    keychain::delete(domain, &account)
 }
 
 /// One identity service's shared OAuth app registration. A single app is
@@ -331,7 +319,7 @@ impl OAuthApp {
     fn mail_credential_scoped(&self, key: &str, scoped_client_id: Option<&str>) -> OAuthCredential {
         self.keyed_for(
             key,
-            MAIL_SERVICE,
+            KeychainDomain::Mail,
             self.provider.mail_endpoints(),
             scoped_client_id.map(str::to_owned),
         )
@@ -345,7 +333,7 @@ impl OAuthApp {
     ) -> OAuthCredential {
         self.keyed_for(
             PENDING_KEY,
-            CALENDAR_SERVICE,
+            KeychainDomain::Calendar,
             self.provider.calendar_endpoints(),
             scoped_client_id.map(str::to_owned),
         )
@@ -363,7 +351,7 @@ impl OAuthApp {
     ) -> OAuthCredential {
         self.keyed_for(
             email,
-            CALENDAR_SERVICE,
+            KeychainDomain::Calendar,
             self.provider.calendar_endpoints(),
             scoped_client_id.map(str::to_owned),
         )
@@ -372,7 +360,7 @@ impl OAuthApp {
     fn keyed_for(
         &self,
         key: &str,
-        service: &str,
+        domain: KeychainDomain,
         endpoints: OAuthEndpoints,
         scoped_client_id: Option<String>,
     ) -> OAuthCredential {
@@ -383,7 +371,7 @@ impl OAuthApp {
             provider: self.provider,
             client: self.client.clone(),
             oauth_client,
-            service: service.to_string(),
+            domain,
             endpoints,
             scoped_client_id,
             key: Arc::new(Mutex::new(key.to_string())),
@@ -760,7 +748,7 @@ pub struct OAuthCredential {
     provider: OAuthProvider,
     client: Client,
     oauth_client: OAuthClient,
-    service: String,
+    domain: KeychainDomain,
     endpoints: OAuthEndpoints,
     scoped_client_id: Option<String>,
     key: Arc<Mutex<String>>,
@@ -780,10 +768,10 @@ impl OAuthCredential {
         if let Some(value) = cached {
             return value;
         }
-        let value = self
-            .entry()
-            .and_then(|entry| entry.get_password().map_err(|error| error.to_string()))
-            .is_ok();
+        let value = matches!(
+            keychain::get(self.domain, &self.entry_key_for(&self.key())),
+            Ok(Some(_))
+        );
         *self.available_cache.lock().unwrap() = Some(value);
         value
     }
@@ -989,7 +977,7 @@ impl OAuthCredential {
             client_id: "test-client-id".into(),
             client_secret: Some("test-client-secret".into()),
         }
-        .keyed_for("test@example.com", MAIL_SERVICE, endpoints, None);
+        .keyed_for("test@example.com", KeychainDomain::Mail, endpoints, None);
         *auth.token_cache.lock().unwrap() = Some(tokens);
         *auth.available_cache.lock().unwrap() = Some(true);
         auth
@@ -1060,22 +1048,20 @@ impl OAuthCredential {
         if let Some(tokens) = self.token_cache.lock().unwrap().clone() {
             return Ok(Some(tokens));
         }
-        match self.entry()?.get_password() {
-            Ok(_) => self.load().map(Some),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(display(error)),
-        }
+        let account = self.entry_key_for(&self.key());
+        let Some(value) = keychain::get(self.domain, &account)? else {
+            return Ok(None);
+        };
+        let tokens = self.provider.unwrap(StoredCredential::decode(&value)?)?;
+        *self.token_cache.lock().unwrap() = Some(tokens.clone());
+        Ok(Some(tokens))
     }
 
     pub fn disconnect(&self) -> Result<(), String> {
-        match self.entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {
-                *self.token_cache.lock().unwrap() = None;
-                *self.available_cache.lock().unwrap() = Some(false);
-                Ok(())
-            }
-            Err(error) => Err(error.to_string()),
-        }
+        keychain::delete(self.domain, &self.entry_key_for(&self.key()))?;
+        *self.token_cache.lock().unwrap() = None;
+        *self.available_cache.lock().unwrap() = Some(false);
+        Ok(())
     }
 
     fn load(&self) -> Result<Tokens, String> {
@@ -1083,7 +1069,9 @@ impl OAuthCredential {
         if let Some(tokens) = cached {
             return Ok(tokens);
         }
-        let value = self.entry()?.get_password().map_err(display)?;
+        let value =
+            keychain::get_distinguishing_missing(self.domain, &self.entry_key_for(&self.key()))
+                .map_err(|error| error.message)?;
         let tokens = self.provider.unwrap(StoredCredential::decode(&value)?)?;
         *self.token_cache.lock().unwrap() = Some(tokens.clone());
         Ok(tokens)
@@ -1091,7 +1079,7 @@ impl OAuthCredential {
 
     fn save(&self, tokens: &Tokens) -> Result<(), String> {
         let value = self.provider.wrap(tokens.clone()).encode()?;
-        self.entry()?.set_password(&value).map_err(display)?;
+        keychain::set(self.domain, &self.entry_key_for(&self.key()), &value)?;
         *self.token_cache.lock().unwrap() = Some(tokens.clone());
         *self.available_cache.lock().unwrap() = Some(true);
         Ok(())
@@ -1104,13 +1092,10 @@ impl OAuthCredential {
         if *key == email {
             return Ok(());
         }
-        if let Ok(old_entry) = self.entry_for(key.as_str()) {
-            if let Ok(secret) = old_entry.get_password() {
-                if let Ok(new_entry) = self.entry_for(email) {
-                    new_entry.set_password(&secret).map_err(display)?;
-                }
-                let _ = old_entry.delete_credential();
-            }
+        let old_account = self.entry_key_for(key.as_str());
+        if let Ok(Some(secret)) = keychain::get(self.domain, &old_account) {
+            keychain::set(self.domain, &self.entry_key_for(email), &secret)?;
+            let _ = keychain::delete(self.domain, &old_account);
         }
         *key = email.to_string();
         // The cached tokens/availability were read under the old key; drop
@@ -1122,14 +1107,6 @@ impl OAuthCredential {
 
     fn entry_key_for(&self, key: &str) -> String {
         scoped_keychain_account(key, self.scoped_client_id.as_deref())
-    }
-
-    fn entry_for(&self, key: &str) -> Result<Entry, String> {
-        Entry::new(&self.service, &self.entry_key_for(key)).map_err(display)
-    }
-
-    fn entry(&self) -> Result<Entry, String> {
-        self.entry_for(&self.key())
     }
 }
 
@@ -1385,7 +1362,7 @@ mod tests {
     fn auth_with_token_url(token_url: &str) -> OAuthCredential {
         let mut endpoints = OAuthProvider::Google.mail_endpoints();
         endpoints.token_url = token_url.to_string();
-        google_app().keyed_for("test@example.com", MAIL_SERVICE, endpoints, None)
+        google_app().keyed_for("test@example.com", KeychainDomain::Mail, endpoints, None)
     }
 
     // Deliberately does not exercise the accepting path: that would rekey
@@ -1636,9 +1613,14 @@ mod tests {
         let mail = app.mail_credential("work@example.com");
         let calendar = app.calendar_account("work@example.com");
 
-        assert_eq!(mail.service, MAIL_SERVICE);
+        assert_eq!(mail.domain, KeychainDomain::Mail);
+        assert_eq!(keychain::service_name(mail.domain), "app.threestrands.mail");
         assert!(mail.endpoints.scopes.contains("gmail.modify"));
-        assert_eq!(calendar.service, CALENDAR_SERVICE);
+        assert_eq!(calendar.domain, KeychainDomain::Calendar);
+        assert_eq!(
+            keychain::service_name(calendar.domain),
+            "app.threestrands.calendar"
+        );
         assert!(calendar.endpoints.scopes.contains("calendar.readonly"));
         assert!(calendar.endpoints.scopes.contains("calendar.events"));
         assert!(!calendar.endpoints.scopes.contains("gmail."));
@@ -1676,7 +1658,7 @@ mod tests {
         let AccountAuth::Gmail(credential) = &auth else {
             panic!("expected a Gmail account");
         };
-        assert_eq!(credential.service, MAIL_SERVICE);
+        assert_eq!(credential.domain, KeychainDomain::Mail);
         assert_eq!(credential.endpoints.scopes, GMAIL_SCOPES);
     }
 
@@ -1703,7 +1685,7 @@ mod tests {
         // now simply wrapped in Some.
         let credential = auth.credential().expect("Gmail always has a credential");
         assert_eq!(credential.key(), "work@example.com");
-        assert_eq!(credential.service, MAIL_SERVICE);
+        assert_eq!(credential.domain, KeychainDomain::Mail);
         assert!(auth.require_oauth_credential().is_ok());
     }
 
@@ -1812,7 +1794,7 @@ mod tests {
         ep_a.token_url = token_url_a;
         let cred_a = config.gmail_app_for(Some("client-a")).unwrap().keyed_for(
             "alice@a.test",
-            MAIL_SERVICE,
+            KeychainDomain::Mail,
             ep_a,
             Some("client-a".into()),
         );
@@ -1826,7 +1808,7 @@ mod tests {
         ep_b.token_url = token_url_b;
         let cred_b = config.gmail_app_for(Some("client-b")).unwrap().keyed_for(
             "bob@b.test",
-            MAIL_SERVICE,
+            KeychainDomain::Mail,
             ep_b,
             Some("client-b".into()),
         );
@@ -1919,10 +1901,14 @@ mod tests {
 
     /// A credential whose tokens live only in memory, revoking at
     /// `revoke_url`, so tests never reach the OS keychain.
-    fn revocable(service: &str, revoke_url: &str, refresh_token: Option<&str>) -> OAuthCredential {
+    fn revocable(
+        domain: KeychainDomain,
+        revoke_url: &str,
+        refresh_token: Option<&str>,
+    ) -> OAuthCredential {
         let mut endpoints = OAuthProvider::Google.mail_endpoints();
         endpoints.revoke_url = revoke_url.to_string();
-        let auth = google_app().keyed_for("test@example.com", service, endpoints, None);
+        let auth = google_app().keyed_for("test@example.com", domain, endpoints, None);
         *auth.token_cache.lock().unwrap() = Some(Tokens {
             access_token: "access-secret".into(),
             refresh_token: refresh_token.map(str::to_owned),
@@ -1956,7 +1942,7 @@ mod tests {
     async fn revoke_sends_the_refresh_token_so_its_access_tokens_die_with_it() {
         let (url, requests, server) = start_revoke_server(axum::http::StatusCode::OK, "").await;
 
-        revocable(MAIL_SERVICE, &url, Some("refresh-secret"))
+        revocable(KeychainDomain::Mail, &url, Some("refresh-secret"))
             .revoke()
             .await
             .unwrap();
@@ -1974,7 +1960,10 @@ mod tests {
     async fn revoke_falls_back_to_the_access_token_without_a_refresh_token() {
         let (url, requests, server) = start_revoke_server(axum::http::StatusCode::OK, "").await;
 
-        revocable(MAIL_SERVICE, &url, None).revoke().await.unwrap();
+        revocable(KeychainDomain::Mail, &url, None)
+            .revoke()
+            .await
+            .unwrap();
 
         assert_eq!(
             requests.lock().unwrap()[0].get("token").map(String::as_str),
@@ -1989,7 +1978,7 @@ mod tests {
             let (url, _, server) =
                 start_revoke_server(axum::http::StatusCode::BAD_REQUEST, code).await;
             assert!(
-                revocable(MAIL_SERVICE, &url, Some("refresh-secret"))
+                revocable(KeychainDomain::Mail, &url, Some("refresh-secret"))
                     .revoke()
                     .await
                     .is_ok(),
@@ -2007,7 +1996,7 @@ mod tests {
             (axum::http::StatusCode::UNAUTHORIZED, "unauthorized_client"),
         ] {
             let (url, _, server) = start_revoke_server(status, code).await;
-            let error = revocable(MAIL_SERVICE, &url, Some("refresh-secret"))
+            let error = revocable(KeychainDomain::Mail, &url, Some("refresh-secret"))
                 .revoke()
                 .await
                 .unwrap_err();
@@ -2023,7 +2012,7 @@ mod tests {
         let url = format!("http://{}/revoke", listener.local_addr().unwrap());
         drop(listener);
 
-        let error = revocable(MAIL_SERVICE, &url, Some("refresh-secret"))
+        let error = revocable(KeychainDomain::Mail, &url, Some("refresh-secret"))
             .revoke()
             .await
             .unwrap_err();
@@ -2034,8 +2023,8 @@ mod tests {
     #[tokio::test]
     async fn the_grant_is_kept_while_the_sibling_connection_is_still_in_use() {
         let (url, requests, server) = start_revoke_server(axum::http::StatusCode::OK, "").await;
-        let mail = revocable(MAIL_SERVICE, &url, Some("mail-refresh"));
-        let calendar = revocable(CALENDAR_SERVICE, &url, Some("calendar-refresh"));
+        let mail = revocable(KeychainDomain::Mail, &url, Some("mail-refresh"));
+        let calendar = revocable(KeychainDomain::Calendar, &url, Some("calendar-refresh"));
 
         revoke_unless_sibling_in_use(&mail, &with_availability(calendar.clone(), true))
             .await
@@ -2051,8 +2040,8 @@ mod tests {
     #[tokio::test]
     async fn the_grant_is_revoked_when_the_last_connection_here_is_removed() {
         let (url, requests, server) = start_revoke_server(axum::http::StatusCode::OK, "").await;
-        let mail = revocable(MAIL_SERVICE, &url, Some("mail-refresh"));
-        let calendar = revocable(CALENDAR_SERVICE, &url, Some("calendar-refresh"));
+        let mail = revocable(KeychainDomain::Mail, &url, Some("mail-refresh"));
+        let calendar = revocable(KeychainDomain::Calendar, &url, Some("calendar-refresh"));
 
         revoke_unless_sibling_in_use(&calendar, &with_availability(mail, false))
             .await
@@ -2078,7 +2067,7 @@ mod tests {
             client_secret: None,
             ..google_app()
         }
-        .keyed_for("test@example.com", MAIL_SERVICE, endpoints, None);
+        .keyed_for("test@example.com", KeychainDomain::Mail, endpoints, None);
         let redirect = RedirectUrl::new("http://127.0.0.1:43210/oauth/callback".into()).unwrap();
 
         public
@@ -2308,7 +2297,7 @@ fn build_imap_provider(
 /// IMAP session is the IMAP provider's job in a later phase.
 #[derive(Clone)]
 pub struct ImapCredential {
-    service: String,
+    domain: KeychainDomain,
     key: Arc<Mutex<String>>,
     // All provider instances for this account share the command and IDLE slots.
     manager: Arc<Mutex<Option<crate::provider::imap::ImapConnectionManager>>>,
@@ -2364,7 +2353,7 @@ impl ImapCredential {
     /// A handle to the IMAP account stored under `key` (its address).
     pub fn for_account(key: &str) -> Self {
         Self {
-            service: MAIL_SERVICE.to_string(),
+            domain: KeychainDomain::Mail,
             key: Arc::new(Mutex::new(key.to_string())),
             manager: Arc::new(Mutex::new(None)),
             cache: Arc::default(),
@@ -2522,17 +2511,12 @@ impl ImapCredential {
         if let Some(fake) = &self.fake_keychain {
             return fake.get();
         }
-        let other = |message: String| KeychainGetError {
-            missing: false,
-            message,
-        };
-        self.entry()
-            .map_err(other)?
-            .get_password()
-            .map_err(|error| KeychainGetError {
-                missing: matches!(error, keyring::Error::NoEntry),
-                message: display(error),
-            })
+        keychain::get_distinguishing_missing(self.domain, &self.key()).map_err(|error| {
+            KeychainGetError {
+                missing: error.missing,
+                message: error.message,
+            }
+        })
     }
 
     /// Why the last keychain read failed, if it did and nothing has changed
@@ -2553,7 +2537,7 @@ impl ImapCredential {
         if let Some(fake) = &self.fake_keychain {
             return fake.set(value);
         }
-        self.entry()?.set_password(value).map_err(display)
+        keychain::set(self.domain, &self.key(), value)
     }
 
     fn keychain_delete(&self) -> Result<(), String> {
@@ -2561,14 +2545,7 @@ impl ImapCredential {
         if let Some(fake) = &self.fake_keychain {
             return fake.delete();
         }
-        match self.entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    fn entry(&self) -> Result<Entry, String> {
-        Entry::new(&self.service, &self.key()).map_err(display)
+        keychain::delete(self.domain, &self.key())
     }
 }
 

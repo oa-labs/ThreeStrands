@@ -11,8 +11,6 @@
 use std::collections::BTreeSet;
 
 use crate::models::ContactRecord;
-#[cfg(desktop)]
-use keyring::Entry;
 #[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
@@ -166,11 +164,11 @@ impl Database {
                 }
                 EntityType::ContactGroup => self.delete_contact_group(entity_id)?,
                 EntityType::MailAccount => self.remove_synced_mail_account(entity_id, |key| {
-                    clear_provider_credential("app.threestrands.mail", key)
+                    clear_provider_credential(crate::keychain::KeychainDomain::Mail, key)
                 })?,
                 EntityType::CalendarAccount => self
                     .remove_synced_calendar_account(entity_id, |key| {
-                        clear_provider_credential("app.threestrands.calendar", key)
+                        clear_provider_credential(crate::keychain::KeychainDomain::Calendar, key)
                     })?,
                 _ => {}
             }
@@ -426,21 +424,14 @@ impl Database {
 }
 
 #[cfg(desktop)]
-fn clear_provider_credential(service: &str, key: &str) -> DbResult<()> {
-    let keychain = |error: keyring::Error| DatabaseError::Keychain(error.to_string());
-    match Entry::new(service, key)
-        .map_err(keychain)?
-        .delete_credential()
-    {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(keychain(error)),
-    }
+fn clear_provider_credential(domain: crate::keychain::KeychainDomain, key: &str) -> DbResult<()> {
+    crate::keychain::delete(domain, key).map_err(DatabaseError::Keychain)
 }
 
 // The mobile shell only authorizes replicated sync. Account records are
 // replicated metadata and have no provider credentials on this device.
 #[cfg(mobile)]
-fn clear_provider_credential(_service: &str, _key: &str) -> DbResult<()> {
+fn clear_provider_credential(_domain: crate::keychain::KeychainDomain, _key: &str) -> DbResult<()> {
     Ok(())
 }
 

@@ -18,7 +18,6 @@ use crate::s3_transport::{S3Config, S3Credentials, S3PublicationTransport};
 use crate::transport_limits::MAX_OBJECT_BYTES;
 use crate::{run_database_task, AppError, AppResult, AppState};
 
-const KEYCHAIN_SERVICE: &str = "app.threestrands.note-publishing";
 const MAX_ATTACHMENT_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 100;
 const MANAGED_PAGES_MESSAGE: &str =
@@ -123,16 +122,13 @@ pub(crate) struct PublishRequest {
     attachment_ids: Vec<String>,
 }
 
-fn keychain(credential_id: &str) -> AppResult<keyring::Entry> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, credential_id).map_err(|_| {
-        "Could not access note publishing credentials in the system credential store.".into()
-    })
-}
-
 pub(crate) fn read_credentials(credential_id: &str) -> AppResult<PublishingCredentials> {
-    let secret = keychain(credential_id)?
-        .get_password()
-        .map_err(|_| "Save your publishing credentials again in Settings → Notes.")?;
+    let secret = crate::keychain::get(
+        crate::keychain::KeychainDomain::NotePublishing,
+        credential_id,
+    )
+    .map_err(|_| "Could not access note publishing credentials in the system credential store.")?
+    .ok_or("Save your publishing credentials again in Settings → Notes.")?;
     serde_json::from_str(&secret)
         .map_err(|_| "The stored note publishing credentials are invalid.".into())
 }
@@ -272,26 +268,34 @@ fn persist_saved_destination(
         _ => Uuid::new_v4().to_string(),
     };
     let previous_secret = if same_destination {
-        keychain(&credential_id)
-            .ok()
-            .and_then(|entry| entry.get_password().ok())
+        crate::keychain::get(
+            crate::keychain::KeychainDomain::NotePublishing,
+            &credential_id,
+        )
+        .ok()
+        .flatten()
     } else {
         None
     };
-    let entry = keychain(&credential_id)?;
     let secret = serde_json::to_string(credentials).map_err(AppError::message)?;
-    entry
-        .set_password(&secret)
-        .map_err(|_| "Could not save the publishing access key in the system credential store.")?;
+    crate::keychain::set(
+        crate::keychain::KeychainDomain::NotePublishing,
+        &credential_id,
+        &secret,
+    )
+    .map_err(|_| "Could not save the publishing access key in the system credential store.")?;
     if !same_destination {
         if let Err(error) = database.store_note_publishing_destination(destination, &credential_id)
         {
-            let _ = entry.delete_credential();
+            let _ = crate::keychain::delete(
+                crate::keychain::KeychainDomain::NotePublishing,
+                &credential_id,
+            );
             return Err(error.into());
         }
         if let Some((_, old_id)) = previous {
             if let Err(error) =
-                keychain(&old_id).and_then(|old| old.delete_credential().map_err(AppError::message))
+                crate::keychain::delete(crate::keychain::KeychainDomain::NotePublishing, &old_id)
             {
                 log::warn!("Could not remove replaced note publishing credentials: {error}");
             }

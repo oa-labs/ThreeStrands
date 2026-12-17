@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 
 /** Mirrors `MAX_RECAP_INSTRUCTIONS_CHARS` in `src-tauri/src/recording/policy.rs`, counted in characters. */
 export const MAX_MEETING_SUMMARY_INSTRUCTIONS_CHARS = 2000;
@@ -77,7 +78,7 @@ export function sanitizeMeetingSummaryInstructions(value: unknown): string {
 /** An empty stored string represents an explicit choice to use the default. */
 export function readStoredMeetingSummaryInstructions(): string | undefined {
   try {
-    const stored = localStorage.getItem(MEETING_SUMMARY_INSTRUCTIONS_KEY);
+    const stored = getStorageItem(MEETING_SUMMARY_INSTRUCTIONS_KEY);
     return stored === "" ? stored : sanitizeMeetingSummaryInstructions(stored) || undefined;
   } catch {
     return snapshot;
@@ -94,8 +95,8 @@ export function saveMeetingSummaryInstructions(value: unknown, { explicitDefault
   const cleared = explicitDefault && typeof value === "string" && !value.trim();
   snapshot = cleared ? "" : instructions || undefined;
   try {
-    if (snapshot !== undefined) localStorage.setItem(MEETING_SUMMARY_INSTRUCTIONS_KEY, snapshot);
-    else localStorage.removeItem(MEETING_SUMMARY_INSTRUCTIONS_KEY);
+    if (snapshot !== undefined) setStorageItem(MEETING_SUMMARY_INSTRUCTIONS_KEY, snapshot);
+    else removeStorageItem(MEETING_SUMMARY_INSTRUCTIONS_KEY);
   } catch {
     // Instructions still apply in memory for this session when storage is unavailable.
   }

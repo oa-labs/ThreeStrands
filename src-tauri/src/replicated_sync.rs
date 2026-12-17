@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use crate::db::replicated_sync::ensure_space_and_device;
-use crate::sync_key_store;
+use crate::keychain::{self, KeychainDomain};
 use chrono::Utc;
 use rand::Rng;
 #[cfg(test)]
@@ -454,7 +454,6 @@ pub(crate) fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
 
 // ============================== Key material ==============================
 
-pub(crate) const KEYCHAIN_SERVICE: &str = "app.threestrands.replicated-sync";
 const SIGNING_KEY_ENTRY: &str = "device-signing-key";
 const X25519_KEY_ENTRY: &str = "device-x25519-key";
 const MLKEM_KEY_ENTRY: &str = "device-mlkem-seed";
@@ -534,7 +533,7 @@ impl Database {
     #[cfg(target_os = "android")]
     pub(crate) fn require_mobile_sync_keys(&self) -> Result<(), String> {
         for name in [SIGNING_KEY_ENTRY, X25519_KEY_ENTRY, MLKEM_KEY_ENTRY] {
-            if sync_key_store::get(KEYCHAIN_SERVICE, name)?.is_none() {
+            if keychain::get(KeychainDomain::ReplicatedSync, name)?.is_none() {
                 return Err("Device key is missing".into());
             }
         }
@@ -573,7 +572,7 @@ impl Database {
 }
 
 fn load_or_create_signing_key() -> Result<SigningKey, String> {
-    match sync_key_store::get(KEYCHAIN_SERVICE, SIGNING_KEY_ENTRY)? {
+    match keychain::get(KeychainDomain::ReplicatedSync, SIGNING_KEY_ENTRY)? {
         Some(hex) => {
             let bytes: [u8; 32] = hex_decode(&hex)?
                 .try_into()
@@ -583,7 +582,11 @@ fn load_or_create_signing_key() -> Result<SigningKey, String> {
         None => {
             let mut seed = [0u8; 32];
             os_rng().fill_bytes(&mut seed);
-            sync_key_store::set(KEYCHAIN_SERVICE, SIGNING_KEY_ENTRY, &hex_encode(&seed))?;
+            keychain::set(
+                KeychainDomain::ReplicatedSync,
+                SIGNING_KEY_ENTRY,
+                &hex_encode(&seed),
+            )?;
             Ok(SigningKey::from_bytes(&seed))
         }
     }
@@ -597,14 +600,18 @@ pub(crate) fn x25519_public_bytes(secret: &[u8; 32]) -> [u8; 32] {
 }
 
 fn load_or_create_device_x25519_secret() -> Result<[u8; 32], String> {
-    match sync_key_store::get(KEYCHAIN_SERVICE, X25519_KEY_ENTRY)? {
+    match keychain::get(KeychainDomain::ReplicatedSync, X25519_KEY_ENTRY)? {
         Some(hex) => hex_decode(&hex)?
             .try_into()
             .map_err(|_| "Stored device X25519 key is invalid".to_string()),
         None => {
             let mut secret = [0u8; 32];
             os_rng().fill_bytes(&mut secret);
-            sync_key_store::set(KEYCHAIN_SERVICE, X25519_KEY_ENTRY, &hex_encode(&secret))?;
+            keychain::set(
+                KeychainDomain::ReplicatedSync,
+                X25519_KEY_ENTRY,
+                &hex_encode(&secret),
+            )?;
             Ok(secret)
         }
     }
@@ -615,13 +622,17 @@ pub(crate) fn mlkem_public_bytes(seed: &[u8; MLKEM_SEED_LEN]) -> [u8; MLKEM_PUBL
 }
 
 fn load_or_create_device_mlkem_seed() -> Result<[u8; MLKEM_SEED_LEN], String> {
-    match sync_key_store::get(KEYCHAIN_SERVICE, MLKEM_KEY_ENTRY)? {
+    match keychain::get(KeychainDomain::ReplicatedSync, MLKEM_KEY_ENTRY)? {
         Some(hex) => hex_decode(&hex)?
             .try_into()
             .map_err(|_| "Stored device ML-KEM seed is invalid".to_string()),
         None => {
             let seed = generate_mlkem_seed();
-            sync_key_store::set(KEYCHAIN_SERVICE, MLKEM_KEY_ENTRY, &hex_encode(&seed))?;
+            keychain::set(
+                KeychainDomain::ReplicatedSync,
+                MLKEM_KEY_ENTRY,
+                &hex_encode(&seed),
+            )?;
             Ok(seed)
         }
     }
@@ -630,7 +641,7 @@ fn load_or_create_device_mlkem_seed() -> Result<[u8; MLKEM_SEED_LEN], String> {
 /// Reads a previously stored epoch key from the keychain, or `None` if this
 /// device has never received (or generated, at genesis) that epoch.
 pub(crate) fn load_epoch_key(key_epoch: u32) -> Result<Option<[u8; 32]>, String> {
-    sync_key_store::get(KEYCHAIN_SERVICE, &epoch_key_entry(key_epoch))?
+    keychain::get(KeychainDomain::ReplicatedSync, &epoch_key_entry(key_epoch))?
         .map(|hex| {
             hex_decode(&hex)?
                 .try_into()
@@ -640,7 +651,7 @@ pub(crate) fn load_epoch_key(key_epoch: u32) -> Result<Option<[u8; 32]>, String>
 }
 
 fn delete_keychain_entry(name: &str) -> Result<(), String> {
-    sync_key_store::delete(KEYCHAIN_SERVICE, name)
+    keychain::delete(KeychainDomain::ReplicatedSync, name)
 }
 
 /// Removes every epoch key up to `highest_epoch` and this device's own
@@ -665,8 +676,8 @@ pub(crate) fn forget_sync_space_keys(highest_epoch: u32) -> Result<(), String> {
 /// Persists an epoch key this device just generated (genesis) or received
 /// and opened (enrollment grant, rotation).
 pub(crate) fn store_epoch_key(key_epoch: u32, key: &[u8; 32]) -> Result<(), String> {
-    sync_key_store::set(
-        KEYCHAIN_SERVICE,
+    keychain::set(
+        KeychainDomain::ReplicatedSync,
         &epoch_key_entry(key_epoch),
         &hex_encode(key),
     )

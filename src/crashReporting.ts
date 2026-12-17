@@ -1,4 +1,5 @@
 import { error as nativeLogError, warn as nativeLogWarn } from "@tauri-apps/plugin-log";
+import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 import type { CrashReport } from "./domain";
 
 const CONSENT_KEY = "threestrands.crash-reporting.enabled";
@@ -16,23 +17,23 @@ type Reporter = (kind: CrashReport["kind"], reason: unknown) => void;
 let activeReporter: Reporter | null = null;
 
 export function crashReportingEnabled(): boolean {
-  return localStorage.getItem(CONSENT_KEY) === "true";
+  return getStorageItem(CONSENT_KEY) === "true";
 }
 
 export function setCrashReportingEnabled(enabled: boolean): void {
-  localStorage.setItem(CONSENT_KEY, String(enabled));
+  setStorageItem(CONSENT_KEY, String(enabled));
 }
 
 export function localCrashReports(): CrashReport[] {
   try {
-    return JSON.parse(localStorage.getItem(REPORTS_KEY) ?? "[]") as CrashReport[];
+    return JSON.parse(getStorageItem(REPORTS_KEY) ?? "[]") as CrashReport[];
   } catch {
     return [];
   }
 }
 
 export function clearLocalCrashReports(): void {
-  localStorage.removeItem(REPORTS_KEY);
+  removeStorageItem(REPORTS_KEY);
 }
 
 export function redactDiagnostic(value: string): string {
@@ -90,7 +91,7 @@ export function reportCaughtError(context: string, reason: unknown, componentSta
 
 function persist(report: CrashReport): void {
   const reports = [...localCrashReports(), report].slice(-MAX_LOCAL_REPORTS);
-  localStorage.setItem(REPORTS_KEY, JSON.stringify(reports));
+  setStorageItem(REPORTS_KEY, JSON.stringify(reports));
 }
 
 export function installCrashReporter({

@@ -1,3 +1,4 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
 import type { OpenPromise } from "./domain";
 import { parseAddress } from "./emailAddress";
 
@@ -13,7 +14,7 @@ export const MAX_DISMISSED_PROMISES = 200;
  */
 export function readDismissedPromises(): string[] {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? "[]");
+    const stored: unknown = JSON.parse(getStorageItem(DISMISSED_KEY) ?? "[]");
     return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
   } catch {
     return [];
@@ -24,7 +25,7 @@ export function dismissPromise(messageId: string, dismissed = true): string[] {
   const remaining = readDismissedPromises().filter((id) => id !== messageId);
   const next = dismissed ? [...remaining, messageId].slice(-MAX_DISMISSED_PROMISES) : remaining;
   try {
-    localStorage.setItem(DISMISSED_KEY, JSON.stringify(next));
+    setStorageItem(DISMISSED_KEY, JSON.stringify(next));
   } catch {
     // Dismissed for this session only.
   }

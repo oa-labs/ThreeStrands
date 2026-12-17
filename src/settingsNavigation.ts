@@ -1,3 +1,4 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
 import type { SettingsSection } from "./settingsPanelTypes";
 
 const SETTINGS_SECTION_KEY = "threestrands.settings.lastSection";
@@ -34,7 +35,7 @@ const sections: Record<SettingsSection, true> = {
 /** Navigation stays on this device, outside the portable settings format. */
 export function readSettingsSection(): SettingsSection {
   try {
-    const saved = localStorage.getItem(SETTINGS_SECTION_KEY);
+    const saved = getStorageItem(SETTINGS_SECTION_KEY);
     if (saved && Object.hasOwn(sections, saved)) return saved as SettingsSection;
   } catch {
     // Settings must remain reachable if local storage is unavailable.
@@ -44,7 +45,7 @@ export function readSettingsSection(): SettingsSection {
 
 export function saveSettingsSection(section: SettingsSection): void {
   try {
-    localStorage.setItem(SETTINGS_SECTION_KEY, section);
+    setStorageItem(SETTINGS_SECTION_KEY, section);
   } catch {
     // In-memory navigation still works when storage is unavailable.
   }

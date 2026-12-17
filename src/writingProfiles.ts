@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 
 /**
  * What writing assistance knows about the user when they write from one account:
@@ -65,7 +66,7 @@ export function sanitizeWritingProfiles(value: unknown): WritingProfileMap {
 
 export function readWritingProfiles(): WritingProfileMap {
   try {
-    return sanitizeWritingProfiles(JSON.parse(localStorage.getItem(WRITING_PROFILES_KEY) ?? "{}"));
+    return sanitizeWritingProfiles(JSON.parse(getStorageItem(WRITING_PROFILES_KEY) ?? "{}"));
   } catch {
     // Unreadable or blocked storage reviews every draft without a profile.
     return {};
@@ -76,8 +77,8 @@ export function readWritingProfiles(): WritingProfileMap {
 export function saveWritingProfiles(value: unknown) {
   snapshot = sanitizeWritingProfiles(value);
   try {
-    if (Object.keys(snapshot).length) localStorage.setItem(WRITING_PROFILES_KEY, JSON.stringify(snapshot));
-    else localStorage.removeItem(WRITING_PROFILES_KEY);
+    if (Object.keys(snapshot).length) setStorageItem(WRITING_PROFILES_KEY, JSON.stringify(snapshot));
+    else removeStorageItem(WRITING_PROFILES_KEY);
   } catch {
     // The profiles still apply for this session when storage is unavailable.
   }

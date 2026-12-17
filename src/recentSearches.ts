@@ -1,3 +1,5 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
+
 /**
  * Recent mail searches, kept per device for the search box's suggestions.
  * Deliberately outside the `threestrands.settings.` namespace and the
@@ -11,7 +13,7 @@ export const MAX_RECENT_SEARCHES = 5;
 
 export function readRecentSearches(): string[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(getStorageItem(RECENT_SEARCHES_KEY) ?? "[]");
     return Array.isArray(parsed)
       ? parsed.filter((entry): entry is string => typeof entry === "string" && Boolean(entry.trim())).slice(0, MAX_RECENT_SEARCHES)
       : [];
@@ -28,7 +30,7 @@ export function recordRecentSearch(query: string): string[] {
   const next = [trimmed, ...current.filter((entry) => entry.toLocaleLowerCase() !== trimmed.toLocaleLowerCase())]
     .slice(0, MAX_RECENT_SEARCHES);
   try {
-    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
+    setStorageItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
   } catch {
     // The list still updates for this session's suggestions.
   }

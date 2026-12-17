@@ -1,4 +1,5 @@
 import { useSyncExternalStore, type CSSProperties } from "react";
+import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 
 /**
  * The fixed palette a calendar's meetings can be tinted with. Only these ids
@@ -54,7 +55,7 @@ export function sanitizeCalendarColors(value: unknown): CalendarColorMap {
 
 export function readCalendarColors(): CalendarColorMap {
   try {
-    return sanitizeCalendarColors(JSON.parse(localStorage.getItem(CALENDAR_COLORS_KEY) ?? "{}"));
+    return sanitizeCalendarColors(JSON.parse(getStorageItem(CALENDAR_COLORS_KEY) ?? "{}"));
   } catch {
     // Unreadable or blocked storage leaves every calendar on the default color.
     return {};
@@ -65,8 +66,8 @@ export function readCalendarColors(): CalendarColorMap {
 export function saveCalendarColors(value: unknown) {
   snapshot = sanitizeCalendarColors(value);
   try {
-    if (Object.keys(snapshot).length) localStorage.setItem(CALENDAR_COLORS_KEY, JSON.stringify(snapshot));
-    else localStorage.removeItem(CALENDAR_COLORS_KEY);
+    if (Object.keys(snapshot).length) setStorageItem(CALENDAR_COLORS_KEY, JSON.stringify(snapshot));
+    else removeStorageItem(CALENDAR_COLORS_KEY);
   } catch {
     // The colors still apply for this session when storage is unavailable.
   }

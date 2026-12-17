@@ -1,3 +1,4 @@
+import { removeStorageItem, setStorageItem } from "./clientStorage";
 import { readLocalStorage } from "./useLocalStorageState";
 import { dateInputValue } from "./keepInTouch";
 
@@ -45,7 +46,7 @@ export function readNoteDraft(key: string): NoteDraft | null {
 /** Returns whether the draft was kept; a full or blocked storage keeps only the editor's copy. */
 export function writeNoteDraft(key: string, draft: NoteDraft): boolean {
   try {
-    localStorage.setItem(DRAFT_PREFIX + key, JSON.stringify(draft));
+    setStorageItem(DRAFT_PREFIX + key, JSON.stringify(draft));
     return true;
   } catch {
     return false;
@@ -53,7 +54,7 @@ export function writeNoteDraft(key: string, draft: NoteDraft): boolean {
 }
 
 export function clearNoteDraft(key: string): void {
-  try { localStorage.removeItem(DRAFT_PREFIX + key); } catch { /* Nothing was kept. */ }
+  try { removeStorageItem(DRAFT_PREFIX + key); } catch { /* Nothing was kept. */ }
 }
 
 /** The note this device had open last, so Notes reopens it. */
@@ -62,5 +63,5 @@ export function readLastNoteTarget(): NoteTarget | null {
 }
 
 export function writeLastNoteTarget(target: NoteTarget): void {
-  try { localStorage.setItem(LAST_TARGET_KEY, noteTargetKey(target)); } catch { /* Notes opens Today next time. */ }
+  try { setStorageItem(LAST_TARGET_KEY, noteTargetKey(target)); } catch { /* Notes opens Today next time. */ }
 }

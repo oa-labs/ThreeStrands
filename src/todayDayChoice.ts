@@ -1,3 +1,4 @@
+import { removeStorageItem } from "./clientStorage";
 import { readLocalStorage, writeLocalStorage } from "./useLocalStorageState";
 
 /**
@@ -30,7 +31,7 @@ export function writeDayChoice(choice: DayChoice): void {
 
 /** Choosing Today, or the day turning over, forgets the choice. */
 export function clearDayChoice(): void {
-  try { localStorage.removeItem(TODAY_DAY_KEY); } catch { /* Nothing stored is read as today. */ }
+  try { removeStorageItem(TODAY_DAY_KEY); } catch { /* Nothing stored is read as today. */ }
 }
 
 /** The choice that still applies on `today`: one made on an earlier day has lapsed. */

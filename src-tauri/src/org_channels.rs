@@ -23,7 +23,6 @@ use crate::db::org_channels::{OrgSourceMeta, OrgSubscriptionRecord};
 use crate::db::Database;
 use crate::s3_transport::{S3Config, S3Credentials, S3Transport};
 
-pub(crate) const ORG_CHANNEL_KEYCHAIN_SERVICE: &str = "app.threestrands.org-channel";
 pub(crate) const MIN_POLL_INTERVAL_SECS: u32 = 15 * 60;
 pub(crate) const MAX_POLL_INTERVAL_SECS: u32 = 7 * 24 * 60 * 60;
 pub(crate) const DEFAULT_POLL_INTERVAL_SECS: u32 = 60 * 60;
@@ -122,15 +121,15 @@ pub(crate) struct KeychainOrgSecretStore;
 
 impl OrgSecretStore for KeychainOrgSecretStore {
     fn get(&self, account: &str) -> Result<Option<String>, String> {
-        crate::sync_key_store::get(ORG_CHANNEL_KEYCHAIN_SERVICE, account)
+        crate::keychain::get(crate::keychain::KeychainDomain::OrgChannel, account)
     }
 
     fn set(&self, account: &str, value: &str) -> Result<(), String> {
-        crate::sync_key_store::set(ORG_CHANNEL_KEYCHAIN_SERVICE, account, value)
+        crate::keychain::set(crate::keychain::KeychainDomain::OrgChannel, account, value)
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
-        crate::sync_key_store::delete(ORG_CHANNEL_KEYCHAIN_SERVICE, account)
+        crate::keychain::delete(crate::keychain::KeychainDomain::OrgChannel, account)
     }
 }
 

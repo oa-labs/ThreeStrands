@@ -13,17 +13,18 @@ pub type SendingIdentity = dyn Fn(bool) -> Result<String, String> + Send + Sync;
 
 /// `create` is false whenever a persisted job needs its original identity.
 pub fn keychain_identity(create: bool) -> Result<String, String> {
-    let entry = keyring::Entry::new("app.threestrands.sending-device", "installation")
-        .map_err(|_| "Unable to access the sending-device keychain entry")?;
-    match entry.get_password() {
+    let domain = crate::keychain::KeychainDomain::SendingDevice;
+    match crate::keychain::get_distinguishing_missing(domain, "installation") {
         Ok(value) if uuid::Uuid::parse_str(&value).is_ok() => Ok(value),
         Ok(_) => Err("The sending-device identity is damaged; scheduled mail is paused".into()),
-        Err(keyring::Error::NoEntry) if create => {
+        Err(error) if error.missing && create => {
             let id = uuid::Uuid::new_v4().to_string();
-            entry
-                .set_password(&id)
+            crate::keychain::set(domain, "installation", &id)
                 .map_err(|_| "Unable to save the sending-device identity")?;
             Ok(id)
+        }
+        Err(error) if !error.missing => {
+            Err("Unable to access the sending-device keychain entry".into())
         }
         Err(_) => {
             Err("The sending-device identity is unavailable; scheduled mail is paused".into())

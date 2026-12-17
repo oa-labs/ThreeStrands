@@ -1,3 +1,5 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
+
 export const FONT_SCALE_KEY = "threestrands.fontScale";
 export const DEFAULT_FONT_SCALE = 100;
 export const MIN_FONT_SCALE = 80;
@@ -10,13 +12,13 @@ export function clampFontScale(value: number): number {
 }
 
 export function readFontScale(): number {
-  const saved = Number(localStorage.getItem(FONT_SCALE_KEY));
+  const saved = Number(getStorageItem(FONT_SCALE_KEY));
   return saved ? clampFontScale(saved) : DEFAULT_FONT_SCALE;
 }
 
 export function saveFontScale(value: number): number {
   const clamped = clampFontScale(value);
-  localStorage.setItem(FONT_SCALE_KEY, String(clamped));
+  setStorageItem(FONT_SCALE_KEY, String(clamped));
   return clamped;
 }
 

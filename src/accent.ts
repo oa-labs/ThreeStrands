@@ -1,3 +1,5 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
+
 export const ACCENTS = ["purple", "blue", "teal", "green", "amber", "rose", "graphite"] as const;
 
 export type Accent = (typeof ACCENTS)[number];
@@ -8,7 +10,7 @@ const storageKey = "threestrands.accent";
 
 export function readAccent(): Accent {
   try {
-    const saved = localStorage.getItem(storageKey);
+    const saved = getStorageItem(storageKey);
     if (saved && (ACCENTS as readonly string[]).includes(saved)) return saved as Accent;
   } catch {
     // A blocked storage backend should not prevent the app from opening.
@@ -23,7 +25,7 @@ export function applyAccent(accent: Accent) {
 export function saveAccent(accent: Accent) {
   applyAccent(accent);
   try {
-    localStorage.setItem(storageKey, accent);
+    setStorageItem(storageKey, accent);
   } catch {
     // The picker still works for this session when storage is unavailable.
   }

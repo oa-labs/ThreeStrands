@@ -1,15 +1,14 @@
 //! The AI provider seam: which vendor and protocol a request goes to, the
 //! API key in the keychain, and the HTTP calls with their fallbacks.
 
-use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error_text::display;
+use crate::keychain::{self, KeychainDomain};
 
 use super::usage::record_usage;
 
-const SERVICE: &str = "app.threestrands.mail";
 const KEY: &str = "ai-provider-api-key";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -146,9 +145,7 @@ impl AiProvider {
 }
 
 pub fn configured() -> bool {
-    entry()
-        .and_then(|entry| entry.get_password().map_err(display))
-        .is_ok()
+    matches!(keychain::get(KeychainDomain::Mail, KEY), Ok(Some(_)))
 }
 
 pub fn set(key: &str) -> Result<(), String> {
@@ -156,28 +153,17 @@ pub fn set(key: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return clear();
     }
-    entry()?.set_password(trimmed).map_err(display)
+    keychain::set(KeychainDomain::Mail, KEY, trimmed)
 }
 
 /// The actual secret, for use in an outgoing request. `None` when no key has
 /// been saved (distinct from an I/O error talking to the keychain).
 pub fn get_key() -> Result<Option<String>, String> {
-    match entry()?.get_password() {
-        Ok(password) => Ok(Some(password)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(display(error)),
-    }
+    keychain::get(KeychainDomain::Mail, KEY)
 }
 
 fn clear() -> Result<(), String> {
-    match entry()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-fn entry() -> Result<Entry, String> {
-    Entry::new(SERVICE, KEY).map_err(display)
+    keychain::delete(KeychainDomain::Mail, KEY)
 }
 
 const MAX_CUSTOM_ENDPOINT_ID_LEN: usize = 64;
@@ -210,18 +196,14 @@ fn keychain_account_for(
     }
 }
 
-fn entry_for(provider: AiProvider, custom_endpoint_id: Option<&str>) -> Result<Entry, String> {
-    let account = keychain_account_for(provider, custom_endpoint_id)?;
-    Entry::new(SERVICE, &account).map_err(display)
-}
-
 /// Whether a dedicated API key is saved in the OS keychain for this provider
 /// (or custom endpoint). Does not fall back to the legacy single-key slot so
 /// unconfigured providers do not appear configured.
 pub fn configured_for(provider: AiProvider, custom_endpoint_id: Option<&str>) -> bool {
-    entry_for(provider, custom_endpoint_id)
-        .and_then(|entry| entry.get_password().map_err(display))
-        .is_ok()
+    let Ok(account) = keychain_account_for(provider, custom_endpoint_id) else {
+        return false;
+    };
+    matches!(keychain::get(KeychainDomain::Mail, &account), Ok(Some(_)))
 }
 
 /// Saves or clears the API key for a specific provider (or custom endpoint).
@@ -230,15 +212,12 @@ pub fn set_for(
     custom_endpoint_id: Option<&str>,
     key: &str,
 ) -> Result<(), String> {
-    let entry = entry_for(provider, custom_endpoint_id)?;
+    let account = keychain_account_for(provider, custom_endpoint_id)?;
     let trimmed = key.trim();
     if trimmed.is_empty() {
-        return match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(error.to_string()),
-        };
+        return keychain::delete(KeychainDomain::Mail, &account);
     }
-    entry.set_password(trimmed).map_err(display)
+    keychain::set(KeychainDomain::Mail, &account, trimmed)
 }
 
 /// Reads the API key for a specific provider (or custom endpoint), falling
@@ -247,10 +226,10 @@ pub fn get_key_for(
     provider: AiProvider,
     custom_endpoint_id: Option<&str>,
 ) -> Result<Option<String>, String> {
-    match entry_for(provider, custom_endpoint_id)?.get_password() {
-        Ok(password) => Ok(Some(password)),
-        Err(keyring::Error::NoEntry) => get_key(),
-        Err(error) => Err(display(error)),
+    let account = keychain_account_for(provider, custom_endpoint_id)?;
+    match keychain::get(KeychainDomain::Mail, &account)? {
+        Some(password) => Ok(Some(password)),
+        None => get_key(),
     }
 }
 
@@ -267,13 +246,9 @@ pub fn migrate_legacy_key(
     let Some(legacy_key) = get_key()? else {
         return Ok(false);
     };
-    let scoped = entry_for(provider, custom_endpoint_id)?;
-    match scoped.get_password() {
-        Ok(_) => {}
-        Err(keyring::Error::NoEntry) => {
-            scoped.set_password(&legacy_key).map_err(display)?;
-        }
-        Err(error) => return Err(display(error)),
+    let account = keychain_account_for(provider, custom_endpoint_id)?;
+    if keychain::get(KeychainDomain::Mail, &account)?.is_none() {
+        keychain::set(KeychainDomain::Mail, &account, &legacy_key)?;
     }
     clear()?;
     Ok(true)

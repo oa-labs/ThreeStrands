@@ -6,6 +6,7 @@ pub(crate) mod agents;
 pub(crate) mod ai;
 pub(crate) mod attachments;
 pub(crate) mod calendar;
+pub(crate) mod client_storage;
 pub(crate) mod contacts;
 pub(crate) mod mail;
 pub(crate) mod mcp;

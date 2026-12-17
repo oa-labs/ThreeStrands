@@ -1,4 +1,5 @@
 import { addDays, eventDate, startOfLocalDay, startOfWeek } from "./calendarTime";
+import { getStorageItem } from "./clientStorage";
 import type { ScheduleEvent } from "./domain";
 
 export type CalendarRangeMode = "day" | "threeDays" | "workweek" | "week";
@@ -7,7 +8,7 @@ export const CALENDAR_RANGES: { value: CalendarRangeMode; label: string }[] = [
   { value: "day", label: "Day" }, { value: "threeDays", label: "3-Day" }, { value: "workweek", label: "Workweek" }, { value: "week", label: "Week" },
 ];
 export function readCalendarRange(): CalendarRangeMode {
-  try { const value = localStorage.getItem(CALENDAR_RANGE_KEY); return CALENDAR_RANGES.find((range) => range.value===value)?.value ?? "workweek"; }
+  try { const value = getStorageItem(CALENDAR_RANGE_KEY); return CALENDAR_RANGES.find((range) => range.value===value)?.value ?? "workweek"; }
   catch { return "workweek"; }
 }
 export function calendarRange(anchor: Date, mode: CalendarRangeMode) {

@@ -1,67 +1,68 @@
+import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 import { EMAIL_ZOOM, parseEmailZoom, parseEmailMinimumFontSize, parseEmailTextColors, type EmailTextColors } from "./emailRenderingPolicy";
 import { MEETING_TYPES, type MeetingType, type AvailabilityPreferences, type AvailabilityProfile, type AvailabilityProfiles } from "./domain";
 
 const SHOW_STARRED_INBOX_KEY = "threestrands.settings.showStarredInbox";
 export function readShowStarredInbox(): boolean {
-  try { return localStorage.getItem(SHOW_STARRED_INBOX_KEY) !== "false"; } catch { return true; }
+  try { return getStorageItem(SHOW_STARRED_INBOX_KEY) !== "false"; } catch { return true; }
 }
 export function saveShowStarredInbox(value: boolean): boolean {
-  try { localStorage.setItem(SHOW_STARRED_INBOX_KEY, String(value)); } catch { /* session preference still applies */ }
+  try { setStorageItem(SHOW_STARRED_INBOX_KEY, String(value)); } catch { /* session preference still applies */ }
   return value;
 }
 
 const MARK_READ_ON_ARCHIVE_KEY = "threestrands.settings.markReadOnArchive";
 export function readMarkReadOnArchive(): boolean {
-  try { return localStorage.getItem(MARK_READ_ON_ARCHIVE_KEY) === "true"; } catch { return false; }
+  try { return getStorageItem(MARK_READ_ON_ARCHIVE_KEY) === "true"; } catch { return false; }
 }
 export function saveMarkReadOnArchive(value: boolean): boolean {
-  try { localStorage.setItem(MARK_READ_ON_ARCHIVE_KEY, String(value)); } catch { /* session preference still applies */ }
+  try { setStorageItem(MARK_READ_ON_ARCHIVE_KEY, String(value)); } catch { /* session preference still applies */ }
   return value;
 }
 
 const MARK_READ_ON_OPEN_KEY = "threestrands.settings.markReadOnOpen";
 /** Opening a conversation marks it read unless the user chose to mark read only by hand. */
 export function readMarkReadOnOpen(): boolean {
-  try { return localStorage.getItem(MARK_READ_ON_OPEN_KEY) !== "false"; } catch { return true; }
+  try { return getStorageItem(MARK_READ_ON_OPEN_KEY) !== "false"; } catch { return true; }
 }
 export function saveMarkReadOnOpen(value: boolean): boolean {
-  try { localStorage.setItem(MARK_READ_ON_OPEN_KEY, String(value)); } catch { /* session preference still applies */ }
+  try { setStorageItem(MARK_READ_ON_OPEN_KEY, String(value)); } catch { /* session preference still applies */ }
   return value;
 }
 
 const SHOW_TOTAL_INBOX_COUNT_KEY = "threestrands.settings.showTotalInboxCount";
 export function readShowTotalInboxCount(): boolean {
-  try { return localStorage.getItem(SHOW_TOTAL_INBOX_COUNT_KEY) === "true"; } catch { return false; }
+  try { return getStorageItem(SHOW_TOTAL_INBOX_COUNT_KEY) === "true"; } catch { return false; }
 }
 export function saveShowTotalInboxCount(value: boolean): boolean {
-  try { localStorage.setItem(SHOW_TOTAL_INBOX_COUNT_KEY, String(value)); } catch { /* session preference still applies */ }
+  try { setStorageItem(SHOW_TOTAL_INBOX_COUNT_KEY, String(value)); } catch { /* session preference still applies */ }
   return value;
 }
 
 const MARK_READ_ON_TRASH_KEY = "threestrands.settings.markReadOnTrash";
 export function readMarkReadOnTrash(): boolean {
-  try { return localStorage.getItem(MARK_READ_ON_TRASH_KEY) === "true"; } catch { return false; }
+  try { return getStorageItem(MARK_READ_ON_TRASH_KEY) === "true"; } catch { return false; }
 }
 export function saveMarkReadOnTrash(value: boolean): boolean {
-  try { localStorage.setItem(MARK_READ_ON_TRASH_KEY, String(value)); } catch { /* session preference still applies */ }
+  try { setStorageItem(MARK_READ_ON_TRASH_KEY, String(value)); } catch { /* session preference still applies */ }
   return value;
 }
 
 const MARK_READ_ON_SNOOZE_KEY = "threestrands.settings.markReadOnSnooze";
 export function readMarkReadOnSnooze(): boolean {
-  try { return localStorage.getItem(MARK_READ_ON_SNOOZE_KEY) === "true"; } catch { return false; }
+  try { return getStorageItem(MARK_READ_ON_SNOOZE_KEY) === "true"; } catch { return false; }
 }
 export function saveMarkReadOnSnooze(value: boolean): boolean {
-  try { localStorage.setItem(MARK_READ_ON_SNOOZE_KEY, String(value)); } catch { /* session preference still applies */ }
+  try { setStorageItem(MARK_READ_ON_SNOOZE_KEY, String(value)); } catch { /* session preference still applies */ }
   return value;
 }
 
 const SNOOZE_RETURNS_UNREAD_KEY = "threestrands.settings.snoozeReturnsUnread";
 export function readSnoozeReturnsUnread(): boolean {
-  try { return localStorage.getItem(SNOOZE_RETURNS_UNREAD_KEY) === "true"; } catch { return false; }
+  try { return getStorageItem(SNOOZE_RETURNS_UNREAD_KEY) === "true"; } catch { return false; }
 }
 export function saveSnoozeReturnsUnread(value: boolean): boolean {
-  try { localStorage.setItem(SNOOZE_RETURNS_UNREAD_KEY, String(value)); } catch { /* session preference still applies */ }
+  try { setStorageItem(SNOOZE_RETURNS_UNREAD_KEY, String(value)); } catch { /* session preference still applies */ }
   return value;
 }
 
@@ -74,11 +75,11 @@ export function parseAfterTriage(value: unknown): AfterTriage {
   return AFTER_TRIAGE_CHOICES.includes(value as AfterTriage) ? value as AfterTriage : DEFAULT_AFTER_TRIAGE;
 }
 export function readAfterTriage(): AfterTriage {
-  try { return parseAfterTriage(localStorage.getItem(AFTER_TRIAGE_KEY)); } catch { return DEFAULT_AFTER_TRIAGE; }
+  try { return parseAfterTriage(getStorageItem(AFTER_TRIAGE_KEY)); } catch { return DEFAULT_AFTER_TRIAGE; }
 }
 export function saveAfterTriage(value: AfterTriage): AfterTriage {
   const next = parseAfterTriage(value);
-  try { localStorage.setItem(AFTER_TRIAGE_KEY, next); } catch { /* session preference still applies */ }
+  try { setStorageItem(AFTER_TRIAGE_KEY, next); } catch { /* session preference still applies */ }
   return next;
 }
 
@@ -192,7 +193,7 @@ function validAvailabilityPreferences(value: unknown): value is AvailabilityPref
 export function readAvailabilityPreferences(): AvailabilityPreferencesSetting {
   migrateStoredProfileDriveTime();
   try {
-    const saved = localStorage.getItem(AVAILABILITY_PREFERENCES_KEY);
+    const saved = getStorageItem(AVAILABILITY_PREFERENCES_KEY);
     if (saved) {
       const parsed: unknown = JSON.parse(saved);
       const normalized = normalizeAvailabilityPreferences(parsed);
@@ -215,7 +216,7 @@ function normalizeAvailabilityPreferences(value: unknown): unknown {
 export function saveAvailabilityPreferences(value: AvailabilityPreferencesSetting): AvailabilityPreferencesSetting {
   const normalized = normalizeAvailabilityPreferences(value);
   const next = validAvailabilityPreferences(normalized) ? normalized : readAvailabilityPreferences();
-  try { localStorage.setItem(AVAILABILITY_PREFERENCES_KEY, JSON.stringify(next)); } catch { /* session value still applies */ }
+  try { setStorageItem(AVAILABILITY_PREFERENCES_KEY, JSON.stringify(next)); } catch { /* session value still applies */ }
   return next;
 }
 
@@ -272,23 +273,23 @@ export function sharedDriveTimeBuffer(sharedMinutes: number | undefined, profile
  */
 function migrateStoredProfileDriveTime(): void {
   try {
-    const saved = localStorage.getItem(AVAILABILITY_PROFILES_KEY);
+    const saved = getStorageItem(AVAILABILITY_PROFILES_KEY);
     if (!saved) return;
     const parsed: unknown = JSON.parse(saved);
     const others = (parsed as { otherProfiles?: unknown } | null)?.otherProfiles;
     if (!Array.isArray(others) || !others.some((profile) => legacyProfileDriveTime(profile) !== null)) return;
-    const stored = localStorage.getItem(AVAILABILITY_PREFERENCES_KEY);
+    const stored = getStorageItem(AVAILABILITY_PREFERENCES_KEY);
     const current = stored ? normalizeAvailabilityPreferences(JSON.parse(stored)) : null;
     if (validAvailabilityPreferences(current)) {
       const shared = sharedDriveTimeBuffer(current.driveTimeBufferMinutes, { otherProfiles: others });
-      if (shared !== current.driveTimeBufferMinutes) localStorage.setItem(AVAILABILITY_PREFERENCES_KEY, JSON.stringify({ ...current, driveTimeBufferMinutes: shared }));
+      if (shared !== current.driveTimeBufferMinutes) setStorageItem(AVAILABILITY_PREFERENCES_KEY, JSON.stringify({ ...current, driveTimeBufferMinutes: shared }));
     } else {
       const shared = sharedDriveTimeBuffer(0, { otherProfiles: others });
       if (shared > 0) {
-        localStorage.setItem(AVAILABILITY_PREFERENCES_KEY, JSON.stringify({ ...DEFAULT_AVAILABILITY_PREFERENCES, workingWindows: DEFAULT_AVAILABILITY_PREFERENCES.workingWindows.map((window) => ({ ...window })), driveTimeBufferMinutes: shared }));
+        setStorageItem(AVAILABILITY_PREFERENCES_KEY, JSON.stringify({ ...DEFAULT_AVAILABILITY_PREFERENCES, workingWindows: DEFAULT_AVAILABILITY_PREFERENCES.workingWindows.map((window) => ({ ...window })), driveTimeBufferMinutes: shared }));
       }
     }
-    if (validAvailabilityProfiles(parsed)) localStorage.setItem(AVAILABILITY_PROFILES_KEY, JSON.stringify(normalizeAvailabilityProfiles(parsed)));
+    if (validAvailabilityProfiles(parsed)) setStorageItem(AVAILABILITY_PROFILES_KEY, JSON.stringify(normalizeAvailabilityProfiles(parsed)));
   } catch {
     // A blocked or corrupted storage backend leaves everything as it was.
   }
@@ -349,7 +350,7 @@ function defaultAvailabilityProfiles(): AvailabilityProfiles {
 export function readAvailabilityProfiles(): AvailabilityProfiles {
   migrateStoredProfileDriveTime();
   try {
-    const saved = localStorage.getItem(AVAILABILITY_PROFILES_KEY);
+    const saved = getStorageItem(AVAILABILITY_PROFILES_KEY);
     if (saved) {
       const parsed: unknown = JSON.parse(saved);
       if (validAvailabilityProfiles(parsed)) return normalizeAvailabilityProfiles(parsed);
@@ -364,9 +365,9 @@ export function saveAvailabilityProfiles(value: AvailabilityProfiles): Availabil
   const next = validAvailabilityProfiles(value) ? normalizeAvailabilityProfiles(value) : readAvailabilityProfiles();
   try {
     if (next.otherProfiles.length || JSON.stringify(next) !== JSON.stringify(defaultAvailabilityProfiles())) {
-      localStorage.setItem(AVAILABILITY_PROFILES_KEY, JSON.stringify(next));
+      setStorageItem(AVAILABILITY_PROFILES_KEY, JSON.stringify(next));
     } else {
-      localStorage.removeItem(AVAILABILITY_PROFILES_KEY);
+      removeStorageItem(AVAILABILITY_PROFILES_KEY);
     }
   } catch {
     // The profiles still apply for this session when storage is unavailable.
@@ -430,7 +431,7 @@ export function clampAutoReadDelaySeconds(value: number): number {
 
 export function readAutoReadDelaySeconds(): number {
   try {
-    const saved = localStorage.getItem(AUTO_READ_DELAY_SECONDS_KEY);
+    const saved = getStorageItem(AUTO_READ_DELAY_SECONDS_KEY);
     if (saved !== null && saved.trim() !== "") {
       return clampAutoReadDelaySeconds(Number(saved));
     }
@@ -443,7 +444,7 @@ export function readAutoReadDelaySeconds(): number {
 export function saveAutoReadDelaySeconds(value: number): number {
   const next = clampAutoReadDelaySeconds(value);
   try {
-    localStorage.setItem(AUTO_READ_DELAY_SECONDS_KEY, String(next));
+    setStorageItem(AUTO_READ_DELAY_SECONDS_KEY, String(next));
   } catch {
     // The preference still applies for this session when storage is unavailable.
   }
@@ -452,7 +453,7 @@ export function saveAutoReadDelaySeconds(value: number): number {
 
 export function readLoadRemoteImages(): boolean {
   try {
-    return localStorage.getItem(LOAD_REMOTE_IMAGES_KEY) === "true";
+    return getStorageItem(LOAD_REMOTE_IMAGES_KEY) === "true";
   } catch {
     // A blocked storage backend should not prevent the app from opening.
   }
@@ -461,7 +462,7 @@ export function readLoadRemoteImages(): boolean {
 
 export function saveLoadRemoteImages(value: boolean): boolean {
   try {
-    localStorage.setItem(LOAD_REMOTE_IMAGES_KEY, String(value));
+    setStorageItem(LOAD_REMOTE_IMAGES_KEY, String(value));
   } catch {
     // The preference still applies for this session when storage is unavailable.
   }
@@ -477,7 +478,7 @@ function validAccountId(value: string | null): value is string {
 
 export function readSelectedAccountId(): string | null {
   try {
-    const saved = localStorage.getItem(SELECTED_ACCOUNT_ID_KEY);
+    const saved = getStorageItem(SELECTED_ACCOUNT_ID_KEY);
     if (saved === ALL_ACCOUNTS_VALUE) return null;
     if (validAccountId(saved)) return saved;
   } catch {
@@ -490,7 +491,7 @@ export function readSelectedAccountId(): string | null {
  * "available to set up" notice shows once per account, not on every launch. */
 export function readSeenAvailableAccounts(): string[] {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(SEEN_AVAILABLE_ACCOUNTS_KEY) ?? "[]");
+    const saved: unknown = JSON.parse(getStorageItem(SEEN_AVAILABLE_ACCOUNTS_KEY) ?? "[]");
     return Array.isArray(saved)
       ? saved.filter((value): value is string => typeof value === "string" && validAccountId(value)).slice(-MAX_SEEN_AVAILABLE_ACCOUNTS)
       : [];
@@ -502,7 +503,7 @@ export function readSeenAvailableAccounts(): string[] {
 export function saveSeenAvailableAccounts(emails: readonly string[]): void {
   try {
     const valid = [...new Set(emails.filter(validAccountId))].slice(-MAX_SEEN_AVAILABLE_ACCOUNTS);
-    localStorage.setItem(SEEN_AVAILABLE_ACCOUNTS_KEY, JSON.stringify(valid));
+    setStorageItem(SEEN_AVAILABLE_ACCOUNTS_KEY, JSON.stringify(valid));
   } catch {
     // The notice can show again next launch when storage is unavailable.
   }
@@ -511,7 +512,7 @@ export function saveSeenAvailableAccounts(emails: readonly string[]): void {
 export function saveSelectedAccountId(value: string | null): string | null {
   const next = validAccountId(value) ? value : null;
   try {
-    localStorage.setItem(SELECTED_ACCOUNT_ID_KEY, next ?? ALL_ACCOUNTS_VALUE);
+    setStorageItem(SELECTED_ACCOUNT_ID_KEY, next ?? ALL_ACCOUNTS_VALUE);
   } catch {
     // The preference still applies for this session when storage is unavailable.
   }
@@ -539,7 +540,7 @@ function validSelectedTabByAccount(value: unknown): value is SelectedTabByAccoun
 /** `null` for a stored entry means the Inbox tab; a missing entry means no preference has been saved yet. */
 export function readSelectedTabForAccount(accountId: string | null): string | null | undefined {
   try {
-    const saved = localStorage.getItem(SELECTED_TAB_BY_ACCOUNT_KEY);
+    const saved = getStorageItem(SELECTED_TAB_BY_ACCOUNT_KEY);
     if (saved) {
       const parsed: unknown = JSON.parse(saved);
       if (validSelectedTabByAccount(parsed)) {
@@ -555,11 +556,11 @@ export function readSelectedTabForAccount(accountId: string | null): string | nu
 
 export function saveSelectedTabForAccount(accountId: string | null, splitInboxId: string | null): void {
   try {
-    const saved = localStorage.getItem(SELECTED_TAB_BY_ACCOUNT_KEY);
+    const saved = getStorageItem(SELECTED_TAB_BY_ACCOUNT_KEY);
     const parsed: unknown = saved ? JSON.parse(saved) : {};
     const current = validSelectedTabByAccount(parsed) ? parsed : {};
     const key = accountId ?? ALL_ACCOUNTS_TAB_KEY;
-    localStorage.setItem(SELECTED_TAB_BY_ACCOUNT_KEY, JSON.stringify({ ...current, [key]: splitInboxId }));
+    setStorageItem(SELECTED_TAB_BY_ACCOUNT_KEY, JSON.stringify({ ...current, [key]: splitInboxId }));
   } catch {
     // The preference still applies for this session when storage is unavailable.
   }
@@ -582,7 +583,7 @@ function validSelectedMailboxByAccount(value: unknown): value is SelectedMailbox
 /** Returns the last non-split folder selected for an account, if one was saved. */
 export function readSelectedMailboxForAccount(accountId: string | null): SavedMailbox | undefined {
   try {
-    const saved = localStorage.getItem(SELECTED_MAILBOX_BY_ACCOUNT_KEY);
+    const saved = getStorageItem(SELECTED_MAILBOX_BY_ACCOUNT_KEY);
     if (saved) {
       const parsed: unknown = JSON.parse(saved);
       if (validSelectedMailboxByAccount(parsed)) {
@@ -598,11 +599,11 @@ export function readSelectedMailboxForAccount(accountId: string | null): SavedMa
 
 export function saveSelectedMailboxForAccount(accountId: string | null, mailbox: SavedMailbox): void {
   try {
-    const saved = localStorage.getItem(SELECTED_MAILBOX_BY_ACCOUNT_KEY);
+    const saved = getStorageItem(SELECTED_MAILBOX_BY_ACCOUNT_KEY);
     const parsed: unknown = saved ? JSON.parse(saved) : {};
     const current = validSelectedMailboxByAccount(parsed) ? parsed : {};
     const key = accountId ?? ALL_ACCOUNTS_TAB_KEY;
-    localStorage.setItem(SELECTED_MAILBOX_BY_ACCOUNT_KEY, JSON.stringify({ ...current, [key]: mailbox }));
+    setStorageItem(SELECTED_MAILBOX_BY_ACCOUNT_KEY, JSON.stringify({ ...current, [key]: mailbox }));
   } catch {
     // The preference still applies for this session when storage is unavailable.
   }
@@ -610,7 +611,7 @@ export function saveSelectedMailboxForAccount(accountId: string | null, mailbox:
 
 export function readFontFamily(): FontFamily {
   try {
-    const saved = localStorage.getItem(FONT_FAMILY_KEY);
+    const saved = getStorageItem(FONT_FAMILY_KEY);
     // Preserve preferences saved by the earlier generic and curated selectors.
     if (saved && LEGACY_FONT_FAMILIES[saved]) return LEGACY_FONT_FAMILIES[saved];
     if (validFontFamily(saved)) return saved.trim();
@@ -628,7 +629,7 @@ export function saveFontFamily(value: FontFamily): FontFamily {
   const next = validFontFamily(value) ? value.trim() : DEFAULT_FONT_FAMILY;
   applyFontFamily(next);
   try {
-    localStorage.setItem(FONT_FAMILY_KEY, next);
+    setStorageItem(FONT_FAMILY_KEY, next);
   } catch {
     // The preference still applies for this session when storage is unavailable.
   }
@@ -665,7 +666,7 @@ function validLabelUsageByAccount(value: unknown): value is LabelUsageByAccount 
 
 export function readLabelUsage(accountId: string): Record<string, number> {
   try {
-    const saved = localStorage.getItem(LABEL_USAGE_KEY);
+    const saved = getStorageItem(LABEL_USAGE_KEY);
     if (saved) {
       const parsed: unknown = JSON.parse(saved);
       if (validLabelUsageByAccount(parsed)) return parsed[accountId] ?? {};
@@ -678,11 +679,11 @@ export function readLabelUsage(accountId: string): Record<string, number> {
 
 export function recordLabelUsed(accountId: string, labelId: string): void {
   try {
-    const saved = localStorage.getItem(LABEL_USAGE_KEY);
+    const saved = getStorageItem(LABEL_USAGE_KEY);
     const parsed: unknown = saved ? JSON.parse(saved) : {};
     const current = validLabelUsageByAccount(parsed) ? parsed : {};
     const accountUsage = { ...(current[accountId] ?? {}), [labelId]: Date.now() };
-    localStorage.setItem(LABEL_USAGE_KEY, JSON.stringify({ ...current, [accountId]: accountUsage }));
+    setStorageItem(LABEL_USAGE_KEY, JSON.stringify({ ...current, [accountId]: accountUsage }));
   } catch {
     // Usage tracking is best-effort; a blocked storage backend just means
     // "recently used" sorting falls back to alphabetical order.
@@ -712,7 +713,7 @@ function validSnippetUsage(value: unknown): value is SnippetUsage {
 
 export function readSnippetUsage(): SnippetUsage {
   try {
-    const saved = localStorage.getItem(SNIPPET_USAGE_KEY);
+    const saved = getStorageItem(SNIPPET_USAGE_KEY);
     if (saved) {
       const parsed: unknown = JSON.parse(saved);
       if (validSnippetUsage(parsed)) return parsed;
@@ -725,10 +726,10 @@ export function readSnippetUsage(): SnippetUsage {
 
 export function recordSnippetUsed(snippetId: string): void {
   try {
-    const saved = localStorage.getItem(SNIPPET_USAGE_KEY);
+    const saved = getStorageItem(SNIPPET_USAGE_KEY);
     const parsed: unknown = saved ? JSON.parse(saved) : {};
     const current = validSnippetUsage(parsed) ? parsed : {};
-    localStorage.setItem(SNIPPET_USAGE_KEY, JSON.stringify({ ...current, [snippetId]: Date.now() }));
+    setStorageItem(SNIPPET_USAGE_KEY, JSON.stringify({ ...current, [snippetId]: Date.now() }));
   } catch {
     // Usage tracking is best-effort; a blocked storage backend just means
     // "recently used" sorting falls back to alphabetical order.
@@ -739,7 +740,7 @@ const EMAIL_MINIMUM_FONT_SIZE_KEY = "threestrands.settings.emailMinimumFontSize"
 
 export function readEmailMinimumFontSize(): number {
   try {
-    const saved = localStorage.getItem(EMAIL_MINIMUM_FONT_SIZE_KEY);
+    const saved = getStorageItem(EMAIL_MINIMUM_FONT_SIZE_KEY);
     return parseEmailMinimumFontSize(saved === null ? 0 : Number(saved));
   } catch {
     return 0;
@@ -748,7 +749,7 @@ export function readEmailMinimumFontSize(): number {
 
 export function saveEmailMinimumFontSize(value: number): number {
   const next = parseEmailMinimumFontSize(value);
-  try { localStorage.setItem(EMAIL_MINIMUM_FONT_SIZE_KEY, String(next)); } catch { /* session preference still applies */ }
+  try { setStorageItem(EMAIL_MINIMUM_FONT_SIZE_KEY, String(next)); } catch { /* session preference still applies */ }
   return next;
 }
 
@@ -756,7 +757,7 @@ const EMAIL_TEXT_COLORS_KEY = "threestrands.settings.emailTextColors";
 
 export function readEmailTextColors(): EmailTextColors {
   try {
-    return parseEmailTextColors(localStorage.getItem(EMAIL_TEXT_COLORS_KEY));
+    return parseEmailTextColors(getStorageItem(EMAIL_TEXT_COLORS_KEY));
   } catch {
     return parseEmailTextColors(null);
   }
@@ -764,7 +765,7 @@ export function readEmailTextColors(): EmailTextColors {
 
 export function saveEmailTextColors(value: EmailTextColors): EmailTextColors {
   const next = parseEmailTextColors(value);
-  try { localStorage.setItem(EMAIL_TEXT_COLORS_KEY, next); } catch { /* session preference still applies */ }
+  try { setStorageItem(EMAIL_TEXT_COLORS_KEY, next); } catch { /* session preference still applies */ }
   return next;
 }
 
@@ -772,7 +773,7 @@ const EMAIL_ZOOM_KEY = "threestrands.settings.emailZoom";
 
 export function readEmailZoom(): number {
   try {
-    const saved = localStorage.getItem(EMAIL_ZOOM_KEY);
+    const saved = getStorageItem(EMAIL_ZOOM_KEY);
     return parseEmailZoom(saved === null ? EMAIL_ZOOM.defaultPercent : Number(saved));
   } catch {
     return EMAIL_ZOOM.defaultPercent;
@@ -781,6 +782,6 @@ export function readEmailZoom(): number {
 
 export function saveEmailZoom(value: number): number {
   const next = parseEmailZoom(value);
-  try { localStorage.setItem(EMAIL_ZOOM_KEY, String(next)); } catch { /* session preference still applies */ }
+  try { setStorageItem(EMAIL_ZOOM_KEY, String(next)); } catch { /* session preference still applies */ }
   return next;
 }

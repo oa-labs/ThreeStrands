@@ -1,3 +1,5 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
+
 export type ContactsView = "all" | "keepInTouch" | "groups";
 
 export const CONTACTS_VIEWS: readonly ContactsView[] = ["all", "keepInTouch", "groups"];
@@ -5,7 +7,7 @@ const CONTACTS_VIEW_KEY = "threestrands.contacts.view";
 
 export function readContactsView(): ContactsView {
   try {
-    const stored = localStorage.getItem(CONTACTS_VIEW_KEY);
+    const stored = getStorageItem(CONTACTS_VIEW_KEY);
     return CONTACTS_VIEWS.find((name) => name === stored) ?? "all";
   } catch {
     return "all";
@@ -14,7 +16,7 @@ export function readContactsView(): ContactsView {
 
 export function writeContactsView(view: ContactsView) {
   try {
-    localStorage.setItem(CONTACTS_VIEW_KEY, view);
+    setStorageItem(CONTACTS_VIEW_KEY, view);
   } catch {
     // The chosen view still applies for this session.
   }

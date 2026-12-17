@@ -1,4 +1,5 @@
 import { invokeAi } from "./aiRequests";
+import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 import { invoke } from "@tauri-apps/api/core";
 
 export const AI_PROVIDERS = [
@@ -238,7 +239,7 @@ const PRICES_KEY = "threestrands.settings.ai.prices";
 
 export function readAiProvider(): AiProvider {
   try {
-    const saved = localStorage.getItem(PROVIDER_KEY);
+    const saved = getStorageItem(PROVIDER_KEY);
     if (isAiProvider(saved)) return saved;
   } catch {
     // A blocked storage backend should not prevent the app from opening.
@@ -248,7 +249,7 @@ export function readAiProvider(): AiProvider {
 
 export function saveAiProvider(value: AiProvider): void {
   try {
-    localStorage.setItem(PROVIDER_KEY, value);
+    setStorageItem(PROVIDER_KEY, value);
   } catch {
     // The choice still applies for this session when storage is unavailable.
   }
@@ -256,7 +257,7 @@ export function saveAiProvider(value: AiProvider): void {
 
 export function readAiModel(): string {
   try {
-    return localStorage.getItem(MODEL_KEY) ?? "";
+    return getStorageItem(MODEL_KEY) ?? "";
   } catch {
     return "";
   }
@@ -264,7 +265,7 @@ export function readAiModel(): string {
 
 export function saveAiModel(value: string): void {
   try {
-    localStorage.setItem(MODEL_KEY, value);
+    setStorageItem(MODEL_KEY, value);
   } catch {
     // Ignored; see readAiModel.
   }
@@ -273,7 +274,7 @@ export function saveAiModel(value: string): void {
 /** The optional fast model; blank means every feature uses the main model. */
 export function readAiFastModel(): string {
   try {
-    return localStorage.getItem(FAST_MODEL_KEY) ?? "";
+    return getStorageItem(FAST_MODEL_KEY) ?? "";
   } catch {
     return "";
   }
@@ -281,7 +282,7 @@ export function readAiFastModel(): string {
 
 export function saveAiFastModel(value: string): void {
   try {
-    localStorage.setItem(FAST_MODEL_KEY, value);
+    setStorageItem(FAST_MODEL_KEY, value);
   } catch {
     // Ignored; see readAiFastModel.
   }
@@ -289,7 +290,7 @@ export function saveAiFastModel(value: string): void {
 
 export function readAiEndpoint(): string {
   try {
-    return localStorage.getItem(ENDPOINT_KEY) ?? "";
+    return getStorageItem(ENDPOINT_KEY) ?? "";
   } catch {
     return "";
   }
@@ -297,7 +298,7 @@ export function readAiEndpoint(): string {
 
 export function saveAiEndpoint(value: string): void {
   try {
-    localStorage.setItem(ENDPOINT_KEY, value);
+    setStorageItem(ENDPOINT_KEY, value);
   } catch {
     // Ignored; see readAiEndpoint.
   }
@@ -307,7 +308,7 @@ const VALID_CUSTOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export function readAiCustomEndpoints(): AiCustomEndpoint[] {
   try {
-    const saved = JSON.parse(localStorage.getItem(CUSTOM_ENDPOINTS_KEY) ?? "null") as unknown;
+    const saved = JSON.parse(getStorageItem(CUSTOM_ENDPOINTS_KEY) ?? "null") as unknown;
     if (!Array.isArray(saved)) return [];
     const seen = new Set<string>();
     const result: AiCustomEndpoint[] = [];
@@ -329,8 +330,8 @@ export function readAiCustomEndpoints(): AiCustomEndpoint[] {
 
 export function saveAiCustomEndpoints(endpoints: readonly AiCustomEndpoint[]): void {
   try {
-    if (endpoints.length === 0) localStorage.removeItem(CUSTOM_ENDPOINTS_KEY);
-    else localStorage.setItem(CUSTOM_ENDPOINTS_KEY, JSON.stringify(endpoints));
+    if (endpoints.length === 0) removeStorageItem(CUSTOM_ENDPOINTS_KEY);
+    else setStorageItem(CUSTOM_ENDPOINTS_KEY, JSON.stringify(endpoints));
   } catch {
     // Ignored; see readAiEndpoint.
   }
@@ -338,7 +339,7 @@ export function saveAiCustomEndpoints(endpoints: readonly AiCustomEndpoint[]): v
 
 export function readAiCustomEndpointId(): string | null {
   try {
-    const saved = localStorage.getItem(CUSTOM_ENDPOINT_ID_KEY)?.trim() ?? "";
+    const saved = getStorageItem(CUSTOM_ENDPOINT_ID_KEY)?.trim() ?? "";
     return VALID_CUSTOM_ID.test(saved) ? saved : null;
   } catch {
     return null;
@@ -348,8 +349,8 @@ export function readAiCustomEndpointId(): string | null {
 export function saveAiCustomEndpointId(id: string | null): void {
   try {
     const trimmed = id?.trim() ?? "";
-    if (!trimmed) localStorage.removeItem(CUSTOM_ENDPOINT_ID_KEY);
-    else localStorage.setItem(CUSTOM_ENDPOINT_ID_KEY, trimmed);
+    if (!trimmed) removeStorageItem(CUSTOM_ENDPOINT_ID_KEY);
+    else setStorageItem(CUSTOM_ENDPOINT_ID_KEY, trimmed);
   } catch {
     // Ignored; see readAiEndpoint.
   }
@@ -401,7 +402,7 @@ export function readAiCustomEndpointsWithLegacy(): AiCustomEndpoint[] {
 
 export function readAiFeatures(): AiFeatureFlags {
   try {
-    const saved = JSON.parse(localStorage.getItem(FEATURES_KEY) ?? "null") as Partial<AiFeatureFlags> | null;
+    const saved = JSON.parse(getStorageItem(FEATURES_KEY) ?? "null") as Partial<AiFeatureFlags> | null;
     if (saved && typeof saved === "object") {
       // A flag missing from a saved value stays off: it predates that feature,
       // and the user never chose it.
@@ -425,7 +426,7 @@ export function readAiFeatures(): AiFeatureFlags {
 
 export function saveAiFeatures(value: AiFeatureFlags): void {
   try {
-    localStorage.setItem(FEATURES_KEY, JSON.stringify(value));
+    setStorageItem(FEATURES_KEY, JSON.stringify(value));
   } catch {
     // Ignored; see readAiFeatures.
   }
@@ -450,7 +451,7 @@ function validPrices(saved: Record<string, Partial<AiModelPrice>>): Record<strin
  */
 export function readAiPrices(): Record<string, AiModelPrice> {
   try {
-    const saved = JSON.parse(localStorage.getItem(PRICES_KEY) ?? "null") as Record<string, Partial<AiModelPrice>> | null;
+    const saved = JSON.parse(getStorageItem(PRICES_KEY) ?? "null") as Record<string, Partial<AiModelPrice>> | null;
     if (!saved || typeof saved !== "object") return {};
     return validPrices(saved);
   } catch {
@@ -470,7 +471,7 @@ const CATALOG_PRICES_KEY = "threestrands.settings.ai.catalogPrices";
  */
 export function readAiCatalogPrices(): Record<string, AiModelPrice> {
   try {
-    const saved = JSON.parse(localStorage.getItem(CATALOG_PRICES_KEY) ?? "null") as Record<string, Partial<AiModelPrice>> | null;
+    const saved = JSON.parse(getStorageItem(CATALOG_PRICES_KEY) ?? "null") as Record<string, Partial<AiModelPrice>> | null;
     return saved && typeof saved === "object" ? validPrices(saved) : {};
   } catch {
     return {};
@@ -484,7 +485,7 @@ export function saveAiCatalogPrices(provider: AiProvider, models: AiModelInfo[])
   const fresh = validPrices(Object.fromEntries(models.flatMap((entry) =>
     entry.price ? [[aiPriceKey(provider, entry.id), entry.price]] : [])));
   try {
-    localStorage.setItem(CATALOG_PRICES_KEY, JSON.stringify({ ...kept, ...fresh }));
+    setStorageItem(CATALOG_PRICES_KEY, JSON.stringify({ ...kept, ...fresh }));
   } catch {
     // Ignored; see readAiFeatures.
   }
@@ -513,7 +514,7 @@ export function saveAiPrice(provider: AiProvider, model: string, price: AiModelP
   if (price) prices[aiPriceKey(provider, model)] = price;
   else delete prices[aiPriceKey(provider, model)];
   try {
-    localStorage.setItem(PRICES_KEY, JSON.stringify(prices));
+    setStorageItem(PRICES_KEY, JSON.stringify(prices));
   } catch {
     // Ignored; see readAiFeatures.
   }

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { subscribeStorageKey } from "./clientStorage";
 import { readLocalStorage, writeLocalStorage } from "./useLocalStorageState";
 
 /**
@@ -23,9 +24,8 @@ export function writeTodayBackdrop(on: boolean): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  const onStorage = (event: StorageEvent) => { if (event.key === null || event.key === TODAY_BACKDROP_KEY) listener(); };
-  window.addEventListener("storage", onStorage);
-  return () => { listeners.delete(listener); window.removeEventListener("storage", onStorage); };
+  const unsubscribeStorage = subscribeStorageKey(TODAY_BACKDROP_KEY, listener);
+  return () => { listeners.delete(listener); unsubscribeStorage(); };
 }
 
 /** The preference, read again when Settings changes it. */

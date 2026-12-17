@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { PanelRightClose, PauseCircle, Play, Settings2, Sparkles } from "lucide-react";
 import { effectiveAiPrices } from "./aiSettings";
+import { getStorageItem } from "./clientStorage";
 import { AccountScopeChip } from "./AccountScope";
 import { AssistantProposalDetail } from "./AssistantProposalDetail";
 import { isEditableTarget } from "./commands";
@@ -84,7 +85,7 @@ export function AgentsWorkspace({
     SORT_STORAGE_KEY,
     () => {
       try {
-        return readSortOrder(localStorage.getItem(SORT_STORAGE_KEY) ?? "");
+        return readSortOrder(getStorageItem(SORT_STORAGE_KEY) ?? "");
       } catch {
         return "priority";
       }

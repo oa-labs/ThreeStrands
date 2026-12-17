@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { getStorageItem, setStorageItem } from "./clientStorage";
 
 /**
  * How the occurrence date is spelled in a meeting note's title, set in
@@ -18,7 +19,7 @@ const CHANGED = "threestrands:meeting-note-date-format";
 
 export function readMeetingNoteDateFormat(): MeetingNoteDateFormat {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
+    const saved = getStorageItem(STORAGE_KEY);
     return MEETING_NOTE_DATE_FORMATS.includes(saved as MeetingNoteDateFormat) ? saved as MeetingNoteDateFormat : DEFAULT_MEETING_NOTE_DATE_FORMAT;
   } catch {
     return DEFAULT_MEETING_NOTE_DATE_FORMAT;
@@ -26,7 +27,7 @@ export function readMeetingNoteDateFormat(): MeetingNoteDateFormat {
 }
 
 export function writeMeetingNoteDateFormat(format: MeetingNoteDateFormat): void {
-  try { localStorage.setItem(STORAGE_KEY, format); } catch { /* the choice lasts until the window closes */ }
+  try { setStorageItem(STORAGE_KEY, format); } catch { /* the choice lasts until the window closes */ }
   window.dispatchEvent(new CustomEvent(CHANGED, { detail: format }));
 }
 

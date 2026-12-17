@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { setStorageItem } from "./clientStorage";
 import { mailClient } from "./data/client";
 import type { SplitInbox, SplitInboxMatchKind } from "./domain";
 import { orderedMailViews, MAIL_VIEW_ORDER_KEY, SAVED_VIEW_PREFIX } from "./mailViews";
@@ -55,7 +56,7 @@ export function useSplitInboxes() {
 
   const reorder = useCallback(async (ids: string[]) => {
     await mailClient.reorderSplitInboxes(ids.filter((id) => !id.startsWith(SAVED_VIEW_PREFIX)));
-    if (ids.some((id) => id.startsWith(SAVED_VIEW_PREFIX))) localStorage.setItem(MAIL_VIEW_ORDER_KEY, JSON.stringify(ids));
+    if (ids.some((id) => id.startsWith(SAVED_VIEW_PREFIX))) setStorageItem(MAIL_VIEW_ORDER_KEY, JSON.stringify(ids));
     setViewOrder(ids);
     await refresh();
   }, [refresh]);

@@ -1,3 +1,4 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
 import type { FollowThroughItem, MeetingContext } from "./domain";
 import { fenceRun, headingEnd, headingLevel, indent, isListItem, itemEnd, lineEnd, lines, occurrenceBlocks } from "./meetingExcerpt";
 import { escapeMarkdownText, FOLLOW_THROUGH_MARKER, ORIGIN_AI_MARKER, extractNoteEntityLinks, normalizeContactAddress, noteReferenceHref, noteReferenceKey, parseNoteReference, type NoteReference } from "./noteEntities";
@@ -498,14 +499,14 @@ export function localDay(date: Date): string {
  * into a settings export, and the note content stays the record. */
 function readList<T>(key: string, valid: (value: unknown) => value is T): T[] {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const stored: unknown = JSON.parse(getStorageItem(key) ?? "[]");
     return Array.isArray(stored) ? stored.filter(valid) : [];
   } catch {
     return [];
   }
 }
 function writeList(key: string, values: unknown[]) {
-  try { localStorage.setItem(key, JSON.stringify(values)); } catch { /* Applies until reload. */ }
+  try { setStorageItem(key, JSON.stringify(values)); } catch { /* Applies until reload. */ }
 }
 
 

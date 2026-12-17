@@ -1,3 +1,4 @@
+import { getStorageItem, setStorageItem } from "./clientStorage";
 import { MESSAGE_FILTER_OPTIONS, type MessageFilterKind } from "./messageFilters";
 
 /** Named mail searches are device-local, outside settings transfer and sync. */
@@ -14,7 +15,7 @@ export type SavedSearch = {
 };
 
 export function readSavedSearches(): SavedSearch[] {
-  const raw = localStorage.getItem(SAVED_SEARCHES_KEY);
+  const raw = getStorageItem(SAVED_SEARCHES_KEY);
   if (!raw) return [];
   const data: unknown = JSON.parse(raw);
   if (!data || typeof data !== "object" || !("version" in data) || data.version !== 1
@@ -50,13 +51,13 @@ export function saveSearch(search: Omit<SavedSearch, "id" | "messageFilters"> & 
     throw new Error("A saved search with this name already exists for this account scope.");
   }
   const next = [...current, { ...search, messageFilters: search.messageFilters ?? [], name, query, id: crypto.randomUUID() }];
-  localStorage.setItem(SAVED_SEARCHES_KEY, JSON.stringify({ version: 1, searches: next }));
+  setStorageItem(SAVED_SEARCHES_KEY, JSON.stringify({ version: 1, searches: next }));
   return next;
 }
 
 export function deleteSavedSearch(id: string): SavedSearch[] {
   const next = readSavedSearches().filter((entry) => entry.id !== id);
-  localStorage.setItem(SAVED_SEARCHES_KEY, JSON.stringify({ version: 1, searches: next }));
+  setStorageItem(SAVED_SEARCHES_KEY, JSON.stringify({ version: 1, searches: next }));
   return next;
 }
 
@@ -71,6 +72,6 @@ export function updateSavedSearch(id: string, change: Partial<Omit<SavedSearch, 
     throw new Error("A saved search with this name already exists for this account scope.");
   }
   const next = current.map((search) => search.id === id ? updated : search);
-  localStorage.setItem(SAVED_SEARCHES_KEY, JSON.stringify({ version: 1, searches: next }));
+  setStorageItem(SAVED_SEARCHES_KEY, JSON.stringify({ version: 1, searches: next }));
   return next;
 }
