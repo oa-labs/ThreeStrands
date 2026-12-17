@@ -1,10 +1,11 @@
 import { useMemo, useRef, useState } from "react";
 import { Modal } from "./AppChrome";
-import { convertDueInputValue, isValidTimeZone, listSupportedTimeZones } from "./calendarTime";
+import { convertDueInputValue, dateTimeInputValue, isValidTimeZone, listSupportedTimeZones } from "./calendarTime";
 import type { Goal, TaskDueKind, TaskKind } from "./domain";
 import { errorMessage } from "./errors";
 import { formatPeriod, GOAL_HORIZON_LABELS, GOAL_HORIZONS, goalOptionsForTask } from "./goals";
 import { MAX_REPEAT_INTERVAL_DAYS } from "./TaskDetailDialog";
+import { submitOnModEnter } from "./submitOnModEnter";
 
 export type TaskEditorValues = {
   title: string;
@@ -19,14 +20,6 @@ export type TaskEditorValues = {
 };
 
 type TaskEditorInitial = Partial<TaskEditorValues> & Pick<TaskEditorValues, "title">;
-
-function dateTimeInputValue(value: string | null | undefined): string {
-  if (!value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value.slice(0, 16);
-  const local = new Date(parsed.getTime() - parsed.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 16);
-}
 
 function normalizedDueValue(kind: TaskDueKind, value: string): string | null {
   if (kind === "none" || !value) return null;
@@ -124,12 +117,7 @@ export function TaskEditorDialog({
 
   return (
     <Modal title={submitLabel === "Save Proposal" ? "Edit Task Proposal" : submitLabel === "Save Task" ? "Edit Task" : "Add Task"} className="task-editor-modal" dismissible={!busy} onClose={onClose} initialFocusRef={titleRef}>
-      <form className="modal-form" onSubmit={(event) => void submit(event)} onKeyDown={(event) => {
-        if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-          event.preventDefault();
-          event.currentTarget.requestSubmit();
-        }
-      }}>
+      <form className="modal-form" onSubmit={(event) => void submit(event)} onKeyDown={submitOnModEnter}>
         {sourceSubject ? <p className="modal-form-context">From: {sourceSubject}</p> : null}
         <label><span>Task</span><input ref={titleRef} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What needs doing?" /></label>
         {accountOptions ? <label><span>Account</span><select required value={selectedAccount} onChange={(event) => setSelectedAccount(event.target.value)}>

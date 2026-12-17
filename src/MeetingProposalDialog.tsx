@@ -2,14 +2,8 @@ import { useRef, useState } from "react";
 import { Modal } from "./AppChrome";
 import type { MeetingProposal } from "./domain";
 import { ProposalParticipantsField } from "./ContactAddressField";
-
-function dateTimeInputValue(value: string | null): string {
-  if (!value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value.slice(0, 16);
-  const local = new Date(parsed.getTime() - parsed.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 16);
-}
+import { dateTimeInputValue } from "./calendarTime";
+import { submitOnModEnter } from "./submitOnModEnter";
 
 function isoDateTime(value: string): string | null {
   if (!value) return null;
@@ -57,12 +51,7 @@ export function MeetingProposalDialog({
 
   return (
     <Modal title="Edit Meeting Proposal" className="task-editor-modal" onClose={onClose} initialFocusRef={titleRef}>
-      <form className="modal-form" onSubmit={submit} onKeyDown={(event) => {
-        if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-          event.preventDefault();
-          event.currentTarget.requestSubmit();
-        }
-      }}>
+      <form className="modal-form" onSubmit={submit} onKeyDown={submitOnModEnter}>
         <label><span>Title</span><input ref={titleRef} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
         <ProposalParticipantsField values={participants} onChange={setParticipants} />
         <label><span>Start</span><input type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} /></label>

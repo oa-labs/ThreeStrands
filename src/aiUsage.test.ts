@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { aiUsageTotals, formatUsd, localDay } from "./aiUsage";
+import { aiUsageTotals, formatUsd } from "./aiUsage";
+import { localDay } from "./calendarTime";
 import type { AiUsageDay } from "./domain";
 
 function row(overrides: Partial<AiUsageDay>): AiUsageDay {

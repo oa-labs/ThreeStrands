@@ -33,6 +33,7 @@ import { NoteBacklinkSection, useNoteBacklinks } from "./NoteEntityContext";
 import { contactNoteReferences } from "./noteEntities";
 import { LocationField } from "./LocationField";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
+import { submitOnModEnter } from "./submitOnModEnter";
 import { formatShortcut } from "./shortcutLabels";
 
 export type { ContactsView };
@@ -428,7 +429,7 @@ function NewContactModal({onClose,onCreated}:{onClose():void;onCreated(saved:Con
     }catch(reason){setError(errorMessage(reason));setBusy(false);}
   };
   return <Modal title="New Contact" onClose={onClose} dismissible={!busy} initialFocusRef={nameRef}>
-    <form className="modal-form" onSubmit={event=>void submit(event)} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key==="Enter"){event.preventDefault();event.currentTarget.requestSubmit();}}}>
+    <form className="modal-form" onSubmit={event=>void submit(event)} onKeyDown={submitOnModEnter}>
       <label><span>Name</span><input ref={nameRef} value={draft.displayName??""} disabled={busy} onChange={event=>update("displayName",event.target.value)}/></label>
       <ContactAddressField addresses={draft.addresses} disabled={busy} onChange={addresses=>update("addresses",addresses)}/>
       <label><span>Role</span><input value={draft.role??""} disabled={busy} onChange={event=>update("role",event.target.value)}/></label>

@@ -3,6 +3,7 @@ import {  arrangePlanItems, planItemKey, insertPlanLines, parsePlan, planLine, r
 import { extractNoteEntityLinks, normalizeContactAddress, type NoteReference } from "../noteEntities";
 import { periodFor } from "../goals";
 import { compareTasksForDisplay, isActiveTaskStatus } from "../taskViews";
+import { localDay } from "../calendarTime";
 import type { MailClient } from "./clientTypes";
 
 /** As natively (`MAX_PLAN_ADDITIONS`). */
@@ -31,7 +32,6 @@ export function shiftDay(day: string, count: number): string {
   at.setUTCDate(at.getUTCDate() + count);
   return at.toISOString().slice(0, 10);
 }
-const localDay = (at: Date) => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
 const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
 const taskRef = (id: string): NoteReference => ({ version: 1, kind: "task", id });
 

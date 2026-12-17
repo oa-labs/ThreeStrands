@@ -1,6 +1,7 @@
 import { FRONTMATTER } from "./noteMarkdown";
 import { NOTE_METADATA_MARKER, parseNoteReference } from "./noteEntities";
 import { renderPublishedNoteBody } from "./notePublishing";
+import { escapeHtml } from "./escapeHtml";
 
 const MARKER_AT_START = new RegExp(`^${NOTE_METADATA_MARKER}`, "i");
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -101,12 +102,6 @@ export function buildClipboardMarkdown(title: string, body: string): string {
   const heading = title.trim();
   const parts = [heading ? `# ${heading}` : "", cleaned].filter(Boolean);
   return parts.length ? `${parts.join("\n\n")}\n` : "";
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[character] ?? character);
 }
 
 /** The note as formatted HTML for `text/html`: the title as a heading, then

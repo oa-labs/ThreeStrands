@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SIDE_BY_SIDE_START_MINUTES, STACK_INSET, addDays, eventColumnBox, eventDayBounds, formatEventDuration, formatUpcomingDate, friendlyZoneName, layOutDayEvents, localDayStart, occursOnDay, startOfWeek, timeZoneChoices } from "./calendarTime";
+import { SIDE_BY_SIDE_START_MINUTES, STACK_INSET, addDays, dateTimeInputValue, eventColumnBox, eventDayBounds, formatEventDuration, formatUpcomingDate, friendlyZoneName, layOutDayEvents, localDay, localDayStart, occursOnDay, rangesOverlap, startOfWeek, timeZoneChoices } from "./calendarTime";
 import type { ScheduleEvent } from "./domain";
 
 function timedEvent(id: string, start: string, end: string): ScheduleEvent {
@@ -225,6 +225,41 @@ describe("calendar time helpers", () => {
     const next = addDays(new Date(2026, 8, 30), 1);
     expect(next.getMonth()).toBe(9);
     expect(next.getDate()).toBe(1);
+  });
+
+  it("shifts a local day start by whole days, across months", () => {
+    expect(localDayStart("2026-11-16", 1)).toBe("2026-11-17T05:00:00.000Z");
+    expect(localDayStart("2026-01-31", 1)).toBe("2026-02-01T05:00:00.000Z");
+    expect(localDayStart("2026-07-01", -1)).toBe("2026-06-30T04:00:00.000Z");
+  });
+
+  it("formats a date as its local calendar day", () => {
+    expect(localDay(new Date(2026, 0, 5, 23, 59))).toBe("2026-01-05");
+    expect(localDay(new Date(2026, 11, 25, 0, 1))).toBe("2026-12-25");
+    // Just after UTC midnight is still the previous local day in New York.
+    expect(localDay(new Date("2026-07-01T02:00:00.000Z"))).toBe("2026-06-30");
+  });
+
+  it("formats a stored instant as a local datetime-local value", () => {
+    expect(dateTimeInputValue(null)).toBe("");
+    expect(dateTimeInputValue(undefined)).toBe("");
+    expect(dateTimeInputValue("")).toBe("");
+    expect(dateTimeInputValue("not a date at all")).toBe("not a date at al");
+    expect(dateTimeInputValue("2026-07-01T14:30:00.000Z")).toBe("2026-07-01T10:30");
+    expect(dateTimeInputValue("2026-01-15T14:30:00.000Z")).toBe("2026-01-15T09:30");
+  });
+
+  it("overlaps ranges that share an instant, but not ones that only touch", () => {
+    const range = (start: string, end: string) => ({ start, end });
+    const tenToEleven = range("2026-07-01T10:00:00.000Z", "2026-07-01T11:00:00.000Z");
+    expect(rangesOverlap(tenToEleven, range("2026-07-01T10:30:00.000Z", "2026-07-01T11:30:00.000Z"))).toBe(true);
+    expect(rangesOverlap(tenToEleven, range("2026-07-01T11:00:00.000Z", "2026-07-01T12:00:00.000Z"))).toBe(false);
+    expect(rangesOverlap(tenToEleven, range("2026-07-01T09:00:00.000Z", "2026-07-01T10:00:00.000Z"))).toBe(false);
+    expect(rangesOverlap(tenToEleven, range("2026-07-01T10:15:00.000Z", "2026-07-01T10:45:00.000Z"))).toBe(true);
+    expect(rangesOverlap(
+      { start: new Date("2026-07-01T10:30:00.000Z"), end: new Date("2026-07-01T12:00:00.000Z") },
+      tenToEleven,
+    )).toBe(true);
   });
 });
 

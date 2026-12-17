@@ -1,6 +1,7 @@
 import type { DemoDataset, DemoMessageSeed, DemoNoteSeed } from "./demoDataset";
 import type { Goal, ScheduleEvent, Thread, ThreadTask } from "../domain";
 import { periodFor } from "../goals";
+import { localDay } from "../calendarTime";
 import { meetingDate, meetingEntry } from "../meetingNoteEntry";
 import { meetingLine, meetingNoteTitle } from "../noteMeetings";
 import { markdownEntityLink, type NoteReference } from "../noteEntities";
@@ -435,11 +436,6 @@ function buildThreads(now: number): { threads: Thread[]; messages: DemoDataset["
   return { threads, messages };
 }
 
-function localDate(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
 /** Events across the local Monday–Friday week containing `now`, last week's 1:1, and next week's offsite. Each is on its account's primary calendar. */
 function buildSchedule(now: Date): ScheduleEvent[] {
   const monday = new Date(now);
@@ -455,7 +451,7 @@ function buildSchedule(now: Date): ScheduleEvent[] {
   const day = (offset: number) => {
     const date = new Date(monday);
     date.setDate(monday.getDate() + offset);
-    return localDate(date);
+    return localDay(date);
   };
   const work = SHOWCASE_WORK_ACCOUNT;
   const events: ScheduleEvent[] = [];
@@ -488,7 +484,7 @@ function buildTasks(now: Date): ThreadTask[] {
   const inDays = (days: number) => {
     const date = new Date(now);
     date.setDate(date.getDate() + days);
-    return localDate(date);
+    return localDay(date);
   };
   const today = (time: string) => {
     const [hour, minute] = time.split(":").map(Number);

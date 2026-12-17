@@ -4,7 +4,7 @@ import { Modal } from "./AppChrome";
 import { aiAreaEnabled, readAiFeatures, readAiProvider } from "./aiSettings";
 import { AttachmentIcon } from "./AttachmentIcon";
 import { ContextRow, ContextSection, ContextSectionHeader } from "./ContextSections";
-import { formatEventTime } from "./calendarTime";
+import { formatEventTime, localDay } from "./calendarTime";
 import { mailClient } from "./data/client";
 import type { DraftHandoff, DraftHandoffRequest, FollowThroughSave, MeetingAgendaSave, MeetingCommitment, MeetingConversation, MeetingFile, MeetingNoteSource, MeetingOccurrence, MeetingPrepBrief, MeetingPrepSelection, MeetingPromise, MeetingSection, ScheduleEvent } from "./domain";
 import { errorMessage } from "./errors";
@@ -17,7 +17,8 @@ import { useMeetingPreparation } from "./useMeetingPreparation";
 import { EventRecordings } from "./EventRecordings";
 import { MeetingFollowThroughDialog, MeetingFollowUpDialog } from "./MeetingFollowThroughDialog";
 import { MeetingPrepBriefCard, MeetingPrepSourcesDialog } from "./MeetingPrepBrief";
-import { itemsFromSection, localDay } from "./meetingFollowThrough";
+import { itemsFromSection } from "./meetingFollowThrough";
+import { submitOnModEnter } from "./submitOnModEnter";
 
 export type MailAccountChoice = { email: string; label: string };
 
@@ -429,9 +430,7 @@ export function MeetingMailScopeDialog({ accounts, chosen, onChoose, onClose }: 
     onChoose(accounts.map((account) => account.email).filter((email) => selected.has(email)));
   };
   return <Modal title="Mail Accounts for This Meeting" initialFocusRef={first} onClose={onClose}>
-    <form className="modal-form" onSubmit={submit} onKeyDown={(event) => {
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); event.currentTarget.requestSubmit(); }
-    }}>
+    <form className="modal-form" onSubmit={submit} onKeyDown={submitOnModEnter}>
       <p className="modal-form-hint">Preparation looks for recent mail with this meeting's attendees in the accounts you choose. Mail stays on this device.</p>
       {accounts.length ? accounts.map((account, index) => <label key={account.email} className="modal-form-check">
         <input ref={index === 0 ? first : undefined} type="checkbox" checked={selected.has(account.email)} onChange={(change) => setSelected((current) => {

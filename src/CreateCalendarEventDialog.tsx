@@ -10,6 +10,7 @@ import { Modal } from "./AppChrome";
 import { calendarDescriptionText } from "./calendarDescription";
 import { eventDateTimeInZone, eventTimeInZone } from "./eventEditorTime";
 import { addDays, dateInputValue, formatEventDuration, friendlyZoneName, timeZoneChoices } from "./calendarTime";
+import { submitOnModEnter } from "./submitOnModEnter";
 import { mailClient } from "./data/client";
 import type { CalendarAccount, CalendarOption, CreateCalendarEventRequest, EventChangeScope, ScheduleEvent, UpdateCalendarEventRequest } from "./domain";
 import { errorMessage } from "./errors";
@@ -213,12 +214,7 @@ export function CreateCalendarEventDialog({
 
   return (
     <Modal title="New Event" className="calendar-event-modal" onClose={onClose} dismissible={!saving}>
-      <form className="modal-form" onSubmit={(event) => { void submit(event); }} onKeyDown={(keyEvent) => {
-        if ((keyEvent.metaKey || keyEvent.ctrlKey) && keyEvent.key === "Enter") {
-          keyEvent.preventDefault();
-          keyEvent.currentTarget.requestSubmit();
-        }
-      }}>
+      <form className="modal-form" onSubmit={(event) => { void submit(event); }} onKeyDown={submitOnModEnter}>
         <div className="calendar-event-columns">
           <div className="calendar-event-main">
             <input className="calendar-event-title-input" aria-label="Title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={1024} required placeholder="Add title" />
@@ -470,12 +466,7 @@ export function EditCalendarEventDialog({
 
   return (
     <Modal title="Edit Event" className="calendar-event-modal" onClose={onClose} dismissible={!saving}>
-      <form className="modal-form" onSubmit={(formEvent) => { void submit(formEvent); }} onKeyDown={(keyEvent) => {
-        if ((keyEvent.metaKey || keyEvent.ctrlKey) && keyEvent.key === "Enter") {
-          keyEvent.preventDefault();
-          keyEvent.currentTarget.requestSubmit();
-        }
-      }}>
+      <form className="modal-form" onSubmit={(formEvent) => { void submit(formEvent); }} onKeyDown={submitOnModEnter}>
         <fieldset disabled={saving} className="calendar-event-fields">
           <div className="calendar-event-columns">
             <div className="calendar-event-main">

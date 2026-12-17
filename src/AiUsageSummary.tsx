@@ -2,7 +2,8 @@ import { useEffect, useId, useState } from "react";
 import type { AiUsageDay } from "./domain";
 import { mailClient } from "./data/client";
 import { aiPriceKey, catalogAiPrice, effectiveAiPrices, readAiPrices, saveAiPrice, type AiModelPrice, type AiProvider } from "./aiSettings";
-import { aiUsageTotals, formatTokens, formatUsd, localDay } from "./aiUsage";
+import { aiUsageTotals, formatTokens, formatUsd } from "./aiUsage";
+import { localDay } from "./calendarTime";
 import { errorMessage } from "./errors";
 import { plural } from "./plural";
 

@@ -1,4 +1,5 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState } from "react";
+import { submitOnModEnter } from "./submitOnModEnter";
 import { Modal } from "./AppChrome";
 import type { SplitInboxMatchKind } from "./domain";
 import { isPersonalMailDomain } from "./contactContext";
@@ -25,7 +26,6 @@ export function SenderSplitDialog({ target, onCreate, onClose }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
-  const form = useRef<HTMLFormElement>(null);
   const submit = async () => {
     if (!name.trim() || busy) return;
     setBusy(true);
@@ -38,14 +38,8 @@ export function SenderSplitDialog({ target, onCreate, onClose }: {
       setBusy(false);
     }
   };
-  const submitShortcut = (event: KeyboardEvent<HTMLFormElement>) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-      event.preventDefault();
-      form.current?.requestSubmit();
-    }
-  };
   return <Modal title="New Split" initialFocusRef={input} onClose={onClose}>
-    <form ref={form} className="modal-form" onKeyDown={submitShortcut} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    <form className="modal-form" onKeyDown={submitOnModEnter} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <p className="modal-form-hint">Future and current mail that matches moves out of the Inbox into its own tab.</p>
       <label>Name
         <input {...SEARCH_INPUT_ATTRIBUTES} ref={input} value={name} onChange={(event) => setName(event.target.value)} onFocus={(event) => event.currentTarget.select()} />

@@ -10,7 +10,7 @@ import { FindTimesCard } from "./FindTimesCard";
 import { MoreActionsMenu } from "./MoreActionsMenu";
 import { lookaheadRange, meetingProposalKey, planMeeting } from "./scheduling";
 import { seedFromMeeting, startSchedulingSession, threadSessionKey } from "./schedulingSession";
-import { safeWebUrl } from "./calendarTime";
+import { addDays, localDay, safeWebUrl } from "./calendarTime";
 import { meetingBookingUrl } from "./meetingBooking";
 import { EventLocation } from "./EventLocation";
 import { HoverTooltip } from "./AppChrome";
@@ -263,12 +263,6 @@ export function proposalDueText(proposal: Pick<TaskProposal, "dueKind" | "dueVal
   return `${date}, ${new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(at)}`;
 }
 
-/** A local `YYYY-MM-DD` the given number of days from `now`. */
-function localDay(now: Date, days: number): string {
-  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
-  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
-}
-
 /**
  * A task to come back to a meeting still to be arranged, due tomorrow. It
  * goes through the same task review as any suggested task, citing the
@@ -281,7 +275,7 @@ export function reminderTask(meeting: MeetingProposal, now: Date): TaskProposal 
     title: `Reply with times: ${meeting.title}`,
     notes: meeting.rawTimeLanguage ? `Asked for \u201c${meeting.rawTimeLanguage}\u201d` : null,
     dueKind: "date",
-    dueValue: localDay(now, 1),
+    dueValue: localDay(addDays(now, 1)),
     timeZone: null,
     repeatIntervalDays: null,
     confidence: meeting.confidence,
