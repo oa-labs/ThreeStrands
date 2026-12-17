@@ -53,6 +53,7 @@ import type {
   ContactFiles,
   ContactGroup,
   ContactGroupRecipients,
+  ContactGroupStyle,
   ContactProfile,
   CommitmentReply,
   ContactTimelineItem,
@@ -311,10 +312,12 @@ export interface MailClient extends CorrespondenceClient {
    * `derived:<email>` contacts, which are saved first; each typed address in
    * `emails` joins as its saved contact, or as a new one.
    */
-  createContactGroup(name: string, contactIds?: string[], emails?: string[]): Promise<ContactGroup>;
+  createContactGroup(name: string, contactIds?: string[], emails?: string[], style?: ContactGroupStyle): Promise<ContactGroup>;
   /** Every group with its present members and each member's primary address, for compose. */
   listContactGroupRecipients(): Promise<ContactGroupRecipients[]>;
   renameContactGroup(id: string, name: string): Promise<ContactGroup>;
+  /** Sets the name and style together; a null color or icon restores the default. */
+  updateContactGroup(id: string, changes: { name: string; color: string | null; icon: string | null }): Promise<ContactGroup>;
   /** Adds members the same way `createContactGroup` resolves them. */
   addContactGroupMembers(id: string, contactIds: string[], emails?: string[]): Promise<ContactGroup>;
   removeContactGroupMembers(id: string, contactIds: string[]): Promise<ContactGroup>;
@@ -818,9 +821,10 @@ export const tauriClient: MailClient = {
   setContactSuppressed: (email, suppressed) => complete("set_contact_suppressed", { email, suppressed }),
 
   listContactGroups: () => read("list_contact_groups"),
-  createContactGroup: (name, contactIds = [], emails = []) => complete("create_contact_group", { name, contactIds, emails }),
+  createContactGroup: (name, contactIds = [], emails = [], style = {}) => complete("create_contact_group", { name, contactIds, emails, color: style.color ?? null, icon: style.icon ?? null }),
   listContactGroupRecipients: () => read("list_contact_group_recipients"),
   renameContactGroup: (id, name) => complete("rename_contact_group", { id, name }),
+  updateContactGroup: (id, { name, color, icon }) => complete("update_contact_group", { id, name, color, icon }),
   addContactGroupMembers: (id, contactIds, emails = []) => complete("add_contact_group_members", { id, contactIds, emails }),
   removeContactGroupMembers: (id, contactIds) => complete("remove_contact_group_members", { id, contactIds }),
   deleteContactGroup: (id) => complete("delete_contact_group", { id }),

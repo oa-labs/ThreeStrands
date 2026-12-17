@@ -621,7 +621,14 @@ export type ContactProfile = {
 /** A group member as a compose recipient: `email` is the primary address; `addresses` lists every one. */
 export type GroupRecipient = { contactId: string; displayName: string | null; email: string; addresses: string[] };
 /** A group with its members resolved for compose. */
-export type ContactGroupRecipients = { id: string; name: string; members: GroupRecipient[] };
+export type ContactGroupRecipients = { id: string; name: string; members: GroupRecipient[] } & ContactGroupStyle;
+
+/**
+ * A group's look: ids from `src/contactGroupStyles.json`. Null or absent
+ * means the default (accent tint, people icon); an id this build doesn't
+ * know is shown as the default too.
+ */
+export type ContactGroupStyle = { color?: string | null; icon?: string | null };
 
 /** A named set of saved contacts, shared by every account. */
 export type ContactGroup = {
@@ -631,7 +638,7 @@ export type ContactGroup = {
   memberIds: string[];
   createdAt: string;
   updatedAt: string;
-};
+} & ContactGroupStyle;
 
 /** Keep-in-touch reminder settings stored on a saved contact. */
 export type KeepInTouch = {
