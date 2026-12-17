@@ -1,7 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRef } from "react";
 import { CalendarGoToDate } from "./CalendarGoToDate";
+import { clearScheduleCache } from "./calendarScheduleCache";
+import { mailClient } from "./data/client";
+import type { ScheduleEvent } from "./domain";
 import { formatCalendarDate, parseGoToDate } from "./DatePickerField";
 import axe from "axe-core";
 
@@ -79,9 +82,15 @@ describe("parseGoToDate", () => {
   });
 });
 
+const local = (month: number, day: number, hour = 12, minute = 0) => new Date(2026, month, day, hour, minute).toISOString();
+const scheduleEvent = (id: string, start: string, end: string, overrides: Partial<ScheduleEvent> = {}): ScheduleEvent =>
+  ({ id, accountId: "a@example.com", title: id, start, end, allDay: false, ...overrides });
+
 describe("CalendarGoToDate", () => {
   beforeEach(() => {
     vi.setSystemTime(new Date(2026, 11, 17, 12, 0));
+    clearScheduleCache();
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
   });
 
   it("exposes an accessible dialog with the anchor month selected", async () => {
@@ -176,5 +185,57 @@ describe("CalendarGoToDate", () => {
     render(<Popover onClose={onClose} />);
     fireEvent.blur(screen.getByLabelText("Date"), { relatedTarget: null });
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("names days with counted events as has events, and others not", async () => {
+    vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [
+      scheduleEvent("declined", local(8, 23, 9), local(8, 23, 10), { responseStatus: "declined" }),
+      scheduleEvent("home", "2026-09-24", "2026-09-25", { allDay: true, eventType: "workingLocation" }),
+      scheduleEvent("timed", local(8, 25, 9), local(8, 25, 10)),
+      scheduleEvent("all-day", "2026-09-26", "2026-09-27", { allDay: true }),
+      scheduleEvent("trip", "2026-09-27", "2026-09-30", { allDay: true }),
+      scheduleEvent("overnight", local(8, 29, 23), local(8, 30, 1)),
+    ], errors: [] });
+    render(<Popover />);
+    for (const date of ["2026-09-25", "2026-09-26", "2026-09-27", "2026-09-28", "2026-09-29", "2026-09-30"]) {
+      expect(await screen.findByRole("button", { name: `${dayName(date)}, has events` })).toBeInTheDocument();
+    }
+    for (const date of ["2026-09-23", "2026-09-24"]) {
+      expect(screen.queryByRole("button", { name: `${dayName(date)}, has events` })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: dayName(date) })).toBeInTheDocument();
+    }
+  });
+
+  it("loads dots for a paged month without flashing the previous month's", async () => {
+    let finishOctober: (result: { events: ScheduleEvent[]; errors: [] }) => void = () => {};
+    const october = new Promise<{ events: ScheduleEvent[]; errors: [] }>((resolve) => { finishOctober = resolve; });
+    let calls = 0;
+    vi.mocked(mailClient.listScheduleEvents).mockImplementation(() => {
+      calls += 1;
+      return calls === 1
+        ? Promise.resolve({ events: [scheduleEvent("september", local(8, 25, 9), local(8, 25, 10))], errors: [] })
+        : october;
+    });
+    render(<Popover />);
+    expect(await screen.findByRole("button", { name: `${dayName("2026-09-25")}, has events` })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next Month" }));
+    expect(screen.getByRole("grid", { name: "October 2026" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /has events/ })).not.toBeInTheDocument();
+
+    await act(async () => { finishOctober({ events: [scheduleEvent("october", local(9, 10, 9), local(9, 10, 10))], errors: [] }); });
+    expect(await screen.findByRole("button", { name: `${dayName("2026-10-10")}, has events` })).toBeInTheDocument();
+  });
+
+  it("leaves the grid usable with no marks when the schedule fails to load", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(mailClient.listScheduleEvents).mockRejectedValue(new Error("offline"));
+    const onSelect = vi.fn();
+    render(<Popover onSelect={onSelect} />);
+    await waitFor(() => expect(mailClient.listScheduleEvents).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: /has events/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: dayName("2026-09-25") }));
+    expect(onSelect).toHaveBeenCalledWith(new Date(2026, 8, 25));
+    expect(screen.queryByRole("button", { name: /has events/ })).not.toBeInTheDocument();
   });
 });

@@ -1,4 +1,4 @@
-import { eventDate, occursOnDay } from "./calendarTime";
+import { addDays, dateInputValue, eventDate, occursOnDay } from "./calendarTime";
 import type { CalendarOption, ScheduleEvent } from "./domain";
 
 /** The user said they won't go. */
@@ -35,6 +35,33 @@ export function mergeCalendarCopies(events: readonly ScheduleEvent[]): ScheduleE
     }
   }
   return order.map((key) => kept.get(key)!);
+}
+
+/**
+ * The days in the inclusive `YYYY-MM-DD` range `from` to `to` that have at
+ * least one counted event: every event except working-location entries and
+ * events the user declined. Multi-day and all-day events mark every day they
+ * cover, an all-day event's end day excluded.
+ */
+export function eventDays(events: readonly ScheduleEvent[], from: string, to: string): Set<string> {
+  const days = new Set<string>();
+  const parseDay = (value: string): Date | null => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const [year, month, date] = value.split("-").map(Number);
+    const day = new Date(year, month - 1, date, 12);
+    return dateInputValue(day) === value ? day : null;
+  };
+  const start = parseDay(from);
+  const end = parseDay(to);
+  if (!start || !end) return days;
+  const count = Math.round((end.getTime() - start.getTime()) / 86_400_000);
+  if (count < 0) return days;
+  const counted = events.filter((event) => event.eventType !== "workingLocation" && !isDeclined(event));
+  for (let offset = 0; offset <= count; offset += 1) {
+    const day = addDays(start, offset);
+    if (counted.some((event) => occursOnDay(event, day))) days.add(dateInputValue(day));
+  }
+  return days;
 }
 
 /** A clock time written the way event times are, such as "4:51 pm". */

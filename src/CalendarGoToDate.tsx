@@ -1,21 +1,23 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
-import { dateInputValue, startOfLocalDay } from "./calendarTime";
+import { eventDays } from "./agendaEvents";
+import { addDays, dateInputValue, localDayStart, startOfLocalDay } from "./calendarTime";
 import { formatCalendarDate, parseCalendarDate, parseGoToDate } from "./DatePickerField";
 import { ICON_SIZE } from "./iconSizes";
-import { MonthGrid, shiftMonth } from "./MonthGrid";
+import { MonthGrid, monthGridRange, shiftMonth } from "./MonthGrid";
+import { useCalendarSchedule } from "./useCalendarSchedule";
 import { useEscapeDismiss } from "./useEscapeDismiss";
 
 /**
  * The Go to Date popover under the calendar's month title: type a date and
  * press Enter, or pick a day in the month grid. Nothing navigates until
- * Enter or a grid pick submits.
+ * Enter or a grid pick submits. Days that already have events carry a dot.
  */
 export function CalendarGoToDate({ id, anchor, weekStart = 0, onSelect, onClose, triggerRef }: {
   id?: string;
   /** The day currently shown; the grid starts on its month with it selected. */
   anchor: Date;
-  /** First weekday of the grid, as the Calendars drawer's mini month counts. */
+  /** First weekday of the grid. */
   weekStart?: number;
   onSelect(date: Date): void;
   onClose(): void;
@@ -37,6 +39,20 @@ export function CalendarGoToDate({ id, anchor, weekStart = 0, onSelect, onClose,
   onCloseRef.current = onClose;
   const example = formatCalendarDate(dateInputValue(new Date()));
   const selected = dateInputValue(startOfLocalDay(anchor));
+  const { from, to, start, weeks } = monthGridRange(cursor, weekStart);
+  const { events, loading, error } = useCalendarSchedule({
+    timeMin: localDayStart(from),
+    timeMax: startOfLocalDay(addDays(start, weeks * 7)).toISOString(),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+  }, false);
+  // Marks are tagged with the range they were loaded for, so paging months
+  // never flashes the previous month's dots onto the new one. While loading
+  // or on a load error there are no dots, and the popover still works.
+  const [markedDays, setMarkedDays] = useState<{ from: string; to: string; days: ReadonlySet<string> } | null>(null);
+  useEffect(() => {
+    if (!loading && !error) setMarkedDays({ from, to, days: eventDays(events, from, to) });
+  }, [events, loading, error, from, to]);
+  const marked = !loading && !error && markedDays?.from === from && markedDays?.to === to ? markedDays.days : undefined;
 
   const close = (returnFocus: boolean) => {
     onClose();
@@ -96,6 +112,6 @@ export function CalendarGoToDate({ id, anchor, weekStart = 0, onSelect, onClose,
     </div>
     <MonthGrid labelledBy={monthId} cursor={cursor} onCursorChange={setCursor} selected={selected}
       onSelect={(value) => { const day = parseCalendarDate(value); if (day) navigate(day); }}
-      weekStart={weekStart} weekdays="narrow" />
+      marked={marked} markLabel="has events" weekStart={weekStart} weekdays="narrow" />
   </div>;
 }
