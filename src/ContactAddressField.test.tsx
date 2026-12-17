@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContactAddressField, EmailBadgeField, ContactLinksField } from "./ContactAddressField";
+import { mailClient } from "./data/client";
 
 afterEach(cleanup);
 describe("email address paste cleanup", () => {
@@ -40,6 +41,25 @@ describe("names on email badges", () => {
     expect(onNamesChange).toHaveBeenLastCalledWith(new Map([["ann@example.com", "Ann Lee"]]));
     rerender(<EmailBadgeField label="Attendees" values={["pete@example.com", "ann@example.com"]} knownNames={new Map([["pete@example.com", "Pete B"]])} onChange={change} onNamesChange={onNamesChange} />);
     expect(screen.getByText("Ann Lee")).toBeInTheDocument();
+  });
+});
+
+describe("group suggestions in the address field", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("shows a group's chosen icon and color in its suggestion", async () => {
+    vi.spyOn(mailClient, "listInviteeSuggestions").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listContactGroupRecipients").mockResolvedValue([{
+      id: "group-board", name: "Board", color: "teal", icon: "briefcase",
+      members: [{ contactId: "contact:ada", displayName: "Ada Park", email: "ada@example.com", addresses: ["ada@example.com"] }],
+    }]);
+    render(<EmailBadgeField label="Invitees" values={[]} onChange={() => {}} />);
+    const input = screen.getByRole("textbox", { name: "Invitees" });
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "board" } });
+    const option = await screen.findByRole("option", { name: /Board/ });
+    expect(option.querySelector("svg.lucide-briefcase")).not.toBeNull();
+    expect((option.querySelector(".group-icon") as HTMLElement | null)?.style.color).not.toBe("");
   });
 });
 

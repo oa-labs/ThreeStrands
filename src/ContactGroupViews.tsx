@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useStableValue } from "./useStableValue";
-import { Check, Mail, Pencil, Plus, Trash, UserPlus, Users, X } from "lucide-react";
+import { Check, Mail, Pencil, Plus, Trash, UserPlus, X } from "lucide-react";
 import { Modal } from "./AppChrome";
-import type { ContactGroup, ContactProfile } from "./domain";
+import type { ContactGroup, ContactGroupStyle, ContactProfile } from "./domain";
+import { GroupAvatar, GroupStylePicker, normalizeGroupColor, normalizeGroupIcon } from "./contactGroupStyle";
 import { mailClient } from "./data/client";
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { FindOrCreatePicker } from "./FindOrCreatePicker";
@@ -43,22 +44,26 @@ export function ContactGroupList({
   error?: string | null;
   onCreatingChange(creating: boolean): void;
   onSelect(id: string): void;
-  onCreate(name: string): Promise<boolean>;
+  onCreate(name: string, style: ContactGroupStyle): Promise<boolean>;
 }) {
   const setCreating = onCreatingChange;
   const [name, setName] = useState("");
+  const [color, setColor] = useState<string | null>(null);
+  const [icon, setIcon] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   // The workspace error may be left over from another action; show it only after this dialog submits.
   const [submitted, setSubmitted] = useState(false);
   const close = () => {
     setCreating(false);
     setName("");
+    setColor(null);
+    setIcon(null);
     setSubmitted(false);
   };
   const submit = async () => {
     if (busy || !name.trim()) return;
     setSubmitted(true);
-    if (await onCreate(name)) close();
+    if (await onCreate(name, { color, icon })) close();
   };
   return <>
     <p className="contacts-sort-hint">By name</p>
@@ -72,6 +77,7 @@ export function ContactGroupList({
           disabled={busy}
           onChange={(event) => setName(event.target.value)}
         /></label>
+        <GroupStylePicker color={color} icon={icon} onColorChange={setColor} onIconChange={setIcon} disabled={busy} />
         {submitted && error ? <p className="contacts-error" role="alert">{error}</p> : null}
         <div className="modal-form-actions">
           <button type="button" className="btn" disabled={busy} onClick={close}>Cancel</button>
@@ -89,7 +95,7 @@ export function ContactGroupList({
           aria-pressed={selectedId === group.id}
           onClick={() => onSelect(group.id)}
         >
-          <span className="contact-avatar small contact-group-avatar"><Users size={ICON_SIZE.sm} /></span>
+          <GroupAvatar color={group.color} icon={group.icon} />
           <span className="contact-list-copy"><strong>{group.name}</strong><small>{memberCountLabel(group.memberIds.length)}</small></span>
         </button>)}
       </section> : null}
@@ -98,7 +104,7 @@ export function ContactGroupList({
   </>;
 }
 
-/** One group: email it, rename it, see and change its members, or delete it. */
+/** One group: email it, edit its name and style, see and change its members, or delete it. */
 export function ContactGroupDetail({
   group,
   profiles,
@@ -106,7 +112,7 @@ export function ContactGroupDetail({
   error,
   onOpenContact,
   onCompose,
-  onRename,
+  onUpdate,
   onDelete,
   onAddMembers,
   onRemoveMember,
@@ -115,46 +121,53 @@ export function ContactGroupDetail({
   /** Every contact the address book knows, saved and mail-derived. */
   profiles: readonly ContactProfile[];
   busy: boolean;
-  /** The workspace's latest group-action failure, shown inside the rename dialog. */
+  /** The workspace's latest group-action failure, shown inside the edit dialog. */
   error?: string | null;
   onOpenContact(id: string): void;
   /** Opens a new message addressed to `to`; absent where compose isn't reachable. */
   onCompose?(to: string): void;
-  onRename(name: string): Promise<boolean>;
+  onUpdate(changes: { name: string; color: string | null; icon: string | null }): Promise<boolean>;
   onDelete(): Promise<void>;
   onAddMembers(contactIds: string[], emails: string[]): Promise<void>;
   onRemoveMember(contactId: string): Promise<void>;
 }) {
-  const [renaming, setRenaming] = useState(false);
+  const [editing, setEditing] = useState(false);
   // As in the New Group dialog: show the workspace error only after this dialog submits.
-  const [renameSubmitted, setRenameSubmitted] = useState(false);
+  const [editSubmitted, setEditSubmitted] = useState(false);
   const [draftName, setDraftName] = useState(group.name);
+  const [draftColor, setDraftColor] = useState<string | null>(null);
+  const [draftIcon, setDraftIcon] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [adding, setAdding] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   // The dialog opens with the current name selected, ready to retype.
-  useEffect(() => { if (renaming) nameRef.current?.select(); }, [renaming]);
+  useEffect(() => { if (editing) nameRef.current?.select(); }, [editing]);
   const members = groupMembers(group, profiles);
   const toLine = groupToLine(group, profiles);
-  const openRename = () => {
+  const openEdit = () => {
     setDraftName(group.name);
-    setRenameSubmitted(false);
-    setRenaming(true);
+    setDraftColor(normalizeGroupColor(group.color));
+    setDraftIcon(normalizeGroupIcon(group.icon));
+    setEditSubmitted(false);
+    setEditing(true);
   };
-  const closeRename = () => setRenaming(false);
-  const rename = async () => {
-    if (busy) return;
-    if (!draftName.trim() || draftName.trim() === group.name) {
-      setRenaming(false);
+  const closeEdit = () => setEditing(false);
+  const save = async () => {
+    if (busy || !draftName.trim()) return;
+    const unchanged = draftName.trim() === group.name
+      && draftColor === normalizeGroupColor(group.color)
+      && draftIcon === normalizeGroupIcon(group.icon);
+    if (unchanged) {
+      setEditing(false);
       return;
     }
-    setRenameSubmitted(true);
-    if (await onRename(draftName)) setRenaming(false);
+    setEditSubmitted(true);
+    if (await onUpdate({ name: draftName, color: draftColor, icon: draftIcon })) setEditing(false);
   };
   return <div className="contact-group-detail">
     <div className="contact-profile-top">
       <div className="contact-identity">
-        <span className="contact-avatar large contact-group-avatar"><Users size={ICON_SIZE.display} /></span>
+        <GroupAvatar large color={group.color} icon={group.icon} />
         <div>
           <h2 className="contact-name-input">{group.name}</h2>
           <p className="contact-identity-meta">{memberCountLabel(members.length)}</p>
@@ -162,7 +175,7 @@ export function ContactGroupDetail({
       </div>
       <div className="contact-profile-actions">
         {onCompose ? <button type="button" className="btn btn-sm" disabled={busy || !toLine} onClick={() => onCompose(toLine)}><Mail size={ICON_SIZE.sm} />Email Group</button> : null}
-        <button type="button" className="btn btn-sm" disabled={busy} onClick={openRename}><Pencil size={ICON_SIZE.sm} />Rename…</button>
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={openEdit}><Pencil size={ICON_SIZE.sm} />Edit…</button>
         <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setAdding(true)}><UserPlus size={ICON_SIZE.sm} />Add Members</button>
         <button type="button" className="btn-icon" aria-label="Delete Group" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash size={ICON_SIZE.lg} /></button>
       </div>
@@ -174,8 +187,8 @@ export function ContactGroupDetail({
       disabled={busy}
       actions={[{ label: "Delete Group", className: "btn-danger", onClick: () => void onDelete() }]}
     >Delete “{group.name}”? Its contacts stay in your address book.</InlineConfirm> : null}
-    {renaming ? <Modal title="Rename Group" dismissible={!busy} initialFocusRef={nameRef} onClose={closeRename}>
-      <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void rename(); }}>
+    {editing ? <Modal title="Edit Group" dismissible={!busy} initialFocusRef={nameRef} onClose={closeEdit}>
+      <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <label><span>Group Name</span><input
           ref={nameRef}
           maxLength={MAX_CONTACT_GROUP_NAME}
@@ -183,10 +196,11 @@ export function ContactGroupDetail({
           disabled={busy}
           onChange={(event) => setDraftName(event.target.value)}
         /></label>
-        {renameSubmitted && error ? <p className="contacts-error" role="alert">{error}</p> : null}
+        <GroupStylePicker color={draftColor} icon={draftIcon} onColorChange={setDraftColor} onIconChange={setDraftIcon} disabled={busy} />
+        {editSubmitted && error ? <p className="contacts-error" role="alert">{error}</p> : null}
         <div className="modal-form-actions">
-          <button type="button" className="btn" disabled={busy} onClick={closeRename}>Cancel</button>
-          <button type="submit" className="btn btn-primary" disabled={busy}>Rename</button>
+          <button type="button" className="btn" disabled={busy} onClick={closeEdit}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !draftName.trim()}>Save</button>
         </div>
       </form>
     </Modal> : null}

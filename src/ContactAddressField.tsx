@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
-import { Check, Copy, Star, Users, X } from "lucide-react";
+import { Check, Copy, Star, X } from "lucide-react";
+import { GroupIcon } from "./contactGroupStyle";
 import { matchingGroups, memberCountLabel } from "./contactGroups";
 import { mailClient } from "./data/client";
 import type { ContactGroupRecipients, ContactSuggestion } from "./domain";
@@ -430,7 +431,7 @@ function ContactMultiValueField({ kind, label, inputLabel, primary = false, sugg
               onMouseEnter={() => setActiveIndex(index)}
               onMouseDown={(event) => { event.preventDefault(); chooseGroup(group); }}
             >
-              <Users size={ICON_SIZE.xs} aria-hidden="true" />
+              <GroupIcon color={group.color} icon={group.icon} />
               <span className="recipient-suggestion-name">
                 {group.name}
                 <small>{memberCountLabel(group.members.length)}</small>
