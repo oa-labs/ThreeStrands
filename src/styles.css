@@ -2745,7 +2745,11 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
  * text and body-sized topic headings, in a quiet box that scrolls when
  * stacked and grows down its column side by side (see below). */
 .follow-through-summary-view .note-editor-body { min-height: 0; max-height: 16rem; overflow-y: auto; padding: var(--space-2) var(--space-2-5); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--raised); font-size: var(--text-body); line-height: var(--leading-normal); }
-.follow-through-summary-view .note-editor-surface { --meowdown-gutter: var(--space-5); }
+/* Read-only text needs no gutter for block handles, and lists indent inside
+ * the content, so the box's own padding is the only inset, as in the item
+ * boxes beside it. */
+.follow-through-summary-view .note-editor-surface { --meowdown-gutter: 0px; }
+.follow-through-summary-view .note-editor-surface .meowdown-content { padding-block: 0; }
 .follow-through-summary-view .note-editor-surface .ProseMirror,
 .follow-through-summary-view .note-editor-surface .ProseMirror[contenteditable="false"] { color: var(--text); font-size: var(--text-body); line-height: var(--leading-normal); overflow-wrap: anywhere; }
 .follow-through-summary-view .note-editor-surface .ProseMirror > * + :is(h1, h2, h3, h4, h5, h6) { margin-top: var(--space-3); }
@@ -2811,7 +2815,9 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
  * the context column stretches the row's height so the sticky source panel
  * can travel it (its children stay top-aligned via align-content above). */
 @container (min-width: 921px) { .follow-through-review :is(.follow-through-summary, .follow-through-summary-view .note-editor-body) { max-height: none; } .follow-through-context-column { align-self: stretch; } }
-.follow-through-modal .follow-through-save-actions { display: grid; gap: var(--space-2); }
+/* One full-width column: the shared action bar packs to the end, which in a
+ * grid would shrink the column to its content and push it right. */
+.follow-through-modal .follow-through-save-actions { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; gap: var(--space-2); }
 /* Bottom-aligned, so the buttons sit level with the Save To menu rather than its label. */
 .follow-through-save-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); min-width: 0; }
 .follow-through-save-to { flex: 1 1 16rem; min-width: 0; }

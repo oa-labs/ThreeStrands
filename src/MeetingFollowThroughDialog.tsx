@@ -568,11 +568,11 @@ export function MeetingFollowThroughDialog({
         ? `Adds after this meeting's line in ${destinationLabel(destination)}.`
         : `Adds at the end of “${destination.title}”, linking this meeting.`)
       : (newNoteMode === "newLinkedNote"
-        ? `Creates “${linkedNoteTitle}” and links it under ## Meetings in Daily note, ${dayLabel(eventDay)}.`
-        : `Adds under ## Meetings in Daily note, ${dayLabel(eventDay)}.`))
+        ? `Creates “${linkedNoteTitle}” and links it under Meetings in the daily note for ${dayLabel(eventDay)}.`
+        : `Adds under Meetings in the daily note for ${dayLabel(eventDay)}.`))
     : (newNoteMode === "newLinkedNote"
-      ? `Creates “${linkedNoteTitle}” and links it under ## Meetings in Daily note, ${dayLabel(today)}.`
-      : `Adds under ## Meetings in Daily note, ${dayLabel(today)}.`);
+      ? `Creates “${linkedNoteTitle}” and links it under Meetings in the daily note for ${dayLabel(today)}.`
+      : `Adds under Meetings in the daily note for ${dayLabel(today)}.`);
 
   const canSave = hasContent && (reference ? Boolean(destination || event) : Boolean(recording));
 
@@ -920,7 +920,7 @@ export function MeetingFollowThroughDialog({
                 {destinations.map((item) => <option key={item.noteId} value={item.noteId}>{destinationLabel(item)}</option>)}
               </select>
               : <select value={newNoteMode} disabled={saving} aria-describedby={placementId} onChange={(change) => setNewNoteMode(change.target.value as "newLinkedNote" | "dailyNote")}>
-                <option value="newLinkedNote">New meeting note “{linkedNoteTitle}” (linked from daily note)</option>
+                <option value="newLinkedNote">New meeting note</option>
                 <option value="dailyNote">Daily note, {dayLabel(reference ? eventDay : today)}</option>
               </select>}
           </label>

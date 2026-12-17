@@ -9,6 +9,8 @@ import { MeetingFollowThroughDialog, MeetingFollowUpDialog } from "./MeetingFoll
 import { readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery } from "./meetingFollowThrough";
 import { resetMeetingSummaryInstructionsForTests, saveMeetingSummaryInstructions } from "./meetingSummaryInstructions";
 import { meetingEventReference } from "./meetingNoteEntry";
+import postcss from "postcss";
+import { readStylesheet } from "./test/readStylesheet";
 import { expectPrimaryActionLast } from "./test/sharedButtons";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -142,6 +144,12 @@ describe("MeetingFollowThroughDialog", () => {
     const { dialog, onAddNote, onClose, onSaved } = renderReview({ context: context({ thisMeeting: section([]) }) });
     const saveTo = dialog.getByRole("combobox", { name: "Save To" });
     expect(saveTo).toHaveValue("newLinkedNote");
+    // The option stays short; the description names the note it creates and where it's linked.
+    expect(within(saveTo).getByRole("option", { name: "New meeting note" })).toBeInTheDocument();
+    expect(saveTo).toHaveAccessibleDescription("Creates “Sync - November 16th, 2026” and links it under Meetings in the daily note for Mon, Nov 16.");
+    fireEvent.change(saveTo, { target: { value: "dailyNote" } });
+    expect(saveTo).toHaveAccessibleDescription("Adds under Meetings in the daily note for Mon, Nov 16.");
+    fireEvent.change(saveTo, { target: { value: "newLinkedNote" } });
     fireEvent.change(dialog.getByRole("textbox", { name: "Summary" }), { target: { value: "Aligned on scope." } });
     fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
 
@@ -604,6 +612,18 @@ describe("MeetingFollowThroughDialog", () => {
     expect(screen.getByRole("dialog", { name: "Review Follow-through" })).toHaveClass("follow-through-review", "follow-through-review-wide");
     expect(dialog.getByLabelText("Source excerpt").closest(".follow-through-context-column")).not.toBeNull();
     expect(dialog.getByRole("textbox", { name: "Summary" }).closest(".follow-through-context-column")).not.toBeNull();
+  });
+
+  // jsdom has no layout, so these guard the rules themselves.
+  it("lays the save bar across the full width and insets the rendered summary only by its own padding", () => {
+    const css = postcss.parse(readStylesheet("src/styles.css"));
+    const rules = new Map<string, string>();
+    css.walkRules((rule) => { rules.set(rule.selector, rule.toString()); });
+    // The shared action bar packs to the end, which would push a grid's only column right.
+    expect(rules.get(".follow-through-modal .follow-through-save-actions")).toMatch(/grid-template-columns: minmax\(0, 1fr\);[^}]*justify-content: stretch/);
+    // The note editor's gutter and block padding would add to the box's padding.
+    expect(rules.get(".follow-through-summary-view .note-editor-surface")).toContain("--meowdown-gutter: 0px");
+    expect(rules.get(".follow-through-summary-view .note-editor-surface .meowdown-content")).toContain("padding-block: 0");
   });
 
   it("keeps today's width without a recording or source, still with Save To in the footer", () => {
