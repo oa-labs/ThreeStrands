@@ -102,6 +102,7 @@ const MIGRATIONS: &[Migration] = &[
     (153, to_v153),
     (154, to_v154),
     (155, to_v155),
+    (156, to_v156),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1665,6 +1666,30 @@ fn to_v155(tx: &rusqlite::Transaction) -> Result<(), String> {
                  CHECK(link_download_name IN ('stored', 'in_link'));",
         )
         .map_err(error)?;
+    }
+    Ok(())
+}
+
+/// A contact group's color and icon: palette and icon ids from
+/// `src/contactGroupStyles.json`, NULL for the default look (the accent
+/// tint and the people icon). Existing groups start unstyled.
+fn to_v156(tx: &rusqlite::Transaction) -> Result<(), String> {
+    for column in ["color", "icon"] {
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('contact_groups') \
+                 WHERE name=?1)",
+                [column],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if !exists {
+            tx.execute(
+                &format!("ALTER TABLE contact_groups ADD COLUMN {column} TEXT"),
+                [],
+            )
+            .map_err(error)?;
+        }
     }
     Ok(())
 }
@@ -3607,6 +3632,37 @@ mod tests {
                 [],
             )
             .is_err());
+    }
+
+    #[test]
+    fn v156_adds_group_style_columns_and_keeps_existing_groups_unstyled() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE contact_groups DROP COLUMN color;
+             ALTER TABLE contact_groups DROP COLUMN icon;
+             PRAGMA user_version=155;
+             INSERT INTO contact_groups(id,name,created_at,updated_at)
+                 VALUES('group-1','Board','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z');",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        let row: (String, Option<String>, Option<String>) = connection
+            .query_row(
+                "SELECT name, color, icon FROM contact_groups WHERE id='group-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("Board".into(), None, None));
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, super::LATEST_VERSION);
+        // Running it again changes nothing.
+        super::migrate(&mut connection).unwrap();
     }
 
     #[test]

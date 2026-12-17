@@ -777,12 +777,18 @@ impl From<&TransferKeepInTouch> for KeepInTouch {
 }
 
 /// A contact group in the export. Members are contact ids from the same
-/// export's `contacts`.
+/// export's `contacts`. `color` and `icon` (0.216) are ids from
+/// `src/contactGroupStyles.json`; omitted while unset, so an unstyled
+/// group exports exactly as before and still imports into earlier builds.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TransferContactGroup {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub member_ids: Vec<String>,
     pub created_at: String,
 }
@@ -791,6 +797,8 @@ impl From<ContactGroup> for TransferContactGroup {
         Self {
             id: group.id,
             name: group.name,
+            color: group.color,
+            icon: group.icon,
             member_ids: group.member_ids,
             created_at: group.created_at,
         }
@@ -1214,6 +1222,10 @@ impl TransferPayload {
             validate_required_text("contact group created time", &group.created_at, 64)?;
             let name = crate::db::contact_groups::validate_group_name(&group.name)
                 .map_err(|_| "The transfer contains an invalid contact group name")?;
+            crate::db::contact_groups::normalize_group_color(group.color.as_deref())
+                .map_err(|_| "The transfer contains an invalid contact group color")?;
+            crate::db::contact_groups::normalize_group_icon(group.icon.as_deref())
+                .map_err(|_| "The transfer contains an invalid contact group icon")?;
             if !group_ids.insert(&group.id) || !group_names.insert(name.to_lowercase()) {
                 return Err("The transfer contains a duplicate contact group".into());
             }
@@ -2511,6 +2523,7 @@ mod tests {
     /// - `v5-0.211`: last export before blocked senders (0.211.0).
     /// - `v5-0.214`: last export before minimum meeting notice (0.214.2).
     /// - `v5-0.215`: last export before calendar accounts (0.215.0).
+    /// - `v5-0.216`: last export before contact group colors and icons (0.216.0).
     /// - `v5-current`: what this build exports. The only fixture with a
     ///   regenerate helper (`regenerate_current_settings_transfer_fixture`).
     ///
@@ -2561,6 +2574,8 @@ mod tests {
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.215.dispatch-settings");
         pub(super) const V5_0_132: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-0.132.dispatch-settings");
+        pub(super) const V5_0_216: &[u8] =
+            include_bytes!("../tests/fixtures/settings-transfer/v5-0.216.dispatch-settings");
         pub(super) const V5_CURRENT: &[u8] =
             include_bytes!("../tests/fixtures/settings-transfer/v5-current.dispatch-settings");
         pub(super) const V5_CURRENT_PATH: &str =
@@ -3324,6 +3339,8 @@ mod tests {
             contact_groups: Some(vec![TransferContactGroup {
                 id: "group-current".to_string(),
                 name: "Navy friends".to_string(),
+                color: Some("teal".to_string()),
+                icon: Some("briefcase".to_string()),
                 member_ids: vec!["contact-current".to_string()],
                 created_at: "2026-09-26T08:00:00+00:00".to_string(),
             }]),
@@ -3598,6 +3615,8 @@ mod tests {
         assert_eq!(groups[0].id, "group-current");
         assert_eq!(groups[0].name, "Navy friends");
         assert_eq!(groups[0].member_ids, vec!["contact-current".to_string()]);
+        assert_eq!(groups[0].color.as_deref(), Some("teal"));
+        assert_eq!(groups[0].icon.as_deref(), Some("briefcase"));
         assert_eq!(groups[0].created_at, "2026-09-26T08:00:00+00:00");
         assert_eq!(
             accounts_of(&database),
@@ -3990,7 +4009,13 @@ mod tests {
         assert_eq!(envelope_version(bytes), 3);
         let database = Database::open_memory();
         database
-            .create_contact_group("Local group", &[], &["local@example.com".into()])
+            .create_contact_group(
+                "Local group",
+                &[],
+                &["local@example.com".into()],
+                None,
+                None,
+            )
             .unwrap();
         let payload = decrypt(bytes, fixtures::PASSWORD).unwrap();
         assert!(payload.contact_groups.is_none());
@@ -4016,7 +4041,7 @@ mod tests {
     fn importing_contact_groups_replaces_the_local_ones() {
         let database = Database::open_memory();
         database
-            .create_contact_group("Local group", &[], &[])
+            .create_contact_group("Local group", &[], &[], None, None)
             .unwrap();
         apply_import(&database, current_fixture_payload()).unwrap();
         let names = database
@@ -4037,13 +4062,15 @@ mod tests {
         fn group(payload: &mut TransferPayload) -> &mut TransferContactGroup {
             &mut payload.contact_groups.as_mut().unwrap()[0]
         }
-        let mutations: [fn(&mut TransferPayload); 7] = [
+        let mutations: [fn(&mut TransferPayload); 9] = [
             |p| p.contact_groups.as_mut().unwrap()[0].name = " ".into(),
             |p| {
                 p.contact_groups.as_mut().unwrap()[0].name =
                     "x".repeat(crate::db::contact_groups::MAX_GROUP_NAME + 1)
             },
             |p| p.contact_groups.as_mut().unwrap()[0].id = String::new(),
+            |p| p.contact_groups.as_mut().unwrap()[0].color = Some("#ff0000".into()),
+            |p| p.contact_groups.as_mut().unwrap()[0].icon = Some("users".into()),
             |p| {
                 p.contact_groups.as_mut().unwrap()[0].member_ids = vec!["not-in-this-export".into()]
             },
@@ -4084,8 +4111,13 @@ mod tests {
         let mut edge = current_fixture_payload();
         group(&mut edge).name = "x".repeat(crate::db::contact_groups::MAX_GROUP_NAME);
         edge.validate().unwrap();
+        // An empty style id in a file is the default, not an error.
+        let mut empty_style = current_fixture_payload();
+        group(&mut empty_style).color = Some(String::new());
+        group(&mut empty_style).icon = Some(String::new());
+        empty_style.validate().unwrap();
         let mut unknown = serde_json::to_value(current_fixture_payload()).unwrap();
-        unknown["contactGroups"][0]["color"] = serde_json::json!("red");
+        unknown["contactGroups"][0]["unexpected"] = serde_json::json!(true);
         assert!(serde_json::from_value::<TransferPayload>(unknown).is_err());
     }
 
@@ -4798,6 +4830,21 @@ mod tests {
                 .unwrap(),
             Some(vec!["local-primary".to_string()])
         );
+    }
+
+    #[test]
+    fn frozen_v5_0_216_export_imports_with_unstyled_groups() {
+        assert_eq!(envelope_version(fixtures::V5_0_216), VERSION);
+        let payload = decrypt(fixtures::V5_0_216, fixtures::PASSWORD).unwrap();
+        let groups = payload.contact_groups.as_deref().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].color.is_none() && groups[0].icon.is_none());
+        let (database, result) = import_fixture(fixtures::V5_0_216);
+        assert_eq!(result.contact_group_count, 1);
+        let imported = database.list_contact_groups().unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].name, "Navy friends");
+        assert!(imported[0].color.is_none() && imported[0].icon.is_none());
     }
 
     #[test]

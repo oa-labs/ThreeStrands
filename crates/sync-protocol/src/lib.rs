@@ -439,6 +439,11 @@ impl EntityType {
                 optional_string(object, "id", 128)?;
                 required_string(object, "name", 100)?;
                 optional_string(object, "createdAt", 64)?;
+                // Length and type only, never the id vocabulary: a newer
+                // build's new color or icon id must not make this build
+                // reject the record (the projection stores it as unset).
+                optional_string(object, "color", 32)?;
+                optional_string(object, "icon", 32)?;
                 let mut members = 0;
                 for (field, value) in object
                     .iter()
@@ -1318,6 +1323,14 @@ mod tests {
     fn validates_contact_group_contract_and_bounded_membership() {
         let valid = json!({"id": "group-1", "name": "Board", "createdAt": "2026-10-07T00:00:00Z", "member:contact:a": true, "member:contact:b": null});
         assert!(EntityType::ContactGroup.validate_payload(&valid).is_ok());
+        let mut styled = valid.clone();
+        styled["color"] = json!("teal");
+        styled["icon"] = json!("briefcase");
+        assert!(EntityType::ContactGroup.validate_payload(&styled).is_ok());
+        // Newer builds' ids pass too: this checks length and type only.
+        styled["color"] = json!("mint");
+        styled["icon"] = json!("sparkle");
+        assert!(EntityType::ContactGroup.validate_payload(&styled).is_ok());
         for (field, value) in [
             ("name", json!(" ")),
             ("name", json!("x".repeat(101))),
@@ -1325,6 +1338,10 @@ mod tests {
             ("member:contact:a", json!("yes")),
             ("member:", json!(true)),
             ("id", json!(7)),
+            ("color", json!(7)),
+            ("color", json!("x".repeat(33))),
+            ("icon", json!(7)),
+            ("icon", json!("x".repeat(33))),
         ] {
             let mut invalid = valid.clone();
             invalid[field] = value;

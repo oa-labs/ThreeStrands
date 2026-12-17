@@ -2957,7 +2957,7 @@ mod replicator_tests {
             });
         let group = record(
             &a,
-            a.create_contact_group("Board", &[ada.clone(), bob.clone()], &[])
+            a.create_contact_group("Board", &[ada.clone(), bob.clone()], &[], None, None)
                 .unwrap(),
         );
         exchange(&a, &b);

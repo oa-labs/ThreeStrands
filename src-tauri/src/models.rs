@@ -887,17 +887,27 @@ pub struct GroupRecipient {
 pub struct ContactGroupRecipients {
     pub id: String,
     pub name: String,
+    /// Palette id from `src/contactGroupStyles.json`; `None` is the default tint.
+    pub color: Option<String>,
+    /// Icon id from `src/contactGroupStyles.json`; `None` is the default icon.
+    pub icon: Option<String>,
     pub members: Vec<GroupRecipient>,
 }
 
 /// A named set of saved contacts, shared by every account. `member_ids`
-/// lists only members whose contact is present on this device.
+/// lists only members whose contact is present on this device. `color` and
+/// `icon` are ids from `src/contactGroupStyles.json`; `None` (serialized as
+/// null) is the default look.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactGroup {
     pub id: String,
     pub name: String,
     pub member_ids: Vec<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
