@@ -129,7 +129,7 @@ describe("MeetingScheduler", () => {
     });
     renderScheduler({ query: { kind: "specific", start, end }, durationMinutes: 30, timeZoneAssumed: false });
     expect(await screen.findByText("Conflicts with Design crit")).toBeInTheDocument();
-    expect(screen.getByText("Short break")).toBeInTheDocument();
+    expect(screen.getByText("Tight")).toBeInTheDocument();
     expect(screen.getByText("This time")).toBeInTheDocument();
     expect(screen.getByText("Interview")).toBeInTheDocument();
     // The day agrees with the status line, and the check's read of it is reused.
@@ -1053,17 +1053,37 @@ describe("MeetingScheduler", () => {
       ], errors: [] });
       renderScheduler(week);
       const group = await screen.findByRole("group", { name: "Open times" });
-      await within(group).findByText("Back-to-back");
+      await within(group).findAllByText("Tight");
       const [first, second, third] = within(group).getAllByRole("button");
-      expect(first).toHaveTextContent("Back-to-back");
-      expect(second).toHaveTextContent("Short break");
-      expect(third).not.toHaveTextContent(/Back-to-back|Short break/);
+      // No break and a short one read the same; the day preview says which.
+      expect(first).toHaveTextContent("Tight");
+      expect(second).toHaveTextContent("Tight");
+      expect(third).not.toHaveTextContent("Tight");
 
       // Coming back, the flags show with the kept times rather than after the range is read again.
       cleanup();
       vi.mocked(mailClient.listScheduleEvents).mockImplementation(() => new Promise(() => undefined));
       renderScheduler(week);
-      expect(within(screen.getByRole("group", { name: "Open times" })).getAllByRole("button")[0]).toHaveTextContent("Back-to-back");
+      expect(within(screen.getByRole("group", { name: "Open times" })).getAllByRole("button")[0]).toHaveTextContent("Tight");
+    });
+
+    it("flags a flexible window only when the meeting can't fit in it with a break", async () => {
+      pinClock();
+      // Both windows start as Standup ends: one has room to spare, the other just fits a 30 minute meeting.
+      const roomy = { ...slotAt(30, 10), end: new Date(2026, 8, 30, 12).toISOString() };
+      const snug = { ...slotAt(31, 10) };
+      vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [roomy, snug], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
+      const meeting = (id: string, start: Date, end: Date) => ({ id, accountId: "you@example.com", title: id, allDay: false, start: start.toISOString(), end: end.toISOString() });
+      vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [
+        meeting("Standup", new Date(2026, 8, 30, 9, 30), new Date(2026, 8, 30, 10)),
+        meeting("Standup", new Date(2026, 9, 1, 9, 30), new Date(2026, 9, 1, 10)),
+      ], errors: [] });
+      renderScheduler(week, { offerFormat: { flexibleWindows: true, onChange: vi.fn() } });
+      const group = await screen.findByRole("group", { name: "Open times" });
+      await within(group).findByText("Tight");
+      const [first, second] = within(group).getAllByRole("button");
+      expect(first).not.toHaveTextContent("Tight");
+      expect(second).toHaveTextContent("Tight");
     });
 
     describe("coming back to a card", () => {
