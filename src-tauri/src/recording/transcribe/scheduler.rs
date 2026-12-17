@@ -398,6 +398,15 @@ impl Scheduler {
         drop(parked);
     }
 
+    /// Drops the live-transcription bookkeeping for a recording that is
+    /// being recorded again (continued), so a job it failed or stopped
+    /// out of live transcription while recording can run live again.
+    pub fn clear_live_bookkeeping(&self, recording_id: &str) {
+        let mut state = lock(&self.state);
+        state.live_failed.remove(recording_id);
+        state.live_stopped.remove(recording_id);
+    }
+
     /// Stops whatever job is running (the app is quitting).
     pub fn cancel_all(&self) {
         if let Some(job) = self.current() {

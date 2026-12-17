@@ -124,6 +124,11 @@ pub struct TrackTarget {
     /// ([`CaptureBackend::host_time_ns`]). Segment start times are measured
     /// from it.
     pub origin_host_ns: u64,
+    /// Added to every recording-clock time the pipeline computes
+    /// (segment starts and gap ends): zero for a new recording, and for a
+    /// continued one the offset that places its new audio after the
+    /// interrupted part's audio on the original recording's clock.
+    pub clock_offset_ms: u64,
     /// Optional explicit microphone UID; `None` follows the system default.
     pub microphone_uid: Option<String>,
 }

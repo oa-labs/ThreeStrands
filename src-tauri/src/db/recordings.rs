@@ -104,6 +104,9 @@ pub struct TrackPatch {
     pub first_frame_offset_ms: Option<i64>,
     pub is_headphones: Option<bool>,
     pub error: Option<String>,
+    /// Clears a previously saved error (a track starting again after an
+    /// earlier failure, e.g. on a continued recording).
+    pub clear_error: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -140,6 +143,11 @@ pub struct MeetingRecording {
     pub transcription_wait_reason: Option<&'static str>,
     pub has_recap: bool,
     pub reviewed_operation_id: Option<String>,
+    /// The newest recording of an occurrence that ended unexpectedly and
+    /// can be continued (see [`Database::continuable_recording`]); set by
+    /// the recording runtime, which also checks the audio is on disk.
+    #[serde(default)]
+    pub continuable: bool,
     #[serde(skip)]
     pub audio_dir: String,
 }
@@ -213,6 +221,8 @@ fn tracks_of(connection: &Connection, id: &str) -> DbResult<Vec<MeetingRecording
 pub struct TrayReview {
     pub recording_id: String,
     pub title: String,
+    /// Audio recorded, pauses excluded; tells apart two of one meeting.
+    pub duration_ms: i64,
 }
 
 /// Saved recording available for the tray's Transcribe Now action.
@@ -220,6 +230,8 @@ pub struct TrayReview {
 pub struct TrayWaitingRecording {
     pub recording_id: String,
     pub title: String,
+    /// Audio recorded, pauses excluded; tells apart two of one meeting.
+    pub duration_ms: i64,
 }
 
 const RECORDING_COLUMNS: &str =
@@ -246,6 +258,7 @@ fn read_recording(connection: &Connection, row: &rusqlite::Row<'_>) -> DbResult<
         audio_dir: row.get(9)?,
         has_recap: row.get(10)?,
         reviewed_operation_id: row.get(11)?,
+        continuable: false,
         id,
     })
 }
@@ -312,7 +325,7 @@ impl Database {
                     device_name=COALESCE(?4,device_name),
                     first_frame_offset_ms=COALESCE(?5,first_frame_offset_ms),
                     is_headphones=COALESCE(?6,is_headphones),
-                    error=COALESCE(?7,error)
+                    error=CASE WHEN ?8 THEN NULL ELSE COALESCE(?7,error) END
                  WHERE recording_id=?1 AND track=?2",
                 params![
                     id,
@@ -321,7 +334,8 @@ impl Database {
                     patch.device_name,
                     patch.first_frame_offset_ms,
                     patch.is_headphones.map(i64::from),
-                    patch.error
+                    patch.error,
+                    i64::from(patch.clear_error)
                 ],
             )?;
             if changed == 0 {
@@ -350,7 +364,9 @@ impl Database {
     }
 
     /// Ends a recording: when it ended, how long it ran (pauses excluded),
-    /// and the state it ends in.
+    /// and the state it ends in. An `interrupted` ending stamps
+    /// `interrupted_at` with `ended_at`; any other ending clears it, so a
+    /// normal stop of a continued recording is no longer continuable.
     pub fn finish_recording(
         &self,
         id: &str,
@@ -361,7 +377,9 @@ impl Database {
     ) -> DbResult<()> {
         self.with_connection(|c| {
             let changed = c.execute(
-                "UPDATE meeting_recordings SET ended_at=?2,duration_ms=?3,state=?4,error=?5 WHERE id=?1",
+                "UPDATE meeting_recordings SET ended_at=?2,duration_ms=?3,state=?4,error=?5,
+                    interrupted_at=CASE WHEN ?4='interrupted' THEN ?2 ELSE NULL END
+                 WHERE id=?1",
                 params![id, ended_at, duration_ms, state.as_str(), error],
             )?;
             if changed == 0 {
@@ -393,6 +411,79 @@ impl Database {
             ))?;
             let rows = statement.query_map([target], |row| Ok(read_recording(c, row)))?;
             rows.map(|row| row?).collect()
+        })
+    }
+
+    /// The SQL part of "continuable" for an event occurrence: its newest
+    /// recording (started_at DESC, id DESC), when that recording has an
+    /// event reference, ended unexpectedly (`interrupted_at` set), is not
+    /// still recording, has not had its audio deleted, and has no saved
+    /// follow-through (`reviewed_operation_id` NULL). Whether the audio
+    /// is actually on disk is the runtime's check. The state may be
+    /// interrupted, recorded, transcribing, transcribed, or failed: a
+    /// short clip is often transcribed at launch before the user presses
+    /// Record again, so a transcribed one still qualifies.
+    pub fn continuable_recording(
+        &self,
+        event: &NoteReference,
+    ) -> DbResult<Option<MeetingRecording>> {
+        let target = event_target(event)?;
+        self.with_connection(|c| {
+            c.query_row(
+                &format!(
+                    "SELECT {RECORDING_COLUMNS} FROM meeting_recordings
+                     WHERE event_target=?1
+                       AND event_ref IS NOT NULL
+                       AND interrupted_at IS NOT NULL
+                       AND state<>'recording'
+                       AND audio_deleted_at IS NULL
+                       AND reviewed_operation_id IS NULL
+                       AND id=(SELECT id FROM meeting_recordings
+                               WHERE event_target=?1
+                               ORDER BY started_at DESC, id DESC LIMIT 1)"
+                ),
+                [target],
+                |row| Ok(read_recording(c, row)),
+            )
+            .optional()?
+            .transpose()
+        })
+    }
+
+    /// Reopens a continuable recording for appending: back to `recording`
+    /// with its ending, error, interruption, and transcription results
+    /// cleared and its transcript lines deleted, in one transaction
+    /// guarded by the same eligibility as [`Self::continuable_recording`]
+    /// for the recording's own event. Keeps the id, started_at,
+    /// duration_ms, title, attendees, event reference, audio_dir, and
+    /// track rows. The recording's only derived data is its transcript
+    /// segments, engine/model, and recap, all cleared here; a saved
+    /// follow-through would be overwritten, so eligibility excludes one.
+    pub fn reopen_recording(&self, id: &str) -> DbResult<()> {
+        self.with_transaction(|tx| {
+            let changed = tx.execute(
+                "UPDATE meeting_recordings SET state='recording',ended_at=NULL,error=NULL,
+                    interrupted_at=NULL,engine=NULL,model=NULL,recap_json=NULL
+                 WHERE id=?1
+                   AND event_ref IS NOT NULL
+                   AND event_target IS NOT NULL
+                   AND interrupted_at IS NOT NULL
+                   AND state<>'recording'
+                   AND audio_deleted_at IS NULL
+                   AND reviewed_operation_id IS NULL
+                   AND id=(SELECT id FROM meeting_recordings AS newer
+                           WHERE newer.event_target=meeting_recordings.event_target
+                           ORDER BY newer.started_at DESC, newer.id DESC LIMIT 1)",
+                [id],
+            )?;
+            if changed == 0 {
+                return Err(DatabaseError::invalid("This recording can't be continued."));
+            }
+            tx.execute(
+                "DELETE FROM meeting_recording_segments WHERE recording_id=?1",
+                [id],
+            )?;
+            Ok(())
         })
     }
 
@@ -473,7 +564,9 @@ impl Database {
     pub fn mark_interrupted_recordings(&self) -> DbResult<usize> {
         self.with_connection(|c| {
             Ok(c.execute(
-                "UPDATE meeting_recordings SET state='interrupted' WHERE state='recording'",
+                "UPDATE meeting_recordings
+                 SET state='interrupted', interrupted_at=COALESCE(ended_at, started_at)
+                 WHERE state='recording'",
                 [],
             )?)
         })
@@ -623,7 +716,7 @@ impl Database {
     pub fn waiting_recordings_for_tray(&self) -> DbResult<Vec<TrayWaitingRecording>> {
         self.with_read_connection(|c| {
             let mut statement = c.prepare(
-                "SELECT id, title FROM meeting_recordings
+                "SELECT id, title, duration_ms FROM meeting_recordings
                  WHERE state IN ('recorded', 'interrupted')
                  AND audio_deleted_at IS NULL AND duration_ms > 0
                  ORDER BY started_at, id",
@@ -632,6 +725,7 @@ impl Database {
                 Ok(TrayWaitingRecording {
                     recording_id: row.get(0)?,
                     title: row.get(1)?,
+                    duration_ms: row.get(2)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -641,7 +735,7 @@ impl Database {
     pub fn unreviewed_transcribed_recordings(&self) -> DbResult<Vec<TrayReview>> {
         self.with_connection(|c| {
             let mut statement = c.prepare(
-                "SELECT id, title FROM meeting_recordings
+                "SELECT id, title, duration_ms FROM meeting_recordings
                  WHERE state='transcribed' AND reviewed_operation_id IS NULL
                  ORDER BY started_at DESC, id DESC",
             )?;
@@ -649,6 +743,7 @@ impl Database {
                 Ok(TrayReview {
                     recording_id: row.get(0)?,
                     title: row.get(1)?,
+                    duration_ms: row.get(2)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1101,6 +1196,44 @@ mod tests {
     }
 
     #[test]
+    fn tray_rows_carry_each_recordings_length() {
+        let database = Database::open_memory();
+        create(&database, "waiting", None, "2026-11-27T10:00:00Z");
+        create(&database, "done", None, "2026-11-27T11:00:00Z");
+        for (id, ms) in [("waiting", 240_000), ("done", 1_620_000)] {
+            database
+                .finish_recording(
+                    id,
+                    "2026-11-27T12:00:00Z",
+                    ms,
+                    RecordingState::Recorded,
+                    None,
+                )
+                .unwrap();
+        }
+        database
+            .save_transcript("done", &[], "e", "m", None)
+            .unwrap();
+
+        let waiting = database.waiting_recordings_for_tray().unwrap();
+        assert_eq!(
+            waiting
+                .iter()
+                .map(|r| (r.recording_id.as_str(), r.duration_ms))
+                .collect::<Vec<_>>(),
+            [("waiting", 240_000)]
+        );
+        let reviews = database.unreviewed_transcribed_recordings().unwrap();
+        assert_eq!(
+            reviews
+                .iter()
+                .map(|r| (r.recording_id.as_str(), r.duration_ms))
+                .collect::<Vec<_>>(),
+            [("done", 1_620_000)]
+        );
+    }
+
+    #[test]
     fn listed_recordings_say_whether_their_audio_was_deleted() {
         let database = Database::open_memory();
         create(&database, "r1", Some(&event("e1")), "2026-11-27T10:00:00Z");
@@ -1109,6 +1242,7 @@ mod tests {
         assert_eq!(listed.transcription_percent, None);
         let json = serde_json::to_value(listed).unwrap();
         assert_eq!(json["audioDeleted"], false);
+        assert_eq!(json["continuable"], false);
         assert_eq!(json["transcriptionPercent"], serde_json::Value::Null);
         assert!(json.get("audioDir").is_none(), "the path stays native");
         database
@@ -1141,6 +1275,303 @@ mod tests {
             RecordingState::Recorded
         );
         assert_eq!(database.mark_interrupted_recordings().unwrap(), 0);
+    }
+
+    fn interrupted_at(database: &Database, id: &str) -> Option<String> {
+        database
+            .with_connection(|c| {
+                Ok(c.query_row(
+                    "SELECT interrupted_at FROM meeting_recordings WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+    }
+
+    fn finish_interrupted(database: &Database, id: &str, ended_at: &str, duration_ms: i64) {
+        database
+            .finish_recording(id, ended_at, duration_ms, RecordingState::Interrupted, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn interrupted_at_is_stamped_by_finish_and_recovery_and_cleared_by_a_normal_stop() {
+        let database = Database::open_memory();
+        create(&database, "live", None, "2026-11-27T10:00:00Z");
+        assert_eq!(interrupted_at(&database, "live"), None);
+        assert_eq!(database.mark_interrupted_recordings().unwrap(), 1);
+        assert_eq!(
+            interrupted_at(&database, "live").as_deref(),
+            Some("2026-11-27T10:00:00Z"),
+            "no ended_at yet: the start stands in"
+        );
+
+        create(&database, "done", None, "2026-11-27T09:00:00Z");
+        finish_interrupted(&database, "done", "2026-11-27T09:30:00Z", 1_800_000);
+        assert_eq!(
+            interrupted_at(&database, "done").as_deref(),
+            Some("2026-11-27T09:30:00Z")
+        );
+        // A transcription reset leaves the stamp alone.
+        database
+            .set_recording_state("done", RecordingState::Transcribing, None)
+            .unwrap();
+        assert_eq!(database.reset_transcribing_recordings().unwrap(), 1);
+        assert_eq!(
+            interrupted_at(&database, "done").as_deref(),
+            Some("2026-11-27T09:30:00Z")
+        );
+        // A normal stop (a continued recording stopped) clears it.
+        database
+            .finish_recording(
+                "done",
+                "2026-11-27T09:40:00Z",
+                1_800_000,
+                RecordingState::Recorded,
+                None,
+            )
+            .unwrap();
+        assert_eq!(interrupted_at(&database, "done"), None);
+    }
+
+    #[test]
+    fn continuable_is_only_the_newest_interrupted_recording_of_the_occurrence() {
+        let database = Database::open_memory();
+        create(
+            &database,
+            "older",
+            Some(&event("e1")),
+            "2026-11-27T09:00:00Z",
+        );
+        finish_interrupted(&database, "older", "2026-11-27T09:10:00Z", 600_000);
+        create(
+            &database,
+            "newer",
+            Some(&event("e1")),
+            "2026-11-27T11:00:00Z",
+        );
+        finish_interrupted(&database, "newer", "2026-11-27T11:10:00Z", 600_000);
+        let mut with_series = event("e1");
+        with_series.series = Some("weekly".into());
+        assert_eq!(
+            database
+                .continuable_recording(&with_series)
+                .unwrap()
+                .unwrap()
+                .id,
+            "newer"
+        );
+        // A newer recording of the same occurrence ends the offer, even
+        // though the older interrupted one is still there.
+        create(
+            &database,
+            "plain",
+            Some(&event("e1")),
+            "2026-11-27T12:00:00Z",
+        );
+        database
+            .finish_recording(
+                "plain",
+                "2026-11-27T12:10:00Z",
+                600_000,
+                RecordingState::Recorded,
+                None,
+            )
+            .unwrap();
+        assert!(database
+            .continuable_recording(&event("e1"))
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            database.reopen_recording("newer"),
+            Err(DatabaseError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn continuable_excludes_reviewed_deleted_recording_uninterrupted_and_no_event_rows() {
+        // Reviewed: a saved follow-through is never orphaned.
+        let database = Database::open_memory();
+        create(&database, "r1", Some(&event("e1")), "2026-11-27T10:00:00Z");
+        finish_interrupted(&database, "r1", "2026-11-27T10:10:00Z", 600_000);
+        database
+            .with_connection(|c| {
+                c.execute(
+                    "UPDATE meeting_recordings SET reviewed_operation_id='op' WHERE id='r1'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(database
+            .continuable_recording(&event("e1"))
+            .unwrap()
+            .is_none());
+        assert!(database.reopen_recording("r1").is_err());
+
+        // Deleted audio.
+        let database = Database::open_memory();
+        create(&database, "r1", Some(&event("e1")), "2026-11-27T10:00:00Z");
+        finish_interrupted(&database, "r1", "2026-11-27T10:10:00Z", 600_000);
+        database
+            .mark_recording_audio_deleted("r1", "2026-11-28T10:00:00Z")
+            .unwrap();
+        assert!(database
+            .continuable_recording(&event("e1"))
+            .unwrap()
+            .is_none());
+
+        // Never interrupted: a normal stop's stamp is NULL.
+        let database = Database::open_memory();
+        create(&database, "r1", Some(&event("e1")), "2026-11-27T10:00:00Z");
+        database
+            .finish_recording(
+                "r1",
+                "2026-11-27T10:10:00Z",
+                600_000,
+                RecordingState::Recorded,
+                None,
+            )
+            .unwrap();
+        assert!(database
+            .continuable_recording(&event("e1"))
+            .unwrap()
+            .is_none());
+        assert!(database.reopen_recording("r1").is_err());
+
+        // Still recording, stamp or not.
+        let database = Database::open_memory();
+        create(&database, "r1", Some(&event("e1")), "2026-11-27T10:00:00Z");
+        database
+            .with_connection(|c| {
+                c.execute(
+                    "UPDATE meeting_recordings SET interrupted_at='2026-11-27T10:05:00Z' WHERE id='r1'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(database
+            .continuable_recording(&event("e1"))
+            .unwrap()
+            .is_none());
+        assert!(database.reopen_recording("r1").is_err());
+
+        // Ad-hoc: no event reference, never continuable.
+        let database = Database::open_memory();
+        create(&database, "r1", None, "2026-11-27T10:00:00Z");
+        finish_interrupted(&database, "r1", "2026-11-27T10:10:00Z", 600_000);
+        assert!(database
+            .continuable_recording(&event("e1"))
+            .unwrap()
+            .is_none());
+        assert!(database.reopen_recording("r1").is_err());
+    }
+
+    #[test]
+    fn interrupted_recordings_transcribed_or_failed_since_are_still_continuable() {
+        let database = Database::open_memory();
+        create(&database, "r1", Some(&event("e1")), "2026-11-27T10:00:00Z");
+        finish_interrupted(&database, "r1", "2026-11-27T10:10:00Z", 600_000);
+        database
+            .save_transcript(
+                "r1",
+                &[row(Track::Mic, 0, "Hello.", false)],
+                "whisper.cpp",
+                "a.bin",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            database
+                .continuable_recording(&event("e1"))
+                .unwrap()
+                .unwrap()
+                .state,
+            RecordingState::Transcribed
+        );
+        database
+            .set_recording_state("r1", RecordingState::Failed, Some("nope"))
+            .unwrap();
+        assert_eq!(
+            database
+                .continuable_recording(&event("e1"))
+                .unwrap()
+                .unwrap()
+                .id,
+            "r1",
+            "a failed transcription keeps the stamp"
+        );
+    }
+
+    #[test]
+    fn reopening_clears_the_transcript_recap_and_engine_and_keeps_the_recording() {
+        let database = Database::open_memory();
+        let reference = event("e1");
+        database
+            .create_recording(&NewRecording {
+                id: "r1",
+                event_ref: Some(&reference),
+                title: "Weekly Sync",
+                attendees: &["Jo".to_string()],
+                started_at: "2026-11-27T10:00:00Z",
+                audio_dir: "/audio/r1",
+                tracks: &[
+                    (Track::Mic, TrackState::Active),
+                    (Track::System, TrackState::Unavailable),
+                ],
+            })
+            .unwrap();
+        database
+            .finish_recording(
+                "r1",
+                "2026-11-27T10:10:00Z",
+                60_000,
+                RecordingState::Interrupted,
+                Some("The app quit."),
+            )
+            .unwrap();
+        database
+            .save_transcript(
+                "r1",
+                &[row(Track::Mic, 0, "Hello.", false)],
+                "whisper.cpp",
+                "a.bin",
+                None,
+            )
+            .unwrap();
+        database.save_recording_recap("r1", "{}").unwrap();
+
+        database.reopen_recording("r1").unwrap();
+        let recording = database.recording("r1").unwrap().unwrap();
+        assert_eq!(recording.state, RecordingState::Recording);
+        assert_eq!(recording.ended_at, None);
+        assert_eq!(recording.error, None);
+        assert_eq!(recording.duration_ms, 60_000, "the old length is kept");
+        assert_eq!(recording.started_at, "2026-11-27T10:00:00Z");
+        assert_eq!(recording.title, "Weekly Sync");
+        assert_eq!(recording.event_ref, Some(reference));
+        assert_eq!(recording.audio_dir, "/audio/r1");
+        assert_eq!(recording.tracks.len(), 2, "track rows are kept");
+        assert!(!recording.has_recap);
+        assert_eq!(interrupted_at(&database, "r1"), None);
+        assert_eq!(
+            database.recording_engine("r1").unwrap(),
+            Some((None, None)),
+            "engine and model are cleared"
+        );
+        assert_eq!(database.recording_recap_json("r1").unwrap(), None);
+        assert!(
+            database.transcript_rows("r1").unwrap().is_empty(),
+            "the old transcript is gone"
+        );
+        assert_eq!(
+            database.recording_attendees("r1").unwrap(),
+            ["Jo".to_string()]
+        );
+        assert!(database.reopen_recording("r1").is_err(), "not twice");
+        assert!(database.reopen_recording("missing").is_err());
     }
 
     #[test]

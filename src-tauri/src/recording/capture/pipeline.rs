@@ -42,6 +42,7 @@ struct Anchor {
 pub struct TrackPipeline {
     track: Track,
     origin_host_ns: u64,
+    clock_offset_ms: u64,
     writer: SegmentWriter,
     events: EventSink,
     rate: u32,
@@ -73,6 +74,7 @@ impl TrackPipeline {
         Ok(Self {
             track,
             origin_host_ns: target.origin_host_ns,
+            clock_offset_ms: target.clock_offset_ms,
             writer: SegmentWriter::open(&target.audio_dir, track)?,
             events,
             rate,
@@ -151,7 +153,8 @@ impl TrackPipeline {
         let position = self.resampler.input_position(self.resampler.produced());
         let offset_ns = (position - anchor.run_frame as f64) * 1e9 / self.rate as f64;
         let host_ns = anchor.host_ns as f64 + offset_ns;
-        ((host_ns - self.origin_host_ns as f64).max(0.0) / 1e6).round() as u64
+        let ms = ((host_ns - self.origin_host_ns as f64).max(0.0) / 1e6).round() as u64;
+        ms.saturating_add(self.clock_offset_ms)
     }
 
     fn write_resampled(&mut self, at_ms: u64) -> io::Result<()> {
@@ -281,10 +284,20 @@ mod tests {
         rate: u32,
         channels: usize,
     ) -> (TrackPipeline, Receiver<CaptureEvent>) {
+        pipeline_with_offset(dir, rate, channels, 0)
+    }
+
+    fn pipeline_with_offset(
+        dir: &TempDir,
+        rate: u32,
+        channels: usize,
+        clock_offset_ms: u64,
+    ) -> (TrackPipeline, Receiver<CaptureEvent>) {
         let (sender, receiver) = channel();
         let target = TrackTarget {
             audio_dir: dir.path().to_path_buf(),
             origin_host_ns: ORIGIN,
+            clock_offset_ms,
             microphone_uid: None,
         };
         (
@@ -363,6 +376,17 @@ mod tests {
             })
             .sum();
         assert_eq!(written, 32_000, "every 16 kHz sample is reported");
+    }
+
+    #[test]
+    fn the_clock_offset_shifts_segment_starts_and_gap_ends() {
+        let dir = TempDir::new();
+        let (mut pipeline, _events) = pipeline_with_offset(&dir, 48_000, 2, 600_000);
+        feed(&mut pipeline, ORIGIN + 250 * MS, 1.0);
+        pipeline.finish().unwrap();
+        assert_eq!(segment_starts(&dir), vec![600_250]);
+        assert_eq!(gaps(&dir), vec![(GapReason::Stop, 601_250)]);
+        assert_eq!(saved_track(dir.path(), Track::Mic).end_ms, 601_250);
     }
 
     #[test]

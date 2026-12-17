@@ -1,7 +1,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
-import type { RecordingSettings, RecordingStatus, ScheduleEvent } from "./domain";
+import type { MeetingRecording, RecordingSettings, RecordingStatus, ScheduleEvent } from "./domain";
+import type { NoteReference } from "./noteEntities";
 import type { RecordingEvents } from "./recordingEvents";
 import { RECORDING_REMINDER } from "./recordingPolicy";
 import { useMeetingRecording } from "./useMeetingRecording";
@@ -36,6 +37,16 @@ const status = (overrides: Partial<RecordingStatus> = {}): RecordingStatus => ({
   systemAudio: { kind: "available" }, systemAudioSilentWarning: false, lastStopReason: null, ...overrides,
 });
 const idle = status({ state: "idle", recordingId: null, title: null });
+const eventRef: NoteReference = { version: 1, kind: "event", id: "evt", account: "me@example.com", calendar: "work" };
+const continuableRow = (overrides: Partial<MeetingRecording> = {}): MeetingRecording => ({
+  id: "r-continued", eventRef, title: "Weekly Sync", startedAt: "2026-11-27T15:00:00Z", endedAt: "2026-11-27T15:18:00Z",
+  durationMs: 18 * 60_000, state: "interrupted", error: null, audioDeleted: false, transcriptionPercent: null, continuable: true,
+  tracks: [
+    { track: "mic", state: "active", deviceName: "Mic", firstFrameOffsetMs: 0, error: null },
+    { track: "system", state: "active", deviceName: null, firstFrameOffsetMs: 0, error: null },
+  ],
+  ...overrides,
+});
 
 function setup(saved: RecordingSettings = settings(), supported = true) {
   vi.spyOn(mailClient, "recordingCapabilities").mockResolvedValue({ supported, systemAudio: { kind: "available" }, speechAnalyzer: false });
@@ -43,11 +54,13 @@ function setup(saved: RecordingSettings = settings(), supported = true) {
   vi.spyOn(mailClient, "recordingSettings").mockResolvedValue(saved);
   const setSettings = vi.spyOn(mailClient, "setRecordingSettings").mockResolvedValue(undefined);
   const startRecording = vi.spyOn(mailClient, "startRecording").mockResolvedValue(status());
+  const continueRecording = vi.spyOn(mailClient, "continueRecording").mockResolvedValue(status({ recordingId: "r-continued", eventRef, title: "Weekly Sync" }));
+  const listRecordings = vi.spyOn(mailClient, "listRecordings").mockResolvedValue([]);
   const onNotice = vi.fn();
   const onOpenSettings = vi.fn();
   const onOpenMeeting = vi.fn();
   const hook = renderHook(() => useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }));
-  return { ...hook, onNotice, onOpenSettings, onOpenMeeting, setSettings, startRecording };
+  return { ...hook, onNotice, onOpenSettings, onOpenMeeting, setSettings, startRecording, continueRecording, listRecordings };
 }
 
 describe("useMeetingRecording", () => {
@@ -225,5 +238,129 @@ describe("useMeetingRecording", () => {
     const { announceRecordingSettingsChanged } = await import("./recordingEvents");
     act(() => announceRecordingSettingsChanged());
     await waitFor(() => expect(result.current.enabled).toBe(true));
+  });
+
+  it("prompts to continue a continuable recording for the event, and Continue calls continueRecording", async () => {
+    const { result, startRecording, continueRecording, listRecordings, onNotice } = setup();
+    const row = continuableRow();
+    listRecordings.mockResolvedValue([row]);
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await act(() => result.current.start({ eventRef, title: "Weekly Sync" }));
+    expect(listRecordings).toHaveBeenCalledWith(eventRef);
+    expect(result.current.continuePending).toEqual(row);
+    expect(startRecording).not.toHaveBeenCalled();
+    expect(continueRecording).not.toHaveBeenCalled();
+
+    await act(() => result.current.continueInterrupted());
+    expect(continueRecording).toHaveBeenCalledExactlyOnceWith("r-continued");
+    expect(startRecording).not.toHaveBeenCalled();
+    expect(result.current.continuePending).toBeNull();
+    expect(result.current.status.state).toBe("recording");
+    expect(onNotice).toHaveBeenCalledWith({ message: RECORDING_REMINDER });
+  });
+
+  it("Start New Instead starts the held request normally", async () => {
+    const { result, startRecording, continueRecording, listRecordings } = setup();
+    listRecordings.mockResolvedValue([continuableRow()]);
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await act(() => result.current.start({ eventRef, title: "Weekly Sync" }));
+    expect(result.current.continuePending).not.toBeNull();
+    await act(() => result.current.startNewInstead());
+    expect(startRecording).toHaveBeenCalledExactlyOnceWith({ eventRef, title: "Weekly Sync" });
+    expect(continueRecording).not.toHaveBeenCalled();
+    expect(result.current.continuePending).toBeNull();
+  });
+
+  it("cancelling the Continue choice starts nothing", async () => {
+    const { result, startRecording, continueRecording, listRecordings } = setup();
+    listRecordings.mockResolvedValue([continuableRow()]);
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await act(() => result.current.start({ eventRef, title: "Weekly Sync" }));
+    expect(result.current.continuePending).not.toBeNull();
+    act(() => result.current.cancelContinue());
+    expect(result.current.continuePending).toBeNull();
+    expect(startRecording).not.toHaveBeenCalled();
+    expect(continueRecording).not.toHaveBeenCalled();
+  });
+
+  it("does not prompt without an event reference, and does not even read the recordings", async () => {
+    const { result, startRecording, listRecordings } = setup();
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await act(() => result.current.start({ eventRef: null, title: "Ad hoc" }));
+    expect(listRecordings).not.toHaveBeenCalled();
+    expect(result.current.continuePending).toBeNull();
+    expect(startRecording).toHaveBeenCalledOnce();
+  });
+
+  it("does not prompt when no row for the event is continuable", async () => {
+    const { result, startRecording, continueRecording, listRecordings } = setup();
+    listRecordings.mockResolvedValue([continuableRow({ continuable: false, state: "transcribed" })]);
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await act(() => result.current.start({ eventRef, title: "Weekly Sync" }));
+    expect(result.current.continuePending).toBeNull();
+    expect(startRecording).toHaveBeenCalledOnce();
+    expect(continueRecording).not.toHaveBeenCalled();
+  });
+
+  it("asks for consent first, then prompts to continue a start accepted through consent", async () => {
+    const { result, startRecording, continueRecording, listRecordings } = setup(settings({ consentAcknowledged: false }));
+    const row = continuableRow();
+    listRecordings.mockResolvedValue([row]);
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await act(() => result.current.start({ eventRef, title: "Weekly Sync" }));
+    expect(result.current.consentPending).toBe(true);
+    expect(result.current.continuePending).toBeNull();
+    expect(listRecordings).not.toHaveBeenCalled();
+    expect(startRecording).not.toHaveBeenCalled();
+    expect(continueRecording).not.toHaveBeenCalled();
+
+    await act(() => result.current.acceptConsent());
+    expect(result.current.consentPending).toBe(false);
+    expect(result.current.continuePending).toEqual(row);
+    expect(startRecording).not.toHaveBeenCalled();
+    expect(continueRecording).not.toHaveBeenCalled();
+
+    await act(() => result.current.continueInterrupted());
+    expect(continueRecording).toHaveBeenCalledExactlyOnceWith("r-continued");
+  });
+
+  it("remembers a continue through consent when continuing from the row button", async () => {
+    const { result, startRecording, continueRecording } = setup(settings({ consentAcknowledged: false }));
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await act(() => result.current.continueRecording(continuableRow()));
+    expect(result.current.consentPending).toBe(true);
+    expect(continueRecording).not.toHaveBeenCalled();
+    await act(() => result.current.acceptConsent());
+    expect(continueRecording).toHaveBeenCalledExactlyOnceWith("r-continued");
+    expect(startRecording).not.toHaveBeenCalled();
+  });
+
+  it("continues a recording from the row button, and opens Settings instead while Record Meetings is off", async () => {
+    const first = setup();
+    await waitFor(() => expect(first.result.current.enabled).toBe(true));
+    await act(() => first.result.current.continueRecording(continuableRow()));
+    expect(first.continueRecording).toHaveBeenCalledExactlyOnceWith("r-continued");
+    expect(first.result.current.status.state).toBe("recording");
+    first.unmount();
+
+    const off = setup(settings({ recordMeetings: false }));
+    const offContinue = off.continueRecording;
+    offContinue.mockClear();
+    await waitFor(() => expect(off.result.current.supported).toBe(true));
+    await act(() => off.result.current.continueRecording(continuableRow()));
+    expect(off.onOpenSettings).toHaveBeenCalledOnce();
+    expect(offContinue).not.toHaveBeenCalled();
+  });
+
+  it("starts normally when reading the recordings that could be continued fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { result, startRecording, continueRecording, listRecordings } = setup();
+    listRecordings.mockRejectedValue(new Error("list unavailable"));
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await act(() => result.current.start({ eventRef, title: "Weekly Sync" }));
+    expect(result.current.continuePending).toBeNull();
+    expect(startRecording).toHaveBeenCalledOnce();
+    expect(continueRecording).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
   });
 });

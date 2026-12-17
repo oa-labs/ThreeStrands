@@ -2197,6 +2197,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::recordings::open_system_audio_settings,
         commands::recordings::recording_status,
         commands::recordings::recording_start,
+        commands::recordings::recording_continue,
         commands::recordings::recording_pause,
         commands::recordings::recording_resume,
         commands::recordings::recording_stop,

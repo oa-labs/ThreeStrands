@@ -2492,3 +2492,71 @@ fn real_worker_memory_stays_flat_over_a_two_hour_recording() {
         maxima.iter().map(|&b| mib(b)).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn continuing_cancels_the_running_transcription_first() {
+    let h = Harness::new();
+    h.install_models();
+    let event_ref = crate::note_entities::NoteReference {
+        version: 1,
+        kind: "event".into(),
+        id: "evt-1".into(),
+        account: Some("you@example.com".into()),
+        calendar: Some("primary".into()),
+        note: None,
+        contact: None,
+        series: None,
+    };
+    let dir = h.root.path().join("r1");
+    h.database
+        .create_recording(&NewRecording {
+            id: "r1",
+            event_ref: Some(&event_ref),
+            title: "Weekly Sync",
+            attendees: &[],
+            started_at: "2026-11-27T09:00:00Z",
+            audio_dir: &dir.to_string_lossy(),
+            tracks: &[
+                (Track::Mic, TrackState::Active),
+                (Track::System, TrackState::Active),
+            ],
+        })
+        .unwrap();
+    {
+        let mut writer = SegmentWriter::open(&dir, Track::Mic).unwrap();
+        writer.write(&seconds(90), 0).unwrap();
+    }
+    h.database
+        .finish_recording(
+            "r1",
+            "2026-11-27T09:01:30Z",
+            90_000,
+            RecordingState::Interrupted,
+            None,
+        )
+        .unwrap();
+
+    // One step: the job is parked between segments, still current.
+    assert!(h.runtime.transcription_step());
+    assert_eq!(
+        h.runtime.scheduler.current().map(|job| job.recording_id),
+        Some("r1".to_string())
+    );
+    {
+        let mut state = lock(&h.runtime.scheduler.state);
+        state.live_failed.insert("r1".to_string());
+        state.live_stopped.insert("r1".to_string());
+    }
+
+    let status = h.runtime.continue_recording("r1").unwrap();
+    assert_eq!(status.recording_id.as_deref(), Some("r1"));
+    assert_eq!(status.elapsed_ms, 90_000, "the old length counts");
+    assert_eq!(h.state("r1"), RecordingState::Recording);
+    assert!(
+        h.runtime.scheduler.current().is_none(),
+        "the transcription job was cancelled"
+    );
+    let state = lock(&h.runtime.scheduler.state);
+    assert!(!state.live_failed.contains("r1"));
+    assert!(!state.live_stopped.contains("r1"));
+}

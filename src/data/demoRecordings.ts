@@ -117,6 +117,27 @@ export function createDemoRecordings(options: {
       active = { id: `demo-recording-${++counter}`, request: structuredClone(request), startedAt: Date.now(), accrued: 0, resumedAt: Date.now() };
       return status();
     },
+    async continueRecording(id: string) {
+      if (active) throw new Error("A recording is already in progress");
+      const recording = recordings.find((candidate) => candidate.id === id);
+      if (!recording || recording.audioDeleted || !audio.has(id)) throw new Error("This recording can't be continued.");
+      const startedAt = Date.parse(recording.startedAt);
+      active = {
+        id: recording.id,
+        request: structuredClone({ eventRef: recording.eventRef, title: recording.title }),
+        startedAt: Number.isNaN(startedAt) ? Date.now() : startedAt,
+        accrued: recording.durationMs,
+        resumedAt: Date.now(),
+      };
+      recording.state = "recording";
+      recording.endedAt = null;
+      recording.error = null;
+      recording.continuable = false;
+      recording.hasRecap = false;
+      transcripts.delete(id);
+      recaps.delete(id);
+      return status();
+    },
     async pauseRecording() {
       if (active?.resumedAt != null) { active.accrued = elapsed(); active.resumedAt = null; }
       return status();
@@ -128,6 +149,8 @@ export function createDemoRecordings(options: {
     async stopRecording() {
       if (active) {
         const duration = elapsed();
+        const existing = recordings.findIndex((recording) => recording.id === active!.id);
+        if (existing >= 0) recordings.splice(existing, 1);
         recordings.unshift({
           id: active.id, eventRef: active.request.eventRef, title: active.request.title,
           startedAt: new Date(active.startedAt).toISOString(), endedAt: new Date().toISOString(), durationMs: duration, state: "recorded", error: null,

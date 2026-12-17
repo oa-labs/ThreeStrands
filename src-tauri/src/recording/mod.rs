@@ -27,14 +27,16 @@ pub mod transcribe;
 pub mod vocabulary;
 
 use crate::clock::Clock;
-use crate::db::recordings::{NewRecording, RecordingState, TrackPatch, TrackState};
+use crate::db::recordings::{
+    MeetingRecording, NewRecording, RecordingState, TrackPatch, TrackState,
+};
 use crate::db::Database;
 use crate::note_entities::NoteReference;
 use capture::{
     CaptureBackend, CaptureEvent, CaptureSession, EventSink, SystemAudioSupport, Track, TrackTarget,
 };
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -154,6 +156,16 @@ struct Active {
     started_at: SystemTime,
     start_host_ns: u64,
     target: TrackTarget,
+    /// Audio recorded before this run (a continued recording's earlier
+    /// part); `elapsed` counts it, so the timer and the length limit see
+    /// the whole recording.
+    prior: Duration,
+    /// The recording-clock offset this run's audio is placed at (see
+    /// [`TrackTarget::clock_offset_ms`]).
+    clock_offset_ms: u64,
+    /// Tracks that already had a first-frame offset from the earlier
+    /// part; a continued run keeps it instead of overwriting it.
+    kept_first_frames: HashSet<Track>,
     paused_total: Duration,
     paused_since: Option<SystemTime>,
     tracks: HashMap<Track, TrackRun>,
@@ -260,6 +272,7 @@ impl RecordingService {
         let target = TrackTarget {
             audio_dir: audio_dir.clone(),
             origin_host_ns: self.backend.host_time_ns(),
+            clock_offset_ms: 0,
             microphone_uid,
         };
         self.database
@@ -277,32 +290,16 @@ impl RecordingService {
             })
             .map_err(String::from)?;
 
-        let mut tracks = HashMap::new();
-        let mut errors = Vec::new();
-        for (track, wanted) in [
-            (Track::Mic, TrackState::Active),
-            (Track::System, system_state),
-        ] {
-            if wanted == TrackState::Unavailable {
-                tracks.insert(track, TrackRun::unavailable(now));
-                continue;
-            }
-            match self.backend.start(track, &target, self.events.clone()) {
-                Ok(session) => {
-                    tracks.insert(track, TrackRun::active(session, now));
-                }
-                Err(error) => {
-                    self.persist_track(&id, track, TrackState::Failed, Some(&error));
-                    errors.push(error);
-                    tracks.insert(track, TrackRun::failed(now));
-                }
-            }
+        let (tracks, failures) = self.start_track_runs(&target, now, system_state);
+        for (track, error) in &failures {
+            self.persist_track(&id, *track, TrackState::Failed, Some(error));
         }
         let any_running = tracks.values().any(|t| matches!(t.state, RunState::Active));
         if !any_running {
-            let error = errors
+            let error = failures
                 .into_iter()
                 .next()
+                .map(|(_, error)| error)
                 .unwrap_or_else(|| "Couldn't start recording.".into());
             self.database
                 .finish_recording(&id, &rfc3339(now), 0, RecordingState::Failed, Some(&error))
@@ -317,6 +314,145 @@ impl RecordingService {
             started_at: now,
             start_host_ns: target.origin_host_ns,
             target,
+            prior: Duration::ZERO,
+            clock_offset_ms: 0,
+            kept_first_frames: HashSet::new(),
+            paused_total: Duration::ZERO,
+            paused_since: None,
+            tracks,
+            any_audio: false,
+            all_outputs_headphones: None,
+            mic_speech_secs_while_tap_zero: 0,
+            system_audio_silent_warning: false,
+            both_tracks_silent_since: None,
+            system_track_silent_since: None,
+            system_active_streak: 0,
+            still_recording_nudge: false,
+        });
+        Ok(self.status())
+    }
+
+    /// Continues an interrupted recording: the same row and audio folder
+    /// carry on, with new audio placed after the old on the recording's
+    /// clock. The caller has checked the recording is continuable (see
+    /// the runtime) and cancelled any transcription of it. When no track
+    /// starts, the row is left untouched, still continuable.
+    pub fn continue_recording(
+        &mut self,
+        recording: &MeetingRecording,
+        microphone_uid: Option<String>,
+    ) -> Result<RecordingStatus, String> {
+        if self.active.is_some() {
+            return Err("A recording is already in progress.".into());
+        }
+        match self.disk.free_bytes() {
+            Ok(free) if policy::disk_is_low(free) => {
+                return Err(
+                    "There isn't enough free disk space to record. Free up at least 2 GB and try again."
+                        .into(),
+                )
+            }
+            Ok(_) => {}
+            Err(error) => return Err(format!("Couldn't check free disk space: {error}")),
+        }
+        let audio_dir = PathBuf::from(&recording.audio_dir);
+        if !audio_dir.is_dir() {
+            return Err(
+                "This recording's audio folder is missing, so it can't be continued.".into(),
+            );
+        }
+        // Drop events from a recording that has already ended.
+        while self.inbox.try_recv().is_ok() {}
+        self.last_stop_reason = None;
+
+        for track in Track::ALL {
+            segments::close_open_run(&audio_dir, track)
+                .map_err(|error| format!("Couldn't prepare the recording to continue: {error}"))?;
+        }
+        let now = self.clock.now();
+        // New audio sits at its true wall-clock place, and never overlaps
+        // the saved audio: later of the two.
+        let wall = chrono::DateTime::parse_from_rfc3339(&recording.started_at)
+            .map(|started| {
+                now.duration_since(SystemTime::from(started))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let wall_ms = u64::try_from(wall.as_millis()).unwrap_or(u64::MAX);
+        let saved_end_ms = Track::ALL
+            .iter()
+            .map(|&track| segments::saved_track(&audio_dir, track).end_ms)
+            .max()
+            .unwrap_or(0);
+        let clock_offset_ms = wall_ms.max(saved_end_ms);
+
+        let system_state = if self.backend.system_audio() == SystemAudioSupport::Available {
+            TrackState::Active
+        } else {
+            TrackState::Unavailable
+        };
+        let target = TrackTarget {
+            audio_dir,
+            origin_host_ns: self.backend.host_time_ns(),
+            clock_offset_ms,
+            microphone_uid,
+        };
+        let (mut tracks, failures) = self.start_track_runs(&target, now, system_state);
+        let any_running = tracks.values().any(|t| matches!(t.state, RunState::Active));
+        if !any_running {
+            let error = failures
+                .into_iter()
+                .next()
+                .map(|(_, error)| error)
+                .unwrap_or_else(|| "Couldn't start recording.".into());
+            return Err(error);
+        }
+        if let Err(error) = self.database.reopen_recording(&recording.id) {
+            for run in tracks.values_mut() {
+                if let Some(mut session) = run.session.take() {
+                    session.stop();
+                }
+            }
+            return Err(String::from(error));
+        }
+        for (track, run) in &tracks {
+            let failure = failures
+                .iter()
+                .find(|(failed, _)| failed == track)
+                .map(|(_, error)| error.as_str());
+            let (state, error, clear_error) = match run.state {
+                RunState::Active | RunState::Restarting { .. } => (TrackState::Active, None, true),
+                RunState::Failed => (TrackState::Failed, failure, false),
+                RunState::Unavailable => (TrackState::Unavailable, None, true),
+            };
+            self.patch_track(
+                &recording.id,
+                *track,
+                TrackPatch {
+                    state: Some(state),
+                    error: error.map(str::to_string),
+                    clear_error,
+                    ..Default::default()
+                },
+            );
+        }
+        let prior =
+            Duration::from_millis(u64::try_from(recording.duration_ms.max(0)).unwrap_or(u64::MAX));
+        self.active = Some(Active {
+            id: recording.id.clone(),
+            title: recording.title.clone(),
+            event_ref: recording.event_ref.clone(),
+            started_at: now,
+            start_host_ns: target.origin_host_ns,
+            target,
+            prior,
+            clock_offset_ms,
+            kept_first_frames: recording
+                .tracks
+                .iter()
+                .filter(|track| track.first_frame_offset_ms.is_some())
+                .map(|track| track.track)
+                .collect(),
             paused_total: Duration::ZERO,
             paused_since: None,
             tracks,
@@ -415,7 +551,7 @@ impl RecordingService {
             }
         }
         let elapsed = active.elapsed(now);
-        let (state, error) = if active.any_audio {
+        let (state, error) = if active.any_audio || active.prior > Duration::ZERO {
             (RecordingState::Recorded, None)
         } else {
             (RecordingState::Failed, Some("No audio was recorded."))
@@ -459,16 +595,23 @@ impl RecordingService {
                 run.restarts_used = 0;
                 if !run.first_frame_seen {
                     run.first_frame_seen = true;
-                    let offset_ms = host_time_ns.saturating_sub(active.start_host_ns) / 1_000_000;
-                    let id = active.id.clone();
-                    self.patch_track(
-                        &id,
-                        track,
-                        TrackPatch {
-                            first_frame_offset_ms: Some(offset_ms as i64),
-                            ..Default::default()
-                        },
-                    );
+                    // A continued track that already had a first frame
+                    // keeps it; only a track that had none gets one,
+                    // placed at this run's clock offset.
+                    if !active.kept_first_frames.contains(&track) {
+                        let offset_ms = active.clock_offset_ms.saturating_add(
+                            host_time_ns.saturating_sub(active.start_host_ns) / 1_000_000,
+                        );
+                        let id = active.id.clone();
+                        self.patch_track(
+                            &id,
+                            track,
+                            TrackPatch {
+                                first_frame_offset_ms: Some(offset_ms as i64),
+                                ..Default::default()
+                            },
+                        );
+                    }
                 }
             }
             CaptureEvent::Frames { count, peak, .. } => {
@@ -775,6 +918,40 @@ impl RecordingService {
         }
     }
 
+    /// Starts both tracks into `target` (the microphone always, system
+    /// audio unless `system_state` is unavailable), collecting each
+    /// failure in track order. Persists nothing: the caller records the
+    /// outcomes, a new recording's row being already created and a
+    /// continued one's not yet reopened.
+    fn start_track_runs(
+        &mut self,
+        target: &TrackTarget,
+        now: SystemTime,
+        system_state: TrackState,
+    ) -> (HashMap<Track, TrackRun>, Vec<(Track, String)>) {
+        let mut tracks = HashMap::new();
+        let mut failures = Vec::new();
+        for (track, wanted) in [
+            (Track::Mic, TrackState::Active),
+            (Track::System, system_state),
+        ] {
+            if wanted == TrackState::Unavailable {
+                tracks.insert(track, TrackRun::unavailable(now));
+                continue;
+            }
+            match self.backend.start(track, target, self.events.clone()) {
+                Ok(session) => {
+                    tracks.insert(track, TrackRun::active(session, now));
+                }
+                Err(error) => {
+                    failures.push((track, error));
+                    tracks.insert(track, TrackRun::failed(now));
+                }
+            }
+        }
+        (tracks, failures)
+    }
+
     fn persist_track(&self, id: &str, track: Track, state: TrackState, error: Option<&str>) {
         self.patch_track(
             id,
@@ -795,12 +972,15 @@ impl RecordingService {
 }
 
 impl Active {
-    /// Time recorded so far, pauses excluded.
+    /// Time recorded so far, pauses excluded, including a continued
+    /// recording's earlier part.
     fn elapsed(&self, now: SystemTime) -> Duration {
         let end = self.paused_since.unwrap_or(now);
-        end.duration_since(self.started_at)
-            .unwrap_or_default()
-            .saturating_sub(self.paused_total)
+        self.prior
+            + end
+                .duration_since(self.started_at)
+                .unwrap_or_default()
+                .saturating_sub(self.paused_total)
     }
 }
 

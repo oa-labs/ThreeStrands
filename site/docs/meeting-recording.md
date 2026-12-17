@@ -31,6 +31,8 @@ While recording, a red dot at the bottom of the sidebar opens the recording cont
 
 A recording stops on its own, keeping the audio recorded so far, when it reaches **4 hours**, when free disk space drops below **2 GB**, when your Mac goes to sleep, or when both the microphone and system audio stop working. Closing the window doesn't stop it; ThreeStrands keeps running in the menu bar. Quitting asks **Stop Recording and Quit?** first.
 
+If ThreeStrands closes unexpectedly while recording, such as after a crash or a forced restart, the recording is marked **Interrupted** at the next launch. When you record that meeting again, ThreeStrands offers to **Continue Recording** into the same recording, so the whole meeting ends up as one recording and one transcript. Choosing **Start New Recording** instead keeps the interrupted recording and the new one separate. A continuable recording also offers **Continue Recording** in its meeting's **Recording** section.
+
 ## The Menu Bar {#menu-bar}
 
 The text beside the ThreeStrands icon shows what's next:
@@ -43,7 +45,7 @@ The text beside the ThreeStrands icon shows what's next:
 | “12:34 · Next: Design Review in 14m” | A recording is running and another meeting starts within 15 minutes. |
 | “12:34 · Stop?” | The meeting seems to be over (see [Offers to Record and Stop](#offers)). |
 
-The menu lists today's remaining meetings, or tomorrow's first when today is free. Click one to join its call, or to open it in ThreeStrands when it has no call link. When nothing is recording, a meeting with a call link that is under way or starts within 10 minutes also offers **Join & Record “…”**, which starts recording and then opens the call. Below them are the recording controls, transcription progress, and **Review “…”** for each recording that's ready to review.
+The menu lists today's remaining meetings, or tomorrow's first when today is free. Click one to join its call, or to open it in ThreeStrands when it has no call link. When nothing is recording, a meeting with a call link that is under way or starts within 10 minutes also offers **Join & Record “…”**, which starts recording and then opens the call. Below them are the recording controls, transcription progress, and **Review “…”** for each recording that's ready to review. Recordings waiting there show their length, such as **Review “Weekly Sync” · 32 min**, so two recordings of the same meeting are easy to tell apart.
 
 To show less, turn off **Show Upcoming Meetings in Menu Bar** or set **Menu Bar Countdown** to **Time only** or **Icon only** under **Recording & Menu Bar**.
 
