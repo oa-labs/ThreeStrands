@@ -575,17 +575,6 @@ describe("MeetingFollowThroughDialog", () => {
     expect(dialog.getByRole("combobox", { name: "Save To" }).closest(".modal-form-actions")).not.toBeNull();
     expect(dialog.getByRole("textbox", { name: "Summary" }).closest(".follow-through-context-column")).not.toBeNull();
   });
-
-  it("leaves Draft Follow-up without the review layout classes", async () => {
-    vi.spyOn(mailClient, "draftHandoffStatus").mockResolvedValue(null);
-    const onOpen = vi.fn(async (request: { handoffId: string }) => ({ handoffId: request.handoffId, draftId: "d", state: "open" as const, draft: null, created: true }));
-    render(<MeetingFollowUpDialog event={event} context={context()} items={[{ kind: "decision", text: "Ship" }]} mailAccounts={[{ email: ME, label: "Work" }]} ownAddresses={[ME]} onClose={vi.fn()} onOpen={onOpen} />);
-    const dialogElement = await screen.findByRole("dialog", { name: "Draft Follow-up" });
-    expect(dialogElement).toHaveClass("follow-through-modal");
-    expect(dialogElement).not.toHaveClass("follow-through-review");
-    expect(dialogElement).not.toHaveClass("follow-through-review-wide");
-    expect(dialogElement.querySelector(".follow-through-columns")).toBeNull();
-  });
 });
 
 describe("MeetingFollowUpDialog", () => {
@@ -669,5 +658,14 @@ describe("MeetingFollowUpDialog", () => {
     await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Copy Text" })); });
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Decisions:\n- Ship"));
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("leaves Draft Follow-up without the review layout classes", async () => {
+    renderFollowUp();
+    const dialogElement = await screen.findByRole("dialog", { name: "Draft Follow-up" });
+    expect(dialogElement).toHaveClass("follow-through-modal");
+    expect(dialogElement).not.toHaveClass("follow-through-review");
+    expect(dialogElement).not.toHaveClass("follow-through-review-wide");
+    expect(dialogElement.querySelector(".follow-through-columns")).toBeNull();
   });
 });
