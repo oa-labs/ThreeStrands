@@ -180,6 +180,60 @@ describe("MeetingScheduler", () => {
     expect(find.mock.lastCall![0]).toMatchObject({ rangeStart: shifted.start, rangeEnd: searchedRange(shifted).end, shownRangeEnd: shifted.end });
   });
 
+  it("moves on to the days after a stated range once its times run out, and says how much of the list is shown", async () => {
+    const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({
+      candidates: [candidate(20), candidate(44), candidate(68), candidate(92)], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
+    });
+    renderScheduler({ ...range, rangeStated: true });
+    const group = await screen.findByRole("group", { name: "Open times" });
+    expect(screen.getByText(/^Showing 3 of 4 times through /)).toBeInTheDocument();
+    // Show More still has times of this range to add, so it does not offer the next one yet.
+    expect(screen.getByRole("button", { name: "Show 1 More" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 More" }));
+    expect(within(group).getAllByRole("checkbox")).toHaveLength(4);
+    expect(screen.getByText(/^Showing 4 of 4 times through /)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Show \d+ More$/ })).not.toBeInTheDocument();
+
+    // With every time shown, the button names the next days instead and searches them, as the Later arrow does.
+    const next = shiftedRange(range.query!, 1);
+    const label = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "America/New_York" }).formatRange(new Date(next.start), new Date(Date.parse(next.end) - 1));
+    fireEvent.click(screen.getByRole("button", { name: `Show ${label}` }));
+    await waitFor(() => expect(find).toHaveBeenCalledTimes(2));
+    expect(find.mock.lastCall![0]).toMatchObject({ rangeStart: next.start, rangeEnd: searchedRange(next).end, shownRangeEnd: next.end });
+    expect(screen.getByRole("button", { name: "Earlier" })).toBeEnabled();
+  });
+
+  it("skips the days it already offered past an unstated range when the times run out", async () => {
+    const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({
+      candidates: [candidate(20)], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
+    });
+    renderScheduler(range);
+    await screen.findByRole("group", { name: "Open times" });
+    // The search reached one span past the range, so that is where the search resumes.
+    const resumed = shiftedRange(range.query!, 2);
+    expect(screen.getByRole("button", { name: /^Show \D{3} \d+/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Show \D{3} \d+/ }));
+    await waitFor(() => expect(find).toHaveBeenCalledTimes(2));
+    expect(find.mock.lastCall![0]).toMatchObject({ rangeStart: resumed.start, shownRangeEnd: resumed.end });
+  });
+
+  it("shows each offered time's date and time in separate columns that still read as one phrase", async () => {
+    vi.spyOn(mailClient, "findAvailability").mockResolvedValue({
+      candidates: [candidate(20)], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
+    });
+    renderScheduler(range);
+    const group = await screen.findByRole("group", { name: "Open times" });
+    const row = within(group).getByRole("button");
+    const date = row.querySelector(".meeting-slot-date")!;
+    const time = row.querySelector(".meeting-slot-time")!;
+    expect(date.textContent).toMatch(/^\w{3}, \w{3} \d+$/);
+    expect(time.textContent).toMatch(/\d:\d\d/);
+    expect(date.parentElement).toBe(time.parentElement);
+    // Assistive technology and copying still get "Day · Time".
+    expect(row).toHaveTextContent(`${date.textContent} · ${time.textContent}`);
+    expect(within(group).getByRole("checkbox")).toHaveAccessibleName(`Include ${date.textContent} · ${time.textContent}`);
+  });
+
   it("offers open times spread across the range, each with a checkbox to include it, without booking any", async () => {
     const days = [candidate(20), candidate(44), candidate(68), candidate(92)];
     const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({

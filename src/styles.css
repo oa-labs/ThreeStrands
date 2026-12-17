@@ -1502,6 +1502,8 @@ div.message-body-plain { color: var(--body-text); font-size: var(--text-reading)
 .meeting-slot-day { display: flex; flex: 1; align-items: center; gap: var(--space-1-5); min-width: 0; padding: var(--space-1-5) var(--space-2); border: 0; color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .meeting-slot-day:hover { background: var(--hover); }
 .meeting-slot-day > span:first-child { flex: 1; min-width: 0; }
+.meeting-slot-when { display: grid; grid-template-columns: 6.75em minmax(0, 1fr); column-gap: var(--space-2); }
+.meeting-slot-date { white-space: nowrap; }
 .meeting-slot-day-static { cursor: default; }
 .meeting-slot-day-static:hover { background: transparent; }
 .meeting-slot-warning { flex: none; padding: 0 var(--space-1-5); border-radius: var(--radius-pill); color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); font-size: var(--text-meta); white-space: nowrap; }

@@ -41,13 +41,31 @@ export function uncheckedNote(unchecked: string[], subject: "this time" | "these
   return `Couldn’t check ${names}, so ${subject} may conflict with ${unchecked.length === 1 ? "it" : "them"}.`;
 }
 
-function formatSlot(slot: ScheduleSlot, timeZone: string): string {
+function slotParts(slot: ScheduleSlot, timeZone: string): { day: string; time: string } {
   const start = new Date(slot.start);
   const end = new Date(slot.end);
   const day = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone }).format(start);
   // A shared day period is named once, as in "9:00 – 9:30 AM".
   const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone }).formatRange(start, end);
+  return { day, time };
+}
+
+function formatSlot(slot: ScheduleSlot, timeZone: string): string {
+  const { day, time } = slotParts(slot, timeZone);
   return `${day} · ${time}`;
+}
+
+/**
+ * An offered time as a date column and a time column, so a list of them lines
+ * up. The separator stays in the text for screen readers and copying.
+ */
+function SlotWhen({ slot, timeZone }: { slot: ScheduleSlot; timeZone: string }) {
+  const { day, time } = slotParts(slot, timeZone);
+  return <span className="meeting-slot-when">
+    <span className="meeting-slot-date">{day}</span>
+    <span className="sr-only"> · </span>
+    <span className="meeting-slot-time">{time}</span>
+  </span>;
 }
 
 /** A meeting length, such as "30 min" or "1 hr". */
@@ -64,6 +82,18 @@ function formatRange(query: ScheduleQuery, timeZone: string): string {
   const first = day.format(new Date(query.start));
   const last = day.format(new Date(Date.parse(query.end) - 1));
   return first === last ? first : `${first} – ${last}`;
+}
+
+/** The last day a range covers, such as "Thu, Jan 14". */
+function formatLastDay(query: ScheduleQuery, timeZone: string): string {
+  return new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone }).format(new Date(Date.parse(query.end) - 1));
+}
+
+/** A range's days without weekdays, such as "Jan 15 – 28". */
+function formatShortRange(query: ScheduleQuery, timeZone: string): string {
+  const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone });
+  // The range end is exclusive; name the last day it covers.
+  return day.formatRange(new Date(query.start), new Date(Date.parse(query.end) - 1));
 }
 
 function formatClock(clock: string): string {
@@ -313,6 +343,8 @@ export function MeetingScheduler({
   const query = useStableValue(baseQuery?.kind === "range" && shift !== 0 ? shiftedRange(baseQuery, shift) : baseQuery, sameQuery);
   // The range the email or search asked for is searched alone; moving away from it searches past it again.
   const rangeStated = plan.rangeStated === true && !override && shift === 0;
+  // Where Show More goes once the times run out: past the days searched, which a stated range ends at its own end.
+  const nextShift = rangeStated ? 1 : 2;
   // Named days are more specific than weekdays, so the note names the ones the weekdays still allow.
   const shownDates = rangeStated ? namedDates.filter((date) => {
     const [year, month, day] = date.split("-").map(Number);
@@ -762,7 +794,7 @@ export function MeetingScheduler({
               return <SlotDayToggle
                 key={key}
                 id={id}
-                label={label}
+                label={<SlotWhen slot={candidate} timeZone={timeZone} />}
                 slot={candidate}
                 timeZone={timeZone}
                 warning={warning}
@@ -781,6 +813,7 @@ export function MeetingScheduler({
               />;
             })}
         </div>
+        <p className="context-status meeting-slots-coverage">Showing {Math.min(visibleCount, state.candidates.length)} of {state.candidates.length} {flexibleWindows ? "windows" : "times"} through {formatLastDay(searchedRange(query, rangeStated), timeZone)}</p>
         {(() => {
           const chosen = state.candidates
             .filter((candidate) => selected.has(slotKey(candidate)))
@@ -802,7 +835,8 @@ export function MeetingScheduler({
             <button type="button" className="btn btn-sm btn-primary" disabled={chosen.length === 0 || (flexibleWindows && (checkingWindows || !state.verified))} onClick={reply}>{intoDraft ? "Insert" : "Draft Reply With"} {countLabel}</button>
             {visibleCount < state.candidates.length
               ? <button type="button" className="btn btn-sm" onClick={() => setVisibleCount((current) => current + SUGGESTED_SLOT_COUNT)}>Show {Math.min(SUGGESTED_SLOT_COUNT, state.candidates.length - visibleCount)} More</button>
-              : null}
+              // Out of times: the button moves on to the days after the ones searched, as the Later arrow does.
+              : <button type="button" className="btn btn-sm" onClick={() => setShift((current) => current + nextShift)}>Show {formatShortRange(shiftedRange(query, nextShift), timeZone)}</button>}
             {extraActions}
             {holdActions.length ? <MoreActionsMenu label="More actions" actions={holdActions} /> : null}
           </div>;
