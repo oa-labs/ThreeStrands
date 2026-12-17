@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MailClient } from "./client";
+import type { MailClient } from "./clientTypes";
 import { tauriClient } from "./client";
 import { demoClient } from "./demoClient";
 

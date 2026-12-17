@@ -110,14 +110,14 @@ async fn sync_database<T: Send + 'static>(
 /// never stalls an async worker.
 async fn database_blocking<T: Send + 'static>(
     database: &Arc<Database>,
-    work: impl FnOnce(&Database) -> T + Send + 'static,
-) -> T {
+    work: impl FnOnce(&Database) -> crate::db::DbResult<T> + Send + 'static,
+) -> crate::db::DbResult<T> {
     let database = database.clone();
     match tokio::task::spawn_blocking(move || work(&database)).await {
         Ok(value) => value,
         Err(error) => match error.try_into_panic() {
             Ok(panic) => std::panic::resume_unwind(panic),
-            Err(error) => panic!("database task was cancelled: {error}"),
+            Err(_) => Err(DatabaseError::TaskCancelled),
         },
     }
 }
@@ -571,10 +571,11 @@ impl SyncService {
             return false;
         }
         let account = self.account_id();
-        !database_blocking(&self.database, move |db| {
-            db.account_needs_reauth(&account).unwrap_or(false)
+        database_blocking(&self.database, move |db| {
+            Ok(!db.account_needs_reauth(&account).unwrap_or(false))
         })
         .await
+        .unwrap_or(false)
     }
 
     /// The local key for this account's cursor/threads/mutations rows. Reads
@@ -1250,12 +1251,13 @@ impl SyncService {
         let due = {
             let account = account.clone();
             database_blocking(&self.database, move |db| {
-                db.cursor(&account).ok().flatten().is_some()
+                Ok(db.cursor(&account).ok().flatten().is_some()
                     && db
                         .reconciliation_due(&account, RECONCILE_INTERVAL_SECS)
-                        .unwrap_or(false)
+                        .unwrap_or(false))
             })
             .await
+            .unwrap_or(false)
         };
         if due {
             imap_diagnostics::phase("reconcile");
@@ -1274,11 +1276,12 @@ impl SyncService {
             let ready = {
                 let account_id = account_id.clone();
                 database_blocking(&self.database, move |db| {
-                    !db.account_needs_reauth(&account_id).unwrap_or(true)
+                    Ok(!db.account_needs_reauth(&account_id).unwrap_or(true)
                         && db.cursor(&account_id).ok().flatten().is_some()
-                        && db.recovery_cursor(&account_id).ok().flatten().is_none()
+                        && db.recovery_cursor(&account_id).ok().flatten().is_none())
                 })
                 .await
+                .unwrap_or(false)
             };
             if !ready {
                 return;
@@ -1314,15 +1317,16 @@ impl SyncService {
             let account_id = account_id.clone();
             database_blocking(&self.database, move |db| {
                 if db.account_needs_reauth(&account_id).unwrap_or(false) {
-                    return (true, false);
+                    return Ok((true, false));
                 }
-                (
+                Ok((
                     false,
                     db.reconciliation_due(&account_id, RECONCILE_INTERVAL_SECS)
                         .unwrap_or(false),
-                )
+                ))
             })
             .await
+            .unwrap_or((true, false))
         };
         if skip || !due {
             return;
@@ -2558,6 +2562,20 @@ mod tests {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
     use super::*;
+
+    #[tokio::test]
+    async fn database_blocking_returns_an_error_after_runtime_shutdown() {
+        let database = Arc::new(Database::open_memory());
+        let stopped = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let handle = stopped.handle().clone();
+        stopped.shutdown_background();
+        let _runtime = handle.enter();
+        let result = database_blocking(&database, |_| Ok(())).await;
+        assert!(matches!(result, Err(DatabaseError::TaskCancelled)));
+    }
+
     use crate::{
         mime::{MimeBody, MimeHeader, MimePart, RawMessage},
         provider::{SyncBatch, ThreadPage},

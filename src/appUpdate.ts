@@ -1,3 +1,4 @@
+import { isTauri } from "./runtime";
 import { invokeWithPolicy, WAIT_FOR_NATIVE_COMPLETION } from "./invoke";
 
 /** How this install can take an update; see `app_update.rs`. */
@@ -10,13 +11,9 @@ export interface AvailableUpdate {
   installMode: InstallMode;
 }
 
-function isDesktop(): boolean {
-  return "__TAURI_INTERNALS__" in window;
-}
-
 /** Resolves to the newer release, or null when this build is current. */
 export async function checkForAppUpdate(): Promise<AvailableUpdate | null> {
-  if (!isDesktop()) return null;
+  if (!isTauri()) return null;
   return invokeWithPolicy<AvailableUpdate | null>("check_for_app_update", undefined, WAIT_FOR_NATIVE_COMPLETION);
 }
 

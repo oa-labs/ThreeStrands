@@ -6,8 +6,8 @@
 //! visible-account filter runs before any mail is read.
 
 use super::{
-    check_id, fail, map_db_error, ok, parse, read_annotations, scoped_accounts, ToolReturn,
-    UNTRUSTED_GUARD,
+    check_id, fail, map_db_error, obj_schema, ok, parse, read_annotations, scoped_accounts,
+    ToolReturn, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -245,19 +245,6 @@ fn define(
 
 fn empty_schema() -> JsonObject {
     obj_schema(serde_json::json!({}), &[])
-}
-
-fn obj_schema(properties: serde_json::Value, required: &[&str]) -> JsonObject {
-    let required: Vec<serde_json::Value> = required
-        .iter()
-        .map(|name| serde_json::Value::String((*name).to_string()))
-        .collect();
-    let map = serde_json::Map::from_iter([
-        ("type".to_string(), serde_json::json!("object")),
-        ("properties".to_string(), properties),
-        ("required".to_string(), serde_json::Value::Array(required)),
-    ]);
-    map
 }
 
 fn thread_summary_schema() -> serde_json::Value {

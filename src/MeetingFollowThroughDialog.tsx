@@ -1,8 +1,9 @@
 import { Check, ChevronDown, ChevronRight, Copy, Pencil, Plus, Sparkles, X } from "lucide-react";
-import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
+import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type TextareaHTMLAttributes } from "react";
 import { cancelAiRequest, usePendingAiRequests } from "./aiRequests";
 import { readAiRequestConfig } from "./aiSettings";
-import { formatEventTime } from "./calendarTime";
+import { formatEventTime, localDay } from "./calendarTime";
+import { submitOnModEnter } from "./submitOnModEnter";
 import { Modal } from "./AppChrome";
 import { EmailBadgeField } from "./ContactAddressField";
 import { mailClient } from "./data/client";
@@ -14,7 +15,7 @@ import type {
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import {
-  discardFollowThroughRecovery, followUpBody, followUpRecipients, localDay, MAX_FOLLOW_THROUGH_ITEMS,
+  discardFollowThroughRecovery, followUpBody, followUpRecipients, MAX_FOLLOW_THROUGH_ITEMS,
   readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, summaryNoteMarkdown, type FollowThroughRecovery, type ReviewEvidence, type ReviewItem,
 } from "./meetingFollowThrough";
 import { readMeetingSummaryInstructions } from "./meetingSummaryInstructions";
@@ -79,9 +80,6 @@ const waitingText = (other: ReviewItem): string => {
 const dayLabel = (date: string) => new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const destinationLabel = (source: Pick<MeetingNoteSource, "dailyDate" | "title">) => source.dailyDate ? `Daily note, ${dayLabel(source.dailyDate)}` : source.title;
 const newId = () => crypto.randomUUID();
-const submitOnModEnter = (event: KeyboardEvent<HTMLFormElement>) => {
-  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); event.currentTarget.requestSubmit(); }
-};
 
 const AutoGrowingTextarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
   function AutoGrowingTextarea({ value, ...props }, forwardedRef) {

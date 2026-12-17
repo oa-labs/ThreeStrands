@@ -123,6 +123,8 @@ pub(crate) mod test_support;
 /// boundary.
 #[derive(Debug, thiserror::Error)]
 pub enum DatabaseError {
+    #[error("database task was cancelled")]
+    TaskCancelled,
     #[error("database connection lock was poisoned")]
     ConnectionPoisoned,
     #[error("sqlite error: {0}")]

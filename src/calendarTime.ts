@@ -28,14 +28,28 @@ export function startOfWeek(date: Date): Date {
 }
 
 /** The instant local midnight begins a `YYYY-MM-DD` day, as an ISO string. */
-export function localDayStart(day: string): string {
+export function localDayStart(day: string, days = 0): string {
   const [year, month, date] = day.split("-").map(Number);
-  return new Date(year, month - 1, date).toISOString();
+  return new Date(year, month - 1, date + days).toISOString();
+}
+
+/** A local date as `YYYY-MM-DD`. */
+export function localDay(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 export function dateInputValue(date: Date): string {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, 10);
+}
+
+/** A stored instant as a `datetime-local` value in local time, or its first 16 characters when it does not parse. */
+export function dateTimeInputValue(value: string | null | undefined): string {
+  if (!value) return "";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value.slice(0, 16);
+  return new Date(parsed.getTime() - parsed.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
 export function timeZoneLabel(date: Date): string {
@@ -251,6 +265,15 @@ export function eventDayBounds(event: ScheduleEvent, day: Date): { start: number
       ? 24 * 60
       : value.getHours() * 60 + value.getMinutes();
   return { start: clamp(start), end: clamp(end) };
+}
+
+/** Whether two half-open ranges share an instant; touching endpoints do not overlap. */
+export function rangesOverlap(
+  left: { start: string | Date; end: string | Date },
+  right: { start: string | Date; end: string | Date },
+): boolean {
+  const time = (value: string | Date) => value instanceof Date ? value.getTime() : Date.parse(value);
+  return time(left.start) < time(right.end) && time(left.end) > time(right.start);
 }
 
 export function occursOnDay(event: ScheduleEvent, day: Date): boolean {

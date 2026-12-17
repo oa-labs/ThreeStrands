@@ -1,3 +1,4 @@
+import { testAiConnection } from "./aiRequests";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearAiApiKey,
@@ -26,7 +27,6 @@ import {
   saveAiModel,
   saveAiProvider,
   setAiApiKey,
-  testAiConnection,
 } from "./aiSettings";
 
 describe("AI provider preferences", () => {

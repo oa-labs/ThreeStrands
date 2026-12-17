@@ -19,8 +19,7 @@ import { planBoardRanks } from "../taskBoardRank";
 import { goalPeriodMatches, parentCandidates } from "../goals";
 import { countsAsInbox } from "../unreadCountDelta";
 import { shareBlockReason } from "../attachmentRisk";
-import type { SharedLink, SharedLinkSummary, SharingStatus } from "../attachmentSharingClient";
-import type { MailClient } from "./client";
+import type { DemoSharingClient, MailClient, SharedLink, SharedLinkSummary } from "./clientTypes";
 import { DEMO_ACCOUNT_ID, defaultDemoDataset, type DemoDataset } from "./demoDataset";
 import { buildShowcaseDataset, SHOWCASE_WORK_ACCOUNT } from "./showcaseDataset";
 import { parseAddress, splitAddressList } from "../emailAddress";
@@ -2676,14 +2675,6 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
 }
 
 const NO_KEEP_IN_TOUCH: KeepInTouch = { intervalDays: null, startedAt: null, snoozedUntil: null, snoozedAt: null, lastTouchAt: null };
-
-export type DemoSharingClient = {
-  status(): Promise<SharingStatus>;
-  shareAttachment(messageId: string, attachmentId: string): Promise<SharedLink>;
-  reissueShareLink(id: string, days: number | null): Promise<SharedLink>;
-  stopSharing(id: string): Promise<void>;
-  listSharedLinks(): Promise<SharedLinkSummary[]>;
-};
 
 type DemoSharedLinkRow = SharedLinkSummary & { messageId: string; attachmentId: string };
 

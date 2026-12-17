@@ -229,16 +229,14 @@ pub(super) fn links_conversation(
     parsed: &note_entities::ParsedNote,
     reference: &NoteReference,
 ) -> DbResult<bool> {
+    let account = reference
+        .account
+        .as_deref()
+        .ok_or_else(|| DatabaseError::invalid("Invalid conversation reference"))?;
     for link in &parsed.links {
         let same_conversation = link.reference.kind == "conversation"
-            && link.reference.account == reference.account
-            && conversation_id(
-                tx,
-                reference.account.as_deref().unwrap(),
-                &link.reference.id,
-            )?
-            .as_ref()
-                == Some(&reference.id);
+            && link.reference.account.as_deref() == Some(account)
+            && conversation_id(tx, account, &link.reference.id)?.as_ref() == Some(&reference.id);
         if &link.reference == reference || same_conversation {
             return Ok(true);
         }
@@ -316,7 +314,7 @@ impl Database {
         self.with_read_snapshot(|c| {
             let mut references=vec![reference.clone()];
             if reference.kind=="conversation" {
-                let account=reference.account.as_deref().unwrap();
+                let account=reference.account.as_deref().ok_or_else(|| DatabaseError::invalid("Invalid conversation reference"))?;
                 let target=conversation_id(c,account,&reference.id)?;
                 if let Some(target)=target {
                     let mut q=c.prepare("SELECT old_id FROM imap_thread_aliases WHERE account_id=?1")?;
@@ -371,8 +369,14 @@ impl Database {
             return Err(DatabaseError::invalid("Invalid conversation reference"));
         }
         self.with_connection(|c| {
-            let Some(id) =
-                conversation_id(c, reference.account.as_deref().unwrap(), &reference.id)?
+            let Some(id) = conversation_id(
+                c,
+                reference
+                    .account
+                    .as_deref()
+                    .ok_or_else(|| DatabaseError::invalid("Invalid conversation reference"))?,
+                &reference.id,
+            )?
             else {
                 return Ok(None);
             };

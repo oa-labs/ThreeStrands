@@ -6,7 +6,7 @@ import { insertMeetingLine, meetingLine, meetingNoteTitle } from "../noteMeeting
 import { meetingBlocks } from "../meetingExcerpt";
 import { MAX_ADDITION_QUOTE_CHARS } from "../addToNotePolicy";
 import { appendBlock, composeAddition } from "../noteAdditions";
-import type { MailClient } from "./client";
+import type { MailClient } from "./clientTypes";
 import type { DemoNoteSeed } from "./demoDataset";
 
 type DemoNotes = Pick<MailClient, "noteTaskWarnings" | "noteLinkChoices" | "resolveNoteEvent" | "noteDocument" | "listNoteTasks" | "patchNoteItem" | "noteBacklinks" | "resolveNoteConversation" | "resolveNoteContact" | "addToNote" | "undoAddToNote" | "addMeetingToDailyNote" | "listRecentNotes" | "listStarredNotes" | "listPublishedNotes" | "setNoteStarred" | "setNoteExcludeFromAi" | "listNotesDoneBetween" | "getNote" | "getDailyNote" | "createNote" | "updateNote" | "saveDailyNote" | "recordNoteVisit" | "searchNotes" | "listTrashedNotes" | "listDailyNoteDates" | "trashNote" | "restoreNote" | "deleteNote" | "suggestNoteTitles" | "findNoteByTitle" | "noteLinks" | "notesStorage" | "chooseNotesExportFolder" | "exportNotes" | "chooseNotesImportFolder" | "importNotes" | "importNoteFile" | "addNoteAttachment" | "noteAttachment" | "noteAttachmentImage" | "openNoteAttachment" | "saveNoteAttachment" | "noteAttachmentPreview" | "setNoteAttachmentStar">;

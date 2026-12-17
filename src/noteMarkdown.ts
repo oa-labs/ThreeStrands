@@ -2,12 +2,7 @@ import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import { toEditorMarkdown } from "./noteEntities";
 import { splitWikiLink } from "./noteWikiLinks";
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[character] ?? character);
-}
+import { escapeHtml } from "./escapeHtml";
 
 export function createNoteMarkdownParser(externalLinks: boolean) {
   return new Marked({

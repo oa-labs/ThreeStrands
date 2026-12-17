@@ -1,3 +1,4 @@
+import { testAiConnection } from "./aiRequests";
 import { CircleAlert, CircleCheck, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -19,7 +20,6 @@ import {
   saveAiEndpoint,
   saveAiProvider,
   setAiApiKey,
-  testAiConnection,
   type AiCustomEndpoint,
   type AiProvider,
 } from "./aiSettings";

@@ -11,7 +11,9 @@
 //! guests is a private event and needs no approval. `respond_to_event`
 //! changes the RSVP without inviting anyone.
 
-use super::{check_id, emit_calendar_changed, fail, ok, parse, ToolReturn, UNTRUSTED_GUARD};
+use super::{
+    check_id, emit_calendar_changed, fail, obj_schema, ok, parse, ToolReturn, UNTRUSTED_GUARD,
+};
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::approval::{ApprovalKind, ApprovalRequest, CalendarCompletion};
 use crate::mcp::host::ToolContext;
@@ -237,18 +239,6 @@ fn define_respond_to_event() -> Tool {
         &["event"],
     )))
     .with_annotations(super::organize_annotations(true, true))
-}
-
-fn obj_schema(properties: serde_json::Value, required: &[&str]) -> JsonObject {
-    let required: Vec<serde_json::Value> = required
-        .iter()
-        .map(|name| serde_json::Value::String((*name).to_string()))
-        .collect();
-    serde_json::Map::from_iter([
-        ("type".to_string(), serde_json::json!("object")),
-        ("properties".to_string(), properties),
-        ("required".to_string(), serde_json::Value::Array(required)),
-    ])
 }
 
 // ---- shared handles and helpers -------------------------------------------

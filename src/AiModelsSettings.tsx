@@ -1,3 +1,4 @@
+import { testAiConnection } from "./aiRequests";
 import { CircleCheck, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AiRequestControls } from "./AiRequestControls";
@@ -29,7 +30,6 @@ import {
   saveAiFeatures,
   saveAiModel,
   saveAiProvider,
-  testAiConnection,
   withAiArea,
   withAiAutomaticBriefs,
   type AiArea,

@@ -38,6 +38,19 @@ impl ToolReturn {
     }
 }
 
+fn obj_schema(properties: serde_json::Value, required: &[&str]) -> JsonObject {
+    let required: Vec<serde_json::Value> = required
+        .iter()
+        .map(|name| serde_json::Value::String((*name).to_string()))
+        .collect();
+    let map = serde_json::Map::from_iter([
+        ("type".to_string(), serde_json::json!("object")),
+        ("properties".to_string(), properties),
+        ("required".to_string(), serde_json::Value::Array(required)),
+    ]);
+    map
+}
+
 /// A successful structured result.
 pub fn ok<T: serde::Serialize>(
     value: T,

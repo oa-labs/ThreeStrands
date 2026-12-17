@@ -9,6 +9,11 @@
 
 import type { CalendarEventPreview, ScheduleEvent } from "./domain";
 
+/** Compares provider event IDs within the same account. */
+export function sameAccountEvent(left: ScheduleEvent, right: ScheduleEvent): boolean {
+  return left.accountId === right.accountId && left.id === right.id;
+}
+
 /** How far apart two starts can be and still be the same event, for calendars entered by hand. */
 export const SAME_EVENT_START_TOLERANCE_MINUTES = 15;
 /** The share of the shorter title's words the longer one must contain. */

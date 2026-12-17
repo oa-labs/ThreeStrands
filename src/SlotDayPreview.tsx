@@ -1,11 +1,12 @@
 // The day around an offered time, so the user can judge the breaks and
 // places on either side before offering it.
 
+import { sameAccountEvent } from "./eventMatching";
 import { useEffect, useRef, useState } from "react";
 import { mailClient } from "./data/client";
 import type { AvailabilityCandidate, ScheduleEvent } from "./domain";
 import { isDeclined, mergeCalendarCopies } from "./agendaEvents";
-import { occursOnDay } from "./calendarTime";
+import { occursOnDay, rangesOverlap } from "./calendarTime";
 import { readScheduleCache, refreshScheduleCache } from "./calendarScheduleCache";
 import { scheduleRequestFor } from "./CalendarSidebar";
 import { DayAgendaEvent, formatAgendaSpan } from "./DayAgendaEvent";
@@ -28,9 +29,8 @@ export type SlotContext = {
     | { kind: "invitation"; event: ScheduleEvent; decision: InvitationMatchDecision } | null;
 };
 
-const spans = (left: Slot, right: Slot) => Date.parse(left.start) < Date.parse(right.end) && Date.parse(left.end) > Date.parse(right.start);
-const sameEvent = (left: ScheduleEvent, right: ScheduleEvent) =>
-  (left.accountId === right.accountId && left.id === right.id) || Boolean(left.uid && left.uid === right.uid);
+const samePreviewEvent = (left: ScheduleEvent, right: ScheduleEvent) =>
+  sameAccountEvent(left, right) || Boolean(left.uid && left.uid === right.uid);
 
 /** The day's schedule events last read, if any, to show while they are read again. */
 function cachedEventsOnDay(date: Date): ScheduleEvent[] | null {
@@ -113,7 +113,7 @@ export function slotNeighborhood(events: readonly ScheduleEvent[], slot: Slot, f
   const end = Date.parse(slot.end);
   const { conflicts = [], matched = null } = context;
   // The meeting already added at this time is "This time", not a neighbor of it.
-  const isThisMeeting = (event: ScheduleEvent) => matched?.kind === "same" && sameEvent(event, matched.event) && spans(event, slot);
+  const isThisMeeting = (event: ScheduleEvent) => matched?.kind === "same" && samePreviewEvent(event, matched.event) && rangesOverlap(event, slot);
   const day = mergeCalendarCopies(events.filter((event) => occursOnDay(event, new Date(slot.start)) && !isDeclined(event)))
     .filter((event) => !isThisMeeting(event));
   const allDay = day.filter((event) => event.allDay);
@@ -128,8 +128,8 @@ export function slotNeighborhood(events: readonly ScheduleEvent[], slot: Slot, f
       if (event === matched.event && matched.decision !== "different") {
         return matched.decision === "same" ? "confirmed" : "invitation";
       }
-    } else if (matched && sameEvent(event, matched.event)) return "maybe";
-    return conflicts.some((busy) => spans(event, busy) && spans(busy, slot)) ? "conflict" : "free";
+    } else if (matched && samePreviewEvent(event, matched.event)) return "maybe";
+    return conflicts.some((busy) => rangesOverlap(event, busy) && rangesOverlap(busy, slot)) ? "conflict" : "free";
   };
   const near = new Set([before, ...overlapping, after].filter(Boolean));
   const shown = full ? timed : timed.filter((event) => near.has(event));

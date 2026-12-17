@@ -697,20 +697,25 @@ mod authorize_slot_tests {
     }
 }
 
-/// Best-effort: narrow a data directory to owner-only access, so nothing
-/// inside it (the database, its WAL/SHM sidecar files, cached attachments)
-/// is readable by other local users regardless of umask.
-#[cfg(unix)]
-fn restrict_dir_to_owner(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    log_failure(
-        "restricting data directory permissions",
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)),
-    );
+/// Narrows an existing directory to `0700` on Unix.
+pub(crate) fn restrict_dir_to_owner(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
-#[cfg(not(unix))]
-fn restrict_dir_to_owner(_path: &std::path::Path) {}
+/// App data directories use best-effort permissions with failure logging.
+fn restrict_data_dir_to_owner(path: &std::path::Path) {
+    log_failure(
+        "restricting data directory permissions",
+        restrict_dir_to_owner(path),
+    );
+}
 
 /// Resolves the `ConnectedAccount` entry for `account_id`, defaulting to the
 /// primary account when the caller didn't name one.
@@ -1220,7 +1225,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::WouldBlock, error))?;
     let data_dir = active_profile.data_dir.clone();
     std::fs::create_dir_all(&data_dir)?;
-    restrict_dir_to_owner(&data_dir);
+    restrict_data_dir_to_owner(&data_dir);
     ai::diagnostics::initialize(data_dir.join("ai-diagnostics.json"));
     if let Err(error) = ai::requests::RUNTIME.initialize(data_dir.join("ai-requests.json")) {
         log::error!(target: "ai_provider", "{error}");
@@ -1290,7 +1295,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     );
     let root = data_dir.join("attachments");
     std::fs::create_dir_all(&root)?;
-    restrict_dir_to_owner(&root);
+    restrict_data_dir_to_owner(&root);
     let attachment_reader = attachment_reader::ReaderCache::new(root.join("reader"))?;
     let file_previews = file_preview::PreviewRoot::new(root.join("previews"))?;
     // Built before `manage` so the registry is never observed empty by a

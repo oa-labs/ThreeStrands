@@ -1,3 +1,4 @@
+import { formatDateTime } from "./dateFormatting";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Modal } from "./AppChrome";
 import { errorMessage } from "./errors";
@@ -12,16 +13,13 @@ import {
 /** Formats the invitation's start and end for the sheet. All-day
  * events carry plain dates; timed events carry RFC 3339, shown in the
  * local time the user sees elsewhere. */
-function formatEventTime(metadata: Record<string, unknown> | null, key: string): string | null {
+function formatEventTimestamp(metadata: Record<string, unknown> | null, key: string): string | null {
   const value = metadataString(metadata, key);
   if (value === null) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   const time = new Date(value);
   if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
+  return formatDateTime(time);
 }
 
 function metadataBoolean(metadata: Record<string, unknown> | null, key: string): boolean {
@@ -182,8 +180,8 @@ export function McpApprovalSheet({
   const archiveOnSend = request.metadata?.["archiveOnSend"] === true;
   const eventTitle = metadataString(request.metadata, "title");
   const eventWhen = (() => {
-    const start = formatEventTime(request.metadata, "start");
-    const end = formatEventTime(request.metadata, "end");
+    const start = formatEventTimestamp(request.metadata, "start");
+    const end = formatEventTimestamp(request.metadata, "end");
     if (start === null) return null;
     return end ? `${start} – ${end}` : start;
   })();

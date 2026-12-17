@@ -300,6 +300,12 @@ fn save_thread_summary(
 /// Validates the timezone and loads the bounded analysis input shared by
 /// thread analysis and the combined brief. Returns the thread's current
 /// revision (its newest message time), which keys saved suggestions.
+struct ThreadAnalysisRequest {
+    revision: String,
+    account_id: String,
+    request: ai::AnalyzeRequest,
+}
+
 async fn thread_analysis_request(
     thread_id: &str,
     user_time_zone: String,
@@ -307,7 +313,7 @@ async fn thread_analysis_request(
     model: String,
     endpoint: Option<String>,
     state: &AppState,
-) -> AppResult<(String, ai::AnalyzeRequest)> {
+) -> AppResult<ThreadAnalysisRequest> {
     if user_time_zone.parse::<chrono_tz::Tz>().is_err() {
         return Err(format!("Unknown IANA timezone: {user_time_zone}").into());
     }
@@ -358,7 +364,11 @@ async fn thread_analysis_request(
         goals,
         focus_from,
     };
-    Ok((revision, request))
+    Ok(ThreadAnalysisRequest {
+        revision,
+        account_id: detail.thread.account_id,
+        request,
+    })
 }
 
 /// Saves the suggestions for `revision`, replacing any saved for an older
@@ -477,7 +487,9 @@ pub(crate) async fn ai_analyze_thread(
     state: State<'_, AppState>,
     control: Option<ai::requests::RequestControl>,
 ) -> AppResult<ActionAnalysis> {
-    let (revision, request) = thread_analysis_request(
+    let ThreadAnalysisRequest {
+        revision, request, ..
+    } = thread_analysis_request(
         &thread_id,
         user_time_zone,
         provider,
@@ -1028,7 +1040,11 @@ pub(crate) async fn ai_thread_chat(
         .into());
     }
     let thread_id = request.thread_id.clone();
-    let (revision, analysis_request) = thread_analysis_request(
+    let ThreadAnalysisRequest {
+        revision,
+        account_id,
+        request: analysis_request,
+    } = thread_analysis_request(
         &thread_id,
         request.user_time_zone.clone(),
         provider,
@@ -1051,7 +1067,6 @@ pub(crate) async fn ai_thread_chat(
         .search_mailbox
         .then(|| ai::chat_search_terms(&question));
     let lookup_thread_id = thread_id.clone();
-    let account_id = thread_detail(&state, &thread_id).await?.thread.account_id;
     let task_account = account_id.clone();
     let scoped_account = request
         .search_current_account_only
@@ -1223,7 +1238,9 @@ pub(crate) async fn ai_brief_thread(
     state: State<'_, AppState>,
     control: Option<ai::requests::RequestControl>,
 ) -> AppResult<ThreadBriefResult> {
-    let (revision, request) = thread_analysis_request(
+    let ThreadAnalysisRequest {
+        revision, request, ..
+    } = thread_analysis_request(
         &thread_id,
         user_time_zone,
         provider,

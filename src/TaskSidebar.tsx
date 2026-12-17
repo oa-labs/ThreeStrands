@@ -28,6 +28,7 @@ import { planBoardRanks } from "./taskBoardRank";
 import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, formatDue, isActiveTaskStatus, isDue, isOverdue, TASK_BOARD_COLUMNS, isAddedByUser, isAllTasksView, TASK_VIEWS, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll, type TaskBoardColumn, type TaskView } from "./taskViews";
 import { ICON_SIZE } from "./iconSizes";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
+import { submitOnModEnter } from "./submitOnModEnter";
 
 export type TaskLayout = "board" | "list";
 const TASK_LAYOUT_KEY = "threestrands.tasks.layout";
@@ -821,12 +822,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
         onClose={() => setReviewingGoals(false)}
       /> : null}
       {addingTask ? <Modal title="Add Task" className="task-quick-add-modal" dismissible={!creatingTask} initialFocusRef={newTaskInput} onClose={() => setAddingTask(false)}>
-        <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void createTask(); }} onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-            event.preventDefault();
-            event.currentTarget.requestSubmit();
-          }
-        }}>
+        <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void createTask(); }} onKeyDown={submitOnModEnter}>
           {filterGoal ? <p className="modal-form-context task-quick-add-goal"><Target size={ICON_SIZE.xs} aria-hidden="true" /> Supports {filterGoal.title}</p> : null}
           <label><span>Task Title</span><input ref={newTaskInput} {...SEARCH_INPUT_ATTRIBUTES} value={newTaskTitle} onChange={(event) => setNewTaskTitle(event.target.value)} placeholder="What needs doing?" maxLength={240} /></label>
           {!accountId && !filterGoal && accountOptions.length > 1 ? <label><span>Account</span><select value={newTaskAccountId} onChange={(event) => setNewTaskAccountId(event.target.value)} required><option value="">Choose an account</option>{accountOptions.map((email) => <option key={email} value={email}>{email}</option>)}</select></label> : null}

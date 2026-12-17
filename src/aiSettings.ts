@@ -1,4 +1,4 @@
-import { invokeAi } from "./aiRequests";
+import { isTauri } from "./runtime";
 import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -520,10 +520,6 @@ export function saveAiPrice(provider: AiProvider, model: string, price: AiModelP
   }
 }
 
-function isTauri(): boolean {
-  return "__TAURI_INTERNALS__" in window;
-}
-
 // API keys are secrets: they must never be written to localStorage or the mail
 // SQLite database. The Tauri build stores one key per provider (or custom
 // endpoint) in the OS keychain (see src-tauri/src/ai/provider.rs). Outside
@@ -610,22 +606,6 @@ export async function clearAiApiKey(
  */
 export function hasKeyedModelsEndpoint(provider: AiProvider): boolean {
   return provider === "openai" || provider === "anthropic" || provider === "fireworks";
-}
-
-export async function testAiConnection(
-  provider: AiProvider,
-  model: string | null,
-  endpoint: string,
-  customEndpointId?: string | null,
-): Promise<void> {
-  if (!isTauri()) return;
-  const args: Record<string, unknown> = {
-    provider,
-    model: model?.trim() || null,
-    endpoint: endpoint.trim() || null,
-  };
-  if (provider === "custom" && customEndpointId) args.customEndpointId = customEndpointId;
-  await invokeAi("ai_test_connection", args);
 }
 
 /**

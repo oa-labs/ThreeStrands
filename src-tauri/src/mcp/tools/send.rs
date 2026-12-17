@@ -8,7 +8,7 @@
 //! archive-on-send, and reconciliation behave as for a user send. No
 //! outbox row exists until **Send** is pressed.
 
-use super::{check_id, fail, ok, parse, send_access_ok, ToolReturn};
+use super::{check_id, fail, obj_schema, ok, parse, send_access_ok, ToolReturn};
 use crate::correspondence::{Correspondence, Draft, OutboxItem, Request};
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::approval::{ApprovalKind, ApprovalRequest, SendCompletion};
@@ -127,18 +127,6 @@ fn define_cancel_send() -> Tool {
         &["status", "outboxId", "draftId"],
     )))
     .with_annotations(super::organize_annotations(false, false))
-}
-
-fn obj_schema(properties: serde_json::Value, required: &[&str]) -> JsonObject {
-    let required: Vec<serde_json::Value> = required
-        .iter()
-        .map(|name| serde_json::Value::String((*name).to_string()))
-        .collect();
-    serde_json::Map::from_iter([
-        ("type".to_string(), serde_json::json!("object")),
-        ("properties".to_string(), properties),
-        ("required".to_string(), serde_json::Value::Array(required)),
-    ])
 }
 
 // ---- shared send helpers ---------------------------------------------------

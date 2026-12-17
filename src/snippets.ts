@@ -1,14 +1,11 @@
 import { parseAddress, splitAddressList } from "./emailAddress";
+import { escapeHtml } from "./escapeHtml";
 
 type SnippetVariables = { firstName?: string };
 
 const SNIPPET_TOKENS: Record<string, (vars: SnippetVariables) => string | undefined> = {
   first_name: (vars) => vars.firstName,
 };
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
-}
 
 /**
  * Replaces `{token}` placeholders with resolved values; an unresolved or unknown token is left as-is rather than silently stripped.

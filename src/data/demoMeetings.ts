@@ -5,7 +5,8 @@ import { MAX_READINESS_EVENTS } from "../meetingReadinessPolicy";
 import { adhocDailyMeetingLine, followThroughSections, insertAdhocFollowThrough, insertAdhocFollowThroughInNote, insertFollowThrough } from "../meetingFollowThrough";
 import { escapeMarkdownText, extractNoteEntityLinks, normalizeContactAddress, noteReferenceKey, type NoteReference } from "../noteEntities";
 import { extractWikiLinks } from "../noteWikiLinks";
-import type { MailClient } from "./client";
+import { localDay } from "../calendarTime";
+import type { MailClient } from "./clientTypes";
 
 /** The native limits (`src-tauri/src/meeting_policy.rs`), so the demo bounds results the same way. */
 export const DEMO_MEETING_LIMITS: MeetingLimits = { noteSources: 20, priorOccurrences: 8, excerptBytes: 4096, linkedNotePreviewBytes: 1024, attendees: 50, conversations: 10, mailLookbackDays: 90, commitments: 25, files: 10, promises: 10, relatedNotes: 8 };
@@ -34,7 +35,7 @@ const GENERIC_TITLE_WORDS = new Set(["about", "accepted", "call", "catch", "chat
 const titleWords = (text: string) => new Set(text.split(/[^\p{L}\p{N}]+/u).map((word) => word.replace(/[A-Z]/g, (ch) => ch.toLowerCase())).filter((word) => [...word].length >= 4 && !GENERIC_TITLE_WORDS.has(word)));
 
 const instant = (start: string) => /^\d{4}-\d{2}-\d{2}$/.test(start) ? new Date(`${start}T00:00:00`).getTime() : Date.parse(start);
-const localDate = (time: number) => { const d = new Date(time); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
 
 /** Meeting preparation for the browser demo: the native rules over in-memory data. */
 export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingContext" | "meetingSourcePreview" | "prepareMeetingBrief" | "saveMeetingAgenda" | "undoMeetingAgenda" | "meetingReadiness" | "reserveMeetingPrep" | "saveMeetingFollowThrough" | "saveAdhocFollowThrough" | "undoMeetingFollowThrough"> {
@@ -150,7 +151,7 @@ export function createDemoMeetings(sources: Sources): Pick<MailClient, "meetingC
     if (!series) previousMeetings = bounded([], 0);
     else if (!event) previousMeetings = unavailable("Earlier meetings can't be ordered until this meeting's time is on this device.");
     else {
-      const thisStart = instant(event.start), thisDate = localDate(thisStart);
+      const thisStart = instant(event.start), thisDate = localDay(new Date(thisStart));
       const prior: { order: number; key: string; reference: NoteReference; start: string | null; date: string | null }[] = [];
       for (const [occurrenceKey, { reference: other, date }] of occurrences) {
         const start = cached(other)?.start ?? null;

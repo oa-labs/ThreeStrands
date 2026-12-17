@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AiUsageSummary } from "./AiUsageSummary";
-import { localDay } from "./aiUsage";
+import { localDay } from "./calendarTime";
 import { readAiPrices, saveAiCatalogPrices } from "./aiSettings";
 import { mailClient } from "./data/client";
 import type { AiUsageDay } from "./domain";

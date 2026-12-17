@@ -53,7 +53,7 @@ function enclosingButton(text: string, index: number): string | null {
 describe("AI buttons", () => {
   it("lists every client method that reaches the AI provider", () => {
     // Any method taking a provider sends something to it.
-    const methods = [...source("data/client.ts").matchAll(/^\s+(\w+)\([^)]*provider: AiProvider/gm)].map((match) => match[1]);
+    const methods = [...source("data/clientTypes.ts").matchAll(/^\s+(\w+)\([^)]*provider: AiProvider/gm)].map((match) => match[1]);
     expect(new Set(methods)).toEqual(new Set(AI_CLIENT_METHODS));
   });
 

@@ -490,11 +490,6 @@ export function insertAdhocFollowThroughInNote(
   return { body: `${body}${chunk}`, start: at, end: at + chunk.length };
 }
 
-/** A local date as `YYYY-MM-DD`. */
-export function localDay(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
 /** Local state below belongs to this device only: none of it syncs or goes
  * into a settings export, and the note content stays the record. */
 function readList<T>(key: string, valid: (value: unknown) => value is T): T[] {

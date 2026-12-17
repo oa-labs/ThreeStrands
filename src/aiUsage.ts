@@ -11,12 +11,6 @@ export type AiUsageTotals = {
   unpricedRequests: number;
 };
 
-/** The local calendar day as `YYYY-MM-DD`, matching the stored usage days. */
-export function localDay(date: Date): string {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
 /**
  * Totals usage rows. A row whose every request reported a cost uses that
  * cost; otherwise an entered price for its provider and model estimates the

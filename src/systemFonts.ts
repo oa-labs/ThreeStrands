@@ -1,10 +1,7 @@
+import { isTauri } from "./runtime";
 import { invoke } from "@tauri-apps/api/core";
 
 let cachedFamilies: Promise<string[]> | null = null;
-
-function isTauri(): boolean {
-  return "__TAURI_INTERNALS__" in window;
-}
 
 export function listSystemFontFamilies(): Promise<string[]> {
   if (!isTauri()) return Promise.resolve([]);

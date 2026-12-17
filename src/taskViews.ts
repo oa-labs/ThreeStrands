@@ -1,4 +1,5 @@
 import { formatCompactDate } from "./dateFormatting";
+import { localDay } from "./calendarTime";
 import type { TaskStatus, ThreadTask } from "./domain";
 
 export const TASK_VIEWS = ["All", "Added by Me", "Overdue", "Today", "Upcoming", "Anytime", "Waiting", "Completed"] as const;
@@ -78,24 +79,17 @@ export function compareTasksForBoard(a: ThreadTask, b: ThreadTask): number {
   return compareTasksForDisplay(a, b);
 }
 
-function localDateKey(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 export function dueView(task: ThreadTask, now: Date): "Overdue" | "Today" | "Upcoming" | null {
   if (!task.dueValue || task.dueKind === "none") return null;
   if (task.dueKind === "date") {
-    const today = localDateKey(now);
+    const today = localDay(now);
     if (task.dueValue < today) return "Overdue";
     return task.dueValue === today ? "Today" : "Upcoming";
   }
   const due = new Date(task.dueValue);
   if (Number.isNaN(due.getTime())) return null;
   if (due.getTime() < now.getTime()) return "Overdue";
-  return localDateKey(due) === localDateKey(now) ? "Today" : "Upcoming";
+  return localDay(due) === localDay(now) ? "Today" : "Upcoming";
 }
 
 export function taskViewForAll(task: ThreadTask, now: Date): OpenTaskView | "Completed" {
