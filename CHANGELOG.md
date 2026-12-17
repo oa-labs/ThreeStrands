@@ -4,6 +4,102 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.216.0 — 2026-12-16
+
+### New
+- Start ThreeStrands with just Google Calendar: the welcome screen offers
+  **Google Calendar** alongside the mail providers, and a calendar-only setup
+  opens in **Today**. Add mail later from **Settings → Mail Accounts**.
+- Without a mail account, you can still add tasks and goals; they belong to
+  your calendar account.
+- Give a contact group its own color and icon, either when you create it or
+  with **Edit…** in the group. They show on the group in **Contacts** and in
+  recipient suggestions, and sync to your other devices.
+- When you edit or delete a repeating event you organize, choose **This
+  Event** or **All Events**. Changing all events updates every occurrence;
+  occurrences you changed one at a time keep those changes.
+- Set a **Break Between Meetings** and a **Daily Meeting Limit** under **Settings → Availability**. Find Times keeps the break free around other meetings and skips days that already have that many meetings.
+- When Draft Assist reads a conversation, Find Times now keeps to the specific dates it asked about and avoids times anyone said don't work. Both show in the card, with **Show All Days** and **Include These Times** to set them aside.
+- When you review a meeting, choose **Waiting On** for something another
+  attendee promised. It becomes a waiting task with a follow-up date, and the
+  **Planning Inbox** shows it only once that date arrives.
+- The **Planning Inbox** has a **From Meetings** tab for tasks suggested by
+  meeting recaps, so they no longer crowd **All** and **Tasks**.
+- Copy a whole note with the new **Copy** button in its title row or **Copy Note** in the command palette.
+  Apps that accept formatting get the formatted note, and plain-text apps get its Markdown.
+
+### Improved
+- **Contacts** now include the people you meet with, taken from your calendar,
+  and suggests them when you add recipients.
+- Settings exports now carry your calendar accounts and chosen calendars.
+  After an import, reconnect them in **Settings → Calendar Accounts**.
+- Connected assistants can see and update tasks that belong to a calendar
+  account, and **Settings → Connected Assistants** lists those accounts.
+- **New Event** and **Edit Event** keep their title, **Cancel**, and the save
+  button in view while you scroll through the fields.
+- **New Event** and **Edit Event** list every guest by name, with you and the
+  organizer first, and show who is going, not going, or yet to answer. Remove
+  a guest from their row. **Edit Event** says guests are notified only when
+  there are guests.
+- **New Event** and **Edit Event** open wider, with the event's details on the
+  left and its guests in a narrower column on the right, and use the same
+  Title Case labels as the rest of the app. Each field leads with an icon under
+  a larger title. On a narrow window the guests follow the details.
+- In **Edit Event**, the time comes first: **All Day**, the length, the time
+  zone, and **Find a Time** share one line under the start and end, with how
+  the event repeats below them. Choose another time zone by its name. For a
+  repeating event, **This Event** and **All Events** sit beside
+  **Save Changes**.
+- **Edit Event** shows the length of a meeting under its times as hours and
+  minutes, such as "1 hr 30 min".
+- Time zones are named by place, such as "Reykjavik (GMT+0)" or
+  "Coordinated Universal Time (UTC)", instead of a bare offset like
+  "GMT+00:00". The note about converting times appears once you change the
+  zone.
+- **Edit Event** shows how a repeating event repeats, such as "Repeats monthly
+  on the third Monday", under its times.
+- **Edit Event** shows the meeting's video call link with **Join Video Call**
+  and a button to copy the link.
+- Answer **Going?** with **Yes**, **No**, or **Maybe** from **Edit Event**.
+  Your answer is sent right away.
+- **New Event** and **Edit Event** show dates as "Dec 22, 2026" and accept
+  dates typed the way you write them, such as "Dec 23" or "12/23/2026".
+- Guest lists keep "Going" quiet and make **Not going**, **Maybe**, and
+  **Awaiting** stand out, and say "All going" when everyone has accepted.
+- **Specific Times** in Find Times no longer offers overlapping times on the same day, and includes afternoon times as well as morning ones.
+- An event's **Location** suggests the Locations on your guests' contacts,
+  and your own, ahead of places from your calendar, each with the person's
+  name before the address. Click the empty field, press <kbd>↓</kbd>, or type
+  a space to see them all, or type part of a guest's name or address.
+- A contact's **Location** suggests places from your calendar events as you
+  type, the same way an event's **Location** does.
+- **Flexible Windows** in Find Times now leads each day with its longest open stretch, so a free afternoon is offered before a short gap between meetings.
+- Tables pasted into a message now become formatted tables, with bold text and
+  column alignment kept. This works for Markdown tables, tables copied from a
+  web page or chat, and tab-separated rows from a spreadsheet.
+- Meeting recaps are better at telling your actions from other attendees'.
+  Work you hand to someone else, or a "you" aimed at someone else in a group
+  call, no longer shows up as yours, and **Others' Actions** names the person
+  when the recording does.
+- **Settings → Notes → Publishing** organizes the destination, published notes,
+  and shared file links into separate cards with clearer expiry labels, inline
+  **Copied** confirmation, distinct destructive actions, and a collapsible
+  **Past links** section for expired or stopped files.
+- The conversation list now names the person who started a conversation
+  first and shows you as "me". When several people wrote, it uses first
+  names, so a sender written as "Paskey, Ryan" no longer looks like two people.
+
+### Fixed
+- When an email has several attachments, the save and share link icons stay centered in their
+  buttons.
+- Meeting recaps no longer treat your calendar address as another attendee
+  when you have no mail account.
+- Find Times no longer offers days after the dates a conversation asked for, and longer searches no longer hide a day's second time.
+- **Location** suggestions no longer disappear while you are partway through
+  a word, such as after typing "140 K" for "140 Kriess Rd". The list narrows as
+  you type instead.
+- Pressing <kbd>Return</kbd> in the **Unsubscribe** dialog now unsubscribes instead of closing the dialog.
+
 ## 0.215.0 — 2026-12-14
 
 ### New
