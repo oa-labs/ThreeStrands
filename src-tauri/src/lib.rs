@@ -13,6 +13,8 @@ mod availability;
 mod backoff;
 mod calendar;
 mod calendar_files;
+#[cfg(desktop)]
+mod cli_help;
 mod clock;
 #[cfg(desktop)]
 mod commands;
@@ -1112,6 +1114,14 @@ pub fn run_pdf_worker_if_requested() {
 /// as one. `main` calls this before anything else.
 pub fn run_transcription_worker_if_requested() {
     recording::transcribe::worker::run_worker_if_requested();
+}
+
+/// Prints the command-line help or version and exits when the process was
+/// started with `--help`/`-h` or `--version`/`-V`. `main` calls this before
+/// Tauri. A no-op without the desktop build, which has no command line.
+pub fn print_cli_help_if_requested() {
+    #[cfg(desktop)]
+    cli_help::print_and_exit_if_requested();
 }
 
 /// Becomes the MCP helper and exits when the process was started as
