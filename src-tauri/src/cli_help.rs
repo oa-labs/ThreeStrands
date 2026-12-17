@@ -4,9 +4,10 @@
 //!
 //! Keep the text in step with what the binary parses: `profiles.rs`
 //! (`--profile`, `--profile-dir` and their environment variables),
-//! `mcp/bridge.rs` (`mcp [--launch]`), and `launch_args.rs` (links and
-//! `.ics` files on Windows and Linux). The tests below fail when one of
-//! those options goes missing from the text.
+//! `profiles_cli.rs` (`profiles [--json]`), `mcp/bridge.rs`
+//! (`mcp [--launch]`), and `launch_args.rs` (links and `.ics` files on
+//! Windows and Linux). The tests below fail when one of those options
+//! goes missing from the text.
 
 use std::io::Write;
 
@@ -42,6 +43,7 @@ fn help_text() -> String {
         "
 Usage:
   threestrands [--profile <NAME> | --profile-dir <DIR>]
+  threestrands profiles [--json]
   threestrands mcp [--launch] [--profile <NAME> | --profile-dir <DIR>]
   threestrands --help | --version
 ",
@@ -83,6 +85,10 @@ Commands:
             over standard input and output. Turn on Settings > Connected
             Assistants in the app first. The profile options pick which
             profile's app to connect to; mcp doesn't create profiles.
+  profiles  List each profile with its mail and calendar accounts and
+            when it was last used. Add --json for machine-readable
+            output. This checks which profiles are open without
+            opening any of them.
   --launch  With mcp: start ThreeStrands first if it isn't running.
 ",
     );
@@ -202,6 +208,8 @@ mod tests {
             "--profile-dir <DIR>",
             "THREESTRANDS_PROFILE ",
             "THREESTRANDS_PROFILE_DIR",
+            "threestrands profiles [--json]",
+            "--json",
             "mcp",
             "--launch",
             "--help",
