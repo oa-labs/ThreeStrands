@@ -31,7 +31,7 @@ While recording, a red dot at the bottom of the sidebar opens the recording cont
 
 A recording stops on its own, keeping the audio recorded so far, when it reaches **4 hours**, when free disk space drops below **2 GB**, when your Mac goes to sleep, or when both the microphone and system audio stop working. Closing the window doesn't stop it; ThreeStrands keeps running in the menu bar. Quitting asks **Stop Recording and Quit?** first.
 
-If ThreeStrands quits or crashes mid-recording, that recording is marked interrupted at the next launch. When you record the same meeting occurrence again, ThreeStrands offers to **Continue Recording** into the same recording, so the whole meeting ends up as one recording and one transcript. Choosing **Start New Recording** instead keeps the interrupted recording and the new one separate. A continuable recording also offers **Continue Recording** in its meeting's **Recording** section.
+If ThreeStrands closes unexpectedly while recording, such as after a crash or a forced restart, the recording is marked **Interrupted** at the next launch. When you record that meeting again, ThreeStrands offers to **Continue Recording** into the same recording, so the whole meeting ends up as one recording and one transcript. Choosing **Start New Recording** instead keeps the interrupted recording and the new one separate. A continuable recording also offers **Continue Recording** in its meeting's **Recording** section.
 
 ## The Menu Bar {#menu-bar}
 
