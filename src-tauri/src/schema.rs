@@ -103,6 +103,7 @@ const MIGRATIONS: &[Migration] = &[
     (154, to_v154),
     (155, to_v155),
     (156, to_v156),
+    (157, to_v157),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -1690,6 +1691,31 @@ fn to_v156(tx: &rusqlite::Transaction) -> Result<(), String> {
             )
             .map_err(error)?;
         }
+    }
+    Ok(())
+}
+
+/// When an interrupted recording ended unexpectedly: set for recordings
+/// that ended by a crash or forced quit (state `interrupted`, and later
+/// states a launched transcription moved it through), NULL for a normal
+/// stop. It is what makes a recording continuable.
+fn to_v157(tx: &rusqlite::Transaction) -> Result<(), String> {
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('meeting_recordings') \
+             WHERE name='interrupted_at')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !exists {
+        tx.execute_batch(
+            "ALTER TABLE meeting_recordings ADD COLUMN interrupted_at TEXT;
+             UPDATE meeting_recordings
+             SET interrupted_at = COALESCE(ended_at, started_at)
+             WHERE state = 'interrupted';",
+        )
+        .map_err(error)?;
     }
     Ok(())
 }
@@ -4298,6 +4324,42 @@ mod tests {
             )
             .unwrap();
         assert_eq!(text, "Hi");
+        super::migrate(&mut connection).unwrap();
+    }
+
+    #[test]
+    fn v157_adds_interrupted_at_and_backfills_interrupted_recordings() {
+        let mut connection = migrated();
+        connection
+            .execute_batch(
+                "ALTER TABLE meeting_recordings DROP COLUMN interrupted_at;
+                 INSERT INTO meeting_recordings(id,title,started_at,ended_at,state,audio_dir)
+                 VALUES('ended','Sync','2026-11-27T09:00:00Z','2026-11-27T09:30:00Z','interrupted','/a/ended');
+                 INSERT INTO meeting_recordings(id,title,started_at,state,audio_dir)
+                 VALUES('open','Sync','2026-11-27T10:00:00Z','interrupted','/a/open');
+                 INSERT INTO meeting_recordings(id,title,started_at,ended_at,state,audio_dir)
+                 VALUES('stopped','Sync','2026-11-27T11:00:00Z','2026-11-27T11:30:00Z','recorded','/a/stopped');
+                 PRAGMA user_version=156;",
+            )
+            .unwrap();
+        super::migrate(&mut connection).unwrap();
+        let at = |id: &str| -> Option<String> {
+            connection
+                .query_row(
+                    "SELECT interrupted_at FROM meeting_recordings WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(at("ended").as_deref(), Some("2026-11-27T09:30:00Z"));
+        assert_eq!(at("open").as_deref(), Some("2026-11-27T10:00:00Z"));
+        assert_eq!(at("stopped"), None);
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, super::LATEST_VERSION);
+        // Running it again changes nothing.
         super::migrate(&mut connection).unwrap();
     }
 

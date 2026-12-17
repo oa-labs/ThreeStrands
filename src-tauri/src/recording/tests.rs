@@ -817,3 +817,298 @@ fn system_track_silence_tracks_independently_of_mic_noise_and_requires_nonzero_a
     assert!(!h.service.status().still_recording_nudge);
     assert_eq!(h.service.system_track_silent_for(), Duration::ZERO);
 }
+
+fn event_ref() -> NoteReference {
+    NoteReference {
+        version: 1,
+        kind: "event".into(),
+        id: "evt-1".into(),
+        account: Some("you@example.com".into()),
+        calendar: Some("primary".into()),
+        note: None,
+        contact: None,
+        series: None,
+    }
+}
+
+/// An interrupted recording in `temp` with 10 s of mic audio starting at
+/// 0 (the crash left its run open), the mic track carrying a first-frame
+/// offset and a stale error from the earlier part.
+fn continuable_recording(
+    h: &Harness,
+    temp: &super::test_support::TempDir,
+    id: &str,
+    started_at: &str,
+    ended_at: &str,
+    duration_ms: i64,
+    write_audio: bool,
+) -> crate::db::recordings::MeetingRecording {
+    let dir = temp.path().join(id);
+    if write_audio {
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut writer = super::segments::SegmentWriter::open(&dir, Track::Mic).unwrap();
+        writer.write(&vec![1; 160_000], 0).unwrap();
+        writer.flush().unwrap();
+        std::mem::forget(writer); // the crash: no gap was written
+        super::segments::repair_dir(&dir).unwrap();
+    }
+    let reference = event_ref();
+    h.database
+        .create_recording(&crate::db::recordings::NewRecording {
+            id,
+            event_ref: Some(&reference),
+            title: "Weekly Sync",
+            attendees: &[],
+            started_at,
+            audio_dir: &dir.to_string_lossy(),
+            tracks: &[
+                (Track::Mic, TrackState::Active),
+                (Track::System, TrackState::Active),
+            ],
+        })
+        .unwrap();
+    h.database
+        .finish_recording(
+            id,
+            ended_at,
+            duration_ms,
+            RecordingState::Interrupted,
+            Some("The app quit."),
+        )
+        .unwrap();
+    h.database
+        .update_recording_track(
+            id,
+            Track::Mic,
+            &crate::db::recordings::TrackPatch {
+                first_frame_offset_ms: Some(100),
+                error: Some("The old failure.".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    h.database.recording(id).unwrap().unwrap()
+}
+
+fn stored_interrupted_at(h: &Harness, id: &str) -> Option<String> {
+    h.database
+        .test_connection()
+        .unwrap()
+        .query_row(
+            "SELECT interrupted_at FROM meeting_recordings WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn continuing_appends_to_the_same_recording_with_the_old_length_and_a_shifted_clock() {
+    use super::capture::pipeline::{Stamp, TrackPipeline};
+    use super::segments::{GapReason, ManifestEntry};
+
+    let mut h = Harness::new();
+    let temp = super::test_support::TempDir::new();
+    h.backend.set_host_time_ns(5_000_000_000);
+    let now = h.clock.now();
+    let started = now - Duration::from_secs(600);
+    let recording = continuable_recording(
+        &h,
+        &temp,
+        "r1",
+        &rfc3339(started),
+        &rfc3339(started + Duration::from_secs(10)),
+        10_000,
+        true,
+    );
+    let dir = temp.path().join("r1");
+
+    let status = h.service.continue_recording(&recording, None).unwrap();
+    assert_eq!(status.recording_id.as_deref(), Some("r1"));
+    assert_eq!(status.state, RecordingPhase::Recording);
+    assert_eq!(
+        status.elapsed_ms, 10_000,
+        "the timer continues from the old length"
+    );
+    let target = h.backend.target(Track::Mic).unwrap();
+    assert_eq!(target.audio_dir, dir);
+    assert_eq!(
+        target.clock_offset_ms, 600_000,
+        "placed at its true wall-clock place"
+    );
+    let row = h.stored("r1");
+    assert_eq!(row.state, RecordingState::Recording);
+    assert_eq!(row.duration_ms, 10_000);
+    assert_eq!(stored_interrupted_at(&h, "r1"), None);
+    let mic = stored_track(&row, Track::Mic);
+    assert_eq!(mic.state, TrackState::Active);
+    assert_eq!(mic.error, None, "the stale error is cleared");
+
+    // One second through a real pipeline, as the macOS backend drives it.
+    let mut pipeline = TrackPipeline::new(
+        Track::Mic,
+        &target,
+        48_000,
+        2,
+        h.backend.sink(Track::Mic).unwrap(),
+    )
+    .unwrap();
+    let block = vec![0.25f32; 480 * 2];
+    for i in 0..100u64 {
+        pipeline
+            .push(
+                Stamp {
+                    host_ns: 5_000_000_000 + 250_000_000 + i * 10_000_000,
+                    frames: 480,
+                },
+                &block,
+            )
+            .unwrap();
+    }
+    pipeline.finish().unwrap();
+    h.backend
+        .emit_first_frame(Track::System, 5_000_000_000 + 500_000_000);
+    h.service.tick();
+
+    assert!(dir.join("mic-0002.wav").exists(), "numbering continues");
+    assert_eq!(
+        super::segments::read_manifest(&dir, Track::Mic),
+        vec![
+            ManifestEntry::Segment {
+                segment: 1,
+                file: "mic-0001.wav".into(),
+                start_ms: 0,
+                audio_ms: None,
+            },
+            ManifestEntry::Gap {
+                gap: GapReason::Stop,
+                after_segment: 1,
+                at_ms: 10_000,
+            },
+            ManifestEntry::Segment {
+                segment: 2,
+                file: "mic-0002.wav".into(),
+                start_ms: 600_250,
+                audio_ms: None,
+            },
+            ManifestEntry::Gap {
+                gap: GapReason::Stop,
+                after_segment: 2,
+                at_ms: 601_250,
+            },
+        ],
+        "the crash gap closes the first run; new audio sits at the offset"
+    );
+    let row = h.stored("r1");
+    assert_eq!(
+        stored_track(&row, Track::Mic).first_frame_offset_ms,
+        Some(100),
+        "a track that had a first frame keeps it"
+    );
+    assert_eq!(
+        stored_track(&row, Track::System).first_frame_offset_ms,
+        Some(600_500),
+        "a track that had none gets one at the offset"
+    );
+
+    h.advance_secs(5);
+    assert_eq!(h.service.status().elapsed_ms, 15_000);
+    h.service.pause().unwrap();
+    h.advance_secs(300);
+    assert_eq!(
+        h.service.status().elapsed_ms,
+        15_000,
+        "the new pause is not counted"
+    );
+    h.service.resume().unwrap();
+    h.advance_secs(5);
+    h.service.stop().unwrap();
+    let row = h.stored("r1");
+    assert_eq!(row.state, RecordingState::Recorded);
+    assert_eq!(row.duration_ms, 20_000, "the whole recording's length");
+    assert_eq!(stored_interrupted_at(&h, "r1"), None);
+}
+
+#[test]
+fn continuing_when_no_track_starts_leaves_the_recording_unchanged() {
+    let mut h = Harness::new();
+    let temp = super::test_support::TempDir::new();
+    let now = h.clock.now();
+    let started = now - Duration::from_secs(600);
+    let recording = continuable_recording(
+        &h,
+        &temp,
+        "r1",
+        &rfc3339(started),
+        &rfc3339(started + Duration::from_secs(10)),
+        10_000,
+        true,
+    );
+    h.backend.fail_starts(Track::Mic, "no mic");
+    h.backend.fail_starts(Track::System, "no tap");
+    assert_eq!(
+        h.service.continue_recording(&recording, None).unwrap_err(),
+        "no mic"
+    );
+    assert_eq!(h.service.status().state, RecordingPhase::Idle);
+    let row = h.stored("r1");
+    assert_eq!(row.state, RecordingState::Interrupted, "still continuable");
+    assert_eq!(row.duration_ms, 10_000);
+    assert_eq!(
+        stored_track(&row, Track::Mic).state,
+        TrackState::Active,
+        "track rows are untouched"
+    );
+    assert_eq!(
+        stored_interrupted_at(&h, "r1").as_deref(),
+        Some(rfc3339(started + Duration::from_secs(10)).as_str())
+    );
+    assert!(h
+        .database
+        .continuable_recording(&event_ref())
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn continuing_a_recording_whose_audio_folder_is_missing_is_refused() {
+    let mut h = Harness::new();
+    let temp = super::test_support::TempDir::new();
+    let now = h.clock.now();
+    let started = now - Duration::from_secs(600);
+    let recording = continuable_recording(
+        &h,
+        &temp,
+        "r1",
+        &rfc3339(started),
+        &rfc3339(started + Duration::from_secs(10)),
+        10_000,
+        false,
+    );
+    let error = h.service.continue_recording(&recording, None).unwrap_err();
+    assert!(error.contains("audio folder is missing"), "{error}");
+    assert_eq!(h.stored("r1").state, RecordingState::Interrupted);
+}
+
+#[test]
+fn continuing_while_another_recording_is_active_is_refused() {
+    let mut h = Harness::new();
+    let temp = super::test_support::TempDir::new();
+    let now = h.clock.now();
+    let started = now - Duration::from_secs(600);
+    let recording = continuable_recording(
+        &h,
+        &temp,
+        "r1",
+        &rfc3339(started),
+        &rfc3339(started + Duration::from_secs(10)),
+        10_000,
+        true,
+    );
+    h.started();
+    assert_eq!(
+        h.service.continue_recording(&recording, None).unwrap_err(),
+        "A recording is already in progress."
+    );
+    assert_eq!(h.stored("r1").state, RecordingState::Interrupted);
+}

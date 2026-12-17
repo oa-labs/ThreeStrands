@@ -441,6 +441,31 @@ mod tests {
     }
 
     #[test]
+    fn a_continued_recording_plans_two_runs() {
+        let dir = TempDir::new();
+        // The interrupted first part: the crash wrote no gap.
+        let mut mic = SegmentWriter::open(dir.path(), Track::Mic).unwrap();
+        mic.write(&seconds(70), 0).unwrap();
+        mic.flush().unwrap();
+        std::mem::forget(mic);
+        segments::repair_dir(dir.path()).unwrap();
+        // Continuing closes that run, then appends after the pause.
+        segments::close_open_run(dir.path(), Track::Mic).unwrap();
+        let mut mic = SegmentWriter::open(dir.path(), Track::Mic).unwrap();
+        mic.write(&seconds(10), 120_000).unwrap();
+        drop(mic);
+        assert_eq!(
+            summary(&plan(dir.path(), true)),
+            vec![
+                (Track::Mic, 1, 0, 60_000, false, false, true),
+                (Track::Mic, 2, 60_000, 10_000, true, true, true),
+                (Track::Mic, 3, 120_000, 10_000, false, true, true),
+            ],
+            "the crash gap ends the first run where the continuation begins"
+        );
+    }
+
+    #[test]
     fn a_recording_without_audio_plans_nothing() {
         let dir = TempDir::new();
         assert!(plan(dir.path(), true).is_empty());
