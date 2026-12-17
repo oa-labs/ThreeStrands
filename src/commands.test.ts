@@ -194,6 +194,18 @@ describe("command registry", () => {
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "T", shiftKey: true }), today.keys[0]!)).toBe(false);
   });
 
+  it("opens Go to Date with Shift+T only in the calendar pane", () => {
+    const goToDate = commands.find((command) => command.id === "calendar.goToDate")!;
+    expect(goToDate.title).toBe("Go to Date…");
+    expect(goToDate.keys).toEqual(["Shift+t"]);
+    expect(goToDate.group).toBe("Navigation");
+    expect(matchesShortcut(new KeyboardEvent("keydown", { key: "T", shiftKey: true }), goToDate.keys[0]!)).toBe(true);
+    expect(matchesShortcut(new KeyboardEvent("keydown", { key: "t" }), goToDate.keys[0]!)).toBe(false);
+    expect(goToDate.enabled({ ...noopContext(), focusedPane: "calendar" })).toBe(true);
+    expect(goToDate.enabled({ ...noopContext(), focusedPane: "mail" })).toBe(false);
+    expect(goToDate.enabled({ ...noopContext(), focusedPane: "calendar", composerActive: true })).toBe(false);
+  });
+
   it("toggles the side panel with a plain backslash in the views that have one", () => {
     const toggle = commands.find((command) => command.id === "sidePanel.toggle")!;
     expect(toggle.keys).toEqual(["\\"]);

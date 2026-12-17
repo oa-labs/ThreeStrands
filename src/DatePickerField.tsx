@@ -1,6 +1,6 @@
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { dateInputValue } from "./calendarTime";
+import { dateInputValue, startOfLocalDay } from "./calendarTime";
 import { MonthGrid, shiftMonth } from "./MonthGrid";
 import { ICON_SIZE } from "./iconSizes";
 import { useEscapeDismiss } from "./useEscapeDismiss";
@@ -120,6 +120,33 @@ export function parseEventDate(text: string, referenceYear: number): string | nu
     if (numbers.length < 1 || numbers.length > 2 || !/^\d{1,2}$/.test(numbers[0])) return null;
     const year = eventYear(numbers[1], referenceYear);
     return year === null ? null : eventDateCandidate(year, month + 1, Number(numbers[0]));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse a typed "go to" date to YYYY-MM-DD, or null, never throwing. Built on
+ * parseEventDate: a typed year is honoured as written; a missing year means
+ * this year unless that day is more than 60 days before `today`, then next
+ * year. A day that does not exist in the chosen year (Feb 29) tries the
+ * following year once. Parsing with two reference years tells typed years
+ * from filled-in ones: a typed year comes back the same either way.
+ */
+export function parseGoToDate(text: string, today: Date): string | null {
+  try {
+    if (typeof text !== "string") return null;
+    const year = today.getFullYear();
+    const thisYear = parseEventDate(text, year);
+    const nextYear = parseEventDate(text, year + 1);
+    if (thisYear && nextYear && thisYear === nextYear) return thisYear;
+    const candidate = thisYear ?? nextYear;
+    if (!candidate) return null;
+    const day = parseCalendarDate(candidate);
+    if (!day) return null;
+    const daysBefore = Math.round((startOfLocalDay(today).getTime() - startOfLocalDay(day).getTime()) / 86_400_000);
+    if (daysBefore <= 60) return candidate;
+    return parseEventDate(text, day.getFullYear() + 1);
   } catch {
     return null;
   }

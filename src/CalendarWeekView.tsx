@@ -10,7 +10,7 @@ import { ContextSectionHeader } from "./ContextSections";
 import { CalendarAgenda } from "./CalendarAgenda";
 import { BookedTask, CalendarTasks, useAccountTasks } from "./CalendarTasks";
 import { calendarRange, CALENDAR_RANGES, CALENDAR_RANGE_KEY, readCalendarRange, rangeForEvent, type CalendarRangeMode } from "./calendarRange";
-import { CalendarDays, ChevronLeft, ChevronRight, ClipboardList, Mail, Plus, Calendar1 } from "lucide-react";
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Mail, Plus, Calendar1 } from "lucide-react";
 import { meetingEventReference } from "./meetingNoteEntry";
 import { isPreparable, preparationKey, type MeetingPreparationHost } from "./meetingPrep";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
@@ -33,6 +33,7 @@ import { CalendarColorRow } from "./CalendarColorMenu";
 import { mailClient } from "./data/client";
 import type { CalendarAccount, CalendarOption, ScheduleEvent, ThreadTask } from "./domain";
 import { errorMessage } from "./errors";
+import { CalendarGoToDate } from "./CalendarGoToDate";
 import { MonthGrid, shiftMonth } from "./MonthGrid";
 import { parseCalendarDate } from "./DatePickerField";
 import { useDrawerDismiss } from "./useDrawerDismiss";
@@ -247,6 +248,9 @@ export function CalendarWeekView({
   const sourceThreadId = useEventSourceThread(selectedEvent?.sourceMessageId, mailAccountIds);
   const [mode, setMode] = useState<CalendarRangeMode>(() => session?.current?.initialEvent===initialEvent && session?.current ? session.current.mode : initialEvent ? rangeForEvent(initialEvent, readCalendarRange()) : readCalendarRange());
   const [navigationOpen, setNavigationOpen] = useState(session?.current?.navigationOpen ?? false);
+  const [goToDateOpen, setGoToDateOpen] = useState(false);
+  const goToDateTrigger = useRef<HTMLButtonElement>(null);
+  const goToDateId = useId();
   const navigationToggle = useRef<HTMLButtonElement>(null);
   const navigationDismiss = useDrawerDismiss(navigationOpen, setNavigationOpen, navigationToggle);
   const eventTrigger = useRef<HTMLButtonElement | null>(null);
@@ -338,6 +342,8 @@ export function CalendarWeekView({
     onAnchorChange(next);
   }, [anchor, onAnchorChange, range.step]);
 
+  const openGoToDate = useCallback(() => setGoToDateOpen(true), []);
+
   const goToToday = useCallback(() => {
     const target = startOfLocalDay(new Date());
     onAnchorChange(target);
@@ -357,7 +363,7 @@ export function CalendarWeekView({
     onCreateEventRequestHandled?.();
   }, [active, createEventRequested, newEventAtAnchor, onCreateEventRequestHandled]);
 
-  useWorkspaceCommands({ "calendar.new": newEventAtAnchor, "calendar.goToday": goToToday }, active);
+  useWorkspaceCommands({ "calendar.new": newEventAtAnchor, "calendar.goToday": goToToday, "calendar.goToDate": openGoToDate }, active);
 
   const finishSelection = (day: Date, dayIndex: number, column: HTMLElement, clientY: number, pointerId: number) => {
     const drag = dragRef.current;
@@ -442,7 +448,22 @@ export function CalendarWeekView({
     <section className={`calendar-week${taskDrag.draggingId ? " calendar-week-task-drag" : ""}`} aria-label="Calendar week" style={{ "--calendar-day-count": days.length } as CSSProperties}>
       <div className="calendar-week-main">
         <header className="calendar-week-header">
-          <div className="calendar-week-heading"><span className="eyebrow">Calendar <span className="eyebrow-account" title={selectedAccountEmails.join(", ") || undefined}>· {accountScope}</span></span><h1>{monthTitle(weekStart)}</h1><p className="calendar-visible-range">{weekStart.toLocaleDateString(undefined, { month: "short", day: "numeric" })}{days.length > 1 ? ` – ${days.at(-1)!.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : ""}</p></div>
+          <div className="calendar-week-heading">
+            <span className="eyebrow">Calendar <span className="eyebrow-account" title={selectedAccountEmails.join(", ") || undefined}>· {accountScope}</span></span>
+            <div className="calendar-go-to-date-anchor">
+              {/* The tooltip wraps the heading so its text stays out of the heading's name. */}
+              <HoverTooltip label="Go to date" shortcut="Shift+t" placement="bottom">
+                <h1>
+                  <button ref={goToDateTrigger} type="button" className="calendar-month-title" aria-haspopup="dialog" aria-expanded={goToDateOpen} aria-controls={goToDateOpen ? goToDateId : undefined} aria-keyshortcuts="Shift+T" onClick={() => setGoToDateOpen((open) => !open)}>
+                    {monthTitle(weekStart)}
+                    <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
+                  </button>
+                </h1>
+              </HoverTooltip>
+              {goToDateOpen ? <CalendarGoToDate id={goToDateId} anchor={anchor} weekStart={0} triggerRef={goToDateTrigger} onSelect={selectDate} onClose={() => setGoToDateOpen(false)} /> : null}
+            </div>
+            <p className="calendar-visible-range">{weekStart.toLocaleDateString(undefined, { month: "short", day: "numeric" })}{days.length > 1 ? ` – ${days.at(-1)!.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : ""}</p>
+          </div>
           <div className="calendar-week-controls">
             <div className="segmented" role="group" aria-label="Calendar Range">{CALENDAR_RANGES.map((item) => <button key={item.value} type="button" className="segment" aria-pressed={mode === item.value} onClick={() => { setMode(item.value); writeLocalStorage(CALENDAR_RANGE_KEY,item.value); }}>{item.label}</button>)}</div>
             <button ref={navigationToggle} type="button" className="btn" aria-expanded={navigationOpen} aria-label={showsHiddenCount ? `Calendars, ${visibility.shown} of ${visibility.total} accounts shown` : undefined} onClick={() => setNavigationOpen((value) => !value)}><CalendarDays size={ICON_SIZE.sm} />Calendars{showsHiddenCount ? <span className="calendar-shown-count" aria-hidden="true">{visibility.shown}/{visibility.total}</span> : null}</button>
