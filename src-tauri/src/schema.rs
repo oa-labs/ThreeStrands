@@ -1674,6 +1674,27 @@ fn to_v155(tx: &rusqlite::Transaction) -> Result<(), String> {
 /// A contact group's color and icon: palette and icon ids from
 /// `src/contactGroupStyles.json`, NULL for the default look (the accent
 /// tint and the people icon). Existing groups start unstyled.
+fn to_v156(tx: &rusqlite::Transaction) -> Result<(), String> {
+    for column in ["color", "icon"] {
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('contact_groups') \
+                 WHERE name=?1)",
+                [column],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if !exists {
+            tx.execute(
+                &format!("ALTER TABLE contact_groups ADD COLUMN {column} TEXT"),
+                [],
+            )
+            .map_err(error)?;
+        }
+    }
+    Ok(())
+}
+
 /// When an interrupted recording ended unexpectedly: set for recordings
 /// that ended by a crash or forced quit (state `interrupted`, and later
 /// states a launched transcription moved it through), NULL for a normal
@@ -1695,27 +1716,6 @@ fn to_v157(tx: &rusqlite::Transaction) -> Result<(), String> {
              WHERE state = 'interrupted';",
         )
         .map_err(error)?;
-    }
-    Ok(())
-}
-
-fn to_v156(tx: &rusqlite::Transaction) -> Result<(), String> {
-    for column in ["color", "icon"] {
-        let exists: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('contact_groups') \
-                 WHERE name=?1)",
-                [column],
-                |row| row.get(0),
-            )
-            .map_err(error)?;
-        if !exists {
-            tx.execute(
-                &format!("ALTER TABLE contact_groups ADD COLUMN {column} TEXT"),
-                [],
-            )
-            .map_err(error)?;
-        }
     }
     Ok(())
 }

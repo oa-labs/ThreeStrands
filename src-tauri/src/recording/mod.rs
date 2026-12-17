@@ -599,8 +599,9 @@ impl RecordingService {
                     // keeps it; only a track that had none gets one,
                     // placed at this run's clock offset.
                     if !active.kept_first_frames.contains(&track) {
-                        let offset_ms = active.clock_offset_ms
-                            + host_time_ns.saturating_sub(active.start_host_ns) / 1_000_000;
+                        let offset_ms = active.clock_offset_ms.saturating_add(
+                            host_time_ns.saturating_sub(active.start_host_ns) / 1_000_000,
+                        );
                         let id = active.id.clone();
                         self.patch_track(
                             &id,
@@ -938,7 +939,7 @@ impl RecordingService {
                 tracks.insert(track, TrackRun::unavailable(now));
                 continue;
             }
-            match self.backend.start(track, &target, self.events.clone()) {
+            match self.backend.start(track, target, self.events.clone()) {
                 Ok(session) => {
                     tracks.insert(track, TrackRun::active(session, now));
                 }

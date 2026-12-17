@@ -420,7 +420,7 @@ pub fn close_open_run(dir: &Path, track: Track) -> io::Result<()> {
     else {
         return Ok(());
     };
-    let at_ms = start_ms + segment_audio_ms(dir, &file, audio_ms).unwrap_or(0);
+    let at_ms = start_ms.saturating_add(segment_audio_ms(dir, &file, audio_ms).unwrap_or(0));
     let path = manifest_path(dir, track);
     // A torn last line has no newline; terminate it first so the gap
     // line parses on its own.
