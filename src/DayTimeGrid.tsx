@@ -1,3 +1,4 @@
+import { sameAccountEvent } from "./eventMatching";
 import { Fragment, useId, useMemo, type CSSProperties, type ReactNode, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type Ref, type UIEvent } from "react";
 import { formatClockTime } from "./agendaEvents";
 import {
@@ -48,7 +49,7 @@ export type DayGridEventDecoration = {
 export type DayGridPreview = { dayIndex: number; startMinutes: number; endMinutes: number; label?: string };
 
 export function sameEvent(left: ScheduleEvent | null, right: ScheduleEvent): boolean {
-  return left?.id === right.id && left.accountId === right.accountId && left.calendarId === right.calendarId;
+  return left !== null && sameAccountEvent(left, right) && left.calendarId === right.calendarId;
 }
 
 /** The slot start, in minutes after midnight, under `clientY` in a day column. */

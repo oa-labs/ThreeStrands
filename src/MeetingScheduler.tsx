@@ -5,7 +5,7 @@ import { useStableValue } from "./useStableValue";
 import { availabilityKey, readAvailability, rememberAvailabilityView, sameAvailability, storeAvailability, type AvailabilityView } from "./availabilityCache";
 import { IN_PERSON_MEETING_TYPES, type AvailabilityCandidate, type AvailabilityPreferences, type AvailabilityResult, type BusyInterval, type CoworkerCalendars, type OfferedTimeHold, type ProposedTimeCheck, type ReleaseOfferedHoldsRequest, type ScheduleEvent } from "./domain";
 import { announceOfferedHoldsChanged, heldChip, holdPeople, OFFERED_HOLDS_CHANGED, peopleFull, peopleShort } from "./offeredHolds";
-import { findCalendarMatch, findDayMatch, SAME_EVENT_START_TOLERANCE_MINUTES, type CalendarMatch, type EventIdentity } from "./eventMatching";
+import { findCalendarMatch, findDayMatch, sameAccountEvent, SAME_EVENT_START_TOLERANCE_MINUTES, type CalendarMatch, type EventIdentity } from "./eventMatching";
 import { mailClient } from "./data/client";
 import { breakWarning, cachedEventsInRange, eventsInRange, eventsOnDay } from "./SlotDayPreview";
 import { SlotDayToggle } from "./SlotDayToggle";
@@ -193,7 +193,7 @@ function formatHoldTime(hold: Pick<OfferedTimeHold, "start">, timeZone: string):
 function heldTimeBooking(hold: OfferedTimeHold, events: readonly ScheduleEvent[], matched: ScheduleEvent | null): string | null {
   if (hold.conflict) return hold.conflict.title;
   const event = events.find((candidate) => overlaps(candidate, hold) && candidate.responseStatus !== "declined"
-    && !(matched && sameEvent(candidate, matched)));
+    && !(matched && sameAccountEvent(candidate, matched)));
   return event?.title ?? null;
 }
 
@@ -213,7 +213,6 @@ function matchedTime(event: ScheduleEvent, timeZone: string): string {
 }
 
 /** Whether two schedule entries are the same event. */
-const sameEvent = (left: ScheduleEvent, right: ScheduleEvent) => left.accountId === right.accountId && left.id === right.id;
 
 /** Whether two searches cover the same times. */
 const sameQuery = (left: ScheduleQuery | null, right: ScheduleQuery | null) =>
@@ -228,7 +227,7 @@ const sameIdentity = (left: EventIdentity | undefined, right: EventIdentity | un
 
 /** Whether a caller told about one matched event needs telling about the other. */
 const sameMatchedEvent = (left: ScheduleEvent | null, right: ScheduleEvent | null) =>
-  left === right || (left !== null && right !== null && sameEvent(left, right) && (left.conferenceUrl ?? "") === (right.conferenceUrl ?? ""));
+  left === right || (left !== null && right !== null && sameAccountEvent(left, right) && (left.conferenceUrl ?? "") === (right.conferenceUrl ?? ""));
 
 /**
  * Checks a meeting against the user's calendar without involving AI: an
@@ -452,7 +451,7 @@ export function MeetingScheduler({
         const bufferedTarget = { start: new Date(Date.parse(target.start) - pad).toISOString(), end: new Date(Date.parse(target.end) + pad).toISOString() };
         const overlapping = check.status === "conflicting" ? (dayEvents ?? []).filter((event) => overlaps(event, bufferedTarget)) : [];
         const match = identity ? findCalendarMatch(identity, target, dayEvents ?? []) : null;
-        const conflictTitles = [...new Set(overlapping.filter((event) => !match || !sameEvent(event, match.event)).map((event) => event.title))];
+        const conflictTitles = [...new Set(overlapping.filter((event) => !match || !sameAccountEvent(event, match.event)).map((event) => event.title))];
         if (isCurrent()) setState({ phase: "specific", check, conflictTitles, match, dayEvents });
       } else {
         const request = {
