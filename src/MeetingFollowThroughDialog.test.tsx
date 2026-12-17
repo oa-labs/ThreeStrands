@@ -241,7 +241,10 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Summarize" }));
     await waitFor(() => expect(summarize).toHaveBeenCalledWith("rec-1", "openai", "gpt-4o", null, "default", false, null, null));
 
-    expect(await dialog.findByRole("textbox", { name: "Summary" })).toHaveValue("Confirmed Friday launch and assigned deck follow-up.");
+    // A drafted summary shows rendered, not as a text box.
+    expect(await dialog.findByRole("button", { name: "Edit Summary" })).toBeInTheDocument();
+    expect(await dialog.findByRole("textbox", { name: "Summary" })).toHaveTextContent("Confirmed Friday launch and assigned deck follow-up.");
+    expect(dialog.getByRole("textbox", { name: "Summary" }).tagName).not.toBe("TEXTAREA");
     expect(dialog.getByText(/1 suggestion was withheld/)).toBeInTheDocument();
     expect(dialog.getByText(/Suggested from the transcript/)).toBeInTheDocument();
     // Decisions, user's own tasks, and open questions are pre-selected; others' actions are opt-in.
@@ -303,6 +306,41 @@ describe("MeetingFollowThroughDialog", () => {
     const submitted = save.mock.calls.at(-1)![4];
     expect(submitted.items).toContainEqual({ kind: "task", text: "Send the deck", origin: "ai" });
     expect(submitted.items).toContainEqual({ kind: "decision", text: "Ship on Friday" });
+  });
+
+  it("shows the summary as the note will, and edits it as text with Edit Summary", async () => {
+    const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
+    const summary = "Aligned on launch.\n\n**Year-end**\n- Dec 31 is a *hard* cutoff";
+    saveFollowThroughRecovery({ reference, reviewId: "r-summary", operationId: "op-summary", destinationNoteId: DAILY.noteId, items: [], summary, updatedAt: 0 });
+    const { dialog, onSaved } = renderReview();
+
+    // Topic lines read as headings and bullets as a list; emphasis the save
+    // escapes shows escaped, exactly as the note will show it.
+    const view = await dialog.findByRole("textbox", { name: "Summary" });
+    expect(within(view).getByRole("heading", { name: "Year-end" })).toBeInTheDocument();
+    expect(within(view).getByRole("heading", { name: "Year-end" }).nextElementSibling).toHaveTextContent("Dec 31 is a \\*hard\\* cutoff");
+    expect(view).not.toHaveTextContent("**");
+
+    fireEvent.click(dialog.getByRole("button", { name: "Edit Summary" }));
+    const box = dialog.getByRole("textbox", { name: "Summary" });
+    expect(box).toHaveValue(summary);
+    expect(box).toHaveFocus();
+    fireEvent.change(box, { target: { value: `${summary}\n- Pete confirms the paperwork` } });
+    const done = dialog.getByRole("button", { name: "Done Editing Summary" });
+    fireEvent.click(done);
+    expect(await dialog.findByRole("textbox", { name: "Summary" })).toHaveTextContent("Pete confirms the paperwork");
+    expect(dialog.getByRole("button", { name: "Edit Summary" })).toBe(done);
+
+    // A summary the save would refuse stays editable, with the reason attached.
+    fireEvent.click(dialog.getByRole("button", { name: "Edit Summary" }));
+    fireEvent.change(dialog.getByRole("textbox", { name: "Summary" }), { target: { value: Array.from({ length: 401 }, () => "word").join(" ") } });
+    expect(dialog.getByRole("textbox", { name: "Summary" })).toHaveAccessibleDescription("Shorten the summary to 400 words or fewer.");
+    expect(dialog.queryByRole("button", { name: /Done Editing Summary|Edit Summary/ })).not.toBeInTheDocument();
+    fireEvent.change(dialog.getByRole("textbox", { name: "Summary" }), { target: { value: `${summary}\n- Pete confirms the paperwork` } });
+
+    fireEvent.click(dialog.getByRole("button", { name: "Save Follow-through" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(save.mock.calls.at(-1)![4]).toEqual(expect.objectContaining({ summary: `${summary}\n- Pete confirms the paperwork` }));
   });
 
   it("promotes another attendee's action to Waiting On with the assignee prefix, the review date plus three days, and the meeting event's account", async () => {
@@ -471,7 +509,7 @@ describe("MeetingFollowThroughDialog", () => {
     reviewCtx.mockResolvedValue(reviewContext({ recap: quickRecap, recording: recording({ hasRecap: true }) }));
     await finish();
 
-    await waitFor(() => expect(dialog.getByRole("textbox", { name: "Summary" })).toHaveValue("Agreed on the launch plan."));
+    await waitFor(() => expect(dialog.getByRole("textbox", { name: "Summary" })).toHaveTextContent("Agreed on the launch plan."));
     expect(dialog.getByRole("textbox", { name: "Item 1" })).toHaveValue("Launch in March");
     expect(dialog.getByRole("button", { name: "Re-summarize" })).toBeInTheDocument();
     expect(dialog.queryByRole("status")).not.toBeInTheDocument();
