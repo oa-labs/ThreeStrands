@@ -57,6 +57,12 @@ export default defineConfig({
       use: { browserName: "webkit" },
     },
     {
+      // Clicked buttons don't take focus in WebKit, which the Go to Date popover's dismissal must allow for.
+      name: "webkit-calendar-go-to-date",
+      testMatch: "calendar-go-to-date.spec.ts",
+      use: { browserName: "webkit" },
+    },
+    {
       name: "chromium",
       use: { browserName: "chromium" },
     },

@@ -243,6 +243,11 @@ export const commands: Command[] = [
   },
   { ...workspaceCommand("calendar.nextWeek", "Next Calendar Week", ["Tab", "="], "calendar"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "calendar" && workspaceCommandAvailable("calendar.nextWeek") },
   { ...workspaceCommand("calendar.previousWeek", "Previous Calendar Week", ["Shift+Tab", "-"], "calendar"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "calendar" && workspaceCommandAvailable("calendar.previousWeek") },
+  {
+    id: "calendar.goToDate", title: "Go to Date…", keywords: ["calendar", "jump", "date", "month"], keys: ["Shift+t"], group: "Navigation",
+    enabled: (c) => c.focusedPane === "calendar" && !c.composerActive,
+    run: () => complete(() => runWorkspaceCommand("calendar.goToDate")),
+  },
   { ...workspaceCommand("calendarSidebar.nextDay", "Next Day in Schedule", ["="], "mail"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "mail" && workspaceCommandAvailable("calendarSidebar.nextDay") },
   { ...workspaceCommand("calendarSidebar.previousDay", "Previous Day in Schedule", ["-"], "mail"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "mail" && workspaceCommandAvailable("calendarSidebar.previousDay") },
   workspaceCommand("contacts.new", "New Contact", ["Shift+n"], "contacts"),
