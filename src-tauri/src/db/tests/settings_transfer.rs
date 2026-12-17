@@ -227,7 +227,13 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
             .create_snippet("Original snippet", "Original body")
             .unwrap();
         database
-            .create_contact_group("Original group", &[], &["old@example.com".into()])
+            .create_contact_group(
+                "Original group",
+                &[],
+                &["old@example.com".into()],
+                None,
+                None,
+            )
             .unwrap();
         database
             .adopt_calendar_account("local-cal@example.com")
@@ -247,7 +253,13 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
             .create_snippet("Imported snippet", "Imported body")
             .unwrap();
         source
-            .create_contact_group("Imported group", &[], &["new-contact@example.com".into()])
+            .create_contact_group(
+                "Imported group",
+                &[],
+                &["new-contact@example.com".into()],
+                None,
+                None,
+            )
             .unwrap();
         let accounts: Vec<TransferAccount> = source
             .list_accounts()

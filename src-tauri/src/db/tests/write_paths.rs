@@ -259,7 +259,7 @@ fn local_saves_write_exactly_these_rows() {
     .unwrap();
     db.save_contact_profile(&contact).unwrap();
     let group = db
-        .create_contact_group("Friends", &["contact-1".to_string()], &[])
+        .create_contact_group("Friends", &["contact-1".to_string()], &[], None, None)
         .unwrap();
     db.add_contact_group_members(&group.group.id, &[], &["new@example.com".to_string()])
         .unwrap();
@@ -400,7 +400,7 @@ contact_id=contact-1 | email=ada@example.com | position=0
 contact_id=contact-1 | email=ada@work.example.com | position=1
 contact_id=contact:f0030501023327437b06e5c6f87df7871b8e704ae608d1d0b7b24fdd2a06c716 | email=new@example.com | position=0
 [contact_groups]
-id=<uuid> | name=Friends | created_at=<now> | updated_at=<now>
+id=<uuid> | name=Friends | created_at=<now> | updated_at=<now> | color=NULL | icon=NULL
 [contact_group_members]
 group_id=<uuid> | contact_id=contact-1
 group_id=<uuid> | contact_id=contact:f0030501023327437b06e5c6f87df7871b8e704ae608d1d0b7b24fdd2a06c716
@@ -420,7 +420,7 @@ id=contact-1 | display_name=Ada | role=Analyst | company=NULL | location=NULL | 
 [contact_addresses]
 contact_id=contact-1 | email=ada@example.com | position=0
 [contact_groups]
-id=group-1 | name=Friends | created_at=2020-01-02T03:04:05+00:00 | updated_at=<now>
+id=group-1 | name=Friends | created_at=2020-01-02T03:04:05+00:00 | updated_at=<now> | color=NULL | icon=NULL
 [contact_group_members]
 group_id=group-1 | contact_id=contact-1
 [sender_rules]

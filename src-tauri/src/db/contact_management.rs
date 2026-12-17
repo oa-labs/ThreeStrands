@@ -312,7 +312,7 @@ mod tests {
                 .unwrap();
         }
         let group = db
-            .create_contact_group("Friends", &["z-source".into()], &[])
+            .create_contact_group("Friends", &["z-source".into()], &[], None, None)
             .unwrap()
             .group;
         let value = db.contact_group_record(&group.id).unwrap().unwrap();
@@ -380,7 +380,7 @@ mod tests {
             db.save_contact_profile(request).unwrap();
         }
         let group = db
-            .create_contact_group("Group", &["b".into()], &[])
+            .create_contact_group("Group", &["b".into()], &[], None, None)
             .unwrap()
             .group;
         let before = db.load_replica_state().unwrap();

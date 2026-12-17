@@ -1946,6 +1946,7 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::contacts::list_contact_group_recipients,
         commands::contacts::create_contact_group,
         commands::contacts::rename_contact_group,
+        commands::contacts::update_contact_group,
         commands::contacts::add_contact_group_members,
         commands::contacts::remove_contact_group_members,
         commands::contacts::delete_contact_group,
