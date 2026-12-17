@@ -1,4 +1,5 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState } from "react";
+import { submitOnModEnter } from "./submitOnModEnter";
 import { Modal } from "./AppChrome";
 import type { SenderRule } from "./domain";
 import { isPersonalMailDomain } from "./contactContext";
@@ -26,7 +27,6 @@ export function MuteSenderDialog({ target, inboxThreadIds, onMute, onClose }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const confirm = useRef<HTMLButtonElement>(null);
-  const form = useRef<HTMLFormElement>(null);
   const count = inboxThreadIds.length;
   const submit = async () => {
     if (busy) return;
@@ -40,15 +40,9 @@ export function MuteSenderDialog({ target, inboxThreadIds, onMute, onClose }: {
       setBusy(false);
     }
   };
-  const submitShortcut = (event: KeyboardEvent<HTMLFormElement>) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-      event.preventDefault();
-      form.current?.requestSubmit();
-    }
-  };
   const who = matchKind === "domain" ? `anyone at ${domain}` : email;
   return <Modal title="Mute Sender" initialFocusRef={confirm} onClose={onClose}>
-    <form ref={form} className="modal-form" onKeyDown={submitShortcut} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    <form className="modal-form" onKeyDown={submitOnModEnter} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <p className="modal-form-hint">
         New mail from {who} will be marked read and archived as it arrives, in {target.accountId} and on your other devices.
         It stays in All Mail and search.

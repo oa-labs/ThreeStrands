@@ -6,6 +6,9 @@ import type { Plugin } from "vite";
 import { TRANSFERRED_DATA } from "../src/settingsTransferCatalog";
 import type { SearchEntry } from "./src/docsSearch";
 import { shortcutDisplaySteps, shortcutGroups } from "../src/shortcutCatalog";
+import { escapeHtml } from "../src/escapeHtml";
+
+export { escapeHtml };
 
 const siteRoot = path.dirname(fileURLToPath(import.meta.url));
 const docsRoot = path.join(siteRoot, "docs");
@@ -48,10 +51,6 @@ export function headingId(text: string): string {
     .replace(/&[a-z]+;/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
-}
-
-export function escapeHtml(text: string): string {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
 /** The app's shortcut catalog as one table per group, replacing `<ts-shortcuts></ts-shortcuts>`. */

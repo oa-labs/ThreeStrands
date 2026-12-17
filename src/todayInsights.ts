@@ -1,5 +1,5 @@
 import {  isDeclined } from "./agendaEvents";
-import { eventDate } from "./calendarTime";
+import { eventDate, rangesOverlap } from "./calendarTime";
 import type { AvailabilityPreferences, ScheduleEvent } from "./domain";
 import { schedulingDay, shiftSchedulingDay } from "./meetingAvailability";
 import { previewScheduleChoices } from "./scheduleTimes";
@@ -13,11 +13,6 @@ function isAttending(event: ScheduleEvent): boolean {
   return !event.allDay && !isDeclined(event) && event.eventType !== "workingLocation";
 }
 
-function overlaps(left: ScheduleEvent, right: ScheduleEvent): boolean {
-  return eventDate(left).getTime() < new Date(right.end).getTime()
-    && eventDate(right).getTime() < new Date(left.end).getTime();
-}
-
 /**
  * Each meeting that overlaps another, with the meetings it overlaps. All-day
  * and declined events never conflict. Events are expected one per meeting, as
@@ -28,7 +23,7 @@ export function agendaConflicts(events: readonly ScheduleEvent[]): Map<ScheduleE
   const conflicts = new Map<ScheduleEvent, ScheduleEvent[]>();
   attending.forEach((event, index) => {
     for (const other of attending.slice(index + 1)) {
-      if (!overlaps(event, other)) continue;
+      if (!rangesOverlap(event, other)) continue;
       conflicts.set(event, [...conflicts.get(event) ?? [], other]);
       conflicts.set(other, [...conflicts.get(other) ?? [], event]);
     }

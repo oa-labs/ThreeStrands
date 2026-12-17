@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "./AppChrome";
 import { mailClient } from "./data/client";
 import { dailyNoteName } from "./noteDates";
 import type { MeetingContext, MeetingRecording, ScheduleEvent } from "./domain";
 import { errorMessage } from "./errors";
-import { localDay } from "./meetingFollowThrough";
+import { localDay } from "./calendarTime";
+import { submitOnModEnter } from "./submitOnModEnter";
 import { MeetingFollowThroughDialog } from "./MeetingFollowThroughDialog";
 import { meetingEventReference } from "./meetingNoteEntry";
 import { noteReferenceHref } from "./noteEntities";
@@ -20,20 +21,13 @@ import type { Notice } from "./useNotice";
 export function RecordingConsentDialog({ onAccept, onCancel }: { onAccept(): Promise<void>; onCancel(): void }) {
   const [busy, setBusy] = useState(false);
   const start = useRef<HTMLButtonElement>(null);
-  const form = useRef<HTMLFormElement>(null);
   const submit = async () => {
     if (busy) return;
     setBusy(true);
     try { await onAccept(); } finally { setBusy(false); }
   };
-  const submitShortcut = (event: KeyboardEvent<HTMLFormElement>) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-      event.preventDefault();
-      form.current?.requestSubmit();
-    }
-  };
   return <Modal title="Recording Meetings" initialFocusRef={start} onClose={onCancel}>
-    <form ref={form} className="modal-form" onKeyDown={submitShortcut} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    <form className="modal-form" onKeyDown={submitOnModEnter} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <p className="modal-form-hint">
         Recording laws differ by place, and some require everyone's consent. Tell the people in the meeting that you are recording it before you start.
       </p>

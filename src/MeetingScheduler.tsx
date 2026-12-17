@@ -4,6 +4,7 @@ import { type ReactNode, type SetStateAction, useContext, useCallback, useEffect
 import { useStableValue } from "./useStableValue";
 import { availabilityKey, readAvailability, rememberAvailabilityView, sameAvailability, storeAvailability, type AvailabilityView } from "./availabilityCache";
 import { IN_PERSON_MEETING_TYPES, type AvailabilityCandidate, type AvailabilityPreferences, type AvailabilityResult, type BusyInterval, type CoworkerCalendars, type OfferedTimeHold, type ProposedTimeCheck, type ReleaseOfferedHoldsRequest, type ScheduleEvent } from "./domain";
+import { rangesOverlap } from "./calendarTime";
 import { announceOfferedHoldsChanged, heldChip, holdPeople, OFFERED_HOLDS_CHANGED, peopleFull, peopleShort } from "./offeredHolds";
 import { findCalendarMatch, findDayMatch, SAME_EVENT_START_TOLERANCE_MINUTES, type CalendarMatch, type EventIdentity } from "./eventMatching";
 import { mailClient } from "./data/client";
@@ -176,11 +177,6 @@ function useAdjustment<K extends keyof SchedulingAdjustments>(
   return [value, set] as const;
 }
 
-/** Whether a timed schedule event overlaps the slot. */
-function overlaps(event: ScheduleEvent, slot: ScheduleSlot): boolean {
-  return !event.allDay && Date.parse(event.start) < Date.parse(slot.end) && Date.parse(event.end) > Date.parse(slot.start);
-}
-
 /** When a held time starts, such as "Thu, Dec 3 · 1:00 PM". */
 function formatHoldTime(hold: Pick<OfferedTimeHold, "start">, timeZone: string): string {
   const start = new Date(hold.start);
@@ -192,7 +188,7 @@ function formatHoldTime(hold: Pick<OfferedTimeHold, "start">, timeZone: string):
 /** What now sits over a held time: the booking another conversation recorded, or a timed event on the loaded schedule. */
 function heldTimeBooking(hold: OfferedTimeHold, events: readonly ScheduleEvent[], matched: ScheduleEvent | null): string | null {
   if (hold.conflict) return hold.conflict.title;
-  const event = events.find((candidate) => overlaps(candidate, hold) && candidate.responseStatus !== "declined"
+  const event = events.find((candidate) => !candidate.allDay && rangesOverlap(candidate, hold) && candidate.responseStatus !== "declined"
     && !(matched && sameEvent(candidate, matched)));
   return event?.title ?? null;
 }
@@ -450,7 +446,7 @@ export function MeetingScheduler({
         // An in-person time also conflicts with a meeting inside the drive time buffer.
         const pad = inPerson ? preferences.driveTimeBufferMinutes * 60_000 : 0;
         const bufferedTarget = { start: new Date(Date.parse(target.start) - pad).toISOString(), end: new Date(Date.parse(target.end) + pad).toISOString() };
-        const overlapping = check.status === "conflicting" ? (dayEvents ?? []).filter((event) => overlaps(event, bufferedTarget)) : [];
+        const overlapping = check.status === "conflicting" ? (dayEvents ?? []).filter((event) => !event.allDay && rangesOverlap(event, bufferedTarget)) : [];
         const match = identity ? findCalendarMatch(identity, target, dayEvents ?? []) : null;
         const conflictTitles = [...new Set(overlapping.filter((event) => !match || !sameEvent(event, match.event)).map((event) => event.title))];
         if (isCurrent()) setState({ phase: "specific", check, conflictTitles, match, dayEvents });

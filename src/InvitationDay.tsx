@@ -3,7 +3,7 @@ import { useId, useMemo, useState } from "react";
 import { isDeclined, mergeCalendarCopies } from "./agendaEvents";
 import { HoverTooltip } from "./AppChrome";
 import { calendarEventRange } from "./calendarInvitations";
-import { addDays, eventDate, occursOnDay } from "./calendarTime";
+import { addDays, eventDate, occursOnDay, rangesOverlap } from "./calendarTime";
 import { ContextSection } from "./ContextSections";
 import { DayAgendaEvent, formatAgendaSpan } from "./DayAgendaEvent";
 import type { CalendarEventPreview, ScheduleEvent } from "./domain";
@@ -15,9 +15,6 @@ import { SlotDayPreview, type InvitationMatchDecision } from "./SlotDayPreview";
 
 const sameUid = (left: string | null | undefined, right: string | null | undefined) =>
   Boolean(left?.trim()) && left?.trim().toLocaleLowerCase() === right?.trim().toLocaleLowerCase();
-
-const overlaps = (event: ScheduleEvent, range: { start: Date; end: Date }) =>
-  !event.allDay && new Date(event.start) < range.end && new Date(event.end) > range.start;
 
 /**
  * What else is on the user's calendar the day an invitation is for, so they
@@ -67,7 +64,7 @@ export function InvitationDay({ invitation, day, timeZone, onShowDay, onOpenEven
   ]) : null;
   const decision = matchDecision?.key === matchKey ? matchDecision.decision : null;
   const conflicts = invited ? previewEvents.filter((event) =>
-    (event !== candidate || decision === "different") && overlaps(event, invited)).length : 0;
+    (event !== candidate || decision === "different") && !event.allDay && rangesOverlap(event, invited)).length : 0;
   // With a calendar missing, the day may hold more than it shows, so it is never called free.
   const summary = conflicts > 0 ? `Overlaps ${conflicts === 1 ? "1 event" : `${conflicts} events`}`
     : candidate && decision !== "different" ? (decision === "same" ? "Already on your calendar" : "Possible match")

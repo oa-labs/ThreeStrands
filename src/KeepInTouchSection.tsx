@@ -9,6 +9,7 @@ import {
   isSnoozeActive, lastTouchAt, parseIntervalDays, snoozeUntilDate, snoozeUntilDays,
 } from "./keepInTouch";
 import { ICON_SIZE } from "./iconSizes";
+import { submitOnModEnter } from "./submitOnModEnter";
 import { MoreActionsMenu } from "./MoreActionsMenu";
 
 /**
@@ -139,9 +140,7 @@ export function KeepInTouchSection({ profile, onChanged }: { profile: ContactPro
       </div>
     </> : <p className="contact-kit-hint">Choose how often you want to be in touch. Changes save right away, and email either way counts as contact.</p>}
     {customOpen ? <Modal title="Custom Frequency" onClose={() => { setCustomOpen(false); closeModalError(); }} dismissible={!busy} initialFocusRef={customDaysRef}>
-      <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void applyCustom(); }} onKeyDown={(event) => {
-        if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); event.currentTarget.requestSubmit(); }
-      }}>
+      <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void applyCustom(); }} onKeyDown={submitOnModEnter}>
         <label>Every N Days
           <input ref={customDaysRef} type="number" inputMode="numeric" min={1} max={MAX_KEEP_IN_TOUCH_DAYS} value={customDays} disabled={busy}
             onChange={(event) => setCustomDays(event.target.value)} />
@@ -154,9 +153,7 @@ export function KeepInTouchSection({ profile, onChanged }: { profile: ContactPro
       </form>
     </Modal> : null}
     {snoozeOpen ? <Modal title="Snooze Until Date" onClose={() => { setSnoozeOpen(false); closeModalError(); }} dismissible={!busy} initialFocusRef={snoozeDateRef}>
-      <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void snoozeToDate(); }} onKeyDown={(event) => {
-        if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); event.currentTarget.requestSubmit(); }
-      }}>
+      <form className="modal-form" onSubmit={(event) => { event.preventDefault(); void snoozeToDate(); }} onKeyDown={submitOnModEnter}>
         <label>Until Date<input ref={snoozeDateRef} type="date" min={dateInputValue(tomorrow)} value={snoozeDate} disabled={busy} onChange={(event) => setSnoozeDate(event.target.value)} /></label>
         {modalError}
         <div className="modal-form-actions">

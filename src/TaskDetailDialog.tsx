@@ -1,7 +1,7 @@
 import { DoneByEmail } from "./DoneByEmail";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Modal } from "./AppChrome";
-import { convertDueInputValue, isValidTimeZone, listSupportedTimeZones } from "./calendarTime";
+import { convertDueInputValue, dateTimeInputValue, isValidTimeZone, listSupportedTimeZones } from "./calendarTime";
 import { isEditableTarget } from "./commands";
 import type { Goal, TaskDueKind, TaskKind, TaskStatus, ThreadTask, UpdateTaskRequest } from "./domain";
 import { errorMessage } from "./errors";
@@ -24,13 +24,6 @@ export type TaskDetailDrafts = {
 
 function localTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
-}
-
-function dateTimeInputValue(value: string | null | undefined): string {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value.slice(0, 16);
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
 export function taskDetailDrafts(task: ThreadTask): TaskDetailDrafts {

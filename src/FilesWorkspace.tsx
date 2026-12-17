@@ -1,4 +1,5 @@
 import { formatDateTime, formatFullDate } from "./dateFormatting";
+import { localDayStart } from "./calendarTime";
 import { readLocalStorage, useLocalStorageState } from "./useLocalStorageState";
 import { useWorkspaceCommands } from "./workspaceCommands";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
@@ -54,8 +55,7 @@ function FileDateFilter({ label, value, onChange }: { label: string; value: stri
     {!value ? <span className="file-date-placeholder" aria-hidden="true">Any date</span> : null}
   </span></label>;
 }
-/** The instant a local calendar day (yyyy-mm-dd) starts, `days` days later. */
-const localDayStart = (day: string, days = 0) => { const [year, month, date] = day.split("-").map(Number); return new Date(year, month-1, date+days).toISOString(); };
+
 /** Rows to fetch: a refresh re-reads every loaded row, "Load more" appends one page. */
 type FileLoad = { offset: number; count: number; attempt: number };
 
