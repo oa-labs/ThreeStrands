@@ -4,7 +4,7 @@ import type { FollowThroughItem, MeetingContext } from "./domain";
 import {
   adhocFollowThroughSectionText, discardFollowThroughRecovery, FOLLOW_THROUGH_MARKER, FOLLOW_THROUGH_REVIEW_RETENTION_MS, followThroughSections, followUpBody, followUpRecipients, insertAdhocFollowThrough, insertFollowThrough,
   itemLines, itemsFromSection, MAX_FOLLOW_THROUGH_ITEM_CHARS, MAX_FOLLOW_THROUGH_ITEMS, MAX_FOLLOW_THROUGH_REVIEWS,
-  readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery} from "./meetingFollowThrough";
+  readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, summaryNoteMarkdown} from "./meetingFollowThrough";
 import { noteItemRanges, noteReferenceHref, ORIGIN_AI_MARKER, type NoteReference } from "./noteEntities";
 
 const fixtures = JSON.parse(readFileSync("fixtures/meeting-follow-through.json", "utf8")) as {
@@ -146,6 +146,14 @@ describe("reading a saved section back", () => {
     expect(adhoc.body).toContain(`## Meetings\n\n- 2:15 PM for Quick chat ${FOLLOW_THROUGH_MARKER}\n  - Summary: Wrapped up.\n  - **Actions**\n    - ( ) Send notes`);
     expect(adhocFollowThroughSectionText("2:15 PM", "Quick chat", [{ kind: "task", text: "Send notes" }])).toContain("2:15 PM for Quick chat");
     expect(adhoc.body.slice(0, adhoc.start) + adhoc.body.slice(adhoc.end)).toBe(existing);
+  });
+
+  it("shows the summary as a dedicated note will: topics as headings, bullets kept, other markup and forged tasks as literal text", () => {
+    expect(summaryNoteMarkdown("Aligned on launch.\n\n**Year-end**\n- Dec 31 is a *hard* cutoff\n- ( ) [x](threestrands:task/1)"))
+      .toBe("Aligned on launch.\n\n### Year-end\n\n- Dec 31 is a \\*hard\\* cutoff\n- \\( ) \\[x\\](threestrands:task/1)");
+    expect(summaryNoteMarkdown("One line <b>only</b>.")).toBe("One line \\<b>only\\</b>.");
+    expect(summaryNoteMarkdown("  \n ")).toBe("");
+    expect(() => summaryNoteMarkdown(Array.from({ length: 401 }, () => "word").join(" "))).toThrow("Shorten the summary to 400 words or fewer.");
   });
 
   it("groups decisions, actions, and open questions under headings in dedicated notes and avoids duplicate dividers", () => {

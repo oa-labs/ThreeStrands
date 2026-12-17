@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Copy, Plus, Sparkles, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Pencil, Plus, Sparkles, X } from "lucide-react";
 import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type TextareaHTMLAttributes } from "react";
 import { cancelAiRequest, usePendingAiRequests } from "./aiRequests";
 import { readAiRequestConfig } from "./aiSettings";
@@ -15,7 +15,7 @@ import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import {
   discardFollowThroughRecovery, followUpBody, followUpRecipients, localDay, MAX_FOLLOW_THROUGH_ITEMS,
-  readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, type FollowThroughRecovery, type ReviewEvidence, type ReviewItem,
+  readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, summaryNoteMarkdown, type FollowThroughRecovery, type ReviewEvidence, type ReviewItem,
 } from "./meetingFollowThrough";
 import { readMeetingSummaryInstructions } from "./meetingSummaryInstructions";
 import { meetingDate, meetingEventReference } from "./meetingNoteEntry";
@@ -23,6 +23,7 @@ import { meetingNoteTitle } from "./noteMeetings";
 import { useMeetingNoteDateFormat } from "./meetingNoteDateFormat";
 import { defaultMeetingEntry } from "./meetingPrep";
 import { addMeetingToDailyNote, saveAdhocFollowThrough, saveFollowThrough } from "./noteCapture";
+import { NoteEditor } from "./NoteEditor";
 import { notePlainText } from "./notePreview";
 import { announceRecordingSettingsChanged } from "./recordingEvents";
 import { formatElapsed } from "./recordingPolicy";
@@ -206,6 +207,12 @@ export function MeetingFollowThroughDialog({
   const firstRef = useRef<HTMLButtonElement>(null);
   const lastText = useRef<HTMLTextAreaElement>(null);
   const summaryId = useId();
+  const summaryProblemId = useId();
+  const summaryBox = useRef<HTMLTextAreaElement>(null);
+  // The summary shows rendered until the user edits it; typing into the empty
+  // box, or Edit Summary, switches to the plain text.
+  const [editingSummary, setEditingSummary] = useState(false);
+  const focusSummary = useRef(false);
   const placementId = useId();
   const groupsId = useId();
   const sourcePanelId = useId();
@@ -380,6 +387,7 @@ export function MeetingFollowThroughDialog({
 
   const applyRecap = (nextRecap: MeetingRecap) => {
     setRecap(nextRecap);
+    setEditingSummary(false);
     const split = splitRecapItems(nextRecap);
     edit((current) => ({
       ...current,
@@ -530,6 +538,22 @@ export function MeetingFollowThroughDialog({
   const filled = items.filter((item) => item.kind === "link" || item.text.trim());
   const summaryText = record.summary ?? "";
   const cleanSummary = summaryText.trim();
+  // The summary as the save will write it, so the rendered view can't show
+  // formatting the note won't keep; a summary the save would refuse stays in
+  // the text box with the reason.
+  const summaryView = useMemo((): { markdown: string; problem: null } | { markdown: null; problem: string } => {
+    try {
+      return { markdown: summaryNoteMarkdown(summaryText), problem: null };
+    } catch (reason) {
+      return { markdown: null, problem: errorMessage(reason) };
+    }
+  }, [summaryText]);
+  const showSummaryText = editingSummary || !cleanSummary || summaryView.problem !== null;
+  useEffect(() => {
+    if (!showSummaryText || !focusSummary.current) return;
+    focusSummary.current = false;
+    summaryBox.current?.focus();
+  }, [showSummaryText]);
   const meetingTitle = event?.title ?? ((record.adhocTitle ?? "").trim() || recording?.title || "Meeting");
   const timeLabel = recording ? new Date(recording.startedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "Meeting";
   const linkedIds = new Set(record.items.flatMap((item) => item.kind === "link" ? [item.task.note ? `note:${item.task.note}:${item.task.id}` : item.task.id] : []));
@@ -655,12 +679,23 @@ export function MeetingFollowThroughDialog({
           <div className="follow-through-summary-field">
             <div className="follow-through-summary-header">
               <label htmlFor={summaryId}>Summary</label>
-              {recording ? <div className="follow-through-recap-controls">
+              {recording || cleanSummary ? <div className="follow-through-recap-controls">
                 {reviewCtx?.hasUserNotes ? <label className="modal-form-check follow-through-include-notes">
                   <input type="checkbox" checked={includeMyNotes} disabled={saving || summarizing} onChange={(change) => setIncludeMyNotes(change.target.checked)} />
                   Include My Notes
                 </label> : null}
-                {!summarizing ? (
+                {/* One button for both states, so focus stays on it when the view switches. */}
+                {cleanSummary && summaryView.problem === null ? <button type="button" className="btn btn-sm" disabled={saving}
+                  aria-label={showSummaryText ? "Done Editing Summary" : "Edit Summary"}
+                  onClick={() => {
+                    if (showSummaryText) { setEditingSummary(false); return; }
+                    focusSummary.current = true;
+                    setEditingSummary(true);
+                  }}>
+                  {showSummaryText ? <Check size={ICON_SIZE.sm} aria-hidden="true" /> : <Pencil size={ICON_SIZE.sm} aria-hidden="true" />}
+                  {showSummaryText ? "Done" : "Edit"}
+                </button> : null}
+                {!recording ? null : !summarizing ? (
                   <button type="button" className="btn btn-sm" disabled={saving || Boolean(reviewCtx?.overBudget && rangeEndMin <= rangeStartMin)} onClick={() => void runSummarize()}>
                     <Sparkles size={ICON_SIZE.sm} aria-hidden="true" />
                     {recap || recording.hasRecap ? "Re-summarize" : "Summarize"}
@@ -687,16 +722,27 @@ export function MeetingFollowThroughDialog({
               </p> : null}
               {aiError ? <p className="form-error" role="alert">{aiError}</p> : null}
             </div> : null}
-            <AutoGrowingTextarea
-              id={summaryId}
-              className="follow-through-summary"
-              rows={3}
-              value={summaryText}
-              maxLength={4000}
-              disabled={saving}
-              placeholder={recording && !summarizing ? `Use ${recap || recording.hasRecap ? "Re-summarize" : "Summarize"} to draft this from the transcript, or write your own.` : undefined}
-              onChange={(change) => edit((current) => ({ ...current, summary: change.target.value }))}
-            />
+            {showSummaryText ? <>
+              <AutoGrowingTextarea
+                ref={summaryBox}
+                id={summaryId}
+                className="follow-through-summary"
+                rows={3}
+                value={summaryText}
+                maxLength={4000}
+                disabled={saving}
+                aria-describedby={summaryView.problem ? summaryProblemId : undefined}
+                placeholder={recording && !summarizing ? `Use ${recap || recording.hasRecap ? "Re-summarize" : "Summarize"} to draft this from the transcript, or write your own.` : undefined}
+                onChange={(change) => {
+                  setEditingSummary(true);
+                  edit((current) => ({ ...current, summary: change.target.value }));
+                }}
+              />
+              {summaryView.problem ? <p id={summaryProblemId} className="form-error">{summaryView.problem}</p> : null}
+            </> : <div className="follow-through-summary-view">
+              <NoteEditor noteKey={record.reviewId} label="Summary" mode="hide" readOnly value={summaryView.markdown ?? ""}
+                onChange={() => {}} onLeave={() => { if (!saving) close(); }} />
+            </div>}
           </div>
 
           {context?.thisMeeting.items.length ? <div className="modal-form-evidence">

@@ -138,6 +138,16 @@ function checkedSummaryLinesIndented(raw: string | null | undefined, baseIndent:
   return out;
 }
 
+/**
+ * The summary as a dedicated meeting note shows it, by the same rules the
+ * save uses (topic lines as headings, bullets kept, everything else escaped),
+ * so the review can show exactly what will be written. Throws the save's
+ * length errors.
+ */
+export function summaryNoteMarkdown(raw: string): string {
+  return checkedSummaryHeadings(raw).join("\n");
+}
+
 function checkedSummaryHeadings(raw: string | null | undefined): string[] {
   const validated = validateSummaryLines(raw);
   if (!validated) return [];
