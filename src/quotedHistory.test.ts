@@ -243,6 +243,47 @@ describe("quoted history folding", () => {
       expect(folded).not.toContain("Earlier question.");
     });
 
+    it.each(["replyWithPaddedSignature", "replyWithLayoutSignature"] as const)(
+      "folds the complete signature in %s when the quoted reply credits the same sender",
+      (fixture) => {
+        const html = sanitizeMessageHtml(emailRenderingFixtures[fixture]);
+        const fold = foldQuotedHistoryHtml(html, undefined, "SAM@example.com");
+        expect(fold?.visible).not.toContain("Field Operations");
+        expect(fold?.visible).toContain("The workshop is booked.");
+        expect(fold?.expanded).toContain("Field Operations");
+        expect(fold?.expanded).toContain("Earlier workshop arrangements.");
+        expect(fold?.expanded).not.toMatch(/\ssrc="https:\/\//);
+        // Other consumers still inspect current content using the quote cut.
+        expect(foldQuotedHistoryHtml(html)?.visible).toContain("Field Operations");
+      },
+    );
+
+    it("requires a contiguous matching block in an earlier conversation message", () => {
+      const html = sanitizeMessageHtml(emailRenderingFixtures.replyWithPaddedSignature);
+      const isolated = html.slice(0, html.indexOf("<blockquote>")) + "<blockquote>Earlier question.</blockquote>";
+      const prior = priorTo("Sam Rivera, Field Operations, Example Workshop. Workshop scheduling and support.");
+      expect(foldQuotedHistoryHtml(isolated, prior, "sam@example.com")?.visible).not.toContain("Field Operations");
+      const fragments = priorTo("Sam Rivera, Field Operations, Example Workshop.", "Workshop scheduling and support.");
+      expect(foldQuotedHistoryHtml(isolated, fragments, "sam@example.com")?.visible).toContain("Field Operations");
+    });
+
+    it("keeps a complete signature visible when corroboration is ambiguous", () => {
+      const reply = emailRenderingFixtures.replyWithPaddedSignature;
+      const altered = [
+        reply.replace("sam@example.com", "someone-else@example.com"),
+        reply.replace("Workshop scheduling and ", "New schedule details and "),
+        reply.replace("<blockquote>", "<div>").replace("</blockquote>", "</div>"),
+        reply.replace("</blockquote>", "<p>New quoted text after the footer.</p></blockquote>"),
+        reply.replace("Earlier workshop arrangements.</p>", "Earlier workshop arrangements.</p></blockquote><div>")
+          .replace("support</a></p></div></blockquote>", "support</a></p></div></div>"),
+        reply.replace("<hr>", '<img src="https://example.com/current.png"><hr>'),
+      ];
+      for (const html of altered) {
+        const fold = foldQuotedHistoryHtml(sanitizeMessageHtml(html), undefined, "sam@example.com");
+        expect(fold?.visible).toContain("Field Operations");
+      }
+    });
+
     it("keeps a signature the thread has not shown before", () => {
       expect(foldSanitizedWith(reply(signature), priorTo("Can you check the feed?"))).toContain("Engineering Lead");
     });

@@ -13,7 +13,8 @@
  * the security stages already sanitized, and the full message stays available
  * when the reader expands the folded part.
  */
-import { EMAIL_QUOTE_FOLDING_LIMITS as LIMITS } from "./emailRenderingPolicy";
+import { blockedSrcAttr, EMAIL_QUOTE_FOLDING_LIMITS as LIMITS } from "./emailRenderingPolicy";
+import { isEmailAddress, parseAddress } from "./emailAddress";
 import { parseComputedColor } from "./emailTextColors";
 
 export type QuotedHistoryBoundary =
@@ -67,7 +68,13 @@ type FlatText = {
 
 type Line = { text: string; start: number; end: number; blank: boolean };
 
-type Evidence = { lineStart: number; offset: number; base: number; boundary: QuotedHistoryBoundary | null };
+type Evidence = {
+  line: number;
+  lineStart: number;
+  offset: number;
+  base: number;
+  boundary: QuotedHistoryBoundary | null;
+};
 
 type Region = { start: number; end: number; base: number; boundary: QuotedHistoryBoundary | null };
 
@@ -254,7 +261,10 @@ function trailingQuoteRunStart(lines: Line[]): number {
  * repeated signature or confirms a lone citation. Repetition by itself is
  * ambiguous: reports and notifications routinely share current footers.
  */
-export type PriorThreadText = { has(shingle: string): boolean };
+export type PriorThreadText = {
+  has(shingle: string): boolean;
+  containsWords(words: readonly string[]): boolean;
+};
 
 /** Every earlier message's shingles, so position k sees only messages before k. */
 export type ThreadTextIndex = { before(position: number): PriorThreadText };
@@ -273,16 +283,26 @@ function shingleAt(words: readonly string[], start: number): string {
 /** Indexes each message's text in thread order; texts are plain text, oldest first. */
 export function buildThreadTextIndex(texts: readonly string[]): ThreadTextIndex {
   const firstSeen = new Map<string, number>();
-  texts.forEach((text, position) => {
+  const normalized = texts.map((text, position) => {
     const words = text.split(/\r?\n/).flatMap(lineWords);
     for (let start = 0; start + LIMITS.shingleWords <= words.length; start++) {
       const shingle = shingleAt(words, start);
       if (!firstSeen.has(shingle)) firstSeen.set(shingle, position);
     }
+    return ` ${words.join(" ")} `;
   });
-  return {
-    before: (position) => ({ has: (shingle) => (firstSeen.get(shingle) ?? Infinity) < position }),
-  };
+  const before = (position: number): PriorThreadText => ({
+    has: (shingle) => (firstSeen.get(shingle) ?? Infinity) < position,
+    containsWords: (words) => {
+      if ((firstSeen.get(shingleAt(words, 0)) ?? Infinity) >= position) return false;
+      const sequence = ` ${words.join(" ")} `;
+      for (let index = 0; index < position && index < normalized.length; index++) {
+        if (normalized[index].includes(sequence)) return true;
+      }
+      return false;
+    },
+  });
+  return { before };
 }
 
 type RepeatedLine = { kind: "neutral" | "seen" | "new"; matched: number };
@@ -328,6 +348,75 @@ function repeatedRunAbove(lines: readonly RepeatedLine[], end: number): { top: n
   return { top, matched };
 }
 
+/** A whole block beside the quote, with no intervening content to pull into the fold. */
+function precedingBlock(flat: FlatText, boundary: QuotedHistoryBoundary): { node: Element; words: string[] } | null {
+  if (boundary.kind !== "element") return null;
+  for (let node = boundary.node.previousSibling; node; node = node.previousSibling) {
+    if (!(node instanceof Element)) {
+      if (node.textContent?.trim()) return null;
+      continue;
+    }
+    if (node.matches("hr, blockquote, cite") || node.querySelector("hr, blockquote, cite")) return null;
+    const span = flat.spans.get(node);
+    const text = span ? flat.text.slice(span.start, span.end) : "";
+    const imageSelector = `img, [${blockedSrcAttr}]`;
+    if (!text.trim() && !node.matches(imageSelector) && !node.querySelector(imageSelector)) continue;
+    if (!span || !LINE_BREAKING_ELEMENTS.has(node.tagName) || !flat.text.slice(0, span.start).trim()) return null;
+    const words = lineWords(text);
+    // Opening spacers can belong to the block. An image leading the text has
+    // no matching text evidence of its own and can be current message content.
+    const firstText = flat.segments.find(({ start, node: segment }) =>
+      start >= span.start && start < span.end && node.contains(segment) && segment.data.trim());
+    if (!firstText || words.length < LIMITS.shingleWords + LIMITS.minCorroboratingShingles - 1) return null;
+    const prefix = document.createRange();
+    prefix.setStart(node, 0);
+    prefix.setEndBefore(firstText.node);
+    if (prefix.cloneContents().querySelector(imageSelector)) return null;
+    return { node, words };
+  }
+  return null;
+}
+
+/** An exact copy at the end of a structurally attributed earlier reply. */
+function matchesQuotedSignature(
+  words: string[],
+  flat: FlatText,
+  lines: Line[],
+  attributions: Evidence[],
+  quoteOffset: number,
+  senderEmail: string,
+): boolean {
+  const email = senderEmail.trim().toLowerCase();
+  if (!isEmailAddress(email)) return false;
+  const blockquoteEnds = new Map<number, number>();
+  for (const [element, span] of flat.spans) {
+    if (element.tagName === "BLOCKQUOTE") {
+      const inside = blockquoteEnds.get(span.start) ?? Infinity;
+      blockquoteEnds.set(span.start, Math.min(inside, span.end));
+    }
+  }
+  const signature = ` ${words.join(" ")}`;
+  return attributions.some((attribution, index) => {
+    if (attribution.offset < quoteOffset) return false;
+    const line = lines[attribution.line].text.trim();
+    let first = attribution.line + 1;
+    let end = attributions[index + 1]?.offset ?? flat.text.length;
+    if (/^from\s*:/i.test(line) && attribution.base >= SCORE.completeHeaderCluster) {
+      if (parseAddress(line.replace(/^from\s*:/i, "")).email.toLowerCase() !== email) return false;
+      while (first < lines.length && headerField.test(lines[first].text.trim())) first++;
+    } else {
+      if (!wroteMarker.test(line) || line.match(/<([^<>]+)>\s+wrote:$/i)?.[1].toLowerCase() !== email) return false;
+      while (lines[first]?.blank) first++;
+      if (first >= lines.length) return false;
+      const quoteEnd = blockquoteEnds.get(attribution.lineStart) ?? blockquoteEnds.get(lines[first].start);
+      if (quoteEnd === undefined) return false;
+      end = Math.min(end, quoteEnd);
+    }
+    const start = lines[first]?.start ?? end;
+    return start < end && lineWords(flat.text.slice(start, end)).join(" ").endsWith(signature);
+  });
+}
+
 /** Marks where the folded part begins so the reader can position the fold toggle. */
 export const QUOTED_HISTORY_FOLD_ATTRIBUTE = "data-quoted-history-fold";
 
@@ -353,11 +442,11 @@ export function collapseQuotedHistoryHtml(html: string, prior?: PriorThreadText)
 }
 
 /** Like collapseQuotedHistoryHtml, plus the full HTML with a fold marker at the boundary. */
-export function foldQuotedHistoryHtml(html: string, prior?: PriorThreadText): QuotedHistoryFold | null {
+export function foldQuotedHistoryHtml(html: string, prior?: PriorThreadText, senderEmail?: string): QuotedHistoryFold | null {
   const container = document.createElement("div");
   container.innerHTML = html;
   container.querySelectorAll(`[${QUOTED_HISTORY_FOLD_ATTRIBUTE}]`).forEach((node) => node.removeAttribute(QUOTED_HISTORY_FOLD_ATTRIBUTE));
-  const fold = findQuotedHistoryFold(container, prior);
+  const fold = findQuotedHistoryFold(container, prior, senderEmail);
   if (!fold) return null;
 
   const createMarker = () => {
@@ -378,7 +467,7 @@ export function foldQuotedHistoryHtml(html: string, prior?: PriorThreadText): Qu
   return { visible: visible.innerHTML, expanded: container.innerHTML };
 }
 
-function findQuotedHistoryFold(container: Element, prior?: PriorThreadText): Fold | null {
+function findQuotedHistoryFold(container: Element, prior?: PriorThreadText, senderEmail?: string): Fold | null {
   const flat = flatten(container);
   const lines = splitLines(flat.text);
   const rules = Array.from(container.querySelectorAll("hr"))
@@ -389,7 +478,7 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText): Fol
     if (lines[index].blank) continue;
     const lineStart = lines[index].start;
     if (isAttributionLine(lines, index) && hasMeaningfulQuoteContent(lines, index + 1)) {
-      attributions.push({ lineStart, offset: lineStart, base: SCORE.separatorMarker, boundary: boundaryAt(flat, container, lineStart) });
+      attributions.push({ line: index, lineStart, offset: lineStart, base: SCORE.separatorMarker, boundary: boundaryAt(flat, container, lineStart) });
       continue;
     }
     const headerScore = headerClusterScore(lines, index);
@@ -399,7 +488,7 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText): Fol
     const afterPrevious = previous >= 0 ? lines[previous].end : -1;
     const rule = rules.find(({ start }) => start > afterPrevious && start <= lineStart);
     const separator = previous >= 0 && separatorLine.test(lines[previous].text) ? lines[previous] : null;
-    const evidence: Evidence = { lineStart, offset: lineStart, base: headerScore, boundary: boundaryAt(flat, container, lineStart) };
+    const evidence: Evidence = { line: index, lineStart, offset: lineStart, base: headerScore, boundary: boundaryAt(flat, container, lineStart) };
     if (separator) {
       Object.assign(evidence, { offset: separator.start, base: headerScore + SCORE.precedingRule, boundary: boundaryAt(flat, container, separator.start) });
     } else if (rule) {
@@ -408,7 +497,7 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText): Fol
       evidence.base += SCORE.precedingRule;
     }
     attributions.push(evidence);
-    while (index + 1 < lines.length && !lines[index + 1].blank) index++;
+    while (index + 1 < lines.length && headerField.test(lines[index + 1].text.trim())) index++;
   }
 
   const regions: Region[] = Array.from(container.querySelectorAll("blockquote, cite"))
@@ -457,13 +546,25 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText): Fol
     return index;
   };
 
-  let structural: { line: number; fold: Fold } | null = null;
+  let structural: { line: number; offset: number; fold: Fold } | null = null;
   for (const candidate of candidates) {
     if (candidate.score + SCORE.currentContent < LIMITS.foldScoreThreshold) continue;
     const fold = visibleBefore(candidate.boundary);
     if (fold !== null) {
-      structural = { line: lineAt(candidate.offset), fold };
+      structural = { line: lineAt(candidate.offset), offset: candidate.offset, fold };
       break;
+    }
+  }
+  // This visual extension is only used by the reader. Security callers
+  // still inspect links in the current message above the original quote.
+  if (structural && senderEmail !== undefined) {
+    const block = precedingBlock(flat, structural.fold.boundary);
+    if (block && (prior?.containsWords(block.words)
+      || matchesQuotedSignature(block.words, flat, lines, attributions, structural.offset, senderEmail))) {
+      const boundary: QuotedHistoryBoundary = { kind: "element", node: block.node };
+      if (preservesExtensionLayout(boundary, structural.fold.boundary, container)) {
+        return visibleBefore(boundary) ?? structural.fold;
+      }
     }
   }
   if (!prior) return structural?.fold ?? null;

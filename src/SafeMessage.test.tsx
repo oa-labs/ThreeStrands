@@ -1821,6 +1821,23 @@ describe("link destination status", () => {
     expect(frameDoc.activeElement).toBe(frameDoc.querySelector("a"));
   });
 
+  it("expands a corroborated signature to reveal its link and lets the reader close it again", () => {
+    const props = { html: emailRenderingFixtures.replyWithPaddedSignature, senderEmail: "sam@example.com" };
+    const { rerender } = render(<SafeMessage {...props} />);
+    const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
+    expect(frame.srcdoc).not.toContain("Field Operations");
+    loadFrame(frame);
+
+    const revealLink = { href: "https://example.com/support", text: "support", key: 1 };
+    rerender(<SafeMessage {...props} revealLink={revealLink} />);
+    expect(frame.srcdoc).toContain("Field Operations");
+    const expanded = loadFrame(frame);
+    expect(expanded.activeElement).toHaveAttribute("href", revealLink.href);
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide quoted content" }));
+    expect(frame.srcdoc).not.toContain("Field Operations");
+  });
+
   it("shows nothing for unsafe hrefs the sanitizer removed", () => {
     render(<SafeMessage html='<p><a href="javascript:alert(1)">Click</a></p>' />);
     const frameDoc = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);

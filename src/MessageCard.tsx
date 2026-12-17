@@ -349,6 +349,7 @@ export const MessageCard = memo(function MessageCard({
           emailTextColors={emailTextColors}
           tone={isLatest ? "current" : message.unread ? "default" : "muted"}
           priorThreadText={priorThreadText}
+          senderEmail={parsedSender.email}
           quoteExpanded={quoteExpanded}
           onQuoteExpandedChange={onQuoteExpandedChange
             ? (expanded) => onQuoteExpandedChange(messageId, expanded)

@@ -68,7 +68,7 @@ function RenderingHarness() {
       {params.has("textColors") ? <select aria-label="Email text colors" value={textColors} onChange={(event) => setTextColors(parseEmailTextColors(event.target.value))}>
         <option value="contrast">Improve Contrast</option><option value="sender">Keep Sender Colors</option><option value="app">Use App Colors</option>
       </select> : null}
-      <SafeMessage html={params.has("plain") ? "" : fixture} text="Plain text message" theme={theme} loadImages={params.has("images")} resolveImage={resolveFixtureImage} emailZoom={zoom} emailMinimumFontSize={minimum} priorThreadText={priorThreadText} tone={tone} emailTextColors={textColors} />
+      <SafeMessage html={params.has("plain") ? "" : fixture} text="Plain text message" theme={theme} loadImages={params.has("images")} resolveImage={resolveFixtureImage} emailZoom={zoom} emailMinimumFontSize={minimum} priorThreadText={priorThreadText} senderEmail={params.get("sender") ?? undefined} tone={tone} emailTextColors={textColors} />
     </div>
   );
 }

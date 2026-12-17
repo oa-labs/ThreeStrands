@@ -715,6 +715,21 @@ test.describe("email rendering fixtures", () => {
     }
   }
 
+  for (const fixture of ["replyWithPaddedSignature", "replyWithLayoutSignature"]) {
+    test(`whole signature blocks fold and expand in ${fixture}`, async ({ page }) => {
+      await openRenderingFixture(page, `/tests/email-rendering.html?fixture=${fixture}&sender=sam%40example.com`);
+      const body = page.locator("iframe.message-body").contentFrame().locator("body");
+      await expect(body).toContainText("The workshop is booked.");
+      await expect(body).not.toContainText("Field Operations");
+
+      await page.getByRole("button", { name: "Show quoted content" }).click();
+      await expect(body).toContainText("Field Operations");
+      await expect(body).toContainText("Earlier workshop arrangements.");
+      await page.getByRole("button", { name: "Hide quoted content" }).click();
+      await expect(body).not.toContainText("Field Operations");
+    });
+  }
+
   test("keeps the quoted-history toggle at the fold so it can refold", async ({ page }) => {
     await openRenderingFixture(page, "/tests/email-rendering.html?theme=light&fixture=replyAttributionInsideCitation");
     const frame = page.locator("iframe.message-body");

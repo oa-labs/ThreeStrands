@@ -12,6 +12,7 @@ import { queuedMessage } from "./queuedReplies";
 import { MessageCard } from "./MessageCard";
 import { TrustSection } from "./SenderSections";
 import { threadTextIndex } from "./threadTextIndex";
+import { emailRenderingFixtures } from "./test/emailRenderingFixtures";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(vi.fn()) }));
 
@@ -256,6 +257,14 @@ describe("MessageCard", () => {
     const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
     expect(frame.srcdoc).toContain("Answer.");
     expect(frame.srcdoc).not.toContain("Analytical Engine Society");
+  });
+
+  it("uses the message sender to fold a signature repeated within quoted replies", () => {
+    const latest = { ...message, sender: "Sam Rivera <sam@example.com>", bodyHtml: emailRenderingFixtures.replyWithPaddedSignature };
+    render(<MessageCard message={latest} isExpanded {...stableProps} />);
+    const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
+    expect(frame.srcdoc).toContain("The workshop is booked.");
+    expect(frame.srcdoc).not.toContain("Field Operations");
   });
 
   it("renders a collapsed card with a snippet and no message frame", () => {
