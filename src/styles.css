@@ -2761,7 +2761,11 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .follow-through-evidence-toggle:hover { color: var(--text); }
 .follow-through-suggested-tag { color: var(--muted); font-size: var(--text-meta); margin-left: auto; }
 .follow-through-evidence { margin: 0; padding: var(--space-1-5) var(--space-2); border-left: 2px solid var(--border); color: var(--muted); font-size: var(--text-meta); line-height: var(--leading-normal); display: grid; gap: var(--space-1); }
-.follow-through-item-sourced { padding-inline-start: var(--space-2); box-shadow: inset 2px 0 0 var(--accent); }
+/* The accent bar for the item whose source the side panel shows sits in the
+ * column gap, so the item does not move when its source opens. */
+.follow-through-item.follow-through-item-sourced { position: relative; }
+.follow-through-item.follow-through-item-sourced::before { content: ""; position: absolute; inset-block: var(--space-1-5); inset-inline-start: calc(var(--space-2) * -1); width: 2px; border-radius: 1px; background: var(--accent); }
+.follow-through-other-card.follow-through-item-sourced { box-shadow: inset 2px 0 0 var(--accent); }
 .follow-through-source-panel { position: sticky; top: calc(var(--follow-through-header-h, 0px) + var(--space-2)); z-index: var(--z-local-event); display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--space-2); max-height: 50dvh; min-height: 0; padding: var(--space-2-5) var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-raised); }
 .follow-through-source-panel-header { display: flex; align-items: start; gap: var(--space-2); min-width: 0; }
 .follow-through-source-panel-header > .btn-icon { flex-shrink: 0; }
