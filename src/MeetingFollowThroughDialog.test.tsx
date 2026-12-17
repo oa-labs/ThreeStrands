@@ -540,6 +540,52 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.change(meetingPicker, { target: { value: event.id } });
     expect(onSelectEvent).toHaveBeenCalledWith(event);
   });
+
+  it("lays out a recording review in two columns with the save options in the footer", async () => {
+    vi.spyOn(mailClient, "recordingReviewContext").mockResolvedValue(reviewContext());
+    vi.spyOn(mailClient, "recordingSettings").mockResolvedValue(recSettings());
+    const { dialog } = renderReview({ recording: recording() });
+
+    const dialogElement = screen.getByRole("dialog", { name: "Review Follow-through" });
+    expect(dialogElement).toHaveClass("follow-through-review", "follow-through-review-wide");
+    const summary = dialog.getByRole("textbox", { name: "Summary" });
+    const items = dialog.getByRole("group", { name: "Decisions and Actions" });
+    expect(summary.closest(".follow-through-context-column")).not.toBeNull();
+    expect(items.closest(".follow-through-items-column")).not.toBeNull();
+    expect(summary.compareDocumentPosition(items) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const actions = dialogElement.querySelector(".modal-form-actions");
+    expect(actions).not.toBeNull();
+    expect(dialog.getByRole("combobox", { name: "Save To" }).closest(".modal-form-actions")).toBe(actions);
+    expect((await dialog.findByRole("checkbox", { name: "Attach Transcript" })).closest(".modal-form-actions")).toBe(actions);
+  });
+
+  it("widens for a source excerpt without a recording, with the excerpt in the context column", () => {
+    const { dialog } = renderReview();
+    expect(screen.getByRole("dialog", { name: "Review Follow-through" })).toHaveClass("follow-through-review", "follow-through-review-wide");
+    expect(dialog.getByLabelText("Source excerpt").closest(".follow-through-context-column")).not.toBeNull();
+    expect(dialog.getByRole("textbox", { name: "Summary" }).closest(".follow-through-context-column")).not.toBeNull();
+  });
+
+  it("keeps today's width without a recording or source, still with Save To in the footer", () => {
+    const { dialog } = renderReview({ context: context({ thisMeeting: section([]) }) });
+    const dialogElement = screen.getByRole("dialog", { name: "Review Follow-through" });
+    expect(dialogElement).toHaveClass("follow-through-review");
+    expect(dialogElement).not.toHaveClass("follow-through-review-wide");
+    expect(dialog.getByRole("combobox", { name: "Save To" }).closest(".modal-form-actions")).not.toBeNull();
+    expect(dialog.getByRole("textbox", { name: "Summary" }).closest(".follow-through-context-column")).not.toBeNull();
+  });
+
+  it("leaves Draft Follow-up without the review layout classes", async () => {
+    vi.spyOn(mailClient, "draftHandoffStatus").mockResolvedValue(null);
+    const onOpen = vi.fn(async (request: { handoffId: string }) => ({ handoffId: request.handoffId, draftId: "d", state: "open" as const, draft: null, created: true }));
+    render(<MeetingFollowUpDialog event={event} context={context()} items={[{ kind: "decision", text: "Ship" }]} mailAccounts={[{ email: ME, label: "Work" }]} ownAddresses={[ME]} onClose={vi.fn()} onOpen={onOpen} />);
+    const dialogElement = await screen.findByRole("dialog", { name: "Draft Follow-up" });
+    expect(dialogElement).toHaveClass("follow-through-modal");
+    expect(dialogElement).not.toHaveClass("follow-through-review");
+    expect(dialogElement).not.toHaveClass("follow-through-review-wide");
+    expect(dialogElement.querySelector(".follow-through-columns")).toBeNull();
+  });
 });
 
 describe("MeetingFollowUpDialog", () => {
