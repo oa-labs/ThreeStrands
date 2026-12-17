@@ -6,8 +6,6 @@ import { ICON_SIZE } from "./iconSizes";
 import { MonthGrid, shiftMonth } from "./MonthGrid";
 import { useEscapeDismiss } from "./useEscapeDismiss";
 
-export { parseGoToDate };
-
 /**
  * The Go to Date popover under the calendar's month title: type a date and
  * press Enter, or pick a day in the month grid. Nothing navigates until
@@ -65,8 +63,11 @@ export function CalendarGoToDate({ id, anchor, weekStart = 0, onSelect, onClose,
 
   return <div id={popoverId} ref={rootRef} className="calendar-go-to-date" role="dialog" aria-label="Go to Date" data-shortcut-scope="modal"
     onBlur={(event) => {
+      // Focus going nowhere is a click on something unfocusable: WebKit doesn't
+      // focus a clicked button, so the month arrows would otherwise close the
+      // popover. A click outside is the pointerdown listener's to handle.
       const related = event.relatedTarget as Node | null;
-      if (related && (event.currentTarget.contains(related) || triggerRef?.current?.contains(related))) return;
+      if (!related || event.currentTarget.contains(related) || triggerRef?.current?.contains(related)) return;
       onClose();
     }}>
     <label className="calendar-go-to-date-field"><span className="sr-only">Date</span><input
@@ -81,7 +82,10 @@ export function CalendarGoToDate({ id, anchor, weekStart = 0, onSelect, onClose,
           const parsed = parseGoToDate(event.currentTarget.value, new Date());
           const day = parsed ? parseCalendarDate(parsed) : null;
           if (day) navigate(day);
-          else event.currentTarget.setCustomValidity(`Enter a date such as ${example}.`);
+          else {
+            event.currentTarget.setCustomValidity(`Enter a date such as ${example}.`);
+            event.currentTarget.reportValidity();
+          }
         }
       }}
     /></label>

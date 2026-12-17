@@ -1,9 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRef } from "react";
-import { CalendarGoToDate, parseGoToDate } from "./CalendarGoToDate";
-import { parseGoToDate as parseGoToDateFromField } from "./DatePickerField";
-import { formatCalendarDate } from "./DatePickerField";
+import { CalendarGoToDate } from "./CalendarGoToDate";
+import { formatCalendarDate, parseGoToDate } from "./DatePickerField";
 import axe from "axe-core";
 
 const long = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
@@ -38,10 +37,6 @@ const today = new Date(2026, 11, 17);
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("parseGoToDate", () => {
-  it("is the helper DatePickerField defines", () => {
-    expect(parseGoToDateFromField).toBe(parseGoToDate);
-  });
-
   it("rolls a year-less date more than 60 days past forward to next year", () => {
     expect(parseGoToDate("feb 12", today)).toBe("2027-02-12");
     expect(parseGoToDate("oct 17", today)).toBe("2027-10-17");
@@ -122,6 +117,7 @@ describe("CalendarGoToDate", () => {
     const onSelect = vi.fn(), onClose = vi.fn();
     render(<Popover onSelect={onSelect} onClose={onClose} />);
     const field = screen.getByLabelText("Date");
+    const report = vi.spyOn(field as HTMLInputElement, "reportValidity");
     fireEvent.change(field, { target: { value: "garbage" } });
     fireEvent.keyDown(field, { key: "Enter" });
     expect(screen.getByRole("dialog", { name: "Go to Date" })).toBeInTheDocument();
@@ -130,6 +126,8 @@ describe("CalendarGoToDate", () => {
     expect(field).toHaveValue("garbage");
     expect(field).toBeInvalid();
     expect((field as HTMLInputElement).validationMessage).toBe(`Enter a date such as ${formatCalendarDate("2026-12-17")}.`);
+    // The message is shown, not only stored.
+    expect(report).toHaveBeenCalled();
   });
 
   it("moves focus into the grid on ArrowDown and chooses a day from the grid", () => {
@@ -171,5 +169,12 @@ describe("CalendarGoToDate", () => {
     expect(onClose).toHaveBeenCalledOnce();
     act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("stays open when focus goes nowhere, as a click on a month arrow does in WebKit", () => {
+    const onClose = vi.fn();
+    render(<Popover onClose={onClose} />);
+    fireEvent.blur(screen.getByLabelText("Date"), { relatedTarget: null });
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
