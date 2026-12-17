@@ -12,6 +12,72 @@ export interface ProfileSummary {
   isDefault: boolean;
   isBuiltinDefault: boolean;
   createdAt: string;
+  isOpen: boolean;
+  lastUsedAt: string | null;
+  mailAccounts: string[];
+  calendarAccounts: string[];
+}
+
+/**
+ * "Last used 3 days ago" for `lastUsedAt`, or "Never opened" when the
+ * timestamp is missing or unparseable (older snapshots may omit it).
+ */
+export function formatRelativeLastUsed(lastUsedAt: string | null | undefined, now: Date = new Date()): string {
+  if (!lastUsedAt) return "Never opened";
+  const usedMs = new Date(lastUsedAt).getTime();
+  if (!Number.isFinite(usedMs)) return "Never opened";
+  const diffSecs = Math.max(0, Math.floor((now.getTime() - usedMs) / 1000));
+  if (diffSecs < 60) return "Last used just now";
+  const diffMins = Math.floor(diffSecs / 60);
+  const diffHours = Math.floor(diffMins / 60);
+  const diffDays = Math.floor(diffHours / 24);
+  let value: number;
+  let unit: Intl.RelativeTimeFormatUnit;
+  if (diffMins < 60) {
+    value = diffMins;
+    unit = "minute";
+  } else if (diffHours < 24) {
+    value = diffHours;
+    unit = "hour";
+  } else if (diffDays < 7) {
+    value = diffDays;
+    unit = "day";
+  } else if (diffDays < 30) {
+    value = Math.floor(diffDays / 7);
+    unit = "week";
+  } else if (diffDays < 365) {
+    value = Math.floor(diffDays / 30);
+    unit = "month";
+  } else {
+    value = Math.floor(diffDays / 365);
+    unit = "year";
+  }
+  const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto", style: "long" }).format(-value, unit);
+  return `Last used ${relative}`;
+}
+
+function accountList(profile: ProfileSummary): { mailAccounts: string[]; calendarAccounts: string[] } {
+  return {
+    // Older snapshots may omit these fields; treat anything non-array as none.
+    mailAccounts: Array.isArray(profile.mailAccounts) ? profile.mailAccounts : [],
+    calendarAccounts: Array.isArray(profile.calendarAccounts) ? profile.calendarAccounts : [],
+  };
+}
+
+function countLabel(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function profileDetailsLine(profile: ProfileSummary, mailAccounts: string[], calendarAccounts: string[]): string {
+  const accounts =
+    mailAccounts.length === 0 && calendarAccounts.length === 0
+      ? "No accounts"
+      : [
+          countLabel(mailAccounts.length, "mail account", "mail accounts"),
+          countLabel(calendarAccounts.length, "calendar account", "calendar accounts"),
+        ].join(" · ");
+  const status = profile.isOpen ? "Open now" : formatRelativeLastUsed(profile.lastUsedAt);
+  return `${accounts} · ${status}`;
 }
 
 export interface ProfilesSnapshot {
@@ -225,6 +291,7 @@ export function ProfilesSettings() {
           <h3>All Profiles</h3>
           <ul className="accounts-list">
             {snapshot.profiles.map((profile) => {
+              const { mailAccounts, calendarAccounts } = accountList(profile);
               const isRenaming = renamingId === profile.id;
               const isConfirmingDelete = confirmDeleteId === profile.id;
               return (
@@ -237,6 +304,15 @@ export function ProfilesSettings() {
                         {profile.isDefault ? " · Default" : ""}
                       </strong>
                       <span className="account-card-email">{profile.path}</span>
+                      <span className="account-card-email">
+                        {profileDetailsLine(profile, mailAccounts, calendarAccounts)}
+                      </span>
+                      {mailAccounts.length > 0 ? (
+                        <span className="account-card-email">Mail: {mailAccounts.join(", ")}</span>
+                      ) : null}
+                      {calendarAccounts.length > 0 ? (
+                        <span className="account-card-email">Calendar: {calendarAccounts.join(", ")}</span>
+                      ) : null}
                     </div>
                   </div>
                   <div className="account-card-controls">

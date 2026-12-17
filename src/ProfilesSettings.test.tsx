@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProfilesSettings, type ProfileSummary, type ProfilesSnapshot } from "./ProfilesSettings";
+import { formatRelativeLastUsed, ProfilesSettings, type ProfileSummary, type ProfilesSnapshot } from "./ProfilesSettings";
 
 const DEFAULT_PROFILE: ProfileSummary = {
   id: "default",
@@ -10,6 +10,10 @@ const DEFAULT_PROFILE: ProfileSummary = {
   isDefault: true,
   isBuiltinDefault: true,
   createdAt: "2026-01-01T00:00:00Z",
+  isOpen: true,
+  lastUsedAt: "2026-01-15T00:00:00Z",
+  mailAccounts: ["default@example.com"],
+  calendarAccounts: [],
 };
 
 const DEMO_PROFILE: ProfileSummary = {
@@ -20,6 +24,10 @@ const DEMO_PROFILE: ProfileSummary = {
   isDefault: false,
   isBuiltinDefault: false,
   createdAt: "2026-02-01T00:00:00Z",
+  isOpen: false,
+  lastUsedAt: null,
+  mailAccounts: [],
+  calendarAccounts: [],
 };
 
 function makeSnapshot(overrides: Partial<ProfilesSnapshot> = {}): ProfilesSnapshot {
@@ -87,6 +95,69 @@ describe("ProfilesSettings", () => {
     expect(within(region).getByRole("button", { name: "Delete Demo Video" })).toBeInTheDocument();
     expect(within(region).getByRole("button", { name: "Switch to Demo Video" })).toBeInTheDocument();
     expect(within(region).getByRole("button", { name: "Open Demo Video in New Window" })).toBeInTheDocument();
+    expect(within(region).getByText("1 mail account · 0 calendar accounts · Open now")).toBeInTheDocument();
+    expect(within(region).getByText("Mail: default@example.com")).toBeInTheDocument();
+    expect(within(region).getByText("No accounts · Never opened")).toBeInTheDocument();
+  });
+
+  it("shows account counts, addresses, and relative last used on each profile card", async () => {
+    const workProfile: ProfileSummary = {
+      id: "work",
+      name: "Work",
+      path: "/Users/test/profiles/work",
+      isActive: false,
+      isDefault: false,
+      isBuiltinDefault: false,
+      createdAt: "2026-02-01T00:00:00Z",
+      isOpen: false,
+      // Extra hour keeps the floored day count at 3 however long rendering takes.
+      lastUsedAt: new Date(Date.now() - 3 * 86_400_000 - 3_600_000).toISOString(),
+      mailAccounts: ["a@example.com", "b@example.com"],
+      calendarAccounts: ["a@example.com"],
+    };
+    installDesktopInvoke((command) => {
+      if (command === "profiles_snapshot") return makeSnapshot({ profiles: [workProfile] });
+      return null;
+    });
+
+    render(<ProfilesSettings />);
+    const region = screen.getByRole("region", { name: "App Profiles" });
+    await within(region).findByText("2 mail accounts · 1 calendar account · Last used 3 days ago");
+    expect(within(region).getByText("Mail: a@example.com, b@example.com")).toBeInTheDocument();
+    expect(within(region).getByText("Calendar: a@example.com")).toBeInTheDocument();
+  });
+
+  it("tolerates older snapshots missing the detail fields or with an invalid lastUsedAt", async () => {
+    const legacyProfile = {
+      id: "legacy",
+      name: "Legacy",
+      path: "/Users/test/profiles/legacy",
+      isActive: false,
+      isDefault: false,
+      isBuiltinDefault: false,
+      createdAt: "2026-02-01T00:00:00Z",
+    } as unknown as ProfileSummary;
+    const invalidDateProfile: ProfileSummary = {
+      id: "broken-date",
+      name: "Broken Date",
+      path: "/Users/test/profiles/broken-date",
+      isActive: false,
+      isDefault: false,
+      isBuiltinDefault: false,
+      createdAt: "2026-02-01T00:00:00Z",
+      isOpen: false,
+      lastUsedAt: "not-a-date",
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    installDesktopInvoke((command) => {
+      if (command === "profiles_snapshot") return makeSnapshot({ profiles: [legacyProfile, invalidDateProfile] });
+      return null;
+    });
+
+    render(<ProfilesSettings />);
+    await screen.findAllByText("No accounts · Never opened");
+    expect(screen.getAllByText("No accounts · Never opened")).toHaveLength(2);
   });
 
   it("creates a profile in the default folder or a custom chosen directory", async () => {
@@ -103,6 +174,10 @@ describe("ProfilesSettings", () => {
           isDefault: false,
           isBuiltinDefault: false,
           createdAt: "2026-03-01T00:00:00Z",
+          isOpen: false,
+          lastUsedAt: null,
+          mailAccounts: [],
+          calendarAccounts: [],
         };
         current = makeSnapshot({ profiles: [DEFAULT_PROFILE, created] });
         return { created, snapshot: current };
@@ -209,5 +284,30 @@ describe("ProfilesSettings", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent('A profile named "Demo Video" already exists.');
+  });
+});
+
+describe("formatRelativeLastUsed", () => {
+  const now = new Date("2026-12-17T12:00:00.000Z");
+  const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
+
+  it("returns Never opened for missing or invalid timestamps", () => {
+    expect(formatRelativeLastUsed(null, now)).toBe("Never opened");
+    expect(formatRelativeLastUsed(undefined, now)).toBe("Never opened");
+    expect(formatRelativeLastUsed("", now)).toBe("Never opened");
+    expect(formatRelativeLastUsed("not-a-date", now)).toBe("Never opened");
+  });
+
+  it("formats recent and relative times against the given now", () => {
+    expect(formatRelativeLastUsed(ago(30_000), now)).toBe("Last used just now");
+    expect(formatRelativeLastUsed(new Date(now.getTime() + 3_600_000).toISOString(), now)).toBe("Last used just now");
+    expect(formatRelativeLastUsed(ago(60_000), now)).toBe("Last used 1 minute ago");
+    expect(formatRelativeLastUsed(ago(5 * 60_000), now)).toBe("Last used 5 minutes ago");
+    expect(formatRelativeLastUsed(ago(2 * 3_600_000), now)).toBe("Last used 2 hours ago");
+    expect(formatRelativeLastUsed(ago(86_400_000), now)).toBe("Last used yesterday");
+    expect(formatRelativeLastUsed(ago(3 * 86_400_000), now)).toBe("Last used 3 days ago");
+    expect(formatRelativeLastUsed(ago(14 * 86_400_000), now)).toBe("Last used 2 weeks ago");
+    expect(formatRelativeLastUsed(ago(60 * 86_400_000), now)).toBe("Last used 2 months ago");
+    expect(formatRelativeLastUsed(ago(400 * 86_400_000), now)).toBe("Last used last year");
   });
 });
