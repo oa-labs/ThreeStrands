@@ -100,8 +100,10 @@ fn cached_one_click_web_url_is_replaced_by_the_body_unsubscribe_link() {
         "2026-01-01T00:00:00Z",
         "body",
     );
+    // The body link is on another host than the header, so the reader must
+    // name it before confirming.
     normalized.body_html =
-        r#"<p>News</p><a href="https://lists.example.com/preferences">Unsubscribe</a>"#.into();
+        r#"<p>News</p><a href="https://prefs.other.example/u">Unsubscribe</a>"#.into();
     // Cached by a build that stored the one-click POST endpoint as the web link.
     normalized.unsubscribe = Some(UnsubscribeMetadata {
         mailto_url: None,
@@ -136,9 +138,18 @@ fn cached_one_click_web_url_is_replaced_by_the_body_unsubscribe_link() {
         .upsert_thread("work@example.com", &[normalized])
         .unwrap();
 
+    // The confirmation the reader shows and the URL the action opens come
+    // from the same refreshed options.
+    let detail = database
+        .get_thread("work@example.com:cached-newsletter-thread")
+        .unwrap();
+    let info = detail.messages[0].unsubscribe.as_ref().unwrap();
+    assert!(matches!(info.methods.as_slice(), [UnsubscribeMethod::Web]));
+    assert_eq!(info.body_link_host.as_deref(), Some("prefs.other.example"));
+
     let target = database.begin_unsubscribe("cached-newsletter").unwrap();
     assert!(matches!(target.method, UnsubscribeMethod::Web));
-    assert_eq!(target.url, "https://lists.example.com/preferences");
+    assert_eq!(target.url, "https://prefs.other.example/u");
 }
 
 #[test]

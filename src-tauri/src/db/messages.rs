@@ -43,31 +43,17 @@ impl Database {
     /// webview supplies only the stable message ID, never an arbitrary URL.
     pub fn begin_unsubscribe(&self, message_id: &str) -> DbResult<UnsubscribeTarget> {
         self.with_transaction(|transaction| {
-            let (thread_id, metadata_json, legacy_html, html_z, raw_legacy, raw_z): (
+            let (thread_id, metadata_json, legacy_html, html_z): (
                 String,
                 Option<String>,
                 String,
-                Option<Vec<u8>>,
-                Option<String>,
                 Option<Vec<u8>>,
             ) = transaction
                 .query_row(
-                    "SELECT m.thread_id, m.unsubscribe_json, m.body_html, m.body_html_z,
-                            mm.payload, mm.payload_z
-                     FROM messages m
-                     LEFT JOIN message_metadata mm ON mm.id = m.id
-                     WHERE m.id = ?1",
+                    "SELECT thread_id, unsubscribe_json, body_html, body_html_z
+                     FROM messages WHERE id = ?1",
                     [message_id],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                        ))
-                    },
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?
                 .ok_or(DatabaseError::NotFound("Message"))?;
@@ -79,18 +65,9 @@ impl Database {
                     })
                     .ok()
             });
-            // Re-derive the header options from the cached raw message when it
-            // is available, so a stale unsubscribe cache cannot send the user
-            // to an endpoint the current parser would not offer (for example a
-            // one-click POST URL stored as a manual link by an older build).
-            let refreshed = raw_legacy
-                .and_then(|legacy| resolve_body(4, legacy, raw_z).ok())
-                .and_then(|payload| serde_json::from_str::<RawMessage>(&payload).ok())
-                .map(|raw| crate::mime::unsubscribe_metadata(&raw.payload));
-            let metadata = match refreshed {
-                Some(metadata) => metadata,
-                None => cached,
-            };
+            // The reader builds its confirmation from the same refreshed
+            // value, so the dialog names what this opens.
+            let metadata = current_unsubscribe(transaction, message_id, cached)?;
             let usable = metadata.as_ref().is_some_and(|value| {
                 value.mailto_url.is_some() || value.manual_web_url().is_some()
             });
@@ -222,6 +199,33 @@ impl Database {
     pub(crate) fn put_message_metadata(&self, id: &str, payload: &str) -> DbResult<()> {
         self.with_connection(|connection| store_message_metadata(connection, id, payload))
     }
+}
+
+/// The unsubscribe metadata to show and act on for a message. An older build
+/// cached a one-click POST endpoint as the header web page, so when the cache
+/// names a header web page, the header options are re-derived from the cached
+/// raw message. Without a readable raw message the cached value stands. The
+/// result is not written back to `unsubscribe_json`.
+pub(super) fn current_unsubscribe(
+    connection: &Connection,
+    message_id: &str,
+    cached: Option<UnsubscribeMetadata>,
+) -> rusqlite::Result<Option<UnsubscribeMetadata>> {
+    if cached.as_ref().is_none_or(|value| value.web_url.is_none()) {
+        return Ok(cached);
+    }
+    let raw = connection
+        .query_row(
+            "SELECT payload, payload_z FROM message_metadata WHERE id = ?1",
+            [message_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?)),
+        )
+        .optional()?;
+    let refreshed = raw
+        .and_then(|(legacy, compressed)| resolve_body(0, legacy, compressed).ok())
+        .and_then(|payload| serde_json::from_str::<RawMessage>(&payload).ok())
+        .map(|raw| crate::mime::unsubscribe_metadata(&raw.payload));
+    Ok(refreshed.unwrap_or(cached))
 }
 
 fn unsubscribe_method_name(method: &UnsubscribeMethod) -> &'static str {
