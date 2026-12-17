@@ -97,6 +97,50 @@ describe("CalendarWeekView", () => {
     expect(screen.getAllByRole("dialog", { name: "New Event" })).toHaveLength(1);
     await waitFor(() => expect(onCreated).not.toHaveBeenCalled());
   });
+  it("opens Go to Date from the month title and jumps to a typed date months ahead", async () => {
+    renderWeek();
+    expect(screen.getByRole("heading", { name: "September 2026", level: 1 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "September 2026" }));
+    const dialog = screen.getByRole("dialog", { name: "Go to Date" });
+    const field = within(dialog).getByLabelText("Date");
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: "feb 12" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(screen.queryByRole("dialog", { name: "Go to Date" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "February 2027", level: 1 })).toBeInTheDocument();
+    expect(document.querySelector(".calendar-visible-range")).toHaveTextContent("Feb 7 – Feb 13");
+    expect(screen.getByRole("button", { name: "February 2027" })).toHaveFocus();
+  });
+
+  it("opens Go to Date with Shift+T without inserting T, and letters typed in its field run no commands", async () => {
+    renderWeek();
+    installTestShortcuts({ focusedPane: "calendar", calendarWeekActive: true });
+    fireEvent.keyDown(document.body, { key: "=" });
+    fireEvent.keyDown(document.body, { key: "=" });
+    expect(screen.getByRole("heading", { name: "October 2026", level: 1 })).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: "T", shiftKey: true });
+    const dialog = screen.getByRole("dialog", { name: "Go to Date" });
+    const field = within(dialog).getByLabelText("Date");
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("");
+    fireEvent.keyDown(field, { key: "t" });
+    fireEvent.keyDown(field, { key: "T", shiftKey: true });
+    expect(field).toHaveValue("");
+    expect(screen.getByRole("heading", { name: "October 2026", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Go to Date" })).toBeInTheDocument();
+  });
+
+  it("closes only the Go to Date popover on Escape when the Calendars drawer is open", async () => {
+    renderWeek();
+    installTestShortcuts({ focusedPane: "calendar", calendarWeekActive: true });
+    fireEvent.keyDown(document.body, { key: "T", shiftKey: true });
+    expect(screen.getByRole("region", { name: "Month picker" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByLabelText("Date"), { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Go to Date" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Month picker" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "September 2026" })).toHaveFocus();
+  });
+
   it("handles an event creation request arriving from Mail once", async () => {
     const onCreateEventRequestHandled = vi.fn();
     const props = { accounts, calendars, onToggleCalendar: vi.fn(), onAddCalendarAccount: vi.fn(), onOpenSettings: vi.fn(), onCreateEventRequestHandled };
