@@ -1291,6 +1291,7 @@ mod tests {
         let target = TrackTarget {
             audio_dir: dir.path().to_path_buf(),
             origin_host_ns: backend.host_time_ns(),
+            clock_offset_ms: 0,
             microphone_uid: None,
         };
         let (events, received) = std::sync::mpsc::channel();

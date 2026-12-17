@@ -79,6 +79,15 @@ pub(crate) async fn recording_start(
 }
 
 #[tauri::command]
+pub(crate) async fn recording_continue(
+    recording_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<RecordingStatus> {
+    let runtime = state.recording.clone();
+    run_database_task(move || runtime.continue_recording(&recording_id)).await
+}
+
+#[tauri::command]
 pub(crate) async fn recording_pause(state: State<'_, AppState>) -> AppResult<RecordingStatus> {
     let runtime = state.recording.clone();
     run_database_task(move || runtime.pause()).await

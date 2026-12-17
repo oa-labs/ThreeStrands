@@ -615,6 +615,16 @@ pub fn start_shows_window(settings: &RecordingSettings) -> bool {
     !settings.consent_acknowledged || settings.remind_to_tell
 }
 
+/// Whether starting recording for an event must bring the window
+/// forward: [`start_shows_window`], or the event has a continuable
+/// recording, whose Continue Recording dialog lives in the window.
+pub fn start_shows_window_with_continuable(
+    settings: &RecordingSettings,
+    has_continuable: bool,
+) -> bool {
+    start_shows_window(settings) || has_continuable
+}
+
 // ---------------------------------------------------------------------------
 // Icons
 
@@ -926,15 +936,26 @@ fn open_join_url(raw: Option<String>, context: &str) {
 }
 
 /// Starts recording from a start-offer notification exactly like the Record
-/// action: focuses the window when the start consent/reminder applies, then
-/// emits `StartOffer` for the pending offer (or a plain `Start` when there is
-/// none). Returns the taken pending offer, if any.
+/// action: focuses the window when the start consent/reminder applies or
+/// the offer's event has a continuable recording, then emits `StartOffer`
+/// for the pending offer (or a plain `Start` when there is none). Returns
+/// the taken pending offer, if any.
 fn start_recording_from_notification(
     app: &tauri::AppHandle,
     runtime: &crate::recording::runtime::RecordingRuntime,
     notification_id: &str,
 ) -> Option<TrayOffer> {
-    if start_shows_window(&runtime.settings()) {
+    let has_continuable = runtime
+        .peek_start_notification(notification_id)
+        .and_then(|offer| offer.event_ref)
+        .is_some_and(|event_ref| {
+            runtime
+                .continuable_recording(&event_ref)
+                .ok()
+                .flatten()
+                .is_some()
+        });
+    if start_shows_window_with_continuable(&runtime.settings(), has_continuable) {
         crate::focus_main_window(app);
     }
     if let Some(offer) = runtime.take_start_notification(notification_id) {
@@ -1297,7 +1318,12 @@ fn run_command(app: &tauri::AppHandle, command: TrayCommand) {
             let Some(meeting) = runtime.upcoming_meeting(index) else {
                 return;
             };
-            if start_shows_window(&runtime.settings()) {
+            let has_continuable = runtime
+                .continuable_recording(&meeting.event_ref)
+                .ok()
+                .flatten()
+                .is_some();
+            if start_shows_window_with_continuable(&runtime.settings(), has_continuable) {
                 crate::focus_main_window(app);
             }
             emit_start_offer(
@@ -1322,10 +1348,21 @@ fn run_command(app: &tauri::AppHandle, command: TrayCommand) {
             Ok(())
         }
         TrayCommand::RecordOffer(index) => {
-            if start_shows_window(&runtime.settings()) {
+            let offer = runtime.current_offer(index);
+            let has_continuable = offer
+                .as_ref()
+                .and_then(|offer| offer.event_ref.as_ref())
+                .is_some_and(|event_ref| {
+                    runtime
+                        .continuable_recording(event_ref)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                });
+            if start_shows_window_with_continuable(&runtime.settings(), has_continuable) {
                 crate::focus_main_window(app);
             }
-            if let Some(offer) = runtime.current_offer(index) {
+            if let Some(offer) = offer {
                 emit_start_offer(app, offer.event_ref, offer.title, offer.attendees);
             } else {
                 request(TrayRequest::Start, None, None, None);
@@ -1809,6 +1846,11 @@ mod tests {
             ..Default::default()
         };
         assert!(!start_shows_window(&quiet));
+        assert!(
+            start_shows_window_with_continuable(&quiet, true),
+            "the continue dialog lives in the window"
+        );
+        assert!(!start_shows_window_with_continuable(&quiet, false));
     }
 
     #[test]

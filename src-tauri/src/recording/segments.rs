@@ -368,6 +368,20 @@ pub struct SavedTrack {
     pub end_ms: u64,
 }
 
+/// One segment file's audio length, or `None` when the file is missing.
+fn segment_audio_ms(dir: &Path, file: &str, audio_ms: Option<u64>) -> Option<u64> {
+    let path = dir.join(file);
+    let metadata = std::fs::metadata(&path).ok()?;
+    Some(if file.ends_with(".m4a") {
+        audio_ms.unwrap_or_else(|| {
+            crate::recording::transcribe::transcode::m4a_duration_ms(&path).unwrap_or(0)
+        })
+    } else {
+        let samples = metadata.len().saturating_sub(HEADER_BYTES) / BYTES_PER_SAMPLE;
+        samples_to_ms(samples)
+    })
+}
+
 /// What a track's files hold, after any repair.
 pub fn saved_track(dir: &Path, track: Track) -> SavedTrack {
     let mut saved = SavedTrack::default();
@@ -381,22 +395,53 @@ pub fn saved_track(dir: &Path, track: Track) -> SavedTrack {
         else {
             continue;
         };
-        let path = dir.join(&file);
-        let Ok(metadata) = std::fs::metadata(&path) else {
+        let Some(length) = segment_audio_ms(dir, &file, audio_ms) else {
             continue;
-        };
-        let length = if file.ends_with(".m4a") {
-            audio_ms.unwrap_or_else(|| {
-                crate::recording::transcribe::transcode::m4a_duration_ms(&path).unwrap_or(0)
-            })
-        } else {
-            let samples = metadata.len().saturating_sub(HEADER_BYTES) / BYTES_PER_SAMPLE;
-            samples_to_ms(samples)
         };
         saved.audio_ms += length;
         saved.end_ms = saved.end_ms.max(start_ms + length);
     }
     saved
+}
+
+/// Ends a track's open run in its manifest, after a crash wrote no gap:
+/// when the last parseable entry is a segment, appends a `stop` gap after
+/// it, at the end of that segment's audio. Without the gap, the
+/// transcription planner would join the crashed run and the run a
+/// continuation writes next into one. Idempotent, and a no-op when there
+/// is no manifest or its last entry already is a gap.
+pub fn close_open_run(dir: &Path, track: Track) -> io::Result<()> {
+    let Some(ManifestEntry::Segment {
+        segment,
+        file,
+        start_ms,
+        audio_ms,
+    }) = read_manifest(dir, track).into_iter().last()
+    else {
+        return Ok(());
+    };
+    let at_ms = start_ms + segment_audio_ms(dir, &file, audio_ms).unwrap_or(0);
+    let path = manifest_path(dir, track);
+    // A torn last line has no newline; terminate it first so the gap
+    // line parses on its own.
+    let torn = match std::fs::read(&path) {
+        Ok(bytes) => !bytes.is_empty() && bytes.last() != Some(&b'\n'),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut manifest = files::open_append_private_file(&path)?;
+    if torn {
+        manifest.write_all(b"\n")?;
+    }
+    let mut line = serde_json::to_vec(&ManifestEntry::Gap {
+        gap: GapReason::Stop,
+        after_segment: segment,
+        at_ms,
+    })
+    .map_err(io::Error::other)?;
+    line.push(b'\n');
+    manifest.write_all(&line)?;
+    manifest.flush()
 }
 
 /// Startup repair of a recording's directory: fixes every segment header
@@ -715,5 +760,68 @@ mod tests {
         );
         assert_eq!(repair_dir(&dir.path().join("missing")).unwrap(), 0);
         assert!(dir_bytes(dir.path()) > 64_000 + 1_920_000);
+    }
+
+    #[test]
+    fn close_open_run_ends_the_crashed_run_and_is_idempotent() {
+        let dir = temp();
+        // No manifest at all: a no-op that creates nothing.
+        close_open_run(dir.path(), Track::Mic).unwrap();
+        assert!(!manifest_path(dir.path(), Track::Mic).exists());
+
+        let mut writer = SegmentWriter::open(dir.path(), Track::Mic).unwrap();
+        writer.write(&vec![1; 32_000], 1_000).unwrap();
+        writer.flush().unwrap();
+        std::mem::forget(writer); // the crash: no gap was written
+        repair_dir(dir.path()).unwrap();
+
+        close_open_run(dir.path(), Track::Mic).unwrap();
+        assert_eq!(
+            read_manifest(dir.path(), Track::Mic).last(),
+            Some(&ManifestEntry::Gap {
+                gap: GapReason::Stop,
+                after_segment: 1,
+                at_ms: 3_000,
+            })
+        );
+        let lines = std::fs::read_to_string(manifest_path(dir.path(), Track::Mic)).unwrap();
+        close_open_run(dir.path(), Track::Mic).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(manifest_path(dir.path(), Track::Mic)).unwrap(),
+            lines,
+            "a second close adds nothing"
+        );
+    }
+
+    #[test]
+    fn close_open_run_after_a_gap_and_after_a_torn_line() {
+        let dir = temp();
+        let mut writer = SegmentWriter::open(dir.path(), Track::Mic).unwrap();
+        writer.write(&vec![1; 16_000], 0).unwrap();
+        drop(writer); // a clean stop already wrote its gap
+        let before = read_manifest(dir.path(), Track::Mic);
+        close_open_run(dir.path(), Track::Mic).unwrap();
+        assert_eq!(read_manifest(dir.path(), Track::Mic), before);
+
+        // A torn last line: the gap still lands on its own line.
+        let mut writer = SegmentWriter::open(dir.path(), Track::System).unwrap();
+        writer.write(&vec![1; 16_000], 500).unwrap();
+        writer.flush().unwrap();
+        std::mem::forget(writer);
+        let mut manifest = OpenOptions::new()
+            .append(true)
+            .open(manifest_path(dir.path(), Track::System))
+            .unwrap();
+        manifest.write_all(br#"{"segment":2,"fi"#).unwrap();
+        drop(manifest);
+        close_open_run(dir.path(), Track::System).unwrap();
+        assert_eq!(
+            read_manifest(dir.path(), Track::System).last(),
+            Some(&ManifestEntry::Gap {
+                gap: GapReason::Stop,
+                after_segment: 1,
+                at_ms: 1_500,
+            })
+        );
     }
 }

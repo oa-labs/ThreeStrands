@@ -659,6 +659,47 @@ impl RecordingRuntime {
         result
     }
 
+    /// Continues the interrupted recording `id`: the same recording
+    /// carries on in the same audio folder. Refuses when recording is
+    /// unsupported or already in progress, and when the row is not the
+    /// continuable recording of its own event occurrence.
+    pub fn continue_recording(&self, id: &str) -> Result<RecordingStatus, String> {
+        if !self.supported {
+            return Err(super::capture::UNSUPPORTED_MESSAGE.into());
+        }
+        if self.is_active() {
+            return Err("A recording is already in progress.".into());
+        }
+        let event_ref = self
+            .database
+            .recording(id)
+            .map_err(String::from)?
+            .and_then(|recording| recording.event_ref.clone());
+        let Some(event_ref) = event_ref else {
+            return Err("This recording can't be continued.".into());
+        };
+        let recording = match self.continuable_recording(&event_ref)? {
+            Some(recording) if recording.id == id => recording,
+            _ => return Err("This recording can't be continued.".into()),
+        };
+        // A transcription of the old audio may still be running; it must
+        // let go before the recording reopens.
+        self.scheduler.cancel(id);
+        self.scheduler.clear_live_bookkeeping(id);
+        let microphone_uid = self.settings().microphone_device_uid;
+        let result = lock(&self.service).continue_recording(&recording, microphone_uid);
+        if result.is_ok() {
+            lock(&self.offers).mark_event_recorded(&event_ref, None);
+            self.evaluate_offers();
+            self.notifier.recordings_changed(id);
+        }
+        self.publish();
+        if result.is_ok() {
+            self.scheduler.wake();
+        }
+        result
+    }
+
     pub fn pause(&self) -> Result<RecordingStatus, String> {
         let result = lock(&self.service).pause();
         if result.is_ok() {
@@ -968,12 +1009,52 @@ impl RecordingRuntime {
                 }))
     }
 
+    /// The recording of an occurrence that can be continued, with what
+    /// only the runtime knows filled in: `None` when recording is
+    /// unsupported or its audio is not on disk.
+    pub fn continuable_recording(
+        &self,
+        event: &NoteReference,
+    ) -> Result<Option<MeetingRecording>, String> {
+        if !self.supported {
+            return Ok(None);
+        }
+        let Some(mut recording) = self
+            .database
+            .continuable_recording(event)
+            .map_err(String::from)?
+        else {
+            return Ok(None);
+        };
+        self.annotate(&mut recording);
+        if recording.audio_deleted {
+            return Ok(None);
+        }
+        recording.continuable = true;
+        Ok(Some(recording))
+    }
+
     /// An event occurrence's recordings, newest first, with what only the
-    /// runtime knows: missing audio and transcription progress.
+    /// runtime knows: missing audio, transcription progress, and which
+    /// one (if any) can be continued.
     pub fn list_recordings(&self, event: &NoteReference) -> Result<Vec<MeetingRecording>, String> {
         let mut recordings = self.database.list_recordings(event).map_err(String::from)?;
         for recording in &mut recordings {
             self.annotate(recording);
+        }
+        if self.supported {
+            if let Some(continuable) = self
+                .database
+                .continuable_recording(event)
+                .ok()
+                .flatten()
+                .filter(|recording| !Self::audio_missing(recording))
+                .map(|recording| recording.id)
+            {
+                for recording in &mut recordings {
+                    recording.continuable = recording.id == continuable;
+                }
+            }
         }
         Ok(recordings)
     }
@@ -1442,6 +1523,19 @@ mod tests {
         SystemTime::from(chrono::DateTime::parse_from_rfc3339(text).unwrap())
     }
 
+    fn event(id: &str) -> NoteReference {
+        NoteReference {
+            version: 1,
+            kind: "event".into(),
+            id: id.into(),
+            account: Some("you@example.com".into()),
+            calendar: Some("primary".into()),
+            note: None,
+            contact: None,
+            series: None,
+        }
+    }
+
     impl Harness {
         fn new() -> Self {
             Self::with_backend_and_probe(FakeBackend::new(), Arc::new(offers::NullMicProbe))
@@ -1507,6 +1601,44 @@ mod tests {
             dir
         }
 
+        /// An interrupted recording of `event_ref` with a second of mic
+        /// audio on disk (unless `with_audio` is false).
+        fn continuable(
+            &self,
+            id: &str,
+            event_ref: &NoteReference,
+            started: &str,
+            ended: &str,
+            duration_ms: i64,
+            with_audio: bool,
+        ) -> PathBuf {
+            let dir = self.root.path().join(id);
+            self.database
+                .create_recording(&crate::db::recordings::NewRecording {
+                    id,
+                    event_ref: Some(event_ref),
+                    title: "Sync",
+                    attendees: &[],
+                    started_at: started,
+                    audio_dir: &dir.to_string_lossy(),
+                    tracks: &[
+                        (Track::Mic, crate::db::recordings::TrackState::Active),
+                        (Track::System, crate::db::recordings::TrackState::Active),
+                    ],
+                })
+                .unwrap();
+            self.database
+                .finish_recording(id, ended, duration_ms, RecordingState::Interrupted, None)
+                .unwrap();
+            if with_audio {
+                std::fs::create_dir_all(&dir).unwrap();
+                let mut writer = SegmentWriter::open(&dir, Track::Mic).unwrap();
+                writer.write(&vec![1; 16_000], 0).unwrap();
+                writer.flush().unwrap();
+            }
+            dir
+        }
+
         fn audio_deleted(&self, id: &str) -> bool {
             self.database
                 .recording_audio_of(id)
@@ -1540,6 +1672,203 @@ mod tests {
             h.backend.target(Track::Mic).unwrap().audio_dir,
             h.root.path().join(&id),
             "audio goes in the recording's own folder"
+        );
+    }
+
+    #[test]
+    fn listing_marks_only_the_continuable_recording() {
+        let h = Harness::new();
+        let event = event("e1");
+        h.continuable(
+            "older",
+            &event,
+            "2026-11-27T08:00:00Z",
+            "2026-11-27T08:10:00Z",
+            600_000,
+            true,
+        );
+        h.continuable(
+            "newer",
+            &event,
+            "2026-11-27T09:00:00Z",
+            "2026-11-27T09:10:00Z",
+            600_000,
+            true,
+        );
+        let listed = h.runtime.list_recordings(&event).unwrap();
+        let flags: Vec<(&str, bool)> = listed
+            .iter()
+            .map(|r| (r.id.as_str(), r.continuable))
+            .collect();
+        assert_eq!(flags, [("newer", true), ("older", false)]);
+
+        let found = h.runtime.continuable_recording(&event).unwrap().unwrap();
+        assert_eq!(found.id, "newer");
+        assert!(found.continuable);
+        let mut other = event.clone();
+        other.id = "other".into();
+        assert!(h.runtime.continuable_recording(&other).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_continuable_recording_whose_audio_is_gone_is_not_offered() {
+        let h = Harness::new();
+        let event = event("e1");
+        // Interrupted in the database, but nothing was ever saved.
+        h.continuable(
+            "lost",
+            &event,
+            "2026-11-27T09:00:00Z",
+            "2026-11-27T09:10:00Z",
+            600_000,
+            false,
+        );
+        assert!(h.runtime.continuable_recording(&event).unwrap().is_none());
+        let listed = h.runtime.list_recordings(&event).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(!listed[0].continuable);
+        assert_eq!(
+            h.runtime.continue_recording("lost").unwrap_err(),
+            "This recording can't be continued."
+        );
+    }
+
+    #[test]
+    fn continuing_a_recording_resumes_it_and_announces_the_change() {
+        let h = Harness::new();
+        let event = event("e1");
+        h.continuable(
+            "r1",
+            &event,
+            "2026-11-27T09:00:00Z",
+            "2026-11-27T09:10:00Z",
+            600_000,
+            true,
+        );
+        h.calls.take();
+        let status = h.runtime.continue_recording("r1").unwrap();
+        assert_eq!(status.recording_id.as_deref(), Some("r1"));
+        assert_eq!(status.state, RecordingPhase::Recording);
+        assert_eq!(status.elapsed_ms, 600_000, "the old length counts");
+        assert_eq!(
+            h.database.recording("r1").unwrap().unwrap().state,
+            RecordingState::Recording
+        );
+        assert_eq!(
+            h.calls.take(),
+            vec![
+                Call::Changed("r1".into()),
+                Call::State(RecordingPhase::Recording),
+                Call::Tray(RecordingPhase::Recording, false),
+            ]
+        );
+        // Continuing again (now recording) and unknown ids refuse plainly.
+        assert_eq!(
+            h.runtime.continue_recording("r1").unwrap_err(),
+            "A recording is already in progress."
+        );
+        assert_eq!(
+            h.runtime.continue_recording("missing").unwrap_err(),
+            "A recording is already in progress."
+        );
+    }
+
+    #[test]
+    fn continuing_refuses_recordings_that_are_not_the_continuable_one() {
+        let h = Harness::new();
+        let event = event("e1");
+        h.continuable(
+            "older",
+            &event,
+            "2026-11-27T08:00:00Z",
+            "2026-11-27T08:10:00Z",
+            600_000,
+            true,
+        );
+        // A newer recording of the same occurrence supersedes it.
+        h.continuable(
+            "newer",
+            &event,
+            "2026-11-27T09:00:00Z",
+            "2026-11-27T09:10:00Z",
+            600_000,
+            true,
+        );
+        h.database
+            .finish_recording(
+                "newer",
+                "2026-11-27T09:20:00Z",
+                600_000,
+                RecordingState::Recorded,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            h.runtime.continue_recording("older").unwrap_err(),
+            "This recording can't be continued."
+        );
+        assert_eq!(
+            h.runtime.continue_recording("newer").unwrap_err(),
+            "This recording can't be continued.",
+            "a normal stop clears the stamp"
+        );
+        assert_eq!(
+            h.runtime.continue_recording("missing").unwrap_err(),
+            "This recording can't be continued."
+        );
+        // Ad-hoc recordings have no event to be continuable for.
+        h.finished("adhoc", "2026-11-27T09:00:00Z", RecordingState::Interrupted);
+        assert_eq!(
+            h.runtime.continue_recording("adhoc").unwrap_err(),
+            "This recording can't be continued."
+        );
+    }
+
+    #[test]
+    fn continuing_while_another_recording_is_active_is_refused() {
+        let h = Harness::new();
+        let event = event("e1");
+        h.continuable(
+            "r1",
+            &event,
+            "2026-11-27T09:00:00Z",
+            "2026-11-27T09:10:00Z",
+            600_000,
+            true,
+        );
+        h.runtime.start(None, "Other").unwrap();
+        assert_eq!(
+            h.runtime.continue_recording("r1").unwrap_err(),
+            "A recording is already in progress."
+        );
+        assert_eq!(
+            h.database.recording("r1").unwrap().unwrap().state,
+            RecordingState::Interrupted,
+            "left continuable"
+        );
+    }
+
+    #[test]
+    fn continuing_is_refused_when_recording_is_unsupported() {
+        let database = Arc::new(Database::open_memory());
+        let root = TempDir::new();
+        let runtime = RecordingRuntime::with_mic_probe(
+            database.clone(),
+            Arc::new(super::super::capture::UnsupportedBackend),
+            Arc::new(TestClock(Mutex::new(at("2026-11-27T10:00:00Z")))),
+            Arc::new(PlentyOfDisk(AtomicU64::new(u64::MAX))),
+            root.path().to_path_buf(),
+            Arc::new(Recorder::default()),
+            crate::recording::test_support::idle_transcription(root.path()),
+            Arc::new(offers::NullMicProbe),
+        );
+        assert!(runtime
+            .continuable_recording(&event("e1"))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            runtime.continue_recording("r1").unwrap_err(),
+            super::super::capture::UNSUPPORTED_MESSAGE
         );
     }
 
