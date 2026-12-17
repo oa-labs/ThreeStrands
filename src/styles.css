@@ -759,7 +759,24 @@ h1, h2, h3, h4 { font-weight: var(--weight-semibold); }
 .search-input-actions, .search-actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-0-5); }
 .search-box.idle .search-input-actions { width: var(--control-h-xs); justify-content: center; }
 .search-actions .btn-icon, .search-box > svg { flex-shrink: 0; }
-.search-suggestions { position: absolute; z-index: var(--z-local-popover); top: 100%; left: 0; right: 0; margin: var(--space-1) 0 0; padding: var(--space-1); list-style: none; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-popover); max-height: 320px; overflow: auto; }
+/* Shared surface of every floating menu, suggestion list and picker panel;
+   each rule below adds only its own position and size. */
+.search-suggestions,
+.more-actions-menu,
+.font-picker-popover,
+.recipient-suggestions,
+.compose-send-menu,
+.date-picker-panel,
+.calendar-go-to-date,
+.time-picker-options,
+.note-autocomplete-popup,
+.recording-popover {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+}
+.search-suggestions { position: absolute; z-index: var(--z-local-popover); top: 100%; left: 0; right: 0; margin: var(--space-1) 0 0; padding: var(--space-1); list-style: none; max-height: 320px; overflow: auto; }
 .search-suggestion-list { list-style: none; margin: 0; padding: 0; }
 .search-suggestions-heading { margin: 0; padding: var(--space-2); color: var(--muted); font-size: var(--text-meta); }
 .search-suggestions li { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-sm); color: var(--text); font-size: var(--text-body); cursor: pointer; }
@@ -1617,7 +1634,7 @@ div.message-body-plain { color: var(--body-text); font-size: var(--text-reading)
 /* A suggestion card already frames its scheduler; a rule separates them instead of a second box. */
 .action-proposal-card .meeting-scheduler { margin-top: 0; padding: var(--space-2) 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; }
 .more-actions { position: relative; }
-.more-actions-menu { position: absolute; z-index: var(--z-local-popover); top: calc(100% + var(--space-1)); right: 0; width: max-content; padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-popover); }
+.more-actions-menu { position: absolute; z-index: var(--z-local-popover); top: calc(100% + var(--space-1)); right: 0; width: max-content; padding: var(--space-1); }
 .more-actions-item { display: flex; align-items: center; width: 100%; min-height: var(--control-h); padding: var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--text); background: transparent; font-size: var(--text-control); text-align: left; cursor: pointer; }
 .more-actions-item:hover, .more-actions-item:focus-visible { background: var(--hover); }
 .availability-windows { display: grid; gap: var(--space-1-5); }
@@ -3818,17 +3835,6 @@ input.sync-join-code[aria-invalid="true"] { height: var(--control-h); border-col
 .imap-mapping-create input { flex-shrink: 0; accent-color: var(--accent); }
 .imap-mapping-source, .settings-section p.imap-setup-status, .imap-setup p.settings-hint { font-size: var(--text-secondary); color: var(--muted); }
 .settings-section p.imap-setup-error { color: var(--error); font-size: var(--text-secondary); overflow-wrap: anywhere; }
-@media (max-width: 680px) {
-  .modal-form-row { grid-template-columns: minmax(0, 1fr); }
-  .settings-field.settings-field-row, .settings-field-row { grid-template-columns: minmax(0, 1fr); }
-  .ai-key-row { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
-  .settings-field-detail { padding-left: 0; }
-  .settings-section .settings-field-offset { margin-left: 0; }
-  .imap-mapping-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
-  .imap-mapping-row dt { padding-top: 0; }
-  .transcription-model-row { flex-wrap: wrap; }
-  .transcription-cloud-model-input { max-width: none; }
-}
 .font-search {
   height: var(--control-h);
   display: flex;
@@ -3847,7 +3853,7 @@ input.sync-join-code[aria-invalid="true"] { height: var(--control-h); border-col
 .font-picker-trigger { display: flex; width: 100%; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-2-5); border: 1px solid var(--border-strong); border-radius: var(--radius-md); color: var(--text); background: var(--input); font-size: var(--text-body); text-align: left; cursor: pointer; }
 .font-picker-trigger > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .font-picker-trigger:hover { background: var(--hover); }
-.font-picker-popover { position: absolute; z-index: var(--z-local-popover); top: calc(100% + 7px); left: 0; width: min(var(--popover-w), calc(100vw - 80px)); padding: var(--space-2-5); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-popover); }
+.font-picker-popover { position: absolute; z-index: var(--z-local-popover); top: calc(100% + 7px); left: 0; width: min(var(--popover-w), calc(100vw - 80px)); padding: var(--space-2-5); }
 .font-picker { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; padding: var(--space-0-5); }
 .font-option {
   display: grid;
@@ -3893,6 +3899,15 @@ input.sync-join-code[aria-invalid="true"] { height: var(--control-h); border-col
   .settings-page-actions { padding-top: 0; }
   .settings-inline-confirm { align-items: flex-start; flex-direction: column; }
   .settings-inline-confirm-actions { flex-wrap: wrap; }
+  .modal-form-row { grid-template-columns: minmax(0, 1fr); }
+  .settings-field.settings-field-row, .settings-field-row { grid-template-columns: minmax(0, 1fr); }
+  .ai-key-row { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  .settings-field-detail { padding-left: 0; }
+  .settings-section .settings-field-offset { margin-left: 0; }
+  .imap-mapping-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+  .imap-mapping-row dt { padding-top: 0; }
+  .transcription-model-row { flex-wrap: wrap; }
+  .transcription-cloud-model-input { max-width: none; }
 }
 
 .toast {
@@ -4004,7 +4019,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .recipient-chip-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recipient-chip-remove { display: grid; place-items: center; flex-shrink: 0; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--radius-circle); color: var(--muted); background: transparent; cursor: pointer; }
 .recipient-chip-remove:hover { color: var(--text); background: var(--selected); }
-.recipient-suggestions { position: absolute; z-index: var(--z-local-popover); top: 100%; left: 0; right: 0; margin: var(--space-1) 0 0; padding: var(--space-1); list-style: none; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-popover); max-height: 240px; overflow: auto; }
+.recipient-suggestions { position: absolute; z-index: var(--z-local-popover); top: 100%; left: 0; right: 0; margin: var(--space-1) 0 0; padding: var(--space-1); list-style: none; max-height: 240px; overflow: auto; }
 .recipient-suggestions li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-2); border-radius: var(--radius-sm); cursor: pointer; font-size: var(--text-body); }
 .recipient-suggestions li.active, .recipient-suggestions li:hover { background: var(--hover); }
 .recipient-suggestion-name { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4089,7 +4104,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .compose-send-actions { display: inline-flex; align-items: center; flex-shrink: 0; }
 .compose-send-actions .send-button { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .compose-send-options { padding-inline: var(--space-1-5); border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
-.compose-send-menu { position: absolute; z-index: var(--z-local-popover); bottom: calc(100% - var(--space-2)); left: var(--pane-inset); width: max-content; max-width: calc(100% - 2 * var(--pane-inset)); padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-popover); }
+.compose-send-menu { position: absolute; z-index: var(--z-local-popover); bottom: calc(100% - var(--space-2)); left: var(--pane-inset); width: max-content; max-width: calc(100% - 2 * var(--pane-inset)); padding: var(--space-1); }
 .compose-send-menu-item { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1) var(--space-3); width: 100%; min-height: var(--control-h); padding: var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--text); background: transparent; font-size: var(--text-control); text-align: left; cursor: pointer; }
 .compose-send-menu-item:hover, .compose-send-menu-item:focus-visible { background: var(--hover); }
 .compose-send-menu kbd { flex-shrink: 0; color: var(--muted); }
@@ -4618,7 +4633,7 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 /* The popup is a custom element, which is inline by default; an inline box
    split around its block rows draws empty strips of its frame above and below
    them, and ignores max-height. */
-.note-autocomplete-popup { display: block; max-height: 320px; overflow: auto; padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-md); color: var(--text); background: var(--raised); box-shadow: var(--shadow-popover); }
+.note-autocomplete-popup { display: block; max-height: 320px; overflow: auto; padding: var(--space-1); color: var(--text); }
 .note-autocomplete-heading { margin: 0; padding: var(--space-2); color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
 .note-autocomplete-item { display: flex; align-items: start; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-sm); cursor: pointer; }
 .note-autocomplete-item[data-highlighted], .note-autocomplete-item:hover { background: var(--selected); }
@@ -5127,10 +5142,10 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .date-picker-field { position: relative; min-width: 0; }
 .modal-form .date-picker-field input { height: var(--control-h); padding-right: var(--control-h-sm); font-variant-numeric: tabular-nums; }
 .date-picker-trigger { position: absolute; right: 0; top: 0; width: var(--control-h-sm); height: var(--control-h); color: var(--muted); }
-.date-picker-panel { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--z-local-popover); width: 280px; max-width: calc(100vw - var(--dialog-edge) - 2 * var(--dialog-inset)); box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: var(--shadow-popover); }
+.date-picker-panel { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--z-local-popover); width: 280px; max-width: calc(100vw - var(--dialog-edge) - 2 * var(--dialog-inset)); box-sizing: border-box; padding: var(--space-2); color: var(--text); }
 .event-date-time-field:last-child .date-picker-panel { left: auto; right: 0; }
 .date-picker-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); font-size: var(--text-body); font-weight: var(--weight-semibold); }
-.calendar-go-to-date { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--z-local-popover); width: var(--popover-w); max-width: calc(100vw - var(--dialog-edge) - 2 * var(--dialog-inset)); box-sizing: border-box; padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: var(--shadow-popover); }
+.calendar-go-to-date { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--z-local-popover); width: var(--popover-w); max-width: calc(100vw - var(--dialog-edge) - 2 * var(--dialog-inset)); box-sizing: border-box; padding: var(--space-3); color: var(--text); }
 .calendar-go-to-date-field { display: block; margin-bottom: var(--space-3); }
 .calendar-go-to-date-field input { box-sizing: border-box; width: 100%; min-width: 0; height: var(--control-h); padding: 0 var(--space-2-5); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font-size: var(--text-body); }
 .month-grid { width: 100%; table-layout: fixed; border-collapse: collapse; }
@@ -5220,7 +5235,7 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .calendar-event-save-context { flex: 1; display: grid; gap: var(--space-2); min-width: 0; }
 .time-picker-field { position: relative; min-width: 0; }
 .time-picker-field input { font-variant-numeric: tabular-nums; }
-.time-picker-options { position: absolute; top: calc(100% + var(--space-1)); left: 0; right: 0; z-index: var(--z-local-popover); max-height: 14rem; overflow-y: auto; padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: var(--shadow-popover); }
+.time-picker-options { position: absolute; top: calc(100% + var(--space-1)); left: 0; right: 0; z-index: var(--z-local-popover); max-height: 14rem; overflow-y: auto; padding: var(--space-1); color: var(--text); }
 .time-picker-options [role="option"] { padding: var(--space-2); border-radius: var(--radius-sm); font-size: var(--text-body); cursor: pointer; white-space: nowrap; }
 .time-picker-options [data-active="true"], .time-picker-options [role="option"]:hover { background: var(--hover); }
 .time-picker-options [aria-selected="true"] { color: var(--accent); font-weight: var(--weight-semibold); }
@@ -5240,7 +5255,7 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .recording-indicator-dot:not(.paused) { animation: recording-pulse var(--duration-recording-pulse) ease-in-out infinite; }
 .recording-indicator-dot.paused { background: var(--muted); }
 .recording-indicator-alert-dot { position: absolute; top: var(--space-0-5); right: var(--space-0-5); width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-circle); border: 2px solid var(--sidebar); background: var(--warning); pointer-events: none; }
-.recording-popover { position: absolute; left: calc(100% + var(--space-3)); bottom: 0; z-index: var(--z-popover); min-width: 248px; max-width: 280px; display: flex; flex-direction: column; gap: var(--space-2-5); padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: var(--shadow-popover); animation: motion-rise-in var(--duration-entrance) var(--ease-emphasized); }
+.recording-popover { position: absolute; left: calc(100% + var(--space-3)); bottom: 0; z-index: var(--z-popover); min-width: 248px; max-width: 280px; display: flex; flex-direction: column; gap: var(--space-2-5); padding: var(--space-3); color: var(--text); animation: motion-rise-in var(--duration-entrance) var(--ease-emphasized); }
 .recording-popover-header { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .recording-popover-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: var(--space-0-5); }
 .recording-popover-title { font-size: var(--text-body); font-weight: var(--weight-semibold); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
