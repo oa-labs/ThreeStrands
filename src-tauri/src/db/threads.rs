@@ -1,6 +1,6 @@
 //! Thread persistence.
 
-use super::messages::resolve_body;
+use super::messages::{current_unsubscribe, resolve_body};
 use super::split_inboxes::{list_local_split_inboxes_on, split_inbox_matches_fields};
 use super::DatabaseError;
 use super::{decode_json, Database, DbResult};
@@ -402,10 +402,12 @@ impl Database {
                 } else {
                     readable_body_text(resolve_body(8, row.get(6)?, row.get(8)?)?)
                 };
-                let mut unsubscribe = row
+                let cached = row
                     .get::<_, Option<String>>(9)?
-                    .and_then(|value| serde_json::from_str::<UnsubscribeMetadata>(&value).ok())
-                    .map(|value| value.info());
+                    .and_then(|value| serde_json::from_str::<UnsubscribeMetadata>(&value).ok());
+                let mut unsubscribe =
+                    current_unsubscribe(connection, &row.get::<_, String>(0)?, cached)?
+                        .map(|value| value.info());
                 // Mail cached before body links were stored has no
                 // unsubscribe_json; scan the loaded body at open time
                 // without writing the result back.
@@ -417,7 +419,6 @@ impl Database {
                     if let Some(url) = crate::body_unsubscribe::body_unsubscribe_url(&body_html) {
                         unsubscribe = Some(
                             UnsubscribeMetadata {
-                                one_click_url: None,
                                 mailto_url: None,
                                 web_url: None,
                                 body_url: Some(url),

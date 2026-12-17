@@ -28,7 +28,6 @@ fn sender_history_counts_automated_mail_the_contact_index_leaves_out() {
     );
     // Bulk mail: the contact index skips it, the sender history must not.
     newest.unsubscribe = Some(crate::mime::UnsubscribeMetadata {
-        one_click_url: None,
         mailto_url: Some("mailto:leave@launch.example".into()),
         web_url: None,
         body_url: None,

@@ -33,7 +33,7 @@ export function UnsubscribeConfirm({
         <p className="unsubscribe-explanation">
           {message.unsubscribe?.bodyLinkHost
             ? <>
-                This message has no unsubscribe header. ThreeStrands found an unsubscribe link in
+                This message has no usable unsubscribe header. ThreeStrands found an unsubscribe link in
                 the message, and it will open <strong>{message.unsubscribe.bodyLinkHost}</strong> in
                 your default browser.
               </>
