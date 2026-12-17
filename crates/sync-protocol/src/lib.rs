@@ -190,8 +190,8 @@ impl EntityType {
                 required_string(object, "body", 32_000)?;
             }
             Self::Signature => {
-                required_string(object, "id", 128)?;
-                if object["id"].as_str().unwrap().len() > 128 {
+                // Signature IDs also have a UTF-8 byte limit.
+                if required_string(object, "id", 128)?.len() > 128 {
                     return Err("Signature id is too large".into());
                 }
                 required_string(object, "name", 200)?;
@@ -216,15 +216,13 @@ impl EntityType {
                 }) {
                     return Err("Unknown signature defaults field".into());
                 }
-                required_string(object, "id", 320)?;
-                let id = object["id"].as_str().unwrap();
+                let id = required_string(object, "id", 320)?;
                 if !id.strip_prefix("signature-default:").is_some_and(|hash| {
                     hash.len() == 64 && hash.bytes().all(|ch| ch.is_ascii_hexdigit())
                 }) {
                     return Err("Invalid signature defaults identity".into());
                 }
-                required_string(object, "account", 320)?;
-                let account = object["account"].as_str().unwrap();
+                let account = required_string(object, "account", 320)?;
                 let address = object
                     .get("address")
                     .and_then(Value::as_str)
@@ -388,7 +386,9 @@ impl EntityType {
                     return Err("nickname is invalid".to_string());
                 }
             }
-            Self::CalendarAccount => required_string(object, "email", 320)?,
+            Self::CalendarAccount => {
+                required_string(object, "email", 320)?;
+            }
             Self::CalendarSelection => {
                 required_string(object, "accountId", 320)?;
                 for field in ["calendarIds", "availabilityCalendarIds"] {
@@ -741,10 +741,8 @@ pub fn is_daily_note_date(value: &str) -> bool {
 /// and `trashed`. Fields this version doesn't know are allowed, so a later
 /// version can add one without older devices refusing its notes.
 fn validate_note(object: &Map<String, Value>) -> Result<(), String> {
-    required_string(object, "id", 128)?;
-    required_string(object, "title", MAX_NOTE_TITLE_CHARS)?;
-    let id = object["id"].as_str().unwrap();
-    let title = object["title"].as_str().unwrap();
+    let id = required_string(object, "id", 128)?;
+    let title = required_string(object, "title", MAX_NOTE_TITLE_CHARS)?;
     if title.chars().any(char::is_control) {
         return Err("A note title cannot contain control characters".into());
     }
@@ -948,12 +946,16 @@ fn validate_offered_time_hold(object: &Map<String, Value>) -> Result<(), String>
     Ok(())
 }
 
-fn required_string(object: &Map<String, Value>, key: &str, max: usize) -> Result<(), String> {
+fn required_string<'a>(
+    object: &'a Map<String, Value>,
+    key: &str,
+    max: usize,
+) -> Result<&'a str, String> {
     let value = object.get(key).and_then(Value::as_str).unwrap_or_default();
     if value.trim().is_empty() || value.chars().count() > max {
         return Err(format!("{key} is invalid"));
     }
-    Ok(())
+    Ok(value)
 }
 
 fn optional_string(object: &Map<String, Value>, key: &str, max: usize) -> Result<(), String> {
@@ -1017,6 +1019,9 @@ mod tests {
         let mut unicode = valid.clone();
         unicode["html"] = json!("é".repeat(MAX_SIGNATURE_HTML_BYTES / 2 + 1));
         assert!(EntityType::Signature.validate_payload(&unicode).is_err());
+        let mut long_id = valid.clone();
+        long_id["id"] = json!("é".repeat(65));
+        assert!(EntityType::Signature.validate_payload(&long_id).is_err());
         let mut secret = valid;
         secret["credentials"] = json!("must stay local");
         assert!(EntityType::Signature.validate_payload(&secret).is_err());

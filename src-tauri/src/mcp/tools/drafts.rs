@@ -3,7 +3,7 @@
 //! autosave, push to the provider's Drafts, and use the same conflict
 //! handling as composer edits. All tools require `ReadOrganize`.
 
-use super::{check_id, fail, map_db_error, ok, organize_access_ok, parse, ToolReturn};
+use super::{check_id, fail, map_db_error, obj_schema, ok, organize_access_ok, parse, ToolReturn};
 use crate::correspondence::{plain_text_html, Draft, Request};
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -125,18 +125,6 @@ fn define_list_snippets() -> Tool {
             .idempotent(true)
             .open_world(false),
     )
-}
-
-fn obj_schema(properties: serde_json::Value, required: &[&str]) -> JsonObject {
-    let required: Vec<serde_json::Value> = required
-        .iter()
-        .map(|name| serde_json::Value::String((*name).to_string()))
-        .collect();
-    serde_json::Map::from_iter([
-        ("type".to_string(), serde_json::json!("object")),
-        ("properties".to_string(), properties),
-        ("required".to_string(), serde_json::Value::Array(required)),
-    ])
 }
 
 fn attachment_meta_schema() -> serde_json::Value {

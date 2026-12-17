@@ -1441,6 +1441,26 @@ fn forgetting_a_series_drops_only_that_series_occurrences() {
 }
 
 #[test]
+fn conversation_link_check_requires_an_account() {
+    let db = database();
+    let reference = crate::note_entities::NoteReference {
+        version: 1,
+        kind: "conversation".into(),
+        id: "provider-id".into(),
+        account: None,
+        calendar: None,
+        note: None,
+        contact: None,
+        series: None,
+    };
+    let parsed = crate::note_entities::parse("note-id", "").unwrap();
+    let result = db.with_transaction(|tx| {
+        crate::db::note_entities::links_conversation(tx, &parsed, &reference)
+    });
+    assert!(matches!(result, Err(DatabaseError::Validation(_))));
+}
+
+#[test]
 fn conversation_note_links_follow_verified_aliases_but_never_match_subjects_or_other_accounts() {
     let db = database();
     let detail = db.get_thread("welcome").unwrap();

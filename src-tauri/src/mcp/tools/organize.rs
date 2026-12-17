@@ -6,8 +6,8 @@
 
 use super::OrganizeKind;
 use super::{
-    check_id, check_threads_visible, emit_mail_changed, fail, mail_changed_for, map_db_error, ok,
-    organize_access_ok, parse, ToolReturn,
+    check_id, check_threads_visible, emit_mail_changed, fail, mail_changed_for, map_db_error,
+    obj_schema, ok, organize_access_ok, parse, ToolReturn,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -127,19 +127,6 @@ fn define(
     Tool::new(name, description, std::sync::Arc::new(input))
         .with_raw_output_schema(std::sync::Arc::new(output))
         .with_annotations(super::organize_annotations(destructive, idempotent))
-}
-
-fn obj_schema(properties: serde_json::Value, required: &[&str]) -> JsonObject {
-    let required: Vec<serde_json::Value> = required
-        .iter()
-        .map(|name| serde_json::Value::String((*name).to_string()))
-        .collect();
-    let map = serde_json::Map::from_iter([
-        ("type".to_string(), serde_json::json!("object")),
-        ("properties".to_string(), properties),
-        ("required".to_string(), serde_json::Value::Array(required)),
-    ]);
-    map
 }
 
 // ---- dispatch -------------------------------------------------------------

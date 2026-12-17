@@ -108,7 +108,7 @@ impl ProfileLock {
                 data_dir.display()
             )
         })?;
-        crate::restrict_dir_to_owner(data_dir);
+        crate::restrict_data_dir_to_owner(data_dir);
         let lock_path = data_dir.join(LOCK_FILENAME);
         let file = OpenOptions::new()
             .read(true)
@@ -484,7 +484,7 @@ fn ensure_default_entry(registry: &mut ProfileRegistry) {
 fn save_registry(base_data_dir: &Path, registry: &ProfileRegistry) -> Result<(), String> {
     fs::create_dir_all(base_data_dir)
         .map_err(|error| format!("Could not create {}: {error}", base_data_dir.display()))?;
-    crate::restrict_dir_to_owner(base_data_dir);
+    crate::restrict_data_dir_to_owner(base_data_dir);
 
     let path = registry_path(base_data_dir);
     let tmp = base_data_dir.join(format!("{REGISTRY_FILENAME}.tmp"));
@@ -796,7 +796,7 @@ pub(crate) fn create_profile(
     let target_dir = profile_data_dir(&active.base_data_dir, &record);
     fs::create_dir_all(&target_dir)
         .map_err(|error| format!("Could not create profile folder: {error}"))?;
-    crate::restrict_dir_to_owner(&target_dir);
+    crate::restrict_data_dir_to_owner(&target_dir);
 
     registry.profiles.push(record.clone());
     save_registry(&active.base_data_dir, &registry)?;

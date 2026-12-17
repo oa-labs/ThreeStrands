@@ -453,24 +453,10 @@ pub fn resolve_socket_path() -> PathBuf {
     socket_path_from_data_dir(&default_data_dir())
 }
 
-/// Restricts a directory to the owner (`0700` on unix). The app data
-/// dir is already `0700`; the fallback dir is created the same way.
-fn restrict_dir_to_owner(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-}
-
 fn ensure_parent_dir(socket_path: &Path) -> std::io::Result<()> {
     if let Some(parent) = socket_path.parent() {
         std::fs::create_dir_all(parent)?;
-        restrict_dir_to_owner(parent);
+        let _ = crate::restrict_dir_to_owner(parent);
     }
     Ok(())
 }

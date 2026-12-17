@@ -15,20 +15,8 @@ use std::path::Path;
 /// and marks it excluded from backups on macOS.
 pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)?;
-    restrict_dir_to_owner(path)?;
+    crate::restrict_dir_to_owner(path)?;
     exclude_from_backup(path);
-    Ok(())
-}
-
-/// Narrows an existing directory to `0700` on Unix.
-pub fn restrict_dir_to_owner(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
     Ok(())
 }
 
