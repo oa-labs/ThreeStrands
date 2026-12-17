@@ -1,42 +1,14 @@
 import { BOUNDED_LOCAL_READ, invokeWithPolicy, WAIT_FOR_NATIVE_COMPLETION } from "./invoke";
 import { demoSharingClient } from "./data/demoClient";
 
-/**
- * Whether attachment sharing can run against the publishing destination.
- * `unchecked` means the privacy check has not passed for this destination
- * yet; the first share runs it. `message` is set for `unsupported` and
- * `failed` states and names what is needed or which step failed.
- */
-export type SharingStatus = {
-  state: "unconfigured" | "unsupported" | "unchecked" | "ready" | "failed";
-  message: string | null;
-};
+import type { SharedLink, SharedLinkSummary, SharingStatus } from "./data/clientTypes";
+import { isTauri } from "./runtime";
 
-/** One issued link. `linkExpiresAt` is when this link stops working;
- * `storedUntil` is when the stored copy itself is deleted. */
-export type SharedLink = {
-  id: string;
-  filename: string;
-  size: number;
-  url: string;
-  linkExpiresAt: string;
-  storedUntil: string;
-};
-
-/** A row in the Shared Links list. Carries no URL: copying from the list
- * reissues a fresh link instead of reviving an old one. */
-export type SharedLinkSummary = {
-  id: string;
-  filename: string;
-  size: number;
-  createdAt: string;
-  storedUntil: string;
-  deletedAt: string | null;
-};
+export type { SharedLink, SharedLinkSummary, SharingStatus } from "./data/clientTypes";
 
 /** The browser preview and frontend tests have no native side, so they use
  * the demo sharing client, like `mailClient` uses the demo mail client. */
-const demoClientEnabled = () => __DEMO_CLIENT__ && !("__TAURI_INTERNALS__" in window);
+const demoClientEnabled = () => __DEMO_CLIENT__ && !isTauri();
 
 export const attachmentSharingClient = {
   status: () => demoClientEnabled()

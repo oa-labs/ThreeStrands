@@ -1,3 +1,4 @@
+import { isTauri } from "./runtime";
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import { readAiCustomEndpointId, resolveAiPrice, type AiProvider } from "./aiSettings";
@@ -42,11 +43,27 @@ export async function invokeAi<T>(command: string, args: Record<string, unknown>
 export function cancelAiRequest(requestId: string): Promise<void> { return invoke("cancel_ai_request", { requestId }); }
 const demoSnapshot: AiRequestSnapshot = { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
 export function aiRequestSnapshot(includeHistory = false): Promise<AiRequestSnapshot> {
-  return "__TAURI_INTERNALS__" in window ? invoke("ai_request_snapshot", { includeHistory }) : Promise.resolve(demoSnapshot);
+  return isTauri() ? invoke("ai_request_snapshot", { includeHistory }) : Promise.resolve(demoSnapshot);
 }
 export function setAiRequestPolicy(policy: AiRequestPolicy): Promise<void> {
-  if ("__TAURI_INTERNALS__" in window) return invoke("set_ai_request_policy", { policy });
+  if (isTauri()) return invoke("set_ai_request_policy", { policy });
   demoSnapshot.policy = policy; return Promise.resolve();
 }
 
 export function recoverAiRequests(): Promise<void> { return invoke("recover_ai_requests"); }
+
+export async function testAiConnection(
+  provider: AiProvider,
+  model: string | null,
+  endpoint: string,
+  customEndpointId?: string | null,
+): Promise<void> {
+  if (!isTauri()) return;
+  const args: Record<string, unknown> = {
+    provider,
+    model: model?.trim() || null,
+    endpoint: endpoint.trim() || null,
+  };
+  if (provider === "custom" && customEndpointId) args.customEndpointId = customEndpointId;
+  await invokeAi("ai_test_connection", args);
+}

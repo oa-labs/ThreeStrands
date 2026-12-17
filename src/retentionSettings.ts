@@ -1,3 +1,4 @@
+import { isTauri } from "./runtime";
 import { invoke } from "@tauri-apps/api/core";
 
 /** `null` means unlimited — mail is never pruned locally. */
@@ -7,10 +8,6 @@ export const RETENTION_OPTIONS: { value: number | null; label: string }[] = [
   { value: 365, label: "1 Year" },
   { value: null, label: "Forever" },
 ];
-
-function isTauri(): boolean {
-  return "__TAURI_INTERNALS__" in window;
-}
 
 // Outside Tauri (browser preview, tests) there's no local database, so this
 // only lives in memory for the session.

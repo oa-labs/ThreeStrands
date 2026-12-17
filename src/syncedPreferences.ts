@@ -1,3 +1,4 @@
+import { isTauri } from "./runtime";
 import { invoke } from "@tauri-apps/api/core";
 import { applyExportablePreferences, readExportablePreferences, type ExportablePreferences } from "./userPreferences";
 import {
@@ -11,10 +12,6 @@ type SyncedPreferences = Omit<Partial<ExportablePreferences>, "meetingSummaryIns
   meetingSummaryInstructions?: unknown;
 };
 
-function isDesktop(): boolean {
-  return "__TAURI_INTERNALS__" in window;
-}
-
 const pendingWrites = new Set<Promise<void>>();
 
 /**
@@ -24,13 +21,13 @@ const pendingWrites = new Set<Promise<void>>();
  * display and the fonts installed on it.
  */
 export function queuePortablePreferences(): void {
-  if (!isDesktop()) return;
+  if (!isTauri()) return;
   void queuePortablePreferencesAndWait();
 }
 
 /** Queues the current portable preference record and waits for native storage. */
 export async function queuePortablePreferencesAndWait(): Promise<void> {
-  if (!isDesktop()) return;
+  if (!isTauri()) return;
   const {
     selectedAccountId: _deviceNavigation,
     theme: _deviceTheme,
@@ -64,7 +61,7 @@ export async function queuePortablePreferencesAndWait(): Promise<void> {
 
 /** Applies portable preferences synchronized from another device, if any. */
 export async function pullSyncedPreferences(): Promise<boolean> {
-  if (!isDesktop()) return false;
+  if (!isTauri()) return false;
   // A status event can arrive while a settings change is still being written.
   // Read after that write, so the pull cannot restore the previous value.
   while (pendingWrites.size) await Promise.allSettled([...pendingWrites]);

@@ -5,7 +5,7 @@ import { MAX_READINESS_EVENTS } from "../meetingReadinessPolicy";
 import { adhocDailyMeetingLine, followThroughSections, insertAdhocFollowThrough, insertAdhocFollowThroughInNote, insertFollowThrough } from "../meetingFollowThrough";
 import { escapeMarkdownText, extractNoteEntityLinks, normalizeContactAddress, noteReferenceKey, type NoteReference } from "../noteEntities";
 import { extractWikiLinks } from "../noteWikiLinks";
-import type { MailClient } from "./client";
+import type { MailClient } from "./clientTypes";
 
 /** The native limits (`src-tauri/src/meeting_policy.rs`), so the demo bounds results the same way. */
 export const DEMO_MEETING_LIMITS: MeetingLimits = { noteSources: 20, priorOccurrences: 8, excerptBytes: 4096, linkedNotePreviewBytes: 1024, attendees: 50, conversations: 10, mailLookbackDays: 90, commitments: 25, files: 10, promises: 10, relatedNotes: 8 };

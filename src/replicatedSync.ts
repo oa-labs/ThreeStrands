@@ -1,3 +1,4 @@
+import { isTauri } from "./runtime";
 import { invoke } from "@tauri-apps/api/core";
 import type { FrontierCandidate, FrontierConflict } from "./FrontierConflictEditor";
 
@@ -179,23 +180,19 @@ export type RecoveryPhraseCheck = {
   valid: boolean;
 };
 
-function isDesktop(): boolean {
-  return "__TAURI_INTERNALS__" in window;
-}
-
 /** Whether replicated sync is active right now for this device: either the
  * `THREESTRANDS_REPLICATED_SYNC` dev/CI env-var override, or the user's own
  * "enable replicated sync" Settings toggle. The Settings section stays
  * visible either way, but only offers actions when this is true. */
 export async function replicatedSyncEnabled(): Promise<boolean> {
-  return isDesktop() ? invoke("replicated_sync_enabled") : false;
+  return isTauri() ? invoke("replicated_sync_enabled") : false;
 }
 
 /** The persisted state of the "enable replicated sync" toggle itself, as
  * opposed to {@link replicatedSyncEnabled}'s combined (env-var-or-toggle)
  * check — this is what the checkbox in Settings should reflect. */
 export async function replicatedSyncBetaEnabled(): Promise<boolean> {
-  return isDesktop() ? invoke("replicated_sync_beta_enabled") : false;
+  return isTauri() ? invoke("replicated_sync_beta_enabled") : false;
 }
 
 export async function replicatedSyncSetBetaEnabled(on: boolean): Promise<void> {
@@ -220,7 +217,7 @@ export type ImapLabelEditorStatus = {
 };
 
 export async function imapLabelEditor(accountId: string): Promise<ImapLabelEditorStatus | null> {
-  return isDesktop() ? invoke("imap_label_editor", { accountId }) : null;
+  return isTauri() ? invoke("imap_label_editor", { accountId }) : null;
 }
 
 export async function handoffImapLabelEditor(accountId: string, deviceId: string): Promise<void> {
@@ -302,7 +299,7 @@ export async function replicatedSyncCheckRecoveryPhrase(phrase: string): Promise
 }
 
 export async function replicatedSyncStatus(): Promise<ReplicatedSyncTransportStatus[]> {
-  return isDesktop() ? invoke("replicated_sync_status") : [];
+  return isTauri() ? invoke("replicated_sync_status") : [];
 }
 
 /** Opens a native folder picker and configures the selected folder as a
@@ -349,7 +346,7 @@ export async function replicatedSyncCreateJoinCode(
 }
 
 export async function replicatedSyncListJoinCodes(): Promise<OutstandingJoinCode[]> {
-  return isDesktop() ? invoke("replicated_sync_list_join_codes") : [];
+  return isTauri() ? invoke("replicated_sync_list_join_codes") : [];
 }
 
 /** Cancels an open join code; this rotates the group's keys. */
@@ -383,7 +380,7 @@ export async function replicatedSyncJoinWithCode(
 }
 
 export async function replicatedSyncJoinCodeNotices(): Promise<JoinCodeNotice[]> {
-  return isDesktop() ? invoke("replicated_sync_join_code_notices") : [];
+  return isTauri() ? invoke("replicated_sync_join_code_notices") : [];
 }
 
 export async function replicatedSyncDismissJoinCodeNotice(redemptionCid: string): Promise<void> {
@@ -393,7 +390,7 @@ export async function replicatedSyncDismissJoinCodeNotice(redemptionCid: string)
 /** Whether this update reset sync because the device belonged to a group
  * created by an earlier, incompatible test build. */
 export async function replicatedSyncProtocolResetNotice(): Promise<boolean> {
-  return isDesktop() ? invoke("replicated_sync_protocol_reset_notice") : false;
+  return isTauri() ? invoke("replicated_sync_protocol_reset_notice") : false;
 }
 
 export async function replicatedSyncDismissProtocolResetNotice(): Promise<void> {
@@ -409,7 +406,7 @@ export async function replicatedSyncNow(): Promise<void> {
 }
 
 export async function replicatedSyncConflicts(): Promise<FrontierConflict[]> {
-  return isDesktop() ? invoke("replicated_sync_conflicts") : [];
+  return isTauri() ? invoke("replicated_sync_conflicts") : [];
 }
 
 /** Resolves a field conflict with an ordinary local write of the chosen

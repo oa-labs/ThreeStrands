@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import { AiCancelButton, AiRequestControls } from "./AiRequestControls";
-import { invokeAi } from "./aiRequests";
+import { invokeAi, testAiConnection } from "./aiRequests";
 import { saveAiCatalogPrices, saveAiPrice } from "./aiSettings";
 import { installTauriInternals } from "./test/tauriInternals";
 
@@ -25,6 +25,21 @@ describe("native AI request controls", () => {
     expect(screen.getByRole("button",{name:"Cancel AI Request"})).toBeInTheDocument();
     await act(async () => { rejectRequest(new Error("AI request cancelled")); await result; });
     expect(screen.queryByRole("button",{name:"Cancel AI Request"})).not.toBeInTheDocument();
+  });
+  it("uses the managed native request for connection tests", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    saveAiPrice("custom", "model", { inputPerMillion: 2, outputPerMillion: 8 });
+    await testAiConnection("custom", " model ", " https://example.com ", "example");
+    expect(invoke).toHaveBeenCalledWith("ai_test_connection", {
+      provider: "custom",
+      model: "model",
+      endpoint: "https://example.com",
+      customEndpointId: "example",
+      control: {
+        requestId: expect.any(String),
+        price: { inputPerMillion: 2, outputPerMillion: 8 },
+      },
+    });
   });
   it("sends the catalog price when the user entered none, and the user's price over it", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);

@@ -3,7 +3,7 @@ import {  arrangePlanItems, planItemKey, insertPlanLines, parsePlan, planLine, r
 import { extractNoteEntityLinks, normalizeContactAddress, type NoteReference } from "../noteEntities";
 import { periodFor } from "../goals";
 import { compareTasksForDisplay, isActiveTaskStatus } from "../taskViews";
-import type { MailClient } from "./client";
+import type { MailClient } from "./clientTypes";
 
 /** As natively (`MAX_PLAN_ADDITIONS`). */
 const MAX_PLAN_ADDITIONS = 50;
