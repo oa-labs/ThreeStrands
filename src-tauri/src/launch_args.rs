@@ -24,7 +24,9 @@ enum LaunchTarget {
 /// `file:` URL, which desktop entries pass for `%U`) is ignored, including
 /// other URLs that happen to end in `.ics`.
 fn targets(args: &[String], cwd: &Path) -> Vec<LaunchTarget> {
-    args.iter()
+    let cleaned = crate::profiles::strip_profile_args(args);
+    cleaned
+        .iter()
         .skip(1)
         .filter_map(|arg| {
             if mail_links::is_mailto(arg) {
@@ -124,6 +126,26 @@ mod tests {
         assert_eq!(
             targets(&args(&[url.as_str()]), &cwd()),
             vec![LaunchTarget::CalendarFile(path)]
+        );
+    }
+
+    #[test]
+    fn ignores_profile_flags_and_profile_dir_values() {
+        assert!(targets(
+            &args(&["--profile", "demo", "--profile-dir", "/tmp/invite.ics"]),
+            &cwd()
+        )
+        .is_empty());
+        assert_eq!(
+            targets(
+                &args(&[
+                    "--profile=demo",
+                    "--profile-dir=/tmp/invite.ics",
+                    "mailto:sam@example.com"
+                ]),
+                &cwd()
+            ),
+            vec![LaunchTarget::MailLink("mailto:sam@example.com".into())]
         );
     }
 

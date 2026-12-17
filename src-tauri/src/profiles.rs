@@ -1,0 +1,1221 @@
+//! Multi-profile support: CLI/env resolution, `profiles.json` registry,
+//! per-profile locking, keychain cleanup, and launching/switching instances.
+
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::path::{Component, Path, PathBuf};
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::db::profile_cleanup::collect_profile_keychain_entries;
+use crate::keychain::{self, KeychainDomain, KeychainScope};
+
+pub(crate) const DEFAULT_PROFILE_ID: &str = "default";
+pub(crate) const DEFAULT_PROFILE_NAME: &str = "Default";
+const REGISTRY_VERSION: u32 = 1;
+const REGISTRY_FILENAME: &str = "profiles.json";
+const LOCK_FILENAME: &str = ".profile.lock";
+const MAX_PROFILE_NAME_CHARS: usize = 60;
+const ENV_PROFILE: &str = "THREESTRANDS_PROFILE";
+const ENV_PROFILE_DIR: &str = "THREESTRANDS_PROFILE_DIR";
+
+/// Raw selection requested via CLI flags or environment variables.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CliProfileSelection {
+    Named(String),
+    Dir(PathBuf),
+}
+
+/// One persisted entry in `<base_data_dir>/profiles.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileRecord {
+    pub id: String,
+    pub name: String,
+    /// `None` uses the standard path (`<base_data_dir>` for `default`,
+    /// `<base_data_dir>/profiles/<id>` for named profiles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub created_at: String,
+}
+
+/// Persisted registry stored at `<base_data_dir>/profiles.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileRegistry {
+    pub version: u32,
+    pub default_profile_id: String,
+    pub profiles: Vec<ProfileRecord>,
+}
+
+/// Resolved profile active for the running process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveProfile {
+    pub id: String,
+    pub name: String,
+    pub base_data_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub(crate) keychain_scope: KeychainScope,
+    /// `true` only for the built-in `"default"` profile, which keeps legacy
+    /// paths (`threestrands.sqlite`, `window-state.json`, default log file)
+    /// and permits the one-time `localStorage` → SQLite migration.
+    pub is_default_storage: bool,
+    /// `true` when launched via an ad-hoc `--profile-dir` not registered in
+    /// `profiles.json`.
+    pub is_custom_dir: bool,
+}
+
+/// Frontend-facing summary of one profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileSummary {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub is_active: bool,
+    pub is_default: bool,
+    pub is_builtin_default: bool,
+    pub created_at: String,
+}
+
+/// Snapshot returned to **Settings → App Profiles**.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfilesSnapshot {
+    pub active_profile_id: String,
+    pub active_profile_name: String,
+    pub active_data_dir: String,
+    pub is_custom_dir: bool,
+    pub default_profile_id: String,
+    pub profiles: Vec<ProfileSummary>,
+}
+
+/// Exclusive advisory lock preventing two processes from opening the same
+/// profile database simultaneously.
+pub struct ProfileLock {
+    _file: File,
+}
+
+impl ProfileLock {
+    /// Creates `data_dir` (owner-only on Unix) and acquires a non-blocking
+    /// exclusive lock on `<data_dir>/.profile.lock`.
+    pub fn acquire(data_dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(data_dir).map_err(|error| {
+            format!(
+                "Could not create profile directory {}: {error}",
+                data_dir.display()
+            )
+        })?;
+        crate::restrict_dir_to_owner(data_dir);
+        let lock_path = data_dir.join(LOCK_FILENAME);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|error| format!("Could not open profile lock: {error}"))?;
+        lock_file_nonblocking(&file, &lock_path)?;
+        Ok(Self { _file: file })
+    }
+}
+
+#[cfg(unix)]
+fn lock_file_nonblocking(file: &File, _lock_path: &Path) -> Result<(), String> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `file.as_raw_fd()` is an open descriptor valid for the duration of the call.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.kind() == std::io::ErrorKind::WouldBlock || err.raw_os_error() == Some(libc::EWOULDBLOCK)
+    {
+        return Err("This profile is already open in another ThreeStrands window.".into());
+    }
+    Err(format!("Could not lock profile directory: {err}"))
+}
+
+#[cfg(windows)]
+fn lock_file_nonblocking(_file: &File, lock_path: &Path) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    drop(_file);
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .share_mode(0)
+        .open(lock_path)
+        .map(|_| ())
+        .map_err(|_| "This profile is already open in another ThreeStrands window.".to_string())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn lock_file_nonblocking(_file: &File, _lock_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Returns `true` if another process currently holds `.profile.lock` in `data_dir`.
+pub(crate) fn is_profile_locked(data_dir: &Path) -> bool {
+    let lock_path = data_dir.join(LOCK_FILENAME);
+    if !lock_path.exists() {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
+        return true;
+    };
+    lock_file_nonblocking(&file, &lock_path).is_err()
+}
+
+/// Returns the default base application data directory (`app.threestrands.mail`),
+/// matching Tauri's `app_data_dir` and `mcp::host::default_data_dir`.
+pub(crate) fn default_base_data_dir() -> PathBuf {
+    crate::mcp::host::default_data_dir()
+}
+
+impl Default for ProfileRegistry {
+    fn default() -> Self {
+        Self {
+            version: REGISTRY_VERSION,
+            default_profile_id: DEFAULT_PROFILE_ID.to_string(),
+            profiles: vec![default_profile_record()],
+        }
+    }
+}
+
+fn default_profile_record() -> ProfileRecord {
+    ProfileRecord {
+        id: DEFAULT_PROFILE_ID.to_string(),
+        name: DEFAULT_PROFILE_NAME.to_string(),
+        path: None,
+        created_at: String::new(),
+    }
+}
+
+impl ActiveProfile {
+    pub(crate) fn window_title(&self) -> String {
+        if self.is_default_storage {
+            "ThreeStrands".to_string()
+        } else {
+            format!("ThreeStrands — {}", self.name)
+        }
+    }
+
+    pub(crate) fn window_state_filename(&self) -> String {
+        if self.is_default_storage {
+            "window-state.json".to_string()
+        } else {
+            format!("window-state-{}.json", self.id)
+        }
+    }
+
+    pub(crate) fn log_file_name(&self) -> Option<String> {
+        if self.is_default_storage {
+            None
+        } else {
+            Some(format!("ThreeStrands-{}", self.id))
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn launch_args(&self) -> Vec<String> {
+        if self.is_custom_dir {
+            vec![
+                "--profile-dir".to_string(),
+                self.data_dir.to_string_lossy().into_owned(),
+            ]
+        } else {
+            vec!["--profile".to_string(), self.id.clone()]
+        }
+    }
+}
+
+/// Parses `--profile` / `--profile-dir` arguments from `args` (typically `std::env::args()`).
+pub(crate) fn parse_cli_selection(args: &[String]) -> Result<Option<CliProfileSelection>, String> {
+    let mut named: Option<String> = None;
+    let mut dir: Option<PathBuf> = None;
+
+    let mut index = 1;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--" {
+            break;
+        }
+        if let Some(value) = arg.strip_prefix("--profile=") {
+            if value.trim().is_empty() || value.contains('\0') {
+                return Err("Invalid value for --profile".into());
+            }
+            named = Some(value.trim().to_string());
+        } else if arg == "--profile" {
+            let next = args
+                .get(index + 1)
+                .ok_or_else(|| "Missing value after --profile".to_string())?;
+            if next.trim().is_empty() || next.contains('\0') {
+                return Err("Invalid value for --profile".into());
+            }
+            named = Some(next.trim().to_string());
+            index += 1;
+        } else if let Some(value) = arg.strip_prefix("--profile-dir=") {
+            if value.trim().is_empty() || value.contains('\0') {
+                return Err("Invalid value for --profile-dir".into());
+            }
+            dir = Some(PathBuf::from(value.trim()));
+        } else if arg == "--profile-dir" {
+            let next = args
+                .get(index + 1)
+                .ok_or_else(|| "Missing value after --profile-dir".to_string())?;
+            if next.trim().is_empty() || next.contains('\0') {
+                return Err("Invalid value for --profile-dir".into());
+            }
+            dir = Some(PathBuf::from(next.trim()));
+            index += 1;
+        }
+        index += 1;
+    }
+
+    match (named, dir) {
+        (Some(_), Some(_)) => Err("Specify either --profile or --profile-dir, not both.".into()),
+        (Some(name), None) => Ok(Some(CliProfileSelection::Named(name))),
+        (None, Some(path)) => Ok(Some(CliProfileSelection::Dir(path))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Removes `--profile` and `--profile-dir` arguments (and their values) so
+/// `launch_args` only inspects `mailto:` links and `.ics` files.
+pub(crate) fn strip_profile_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    if let Some(program) = iter.next() {
+        out.push(program.clone());
+    }
+    while let Some(arg) = iter.next() {
+        if arg == "--profile" || arg == "--profile-dir" {
+            let _ = iter.next();
+            continue;
+        }
+        if arg.starts_with("--profile=") || arg.starts_with("--profile-dir=") {
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+fn selection_from_env() -> Result<Option<CliProfileSelection>, String> {
+    let dir = std::env::var(ENV_PROFILE_DIR)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let named = std::env::var(ENV_PROFILE)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+
+    match (named, dir) {
+        (_, Some(path)) if path.contains('\0') => {
+            Err(format!("Invalid value in {ENV_PROFILE_DIR}"))
+        }
+        (Some(name), _) if name.contains('\0') => Err(format!("Invalid value in {ENV_PROFILE}")),
+        (_, Some(path)) => Ok(Some(CliProfileSelection::Dir(PathBuf::from(path)))),
+        (Some(name), None) => Ok(Some(CliProfileSelection::Named(name))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Validates and normalizes a user-facing profile name.
+pub(crate) fn validate_profile_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a profile name.".into());
+    }
+    if trimmed.chars().count() > MAX_PROFILE_NAME_CHARS {
+        return Err(format!(
+            "Profile name must be at most {MAX_PROFILE_NAME_CHARS} characters."
+        ));
+    }
+    if trimmed.chars().any(|ch| ch.is_control()) {
+        return Err("Profile name cannot contain control characters.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Converts a display name into a valid, unique keychain/directory slug that
+/// satisfies `KeychainScope::profile` (`[a-z0-9][a-z0-9_-]*`, len <= 32, != `"default"`).
+pub(crate) fn slugify_profile_name(name: &str, taken: &HashSet<String>) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in name.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            slug.push(lower);
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() || slug == DEFAULT_PROFILE_ID {
+        slug = "profile".to_string();
+    }
+    // Leave room for a dedup suffix such as `-99`.
+    let base: String = slug.chars().take(24).collect();
+    let base = base.trim_end_matches('-');
+    let base = if base.is_empty() || base == DEFAULT_PROFILE_ID {
+        "profile"
+    } else {
+        base
+    };
+    if !taken.contains(base) {
+        return base.to_string();
+    }
+    for index in 2..10_000 {
+        let candidate = format!("{base}-{index}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+    }
+    format!("profile-{}", uuid::Uuid::new_v4().simple())
+        .chars()
+        .take(32)
+        .collect()
+}
+
+/// Lexical path normalization so relative/`.`/`..` components compare reliably
+/// even before a directory exists on disk.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(
+                    out.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn absolutize_path(path: &Path) -> Result<PathBuf, String> {
+    let raw = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("Unable to resolve current directory: {error}"))?
+            .join(path)
+    };
+    Ok(normalize_path(&raw))
+}
+
+fn dir_hash_profile_id(path: &Path) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(path.to_string_lossy().as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("dir-{hex}")
+}
+
+fn registry_path(base_data_dir: &Path) -> PathBuf {
+    base_data_dir.join(REGISTRY_FILENAME)
+}
+
+pub(crate) fn profile_data_dir(base_data_dir: &Path, record: &ProfileRecord) -> PathBuf {
+    if record.id == DEFAULT_PROFILE_ID {
+        return base_data_dir.to_path_buf();
+    }
+    match &record.path {
+        Some(custom) if !custom.trim().is_empty() => PathBuf::from(custom),
+        _ => base_data_dir.join("profiles").join(&record.id),
+    }
+}
+
+pub(crate) fn load_registry(base_data_dir: &Path) -> Result<ProfileRegistry, String> {
+    let path = registry_path(base_data_dir);
+    if !path.exists() {
+        return Ok(ProfileRegistry::default());
+    }
+    let raw = fs::read_to_string(&path)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    let mut parsed: ProfileRegistry = serde_json::from_str(&raw)
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))?;
+    if parsed.version != REGISTRY_VERSION {
+        return Err(format!(
+            "Unsupported profile registry version {} in {}",
+            parsed.version,
+            path.display()
+        ));
+    }
+    ensure_default_entry(&mut parsed);
+    Ok(parsed)
+}
+
+fn ensure_default_entry(registry: &mut ProfileRegistry) {
+    if !registry
+        .profiles
+        .iter()
+        .any(|profile| profile.id == DEFAULT_PROFILE_ID)
+    {
+        registry.profiles.insert(0, default_profile_record());
+    }
+    if !registry
+        .profiles
+        .iter()
+        .any(|profile| profile.id == registry.default_profile_id)
+    {
+        registry.default_profile_id = DEFAULT_PROFILE_ID.to_string();
+    }
+}
+
+fn save_registry(base_data_dir: &Path, registry: &ProfileRegistry) -> Result<(), String> {
+    fs::create_dir_all(base_data_dir)
+        .map_err(|error| format!("Could not create {}: {error}", base_data_dir.display()))?;
+    crate::restrict_dir_to_owner(base_data_dir);
+
+    let path = registry_path(base_data_dir);
+    let tmp = base_data_dir.join(format!("{REGISTRY_FILENAME}.tmp"));
+    let json = serde_json::to_string_pretty(registry)
+        .map_err(|error| format!("Could not serialize profile registry: {error}"))?;
+    fs::write(&tmp, format!("{json}\n"))
+        .map_err(|error| format!("Could not write {}: {error}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &path)
+        .map_err(|error| format!("Could not update {}: {error}", path.display()))?;
+    Ok(())
+}
+
+fn validate_custom_dir(
+    base_data_dir: &Path,
+    candidate: &Path,
+    existing: &[ProfileRecord],
+) -> Result<PathBuf, String> {
+    if !candidate.is_absolute() {
+        return Err("Profile folder path must be an absolute path.".into());
+    }
+    let candidate_str = candidate.to_string_lossy();
+    if candidate_str.contains('\0') {
+        return Err("Profile folder path contains an invalid character.".into());
+    }
+    let normalized = normalize_path(candidate);
+    let base_norm = normalize_path(base_data_dir);
+    let profiles_root = base_norm.join("profiles");
+
+    if normalized == base_norm || normalized == profiles_root {
+        return Err("Choose a folder outside ThreeStrands' main data directory.".into());
+    }
+    if normalized.starts_with(&profiles_root) || base_norm.starts_with(&normalized) {
+        return Err("Choose a folder that does not overlap the main data directory.".into());
+    }
+    for record in existing {
+        let existing_dir = normalize_path(&profile_data_dir(base_data_dir, record));
+        if record.id != DEFAULT_PROFILE_ID
+            && (normalized == existing_dir
+                || normalized.starts_with(&existing_dir)
+                || existing_dir.starts_with(&normalized))
+        {
+            return Err(format!(
+                "That folder overlaps existing profile \"{}\".",
+                record.name
+            ));
+        }
+    }
+    Ok(normalized)
+}
+
+fn active_from_record(
+    base_data_dir: &Path,
+    record: &ProfileRecord,
+) -> Result<ActiveProfile, String> {
+    if record.id == DEFAULT_PROFILE_ID {
+        return Ok(ActiveProfile {
+            id: DEFAULT_PROFILE_ID.to_string(),
+            name: record.name.clone(),
+            base_data_dir: base_data_dir.to_path_buf(),
+            data_dir: base_data_dir.to_path_buf(),
+            keychain_scope: KeychainScope::Default,
+            is_default_storage: true,
+            is_custom_dir: false,
+        });
+    }
+    let scope = KeychainScope::profile(&record.id)?;
+    Ok(ActiveProfile {
+        id: record.id.clone(),
+        name: record.name.clone(),
+        base_data_dir: base_data_dir.to_path_buf(),
+        data_dir: profile_data_dir(base_data_dir, record),
+        keychain_scope: scope,
+        is_default_storage: false,
+        is_custom_dir: false,
+    })
+}
+
+/// Resolves which profile this process should run against (before plugins/DB start).
+pub(crate) fn resolve_startup_profile(
+    base_data_dir: &Path,
+    args: &[String],
+) -> Result<ActiveProfile, String> {
+    let cli = parse_cli_selection(args)?;
+    let selection = match cli {
+        Some(sel) => Some(sel),
+        None => selection_from_env()?,
+    };
+    resolve_selection(base_data_dir, selection)
+}
+
+/// Resolves the target data directory for `threestrands mcp` given CLI arguments.
+pub(crate) fn resolve_mcp_data_dir(
+    base_data_dir: &Path,
+    args: &[String],
+) -> Result<PathBuf, String> {
+    let cli = parse_cli_selection(args)?;
+    let selection = match cli {
+        Some(sel) => Some(sel),
+        None => selection_from_env()?,
+    };
+    match selection {
+        None => {
+            let registry = load_registry(base_data_dir).unwrap_or_default();
+            if let Some(record) = registry
+                .profiles
+                .iter()
+                .find(|profile| profile.id == registry.default_profile_id)
+            {
+                return Ok(profile_data_dir(base_data_dir, record));
+            }
+            Ok(base_data_dir.to_path_buf())
+        }
+        Some(CliProfileSelection::Dir(path)) => absolutize_path(&path),
+        Some(CliProfileSelection::Named(name)) => {
+            if name.eq_ignore_ascii_case(DEFAULT_PROFILE_ID) {
+                return Ok(base_data_dir.to_path_buf());
+            }
+            let registry = load_registry(base_data_dir)?;
+            let found = find_by_id_or_name(&registry, &name).ok_or_else(|| {
+                format!("Profile \"{name}\" does not exist. Open ThreeStrands with --profile \"{name}\" first.")
+            })?;
+            Ok(profile_data_dir(base_data_dir, found))
+        }
+    }
+}
+
+fn find_by_id_or_name<'a>(registry: &'a ProfileRegistry, query: &str) -> Option<&'a ProfileRecord> {
+    registry
+        .profiles
+        .iter()
+        .find(|profile| profile.id == query)
+        .or_else(|| {
+            registry
+                .profiles
+                .iter()
+                .find(|profile| profile.name.eq_ignore_ascii_case(query))
+        })
+}
+
+fn resolve_selection(
+    base_data_dir: &Path,
+    selection: Option<CliProfileSelection>,
+) -> Result<ActiveProfile, String> {
+    match selection {
+        None => {
+            let registry = match load_registry(base_data_dir) {
+                Ok(registry) => registry,
+                Err(error) => {
+                    log::warn!(target: "profiles", "{error}; falling back to default profile");
+                    ProfileRegistry::default()
+                }
+            };
+            let record = registry
+                .profiles
+                .iter()
+                .find(|profile| profile.id == registry.default_profile_id)
+                .cloned()
+                .unwrap_or_else(default_profile_record);
+            active_from_record(base_data_dir, &record)
+        }
+        Some(CliProfileSelection::Named(name_or_id)) => {
+            let mut registry = load_registry(base_data_dir)?;
+            if name_or_id.eq_ignore_ascii_case(DEFAULT_PROFILE_ID) {
+                let record = registry
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == DEFAULT_PROFILE_ID)
+                    .cloned()
+                    .unwrap_or_else(default_profile_record);
+                return active_from_record(base_data_dir, &record);
+            }
+            if let Some(existing) = find_by_id_or_name(&registry, &name_or_id).cloned() {
+                return active_from_record(base_data_dir, &existing);
+            }
+            // Auto-register a fresh named profile when launched with `--profile <name>`.
+            let validated_name = validate_profile_name(&name_or_id)?;
+            let taken: HashSet<String> = registry
+                .profiles
+                .iter()
+                .map(|profile| profile.id.clone())
+                .collect();
+            let id = slugify_profile_name(&validated_name, &taken);
+            let record = ProfileRecord {
+                id,
+                name: validated_name,
+                path: None,
+                created_at: Utc::now().to_rfc3339(),
+            };
+            registry.profiles.push(record.clone());
+            save_registry(base_data_dir, &registry)?;
+            active_from_record(base_data_dir, &record)
+        }
+        Some(CliProfileSelection::Dir(raw_path)) => {
+            let abs_path = absolutize_path(&raw_path)?;
+            let base_norm = normalize_path(base_data_dir);
+            let registry = load_registry(base_data_dir).unwrap_or_default();
+            if abs_path == base_norm {
+                let record = registry
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == DEFAULT_PROFILE_ID)
+                    .cloned()
+                    .unwrap_or_else(default_profile_record);
+                return active_from_record(base_data_dir, &record);
+            }
+            if let Some(existing) = registry.profiles.iter().find(|profile| {
+                normalize_path(&profile_data_dir(base_data_dir, profile)) == abs_path
+            }) {
+                return active_from_record(base_data_dir, existing);
+            }
+            let id = dir_hash_profile_id(&abs_path);
+            let name = abs_path
+                .file_name()
+                .and_then(|segment| segment.to_str())
+                .map(str::trim)
+                .filter(|segment| !segment.is_empty())
+                .unwrap_or("Custom Profile")
+                .to_string();
+            let scope = KeychainScope::profile(&id)?;
+            Ok(ActiveProfile {
+                id,
+                name,
+                base_data_dir: base_data_dir.to_path_buf(),
+                data_dir: abs_path,
+                keychain_scope: scope,
+                is_default_storage: false,
+                is_custom_dir: true,
+            })
+        }
+    }
+}
+
+/// Builds the UI snapshot of all registered profiles (plus an ad-hoc banner
+/// entry if launched with an unregistered `--profile-dir`).
+pub(crate) fn snapshot(active: &ActiveProfile) -> Result<ProfilesSnapshot, String> {
+    let registry = load_registry(&active.base_data_dir)?;
+    let profiles = registry
+        .profiles
+        .iter()
+        .map(|record| ProfileSummary {
+            id: record.id.clone(),
+            name: record.name.clone(),
+            path: profile_data_dir(&active.base_data_dir, record)
+                .to_string_lossy()
+                .into_owned(),
+            is_active: !active.is_custom_dir && record.id == active.id,
+            is_default: record.id == registry.default_profile_id,
+            is_builtin_default: record.id == DEFAULT_PROFILE_ID,
+            created_at: record.created_at.clone(),
+        })
+        .collect();
+    Ok(ProfilesSnapshot {
+        active_profile_id: active.id.clone(),
+        active_profile_name: active.name.clone(),
+        active_data_dir: active.data_dir.to_string_lossy().into_owned(),
+        is_custom_dir: active.is_custom_dir,
+        default_profile_id: registry.default_profile_id,
+        profiles,
+    })
+}
+
+/// Registers a new profile (with standard or user-chosen path) and initializes
+/// its directory on disk.
+pub(crate) fn create_profile(
+    active: &ActiveProfile,
+    name: &str,
+    custom_path: Option<&str>,
+) -> Result<(ProfileSummary, ProfilesSnapshot), String> {
+    let validated_name = validate_profile_name(name)?;
+    let mut registry = load_registry(&active.base_data_dir)?;
+    if registry
+        .profiles
+        .iter()
+        .any(|profile| profile.name.eq_ignore_ascii_case(&validated_name))
+    {
+        return Err(format!(
+            "A profile named \"{validated_name}\" already exists."
+        ));
+    }
+    let taken: HashSet<String> = registry
+        .profiles
+        .iter()
+        .map(|profile| profile.id.clone())
+        .collect();
+    let id = slugify_profile_name(&validated_name, &taken);
+    // Verify the generated id is valid for keychain scoping.
+    let _ = KeychainScope::profile(&id)?;
+
+    let normalized_custom = match custom_path.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => {
+            let validated =
+                validate_custom_dir(&active.base_data_dir, Path::new(raw), &registry.profiles)?;
+            Some(validated.to_string_lossy().into_owned())
+        }
+        None => None,
+    };
+
+    let record = ProfileRecord {
+        id: id.clone(),
+        name: validated_name,
+        path: normalized_custom,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    let target_dir = profile_data_dir(&active.base_data_dir, &record);
+    fs::create_dir_all(&target_dir)
+        .map_err(|error| format!("Could not create profile folder: {error}"))?;
+    crate::restrict_dir_to_owner(&target_dir);
+
+    registry.profiles.push(record.clone());
+    save_registry(&active.base_data_dir, &registry)?;
+
+    let next_snapshot = snapshot(active)?;
+    let summary = next_snapshot
+        .profiles
+        .iter()
+        .find(|item| item.id == id)
+        .cloned()
+        .ok_or_else(|| "Created profile missing from snapshot".to_string())?;
+    Ok((summary, next_snapshot))
+}
+
+pub(crate) fn rename_profile(
+    active: &ActiveProfile,
+    id: &str,
+    new_name: &str,
+) -> Result<ProfilesSnapshot, String> {
+    let validated_name = validate_profile_name(new_name)?;
+    let mut registry = load_registry(&active.base_data_dir)?;
+    if registry
+        .profiles
+        .iter()
+        .any(|profile| profile.id != id && profile.name.eq_ignore_ascii_case(&validated_name))
+    {
+        return Err(format!(
+            "A profile named \"{validated_name}\" already exists."
+        ));
+    }
+    let record = registry
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.id == id)
+        .ok_or_else(|| "Profile not found.".to_string())?;
+    record.name = validated_name;
+    save_registry(&active.base_data_dir, &registry)?;
+    snapshot(active)
+}
+
+pub(crate) fn set_default_profile(
+    active: &ActiveProfile,
+    id: &str,
+) -> Result<ProfilesSnapshot, String> {
+    let mut registry = load_registry(&active.base_data_dir)?;
+    if !registry.profiles.iter().any(|profile| profile.id == id) {
+        return Err("Profile not found.".to_string());
+    }
+    registry.default_profile_id = id.to_string();
+    save_registry(&active.base_data_dir, &registry)?;
+    snapshot(active)
+}
+
+/// Deletes an inactive profile from `profiles.json`, cleans up its scoped OS
+/// keychain secrets (best-effort), and optionally removes its folder from disk.
+pub(crate) fn delete_profile(
+    active: &ActiveProfile,
+    id: &str,
+    delete_files: bool,
+) -> Result<ProfilesSnapshot, String> {
+    if id == DEFAULT_PROFILE_ID {
+        return Err("The Default profile cannot be deleted.".into());
+    }
+    if !active.is_custom_dir && active.id == id {
+        return Err("Close or switch away from this profile before deleting it.".into());
+    }
+
+    let mut registry = load_registry(&active.base_data_dir)?;
+    let Some(position) = registry
+        .profiles
+        .iter()
+        .position(|profile| profile.id == id)
+    else {
+        return Err("Profile not found.".into());
+    };
+    let target_dir = profile_data_dir(&active.base_data_dir, &registry.profiles[position]);
+    if is_profile_locked(&target_dir) {
+        return Err("Close this profile in its other window before deleting it.".into());
+    }
+
+    if let Ok(scope) = KeychainScope::profile(id) {
+        clear_profile_keychain_entries(&scope, &target_dir);
+    }
+
+    registry.profiles.remove(position);
+    if registry.default_profile_id == id {
+        registry.default_profile_id = DEFAULT_PROFILE_ID.to_string();
+    }
+    save_registry(&active.base_data_dir, &registry)?;
+
+    if delete_files
+        && target_dir.exists()
+        && normalize_path(&target_dir) != normalize_path(&active.base_data_dir)
+    {
+        fs::remove_dir_all(&target_dir).map_err(|error| {
+            format!("Profile removed, but could not delete its folder: {error}")
+        })?;
+    }
+
+    snapshot(active)
+}
+
+fn clear_profile_keychain_entries(scope: &KeychainScope, target_dir: &Path) {
+    let mut fixed = vec![
+        (KeychainDomain::SendingDevice, "installation".to_string()),
+        (KeychainDomain::Mail, crate::auth::LEGACY_KEY.to_string()),
+        (KeychainDomain::Mail, "ai-provider-api-key".to_string()),
+        (
+            KeychainDomain::ReplicatedSync,
+            "device-signing-key".to_string(),
+        ),
+        (
+            KeychainDomain::ReplicatedSync,
+            "device-x25519-key".to_string(),
+        ),
+        (
+            KeychainDomain::ReplicatedSync,
+            "device-mlkem-seed".to_string(),
+        ),
+    ];
+    for provider in [
+        "openai",
+        "anthropic",
+        "openrouter",
+        "fireworks",
+        "straitly",
+        "custom",
+    ] {
+        fixed.push((
+            KeychainDomain::Mail,
+            format!("ai-provider-api-key:{provider}"),
+        ));
+    }
+    let db_entries = collect_profile_keychain_entries(&target_dir.join("threestrands.sqlite"));
+    for (domain, account) in fixed.into_iter().chain(db_entries) {
+        let _ = keychain::delete_for_scope(scope, domain, &account);
+    }
+}
+
+/// Resolves the CLI arguments needed to launch `id`.
+pub(crate) fn launch_args_for_profile(
+    active: &ActiveProfile,
+    id: &str,
+) -> Result<Vec<String>, String> {
+    let registry = load_registry(&active.base_data_dir)?;
+    if !registry.profiles.iter().any(|profile| profile.id == id) {
+        return Err("Profile not found.".into());
+    }
+    Ok(vec!["--profile".to_string(), id.to_string()])
+}
+
+/// Opens a new ThreeStrands instance running the specified CLI arguments.
+#[allow(dead_code)]
+pub(crate) async fn spawn_profile_instance(args: Vec<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        if macos::is_app_bundle() {
+            return macos::open_new_instance_with_args(&args).await;
+        }
+    }
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("Could not find the ThreeStrands executable: {error}"))?;
+    std::process::Command::new(exe)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Could not launch ThreeStrands: {error}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::sync::Mutex;
+
+    use block2::RcBlock;
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
+
+    pub(super) fn is_app_bundle() -> bool {
+        NSBundle::mainBundle()
+            .bundleURL()
+            .path()
+            .is_some_and(|path| path.to_string().ends_with(".app"))
+    }
+
+    pub(super) async fn open_new_instance_with_args(args: &[String]) -> Result<(), String> {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        {
+            let bundle = NSBundle::mainBundle().bundleURL();
+            if !bundle
+                .path()
+                .is_some_and(|path| path.to_string().ends_with(".app"))
+            {
+                return Err("not running from an app bundle".into());
+            }
+            let configuration = NSWorkspaceOpenConfiguration::configuration();
+            configuration.setCreatesNewApplicationInstance(true);
+            configuration.setActivates(true);
+            let ns_strings: Vec<_> = args.iter().map(|arg| NSString::from_str(arg)).collect();
+            let ns_args = NSArray::from_retained_slice(&ns_strings);
+            configuration.setArguments(&ns_args);
+
+            let sender = Mutex::new(Some(sender));
+            let completion =
+                RcBlock::new(move |_: *mut NSRunningApplication, error: *mut NSError| {
+                    // SAFETY: AppKit passes either null or a valid NSError for the duration of the callback.
+                    let result = match unsafe { error.as_ref() } {
+                        None => Ok(()),
+                        Some(error) => Err(error.localizedDescription().to_string()),
+                    };
+                    if let Some(sender) = sender.lock().ok().and_then(|mut sender| sender.take()) {
+                        let _ = sender.send(result);
+                    }
+                });
+            NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
+                &bundle,
+                &configuration,
+                Some(&completion),
+            );
+        }
+        receiver
+            .await
+            .map_err(|_| "macOS did not finish launching the profile".to_string())?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        std::iter::once("threestrands")
+            .chain(items.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn parses_profile_and_profile_dir_flags() {
+        assert_eq!(parse_cli_selection(&argv(&[])).unwrap(), None);
+        assert_eq!(
+            parse_cli_selection(&argv(&["--profile", "demo"])).unwrap(),
+            Some(CliProfileSelection::Named("demo".into()))
+        );
+        assert_eq!(
+            parse_cli_selection(&argv(&["--profile=Work Profile"])).unwrap(),
+            Some(CliProfileSelection::Named("Work Profile".into()))
+        );
+        assert_eq!(
+            parse_cli_selection(&argv(&["--profile-dir", "/tmp/demo"])).unwrap(),
+            Some(CliProfileSelection::Dir(PathBuf::from("/tmp/demo")))
+        );
+        assert_eq!(
+            parse_cli_selection(&argv(&["--profile-dir=/tmp/demo"])).unwrap(),
+            Some(CliProfileSelection::Dir(PathBuf::from("/tmp/demo")))
+        );
+        assert!(parse_cli_selection(&argv(&["--profile"])).is_err());
+        assert!(parse_cli_selection(&argv(&["--profile="])).is_err());
+        assert!(
+            parse_cli_selection(&argv(&["--profile", "a", "--profile-dir", "/tmp/b"])).is_err()
+        );
+    }
+
+    #[test]
+    fn strip_profile_args_leaves_only_launch_targets() {
+        let input = argv(&[
+            "--profile",
+            "demo",
+            "--profile-dir=/tmp/other.ics",
+            "mailto:hi@example.com",
+            "invite.ics",
+        ]);
+        assert_eq!(
+            strip_profile_args(&input),
+            argv(&["mailto:hi@example.com", "invite.ics"])
+        );
+    }
+
+    #[test]
+    fn slugify_produces_valid_unique_non_default_keychain_ids() {
+        let mut taken = HashSet::from([DEFAULT_PROFILE_ID.to_string()]);
+        let s1 = slugify_profile_name("Demo Video 1!", &taken);
+        assert_eq!(s1, "demo-video-1");
+        assert!(KeychainScope::profile(&s1).is_ok());
+        taken.insert(s1);
+
+        let s2 = slugify_profile_name("Demo Video 1!", &taken);
+        assert_eq!(s2, "demo-video-1-2");
+        assert!(KeychainScope::profile(&s2).is_ok());
+
+        let s3 = slugify_profile_name("default", &taken);
+        assert_ne!(s3, DEFAULT_PROFILE_ID);
+        assert!(KeychainScope::profile(&s3).is_ok());
+
+        let s4 = slugify_profile_name("!!!", &taken);
+        assert_eq!(s4, "profile");
+        assert!(KeychainScope::profile(&s4).is_ok());
+    }
+
+    #[test]
+    fn startup_resolution_auto_registers_named_profiles_and_isolates_storage() {
+        let temp = crate::test_util::TempDir::named("profiles-resolve");
+        let base = temp.path();
+
+        let default = resolve_selection(base, None).unwrap();
+        assert_eq!(default.id, "default");
+        assert!(default.is_default_storage);
+        assert_eq!(default.data_dir, base);
+        assert_eq!(default.window_title(), "ThreeStrands");
+        assert_eq!(default.window_state_filename(), "window-state.json");
+        assert_eq!(default.log_file_name(), None);
+
+        let demo =
+            resolve_selection(base, Some(CliProfileSelection::Named("Demo Video".into()))).unwrap();
+        assert_eq!(demo.id, "demo-video");
+        assert_eq!(demo.name, "Demo Video");
+        assert!(!demo.is_default_storage);
+        assert_eq!(demo.data_dir, base.join("profiles").join("demo-video"));
+        assert_eq!(demo.window_title(), "ThreeStrands — Demo Video");
+        assert_eq!(demo.window_state_filename(), "window-state-demo-video.json");
+        assert_eq!(
+            demo.log_file_name().as_deref(),
+            Some("ThreeStrands-demo-video")
+        );
+
+        // Resolving again by display name (case-insensitive) reuses the same profile.
+        let demo_again =
+            resolve_selection(base, Some(CliProfileSelection::Named("demo video".into()))).unwrap();
+        assert_eq!(demo_again.id, demo.id);
+        assert_eq!(demo_again.data_dir, demo.data_dir);
+    }
+
+    #[test]
+    fn custom_profile_dir_derives_stable_scope_and_is_marked_custom() {
+        let temp = crate::test_util::TempDir::named("profiles-custom-dir");
+        let base = temp.path().join("base");
+        let custom = temp.path().join("demo-capture");
+
+        let p1 = resolve_selection(&base, Some(CliProfileSelection::Dir(custom.clone()))).unwrap();
+        let p2 = resolve_selection(&base, Some(CliProfileSelection::Dir(custom.clone()))).unwrap();
+        assert!(p1.is_custom_dir);
+        assert!(!p1.is_default_storage);
+        assert_eq!(p1.id, p2.id);
+        assert!(p1.id.starts_with("dir-"));
+        assert_eq!(p1.data_dir, custom);
+        assert_eq!(p1.name, "demo-capture");
+        assert_eq!(
+            p1.launch_args(),
+            vec!["--profile-dir", custom.to_string_lossy().as_ref()]
+        );
+    }
+
+    #[test]
+    fn profile_lock_blocks_concurrent_open_and_detects_locked_state() {
+        let temp = crate::test_util::TempDir::named("profiles-lock");
+        let dir = temp.path().join("p1");
+        assert!(!is_profile_locked(&dir));
+        let lock = ProfileLock::acquire(&dir).unwrap();
+        assert!(is_profile_locked(&dir));
+        assert!(ProfileLock::acquire(&dir).is_err());
+        drop(lock);
+        assert!(!is_profile_locked(&dir));
+    }
+
+    #[test]
+    fn create_rename_default_and_delete_lifecycle() {
+        let temp = crate::test_util::TempDir::named("profiles-crud");
+        let base = temp.path().join("base");
+        let custom = temp.path().join("custom-folder");
+        let active = resolve_selection(&base, None).unwrap();
+
+        let (created, snap) = create_profile(&active, "Video Demo", None).unwrap();
+        assert_eq!(created.id, "video-demo");
+        assert_eq!(snap.profiles.len(), 2);
+
+        let (custom_created, _) =
+            create_profile(&active, "Custom Demo", Some(custom.to_str().unwrap())).unwrap();
+        assert_eq!(custom_created.path, custom.to_string_lossy());
+        assert!(custom.is_dir());
+
+        // Overlapping custom folders are refused.
+        assert!(create_profile(
+            &active,
+            "Nested",
+            Some(custom.join("sub").to_str().unwrap())
+        )
+        .is_err());
+        assert!(create_profile(&active, "Base Overlap", Some(base.to_str().unwrap())).is_err());
+
+        // Rename & set default
+        let snap = rename_profile(&active, "video-demo", "Clean Demo").unwrap();
+        assert_eq!(
+            snap.profiles
+                .iter()
+                .find(|p| p.id == "video-demo")
+                .unwrap()
+                .name,
+            "Clean Demo"
+        );
+        let snap = set_default_profile(&active, "video-demo").unwrap();
+        assert_eq!(snap.default_profile_id, "video-demo");
+
+        // Cannot delete default or active profile.
+        assert!(delete_profile(&active, "default", false).is_err());
+
+        // Locked profile cannot be deleted.
+        let lock = ProfileLock::acquire(&custom).unwrap();
+        assert!(delete_profile(&active, &custom_created.id, true).is_err());
+        drop(lock);
+
+        // Deleting default-marked profile resets default_profile_id back to "default" and removes files when requested.
+        let snap = delete_profile(&active, "video-demo", true).unwrap();
+        assert_eq!(snap.default_profile_id, "default");
+        assert!(!base.join("profiles").join("video-demo").exists());
+
+        // Deleting without delete_files keeps the folder on disk.
+        let _ = delete_profile(&active, &custom_created.id, false).unwrap();
+        assert!(custom.exists());
+    }
+}

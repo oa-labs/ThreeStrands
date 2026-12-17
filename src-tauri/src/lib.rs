@@ -50,6 +50,8 @@ mod mobile;
 mod models;
 mod org_channels;
 mod pdf_worker;
+#[cfg(desktop)]
+mod profiles;
 mod proposed_times;
 mod scheduled_send;
 mod signatures;
@@ -269,6 +271,10 @@ struct AppState {
     /// and the tray's source of truth.
     recording: Arc<recording::runtime::RecordingRuntime>,
     _recording_sleep_observer: recording::sleep::SleepObserver,
+    #[cfg(desktop)]
+    active_profile: profiles::ActiveProfile,
+    #[cfg(desktop)]
+    _profile_lock: profiles::ProfileLock,
 }
 
 /// SQLite and the mutex guarding its connection are synchronous. Run database
@@ -1119,15 +1125,36 @@ pub fn run_mcp_bridge_if_requested() {
 
 #[cfg(desktop)]
 pub fn run() {
-    let builder = tauri::Builder::default();
-    // Registered first so a second launch forwards its link or file and exits
-    // before any other plugin or the database starts.
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let base_data_dir = profiles::default_base_data_dir();
+    let active_profile = match profiles::resolve_startup_profile(&base_data_dir, &args) {
+        Ok(profile) => profile,
+        Err(error) => {
+            eprintln!("ThreeStrands profile error: {error}");
+            std::process::exit(2);
+        }
+    };
+    if let Err(error) = keychain::initialize_scope(active_profile.keychain_scope.clone()) {
+        eprintln!("ThreeStrands keychain scope error: {error}");
+        std::process::exit(2);
+    }
+
+    #[allow(unused_mut)]
+    let mut builder = tauri::Builder::default();
+    // Registered first (for the default profile) so a second launch forwards
+    // its link or file and exits before any other plugin or the database starts.
+    // Non-default profiles skip single-instance so they can run side-by-side.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|handle, args, cwd| {
-        launch_args::deliver(handle, &args, std::path::Path::new(&cwd));
-        focus_main_window(handle);
-    }));
+    if active_profile.is_default_storage {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|handle, args, cwd| {
+            launch_args::deliver(handle, &args, std::path::Path::new(&cwd));
+            focus_main_window(handle);
+        }));
+    }
     builder
+        .manage(active_profile.clone())
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
@@ -1136,7 +1163,7 @@ pub fn run() {
                 .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(3))
                 .targets([
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-                        file_name: None,
+                        file_name: active_profile.log_file_name(),
                     }),
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
                 ])
@@ -1150,6 +1177,7 @@ pub fn run() {
         .manage(calendar_files::CalendarFileInbox::default())
         .plugin(
             tauri_plugin_window_state::Builder::default()
+                .with_filename(active_profile.window_state_filename())
                 .with_state_flags(
                     tauri_plugin_window_state::StateFlags::SIZE
                         | tauri_plugin_window_state::StateFlags::MAXIMIZED,
@@ -1177,10 +1205,10 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .collect::<Vec<_>>(),
         &std::env::current_dir().unwrap_or_default(),
     );
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Unable to find app data directory: {error}"))?;
+    let active_profile = app.state::<profiles::ActiveProfile>().inner().clone();
+    let profile_lock = profiles::ProfileLock::acquire(&active_profile.data_dir)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::WouldBlock, error))?;
+    let data_dir = active_profile.data_dir.clone();
     std::fs::create_dir_all(&data_dir)?;
     restrict_dir_to_owner(&data_dir);
     ai::diagnostics::initialize(data_dir.join("ai-diagnostics.json"));
@@ -1305,7 +1333,12 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .spawn(app.handle().clone(), reconcile_account_registry);
     let agent_runner = agents::Runner::new(database.clone());
     agent_runner.start();
-    let recording = start_recording_runtime(&data_dir, &database, app.handle())?;
+    let recording = start_recording_runtime(
+        &active_profile.base_data_dir,
+        &data_dir,
+        &database,
+        app.handle(),
+    )?;
     org_channels::spawn_org_channel_loop(
         database.clone(),
         auth_config.clone(),
@@ -1373,8 +1406,9 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         log_failure("loading client storage", database.load_client_storage()).unwrap_or_default();
     let storage_bootstrap = commands::client_storage::bootstrap_script(
         &storage_snapshot,
-        matches!(keychain::active_scope(), keychain::KeychainScope::Default),
+        active_profile.is_default_storage,
     )?;
+    let window_title = active_profile.window_title();
     app.manage(AppState {
         agent_runner,
         database,
@@ -1396,12 +1430,14 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         notes_import: notes_import::PendingImport::default(),
         recording,
         _recording_sleep_observer,
+        active_profile,
+        _profile_lock: profile_lock,
     });
     // Create the main window after AppState and all subsystems are managed so
     // early webview IPC calls never race startup, with preferences hydrated
     // synchronously before first paint.
     tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
-        .title("ThreeStrands")
+        .title(&window_title)
         .disable_drag_drop_handler()
         .inner_size(1280.0, 800.0)
         .min_inner_size(900.0, 600.0)
@@ -1420,6 +1456,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 /// transcription jobs, one at a time.
 #[cfg(desktop)]
 fn start_recording_runtime(
+    base_data_dir: &std::path::Path,
     data_dir: &std::path::Path,
     database: &Arc<Database>,
     handle: &tauri::AppHandle,
@@ -1427,7 +1464,7 @@ fn start_recording_runtime(
     use recording::transcribe::{memory, models, power, worker};
     let audio_root = data_dir.join("recordings");
     recording::files::ensure_private_dir(&audio_root)?;
-    let models_dir = data_dir.join("recording-models");
+    let models_dir = base_data_dir.join("recording-models");
     recording::files::ensure_private_dir(&models_dir)?;
     let transcription = recording::runtime::TranscriptionParts {
         transcriber: Arc::new(worker::WorkerTranscriber {
@@ -1900,6 +1937,14 @@ fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'stat
         commands::client_storage::client_storage_load,
         commands::client_storage::client_storage_update,
         commands::client_storage::client_storage_migrate_legacy,
+        commands::profiles::profiles_snapshot,
+        commands::profiles::create_profile,
+        commands::profiles::choose_profile_directory,
+        commands::profiles::rename_profile,
+        commands::profiles::set_default_profile,
+        commands::profiles::delete_profile,
+        commands::profiles::launch_profile,
+        commands::profiles::open_profile_folder,
         commands::mail::correspondence_request,
         commands::mail::finish_exit,
         commands::sync::recovery_status,

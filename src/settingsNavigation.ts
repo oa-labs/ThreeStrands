@@ -29,6 +29,7 @@ const sections: Record<SettingsSection, true> = {
   replicatedSync: true,
   privacy: true,
   diagnostics: true,
+  appProfiles: true,
   data: true,
 };
 

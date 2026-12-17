@@ -30,6 +30,7 @@ export const SETTINGS_HELP: Record<SettingsSection, { slug: string; section?: st
   connectedAssistants: { slug: "ai", section: "connected-assistants" },
   privacy: { slug: "privacy" },
   diagnostics: { slug: "troubleshooting" },
+  appProfiles: { slug: "getting-started", section: "settings-worth-a-look" },
   data: { slug: "settings-and-sync" },
 };
 

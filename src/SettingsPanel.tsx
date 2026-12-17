@@ -18,6 +18,7 @@ import {
   History,
   Inbox,
   KeyRound,
+  Layers,
   ListChecks,
   Mail,
   Mic,
@@ -65,6 +66,7 @@ import { AiActivitySettings } from "./AiActivitySettings";
 import { WritingProfileSettings } from "./WritingProfileSettings";
 import { aiAreaEnabled, readAiFeatures, readAiProvider } from "./aiSettings";
 import { PrivacySettings } from "./PrivacySettings";
+import { ProfilesSettings } from "./ProfilesSettings";
 import { DataTransferSettings } from "./DataTransferSettings";
 import type {
   SettingsSection,
@@ -123,6 +125,7 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
   { id: "replicatedSync", label: "Replicated Sync", group: "Integrations", description: "Keep your accounts, notes, tasks, and settings synced across your devices with end-to-end encryption.", keywords: "folder s3 encrypted", icon: Network },
   { id: "privacy", label: "Privacy", group: "System", description: "Control local retention and remote message content.", keywords: "storage retention remote images cache", icon: ShieldCheck, autosaves: true },
   { id: "diagnostics", label: "Diagnostics", group: "System", description: "Inspect sync health, AI failures, application logs, and crash-reporting controls.", keywords: "sync status errors crash reports troubleshooting AI suggestions logs capture", icon: Activity, autosaves: true },
+  { id: "appProfiles", label: "App Profiles", group: "System", description: "Switch between isolated profiles with separate accounts, settings, and local data.", keywords: "profile demo account workspace directory isolated switch", icon: Layers },
   { id: "data", label: "Data Transfer", group: "System", description: "Move encrypted settings and account metadata between devices.", keywords: "import export backup password", icon: ArrowLeftRight },
 ];
 
@@ -502,6 +505,7 @@ export function Settings({
               actions={syncDiagnostics}
             />
           ) : null}
+          {section === "appProfiles" ? <ProfilesSettings /> : null}
           {section === "data" ? (
             <DataTransferSettings onImported={onSettingsImported} importFirst={mailAccounts.accounts.length === 0} />
           ) : null}

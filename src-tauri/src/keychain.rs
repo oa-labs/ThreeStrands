@@ -14,11 +14,9 @@ use std::sync::OnceLock;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum KeychainScope {
     Default,
-    #[allow(dead_code)]
     Profile(String),
 }
 
-#[allow(dead_code)]
 const MAX_PROFILE_ID_LEN: usize = 32;
 
 impl KeychainScope {
@@ -28,7 +26,6 @@ impl KeychainScope {
     /// Identifiers must be 1..=32 ASCII characters starting with `[a-z0-9]`,
     /// containing only `[a-z0-9_-]`, and never `"default"` (which is reserved
     /// for [`KeychainScope::Default`]).
-    #[allow(dead_code)]
     pub(crate) fn profile(id: &str) -> Result<Self, String> {
         let mut bytes = id.bytes();
         let Some(first) = bytes.next() else {
@@ -111,7 +108,6 @@ static ACTIVE_SCOPE: OnceLock<KeychainScope> = OnceLock::new();
 /// Sets the process-wide keychain scope once at startup. Calling it again with
 /// the same scope is a no-op; attempting to switch to a different scope returns
 /// an error.
-#[allow(dead_code)]
 pub(crate) fn initialize_scope(scope: KeychainScope) -> Result<(), String> {
     if let Some(existing) = ACTIVE_SCOPE.get() {
         return if *existing == scope {
@@ -265,9 +261,19 @@ pub(crate) fn set(domain: KeychainDomain, account: &str, value: &str) -> Result<
     platform::set(&service, account, value)
 }
 
-/// Deletes a secret for `(domain, account)`. Missing entries succeed.
+/// Deletes a secret for `(domain, account)` in the active scope. Missing entries succeed.
 pub(crate) fn delete(domain: KeychainDomain, account: &str) -> Result<(), String> {
-    let service = service_name(domain);
+    delete_for_scope(active_scope(), domain, account)
+}
+
+/// Deletes a secret for `(domain, account)` in an explicit `scope` (used when
+/// deleting an inactive profile without changing the running process's scope).
+pub(crate) fn delete_for_scope(
+    scope: &KeychainScope,
+    domain: KeychainDomain,
+    account: &str,
+) -> Result<(), String> {
+    let service = scope.service_name(domain);
     platform::delete(&service, account)
 }
 
@@ -342,6 +348,12 @@ mod tests {
             );
         }
         assert_eq!(names.len(), ALL_DOMAINS.len());
+
+        let dir_scope = KeychainScope::profile("dir-0123456789abcdef").unwrap();
+        assert_eq!(
+            dir_scope.service_name(KeychainDomain::Mail),
+            "app.threestrands.profile.dir-0123456789abcdef.mail"
+        );
     }
 
     #[test]

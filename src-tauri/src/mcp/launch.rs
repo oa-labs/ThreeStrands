@@ -22,7 +22,15 @@ pub trait Launcher: Send + Sync {
 }
 
 /// OS-native launcher: LaunchServices on macOS, detached spawn elsewhere.
-pub struct SystemLauncher;
+pub struct SystemLauncher {
+    extra_args: Vec<String>,
+}
+
+impl SystemLauncher {
+    pub fn with_args(extra_args: Vec<String>) -> Self {
+        Self { extra_args }
+    }
+}
 
 #[async_trait]
 impl Launcher for SystemLauncher {
@@ -31,8 +39,13 @@ impl Launcher for SystemLauncher {
         {
             // `open -g` launches in the background without stealing focus;
             // `-b app.threestrands.mail` names the bundle.
-            std::process::Command::new("open")
-                .args(["-g", "-b", "app.threestrands.mail"])
+            let mut command = std::process::Command::new("open");
+            command.args(["-g", "-b", "app.threestrands.mail"]);
+            if !self.extra_args.is_empty() {
+                command.arg("--args");
+                command.args(&self.extra_args);
+            }
+            command
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -48,6 +61,7 @@ impl Launcher for SystemLauncher {
             // for the single-instance plugin to forward to the running copy.
             let mut command = std::process::Command::new(exe);
             command
+                .args(&self.extra_args)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -58,8 +72,9 @@ impl Launcher for SystemLauncher {
 }
 
 /// Returns the launcher for the current platform.
+#[allow(dead_code)]
 pub fn default_launcher() -> SystemLauncher {
-    SystemLauncher
+    SystemLauncher::with_args(Vec::new())
 }
 
 /// Test launcher: counts calls and optionally creates a file on launch.

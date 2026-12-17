@@ -12,8 +12,8 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 #[cfg(unix)]
-use crate::mcp::host::resolve_socket_path;
-use crate::mcp::launch::{default_launcher, launch_and_wait_for_socket, LaunchOutcome};
+use crate::mcp::host::{default_data_dir, socket_path_from_data_dir};
+use crate::mcp::launch::{launch_and_wait_for_socket, LaunchOutcome, SystemLauncher};
 use crate::mcp::policy::LAUNCH_TIMEOUT;
 use crate::mcp::transport::{self, Stream};
 
@@ -121,9 +121,18 @@ pub fn run_bridge_if_requested() -> bool {
 }
 
 async fn async_main() -> i32 {
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     let launch = wants_launch();
     #[cfg(unix)]
-    let endpoint = resolve_socket_path();
+    let endpoint = match crate::profiles::resolve_mcp_data_dir(
+        &crate::profiles::default_base_data_dir(),
+        &args,
+    ) {
+        Ok(dir) => socket_path_from_data_dir(&dir),
+        Err(_) => socket_path_from_data_dir(&default_data_dir()),
+    };
     #[cfg(windows)]
     let endpoint = match transport::pipe_name() {
         Ok(name) => name,
@@ -145,7 +154,13 @@ async fn async_main() -> i32 {
     }
 
     // `--launch`: start at most once, then wait to the limit.
-    let launcher = default_launcher();
+    let extra_args: Vec<String> = args
+        .iter()
+        .skip(2)
+        .filter(|arg| *arg != "--launch")
+        .cloned()
+        .collect();
+    let launcher = SystemLauncher::with_args(extra_args);
     match launch_and_wait_for_socket(&endpoint, &launcher, LAUNCH_TIMEOUT).await {
         LaunchOutcome::Connected => match transport::connect(&endpoint).await {
             Ok(stream) => pipe_helper(stream).await,
@@ -394,7 +409,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn resolve_socket_path_ends_with_mcp_sock() {
-        let path: PathBuf = resolve_socket_path();
+        let path: PathBuf = crate::mcp::host::resolve_socket_path();
         assert_eq!(path.file_name().unwrap(), "mcp.sock");
     }
 }

@@ -67,6 +67,7 @@ pub(crate) mod organizations;
 pub(crate) mod plan_review;
 pub(crate) mod plan_save;
 pub(crate) mod plan_sources;
+pub(crate) mod profile_cleanup;
 mod wal_checkpointer;
 pub(crate) use note_additions::{AddToNoteRequest, NoteAddition};
 pub(crate) use note_entities::{MeetingCapture, NoteDocument, NoteTask};

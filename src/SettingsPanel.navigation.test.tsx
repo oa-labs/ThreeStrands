@@ -49,6 +49,24 @@ describe("settings section navigation", () => {
             case "replicated_sync_enrollment_status": return { state: "notStarted" };
             case "note_publishing_settings": return { destination: null, publications: [] };
             case "get_download_settings": return { customDirectory: null, effectiveDirectory: "/Users/test/Downloads", promptEachTime: true };
+            case "profiles_snapshot": return {
+              activeProfileId: "default",
+              activeProfileName: "Default",
+              activeDataDir: "/Users/test/Library/Application Support/app.threestrands.mail",
+              isCustomDir: false,
+              defaultProfileId: "default",
+              profiles: [
+                {
+                  id: "default",
+                  name: "Default",
+                  path: "/Users/test/Library/Application Support/app.threestrands.mail",
+                  isActive: true,
+                  isDefault: true,
+                  isBuiltinDefault: true,
+                  createdAt: "2026-01-01T00:00:00Z",
+                },
+              ],
+            };
             default: return 1;
           }
         }),
@@ -271,7 +289,7 @@ describe("settings section navigation", () => {
       "Profiles", "Account Defaults", "Meeting Types",
       "Providers", "Settings & Models", "Activity", "Connected Assistants",
       "Replicated Sync",
-      "Privacy", "Diagnostics", "Data Transfer",
+      "Privacy", "Diagnostics", "App Profiles", "Data Transfer",
     ]);
     expect(within(nav).getByText("AI Features")).toBeInTheDocument();
   });
