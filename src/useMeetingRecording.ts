@@ -33,8 +33,18 @@ export type RecordingController = {
   quitRequested: boolean;
   /** Non-null while the Review Follow-through modal is open for a recording. */
   reviewTarget: MeetingRecording | null;
+  /** A continuable recording is waiting on the Continue Recording choice. */
+  continuePending: MeetingRecording | null;
   start(request: RecordingStartRequest): Promise<void>;
   startAdHoc(): Promise<void>;
+  /** Continues the held continuable recording. */
+  continueInterrupted(): Promise<void>;
+  /** Starts the held request as a new recording instead of continuing. */
+  startNewInstead(): Promise<void>;
+  /** Dismisses the Continue Recording choice without starting anything. */
+  cancelContinue(): void;
+  /** Continues a specific recording (the Recording section's row button). */
+  continueRecording(recording: MeetingRecording): Promise<void>;
   stop(options?: { inlineError?: boolean }): Promise<void>;
   stopError: string | null;
   stopping: boolean;
@@ -52,9 +62,9 @@ export type RecordingController = {
 /** Context for a webview that cannot record: every capability is absent. */
 export const UNSUPPORTED_RECORDING: RecordingController = {
   capabilities: null, supported: false, enabled: false, status: IDLE_RECORDING_STATUS, transcriptionModel: null, usingSpeechAnalyzer: false, recordingsVersion: 0,
-  consentPending: false, quitRequested: false, reviewTarget: null,
+  consentPending: false, quitRequested: false, reviewTarget: null, continuePending: null,
   stopError: null, stopping: false,
-  start: async () => {}, startAdHoc: async () => {}, stop: async () => {}, pause: async () => {}, resume: async () => {},
+  start: async () => {}, startAdHoc: async () => {}, continueInterrupted: async () => {}, startNewInstead: async () => {}, cancelContinue: () => {}, continueRecording: async () => {}, stop: async () => {}, pause: async () => {}, resume: async () => {},
   openReview: () => {}, openLatestReview: async () => {}, closeReview: () => {},
   acceptConsent: async () => {}, cancelConsent: () => {}, confirmQuit: async () => {}, cancelQuit: () => {},
 };
@@ -75,7 +85,8 @@ export function useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }:
   const [settings, setSettings] = useState<RecordingSettings | null>(null);
   const [status, setStatus] = useState<RecordingStatus>(IDLE_RECORDING_STATUS);
   const [recordingsVersion, setRecordingsVersion] = useState(0);
-  const [pending, setPending] = useState<RecordingStartRequest | null>(null);
+  const [pending, setPending] = useState<{ kind: "start"; request: RecordingStartRequest } | { kind: "continue"; recording: MeetingRecording } | null>(null);
+  const [continueRequest, setContinueRequest] = useState<{ request: RecordingStartRequest; recording: MeetingRecording; saved: RecordingSettings } | null>(null);
   const [quitRequested, setQuitRequested] = useState(false);
   const [reviewTarget, setReviewTarget] = useState<MeetingRecording | null>(null);
   const previousState = useRef<RecordingStatus["state"]>("idle");
@@ -133,6 +144,38 @@ export function useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }:
     }
   }, [applyStatus, onNotice]);
 
+  const beginContinue = useCallback(async (recording: MeetingRecording, saved: RecordingSettings) => {
+    if (starting.current) return;
+    starting.current = true;
+    try {
+      applyStatus(await mailClient.continueRecording(recording.id));
+      if (saved.remindToTell) onNotice({ message: RECORDING_REMINDER });
+    } catch (reason) {
+      onNotice({ message: errorMessage(reason) });
+    } finally {
+      starting.current = false;
+    }
+  }, [applyStatus, onNotice]);
+
+  const beginStart = useCallback(async (request: RecordingStartRequest, saved: RecordingSettings) => {
+    if (request.eventRef) {
+      let rows: MeetingRecording[];
+      try {
+        rows = await mailClient.listRecordings(request.eventRef);
+      } catch (reason) {
+        logBackgroundFailure("Reading recordings that could be continued")(reason);
+        await begin(request, saved);
+        return;
+      }
+      const recording = rows.find((row) => row.continuable);
+      if (recording) {
+        setContinueRequest({ request, recording, saved });
+        return;
+      }
+    }
+    await begin(request, saved);
+  }, [begin]);
+
   const start = useCallback(async (request: RecordingStartRequest) => {
     if (previousState.current !== "idle") return;
     let saved: RecordingSettings;
@@ -144,9 +187,40 @@ export function useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }:
     }
     setSettings(saved);
     if (!saved.recordMeetings) { onOpenSettings(); return; }
-    if (!saved.consentAcknowledged) { setPending(request); return; }
+    if (!saved.consentAcknowledged) { setPending({ kind: "start", request }); return; }
+    await beginStart(request, saved);
+  }, [beginStart, onNotice, onOpenSettings]);
+
+  const continueRecording = useCallback(async (recording: MeetingRecording) => {
+    if (previousState.current !== "idle") return;
+    let saved: RecordingSettings;
+    try {
+      saved = await mailClient.recordingSettings();
+    } catch (reason) {
+      onNotice({ message: errorMessage(reason) });
+      return;
+    }
+    setSettings(saved);
+    if (!saved.recordMeetings) { onOpenSettings(); return; }
+    if (!saved.consentAcknowledged) { setPending({ kind: "continue", recording }); return; }
+    await beginContinue(recording, saved);
+  }, [beginContinue, onNotice, onOpenSettings]);
+
+  const continueInterrupted = useCallback(async () => {
+    if (!continueRequest) return;
+    const { recording, saved } = continueRequest;
+    setContinueRequest(null);
+    await beginContinue(recording, saved);
+  }, [beginContinue, continueRequest]);
+
+  const startNewInstead = useCallback(async () => {
+    if (!continueRequest) return;
+    const { request, saved } = continueRequest;
+    setContinueRequest(null);
     await begin(request, saved);
-  }, [begin, onNotice, onOpenSettings]);
+  }, [begin, continueRequest]);
+
+  const cancelContinue = useCallback(() => setContinueRequest(null), []);
 
   const startAdHoc = useCallback(() => start({ eventRef: null, title: adHocRecordingTitle(new Date()) }), [start]);
 
@@ -176,20 +250,21 @@ export function useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }:
   const resume = useCallback(() => command(() => mailClient.resumeRecording()), [command]);
 
   const acceptConsent = useCallback(async () => {
-    const request = pending;
-    if (!request) return;
+    const action = pending;
+    if (!action) return;
     try {
       const next = { ...(await mailClient.recordingSettings()), consentAcknowledged: true };
       await mailClient.setRecordingSettings(next);
       setSettings(next);
       announceRecordingSettingsChanged();
       setPending(null);
-      await begin(request, next);
+      if (action.kind === "continue") await beginContinue(action.recording, next);
+      else await beginStart(action.request, next);
     } catch (reason) {
       setPending(null);
       onNotice({ message: errorMessage(reason) });
     }
-  }, [begin, onNotice, pending]);
+  }, [beginContinue, beginStart, onNotice, pending]);
   const cancelConsent = useCallback(() => setPending(null), []);
 
   const confirmQuit = useCallback(async () => {
@@ -268,7 +343,7 @@ export function useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }:
     ? failedStop.message : null;
   return useMemo(() => ({
     capabilities, supported, enabled, status, transcriptionModel, usingSpeechAnalyzer, recordingsVersion,
-    consentPending: pending !== null, quitRequested, reviewTarget,
-    start, startAdHoc, stop, stopError, stopping, pause, resume, openReview, openLatestReview, closeReview, acceptConsent, cancelConsent, confirmQuit, cancelQuit,
-  }), [capabilities, supported, enabled, status, transcriptionModel, usingSpeechAnalyzer, recordingsVersion, pending, quitRequested, reviewTarget, start, startAdHoc, stop, stopError, stopping, pause, resume, openReview, openLatestReview, closeReview, acceptConsent, cancelConsent, confirmQuit, cancelQuit]);
+    consentPending: pending !== null, quitRequested, reviewTarget, continuePending: continueRequest?.recording ?? null,
+    start, startAdHoc, continueInterrupted, startNewInstead, cancelContinue, continueRecording, stop, stopError, stopping, pause, resume, openReview, openLatestReview, closeReview, acceptConsent, cancelConsent, confirmQuit, cancelQuit,
+  }), [capabilities, supported, enabled, status, transcriptionModel, usingSpeechAnalyzer, recordingsVersion, pending, quitRequested, reviewTarget, continueRequest, start, startAdHoc, continueInterrupted, startNewInstead, cancelContinue, continueRecording, stop, stopError, stopping, pause, resume, openReview, openLatestReview, closeReview, acceptConsent, cancelConsent, confirmQuit, cancelQuit]);
 }

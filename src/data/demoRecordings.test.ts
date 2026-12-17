@@ -46,6 +46,26 @@ describe("demo transcription", () => {
     expect(new Set(transcript.lines.map((line) => line.speaker))).toEqual(new Set(["you", "others"]));
   });
 
+  it("continues a stopped recording under the same id, counting the earlier length", async () => {
+    vi.useFakeTimers();
+    const demo = createDemoRecordings();
+    await demo.startRecording({ eventRef: meeting, title: "Weekly Sync" });
+    vi.advanceTimersByTime(60_000);
+    await demo.stopRecording();
+    const [stopped] = await demo.listRecordings(meeting);
+    const continued = await demo.continueRecording(stopped.id);
+    expect(continued).toMatchObject({ state: "recording", recordingId: stopped.id });
+    expect(continued.elapsedMs).toBeGreaterThanOrEqual(60_000);
+    await expect(demo.continueRecording(stopped.id)).rejects.toThrow("already in progress");
+    vi.advanceTimersByTime(30_000);
+    await demo.stopRecording();
+    const rows = await demo.listRecordings(meeting);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: stopped.id, state: "recorded" });
+    expect(rows[0].durationMs).toBeGreaterThanOrEqual(90_000);
+    await expect(demo.continueRecording("missing")).rejects.toThrow("can't be continued");
+  });
+
   it("seeds a transcribed recording and a microphone-only one with no speaker labels", async () => {
     const demo = createDemoRecordings({ seed: [meeting] });
     const rows = await demo.listRecordings(meeting);

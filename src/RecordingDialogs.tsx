@@ -8,6 +8,7 @@ import { localDay } from "./meetingFollowThrough";
 import { MeetingFollowThroughDialog } from "./MeetingFollowThroughDialog";
 import { meetingEventReference } from "./meetingNoteEntry";
 import { noteReferenceHref } from "./noteEntities";
+import { minutesLabel } from "./recordingPolicy";
 import { useRecording } from "./recordingContext";
 import type { Notice } from "./useNotice";
 
@@ -58,6 +59,28 @@ export function QuitRecordingDialog({ onConfirm, onCancel }: { onConfirm(): Prom
       <div className="modal-form-actions">
         <button ref={cancel} type="button" className="btn" onClick={onCancel}>Cancel</button>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => { setBusy(true); void onConfirm().finally(() => setBusy(false)); }}>Stop and Quit</button>
+      </div>
+    </div>
+  </Modal>;
+}
+
+/** A recording stopped when ThreeStrands closed unexpectedly can be continued into the same recording and transcript, or replaced by a new one. */
+export function ContinueRecordingDialog({ recording, onContinue, onStartNew, onCancel }: { recording: MeetingRecording; onContinue(): Promise<void>; onStartNew(): Promise<void>; onCancel(): void }) {
+  const [busy, setBusy] = useState(false);
+  const cont = useRef<HTMLButtonElement>(null);
+  const run = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try { await action(); } finally { setBusy(false); }
+  };
+  return <Modal title="Continue Recording?" initialFocusRef={cont} onClose={onCancel}>
+    <div className="modal-form">
+      <p className="modal-form-hint">
+        The recording of “{recording.title}” stopped at {minutesLabel(recording.durationMs)} when ThreeStrands closed unexpectedly. Continue it to keep the meeting in one recording and transcript, or start a new recording.
+      </p>
+      <div className="modal-form-actions">
+        <button type="button" className="btn" disabled={busy} onClick={() => void run(onStartNew)}>Start New Recording</button>
+        <button ref={cont} type="button" className="btn btn-primary" disabled={busy} onClick={() => void run(onContinue)}>Continue Recording</button>
       </div>
     </div>
   </Modal>;
@@ -164,7 +187,7 @@ function RecordingReviewHost({
   />;
 }
 
-/** The recording dialogs App shows: first-use consent, the quit confirmation, and recording review. */
+/** The recording dialogs App shows: first-use consent, continuing an interrupted recording, the quit confirmation, and recording review. */
 export function RecordingDialogs({
   ownAddresses = [],
   onOpenNote,
@@ -179,6 +202,7 @@ export function RecordingDialogs({
   const recording = useRecording();
   return <>
     {recording.consentPending ? <RecordingConsentDialog onAccept={recording.acceptConsent} onCancel={recording.cancelConsent} /> : null}
+    {recording.continuePending ? <ContinueRecordingDialog recording={recording.continuePending} onContinue={recording.continueInterrupted} onStartNew={recording.startNewInstead} onCancel={recording.cancelContinue} /> : null}
     {recording.quitRequested ? <QuitRecordingDialog onConfirm={recording.confirmQuit} onCancel={recording.cancelQuit} /> : null}
     {recording.reviewTarget ? (
       <RecordingReviewHost

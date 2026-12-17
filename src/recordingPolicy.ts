@@ -55,7 +55,7 @@ export function formatElapsed(ms: number): string {
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
 }
 
-const minutesLabel = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
+export const minutesLabel = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
 
 /**
  * A failed recording with no audio on disk: either nothing was captured, or

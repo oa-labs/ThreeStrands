@@ -5,6 +5,7 @@ import type { MeetingRecording, TranscriptionModelStatus } from "./domain";
 import { EventRecordings } from "./EventRecordings";
 import { RecordingContext } from "./recordingContext";
 import { recordingController } from "./test/recordingController";
+import { IDLE_RECORDING_STATUS } from "./useMeetingRecording";
 import type { NoteReference } from "./noteEntities";
 
 const bus = vi.hoisted(() => {
@@ -213,6 +214,33 @@ describe("EventRecordings", () => {
     view.rerender(<RecordingContext.Provider value={recordingController({ recordingsVersion: 1 })}><EventRecordings occurrence={occurrence} /></RecordingContext.Provider>);
     expect(await screen.findByText("Hello")).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Transcript" })).toBeInTheDocument();
+  });
+
+  it("offers Continue Recording on a continuable row instead of Transcribe Now, and continues it on click", async () => {
+    const continuable = row({ continuable: true });
+    vi.spyOn(mailClient, "listRecordings").mockResolvedValue([continuable]);
+    const continueRecording = vi.fn().mockResolvedValue(undefined);
+    renderSection(recordingController({ continueRecording }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue Recording" }));
+    expect(continueRecording).toHaveBeenCalledExactlyOnceWith(continuable);
+    expect(screen.queryByRole("button", { name: "Transcribe Now" })).not.toBeInTheDocument();
+  });
+
+  it("offers no Continue Recording when recording is not enabled or not idle", async () => {
+    vi.spyOn(mailClient, "listRecordings").mockResolvedValue([row({ continuable: true })]);
+    const notIdle = renderSection(recordingController({
+      continueRecording: vi.fn().mockResolvedValue(undefined),
+      status: { ...IDLE_RECORDING_STATUS, state: "recording", recordingId: "live", title: "Live" },
+    }));
+    expect(await screen.findByText("42 min · Waiting to transcribe")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue Recording" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Transcribe Now" })).toBeInTheDocument();
+    notIdle.unmount();
+
+    renderSection(recordingController({ enabled: false }));
+    expect(await screen.findByText("42 min · Waiting to transcribe")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue Recording" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Transcribe Now" })).toBeInTheDocument();
   });
 
   it("closes the transcript and drops the row after Delete Recording from it", async () => {
