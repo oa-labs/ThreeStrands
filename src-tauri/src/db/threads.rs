@@ -417,7 +417,6 @@ impl Database {
                     if let Some(url) = crate::body_unsubscribe::body_unsubscribe_url(&body_html) {
                         unsubscribe = Some(
                             UnsubscribeMetadata {
-                                one_click_url: None,
                                 mailto_url: None,
                                 web_url: None,
                                 body_url: Some(url),

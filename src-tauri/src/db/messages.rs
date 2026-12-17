@@ -43,28 +43,54 @@ impl Database {
     /// webview supplies only the stable message ID, never an arbitrary URL.
     pub fn begin_unsubscribe(&self, message_id: &str) -> DbResult<UnsubscribeTarget> {
         self.with_transaction(|transaction| {
-            let (thread_id, metadata_json, legacy_html, html_z): (
+            let (thread_id, metadata_json, legacy_html, html_z, raw_legacy, raw_z): (
                 String,
                 Option<String>,
                 String,
                 Option<Vec<u8>>,
+                Option<String>,
+                Option<Vec<u8>>,
             ) = transaction
                 .query_row(
-                    "SELECT thread_id, unsubscribe_json, body_html, body_html_z
-                     FROM messages WHERE id = ?1",
+                    "SELECT m.thread_id, m.unsubscribe_json, m.body_html, m.body_html_z,
+                            mm.payload, mm.payload_z
+                     FROM messages m
+                     LEFT JOIN message_metadata mm ON mm.id = m.id
+                     WHERE m.id = ?1",
                     [message_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
                 )
                 .optional()?
                 .ok_or(DatabaseError::NotFound("Message"))?;
             let mut parse_error = None;
-            let metadata = metadata_json.as_deref().and_then(|value| {
+            let cached = metadata_json.as_deref().and_then(|value| {
                 serde_json::from_str::<UnsubscribeMetadata>(value)
                     .map_err(|error| {
                         parse_error = Some(serialization_error(error));
                     })
                     .ok()
             });
+            // Re-derive the header options from the cached raw message when it
+            // is available, so a stale unsubscribe cache cannot send the user
+            // to an endpoint the current parser would not offer (for example a
+            // one-click POST URL stored as a manual link by an older build).
+            let refreshed = raw_legacy
+                .and_then(|legacy| resolve_body(4, legacy, raw_z).ok())
+                .and_then(|payload| serde_json::from_str::<RawMessage>(&payload).ok())
+                .map(|raw| crate::mime::unsubscribe_metadata(&raw.payload));
+            let metadata = match refreshed {
+                Some(metadata) => metadata,
+                None => cached,
+            };
             let usable = metadata.as_ref().is_some_and(|value| {
                 value.mailto_url.is_some() || value.manual_web_url().is_some()
             });
@@ -77,7 +103,6 @@ impl Database {
                 let body_html = resolve_body(2, legacy_html, html_z)?;
                 crate::body_unsubscribe::body_unsubscribe_url(&body_html).map(|url| {
                     UnsubscribeMetadata {
-                        one_click_url: None,
                         mailto_url: None,
                         web_url: None,
                         body_url: Some(url),

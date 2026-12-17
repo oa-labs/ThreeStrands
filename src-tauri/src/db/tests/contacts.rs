@@ -885,7 +885,6 @@ fn contact_activity_counts_every_address_and_lists_arrivals_newest_first() {
     newsletter.from = "Jane <jane@example.com>".into();
     newsletter.to = vec!["you@example.com".into()];
     newsletter.unsubscribe = Some(crate::mime::UnsubscribeMetadata {
-        one_click_url: None,
         mailto_url: Some("mailto:leave@example.com".into()),
         web_url: None,
         body_url: None,
@@ -1020,7 +1019,6 @@ fn contact_files_list_attachments_the_person_sent_without_inline_images() {
     bulk.from = "Jane <jane@example.com>".into();
     bulk.to = vec!["you@example.com".into()];
     bulk.unsubscribe = Some(crate::mime::UnsubscribeMetadata {
-        one_click_url: None,
         mailto_url: Some("mailto:leave@example.com".into()),
         web_url: None,
         body_url: None,

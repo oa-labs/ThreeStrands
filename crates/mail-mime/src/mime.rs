@@ -72,9 +72,6 @@ pub struct MimeBody {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsubscribeMetadata {
-    /// Legacy cached URL, stored before verification was required. It can
-    /// only be used as a manual link.
-    pub one_click_url: Option<String>,
     pub mailto_url: Option<String>,
     pub web_url: Option<String>,
     /// Unsubscribe link found in the HTML body. Set only when the headers
@@ -86,14 +83,10 @@ pub struct UnsubscribeMetadata {
 
 impl UnsubscribeMetadata {
     pub fn manual_web_url(&self) -> Option<&str> {
-        [
-            self.web_url.as_deref(),
-            self.one_click_url.as_deref(),
-            self.body_url.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|value| Url::parse(value).is_ok_and(|url| is_https(&url)))
+        [self.web_url.as_deref(), self.body_url.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|value| Url::parse(value).is_ok_and(|url| is_https(&url)))
     }
 
     pub fn info(&self) -> crate::types::UnsubscribeInfo {
@@ -106,10 +99,10 @@ impl UnsubscribeMetadata {
         }
         // The body link is what would be opened only when nothing ahead of
         // it in the mailto > header web > body order is usable.
-        let header_web = [self.web_url.as_deref(), self.one_click_url.as_deref()]
-            .into_iter()
-            .flatten()
-            .any(|value| Url::parse(value).is_ok_and(|url| is_https(&url)));
+        let header_web = self
+            .web_url
+            .as_deref()
+            .is_some_and(|value| Url::parse(value).is_ok_and(|url| is_https(&url)));
         let body_link_host = if self.mailto_url.is_none() && !header_web {
             self.body_url
                 .as_deref()
@@ -189,7 +182,6 @@ pub fn normalize(message: &RawMessage) -> Result<NormalizedMessage, String> {
     let unsubscribe = unsubscribe_metadata(&message.payload).or_else(|| {
         crate::body_unsubscribe::body_unsubscribe_url(&body_html).map(|body_url| {
             UnsubscribeMetadata {
-                one_click_url: None,
                 mailto_url: None,
                 web_url: None,
                 body_url: Some(body_url),
@@ -758,7 +750,9 @@ fn header<'a>(part: &'a MimePart, name: &str) -> Option<&'a str> {
         .map(|header| header.value.as_str())
 }
 
-fn unsubscribe_metadata(part: &MimePart) -> Option<UnsubscribeMetadata> {
+/// The unsubscribe options a message's headers advertise, without the HTML
+/// body fallback.
+pub fn unsubscribe_metadata(part: &MimePart) -> Option<UnsubscribeMetadata> {
     let urls = parse_list_urls(header(part, "List-Unsubscribe")?);
     if urls.is_empty() {
         return None;
@@ -772,15 +766,17 @@ fn unsubscribe_metadata(part: &MimePart) -> Option<UnsubscribeMetadata> {
         .map(Url::to_string);
     let mut web_urls = urls.iter().filter(|url| is_https(url));
     let first = web_urls.next();
-    // When a sender advertises a dedicated POST endpoint, prefer its
-    // separate preferences page for a manual browser visit.
+    // When a sender advertises a dedicated POST endpoint, the first HTTPS
+    // URI is that endpoint and must not be opened with GET. Prefer a separate
+    // later preferences page for a manual browser visit; without one, leave
+    // the body link to supply the manual option.
     let advertises_post = header(part, "List-Unsubscribe-Post").is_some_and(|value| {
         value
             .trim()
             .eq_ignore_ascii_case("List-Unsubscribe=One-Click")
     });
     let web_url = if advertises_post {
-        web_urls.next().or(first)
+        web_urls.next()
     } else {
         first
     }
@@ -789,7 +785,6 @@ fn unsubscribe_metadata(part: &MimePart) -> Option<UnsubscribeMetadata> {
         return None;
     }
     Some(UnsubscribeMetadata {
-        one_click_url: None,
         mailto_url,
         web_url,
         body_url: None,
@@ -1557,7 +1552,6 @@ mod tests {
         ];
         let normalized = normalize(&message).unwrap();
         let metadata = normalized.unsubscribe.unwrap();
-        assert!(metadata.one_click_url.is_none());
         assert_eq!(
             metadata.mailto_url.as_deref(),
             Some("mailto:list@example.com?subject=unsubscribe")
@@ -1570,29 +1564,26 @@ mod tests {
     }
 
     #[test]
-    fn legacy_one_click_targets_can_only_be_used_as_safe_manual_links() {
-        let mut metadata = UnsubscribeMetadata {
-            one_click_url: Some("https://list.example/unsubscribe".into()),
-            mailto_url: None,
-            web_url: None,
-            body_url: None,
-            list_id: None,
-        };
-        assert!(matches!(
-            metadata.info().methods.as_slice(),
-            [crate::types::UnsubscribeMethod::Web]
-        ));
-        assert_eq!(
-            metadata.manual_web_url(),
-            Some("https://list.example/unsubscribe")
-        );
+    fn legacy_cached_one_click_urls_are_never_offered() {
+        let legacy: UnsubscribeMetadata = serde_json::from_str(
+            r#"{"oneClickUrl":"https://list.example/post-only","mailtoUrl":null,"webUrl":null,"bodyUrl":null,"listId":null}"#,
+        )
+        .unwrap();
+        assert!(legacy.manual_web_url().is_none());
+        assert!(legacy.info().methods.is_empty());
 
-        metadata.one_click_url = Some("https://user@list.example/unsubscribe".into());
-        assert!(metadata.info().methods.is_empty());
+        let with_web: UnsubscribeMetadata = serde_json::from_str(
+            r#"{"oneClickUrl":"https://list.example/post-only","mailtoUrl":null,"webUrl":"https://list.example/preferences","listId":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            with_web.manual_web_url(),
+            Some("https://list.example/preferences")
+        );
     }
 
     #[test]
-    fn does_not_offer_one_click_without_authenticated_dkim() {
+    fn a_one_click_only_header_is_not_offered_as_a_web_link() {
         let mut message = RawMessage {
             id: "m".into(),
             thread_id: "t".into(),
@@ -1611,12 +1602,7 @@ mod tests {
                 value: "List-Unsubscribe=One-Click".into(),
             },
         ];
-        let metadata = normalize(&message).unwrap().unsubscribe.unwrap();
-        assert!(metadata.one_click_url.is_none());
-        assert_eq!(
-            metadata.web_url.as_deref(),
-            Some("https://list.example/one")
-        );
+        assert!(normalize(&message).unwrap().unsubscribe.is_none());
     }
 
     /// An unverified message whose `List-Unsubscribe` is
@@ -1663,16 +1649,13 @@ mod tests {
     fn never_offers_an_unsubscribe_url_carrying_userinfo() {
         assert!(unsubscribe_of("<https://user@list.example/one>", "dkim=pass").is_none());
         assert!(unsubscribe_of("<https://user:secret@list.example/one>", "dkim=pass").is_none());
-        let metadata = unsubscribe_of(
+        // The only remaining HTTPS URI is the one-click endpoint itself, so
+        // it is not offered as a manual page either.
+        assert!(unsubscribe_of(
             "<https://user:secret@list.example/one>, <https://list.example/safe>",
-            "dkim=pass",
+            "dkim=pass"
         )
-        .unwrap();
-        assert!(metadata.one_click_url.is_none());
-        assert_eq!(
-            metadata.web_url.as_deref(),
-            Some("https://list.example/safe")
-        );
+        .is_none());
     }
 
     #[test]
@@ -1683,7 +1666,6 @@ mod tests {
             "dkim=pass",
         )
         .unwrap();
-        assert!(metadata.one_click_url.is_none());
         assert!(metadata.web_url.is_none());
         assert_eq!(
             metadata.mailto_url.as_deref(),
@@ -1753,6 +1735,41 @@ mod tests {
     }
 
     #[test]
+    fn one_click_only_header_falls_back_to_the_body_unsubscribe_link() {
+        let html = r#"<p>News</p><a href="https://lists.example.com/preferences">Unsubscribe or Change Email Preferences</a>"#;
+        let message = html_message(
+            html,
+            vec![
+                MimeHeader {
+                    name: "List-Unsubscribe".into(),
+                    value: "<https://lists.example.com/one-click>".into(),
+                },
+                MimeHeader {
+                    name: "List-Unsubscribe-Post".into(),
+                    value: "List-Unsubscribe=One-Click".into(),
+                },
+            ],
+        );
+        let normalized = normalize(&message).unwrap();
+        let metadata = normalized.unsubscribe.unwrap();
+        assert!(metadata.web_url.is_none());
+        assert_eq!(
+            metadata.body_url.as_deref(),
+            Some("https://lists.example.com/preferences")
+        );
+        let info = metadata.info();
+        assert!(matches!(
+            info.methods.as_slice(),
+            [crate::types::UnsubscribeMethod::Web]
+        ));
+        assert_eq!(info.body_link_host.as_deref(), Some("lists.example.com"));
+        assert_eq!(
+            metadata.manual_web_url(),
+            Some("https://lists.example.com/preferences")
+        );
+    }
+
+    #[test]
     fn metadata_stored_before_body_url_still_deserializes() {
         let metadata: UnsubscribeMetadata = serde_json::from_str(
             r#"{"oneClickUrl":null,"mailtoUrl":null,"webUrl":"https://list.example/one","listId":"news.example"}"#,
@@ -1762,12 +1779,16 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_dkim_verdict_downgrades_one_click_to_a_web_link() {
-        let metadata = unsubscribe_of("<https://list.example/one>", "dkim=fail").unwrap();
-        assert!(metadata.one_click_url.is_none());
+    fn a_failed_dkim_verdict_still_never_offers_the_one_click_endpoint_as_a_web_link() {
+        assert!(unsubscribe_of("<https://list.example/one>", "dkim=fail").is_none());
+        let metadata = unsubscribe_of(
+            "<https://list.example/one>, <https://list.example/preferences>",
+            "dkim=fail",
+        )
+        .unwrap();
         assert_eq!(
             metadata.web_url.as_deref(),
-            Some("https://list.example/one")
+            Some("https://list.example/preferences")
         );
     }
 }

@@ -1,5 +1,5 @@
 use crate::db::test_support::{database, message};
-use crate::mime::UnsubscribeMetadata;
+use crate::mime::{RawMessage, UnsubscribeMetadata};
 use crate::models::UnsubscribeMethod;
 
 #[test]
@@ -45,7 +45,6 @@ fn legacy_unsubscribe_metadata_only_exposes_manual_options_and_records_attempts(
         "body",
     );
     normalized.unsubscribe = Some(UnsubscribeMetadata {
-        one_click_url: Some("https://lists.example/one-click".into()),
         mailto_url: Some("mailto:list@example.com?subject=unsubscribe".into()),
         web_url: Some("https://lists.example/preferences".into()),
         body_url: None,
@@ -90,6 +89,56 @@ fn legacy_unsubscribe_metadata_only_exposes_manual_options_and_records_attempts(
         )
         .unwrap();
     assert_eq!(completed, ("opened".into(), None));
+}
+
+#[test]
+fn cached_one_click_web_url_is_replaced_by_the_body_unsubscribe_link() {
+    let database = database();
+    let mut normalized = message(
+        "cached-newsletter",
+        "cached-newsletter-thread",
+        "2026-01-01T00:00:00Z",
+        "body",
+    );
+    normalized.body_html =
+        r#"<p>News</p><a href="https://lists.example.com/preferences">Unsubscribe</a>"#.into();
+    // Cached by a build that stored the one-click POST endpoint as the web link.
+    normalized.unsubscribe = Some(UnsubscribeMetadata {
+        mailto_url: None,
+        web_url: Some("https://lists.example.com/one-click".into()),
+        body_url: None,
+        list_id: None,
+    });
+    let raw = RawMessage {
+        id: "cached-newsletter".into(),
+        thread_id: "cached-newsletter-thread".into(),
+        label_ids: Vec::new(),
+        snippet: String::new(),
+        internal_date: String::new(),
+        payload: crate::mime::MimePart {
+            mime_type: "text/html".into(),
+            filename: String::new(),
+            headers: vec![
+                crate::mime::MimeHeader {
+                    name: "List-Unsubscribe".into(),
+                    value: "<https://lists.example.com/one-click>".into(),
+                },
+                crate::mime::MimeHeader {
+                    name: "List-Unsubscribe-Post".into(),
+                    value: "List-Unsubscribe=One-Click".into(),
+                },
+            ],
+            ..Default::default()
+        },
+    };
+    normalized.metadata_json = serde_json::to_string(&raw).unwrap();
+    database
+        .upsert_thread("work@example.com", &[normalized])
+        .unwrap();
+
+    let target = database.begin_unsubscribe("cached-newsletter").unwrap();
+    assert!(matches!(target.method, UnsubscribeMethod::Web));
+    assert_eq!(target.url, "https://lists.example.com/preferences");
 }
 
 #[test]

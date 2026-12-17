@@ -240,9 +240,8 @@ fn contact_suggestions_exclude_automated_senders_unless_sent_to_or_pinned() {
     newsletter.from = "Newsletter <newsletter@example.com>".into();
     newsletter.to = vec!["you@example.com".into()];
     newsletter.unsubscribe = Some(UnsubscribeMetadata {
-        one_click_url: Some("https://example.com/unsubscribe".into()),
         mailto_url: None,
-        web_url: None,
+        web_url: Some("https://example.com/unsubscribe".into()),
         body_url: None,
         list_id: None,
     });

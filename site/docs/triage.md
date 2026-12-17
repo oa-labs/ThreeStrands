@@ -110,7 +110,7 @@ Newsletters and bulk mail show the sender’s **Recent emails** beside the messa
 
 Press <kbd>⌘/Ctrl + u</kbd> or use the reader's unsubscribe button. ThreeStrands asks before it sends a one-click request, starts an unsubscribe email, or opens the sender's page. It sends a one-click request only when the message's unsubscribe headers are verified; otherwise it opens the web link or starts an email for you to send.
 
-If a message has no unsubscribe header, ThreeStrands looks for an unsubscribe link in the message itself and names the website it will open before you confirm.
+If a message’s unsubscribe header has no usable option, ThreeStrands looks for an unsubscribe link in the message itself and names the website it will open before you confirm.
 
 ## Trust and Attachment Warnings {#trust-and-attachment-warnings}
 

@@ -29,7 +29,7 @@ describe("UnsubscribeConfirm", () => {
 
     const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
     expect(within(dialog).getByText("lists.example.com")).toBeInTheDocument();
-    expect(within(dialog).getByText(/no unsubscribe header/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/no usable unsubscribe header/)).toBeInTheDocument();
     expect(within(dialog).getByText(/found an unsubscribe link in the message/)).toBeInTheDocument();
     expect(within(dialog).getByText(/will open/)).toBeInTheDocument();
     expect(
@@ -52,7 +52,7 @@ describe("UnsubscribeConfirm", () => {
     expect(
       within(dialog).getByText(/open the sender's unsubscribe page in your default browser/),
     ).toBeInTheDocument();
-    expect(within(dialog).queryByText(/no unsubscribe header/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/no usable unsubscribe header/)).not.toBeInTheDocument();
   });
 
   it("focuses the unsubscribe action so Enter confirms it", () => {

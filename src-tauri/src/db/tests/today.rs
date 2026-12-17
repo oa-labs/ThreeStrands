@@ -112,9 +112,8 @@ fn today_mail_reads_signals_from_the_newest_message_someone_else_sent() {
         &["list@example.net"],
     );
     list.unsubscribe = Some(UnsubscribeMetadata {
-        one_click_url: Some("https://example.net/u".into()),
         mailto_url: None,
-        web_url: None,
+        web_url: Some("https://example.net/u".into()),
         body_url: None,
         list_id: None,
     });
