@@ -153,6 +153,27 @@ user-id = 55662
 user-login = "GREsau"
 user-name = "Graham Esau"
 
+[[publisher.serde]]
+version = "1.0.230"
+when = "2026-12-08"
+user-id = 3618
+user-login = "dtolnay"
+user-name = "David Tolnay"
+
+[[publisher.serde_core]]
+version = "1.0.230"
+when = "2026-12-08"
+user-id = 3618
+user-login = "dtolnay"
+user-name = "David Tolnay"
+
+[[publisher.serde_derive]]
+version = "1.0.230"
+when = "2026-12-08"
+user-id = 3618
+user-login = "dtolnay"
+user-name = "David Tolnay"
+
 [[publisher.serde_derive_internals]]
 version = "0.29.1"
 when = "2024-05-15"
