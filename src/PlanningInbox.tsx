@@ -14,7 +14,7 @@ export type InboxFilter = "all" | "commitments" | "meetings" | InboxCategory;
 export const INBOX_FILTER_KEY = "threestrands.today.inboxFilter";
 export const INBOX_PAGE_SIZE = 8;
 const FILTERS: { id: InboxFilter; label: string }[] = [
-  { id: "all", label: "All" }, { id: "tasks", label: "Tasks" }, { id: "meetings", label: "From Meetings" }, { id: "emails", label: "Emails" }, { id: "contacts", label: "Contacts" }, { id: "commitments", label: "Commitments" },
+  { id: "all", label: "All" }, { id: "tasks", label: "Tasks" }, { id: "emails", label: "Emails" }, { id: "meetings", label: "From Meetings" }, { id: "contacts", label: "Contacts" }, { id: "commitments", label: "Commitments" },
 ];
 
 export type PlanningInboxHandle = {

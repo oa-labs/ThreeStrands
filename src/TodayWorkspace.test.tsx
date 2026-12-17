@@ -1048,18 +1048,18 @@ describe("TodayWorkspace", () => {
     it("moves through inbox filters with arrows, Home, and End and remembers the choice", async () => {
       renderToday();
       const tabs = inbox().getAllByRole("tab");
-      expect(tabs.map((tab) => tab.textContent)).toEqual(["All", "Tasks", "From Meetings", "Emails", "Contacts", "Commitments"]);
+      expect(tabs.map((tab) => tab.textContent)).toEqual(["All", "Tasks", "Emails", "From Meetings", "Contacts", "Commitments"]);
       expect(tabs[0]).toHaveAttribute("aria-selected", "true");
       expect(inbox().getByRole("tabpanel")).toHaveAccessibleName("All");
       expect(screen.queryByRole("button", { name: "More Sources" })).not.toBeInTheDocument();
       tabs[0].focus(); fireEvent.keyDown(tabs[0], { key: "ArrowRight" });
       expect(inbox().getByRole("tab", { name: "Tasks" })).toHaveFocus();
       fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
-      expect(inbox().getByRole("tab", { name: "From Meetings" })).toHaveAttribute("aria-selected", "true");
-      expect(inbox().getByRole("tab", { name: "From Meetings" })).toHaveFocus();
-      fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
       expect(inbox().getByRole("tab", { name: "Emails" })).toHaveAttribute("aria-selected", "true");
       expect(inbox().getByRole("tab", { name: "Emails" })).toHaveFocus();
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+      expect(inbox().getByRole("tab", { name: "From Meetings" })).toHaveAttribute("aria-selected", "true");
+      expect(inbox().getByRole("tab", { name: "From Meetings" })).toHaveFocus();
       fireEvent.keyDown(document.activeElement!, { key: "End" });
       expect(inbox().getByRole("tab", { name: "Commitments" })).toHaveFocus();
       fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
