@@ -167,6 +167,20 @@ describe("recipient field editing", () => {
     expect(screen.queryByRole("button", { name: "Remove Ada Park" })).not.toBeInTheDocument();
   });
 
+  it("shows a group's chosen icon and color in its suggestion", async () => {
+    vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listContactGroupRecipients").mockResolvedValue([{ ...board, color: "teal", icon: "briefcase" }]);
+    render(<Host />);
+    const to = screen.getByRole("textbox", { name: "To" });
+    fireEvent.focus(to);
+    fireEvent.change(to, { target: { value: "board" } });
+    await tick();
+    const option = await screen.findByRole("option", { name: /Board/ });
+    expect(option.querySelector("svg.lucide-briefcase")).not.toBeNull();
+    expect(option.querySelector(".group-icon")).not.toBeNull();
+    expect((option.querySelector(".group-icon") as HTMLElement | null)?.style.color).not.toBe("");
+  });
+
   it("pins a suggested contact without inserting it into the field", async () => {
     vi.spyOn(mailClient, "listContactSuggestions").mockResolvedValue([jane]);
     const pin = vi.spyOn(mailClient, "pinContact").mockResolvedValue();

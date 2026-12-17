@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { Pin, PinOff, UserPlus, Users, X } from "lucide-react";
+import { Pin, PinOff, UserPlus, X } from "lucide-react";
+import { GroupIcon } from "./contactGroupStyle";
 import { mailClient } from "./data/client";
 import type { ContactGroupRecipients, ContactSuggestion } from "./domain";
 import { matchingGroups, memberCountLabel } from "./contactGroups";
@@ -662,7 +663,7 @@ export function RecipientField({ id, label, value, account, disabled, context, l
                 selectGroup(group);
               }}
             >
-              <Users size={ICON_SIZE.xs} />
+              <GroupIcon color={group.color} icon={group.icon} />
               <span className="recipient-suggestion-name">
                 {group.name}
                 <small>{memberCountLabel(group.members.length)}</small>
