@@ -43,7 +43,7 @@ The text beside the ThreeStrands icon shows what's next:
 | “12:34 · Next: Design Review in 14m” | A recording is running and another meeting starts within 15 minutes. |
 | “12:34 · Stop?” | The meeting seems to be over (see [Offers to Record and Stop](#offers)). |
 
-The menu lists today's remaining meetings, or tomorrow's first when today is free. Click one to join its call, or to open it in ThreeStrands when it has no call link. When nothing is recording, a meeting with a call link that is under way or starts within 10 minutes also offers **Join & Record “…”**, which starts recording and then opens the call. Below them are the recording controls, transcription progress, and **Review “…”** for each recording that's ready to review.
+The menu lists today's remaining meetings, or tomorrow's first when today is free. Click one to join its call, or to open it in ThreeStrands when it has no call link. When nothing is recording, a meeting with a call link that is under way or starts within 10 minutes also offers **Join & Record “…”**, which starts recording and then opens the call. Below them are the recording controls, transcription progress, and **Review “…”** for each recording that's ready to review. Recordings waiting there show their length, such as **Review “Weekly Sync” · 32 min**, so two recordings of the same meeting are easy to tell apart.
 
 To show less, turn off **Show Upcoming Meetings in Menu Bar** or set **Menu Bar Countdown** to **Time only** or **Icon only** under **Recording & Menu Bar**.
 

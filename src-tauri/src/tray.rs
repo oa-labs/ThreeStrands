@@ -357,6 +357,13 @@ pub fn format_elapsed(ms: u64) -> String {
     }
 }
 
+/// A saved recording's length in whole minutes, at least one, as the
+/// meeting's Recording section shows it (`recordingDetail`).
+fn format_minutes(ms: i64) -> String {
+    let minutes = (ms.max(0) + 30_000) / 60_000;
+    format!("{} min", minutes.max(1))
+}
+
 /// Whether the recording has no system audio: this Mac can't capture it,
 /// or its track failed.
 fn microphone_only(status: &RecordingStatus) -> bool {
@@ -530,14 +537,22 @@ pub fn tray_menu<Tz: chrono::TimeZone>(
         for target in &queue.recordings {
             items.push(action(
                 TrayCommand::Transcribe(target.recording_id.clone()),
-                &format!("Transcribe Now · “{}”", short_title(&target.title)),
+                &format!(
+                    "Transcribe Now · “{}” · {}",
+                    short_title(&target.title),
+                    format_minutes(target.duration_ms)
+                ),
             ));
         }
     }
     for target in reviews {
         items.push(action(
             TrayCommand::Review(target.recording_id.clone()),
-            &format!("Review “{}”", short_title(&target.title)),
+            &format!(
+                "Review “{}” · {}",
+                short_title(&target.title),
+                format_minutes(target.duration_ms)
+            ),
         ));
     }
     if !items.is_empty() {
@@ -1908,10 +1923,12 @@ mod tests {
         let newer = TrayReview {
             recording_id: "rec-10".into(),
             title: "Planning".into(),
+            duration_ms: 32 * 60_000,
         };
         let older = TrayReview {
             recording_id: "rec-9".into(),
             title: "Design Review".into(),
+            duration_ms: 5 * 60_000,
         };
         let menu = tray_menu(
             &idle(),
@@ -1926,8 +1943,8 @@ mod tests {
             "Start Recording",
             "---",
             "[Transcribing “Design Review”… 40%]",
-            "Review “Planning”",
-            "Review “Design Review”",
+            "Review “Planning” · 32 min",
+            "Review “Design Review” · 5 min",
         ];
         expected.extend(FOOTER);
         assert_eq!(labels(&menu), expected);
@@ -1953,28 +1970,37 @@ mod tests {
                 TrayWaitingRecording {
                     recording_id: "first".into(),
                     title: "Planning".into(),
+                    duration_ms: 4 * 60_000,
                 },
                 TrayWaitingRecording {
                     recording_id: "second".into(),
-                    title: "Design Review".into(),
+                    title: "Planning".into(),
+                    duration_ms: 27 * 60_000,
                 },
             ],
             wait_reason: Some("Waiting for available memory"),
         };
         let menu = super::tray_menu(&idle(), &rec_on(), None, &queue, &[], &[], &[], fixed_now());
         assert_eq!(status_lines(&menu), ["Waiting for available memory"]);
-        for (row, menu_index) in queue.recordings.iter().zip([3, 4]) {
+        // Two recordings of one meeting are told apart by their length.
+        for ((row, menu_index), label) in queue.recordings.iter().zip([3, 4]).zip([
+            "Transcribe Now · “Planning” · 4 min",
+            "Transcribe Now · “Planning” · 27 min",
+        ]) {
             let command = TrayCommand::Transcribe(row.recording_id.clone());
-            assert_eq!(
-                menu[menu_index],
-                action(
-                    command.clone(),
-                    &format!("Transcribe Now · “{}”", row.title)
-                )
-            );
+            assert_eq!(menu[menu_index], action(command.clone(), label));
             assert_eq!(TrayCommand::from_id(command.id().as_ref()), Some(command));
         }
         assert_eq!(TrayCommand::from_id("recording-tray-transcribe-"), None);
+    }
+
+    #[test]
+    fn saved_lengths_round_to_whole_minutes_and_never_show_zero() {
+        assert_eq!(format_minutes(0), "1 min");
+        assert_eq!(format_minutes(-5), "1 min");
+        assert_eq!(format_minutes(89_999), "1 min");
+        assert_eq!(format_minutes(90_000), "2 min");
+        assert_eq!(format_minutes(75 * 60_000), "75 min");
     }
 
     #[test]

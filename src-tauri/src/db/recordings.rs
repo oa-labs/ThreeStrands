@@ -213,6 +213,8 @@ fn tracks_of(connection: &Connection, id: &str) -> DbResult<Vec<MeetingRecording
 pub struct TrayReview {
     pub recording_id: String,
     pub title: String,
+    /// Audio recorded, pauses excluded; tells apart two of one meeting.
+    pub duration_ms: i64,
 }
 
 /// Saved recording available for the tray's Transcribe Now action.
@@ -220,6 +222,8 @@ pub struct TrayReview {
 pub struct TrayWaitingRecording {
     pub recording_id: String,
     pub title: String,
+    /// Audio recorded, pauses excluded; tells apart two of one meeting.
+    pub duration_ms: i64,
 }
 
 const RECORDING_COLUMNS: &str =
@@ -623,7 +627,7 @@ impl Database {
     pub fn waiting_recordings_for_tray(&self) -> DbResult<Vec<TrayWaitingRecording>> {
         self.with_read_connection(|c| {
             let mut statement = c.prepare(
-                "SELECT id, title FROM meeting_recordings
+                "SELECT id, title, duration_ms FROM meeting_recordings
                  WHERE state IN ('recorded', 'interrupted')
                  AND audio_deleted_at IS NULL AND duration_ms > 0
                  ORDER BY started_at, id",
@@ -632,6 +636,7 @@ impl Database {
                 Ok(TrayWaitingRecording {
                     recording_id: row.get(0)?,
                     title: row.get(1)?,
+                    duration_ms: row.get(2)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -641,7 +646,7 @@ impl Database {
     pub fn unreviewed_transcribed_recordings(&self) -> DbResult<Vec<TrayReview>> {
         self.with_connection(|c| {
             let mut statement = c.prepare(
-                "SELECT id, title FROM meeting_recordings
+                "SELECT id, title, duration_ms FROM meeting_recordings
                  WHERE state='transcribed' AND reviewed_operation_id IS NULL
                  ORDER BY started_at DESC, id DESC",
             )?;
@@ -649,6 +654,7 @@ impl Database {
                 Ok(TrayReview {
                     recording_id: row.get(0)?,
                     title: row.get(1)?,
+                    duration_ms: row.get(2)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1098,6 +1104,44 @@ mod tests {
             })
             .unwrap();
         assert_eq!(pending_ids(), ["older"]);
+    }
+
+    #[test]
+    fn tray_rows_carry_each_recordings_length() {
+        let database = Database::open_memory();
+        create(&database, "waiting", None, "2026-11-27T10:00:00Z");
+        create(&database, "done", None, "2026-11-27T11:00:00Z");
+        for (id, ms) in [("waiting", 240_000), ("done", 1_620_000)] {
+            database
+                .finish_recording(
+                    id,
+                    "2026-11-27T12:00:00Z",
+                    ms,
+                    RecordingState::Recorded,
+                    None,
+                )
+                .unwrap();
+        }
+        database
+            .save_transcript("done", &[], "e", "m", None)
+            .unwrap();
+
+        let waiting = database.waiting_recordings_for_tray().unwrap();
+        assert_eq!(
+            waiting
+                .iter()
+                .map(|r| (r.recording_id.as_str(), r.duration_ms))
+                .collect::<Vec<_>>(),
+            [("waiting", 240_000)]
+        );
+        let reviews = database.unreviewed_transcribed_recordings().unwrap();
+        assert_eq!(
+            reviews
+                .iter()
+                .map(|r| (r.recording_id.as_str(), r.duration_ms))
+                .collect::<Vec<_>>(),
+            [("done", 1_620_000)]
+        );
     }
 
     #[test]
