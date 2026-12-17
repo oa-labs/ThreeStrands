@@ -1,5 +1,5 @@
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { dateInputValue } from "./calendarTime";
 import { MonthGrid, shiftMonth } from "./MonthGrid";
 import { ICON_SIZE } from "./iconSizes";
@@ -12,19 +12,137 @@ export function parseCalendarDate(value: string): Date | null {
   return Number.isFinite(date.getTime()) && dateInputValue(date) === value ? date : null;
 }
 
+/** Show a canonical YYYY-MM-DD value as a readable date, such as "Dec 22, 2026". A non-date value is returned unchanged. */
+export function formatEventDate(value: string): string {
+  const date = parseCalendarDate(value);
+  return date
+    ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(date)
+    : value;
+}
+
+function foldName(name: string): string {
+  return name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+const englishMonthNames = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+const englishWeekdayNames = [
+  "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+  "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+];
+
+function monthNameMatches(token: string): number | null {
+  const folded = foldName(token);
+  if (folded.length < 3) return null;
+  const matches = new Set<number>();
+  englishMonthNames.forEach((name, month) => {
+    if (foldName(name).startsWith(folded) || foldName(name.slice(0, 3)).startsWith(folded)) matches.add(month);
+  });
+  for (let month = 0; month < 12; month += 1) {
+    const day = new Date(2026, month, 15);
+    for (const style of ["long", "short"] as const) {
+      const name = new Intl.DateTimeFormat(undefined, { month: style }).format(day);
+      if (foldName(name).startsWith(folded)) matches.add(month);
+    }
+  }
+  return matches.size === 1 ? [...matches][0] : null;
+}
+
+function isWeekdayName(token: string): boolean {
+  const folded = foldName(token);
+  if (folded.length < 2) return false;
+  if (englishWeekdayNames.some((name) => foldName(name).startsWith(folded))) return true;
+  for (let offset = 0; offset < 7; offset += 1) {
+    const day = new Date(2026, 0, 4 + offset);
+    for (const style of ["long", "short", "narrow"] as const) {
+      const name = new Intl.DateTimeFormat(undefined, { weekday: style }).format(day);
+      if (foldName(name).startsWith(folded)) return true;
+    }
+  }
+  return false;
+}
+
+function eventDateCandidate(year: number, month: number, day: number): string | null {
+  const value = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return parseCalendarDate(value) ? value : null;
+}
+
+function eventYear(token: string | undefined, referenceYear: number): number | null {
+  if (token === undefined) return Number.isInteger(referenceYear) ? referenceYear : null;
+  if (/^\d{2}$/.test(token)) return 2000 + Number(token);
+  return /^\d{4}$/.test(token) ? Number(token) : null;
+}
+
+/**
+ * Parse a typed date to canonical YYYY-MM-DD, or null. Accepts ISO dates,
+ * month-name dates in any order, and numeric dates in the locale's field
+ * order; a missing year uses `referenceYear` and a 2-digit year means 20YY.
+ */
+export function parseEventDate(text: string, referenceYear: number): string | null {
+  try {
+    if (typeof text !== "string") return null;
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.length > 100) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return parseCalendarDate(trimmed) ? trimmed : null;
+
+    let rest = trimmed;
+    const leading = /^(\p{L}+)[\s,.]+(.+)$/us.exec(rest);
+    if (leading && isWeekdayName(leading[1])) rest = leading[2].trim();
+    if (!rest) return null;
+
+    const numeric = /^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2}|\d{4}))?$/.exec(rest);
+    if (numeric) {
+      const order: string[] = [];
+      for (const part of new Intl.DateTimeFormat(undefined).formatToParts(new Date(2026, 11, 22))) {
+        if ((part.type === "day" || part.type === "month" || part.type === "year") && !order.includes(part.type)) {
+          order.push(part.type);
+        }
+      }
+      const tokens = numeric.slice(1).filter((token): token is string => token !== undefined);
+      const fields = tokens.length === 3 ? order : order.filter((field) => field !== "year");
+      if (fields.length !== tokens.length) return null;
+      const byField = Object.fromEntries(fields.map((field, index) => [field, tokens[index]]));
+      if (!byField.day || !byField.month) return null;
+      const year = eventYear(byField.year, referenceYear);
+      return year === null ? null : eventDateCandidate(year, Number(byField.month), Number(byField.day));
+    }
+    if (/^[\d/.-]+$/.test(rest)) return null;
+
+    const tokens = rest.split(/[\s,.\-/]+/).filter(Boolean);
+    if (tokens.length < 2 || tokens.length > 3) return null;
+    const monthTokens = tokens.filter((token) => /^\p{L}+$/u.test(token));
+    if (monthTokens.length !== 1) return null;
+    const month = monthNameMatches(monthTokens[0]);
+    if (month === null) return null;
+    const numbers = tokens.filter((token) => token !== monthTokens[0]);
+    if (numbers.length < 1 || numbers.length > 2 || !/^\d{1,2}$/.test(numbers[0])) return null;
+    const year = eventYear(numbers[1], referenceYear);
+    return year === null ? null : eventDateCandidate(year, month + 1, Number(numbers[0]));
+  } catch {
+    return null;
+  }
+}
+
 export function DatePickerField({ label, value, onChange }: {
   label: string;
   value: string;
   onChange(value: string): void;
 }) {
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<{ text: string; value: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const popupId = useId();
   const close = () => { setOpen(false); input.current?.focus(); };
-  useEffect(() => {
-    input.current?.setCustomValidity(value && !parseCalendarDate(value) ? "Enter a valid date (YYYY-MM-DD)." : "");
-  }, [value]);
+  const referenceYear = parseCalendarDate(value)?.getFullYear() ?? new Date().getFullYear();
+  const example = formatEventDate(dateInputValue(new Date()));
+  const validityMessage = `Enter a date such as ${example}.`;
+  const text = draft?.value === value ? draft.text : formatEventDate(value);
+  useLayoutEffect(() => {
+    input.current?.setCustomValidity(text && !parseEventDate(text, referenceYear) ? validityMessage : "");
+  }, [text, referenceYear, validityMessage]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -38,9 +156,20 @@ export function DatePickerField({ label, value, onChange }: {
     if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
   }}>
     <label><span className="sr-only">{label}</span><input
-      ref={input} type="text" value={value} required placeholder="YYYY-MM-DD"
-      pattern="\d{4}-\d{2}-\d{2}" maxLength={10} autoComplete="off"
-      onChange={(event) => onChange(event.target.value)}
+      ref={input} type="text" value={text} required placeholder={example}
+      autoComplete="off"
+      onFocus={(event) => { event.currentTarget.select(); }}
+      onChange={(event) => {
+        const next = event.target.value;
+        const parsed = parseEventDate(next, referenceYear);
+        setDraft({ text: next, value: parsed ?? "" });
+        input.current?.setCustomValidity(next && !parsed ? validityMessage : "");
+        onChange(parsed ?? "");
+      }}
+      onBlur={() => {
+        const parsed = parseEventDate(text, referenceYear);
+        if (parsed || !text) setDraft(null);
+      }}
       onKeyDown={(event) => {
         if (event.key === "ArrowDown") { event.preventDefault(); setOpen(true); }
       }}
@@ -48,8 +177,8 @@ export function DatePickerField({ label, value, onChange }: {
     <button type="button" className="btn-icon btn-icon-sm date-picker-trigger" aria-label={`Choose ${label.toLowerCase()}`}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? popupId : undefined}
       onClick={() => setOpen(!open)}><CalendarDays size={ICON_SIZE.sm} /></button>
-    {open ? <CalendarDatePicker id={popupId} label={label} value={value} onClose={close}
-      onSelect={(date) => { onChange(date); close(); }} /> : null}
+    {open ? <CalendarDatePicker id={popupId} label={label} value={draft?.value || value} onClose={close}
+      onSelect={(date) => { setDraft(null); onChange(date); close(); }} /> : null}
   </div>;
 }
 

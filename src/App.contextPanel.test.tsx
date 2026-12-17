@@ -10,6 +10,7 @@ import { DEMO_ACCOUNT_ID } from "./data/demoDataset";
 import { DEFAULT_AVAILABILITY_PREFERENCES, readAvailabilityPreferences, saveAvailabilityPreferences, saveAvailabilityProfiles } from "./settings";
 import type { ContactProfile, ContactTimelineItem, MeetingProposal } from "./domain";
 import { contactProfile } from "./test/contactProfile";
+import { formatEventDate } from "./DatePickerField";
 import { mockConnectedCalendar } from "./test/appHarness";
 
 // Sent and saved replies persist in the demo correspondence store; start and end each test without it.
@@ -580,7 +581,7 @@ describe("conversation brief", () => {
       fireEvent.click(within(schedule).getByRole("button", { name: "Add to Calendar" }));
       const dialog = await screen.findByRole("dialog", { name: "New Event" });
       expect(within(dialog).getByLabelText("All Day")).not.toBeChecked();
-      expect(within(dialog).getByLabelText("Start date")).toHaveValue(date);
+      expect(within(dialog).getByLabelText("Start date")).toHaveValue(formatEventDate(date));
       expect(within(dialog).getByLabelText("Start time")).toHaveValue("");
       expect(within(dialog).getByLabelText("End time")).toHaveValue("");
       // All-day creation is still available when explicitly selected.

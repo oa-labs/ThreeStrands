@@ -2,6 +2,7 @@ import axe from "axe-core";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import { formatEventDate } from "./DatePickerField";
 import { formatEventTime, parseEventTime } from "./TimePickerField";
 import { EventDateTimeField } from "./EventDateTimeField";
 
@@ -16,7 +17,7 @@ describe("EventDateTimeField", () => {
   it("shows the date by itself, with no weekday crowding the field", () => {
     const view = render(<Field />);
     const input = screen.getByLabelText("Start date");
-    expect(input).toHaveValue("2026-11-12");
+    expect(input).toHaveValue(formatEventDate("2026-11-12"));
     expect(input).not.toHaveAccessibleDescription();
     const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(new Date(2026, 10, 12, 12));
     expect(view.container).not.toHaveTextContent(weekday);
@@ -29,10 +30,10 @@ describe("EventDateTimeField", () => {
     fireEvent.click(time);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     fireEvent.change(time, { target: { value: "16:45" } });
-    expect(screen.getByLabelText("Start date")).toHaveValue("2026-11-12");
+    expect(screen.getByLabelText("Start date")).toHaveValue(formatEventDate("2026-11-12"));
     fireEvent.click(screen.getByRole("button", { name: "Choose start date" }));
     fireEvent.click(screen.getByRole("button", { name: "Friday, November 13, 2026" }));
-    expect(screen.getByLabelText("Start date")).toHaveValue("2026-11-13");
+    expect(screen.getByLabelText("Start date")).toHaveValue(formatEventDate("2026-11-13"));
     expect(time).toHaveValue("16:45");
     fireEvent.blur(time);
     expect(time).toHaveValue("4:45 PM");
@@ -61,7 +62,7 @@ describe("EventDateTimeField", () => {
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(input).toHaveValue("9:00 AM");
-    expect(screen.getByLabelText("Start date")).toHaveValue("2026-11-12");
+    expect(screen.getByLabelText("Start date")).toHaveValue(formatEventDate("2026-11-12"));
   });
 
   it("dismisses suggestions with Escape or blur and validates invalid input", () => {
@@ -126,6 +127,6 @@ describe("EventDateTimeField", () => {
     expect(screen.queryByLabelText("Start time")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Choose start date" }));
     fireEvent.click(screen.getByRole("button", { name: "Friday, November 13, 2026" }));
-    expect(screen.getByLabelText("Start date")).toHaveValue("2026-11-13");
+    expect(screen.getByLabelText("Start date")).toHaveValue(formatEventDate("2026-11-13"));
   });
 });

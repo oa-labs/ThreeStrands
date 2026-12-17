@@ -1,6 +1,7 @@
 import { changeEventDateTime, expectEventDateTime } from "./test/calendarEventFields";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatEventDate } from "./DatePickerField";
 import { CreateCalendarEventDialog, EditCalendarEventDialog } from "./CreateCalendarEventDialog";
 import { mailClient } from "./data/client";
 import { contactProfile } from "./test/contactProfile";
@@ -180,7 +181,7 @@ describe("EditCalendarEventDialog", () => {
   it("shows both event dates by themselves, with no weekday crowding the fields", () => {
     render(<EditCalendarEventDialog event={event} onClose={vi.fn()} onSaved={vi.fn()} />);
     for (const name of ["Start date", "End date"]) {
-      expect(screen.getByLabelText(name)).toHaveValue("2026-10-01");
+      expect(screen.getByLabelText(name)).toHaveValue(formatEventDate("2026-10-01"));
       expect(screen.getByLabelText(name)).not.toHaveAccessibleDescription();
     }
     const day = new Date(2026, 9, 1, 12);
@@ -710,8 +711,8 @@ describe("CreateCalendarEventDialog", () => {
       accounts={accounts} calendars={calendars} initialTitle="Lunch" initialTimeUnspecified
       onClose={vi.fn()} onCreated={vi.fn()} />);
     expect(screen.getByLabelText("All Day")).not.toBeChecked();
-    expect(screen.getByLabelText("Start date")).toHaveValue("2026-11-07");
-    expect(screen.getByLabelText("End date")).toHaveValue("2026-11-07");
+    expect(screen.getByLabelText("Start date")).toHaveValue(formatEventDate("2026-11-07"));
+    expect(screen.getByLabelText("End date")).toHaveValue(formatEventDate("2026-11-07"));
     expect(screen.getByLabelText("Start time")).toHaveValue("");
     expect(screen.getByLabelText("End time")).toHaveValue("");
     // Submitting directly also exercises validation beyond the required inputs.
