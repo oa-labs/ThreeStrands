@@ -40,6 +40,15 @@ const KIND_LABEL: Record<Exclude<Kind, "link">, string> = {
   waiting: "Waiting On",
   question: "Open Question",
 };
+/** Shown in an empty item, which keeps its field look (see styles.css) so a new one is easy to find. */
+const KIND_PLACEHOLDER: Record<Exclude<Kind, "link">, string> = {
+  decision: "What was decided?",
+  task: "What needs doing?",
+  checklist: "What needs doing?",
+  action: "What needs doing?",
+  waiting: "What are you waiting on?",
+  question: "What's still open?",
+};
 const ITEM_GROUPS: ReadonlyArray<{ kind: Kind; label: string }> = [
   { kind: "decision", label: "Decisions" },
   { kind: "task", label: "Tasks" },
@@ -796,6 +805,7 @@ export function MeetingFollowThroughDialog({
                           className="follow-through-item-text"
                           rows={1}
                           aria-label={`Item ${index + 1}`}
+                          placeholder={KIND_PLACEHOLDER[item.kind]}
                           value={item.text}
                           maxLength={2000}
                           onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, text: change.target.value } : other))}

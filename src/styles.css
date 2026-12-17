@@ -2767,7 +2767,12 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
   .follow-through-item > .btn-icon { opacity: 0; transition: opacity var(--duration-base) ease; }
   .follow-through-item:hover > .btn-icon, .follow-through-item:focus-within > .btn-icon { opacity: 1; }
 }
-.modal-form .follow-through-item-text { min-height: var(--control-h); resize: none; overflow: hidden; line-height: var(--leading-normal); background: var(--raised); }
+/* An item's text reads as text until it is pointed at or edited. The border
+ * stays, transparent, so nothing shifts when it appears; an empty item keeps
+ * its field look so a new one is easy to find. */
+.modal-form .follow-through-item-text { min-height: var(--control-h); resize: none; overflow: hidden; line-height: var(--leading-normal); border-color: transparent; background: transparent; cursor: text; transition: border-color var(--duration-base) ease, background var(--duration-base) ease; }
+.modal-form .follow-through-item-text:hover { border-color: var(--border); }
+.modal-form .follow-through-item-text:is(:focus, :placeholder-shown) { border-color: var(--border-strong); background: var(--raised); }
 .follow-through-linked { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-size: var(--text-body); padding: var(--space-1-5) var(--follow-through-text-inset); }
 .follow-through-item > .follow-through-item-meta { grid-column: 1; min-width: 0; margin-block-start: var(--space-1); display: flex; align-items: center; gap: var(--space-2); }
 .follow-through-item-meta > :is(.follow-through-evidence-toggle, .follow-through-owner-tag) { min-width: 0; overflow-wrap: anywhere; }

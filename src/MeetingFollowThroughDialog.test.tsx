@@ -68,6 +68,8 @@ describe("MeetingFollowThroughDialog", () => {
     fireEvent.click(within(dialog.getByRole("list", { name: "Lines in the source" })).getAllByRole("button", { name: "Add as Decision" })[0]);
     fireEvent.click(dialog.getByRole("button", { name: "Add Action" }));
     expect(dialog.getByRole("textbox", { name: "Item 2" })).toHaveFocus();
+    // An empty item asks for its text, which also keeps its field look (see the stylesheet test below).
+    expect(dialog.getByRole("textbox", { name: "Item 2" })).toHaveAttribute("placeholder", "What needs doing?");
     fireEvent.change(dialog.getByRole("textbox", { name: "Item 2" }), { target: { value: "Book the room" } });
     fireEvent.change(dialog.getByRole("combobox", { name: "Kind of Item 2" }), { target: { value: "checklist" } });
     expect(dialog.queryByRole("list", { name: "Tasks" })).not.toBeInTheDocument();
@@ -615,6 +617,15 @@ describe("MeetingFollowThroughDialog", () => {
   });
 
   // jsdom has no layout, so these guard the rules themselves.
+  it("shows an item's text as text until it is pointed at or edited, and an empty item as a field", () => {
+    const css = postcss.parse(readStylesheet("src/styles.css"));
+    const rules = new Map<string, string>();
+    css.walkRules((rule) => { rules.set(rule.selector, rule.toString()); });
+    expect(rules.get(".modal-form .follow-through-item-text")).toMatch(/border-color: transparent;[^}]*background: transparent/);
+    expect(rules.get(".modal-form .follow-through-item-text:hover")).toContain("border-color: var(--border)");
+    expect(rules.get(".modal-form .follow-through-item-text:is(:focus, :placeholder-shown)")).toMatch(/border-color: var\(--border-strong\);[^}]*background: var\(--raised\)/);
+  });
+
   it("lays the save bar across the full width and insets the rendered summary only by its own padding", () => {
     const css = postcss.parse(readStylesheet("src/styles.css"));
     const rules = new Map<string, string>();
