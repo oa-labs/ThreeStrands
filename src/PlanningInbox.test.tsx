@@ -63,7 +63,7 @@ describe("PlanningInbox", () => {
 
   it("shows All as the union of the three categories, with a count for the selected filter", () => {
     render(<PlanningInbox {...defaults} entries={[entry("Task"), entry("Email", "emails"), entry("Contact", "contacts")]} />);
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["All", "Tasks", "From Meetings", "Emails", "Contacts", "Commitments"]);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["All", "Tasks", "Emails", "From Meetings", "Contacts", "Commitments"]);
     expect(screen.getAllByRole("article")).toHaveLength(3);
     expect(screen.getByLabelText("3 unscheduled items")).toHaveTextContent("3");
     for (const [filter, title] of [["Tasks", "Task"], ["Emails", "Email"], ["Contacts", "Contact"]]) {
@@ -289,11 +289,11 @@ describe("PlanningInbox", () => {
       expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
       expect(document.body).toHaveFocus();
       fireEvent.keyDown(document.body, { key: "]" });
-      expect(screen.getByRole("tab", { name: "From Meetings" })).toHaveAttribute("aria-selected", "true");
-      fireEvent.keyDown(document.body, { key: "]" });
       expect(screen.getByRole("tab", { name: "Emails" })).toHaveAttribute("aria-selected", "true");
-      fireEvent.keyDown(document.body, { key: "[" });
+      fireEvent.keyDown(document.body, { key: "]" });
       expect(screen.getByRole("tab", { name: "From Meetings" })).toHaveAttribute("aria-selected", "true");
+      fireEvent.keyDown(document.body, { key: "[" });
+      expect(screen.getByRole("tab", { name: "Emails" })).toHaveAttribute("aria-selected", "true");
       fireEvent.keyDown(document.body, { key: "[" });
       expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
       fireEvent.keyDown(document.body, { key: "ArrowLeft" });
