@@ -598,7 +598,16 @@ describe("command registry", () => {
     const start = vi.fn();
     await newTask?.run({ ...noopContext(), selectedId: "thread-1", newTask: start });
     expect(start).toHaveBeenCalledTimes(1);
-    expect(newTask?.enabled({ ...noopContext(), focusedPane: "tasks", selectedId: null })).toBe(true);
+    expect(newTask?.enabled({ ...noopContext(), focusedPane: "tasks", selectedId: null })).toBe(false);
+    const dispatched = dispatchedWorkspaceCommands();
+    try {
+      await newTask?.run({ ...noopContext(), focusedPane: "tasks", newTask: start });
+      await newTask?.run({ ...noopContext(), focusedPane: "today", newTask: start });
+    } finally {
+      dispatched.stop();
+    }
+    expect(dispatched.events).toEqual(["tasks.new", "today.addTask"]);
+    expect(start).toHaveBeenCalledTimes(1);
     // A background Mail selection must not leak d into non-Mail workspaces.
     for (const focusedPane of ["calendar", "notes", "contacts", "files", "agents", "today"] as const) {
       expect(newTask?.enabled({ ...noopContext(), focusedPane, selectedId: "thread-1" })).toBe(false);

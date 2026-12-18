@@ -15,7 +15,6 @@ import type { useReaderState } from "./useReaderState";
 import type { useWorkspaces } from "./useWorkspaces";
 import type { useMailNavigation } from "./useMailNavigation";
 import type { useThreadSelection } from "./useThreadSelection";
-import type { useTaskActions } from "./useTaskActions";
 import type { useCommandUndo } from "./useCommandExecution";
 import type { useMailboxThreads } from "./useMailboxThreads";
 import type { useTriageSession } from "./useTriageSession";
@@ -31,7 +30,7 @@ type Options = {
   workspaces: ReturnType<typeof useWorkspaces>;
   navigation: ReturnType<typeof useMailNavigation>;
   selection: ReturnType<typeof useThreadSelection>;
-  tasks: ReturnType<typeof useTaskActions>;
+  newTask: CommandContext["newTask"];
   undo: ReturnType<typeof useCommandUndo>;
   mailboxThreads: ReturnType<typeof useMailboxThreads>;
   runBrief: ReturnType<typeof useThreadIntelligence>["runBrief"];
@@ -90,7 +89,7 @@ type Options = {
 
 /** Binds global commands to the current domain controllers and interaction scope. */
 export function useAppCommandContext({
-  sampleInbox, calendarOnly, correspondence, reader, workspaces, navigation, selection, tasks, undo, mailboxThreads, runBrief, createCalendarEvent, addToNote, addMeetingNote, prepareMeeting, meetingPrepOpen, recording, snoozeSelected, returnSnoozedSelected,
+  sampleInbox, calendarOnly, correspondence, reader, workspaces, navigation, selection, newTask, undo, mailboxThreads, runBrief, createCalendarEvent, addToNote, addMeetingNote, prepareMeeting, meetingPrepOpen, recording, snoozeSelected, returnSnoozedSelected,
   recordTriageEvent, displayedMessages, composerBelongsToVisibleThread, outboxSelection, draftSelection, selectAllOutbox, mutateIds, view, ui,
 }: Options) {
   const outboxEditSource = useMemo(() => outboxEditAsNewSource(outboxSelection.selectedEntry), [outboxSelection.selectedEntry]);
@@ -107,7 +106,6 @@ export function useAppCommandContext({
   const { selected, selectedIndex, visibleThreads, toggleChecked, toggleMessageFilter, checkedIds, setCheckedIds } = selection;
   const targetIds = useMemo(() => checkedIds.size > 0 ? [...checkedIds] : selected ? [selected.id] : [], [checkedIds, selected]);
   const targetThreads = useMemo(() => mailboxThreads.threads.filter((thread) => targetIds.includes(thread.id)), [mailboxThreads.threads, targetIds]);
-  const { newTask } = tasks;
   const { canUndoAction, canUndoArchive, undoLastAction } = undo;
   const { includeArchived, searchOpen, setSearchOpen } = mailboxThreads;
   const { mailbox, setMailbox, setActiveSplitInboxId, activeAccountId, selectedId, setSelectedId, isTabbedMailbox } = view;

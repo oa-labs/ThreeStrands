@@ -575,6 +575,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   // Conditional registration encodes the old enabled rules: the palette and
   // menu offer an action only while this workspace registers it.
   useWorkspaceCommands({
+    "tasks.new": startNew,
     "tasks.next": () => moveSelection(1),
     "tasks.previous": () => moveSelection(-1),
     "tasks.openDetails": openSelectedDetails,

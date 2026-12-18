@@ -662,7 +662,7 @@ export function App() {
     ownAddresses,
   } = intelligence;
   const tasks = useTaskActions({
-    correspondence, setSelectedId, setDetail, taskAccountIds: taskOwnerIds, activeAccountId, rightWorkspace,
+    correspondence, setSelectedId, setDetail, taskAccountIds: taskOwnerIds, activeAccountId,
     visibleDetail, selectedId, setNotice, setTaskRevision, refreshTaskIndicators,
     updateActionProposal, removeActionProposal,
   });
@@ -917,7 +917,7 @@ export function App() {
   }, [openGettingStartedPanel]);
 
   const context = useAppCommandContext({
-    correspondence, reader, workspaces, navigation, selection, tasks, undo, mailboxThreads,
+    correspondence, reader, workspaces, navigation, selection, newTask, undo, mailboxThreads,
     sampleInbox: showSampleInbox && rightWorkspace === null,
     calendarOnly,
     createCalendarEvent: () => { openCalendarView(); setCreateCalendarEventRequested(true); },

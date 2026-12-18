@@ -4,7 +4,6 @@ import { isTaskOwnerAccount } from "./taskAccounts";
 import type { TaskWorkspaceHandle } from "./TaskSidebar";
 import type { TaskEditorValues } from "./TaskEditorDialog";
 import type { ProposalSource, useThreadIntelligence } from "./useThreadIntelligence";
-import type { RightWorkspace } from "./useWorkspaces";
 import type { useCorrespondence } from "./useCorrespondence";
 import type { Notice } from "./useNotice";
 import { mailClient } from "./data/client";
@@ -37,7 +36,6 @@ type Options = Pick<ReturnType<typeof useThreadIntelligence>, "updateActionPropo
   /** Every account that can own a task: mail and calendar accounts (see `taskOwnerAccounts`). */
   taskAccountIds: string[];
   activeAccountId: string | null;
-  rightWorkspace: RightWorkspace;
   visibleDetail: ThreadDetail | null;
   selectedId: string | null;
   setNotice: (notice: Notice | null) => void;
@@ -46,17 +44,13 @@ type Options = Pick<ReturnType<typeof useThreadIntelligence>, "updateActionPropo
 };
 
 export function useTaskActions({
-  correspondence, setSelectedId, setDetail, taskAccountIds, activeAccountId, rightWorkspace,
+  correspondence, setSelectedId, setDetail, taskAccountIds, activeAccountId,
   visibleDetail, selectedId, setNotice, setTaskRevision, refreshTaskIndicators,
   updateActionProposal, removeActionProposal,
 }: Options) {
   const taskWorkspaceRef = useRef<TaskWorkspaceHandle>(null);
   const [taskEditor, setTaskEditor] = useState<TaskEditorState | null>(null);
   const newTask = useCallback(() => {
-    if (rightWorkspace === "tasks") {
-      taskWorkspaceRef.current?.startNew();
-      return;
-    }
     if (visibleDetail && !visibleDetail.messages.at(-1)?.bodyPending) {
       setTaskEditor({ kind: "new", thread: visibleDetail });
       return;
@@ -74,15 +68,13 @@ export function useTaskActions({
       return;
     }
 
-    // The Tasks workspace can become interactive before the selected mail
-    // conversation has finished loading. Resolve it on demand so the global
-    // read-mode shortcut works consistently from either primary view.
+    // Resolve the conversation on demand if its detail is still loading.
     void mailClient.getThread(selectedId)
       .then((thread) => setTaskEditor({ kind: "new", thread }))
       .catch((reason: unknown) => {
         setNotice({ message: errorMessage(reason) });
       });
-  }, [rightWorkspace, selectedId, setNotice, visibleDetail]);
+  }, [selectedId, setNotice, visibleDetail]);
 
   const createWorkspaceTask = useCallback(async (title: string, selectedAccountId?: string, goalId?: string) => {
     const accountId = activeAccountId ?? selectedAccountId ?? (taskAccountIds.length === 1 ? taskAccountIds[0] : undefined);

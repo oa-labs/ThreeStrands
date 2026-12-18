@@ -16,7 +16,7 @@ function renderActions(overrides: { taskAccountIds?: string[]; activeAccountId?:
   const setNotice = vi.fn();
   const options = {
     correspondence: { replyWithFollowUp: vi.fn() }, setSelectedId: vi.fn(), setDetail: vi.fn(), taskAccountIds: [], activeAccountId: null,
-    rightWorkspace: "today", visibleDetail: null, selectedId: null, setNotice, setTaskRevision: vi.fn(), refreshTaskIndicators: vi.fn(async () => {}),
+    visibleDetail: null, selectedId: null, setNotice, setTaskRevision: vi.fn(), refreshTaskIndicators: vi.fn(async () => {}),
     updateActionProposal: vi.fn(), removeActionProposal: vi.fn(),
     ...overrides,
   } as unknown as Parameters<typeof useTaskActions>[0];

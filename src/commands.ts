@@ -722,8 +722,16 @@ export const commands: Command[] = [
     keys: ["d"],
     group: "Application",
     keywords: ["new", "create", "todo", "email", "message", "thread", "today"],
-    enabled: (context) => (context.focusedPane === "tasks" || (context.focusedPane === "today" && workspaceCommandAvailable("today.addTask")) || (context.focusedPane === "mail" && context.selectedId !== null)) && !context.composerActive,
-    run: (context) => complete(() => context.focusedPane === "today" ? runWorkspaceCommand("today.addTask") : context.newTask()),
+    enabled: (context) => !context.composerActive && (
+      (context.focusedPane === "tasks" && workspaceCommandAvailable("tasks.new"))
+      || (context.focusedPane === "today" && workspaceCommandAvailable("today.addTask"))
+      || (context.focusedPane === "mail" && context.selectedId !== null)
+    ),
+    run: (context) => complete(() => {
+      if (context.focusedPane === "tasks") runWorkspaceCommand("tasks.new");
+      else if (context.focusedPane === "today") runWorkspaceCommand("today.addTask");
+      else context.newTask();
+    }),
   },
   {
     id: "actions.open",

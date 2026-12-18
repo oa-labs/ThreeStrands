@@ -598,6 +598,7 @@ describe("TaskSidebar", () => {
 
     // The first board task is selected: open, with a conversation.
     await waitFor(() => expect(workspaceCommandAvailable("tasks.openSelected")).toBe(true));
+    expect(workspaceCommandAvailable("tasks.new")).toBe(true);
     expect(workspaceCommandAvailable("tasks.next")).toBe(true);
     expect(workspaceCommandAvailable("tasks.previous")).toBe(true);
     expect(workspaceCommandAvailable("tasks.openDetails")).toBe(true);
