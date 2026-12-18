@@ -451,9 +451,6 @@ struct Inputs<'a> {
     requested_scope: Option<&'a [String]>,
     own_addresses: &'a HashSet<String>,
     now: DateTime<Utc>,
-    /// Full preparation inspects promises (which read the newest sent message body);
-    /// batch readiness keeps zero message-body reads.
-    include_promises: bool,
 }
 
 /// An excerpt block of this meeting, kept to find the commitments inside it.
@@ -1491,8 +1488,25 @@ fn related_notes(
     Ok(MeetingSection::bounded(sources, policy::MAX_RELATED_NOTES))
 }
 
-/// Everything one meeting's context needs, read in one connection.
-fn build(c: &Connection, inputs: &Inputs<'_>) -> DbResult<MeetingContext> {
+struct MeetingSections {
+    event: Option<ScheduleEvent>,
+    scope: MailScope,
+    series_id: Option<String>,
+    attendees: Vec<String>,
+    this_meeting: MeetingSection<MeetingNoteSource>,
+    series_notes: MeetingSection<MeetingNoteSource>,
+    previous_meetings: MeetingSection<MeetingOccurrence>,
+    conversations: MeetingSection<MeetingConversation>,
+    commitments: MeetingSection<MeetingCommitment>,
+    follow_through: MeetingSection<FollowThroughRecord>,
+}
+
+fn attendee_lookup(attendees: &[String]) -> &[String] {
+    &attendees[..attendees.len().min(policy::MAX_MEETING_ATTENDEES)]
+}
+
+/// Reads the sections shared by full meeting context and batch readiness.
+fn read_meeting_sections(c: &Connection, inputs: &Inputs<'_>) -> DbResult<MeetingSections> {
     let reference = inputs.reference;
     let target = reference.target().map_err(DatabaseError::invalid)?;
     let event = cached_event(c, reference)?;
@@ -1526,11 +1540,13 @@ fn build(c: &Connection, inputs: &Inputs<'_>) -> DbResult<MeetingContext> {
         .as_ref()
         .map(|event| external_attendees(event, inputs.own_addresses))
         .unwrap_or_default();
-    let attendees_omitted = attendees
-        .len()
-        .saturating_sub(policy::MAX_MEETING_ATTENDEES);
-    let lookup = &attendees[..attendees.len().min(policy::MAX_MEETING_ATTENDEES)];
-    let conversations = section(conversations(c, event.as_ref(), &scope, lookup, inputs.now));
+    let conversations = section(conversations(
+        c,
+        event.as_ref(),
+        &scope,
+        attendee_lookup(&attendees),
+        inputs.now,
+    ));
     let commitments = section(commitments(
         c,
         &excerpts,
@@ -1538,11 +1554,38 @@ fn build(c: &Connection, inputs: &Inputs<'_>) -> DbResult<MeetingContext> {
         &conversations,
         event.is_some(),
     ));
-    let promises = if inputs.include_promises {
-        section(meeting_promises(c, &scope, lookup, inputs.now))
-    } else {
-        MeetingSection::bounded(Vec::new(), policy::MAX_MEETING_PROMISES)
-    };
+    let follow_through = section(follow_through(c, reference, &target));
+    Ok(MeetingSections {
+        event,
+        scope,
+        series_id,
+        attendees,
+        this_meeting,
+        series_notes,
+        previous_meetings,
+        conversations,
+        commitments,
+        follow_through,
+    })
+}
+
+/// Adds the sections and event details used by full meeting preparation.
+fn build(c: &Connection, inputs: &Inputs<'_>) -> DbResult<MeetingContext> {
+    let MeetingSections {
+        event,
+        scope,
+        series_id,
+        attendees,
+        this_meeting,
+        series_notes,
+        previous_meetings,
+        conversations,
+        commitments,
+        follow_through,
+    } = read_meeting_sections(c, inputs)?;
+    let lookup = attendee_lookup(&attendees);
+    let attendees_omitted = attendees.len() - lookup.len();
+    let promises = section(meeting_promises(c, &scope, lookup, inputs.now));
     let mut direct_note_ids: HashSet<String> = this_meeting
         .items
         .iter()
@@ -1558,10 +1601,9 @@ fn build(c: &Connection, inputs: &Inputs<'_>) -> DbResult<MeetingContext> {
         direct_note_ids.insert(source.note_id.clone());
     }
     let related_notes = section(related_notes(c, event.as_ref(), lookup, &direct_note_ids));
-    let follow_through = section(follow_through(c, reference, &target));
 
     Ok(MeetingContext {
-        reference: reference.clone(),
+        reference: inputs.reference.clone(),
         mail_scope: match scope {
             MailScope::Accounts(accounts) => accounts,
             MailScope::Required => Vec::new(),
@@ -1591,7 +1633,7 @@ fn build(c: &Connection, inputs: &Inputs<'_>) -> DbResult<MeetingContext> {
     })
 }
 
-fn readiness(context: &MeetingContext) -> MeetingReadiness {
+fn readiness(reference: &NoteReference, context: &MeetingSections) -> MeetingReadiness {
     let mut unavailable = Vec::new();
     for (name, status) in [
         ("thisMeeting", context.this_meeting.status),
@@ -1607,7 +1649,7 @@ fn readiness(context: &MeetingContext) -> MeetingReadiness {
     }
     let commitments = &context.commitments.items;
     MeetingReadiness {
-        reference: context.reference.clone(),
+        reference: reference.clone(),
         event_available: context.event.is_some(),
         has_occurrence_note: context
             .this_meeting
@@ -1670,7 +1712,7 @@ impl Database {
                 own.insert(normalize_contact_address(&identity.address));
             }
         }
-        self.with_connection(|c| {
+        self.with_read_connection(|c| {
             let mut q = c.prepare("SELECT email FROM calendar_accounts")?;
             for email in q.query_map([], |r| r.get::<_, String>(0))? {
                 own.insert(normalize_contact_address(&email?));
@@ -1715,7 +1757,6 @@ impl Database {
                     requested_scope: mail_scope,
                     own_addresses: &own,
                     now,
-                    include_promises: true,
                 },
             )
         })
@@ -1845,7 +1886,6 @@ impl Database {
                     requested_scope: mail_scope,
                     own_addresses: &own,
                     now,
-                    include_promises: true,
                 },
             )?;
             let snapshot = ctx.event.clone().ok_or_else(|| {
@@ -2168,7 +2208,7 @@ impl Database {
             Self::checked_occurrence(reference)?;
         }
         let own = self.meeting_own_addresses()?;
-        self.with_connection(|c| {
+        self.with_read_snapshot(|c| {
             Ok(references
                 .iter()
                 .map(|reference| {
@@ -2177,10 +2217,9 @@ impl Database {
                         requested_scope: mail_scope,
                         own_addresses: &own,
                         now,
-                        include_promises: false,
                     };
-                    match build(c, &inputs) {
-                        Ok(context) => readiness(&context),
+                    match read_meeting_sections(c, &inputs) {
+                        Ok(context) => readiness(reference, &context),
                         Err(error) => unreadable(reference, &error),
                     }
                 })

@@ -578,6 +578,42 @@ fn readiness_counts_agree_with_the_full_context() {
 }
 
 #[test]
+fn readiness_reads_committed_events_while_the_writer_is_busy() {
+    use crate::db::test_support::TempDbPath;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let path = TempDbPath::new();
+    let db = Database::open(&path.path).unwrap();
+    db.adopt_account(ME).unwrap();
+    db.adopt_calendar_account(ME).unwrap();
+    let meeting = event("evt-reader", None, "Workshop", "2026-11-16T15:00:00Z", &[]);
+    db.cache_note_events(ME, &[], "", "", &[meeting]).unwrap();
+    let db = &db;
+
+    thread::scope(|scope| {
+        let mut writer = db.connection().unwrap();
+        let transaction = writer.transaction().unwrap();
+        transaction
+            .execute("DELETE FROM note_event_cache WHERE id = 'evt-reader'", [])
+            .unwrap();
+
+        let (send, receive) = mpsc::channel();
+        scope.spawn(move || {
+            let result = db.meeting_readiness(&[occurrence("evt-reader", None)], None, now());
+            let _ = send.send(result);
+        });
+        let readiness = receive.recv_timeout(Duration::from_secs(5));
+        transaction.commit().unwrap();
+        drop(writer);
+        let readiness = readiness
+            .expect("readiness should finish before the writer commits")
+            .unwrap();
+        assert!(readiness[0].event_available);
+        assert!(readiness[0].error.is_none());
+    });
+}
+
+#[test]
 fn readiness_is_bounded_and_one_unreadable_meeting_does_not_fail_the_others() {
     let db = setup(&[event("evt-1", None, "Sync", "2026-11-16T15:00:00Z", &[])]);
     db.connection()
