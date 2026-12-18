@@ -200,7 +200,7 @@ calls about 290 Tauri commands by name (`src/data/client.ts`, plus direct
 client, so a mistyped or removed command fails only in the shipped app.
 
 - The test should parse each command name from the TS sources and check it
-  appears in `generate_handler!` in `src-tauri/src/lib.rs`.
+  appears in `generate_handler!` in `src-tauri/src/commands/desktop.rs`.
 - A node test under `scripts/`, or a Vitest test that reads both files, is
   enough.
 - It replaces the about 10 tests in `src/replicatedSync.test.ts` that only

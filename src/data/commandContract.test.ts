@@ -93,7 +93,7 @@ function expectRegistered(invoked: Map<string, string>, registered: Set<string>)
 describe("native command contract", () => {
   const desktopFiles = sourceFiles(resolve(root, "src"));
   const desktop = invokedCommands(desktopFiles, { "src/data/client.ts": "read|complete" });
-  const desktopRegistered = registeredCommands("src-tauri/src/lib.rs");
+  const desktopRegistered = registeredCommands("src-tauri/src/commands/desktop.rs");
 
   it("registers every command the desktop frontend invokes", () => {
     // Guards against the extractors silently matching nothing.

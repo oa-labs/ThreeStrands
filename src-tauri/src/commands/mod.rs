@@ -8,6 +8,7 @@ pub(crate) mod attachments;
 pub(crate) mod calendar;
 pub(crate) mod client_storage;
 pub(crate) mod contacts;
+pub(crate) mod desktop;
 pub(crate) mod mail;
 pub(crate) mod mcp;
 pub(crate) mod meetings;
