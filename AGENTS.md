@@ -126,6 +126,14 @@ a crate or package, the orchestrator adds it in the feature worktree, runs
 `pnpm supply-chain`, and asks the developer about any unvetted crate before
 dispatching the subtask.
 
+## Stylesheet
+
+When a change touches a feature's styles, move that feature's stray rules into
+its partial in `src/styles/` in a commit of its own, and run
+`pnpm css:move-check` as [The app stylesheet](DEVELOPERS.md#the-app-stylesheet)
+describes. Leave rules with hard or co-occur conflicts where they are, and
+name any possible conflicts you accepted in the summary.
+
 ## Settings transfer compatibility
 
 Before changing exported settings or the import path, read

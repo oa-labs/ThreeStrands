@@ -79,6 +79,33 @@ pnpm test:e2e tests/e2e/read-triage.spec.ts --project=chromium --grep 'recent em
   local configuration can reuse an existing server, so use separate ports for
   concurrent runs from different worktrees. Limit `--workers` when the VM is busy.
 
+### The app stylesheet
+
+`src/styles.css` imports the partials in `src/styles/` in cascade order. Each
+partial began as a slice of one older file, so some rules sit outside their
+feature's partial. Move them when a branch already changes that feature, not
+in a separate cleanup:
+
+- Put the move in a commit of its own, with no other edits to the moved rules.
+  The move check matches rules by their text, so a rule that is both edited
+  and moved shows up only as "not checked".
+- Run `pnpm css:move-check`. It compares the stylesheet with the branch point
+  on `origin/master` (`--base <ref>` picks another commit, such as the
+  commit before the move) and lists rule pairs whose order changed and that
+  could now resolve differently: same specificity, overlapping properties,
+  and selectors that may match one element.
+  - **hard** and **co-occur** conflicts fail the check. Leave those rules
+    where they are.
+  - **possible** conflicts are listed for review: the two rules use
+    different classes, never found together in one source literal. Check
+    that no element carries both, for example through a `className` prop
+    passed to a shared component. `--strict` makes them fail too.
+
+`pnpm css:unused` lists classes in the stylesheet that no source file,
+class-name pattern, or dependency seems to emit, and marks the rules that
+would go with them. It is a list of candidates and deletes nothing. Confirm
+each one before removing it, and update any test the report says names it.
+
 ## Dependency safety
 
 npm packages and Rust crates run code on the machine that builds them: npm
