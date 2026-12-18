@@ -4,13 +4,9 @@ mod freebusy;
 mod locations;
 mod recurrence;
 
-#[allow(unused_imports)]
-pub(crate) use freebusy::FreeBusyResult;
 pub(crate) use freebusy::{
     fetch_freebusy, fetch_guest_availability, fetch_holiday_busy, is_holiday_calendar,
 };
-#[allow(unused_imports)]
-pub(crate) use locations::LocationUse;
 pub(crate) use locations::{rank_locations, search_event_locations};
 use recurrence::{
     original_start, recurrence_lines, recurring_master_id, series_update_patch,
@@ -23,10 +19,27 @@ use std::time::Duration;
 use crate::{
     auth::OAuthCredential,
     models::{
-        CalendarOption, CreateCalendarEventRequest, EventChangeScope, ScheduleEvent,
+        BusyInterval, CalendarOption, CreateCalendarEventRequest, EventChangeScope, ScheduleEvent,
         UpdateCalendarEventRequest,
     },
 };
+
+#[derive(Debug, Clone)]
+pub struct FreeBusyResult {
+    pub busy: Vec<BusyInterval>,
+    pub checked_calendar_count: usize,
+    /// Selected calendars whose busy times could not be read.
+    pub unchecked_calendar_ids: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// A location written on one event, and when that event starts (Unix seconds),
+/// for ranking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocationUse {
+    pub location: String,
+    pub starts_at: Option<i64>,
+}
 
 const CALENDAR_LIST_URL: &str = "https://www.googleapis.com/calendar/v3/users/me/calendarList";
 const CALENDARS_URL: &str = "https://www.googleapis.com/calendar/v3/calendars/";
