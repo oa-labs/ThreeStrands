@@ -71,7 +71,13 @@ pub(crate) async fn google_auth_status(state: State<'_, AppState>) -> AppResult<
 }
 
 #[tauri::command]
-pub(crate) async fn connect_google(state: State<'_, AppState>) -> AppResult<SyncStatus> {
+pub(crate) async fn connect_google(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> AppResult<SyncStatus> {
+    if !state.active_profile.is_default_storage && state.database.list_accounts()?.is_empty() {
+        ensure_placeholder_account(&state, app).await;
+    }
     let primary = state.database.primary_account_id();
     let (auth, service) = resolve_account(&state, Some(&primary), |account| {
         (account.auth.clone(), account.sync.clone())
@@ -1094,10 +1100,8 @@ async fn remove_account_internal(
         },
     };
     scrub_removed_account_files(&state).await;
-    // Removing the last account returns the app to its pre-connect state, so
-    // restore the placeholder entry `connect_google` authorizes against —
-    // otherwise disconnecting would leave no way back in.
-    if state.database.list_accounts()?.is_empty() {
+    // Restore the legacy startup placeholder in the built-in default profile.
+    if state.active_profile.is_default_storage && state.database.list_accounts()?.is_empty() {
         ensure_placeholder_account(&state, app).await;
     }
     result.map_err(AppError::from)
@@ -1225,8 +1229,8 @@ pub(crate) async fn remove_synced_mail_account(
     remove_account_internal(email, state, app, true).await
 }
 
-/// Seeds the pre-connect placeholder entry when no account is connected, so
-/// the registry is never empty while OAuth is configured.
+/// Seeds the Gmail placeholder for the legacy connect command when the
+/// runtime registry is empty and environment OAuth is configured.
 async fn ensure_placeholder_account(state: &AppState, app: tauri::AppHandle) {
     // First-run connect (`connect_google`) authorizes against this entry,
     // so it is a Gmail placeholder.
@@ -1543,7 +1547,8 @@ mod imap_setup_tests {
         // set-up IMAP account now ENTERS the startup registry (it has a real
         // provider and syncs), rather than being skipped. Its password is in
         // the keychain from "test and save", so it starts ready to sync.
-        let credentials = startup_account_credentials(&database, &AuthConfig::google_for_test());
+        let credentials =
+            startup_account_credentials(&database, &AuthConfig::google_for_test(), false);
         let keys: Vec<_> = credentials.iter().map(|(key, _)| key.as_str()).collect();
         assert_eq!(keys, ["imap@example.com"]);
         assert_eq!(credentials[0].1.mail_provider(), MailProviderKind::Imap);

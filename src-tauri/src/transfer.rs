@@ -2341,6 +2341,7 @@ mod tests {
         let credentials = crate::startup_account_credentials(
             &database,
             &crate::auth::AuthConfig::google_for_test(),
+            false,
         );
         let keys: Vec<_> = credentials.iter().map(|(key, _)| key.as_str()).collect();
         assert_eq!(keys, ["person@example.com"]);
