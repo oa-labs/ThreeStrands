@@ -32,11 +32,13 @@ pub use contacts::{
     SenderThread, ThreadMutationsResult,
 };
 pub(crate) use mail::ReaderMessageBody;
+// Preserve the existing model path even for types without a direct caller.
 #[allow(unused_imports)]
+pub use mail::UnsubscribeInfo;
 pub use mail::{
     CommitmentReply, DoneNote, MailMessageFilter, Message, MessageAttachment, OpenPromise,
     SearchThreadsRequest, SentInRange, Thread, ThreadDetail, ThreadPage, TodayMail, TodayMailPage,
-    TriageAction, TriageContext, TriageEvent, TriageEventKind, TriageSenderStats, UnsubscribeInfo,
+    TriageAction, TriageContext, TriageEvent, TriageEventKind, TriageSenderStats,
     UnsubscribeMethod, UnsubscribeResult, UnsubscribeTarget,
 };
 pub use notes::{
@@ -47,10 +49,9 @@ pub use organize::{
     CreateLabelRequest, CreateSnippetRequest, CreateSplitInboxRequest, Label, MailboxUnreadCounts,
     Snippet, SplitInbox, UpdateLabelRequest, UpdateSnippetRequest, UpdateSplitInboxRequest,
 };
+pub use proposals::{ActionAnalysis, ActionProposal, ProposalEvidence};
 #[allow(unused_imports)]
-pub use proposals::{
-    ActionAnalysis, ActionProposal, MeetingProposal, ProposalEvidence, TaskProposal,
-};
+pub use proposals::{MeetingProposal, TaskProposal};
 pub use sync::{AccountSyncError, FailedMutation, QuarantinedMessage, SyncStatus, ThreadMutation};
 pub use tasks::{
     CompletedByEmail, CreateGoalRequest, CreateTaskRequest, Goal, MessageLocation, ThreadTask,
