@@ -36,6 +36,7 @@ mod file_preview;
 mod gmail_signatures;
 mod google_oauth_json;
 mod http_client;
+mod icalendar;
 mod image_format;
 mod image_proxy;
 mod imap_diagnostics;

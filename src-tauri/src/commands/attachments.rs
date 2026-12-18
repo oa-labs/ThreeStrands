@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::{attachment_security, calendar, file_preview, image_format, image_proxy, models};
+use crate::{attachment_security, file_preview, icalendar, image_format, image_proxy, models};
 use crate::{run_database_task, AppError, AppResult, AppState};
 
 /// Fetches a remote image referenced by message HTML and returns it as a
@@ -123,7 +123,7 @@ pub(crate) async fn preview_calendar_attachment(
     message_id: String,
     attachment_id: String,
     state: State<'_, AppState>,
-) -> AppResult<calendar::CalendarPreview> {
+) -> AppResult<icalendar::CalendarPreview> {
     let (filename, mime_type, bytes) = load_attachment(&message_id, &attachment_id, &state).await?;
     let is_calendar = mime_type
         .split(';')
@@ -133,7 +133,7 @@ pub(crate) async fn preview_calendar_attachment(
     if !is_calendar {
         return Err("Attachment is not a calendar invitation".into());
     }
-    calendar::parse(&bytes).map_err(AppError::from)
+    icalendar::parse(&bytes).map_err(AppError::from)
 }
 
 #[tauri::command]

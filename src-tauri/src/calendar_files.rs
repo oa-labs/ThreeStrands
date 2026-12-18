@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
-use crate::calendar::{self, CalendarPreview, MAX_CALENDAR_BYTES};
+use crate::icalendar::{self, CalendarPreview, MAX_CALENDAR_BYTES};
 use crate::limits::MAX_PENDING_CALENDAR_FILES;
 
 /// Must match `CALENDAR_FILE_EVENT` in `src/calendarFiles.ts`.
@@ -76,7 +76,7 @@ fn read(path: &Path) -> OpenedCalendarFile {
                 std::fs::read(path).map_err(|_| "The file could not be read.".to_string())
             }
         })
-        .and_then(|bytes| calendar::parse(&bytes));
+        .and_then(|bytes| icalendar::parse(&bytes));
     match result {
         Ok(preview) => OpenedCalendarFile {
             name,
