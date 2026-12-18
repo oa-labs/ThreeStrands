@@ -1,22 +1,19 @@
-import { Check, ChevronDown, ChevronRight, Copy, Pencil, Plus, Sparkles, X } from "lucide-react";
-import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type TextareaHTMLAttributes } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { cancelAiRequest, usePendingAiRequests } from "./aiRequests";
 import { readAiRequestConfig } from "./aiSettings";
 import { formatEventTime, localDay } from "./calendarTime";
 import { submitOnModEnter } from "./submitOnModEnter";
 import { Modal } from "./AppChrome";
-import { EmailBadgeField } from "./ContactAddressField";
 import { mailClient } from "./data/client";
 import type {
-  AcceptedFollowThrough, DraftHandoff, DraftHandoffRequest, FollowThroughItem, FollowThroughSave,
+  AcceptedFollowThrough, FollowThroughItem, FollowThroughSave,
   MeetingContext, MeetingNoteSource, MeetingRecap, MeetingRecording, RecordingReviewContext,
   RecordingSettings, ScheduleEvent,
 } from "./domain";
 import { errorMessage } from "./errors";
-import { ICON_SIZE } from "./iconSizes";
 import {
-  discardFollowThroughRecovery, followUpBody, followUpRecipients, MAX_FOLLOW_THROUGH_ITEMS,
-  readFollowThroughRecovery, readFollowUpHandoff, rememberFollowUpHandoff, saveFollowThroughRecovery, summaryNoteMarkdown, type FollowThroughRecovery, type ReviewEvidence, type ReviewItem,
+  discardFollowThroughRecovery, readFollowThroughRecovery, saveFollowThroughRecovery, summaryNoteMarkdown,
+  type FollowThroughRecovery, type ReviewEvidence, type ReviewItem,
 } from "./meetingFollowThrough";
 import { readMeetingSummaryInstructions } from "./meetingSummaryInstructions";
 import { meetingDate, meetingEventReference } from "./meetingNoteEntry";
@@ -24,41 +21,15 @@ import { meetingNoteTitle } from "./noteMeetings";
 import { useMeetingNoteDateFormat } from "./meetingNoteDateFormat";
 import { defaultMeetingEntry } from "./meetingPrep";
 import { addMeetingToDailyNote, saveAdhocFollowThrough, saveFollowThrough } from "./noteCapture";
-import { NoteEditor } from "./NoteEditor";
+import { FollowThroughItemsColumn } from "./FollowThroughItemsColumn";
+import { FollowThroughSummarySection } from "./FollowThroughSummarySection";
 import { notePlainText } from "./notePreview";
 import { announceRecordingSettingsChanged } from "./recordingEvents";
-import { formatElapsed } from "./recordingPolicy";
-import type { MailAccountChoice } from "./MeetingPreparation";
 import { taskOwnerAccounts } from "./taskAccounts";
 
-type Kind = FollowThroughItem["kind"];
+export { MeetingFollowUpDialog } from "./MeetingFollowUpDialog";
 
-const KIND_LABEL: Record<Exclude<Kind, "link">, string> = {
-  decision: "Decision",
-  task: "Task",
-  checklist: "Checklist",
-  action: "Not Tracked",
-  waiting: "Waiting On",
-  question: "Open Question",
-};
-/** Shown in an empty item, which keeps its field look (see styles.css) so a new one is easy to find. */
-const KIND_PLACEHOLDER: Record<Exclude<Kind, "link">, string> = {
-  decision: "What was decided?",
-  task: "What needs doing?",
-  checklist: "What needs doing?",
-  action: "What needs doing?",
-  waiting: "What are you waiting on?",
-  question: "What's still open?",
-};
-const ITEM_GROUPS: ReadonlyArray<{ kind: Kind; label: string }> = [
-  { kind: "decision", label: "Decisions" },
-  { kind: "task", label: "Tasks" },
-  { kind: "checklist", label: "Checklist Items" },
-  { kind: "action", label: "Untracked Actions" },
-  { kind: "waiting", label: "Waiting On" },
-  { kind: "question", label: "Open Questions" },
-  { kind: "link", label: "Linked Tasks" },
-];
+type Kind = FollowThroughItem["kind"];
 
 /** `date` (`YYYY-MM-DD`) shifted by whole days, still a local calendar date. */
 const addDays = (date: string, days: number): string => {
@@ -80,29 +51,6 @@ const waitingText = (other: ReviewItem): string => {
 const dayLabel = (date: string) => new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const destinationLabel = (source: Pick<MeetingNoteSource, "dailyDate" | "title">) => source.dailyDate ? `Daily note, ${dayLabel(source.dailyDate)}` : source.title;
 const newId = () => crypto.randomUUID();
-
-const AutoGrowingTextarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
-  function AutoGrowingTextarea({ value, ...props }, forwardedRef) {
-    const innerRef = useRef<HTMLTextAreaElement | null>(null);
-    useLayoutEffect(() => {
-      const element = innerRef.current;
-      if (!element) return;
-      element.style.height = "auto";
-      if (element.scrollHeight > 0) {
-        element.style.height = `${element.scrollHeight + element.offsetHeight - element.clientHeight}px`;
-      }
-    }, [value]);
-    return <textarea
-      ref={(node) => {
-        innerRef.current = node;
-        if (typeof forwardedRef === "function") forwardedRef(node);
-        else if (forwardedRef) forwardedRef.current = node;
-      }}
-      value={value}
-      {...props}
-    />;
-  },
-);
 
 function splitRecapItems(recap: MeetingRecap): { items: ReviewItem[]; otherActions: ReviewItem[] } {
   const items: ReviewItem[] = [];
@@ -221,7 +169,6 @@ export function MeetingFollowThroughDialog({
   const [editingSummary, setEditingSummary] = useState(false);
   const focusSummary = useRef(false);
   const placementId = useId();
-  const groupsId = useId();
   const sourcePanelId = useId();
   const [sideBySide, setSideBySide] = useState(false);
   const columnsRef = useRef<HTMLDivElement>(null);
@@ -231,7 +178,6 @@ export function MeetingFollowThroughDialog({
   const [movedItemId, setMovedItemId] = useState<string | null>(null);
   const [focusNew, setFocusNew] = useState(false);
   const [expandedEvidence, setExpandedEvidence] = useState<ReadonlySet<string>>(() => new Set());
-  const [showOtherActions, setShowOtherActions] = useState(false);
   const pendingAi = usePendingAiRequests();
   const activeAiRequest = recording ? pendingAi.find((req) => req.command === "summarize_recording" && req.owner === recording.id) : undefined;
   // A recap requested elsewhere (Summarize with AI, when a transcription
@@ -667,90 +613,46 @@ export function MeetingFollowThroughDialog({
 
       <div className="follow-through-columns" ref={columnsRef}>
         <div className="follow-through-context-column" ref={contextColumnRef}>
-          {panelSource ? <section id={sourcePanelId} className="follow-through-source-panel" aria-label={panelSource.label}>
-            <div className="follow-through-source-panel-header">
-              <span className="follow-through-source-panel-label">Source · {formatElapsed(panelSource.evidence[0]!.startMs)}</span>
-              <span className="follow-through-source-panel-text">{panelSource.text}</span>
-              <button type="button" className="btn-icon btn-icon-sm" aria-label="Close Source" onClick={() => closeSourcePanel(panelSource.id)}><X size={ICON_SIZE.sm} aria-hidden="true" /></button>
-            </div>
-            <div className="follow-through-source-panel-body">
-              {panelSource.evidence.map((ev, evIndex) => (
-                <span key={`${ev.segmentId}:${evIndex}`} className="follow-through-source-line">
-                  <span className="follow-through-source-time">[{formatElapsed(ev.startMs)}]</span>{" "}
-                  <span className="follow-through-source-speaker">{ev.speakerLabel}:</span>{" "}
-                  <span>“{ev.text}”</span>
-                </span>
-              ))}
-            </div>
-          </section> : null}
-          <div className="follow-through-summary-field">
-            <div className="follow-through-summary-header">
-              <label htmlFor={summaryId}>Summary</label>
-              {recording || cleanSummary ? <div className="follow-through-recap-controls">
-                {reviewCtx?.hasUserNotes ? <label className="modal-form-check follow-through-include-notes">
-                  <input type="checkbox" checked={includeMyNotes} disabled={saving || summarizing} onChange={(change) => setIncludeMyNotes(change.target.checked)} />
-                  Include My Notes
-                </label> : null}
-                {/* One button for both states, so focus stays on it when the view switches. */}
-                {cleanSummary && summaryView.problem === null ? <button type="button" className="btn btn-sm" disabled={saving}
-                  aria-label={showSummaryText ? "Done Editing Summary" : "Edit Summary"}
-                  onClick={() => {
-                    if (showSummaryText) { setEditingSummary(false); return; }
-                    focusSummary.current = true;
-                    setEditingSummary(true);
-                  }}>
-                  {showSummaryText ? <Check size={ICON_SIZE.sm} aria-hidden="true" /> : <Pencil size={ICON_SIZE.sm} aria-hidden="true" />}
-                  {showSummaryText ? "Done" : "Edit"}
-                </button> : null}
-                {!recording ? null : !summarizing ? (
-                  <button type="button" className="btn btn-sm" disabled={saving || Boolean(reviewCtx?.overBudget && rangeEndMin <= rangeStartMin)} onClick={() => void runSummarize()}>
-                    <Sparkles size={ICON_SIZE.sm} aria-hidden="true" />
-                    {recap || recording.hasRecap ? "Re-summarize" : "Summarize"}
-                  </button>
-                ) : (
-                  <>
-                    <span className="modal-form-hint" role="status">Summarizing…</span>
-                    {activeAiRequest ? <button type="button" className="btn btn-sm" onClick={cancelSummarize}>Cancel</button> : null}
-                  </>
-                )}
-              </div> : null}
-            </div>
-            {recording && hasRecapNotice ? <div className="follow-through-recap-notice">
-              {reviewCtx?.notesExcludedFromAi ? <p className="modal-form-hint">
-                {reviewCtx.hasUserNotes ? "One or more notes for this meeting are excluded from AI." : "This meeting's note is excluded from AI."}
-              </p> : null}
-              {reviewCtx?.overBudget ? <div className="follow-through-recap-range">
-                <p className="modal-form-hint" role="note">This transcript is longer than one summary can hold. Choose a minute range to summarize.</p>
-                <label>Start (min)<input type="number" min={0} max={Math.max(0, rangeEndMin - 1)} value={rangeStartMin} disabled={saving || summarizing} onChange={(e) => setRangeStartMin(Math.max(0, Number(e.target.value) || 0))} /></label>
-                <label>End (min)<input type="number" min={rangeStartMin + 1} value={rangeEndMin} disabled={saving || summarizing} onChange={(e) => setRangeEndMin(Math.max(1, Number(e.target.value) || 1))} /></label>
-              </div> : null}
-              {recap?.withheldCount ? <p className="modal-form-hint" role="status">
-                {recap.withheldCount} {recap.withheldCount === 1 ? "suggestion was" : "suggestions were"} withheld because {recap.withheldCount === 1 ? "it wasn't" : "they weren't"} grounded in the transcript.
-              </p> : null}
-              {aiError ? <p className="form-error" role="alert">{aiError}</p> : null}
-            </div> : null}
-            {showSummaryText ? <>
-              <AutoGrowingTextarea
-                ref={summaryBox}
-                id={summaryId}
-                className="follow-through-summary"
-                rows={3}
-                value={summaryText}
-                maxLength={4000}
-                disabled={saving}
-                aria-describedby={summaryView.problem ? summaryProblemId : undefined}
-                placeholder={recording && !summarizing ? `Use ${recap || recording.hasRecap ? "Re-summarize" : "Summarize"} to draft this from the transcript, or write your own.` : undefined}
-                onChange={(change) => {
-                  setEditingSummary(true);
-                  edit((current) => ({ ...current, summary: change.target.value }));
-                }}
-              />
-              {summaryView.problem ? <p id={summaryProblemId} className="form-error">{summaryView.problem}</p> : null}
-            </> : <div className="follow-through-summary-view">
-              <NoteEditor noteKey={record.reviewId} label="Summary" mode="hide" readOnly value={summaryView.markdown ?? ""}
-                onChange={() => {}} onLeave={() => { if (!saving) close(); }} />
-            </div>}
-          </div>
+          <FollowThroughSummarySection
+            panelSource={panelSource}
+            sourcePanelId={sourcePanelId}
+            onCloseSourcePanel={closeSourcePanel}
+            summaryId={summaryId}
+            summaryProblemId={summaryProblemId}
+            recording={recording}
+            cleanSummary={cleanSummary}
+            reviewCtx={reviewCtx}
+            includeMyNotes={includeMyNotes}
+            onIncludeMyNotesChange={setIncludeMyNotes}
+            saving={saving}
+            summarizing={summarizing}
+            showSummaryText={showSummaryText}
+            summaryProblem={summaryView.problem}
+            onToggleEditSummary={() => {
+              if (showSummaryText) { setEditingSummary(false); return; }
+              focusSummary.current = true;
+              setEditingSummary(true);
+            }}
+            recap={recap}
+            hasRecapNotice={hasRecapNotice}
+            rangeStartMin={rangeStartMin}
+            rangeEndMin={rangeEndMin}
+            onRangeStartChange={setRangeStartMin}
+            onRangeEndChange={setRangeEndMin}
+            onRunSummarize={() => void runSummarize()}
+            hasActiveAiRequest={Boolean(activeAiRequest)}
+            onCancelSummarize={cancelSummarize}
+            aiError={aiError}
+            summaryText={summaryText}
+            summaryBox={summaryBox}
+            onSummaryChange={(value) => {
+              setEditingSummary(true);
+              edit((current) => ({ ...current, summary: value }));
+            }}
+            summaryMarkdown={summaryView.markdown}
+            reviewId={record.reviewId}
+            onSummaryLeave={() => { if (!saving) close(); }}
+          />
 
           {context?.thisMeeting.items.length ? <div className="modal-form-evidence">
             <label>Source
@@ -776,142 +678,29 @@ export function MeetingFollowThroughDialog({
           </div> : null}
         </div>
         <div className="follow-through-items-column" ref={itemsColumnRef}>
-          <fieldset className="follow-through-items" disabled={saving}>
-            <legend>Decisions and Actions</legend>
-            {hasSuggested ? <p className="modal-form-hint follow-through-suggested-hint">Suggested from the transcript — edit or remove any item before saving.</p> : null}
-            {record.items.length === 0 ? <p className="modal-form-hint">Nothing added yet.</p> : null}
-            {ITEM_GROUPS.map(({ kind, label }) => {
-              const items = record.items
-                .map((item, index) => ({ item, index }))
-                .filter(({ item }) => item.kind === kind);
-              if (items.length === 0) return null;
-              const headingId = `${groupsId}-${kind}`;
-              return <div key={kind} className="follow-through-group">
-                <h3 id={headingId}>{label}</h3>
-                <ul role="list" aria-labelledby={headingId}>
-                  {items.map(({ item, index }) => {
-                    const evidence = item.evidence ?? [];
-                    const firstEvidence = evidence[0];
-                    const evidenceOpen = expandedEvidence.has(item.id);
-                    const sourceShown = panelSource?.id === item.id;
-                    const evidenceShown = sideBySide ? sourceShown : evidenceOpen;
-                    return <li key={item.id} className={`follow-through-item${sourceShown ? " follow-through-item-sourced" : ""}`}>
-                      {item.kind === "link"
-                        ? <span className="follow-through-linked">{item.title}</span>
-                        : <AutoGrowingTextarea
-                          ref={index === record.items.length - 1 ? lastText : undefined}
-                          className="follow-through-item-text"
-                          rows={1}
-                          aria-label={`Item ${index + 1}`}
-                          placeholder={KIND_PLACEHOLDER[item.kind]}
-                          value={item.text}
-                          maxLength={2000}
-                          onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind !== "link" ? { ...other, text: change.target.value } : other))}
-                        />}
-                      <button type="button" className="btn-icon btn-icon-sm" aria-label={`Remove Item ${index + 1}`} title="Remove" onClick={() => setItems((all) => all.filter((other) => other.id !== item.id))}><X size={ICON_SIZE.sm} aria-hidden="true" /></button>
-                      {item.kind !== "link" || item.suggested || firstEvidence ? <div className="follow-through-item-meta">
-                        {firstEvidence ? <button
-                          type="button"
-                          id={sourceToggleId(item.id)}
-                          className="follow-through-evidence-toggle"
-                          aria-expanded={evidenceShown}
-                          aria-controls={sourceShown ? sourcePanelId : undefined}
-                          onClick={() => toggleEvidence(item.id)}
-                        >
-                          Source · {formatElapsed(firstEvidence.startMs)} ({evidence.length} {evidence.length === 1 ? "line" : "lines"})
-                          {evidenceShown ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
-                        </button> : null}
-                        {/* The column hint and the Source toggle already say an item came from the transcript; the tag only names an owner. */}
-                        {item.suggested && item.owner === "you" ? <span className="follow-through-owner-tag">Yours</span> : null}
-                        {item.kind !== "link" ? <select
-                          ref={item.id === movedItemId ? movedKind : undefined}
-                          className="follow-through-item-kind"
-                          aria-label={`Kind of Item ${index + 1}`}
-                          value={item.kind}
-                          onChange={(change) => convertKind(item, change.target.value as Exclude<Kind, "link">)}
-                        >
-                          {(Object.keys(KIND_LABEL) as Exclude<Kind, "link">[]).map((kind) => <option key={kind} value={kind} disabled={kind === "waiting" && !waitingAccountId && item.kind !== "waiting"}>{KIND_LABEL[kind]}</option>)}
-                        </select> : null}
-                        {item.kind === "waiting" ? <label>Follow up
-                          <input
-                            type="date"
-                            className="follow-through-item-follow-up"
-                            aria-label={`Follow-up date for Item ${index + 1}`}
-                            value={item.followUp}
-                            onChange={(change) => setItems((all) => all.map((other) => other.id === item.id && other.kind === "waiting" ? { ...other, followUp: change.target.value } : other))}
-                          />
-                        </label> : null}
-                      </div> : null}
-                      {firstEvidence && evidenceOpen && !sideBySide ? <div className="follow-through-evidence">
-                        {evidence.map((ev, evIndex) => (
-                          <span key={`${ev.segmentId}:${evIndex}`}>[{formatElapsed(ev.startMs)}] {ev.speakerLabel}: “{ev.text}”</span>
-                        ))}
-                      </div> : null}
-                    </li>;
-                  })}
-                </ul>
-              </div>;
-            })}
-            <div className="follow-through-add">
-              <button ref={firstRef} type="button" className="btn btn-sm" disabled={record.items.length >= MAX_FOLLOW_THROUGH_ITEMS} onClick={() => add({ kind: "decision", text: "" })}><Plus size={ICON_SIZE.sm} aria-hidden="true" />Add Decision</button>
-              <button type="button" className="btn btn-sm" disabled={record.items.length >= MAX_FOLLOW_THROUGH_ITEMS} onClick={() => add({ kind: "task", text: "" })}><Plus size={ICON_SIZE.sm} aria-hidden="true" />Add Action</button>
-              <button type="button" className="btn btn-sm" disabled={record.items.length >= MAX_FOLLOW_THROUGH_ITEMS} onClick={() => add({ kind: "question", text: "" })}><Plus size={ICON_SIZE.sm} aria-hidden="true" />Add Question</button>
-            </div>
-          </fieldset>
-
-          {otherActions.length > 0 ? <div className="follow-through-others">
-            <button
-              type="button"
-              className="follow-through-evidence-toggle follow-through-others-toggle"
-              aria-expanded={showOtherActions}
-              onClick={() => setShowOtherActions((open) => !open)}
-            >
-              {showOtherActions ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
-              Others&apos; Actions ({otherActions.length})
-            </button>
-            {showOtherActions ? <>
-              <p className="modal-form-hint follow-through-suggested-hint">Not included in the saved note unless you add them.</p>
-              {!waitingAccountId ? <p className="modal-form-hint">No mail or calendar account is connected on this device, so an action can’t be saved as Waiting On.</p> : null}
-              <div className="follow-through-others-list">
-                {otherActions.map((other) => {
-                  const evidenceCount = other.evidence?.length ?? 0;
-                  const evidenceOpen = evidenceCount > 0 && expandedEvidence.has(other.id);
-                  const sourceShown = panelSource?.id === other.id;
-                  const evidenceShown = sideBySide ? sourceShown : evidenceOpen;
-                  const atLimit = record.items.length >= MAX_FOLLOW_THROUGH_ITEMS;
-                  return <div key={other.id} className={`follow-through-other-card${sourceShown ? " follow-through-item-sourced" : ""}`}>
-                    <div className="follow-through-other-row">
-                      <span className="follow-through-other-text">{other.kind === "link" ? other.title : other.text}</span>
-                      <div className="follow-through-other-actions">
-                        <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, "task")}>My Task</button>
-                        <button type="button" className="btn btn-sm" disabled={saving || atLimit} onClick={() => includeOtherAction(other, "action")}>Include</button>
-                        <button type="button" className="btn btn-sm" disabled={saving || atLimit || !waitingAccountId} title={!waitingAccountId ? "Waiting On needs a mail or calendar account" : undefined} onClick={() => includeOtherAction(other, "waiting")}>Waiting On</button>
-                      </div>
-                    </div>
-                    <div className="follow-through-item-meta">
-                      {evidenceCount > 0 ? <button
-                        type="button"
-                        id={sourceToggleId(other.id)}
-                        className="follow-through-evidence-toggle"
-                        aria-expanded={evidenceShown}
-                        aria-controls={sourceShown ? sourcePanelId : undefined}
-                        onClick={() => toggleEvidence(other.id)}
-                      >
-                        {evidenceShown ? <ChevronDown size={ICON_SIZE.xs} aria-hidden="true" /> : <ChevronRight size={ICON_SIZE.xs} aria-hidden="true" />}
-                        Source · {formatElapsed(other.evidence![0]!.startMs)} ({evidenceCount} {evidenceCount === 1 ? "line" : "lines"})
-                      </button> : null}
-                      <span className="follow-through-owner-tag">{other.assignee ? `Other · ${other.assignee}` : other.owner === "unclear" ? "Unassigned" : "Other"}</span>
-                    </div>
-                    {evidenceOpen && !sideBySide ? <div className="follow-through-evidence">
-                      {other.evidence!.map((ev, evIndex) => (
-                        <span key={`${ev.segmentId}:${evIndex}`}>[{formatElapsed(ev.startMs)}] {ev.speakerLabel}: “{ev.text}”</span>
-                      ))}
-                    </div> : null}
-                  </div>;
-                })}
-              </div>
-            </> : null}
-          </div> : null}
+          <FollowThroughItemsColumn
+            items={record.items}
+            otherActions={otherActions}
+            hasSuggested={hasSuggested}
+            saving={saving}
+            expandedEvidence={expandedEvidence}
+            sideBySide={sideBySide}
+            panelSource={panelSource}
+            sourcePanelId={sourcePanelId}
+            sourceToggleId={sourceToggleId}
+            onToggleEvidence={toggleEvidence}
+            waitingAccountId={waitingAccountId}
+            lastText={lastText}
+            movedKind={movedKind}
+            movedItemId={movedItemId}
+            firstRef={firstRef}
+            onItemTextChange={(id, text) => setItems((all) => all.map((other) => other.id === id && other.kind !== "link" ? { ...other, text } : other))}
+            onRemoveItem={(id) => setItems((all) => all.filter((other) => other.id !== id))}
+            onConvertKind={convertKind}
+            onItemFollowUpChange={(id, followUp) => setItems((all) => all.map((other) => other.id === id && other.kind === "waiting" ? { ...other, followUp } : other))}
+            onAddItem={add}
+            onIncludeOtherAction={includeOtherAction}
+          />
         </div>
       </div>
       {error ? <p className="form-error" role="alert">{error}</p> : null}
@@ -939,134 +728,6 @@ export function MeetingFollowThroughDialog({
           <span id={placementId}>{placement}</span>
           {reference && !destinations.length && onAddNote ? <> Or <button type="button" className="btn-link" onClick={() => { onClose(); onAddNote(); }}>Add Note</button> manually to customize attendees first.</> : null}
         </p>
-      </div>
-    </form>
-  </Modal>;
-}
-
-const HANDOFF_STATE: Record<Exclude<DraftHandoff["state"], "open">, string> = {
-  outbox: "The follow-up for this meeting is in Outbox.",
-  sent: "The follow-up for this meeting was sent.",
-  missing: "The follow-up draft for this meeting is no longer in Drafts. It was discarded, or sent or deleted on another device.",
-};
-
-/**
- * Draft Follow-up: reviews the sending account, recipients, subject, and
- * body, then opens or resumes one durable draft in the composer. Nothing is
- * sent or queued; the user sends from the composer. Without a mail account
- * the text can only be copied.
- */
-export function MeetingFollowUpDialog({ event, context, items, mailAccounts, ownAddresses, onClose, onOpen }: {
-  event: ScheduleEvent;
-  context: MeetingContext;
-  /** The reviewed decisions and actions the body starts from. */
-  items: readonly FollowThroughItem[];
-  mailAccounts: readonly MailAccountChoice[];
-  ownAddresses: readonly string[];
-  onClose(): void;
-  /** Saves the open composer, then opens or resumes the handoff's draft. */
-  onOpen(request: DraftHandoffRequest): Promise<DraftHandoff>;
-}) {
-  const reference = meetingEventReference(event)!;
-  const [handoffId, setHandoffId] = useState(() => readFollowUpHandoff(reference));
-  const [existing, setExisting] = useState<DraftHandoff | null | "checking">(handoffId ? "checking" : null);
-  const matching = mailAccounts.find((account) => account.email.toLowerCase() === event.accountId.toLowerCase());
-  const [account, setAccount] = useState(matching?.email ?? "");
-  const [to, setTo] = useState(() => followUpRecipients(context, ownAddresses));
-  const [replyTo, setReplyTo] = useState("");
-  const [subject, setSubject] = useState(`Follow-up: ${event.title}`);
-  const [body, setBody] = useState(() => followUpBody(event.title, items));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const first = useRef<HTMLSelectElement>(null);
-  const subjectRef = useRef<HTMLInputElement>(null);
-  const openRef = useRef<HTMLButtonElement>(null);
-  const conversations = context.conversations.items.filter((item) => item.related);
-  const conversation = conversations.find((item) => item.threadId === replyTo);
-
-  useEffect(() => {
-    if (!handoffId) return;
-    let live = true;
-    // Query the handoff before anything else, so a lost response is never retried blindly.
-    mailClient.draftHandoffStatus(handoffId).then(
-      (status) => { if (live) setExisting(status); },
-      (reason) => { if (live) { setExisting(null); setError(errorMessage(reason)); } },
-    );
-    return () => { live = false; };
-  }, [handoffId]);
-
-  const open = async (id: string) => {
-    setBusy(true); setError(null);
-    try {
-      let mode: DraftHandoffRequest["mode"] = "new", sourceId: string | null = null, from = account;
-      if (conversation) {
-        const detail = await mailClient.getThread(conversation.threadId);
-        const latest = detail.messages.at(-1);
-        if (!latest) throw new Error("That conversation has no messages on this device.");
-        mode = "replyAll"; sourceId = latest.id; from = conversation.accountId;
-      }
-      // Remember the handoff before asking, so reopening after a lost response resumes it.
-      rememberFollowUpHandoff(reference, id);
-      const result = await onOpen({ handoffId: id, account: from, mode, sourceId, to: to.join(", "), cc: "", subject, body });
-      if (result.state === "open") onClose();
-      else { setExisting(result); setBusy(false); }
-    } catch (reason) {
-      setError(errorMessage(reason));
-      setBusy(false);
-    }
-  };
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(`${subject}\n\n${body}`); setCopied(true); }
-    catch (reason) { setError(errorMessage(reason)); }
-  };
-  const startNew = () => { rememberFollowUpHandoff(reference, null); setHandoffId(null); setExisting(null); };
-
-  if (existing === "checking") return <Modal title="Draft Follow-up" onClose={onClose}><p className="modal-form-hint" role="status">Checking for an earlier follow-up…</p></Modal>;
-  if (existing && handoffId) {
-    return <Modal title="Draft Follow-up" initialFocusRef={openRef} onClose={onClose}>
-      <div className="modal-form">
-        <p className="modal-form-hint" role="status">{existing.state === "open" ? "A follow-up draft for this meeting is in Drafts." : HANDOFF_STATE[existing.state]}</p>
-        {error ? <p className="form-error" role="alert">{error}</p> : null}
-        <div className="modal-form-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-          {existing.state === "open"
-            ? <><button type="button" className="btn" onClick={startNew} disabled={busy}>New Draft</button><button ref={openRef} type="button" className="btn btn-primary" disabled={busy} onClick={() => void open(handoffId)}>Open Draft</button></>
-            : <button ref={openRef} type="button" className="btn btn-primary" onClick={startNew}>New Draft</button>}
-        </div>
-      </div>
-    </Modal>;
-  }
-
-  const canDraft = mailAccounts.length > 0;
-  return <Modal title="Draft Follow-up" className="follow-through-modal" backdropClassName="follow-through-backdrop" initialFocusRef={canDraft ? first : subjectRef} onClose={onClose}>
-    <form className="modal-form" onKeyDown={submitOnModEnter} onSubmit={(submitted) => { submitted.preventDefault(); if (canDraft && !busy) void open(handoffId ?? newId()); }}>
-      <p className="modal-form-hint">Opens a draft in the composer for you to finish and send. Nothing is sent until you send it.</p>
-      {canDraft ? <>
-        <label>Reply To
-          <select ref={first} value={replyTo} disabled={busy} onChange={(change) => setReplyTo(change.target.value)}>
-            <option value="">New message</option>
-            {conversations.map((item) => <option key={item.threadId} value={item.threadId}>{item.subject || "(No subject)"} · {item.accountId}</option>)}
-          </select>
-        </label>
-        {conversation ? <p className="modal-form-hint">The reply goes to that conversation's people from {conversation.accountId}, with its subject.</p> : <>
-          <label>From
-            <select value={account} disabled={busy} onChange={(change) => setAccount(change.target.value)}>
-              {matching ? null : <option value="">Choose an account</option>}
-              {mailAccounts.map((choice) => <option key={choice.email} value={choice.email}>{choice.label}</option>)}
-            </select>
-          </label>
-          <EmailBadgeField label="To" values={to} calendarAccount={event.accountId} disabled={busy} onChange={setTo} />
-        </>}
-      </> : <p className="modal-form-hint">No mail account is connected on this device, so the follow-up can be copied but not drafted.</p>}
-      {conversation ? null : <label>Subject<input ref={subjectRef} value={subject} disabled={busy} maxLength={998} onChange={(change) => setSubject(change.target.value)} /></label>}
-      <label>Message<textarea rows={8} value={body} disabled={busy} onChange={(change) => setBody(change.target.value)} /></label>
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
-      {copied ? <p className="modal-form-hint" role="status">Copied.</p> : null}
-      <div className="modal-form-actions">
-        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-        <button type="button" className="btn" onClick={() => void copy()} disabled={busy}><Copy size={ICON_SIZE.sm} aria-hidden="true" />Copy Text</button>
-        {canDraft ? <button type="submit" className="btn btn-primary" disabled={busy || (!conversation && (!account || !to.length))}>{busy ? "Opening…" : "Open Draft"}</button> : null}
       </div>
     </form>
   </Modal>;

@@ -15,12 +15,14 @@ import { notePlainText } from "./notePreview";
 import { formatAttachmentSize } from "./threadPresentation";
 import { useMeetingPreparation } from "./useMeetingPreparation";
 import { EventRecordings } from "./EventRecordings";
-import { MeetingFollowThroughDialog, MeetingFollowUpDialog } from "./MeetingFollowThroughDialog";
+import { MeetingFollowThroughDialog } from "./MeetingFollowThroughDialog";
+import { MeetingFollowUpDialog } from "./MeetingFollowUpDialog";
+import type { MailAccountChoice } from "./meetingPrep";
 import { MeetingPrepBriefCard, MeetingPrepSourcesDialog } from "./MeetingPrepBrief";
 import { itemsFromSection } from "./meetingFollowThrough";
 import { submitOnModEnter } from "./submitOnModEnter";
 
-export type MailAccountChoice = { email: string; label: string };
+export type { MailAccountChoice } from "./meetingPrep";
 
 type Props = {
   event: ScheduleEvent;
