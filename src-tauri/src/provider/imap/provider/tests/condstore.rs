@@ -139,6 +139,33 @@ async fn a_condstore_watermark_from_another_uidvalidity_is_not_trusted() {
 }
 
 #[tokio::test]
+async fn a_server_modseq_rollback_forces_full_flag_comparison() {
+    let server = Arc::new(Mutex::new(condstore_mailbox(2)));
+    let (provider, store) = provider_with(server.clone());
+    provider.refresh_all().await.unwrap();
+    assert_eq!(store.mailbox_modseq("INBOX").unwrap(), Some((100, 12)));
+    let fetches = server.lock().unwrap().fetch_log.clone();
+    take_log(&fetches, "INBOX");
+
+    // Keep UIDVALIDITY, EXISTS and UIDNEXT stable while the server's modseq
+    // falls behind the persisted watermark.
+    {
+        let mut server = server.lock().unwrap();
+        server.inbox().enable_modseq(4);
+        server.inbox().set_flags(2, &["\\Flagged"]);
+    }
+    provider.refresh_all().await.unwrap();
+
+    let commands = take_log(&fetches, "INBOX");
+    assert!(!commands.is_empty());
+    assert!(commands
+        .iter()
+        .all(|command| !command.contains("CHANGEDSINCE")));
+    assert_eq!(flags_of(&store, "INBOX", 2), ["\\Flagged"]);
+    assert_eq!(store.mailbox_modseq("INBOX").unwrap(), Some((100, 5)));
+}
+
+#[tokio::test]
 async fn the_periodic_full_sweep_still_compares_every_flag_under_condstore() {
     let server = Arc::new(Mutex::new(condstore_mailbox(2)));
     let (mut provider, store) = provider_with(server.clone());

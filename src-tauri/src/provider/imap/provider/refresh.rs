@@ -1,7 +1,7 @@
 //! The sync seam: refreshing every synced mailbox against the server, ingesting
 //! new mail, loading thread state, and the [`MailSync`] impl the engine polls.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use async_trait::async_trait;
 
@@ -10,6 +10,8 @@ use crate::provider::{
 };
 use crate::{imap_diagnostics, mail_work, mime::RawMessage};
 
+use crate::db::imap::MailboxLocation;
+use crate::provider::imap::delta::MailboxDelta;
 use crate::provider::imap::fetch::{
     cache_bodies, fetch_identity_index, threading_headers_from_header_section, PendingBodyFetch,
     SessionBodyFetcher,
@@ -55,6 +57,335 @@ pub(super) fn complete_threading_headers(
             .or(identity_message_id),
         in_reply_to: wire.in_reply_to.or(cached.in_reply_to),
         references: wire.references.or(cached.references),
+    }
+}
+
+/// Facts gathered for one mailbox's sweep decision: the EXAMINE result, the
+/// provider clock, the stored cadence/modseq state and the two conditions
+/// that defeat the cheap gate (an incomplete chunked backfill, an expired
+/// search pin). Gathering stays in `refresh_mailbox_with` in its original
+/// read order; [`decide_mailbox_sweep`] is the pure decision over these facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MailboxSweepFacts {
+    now: i64,
+    epoch: i64,
+    is_inbox: bool,
+    force_sweep_requested: bool,
+    /// `(last_exists, last_uidnext, last_sweep_at)` when swept before.
+    stored: Option<(i64, i64, i64)>,
+    server_exists: i64,
+    server_uidnext: i64,
+    server_uidvalidity: i64,
+    uidvalidity_changed: bool,
+    backfill_incomplete: bool,
+    has_expired_pins: bool,
+    server_modseq: Option<i64>,
+    stored_modseq: Option<(i64, i64)>,
+}
+
+/// The sweep decision for one mailbox round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MailboxSweepDecision {
+    skip: bool,
+    counters_unchanged: bool,
+    /// CONDSTORE watermark for an incremental flag fetch.
+    changed_since: Option<i64>,
+    new_last_sweep_at: i64,
+}
+
+/// The no-op round for a skipped sweep: record the unchanged counters
+/// WITHOUT bumping the generation, keeping `last_sweep_at` as stored.
+/// A cadence-gate no-op still COUNTS as a visit: stamp
+/// `last_visited_at=now` AND `visited_in_epoch=epoch` so the fair
+/// scheduler rotates this mailbox forward and the coverage epoch counts
+/// it as visited, even though no full sweep ran.
+fn skipped_round(mailbox: &str, facts: &MailboxSweepFacts) -> SyncRoundWrite {
+    SyncRoundWrite {
+        mailbox_state: Some((
+            mailbox.to_string(),
+            facts.server_exists,
+            facts.server_uidnext,
+            facts.stored.map(|(_, _, s)| s).unwrap_or(facts.now),
+            facts.now,
+            facts.epoch,
+        )),
+        mailbox_modseq: facts
+            .server_modseq
+            .map(|modseq| (facts.server_uidvalidity, modseq)),
+        ..Default::default()
+    }
+}
+
+/// Decide skip / incremental / full for one mailbox round from its gathered
+/// facts. Pure: no store, clock or session access.
+///
+/// A UIDVALIDITY change is NEVER skipped — it invalidates every local UID.
+/// A chunked mailbox whose backfill is still INCOMPLETE is NEVER skipped
+/// either: EXISTS/UIDNEXT unchanged does not mean the window is fully
+/// acquired. With CONDSTORE (RFC 7162) the server's HIGHESTMODSEQ moves on
+/// every flag or label change, so unchanged UIDVALIDITY + EXISTS + UIDNEXT +
+/// HIGHESTMODSEQ means nothing changed, even for INBOX and All Mail. Without
+/// it a flag change moves neither counter, so INBOX is swept every poll
+/// (`force_sweep_requested`) and other mailboxes on the periodic cadence.
+fn decide_mailbox_sweep(facts: &MailboxSweepFacts) -> MailboxSweepDecision {
+    let sweep_due = match facts.stored {
+        Some((_, _, last_sweep_at)) => policy::folder_sweep_due(last_sweep_at, facts.now),
+        None => true, // never synced -> always sweep
+    };
+    let counters_unchanged = match facts.stored {
+        Some((last_exists, last_uidnext, _)) => policy::folder_counters_unchanged(
+            last_exists,
+            last_uidnext,
+            facts.server_exists,
+            facts.server_uidnext,
+        ),
+        None => false,
+    };
+    // The stored modseq when it belongs to this UIDVALIDITY and has not run
+    // ahead of the server's (a server that reset its modseqs gets a full
+    // comparison).
+    let since_modseq = match (facts.stored_modseq, facts.server_modseq) {
+        (Some((uidvalidity, stored)), Some(server))
+            if !facts.uidvalidity_changed
+                && uidvalidity == facts.server_uidvalidity
+                && stored <= server =>
+        {
+            Some(stored)
+        }
+        _ => None,
+    };
+    // Without CONDSTORE, All Mail's label view is forced only on its own
+    // cadence; INBOX keeps its every-poll sweep.
+    let force_sweep = facts.force_sweep_requested
+        && facts.server_modseq.is_none()
+        && (facts.is_inbox
+            || facts.stored.is_none_or(|(_, _, last_sweep_at)| {
+                policy::label_sweep_due(last_sweep_at, facts.now)
+            }));
+    // CONDSTORE incremental round: fetch only the flags that changed since
+    // the stored modseq. The periodic sweep still compares every flag, as a
+    // safety net against a server whose modseqs are unreliable.
+    let changed_since = since_modseq.filter(|_| !sweep_due);
+    // A full sweep advances the sweep clock when due or forced. An
+    // incremental round does not, so the periodic full sweep still runs.
+    let new_last_sweep_at = if changed_since.is_none() && (sweep_due || force_sweep) {
+        facts.now
+    } else {
+        facts.stored.map(|(_, _, s)| s).unwrap_or(facts.now)
+    };
+    let nothing_owed = !facts.uidvalidity_changed
+        && !facts.backfill_incomplete
+        && !facts.has_expired_pins
+        && counters_unchanged
+        && !sweep_due;
+    let unchanged = match facts.server_modseq {
+        Some(server) => since_modseq == Some(server),
+        None => !force_sweep,
+    };
+    MailboxSweepDecision {
+        skip: nothing_owed && unchanged,
+        counters_unchanged,
+        changed_since,
+        new_last_sweep_at,
+    }
+}
+
+/// Drain a chunked mailbox's still-unacquired UIDs (ascending) to the
+/// newest `budget` — the ascending tail — returning how many remain for
+/// later rounds. Pure over the UID list; the caller logs the remainder.
+fn drain_chunked_acquisition(new_uids: &mut Vec<u32>, budget: usize) -> usize {
+    let acquiring_total = new_uids.len();
+    if acquiring_total > budget {
+        // Keep the NEWEST (highest) `budget` UIDs; the ascending tail is
+        // the newest.
+        new_uids.drain(0..acquiring_total - budget);
+    }
+    acquiring_total.saturating_sub(new_uids.len())
+}
+
+/// The backfill watermark to persist while a chunked backfill is incomplete:
+/// the lowest UID acquired so far, i.e. `min(prior, chunk_low)`, falling back
+/// to UIDNEXT when neither exists yet (the caller guarantees a non-NULL
+/// marker so the gate keeps re-running). On a UIDVALIDITY reset the caller
+/// passes `prior: None` — the old incarnation's watermark is meaningless.
+fn chunked_backfill_low_uid(
+    prior: Option<i64>,
+    chunk_low: Option<i64>,
+    server_uidnext: i64,
+) -> i64 {
+    let low = match (prior, chunk_low) {
+        (Some(p), Some(c)) => Some(p.min(c)),
+        (Some(p), None) => Some(p),
+        (None, c) => c,
+    };
+    low.unwrap_or(server_uidnext.max(1))
+}
+
+/// Inputs for [`prepare_sync_round`]: the gathered EXAMINE/cadence state,
+/// the computed delta, the local rows by UID, the server flags/labels this
+/// round fetched and the effective pin set. Borrows everything the caller
+/// already holds; the caller keeps ownership of the delta and views.
+struct SyncRoundInputs<'a> {
+    mailbox: &'a str,
+    server_uidvalidity: i64,
+    server_exists: i64,
+    server_uidnext: i64,
+    new_last_sweep_at: i64,
+    now: i64,
+    epoch: i64,
+    sent_backfill_low_uid: Option<Option<i64>>,
+    server_modseq: Option<i64>,
+    pin_releases: Vec<(String, i64, i64)>,
+    delta: &'a MailboxDelta,
+    local_locations: &'a [MailboxLocation],
+    by_uid: &'a HashMap<u32, &'a MailboxLocation>,
+    server_flags: &'a BTreeMap<u32, Vec<String>>,
+    server_labels: BTreeMap<u32, Vec<String>>,
+    effective_pins: &'a BTreeSet<u32>,
+}
+
+/// A prepared durable round plus the lists its threading step consumes.
+struct PreparedSyncRound {
+    round: SyncRoundWrite,
+    changed_message_ids: Vec<String>,
+    dropped_message_ids: Vec<String>,
+    threading_inputs: Vec<ThreadingInput>,
+    gmail_threads: Vec<(String, String)>,
+    new_message_ids: Vec<String>,
+}
+
+/// Assemble one round's durable [`SyncRoundWrite`] from the delta, the
+/// gathered server flags/labels and the ingest outcome, in the original
+/// append order: mailbox state + backfill watermark + modseq, the initial
+/// pin releases, UIDVALIDITY-reset drops, label snapshots (server-observed
+/// then ingest), ingest locations then flag-change locations, and deletions
+/// with their pinned-pin releases. Pure over its inputs — no store, session
+/// or clock access — so the caller still commits exactly once, after
+/// threading, in a single transaction.
+fn prepare_sync_round(inputs: SyncRoundInputs<'_>, ingest: IngestOutcome) -> PreparedSyncRound {
+    let delta = inputs.delta;
+    let by_uid = inputs.by_uid;
+    let IngestOutcome {
+        locations: ingest_locations,
+        label_snapshots: ingest_label_snapshots,
+        threading_inputs,
+        gmail_threads,
+        new_message_ids,
+    } = ingest;
+
+    let mut round = SyncRoundWrite {
+        mailbox_state: Some((
+            inputs.mailbox.to_string(),
+            inputs.server_exists,
+            inputs.server_uidnext,
+            inputs.new_last_sweep_at,
+            inputs.now,
+            inputs.epoch,
+        )),
+        // Sent backfill watermark, written in the SAME transaction as this
+        // round's acquired chunk so progress is exactly as crash-safe as the
+        // locations it accompanies. `None` for every non-Sent mailbox.
+        sent_backfill_low_uid: inputs.sent_backfill_low_uid,
+        // EXAMINE reported this modseq before any fetch, so every change
+        // after it has a higher modseq and is seen next round.
+        mailbox_modseq: inputs
+            .server_modseq
+            .map(|modseq| (inputs.server_uidvalidity, modseq)),
+        pin_releases: inputs.pin_releases,
+        ..Default::default()
+    };
+
+    // On a UIDVALIDITY reset the local UIDs are meaningless: drop every
+    // location IN THIS MAILBOX only (bodies survive — keyed by stable id,
+    // and other mailboxes' locations and message->thread mappings are
+    // untouched). The reset's "new" set is the whole windowed server view.
+    let dropped_message_ids: Vec<String> = if delta.uidvalidity_reset {
+        round.deletions = inputs
+            .local_locations
+            .iter()
+            .map(|row| {
+                let location = &row.location;
+                (location.mailbox.clone(), location.uidvalidity, location.uid)
+            })
+            .collect();
+        inputs
+            .local_locations
+            .iter()
+            .map(|row| row.location.message_id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut changed_message_ids = Vec::new();
+    if !delta.uidvalidity_reset {
+        for (uid, labels) in inputs.server_labels {
+            if let Some(row) = by_uid.get(&uid) {
+                if row.labels.as_ref() != Some(&labels) {
+                    let id = row.location.message_id.clone();
+                    changed_message_ids.push(id.clone());
+                    round.label_snapshots.push((id, labels));
+                }
+            }
+        }
+    }
+
+    // Ingest locations/snapshots first, exactly as the inline fold did.
+    round.locations.extend(ingest_locations);
+    round.label_snapshots.extend(ingest_label_snapshots);
+    changed_message_ids.extend(new_message_ids.iter().cloned());
+
+    // Flag changes: collect an updated location row (not applied yet).
+    if !delta.uidvalidity_reset {
+        for &uid in &delta.flag_changed_uids {
+            if let Some(flags) = inputs.server_flags.get(&uid) {
+                if let Some(row) = by_uid.get(&uid) {
+                    let message_id = row.location.message_id.clone();
+                    round.locations.push(ImapLocation {
+                        mailbox: inputs.mailbox.to_string(),
+                        uidvalidity: inputs.server_uidvalidity,
+                        uid: uid as i64,
+                        message_id: message_id.clone(),
+                        flags_json: serde_json::to_string(flags)
+                            .unwrap_or_else(|_| "[]".to_string()),
+                        modseq: None,
+                    });
+                    changed_message_ids.push(message_id);
+                }
+            }
+        }
+
+        // Deletions: collect the location coordinate to delete.
+        for &uid in &delta.deleted_uids {
+            if let Some(row) = by_uid.get(&uid) {
+                let message_id = row.location.message_id.clone();
+                round.deletions.push((
+                    inputs.mailbox.to_string(),
+                    inputs.server_uidvalidity,
+                    uid as i64,
+                ));
+                changed_message_ids.push(message_id);
+            }
+            // A pinned UID that the delta reports deleted was expunged on
+            // the server (a pin never ages out of the window). Release its
+            // pin in the same round so a stale pin cannot resurrect it.
+            if inputs.effective_pins.contains(&uid) {
+                round.pin_releases.push((
+                    inputs.mailbox.to_string(),
+                    inputs.server_uidvalidity,
+                    uid as i64,
+                ));
+            }
+        }
+    }
+
+    PreparedSyncRound {
+        round,
+        changed_message_ids,
+        dropped_message_ids,
+        threading_inputs,
+        gmail_threads,
+        new_message_ids,
     }
 }
 
@@ -847,21 +1178,14 @@ impl ImapProvider {
         let server_exists = status.exists as i64;
         let server_uidnext = status.uid_next.unwrap_or(0) as i64;
 
-        // Sweep gating. A UIDVALIDITY change is NEVER skipped — it
-        // invalidates every local UID. A chunked mailbox whose backfill is
-        // still INCOMPLETE is NEVER skipped either: EXISTS/UIDNEXT unchanged
-        // does not mean the window is fully acquired.
-        //
-        // With CONDSTORE (RFC 7162) the server's HIGHESTMODSEQ moves on every
-        // flag or label change, so unchanged UIDVALIDITY + EXISTS + UIDNEXT +
-        // HIGHESTMODSEQ means nothing changed, even for INBOX and All Mail.
-        // Without it a flag change moves neither counter, so INBOX is swept
-        // every poll (`force_sweep`) and other mailboxes on the periodic
-        // cadence.
+        // Sweep gating: gather the EXAMINE/clock/store facts in the original
+        // read order, then let the pure decision pick skip / incremental /
+        // full. The expired-pin read is skipped on a UIDVALIDITY reset (the
+        // reset test mirrors the decision's, as before), and a chunked
+        // mailbox's backfill read happens only while chunked.
         let now = (self.now)();
         // The COVERAGE EPOCH this successful visit belongs to (Slice 5b-2):
-        // stamped into `visited_in_epoch` so coverage can be judged ACROSS
-        // polls. Stable during a poll — only the end-of-poll
+        // stable during a poll — only the end-of-poll
         // `advance_coverage_epoch_if_complete` changes it.
         let epoch = self.store.complete_walks().map_err(db_err)? as i64;
         let local_uidvalidity_pre = self.store.location_uidvalidity(mailbox).map_err(db_err)?;
@@ -872,100 +1196,44 @@ impl ImapProvider {
             && policy::sent_backfill_incomplete(
                 self.store.sent_backfill_low_uid(mailbox).map_err(db_err)?,
             );
-        // A mailbox with a TTL-EXPIRED search pin must NOT be cheap-skipped:
-        // the pin's release (and the possible aging-out of its now-unprotected
-        // location) is work this poll owes even when EXISTS/UIDNEXT are
-        // unchanged. Mirrors the Sent-backfill-incomplete defeat of the gate.
         let has_expired_pins = !uidvalidity_changed
             && !self
                 .store
                 .expired_pins(mailbox, server_uidvalidity, policy::search_pin_cutoff(now))
                 .map_err(db_err)?
                 .is_empty();
-        let sweep_due = match stored {
-            Some((_, _, last_sweep_at)) => policy::folder_sweep_due(last_sweep_at, now),
-            None => true, // never synced -> always sweep
-        };
-        let counters_unchanged = match stored {
-            Some((last_exists, last_uidnext, _)) => policy::folder_counters_unchanged(
-                last_exists,
-                last_uidnext,
-                server_exists,
-                server_uidnext,
-            ),
-            None => false,
-        };
-        // The server's HIGHESTMODSEQ, and the stored one when it belongs to
-        // this UIDVALIDITY and has not run ahead of the server's (a server
-        // that reset its modseqs gets a full comparison).
+        // The server's HIGHESTMODSEQ (see `decide_mailbox_sweep`).
         let server_modseq = status
             .highest_modseq
             .filter(|_| session.supports_condstore())
             .and_then(|modseq| i64::try_from(modseq).ok())
             .filter(|modseq| *modseq > 0);
-        let since_modseq = match (
-            self.store.mailbox_modseq(mailbox).map_err(db_err)?,
+        let stored_modseq = self.store.mailbox_modseq(mailbox).map_err(db_err)?;
+        let facts = MailboxSweepFacts {
+            now,
+            epoch,
+            is_inbox: entry.is_inbox,
+            force_sweep_requested: force_sweep,
+            stored,
+            server_exists,
+            server_uidnext,
+            server_uidvalidity,
+            uidvalidity_changed,
+            backfill_incomplete,
+            has_expired_pins,
             server_modseq,
-        ) {
-            (Some((uidvalidity, stored)), Some(server))
-                if !uidvalidity_changed
-                    && uidvalidity == server_uidvalidity
-                    && stored <= server =>
-            {
-                Some(stored)
-            }
-            _ => None,
+            stored_modseq,
         };
-        // Without CONDSTORE, All Mail's label view is forced only on its own
-        // cadence; INBOX keeps its every-poll sweep.
-        let force_sweep = force_sweep
-            && server_modseq.is_none()
-            && (entry.is_inbox
-                || stored.is_none_or(|(_, _, last_sweep_at)| {
-                    policy::label_sweep_due(last_sweep_at, now)
-                }));
-        let nothing_owed = !uidvalidity_changed
-            && !backfill_incomplete
-            && !has_expired_pins
-            && counters_unchanged
-            && !sweep_due;
-        let unchanged = match server_modseq {
-            Some(server) => since_modseq == Some(server),
-            None => !force_sweep,
-        };
-        if nothing_owed && unchanged {
-            // Nothing to do: record the (unchanged) counters WITHOUT bumping
-            // the generation, keeping last_sweep_at as stored.
-            let last_sweep_at = stored.map(|(_, _, s)| s).unwrap_or(now);
-            let round = SyncRoundWrite {
-                // A cadence-gate no-op still COUNTS as a visit: stamp
-                // last_visited_at=now AND visited_in_epoch=epoch so the fair
-                // scheduler rotates this mailbox forward and the coverage epoch
-                // counts it as visited, even though no full sweep ran (item 2/4).
-                mailbox_state: Some((
-                    mailbox.to_string(),
-                    server_exists,
-                    server_uidnext,
-                    last_sweep_at,
-                    now,
-                    epoch,
-                )),
-                mailbox_modseq: since_modseq.map(|modseq| (server_uidvalidity, modseq)),
-                ..Default::default()
-            };
-            return self.commit_sync_round(round).await;
+        let sweep = decide_mailbox_sweep(&facts);
+        if sweep.skip {
+            return self.commit_sync_round(skipped_round(mailbox, &facts)).await;
         }
-        // CONDSTORE incremental round: fetch only the flags that changed since
-        // the stored modseq. The periodic sweep still compares every flag, as a
-        // safety net against a server whose modseqs are unreliable.
-        let changed_since = since_modseq.filter(|_| !sweep_due);
-        // A full sweep advances the sweep clock when due or forced. An
-        // incremental round does not, so the periodic full sweep still runs.
-        let new_last_sweep_at = if changed_since.is_none() && (sweep_due || force_sweep) {
-            now
-        } else {
-            stored.map(|(_, _, s)| s).unwrap_or(now)
-        };
+        let MailboxSweepDecision {
+            counters_unchanged,
+            changed_since,
+            new_last_sweep_at,
+            ..
+        } = sweep;
 
         // 2. Local view: stored UIDVALIDITY + per-UID flags for this mailbox.
         let store = self.store.clone();
@@ -1159,22 +1427,13 @@ impl ImapProvider {
             let budget = self
                 .sent_round_budget
                 .unwrap_or(policy::SENT_ROUND_MESSAGES);
-            let acquiring_total = delta.new_uids.len();
-            if acquiring_total > budget {
-                // Keep the NEWEST (highest) `budget` UIDs; the ascending tail
-                // is the newest.
-                let drop_count = acquiring_total - budget;
-                delta.new_uids.drain(0..drop_count);
-            }
-            // After this chunk, is anything still unacquired in-window? If this
-            // round takes every remaining new UID, the backfill is complete.
-            let remaining_after_chunk = acquiring_total.saturating_sub(delta.new_uids.len());
+            // After this chunk, is anything still unacquired in-window? If
+            // this round takes every remaining new UID, complete (NULL).
+            let remaining_after_chunk = drain_chunked_acquisition(&mut delta.new_uids, budget);
             if remaining_after_chunk == 0 {
                 // Nothing left to acquire in-window: backfill complete (NULL).
                 sent_backfill_write = Some(None);
             } else {
-                // Still acquiring: the watermark is the lowest UID acquired SO
-                // FAR, i.e. min(previous watermark, lowest UID in this chunk).
                 let chunk_low = delta.new_uids.first().copied().map(|u| u as i64);
                 // On a UIDVALIDITY reset the old incarnation's watermark is
                 // meaningless (locations were dropped, UIDs renumbered), so the
@@ -1184,15 +1443,11 @@ impl ImapProvider {
                 } else {
                     self.store.sent_backfill_low_uid(mailbox).map_err(db_err)?
                 };
-                let low = match (prior, chunk_low) {
-                    (Some(p), Some(c)) => Some(p.min(c)),
-                    (Some(p), None) => Some(p),
-                    (None, c) => c,
-                };
-                // A pending backfill always has a non-NULL marker so the gate
-                // keeps re-running; fall back to UIDNEXT if we somehow have no
-                // UID yet (empty chunk but work remains — shouldn't happen).
-                sent_backfill_write = Some(Some(low.unwrap_or(server_uidnext.max(1))));
+                sent_backfill_write = Some(Some(chunked_backfill_low_uid(
+                    prior,
+                    chunk_low,
+                    server_uidnext,
+                )));
             }
             if delta.beyond_window > 0 {
                 log::info!(
@@ -1210,63 +1465,6 @@ impl ImapProvider {
             );
         }
 
-        let mut round = SyncRoundWrite {
-            mailbox_state: Some((
-                mailbox.to_string(),
-                server_exists,
-                server_uidnext,
-                new_last_sweep_at,
-                now,
-                epoch,
-            )),
-            // Sent backfill watermark, written in the SAME transaction as this
-            // round's acquired chunk so progress is exactly as crash-safe as the
-            // locations it accompanies (item 2). `None` for every non-Sent mailbox.
-            sent_backfill_low_uid: sent_backfill_write,
-            // EXAMINE reported this modseq before any fetch, so every change
-            // after it has a higher modseq and is seen next round.
-            mailbox_modseq: server_modseq.map(|modseq| (server_uidvalidity, modseq)),
-            ..Default::default()
-        };
-
-        // Search-pin releases decided above (TTL-expired pins, or every pin of
-        // the old incarnation on a UIDVALIDITY reset), committed in this same
-        // round's transaction so a released pin never outlives its decision.
-        round.pin_releases.append(&mut pin_releases);
-
-        // On a UIDVALIDITY reset the local UIDs are meaningless: drop every
-        // location IN THIS MAILBOX only (bodies survive — keyed by stable id,
-        // and other mailboxes' locations and message->thread mappings are
-        // untouched). The reset's "new" set is the whole windowed server view.
-        let dropped_message_ids: Vec<String> = if delta.uidvalidity_reset {
-            round.deletions = local_locations
-                .iter()
-                .map(|row| {
-                    let location = &row.location;
-                    (location.mailbox.clone(), location.uidvalidity, location.uid)
-                })
-                .collect();
-            local_locations
-                .iter()
-                .map(|row| row.location.message_id.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let mut changed_message_ids = Vec::new();
-        if !delta.uidvalidity_reset {
-            for (uid, labels) in server_labels {
-                if let Some(row) = by_uid.get(&uid) {
-                    if row.labels.as_ref() != Some(&labels) {
-                        let id = row.location.message_id.clone();
-                        changed_message_ids.push(id.clone());
-                        round.label_snapshots.push((id, labels));
-                    }
-                }
-            }
-        }
-
         // New mail: identity pass + (for hot mailboxes) body fetch, threading
         // inputs, and location rows. Factored into `ingest_new_uids` so the
         // explicit-UID acquire path (`acquire_uids`, Phase 5 run 3) runs the
@@ -1282,56 +1480,45 @@ impl ImapProvider {
                 makes_hot,
             )
             .await?;
-        round.locations.extend(ingest.locations);
-        round.label_snapshots.extend(ingest.label_snapshots);
-        changed_message_ids.extend(ingest.new_message_ids.iter().cloned());
-        // Flag changes: collect an updated location row (not applied yet).
-        if !delta.uidvalidity_reset {
-            for &uid in &delta.flag_changed_uids {
-                if let Some(flags) = server_view.flags_by_uid.get(&uid) {
-                    if let Some(row) = by_uid.get(&uid) {
-                        let message_id = row.location.message_id.clone();
-                        round.locations.push(ImapLocation {
-                            mailbox: mailbox.to_string(),
-                            uidvalidity: server_uidvalidity,
-                            uid: uid as i64,
-                            message_id: message_id.clone(),
-                            flags_json: serde_json::to_string(flags)
-                                .unwrap_or_else(|_| "[]".to_string()),
-                            modseq: None,
-                        });
-                        changed_message_ids.push(message_id);
-                    }
-                }
-            }
-
-            // Deletions: collect the location coordinate to delete.
-            for &uid in &delta.deleted_uids {
-                if let Some(row) = by_uid.get(&uid) {
-                    let message_id = row.location.message_id.clone();
-                    round
-                        .deletions
-                        .push((mailbox.to_string(), server_uidvalidity, uid as i64));
-                    changed_message_ids.push(message_id);
-                }
-                // A pinned UID that the delta reports deleted was expunged on
-                // the server (a pin never ages out of the window). Release its
-                // pin in the same round so a stale pin cannot resurrect it.
-                if effective_pins.contains(&uid) {
-                    round
-                        .pin_releases
-                        .push((mailbox.to_string(), server_uidvalidity, uid as i64));
-                }
-            }
-        }
+        // Durable round preparation: assemble the `SyncRoundWrite` from the
+        // delta, the server flags/labels and the ingest outcome. Pure — the
+        // single commit still happens after threading, below.
+        let prepared = prepare_sync_round(
+            SyncRoundInputs {
+                mailbox,
+                server_uidvalidity,
+                server_exists,
+                server_uidnext,
+                new_last_sweep_at,
+                now,
+                epoch,
+                sent_backfill_low_uid: sent_backfill_write,
+                server_modseq,
+                pin_releases,
+                delta: &delta,
+                local_locations: &local_locations,
+                by_uid: &by_uid,
+                server_flags: &server_view.flags_by_uid,
+                server_labels,
+                effective_pins: &effective_pins,
+            },
+            ingest,
+        );
+        let PreparedSyncRound {
+            mut round,
+            changed_message_ids,
+            dropped_message_ids,
+            threading_inputs,
+            gmail_threads,
+            new_message_ids,
+        } = prepared;
 
         // Existing assignments seed the threader. The body cache is used
         // later by the engine to normalize the committed messages.
-        let (mut outcome, message_tokens) =
-            self.thread_new_messages(ingest.threading_inputs).await?;
+        let (mut outcome, message_tokens) = self.thread_new_messages(threading_inputs).await?;
         let store = self.store.clone();
         mail_work::run(move || {
-            outcome.assignments.extend(ingest.gmail_threads);
+            outcome.assignments.extend(gmail_threads);
 
             // Resolve each message's thread id after this round's assignments, so
             // hotness and journaling see the final grouping.
@@ -1366,7 +1553,7 @@ impl ImapProvider {
             let mut hot_threads: std::collections::BTreeSet<String> =
                 std::collections::BTreeSet::new();
             if makes_hot {
-                for message_id in &ingest.new_message_ids {
+                for message_id in &new_message_ids {
                     if let Some(thread) = assignment_of
                         .get(message_id)
                         .or_else(|| prior_threads.get(message_id))
@@ -2358,3 +2545,7 @@ impl MailSync for ImapProvider {
         Ok((page, report))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/refresh_round.rs"]
+mod tests;
