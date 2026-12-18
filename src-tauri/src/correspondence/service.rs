@@ -324,15 +324,6 @@ impl Correspondence {
         archive_on_send: bool,
     ) -> Result<OutboxItem, String> {
         let _edits = self.edits.lock().await;
-        self.queue_locked(id, revision, archive_on_send).await
-    }
-
-    async fn queue_locked(
-        &self,
-        id: &str,
-        revision: i64,
-        archive_on_send: bool,
-    ) -> Result<OutboxItem, String> {
         // Idempotent re-queue: if this draft is already in the outbox
         // (its editable row removed), return the existing item without
         // touching the provider — mirrors `Database::queue`'s own
@@ -379,18 +370,8 @@ impl Correspondence {
         selection: &crate::scheduled_send::Selection,
     ) -> Result<OutboxItem, String> {
         let _scheduling = self.scheduling.lock().await;
-        let owner = self.schedule_owner_for(id, Some(revision)).await?;
+        let owner = self.schedule_owner_for_draft(id, revision).await?;
         let _edits = self.edits.lock().await;
-        self.schedule_locked(id, revision, selection, &owner).await
-    }
-
-    async fn schedule_locked(
-        &self,
-        id: &str,
-        revision: i64,
-        selection: &crate::scheduled_send::Selection,
-        owner: &str,
-    ) -> Result<OutboxItem, String> {
         if let Some(item) = self
             .database
             .outbox()?
@@ -412,7 +393,7 @@ impl Correspondence {
             id,
             revision,
             selection,
-            owner,
+            &owner,
             &identities,
             message_id_domain.as_deref(),
             &self.root,
@@ -420,28 +401,21 @@ impl Correspondence {
         )
     }
 
-    /// The schedule owner a scheduling edit by `id` must commit under:
-    /// with `revision`, the owner of the outbox item already holding that
-    /// draft revision, or a first-time identity when none does; without
-    /// one, the owner authorized for the outbox item `id`. Runs on the
-    /// database task; callers hold the scheduling lock.
-    async fn schedule_owner_for(&self, id: &str, revision: Option<i64>) -> Result<String, String> {
+    /// Resolve ownership for an existing outbox revision, or obtain the sending
+    /// identity for a new schedule. The caller holds the scheduling lock.
+    async fn schedule_owner_for_draft(&self, id: &str, revision: i64) -> Result<String, String> {
         let service = self.clone();
         let id = id.to_string();
         crate::run_database_task(move || {
-            if let Some(revision) = revision {
-                if let Some(item) = service
-                    .database
-                    .outbox()?
-                    .into_iter()
-                    .find(|o| o.draft.id == id && o.draft.revision == revision)
-                {
-                    return service.authorize_schedule(&item.id);
-                }
-                service.schedule_owner(true)
-            } else {
-                service.authorize_schedule(&id)
+            if let Some(item) = service
+                .database
+                .outbox()?
+                .into_iter()
+                .find(|o| o.draft.id == id && o.draft.revision == revision)
+            {
+                return service.authorize_schedule(&item.id);
             }
+            service.schedule_owner(true)
         })
         .await
         .map_err(String::from)
@@ -558,7 +532,7 @@ impl Correspondence {
             None
         };
         let schedule_owner = if let Some(id) = schedule_target {
-            self.schedule_owner_for(&id, None).await?
+            self.authorize_schedule_async(&id).await?
         } else {
             String::new()
         };
