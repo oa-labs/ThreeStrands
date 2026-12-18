@@ -1110,12 +1110,12 @@ fn validate_snippets(snippets: &[TransferSnippet]) -> Result<(), String> {
 }
 
 /// Saved contact ids, for contact groups, which reference contacts by id.
-fn validate_contacts(contacts: &[TransferContact]) -> Result<HashSet<String>, String> {
+fn validate_contacts(contacts: &[TransferContact]) -> Result<HashSet<&str>, String> {
     let mut contact_ids = HashSet::new();
     let mut addresses = HashSet::new();
     for contact in contacts {
         validate_required_text("contact id", &contact.id, 128)?;
-        if !contact_ids.insert(contact.id.clone())
+        if !contact_ids.insert(contact.id.as_str())
             || contact.addresses.is_empty()
             || contact.addresses.len() > 100
         {
@@ -1177,17 +1177,17 @@ fn validate_contacts(contacts: &[TransferContact]) -> Result<HashSet<String>, St
 
 /// Muted senders record their ids in `rule_ids`, which blocked senders
 /// then share, so one id cannot name both a mute and a block.
-fn validate_sender_rules(
-    rules: &[TransferSenderRule],
+fn validate_sender_rules<'a>(
+    rules: &'a [TransferSenderRule],
     account_emails: &HashSet<String>,
-    rule_ids: &mut HashSet<String>,
+    rule_ids: &mut HashSet<&'a str>,
 ) -> Result<(), String> {
     if rules.len() > crate::db::sender_rules::MAX_SENDER_RULES {
         return Err("The transfer contains too many muted senders".to_string());
     }
     for rule in rules {
         validate_required_text("muted sender id", &rule.id, 128)?;
-        if !rule_ids.insert(rule.id.clone()) {
+        if !rule_ids.insert(rule.id.as_str()) {
             return Err("The transfer contains a duplicate muted sender".to_string());
         }
         if !account_emails.contains(&rule.account_id.to_ascii_lowercase()) {
@@ -1204,16 +1204,16 @@ fn validate_sender_rules(
     Ok(())
 }
 
-fn validate_blocked_senders(
-    blocks: &[TransferBlockedSender],
+fn validate_blocked_senders<'a>(
+    blocks: &'a [TransferBlockedSender],
     account_emails: &HashSet<String>,
-    rule_ids: &mut HashSet<String>,
+    rule_ids: &mut HashSet<&'a str>,
 ) -> Result<(), String> {
     let mut blocks_per_account: HashMap<String, usize> = HashMap::new();
     let mut blocked_addresses = HashSet::new();
     for block in blocks {
         validate_required_text("blocked sender id", &block.id, 128)?;
-        if !rule_ids.insert(block.id.clone()) {
+        if !rule_ids.insert(block.id.as_str()) {
             return Err("The transfer contains a duplicate blocked sender".to_string());
         }
         let account = block.account_id.to_ascii_lowercase();
@@ -1279,7 +1279,7 @@ fn validate_calendar_accounts(calendar_accounts: &[TransferCalendarAccount]) -> 
 /// comes from [`validate_contacts`].
 fn validate_contact_groups(
     groups: &[TransferContactGroup],
-    contact_ids: &HashSet<String>,
+    contact_ids: &HashSet<&str>,
 ) -> Result<(), String> {
     if groups.len() > crate::db::contact_groups::MAX_CONTACT_GROUPS {
         return Err("The transfer contains too many contact groups".into());
@@ -1303,7 +1303,7 @@ fn validate_contact_groups(
             || group
                 .member_ids
                 .iter()
-                .any(|id| !contact_ids.contains(id) || !members.insert(id))
+                .any(|id| !contact_ids.contains(id.as_str()) || !members.insert(id))
         {
             return Err("The transfer contains a contact group with invalid members".into());
         }

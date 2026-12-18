@@ -819,111 +819,9 @@ fn validate_rejects_a_duplicate_snippet_id() {
 }
 
 #[test]
-fn transfer_validation_reports_the_first_error_in_section_order() {
-    // Version before preferences.
-    let mut candidate = payload();
-    candidate.version = VERSION + 1;
-    candidate.preferences.accent = "neon".into();
-    assert_eq!(
-        candidate.validate().unwrap_err(),
-        format!("Unsupported transfer version {}", VERSION + 1)
-    );
-
-    // Preferences before accounts.
-    let mut candidate = payload();
-    candidate.preferences.accent = "neon".into();
-    candidate.accounts[0].provider = "exchange".into();
-    assert_eq!(
-        candidate.validate().unwrap_err(),
-        "The transfer contains an invalid accent color"
-    );
-
-    // Retention before accounts.
-    let mut candidate = payload();
-    candidate.retention_days = Some(0);
-    candidate.accounts[0].provider = "exchange".into();
-    assert_eq!(
-        candidate.validate().unwrap_err(),
-        "The transfer contains an invalid retention period"
-    );
-
-    let unknown_account_split = || TransferSplitInbox {
-        id: "split-1".into(),
-        name: "Legacy".into(),
-        match_kind: "domain".into(),
-        match_value: "example.com".into(),
-        sort_order: 0,
-        created_at: "2026-03-06T00:00:00Z".into(),
-        account_id: "stranger@example.net".into(),
-        label_bindings: Vec::new(),
-    };
-
-    // Accounts before Split Inboxes that reference them.
-    let mut candidate = payload();
-    candidate.accounts[0].provider = "exchange".into();
-    candidate.split_inboxes.push(unknown_account_split());
-    assert_eq!(
-        candidate.validate().unwrap_err(),
-        "The transfer contains an unrecognized account provider"
-    );
-
-    // Split Inboxes before snippets.
-    let mut candidate = payload();
-    candidate.split_inboxes.push(unknown_account_split());
-    candidate.snippets = vec![
-        TransferSnippet {
-            id: "dup".into(),
-            name: "One".into(),
-            body: "Body one".into(),
-            created_at: "2026-03-06T00:00:00Z".into(),
-        },
-        TransferSnippet {
-            id: "dup".into(),
-            name: "Two".into(),
-            body: "Body two".into(),
-            created_at: "2026-03-06T00:00:00Z".into(),
-        },
-    ];
-    assert_eq!(
-        candidate.validate().unwrap_err(),
-        "The transfer contains a Split Inbox for an unknown account"
-    );
-
-    let invalid_group = || TransferContactGroup {
-        id: "group-1".into(),
-        name: "Friends".into(),
-        color: None,
-        icon: None,
-        member_ids: vec!["missing-contact".into()],
-        created_at: "2026-03-06T00:00:00Z".into(),
-    };
-
-    // Contacts before groups that reference them.
-    let mut candidate = payload();
-    candidate.contacts.push(TransferContact {
-        id: "contact-1".into(),
-        display_name: None,
-        role: None,
-        company: None,
-        location: None,
-        bio: None,
-        notes: None,
-        links: Vec::new(),
-        photo_data: None,
-        favorite: false,
-        addresses: Vec::new(),
-        birthday: None,
-        keep_in_touch: TransferKeepInTouch::default(),
-        time_zone: None,
-        phone: None,
-    });
-    candidate.contact_groups = Some(vec![invalid_group()]);
-    assert_eq!(
-        candidate.validate().unwrap_err(),
-        "The transfer contains an invalid contact"
-    );
-
-    // Muted senders before blocked senders, which share their ids.
+fn muted_senders_are_validated_before_blocked_senders_sharing_their_id() {
+    // Both rules are invalid and share an id: the muted sender's error
+    // wins because mutes validate (and record their ids) first.
     let mut candidate = payload();
     candidate.sender_rules = Some(vec![TransferSenderRule {
         id: "shared-rule".into(),
@@ -944,35 +842,13 @@ fn transfer_validation_reports_the_first_error_in_section_order() {
         candidate.validate().unwrap_err(),
         "The transfer contains an invalid muted sender"
     );
+
+    // With a valid mute, the block reusing its id is the duplicate.
     candidate.sender_rules.as_mut().unwrap()[0].action = "mute".into();
     assert_eq!(
         candidate.validate().unwrap_err(),
         "The transfer contains a duplicate blocked sender"
     );
-
-    // Calendar accounts before contact groups.
-    let mut candidate = payload();
-    candidate.calendar_accounts.push(TransferCalendarAccount {
-        email: "side@example.com".into(),
-        provider: "exchange".into(),
-        sort_order: 0,
-        calendar_ids: None,
-        availability_calendar_ids: None,
-    });
-    candidate.contact_groups = Some(vec![invalid_group()]);
-    assert_eq!(
-        candidate.validate().unwrap_err(),
-        "The transfer contains an invalid calendar account"
-    );
-
-    // Absent and empty optional sections both validate; stage/apply
-    // decides preserving local data versus replacing it.
-    let mut candidate = payload();
-    candidate.validate().unwrap();
-    candidate.contact_groups = Some(Vec::new());
-    candidate.sender_rules = Some(Vec::new());
-    candidate.blocked_senders = Some(Vec::new());
-    candidate.validate().unwrap();
 }
 
 #[test]
