@@ -21,6 +21,15 @@ function renderEditor(draft: Partial<Draft> = {}) {
   return { ref, body: screen.getByRole("textbox", { name: "Message Body" }) };
 }
 
+describe("ComposeBodyEditor spell check", () => {
+  afterEach(cleanup);
+
+  it.each(["new", "reply"] as const)("enables spell check for a %s message body", (mode) => {
+    const { body } = renderEditor({ mode });
+    expect(body).toHaveAttribute("spellcheck", "true");
+  });
+});
+
 describe("ComposeBodyEditor caret", () => {
   afterEach(() => {
     cleanup();

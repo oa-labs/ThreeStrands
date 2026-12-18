@@ -490,6 +490,7 @@ export const ComposeBodyEditor = forwardRef<ComposeBodyEditorHandle, ComposeBody
       aria-label="Message Body"
       aria-multiline="true"
       aria-disabled={busy}
+      spellCheck
       data-placeholder="Write your message…"
       dangerouslySetInnerHTML={{ __html: initialBody.authoredHtml }}
       {...editingProps}
