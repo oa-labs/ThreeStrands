@@ -4,6 +4,42 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.217.0 — 2026-12-18
+
+### New
+- Added isolated application profiles under **Settings → App Profiles**, giving each profile its own mail, calendar, settings, AI configuration, local database, and keychain storage while sharing downloaded transcription models. You can create profiles in the default location or a chosen folder, rename them, choose a default startup profile, switch profiles or open multiple profiles side by side, and launch a specific profile from the command line with `--profile` or `--profile-dir`. Run `threestrands --help` to see every command-line option.
+- Each profile in **Settings → App Profiles** now shows whether it is open, when it was last used, and its mail and calendar accounts, so profiles are easy to tell apart. Run `threestrands profiles` (add `--json` for scripts) to list them from the command line.
+- Jump **Calendar** to any date: click the month title or press <kbd>Shift</kbd>+<kbd>T</kbd>, then type a date such as "Feb 12" or pick a day. Days that already have events show a dot.
+  A date typed without a year means the next one ahead, unless it was in the last two months.
+- When ThreeStrands closes unexpectedly during a meeting recording, recording that meeting again offers
+  **Continue Recording**, so the meeting stays in one recording and one transcript.
+- Choose **Has attachments** in Mail’s **Filters** menu to find conversations with files, with or without search text.
+
+### Improved
+- The **Planning Inbox** filters now list **Emails** before **From Meetings**, in the same order as
+  the **Done Today** filters.
+- Calendar's **Event Details** sidebar has an aligned heading icon and identifies the organizer in the attendee list. The list and response totals include you and your RSVP when you're an attendee.
+- **Calendars** in Calendar now only shows and hides calendars; jumping to a date moved to the month title.
+- Spell check is enabled in the message body when writing a new email or reply.
+- The conversation side panel now spaces its sections evenly: each one ends the same distance above its divider, collapsed sections are shorter, and the Suggestions text, counts, dates, and icon buttons line up on shared edges.
+- The menu bar's **Transcribe Now** and **Review** items show each recording's length, so two
+  recordings of the same meeting are easy to tell apart.
+- Repeated email signatures can now collapse with the quoted thread even when the signature includes blank spacing or a formatted layout.
+- **Review Follow-through** shows the summary beside the decisions and actions in a wider window when a meeting was recorded or already has notes, so a long summary no longer pushes them out of view. **Save To** and **Attach Transcript** now sit in the save bar.
+  Clicking an item's **Source** there shows its transcript lines beside the summary, where they stay in view as you scroll.
+- **Review Follow-through** is less cluttered: it no longer shows the raw text it adds to your note, decisions and actions read as plain text until you click one to edit it, and an item's remove button appears when you point at the item. Where the follow-through goes is now stated under **Save To**, which sits level with **Cancel** and **Save Follow-through**.
+- The **Review Follow-through** summary now shows formatted, with topics as headings and points as a list, the way it will look in your note. Choose **Edit** to change the text, then **Done**.
+- Mail applies filters across the full result set before showing each page. Empty searches show **Clear Filters** when filters are active, and **Load More Results** appears only when more conversations match.
+- Manage saved searches in **Settings → Split Inboxes**. **Save Search** remains beside the search field.
+- Checking meeting readiness in Today uses fewer local queries and lets mail and calendar updates continue while it runs.
+- When **Show More** runs out of open times in a Find Times card, it now offers the next range of days, such as **Show Jan 15 – 28**, and the card says how many times are shown and through which day.
+- Open times in a Find Times card list the date and the time in separate columns, so they line up down the card.
+- Offered times with little break beside another meeting are now marked **Tight**. In **Flexible Windows**, a window is marked only when the meeting can't fit in it with a break, rather than every window that starts or ends at a meeting.
+
+### Fixed
+- Empty named profiles no longer try to check Gmail drafts when Gmail OAuth is configured through the environment.
+- When a message's unsubscribe header only offers a one-click POST endpoint, **Unsubscribe** now opens the unsubscribe link in the message body instead of trying that endpoint as a web page.
+
 ## 0.216.0 — 2026-12-16
 
 ### New
