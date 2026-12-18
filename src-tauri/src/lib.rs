@@ -390,12 +390,22 @@ mod account_startup_tests {
     };
 
     #[test]
-    fn a_fresh_install_starts_with_the_gmail_placeholder() {
+    fn the_builtin_default_profile_starts_with_the_legacy_gmail_placeholder() {
         let database = Database::open_memory();
-        let credentials = startup_account_credentials(&database, &AuthConfig::google_for_test());
+        let credentials =
+            startup_account_credentials(&database, &AuthConfig::google_for_test(), true);
         assert_eq!(credentials.len(), 1);
         assert_eq!(credentials[0].0, auth::LEGACY_KEY);
         assert_eq!(credentials[0].1.mail_provider(), MailProviderKind::Gmail);
+    }
+
+    #[test]
+    fn a_new_named_profile_starts_no_mail_accounts_even_with_gmail_oauth_configured() {
+        let database = Database::open_memory();
+        assert!(
+            startup_account_credentials(&database, &AuthConfig::google_for_test(), false)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -407,7 +417,8 @@ mod account_startup_tests {
         database
             .adopt_mail_account("home@example.com", MailProviderKind::Gmail)
             .unwrap();
-        let credentials = startup_account_credentials(&database, &AuthConfig::google_for_test());
+        let credentials =
+            startup_account_credentials(&database, &AuthConfig::google_for_test(), false);
         let started = credentials
             .iter()
             .map(|(key, auth)| (key.as_str(), auth.key(), auth.mail_provider()))
@@ -432,11 +443,11 @@ mod account_startup_tests {
     #[test]
     fn nothing_starts_without_a_configured_oauth_app() {
         let database = Database::open_memory();
-        assert!(startup_account_credentials(&database, &AuthConfig::default()).is_empty());
+        assert!(startup_account_credentials(&database, &AuthConfig::default(), true).is_empty());
         database
             .adopt_mail_account("work@example.com", MailProviderKind::Gmail)
             .unwrap();
-        assert!(startup_account_credentials(&database, &AuthConfig::default()).is_empty());
+        assert!(startup_account_credentials(&database, &AuthConfig::default(), true).is_empty());
     }
 
     // Phase 2 Slice 5a INTENTIONALLY changes the previous contract that IMAP
@@ -454,7 +465,7 @@ mod account_startup_tests {
             .unwrap();
 
         for config in [AuthConfig::default(), AuthConfig::google_for_test()] {
-            let credentials = startup_account_credentials(&database, &config);
+            let credentials = startup_account_credentials(&database, &config, false);
             let keys = credentials
                 .iter()
                 .map(|(key, _)| key.as_str())
@@ -482,7 +493,8 @@ mod account_startup_tests {
             .disconnect_account_locally("personal@example.com")
             .unwrap();
 
-        let credentials = startup_account_credentials(&database, &AuthConfig::google_for_test());
+        let credentials =
+            startup_account_credentials(&database, &AuthConfig::google_for_test(), false);
         let keys = credentials
             .iter()
             .map(|(key, _)| key.as_str())
@@ -510,7 +522,8 @@ mod account_startup_tests {
             .unwrap();
 
         assert_eq!(database.primary_account_id(), "imap@example.com");
-        let credentials = startup_account_credentials(&database, &AuthConfig::google_for_test());
+        let credentials =
+            startup_account_credentials(&database, &AuthConfig::google_for_test(), false);
         let mut started: Vec<(&str, MailProviderKind)> = credentials
             .iter()
             .map(|(key, auth)| (key.as_str(), auth.mail_provider()))
@@ -545,7 +558,8 @@ mod account_startup_tests {
                 Ok(())
             })
             .unwrap();
-        let credentials = startup_account_credentials(&database, &AuthConfig::google_for_test());
+        let credentials =
+            startup_account_credentials(&database, &AuthConfig::google_for_test(), false);
         let keys = credentials
             .iter()
             .map(|(key, _)| key.as_str())
@@ -1311,7 +1325,12 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let file_previews = file_preview::PreviewRoot::new(root.join("previews"))?;
     // Built before `manage` so the registry is never observed empty by a
     // command racing startup.
-    let registry = startup_account_registry(&database, &auth_config, app.handle());
+    let registry = startup_account_registry(
+        &database,
+        &auth_config,
+        active_profile.is_default_storage,
+        app.handle(),
+    );
     let accounts: AccountRegistry = Arc::new(tokio::sync::Mutex::new(registry));
     let correspondence = correspondence::Correspondence {
         sending_identity: Arc::new(scheduled_send::keychain_identity),
@@ -1746,20 +1765,18 @@ fn run_storage_maintenance(database: &Database) -> Vec<&'static str> {
     failed
 }
 
-/// Brings up every account in the catalog, each with its own credentials and
-/// polling loop. Before the very first connect the catalog is empty and the
-/// placeholder key stands in for the account about to be added, so
-/// `connect_google` has something to authorize; it rekeys onto the real
-/// address once the identity is known.
+/// Brings up the profile's catalogued accounts and the built-in default
+/// profile's legacy Gmail placeholder when its catalog is empty.
 fn startup_account_registry(
     database: &Arc<Database>,
     auth_config: &AuthConfig,
+    allow_legacy_gmail: bool,
     handle: &tauri::AppHandle,
 ) -> HashMap<String, ConnectedAccount> {
     let mut registry = HashMap::new();
     let primary = database.primary_account_id();
     let schedule = stagger_startup(
-        startup_account_credentials(database, auth_config),
+        startup_account_credentials(database, auth_config, allow_legacy_gmail),
         &primary,
         STARTUP_ACCOUNT_STAGGER,
     );
@@ -1846,16 +1863,16 @@ mod startup_stagger_tests {
 }
 
 /// The credential each catalogued account starts with, keyed by account
-/// id — or, before the first connect, the Gmail placeholder. Providers that
-/// are not implemented or configured stay in the catalog without entering
-/// the runtime registry, so they cannot block other accounts.
+/// id. The built-in default can also discover a pre-catalog Gmail login
+/// under the legacy key. Only configured providers enter the runtime registry.
 fn startup_account_credentials(
     database: &Database,
     auth_config: &AuthConfig,
+    allow_legacy_gmail: bool,
 ) -> Vec<(String, AccountAuth)> {
     let catalog =
         log_failure("listing accounts at startup", database.list_accounts()).unwrap_or_default();
-    if catalog.is_empty() {
+    if catalog.is_empty() && allow_legacy_gmail {
         return auth_config
             .mail_account(MailProviderKind::Gmail, auth::LEGACY_KEY)
             .map(|auth| vec![(auth::LEGACY_KEY.to_string(), auth)])
