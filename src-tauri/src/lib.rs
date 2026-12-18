@@ -3,6 +3,8 @@
 mod agents;
 mod ai;
 #[cfg(desktop)]
+mod app_startup;
+#[cfg(desktop)]
 mod app_update;
 mod attachment_reader;
 mod attachment_security;
@@ -59,6 +61,7 @@ mod profiles_cli;
 mod proposed_times;
 mod scheduled_send;
 mod signatures;
+mod storage_maintenance;
 mod system_contacts;
 mod transport_limits;
 mod transport_validation;
@@ -769,40 +772,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let (opened_database, recovery) = db::open_with_recovery(&data_dir.join("threestrands.sqlite"));
     let database = Arc::new(opened_database);
-    let usage_database = database.clone();
-    ai::set_usage_recorder(Arc::new(move |event| {
-        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
-        if let Err(error) = usage_database.record_ai_usage(
-            &day,
-            event.provider.id(),
-            &event.model,
-            event.input_tokens,
-            event.output_tokens,
-            event.cost_usd,
-        ) {
-            log::warn!(target: "ai_provider", "could not record AI usage: {error}");
-        }
-        let to_i64 = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
-        let purpose = event
-            .purpose
-            .clone()
-            .unwrap_or_else(|| ai::RequestPurpose::new("other"));
-        let entry = models::AiActivity {
-            at: chrono::Utc::now().to_rfc3339(),
-            feature: purpose.feature.to_string(),
-            provider: event.provider.id().to_string(),
-            model: event.model.clone(),
-            subject: purpose.subject,
-            message_count: purpose
-                .message_count
-                .map(|count| i64::try_from(count).unwrap_or(i64::MAX)),
-            input_tokens: to_i64(event.input_tokens),
-            output_tokens: to_i64(event.output_tokens),
-        };
-        if let Err(error) = usage_database.record_ai_activity(&entry) {
-            log::warn!(target: "ai_provider", "could not record AI activity: {error}");
-        }
-    }));
+    app_startup::register_ai_usage_recorder(database.clone());
     let recovery = match recovery {
         db::RecoveryOutcome::Clean => None,
         other => Some(other),
@@ -826,7 +796,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     spawn_badge_loop(database.clone(), app.handle().clone());
     system_contacts::spawn(database.clone(), app.handle().clone());
     spawn_snooze_loop(database.clone(), app.handle().clone());
-    spawn_storage_maintenance(
+    storage_maintenance::spawn(
         database.clone(),
         app.state::<sync::SyncActivity>().inner().clone(),
     );
@@ -920,45 +890,15 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(recording::policy::TRAY_CALENDAR_REFRESH_INTERVAL).await;
         }
     });
-    // MCP host: the listener runs only while Connected Assistants is on.
-    // A start failure logs without blocking startup; the settings toggle
-    // starts and stops the slot later, dropping live sessions on stop.
-    #[cfg(desktop)]
-    {
-        let mcp_settings = match database.mcp_settings() {
-            Ok(settings) => settings,
-            Err(error) => {
-                log::warn!(target: "mcp", "could not read mcp settings: {error}");
-                crate::db::mcp::McpSettings::default()
-            }
-        };
-        let slot = std::sync::Arc::new(crate::mcp::host::McpHostSlot::new(
-            data_dir.clone(),
-            mcp_settings.clone(),
-        ));
-        if mcp_settings.enabled {
-            let base = crate::mcp::host::BaseContext {
-                database: database.clone(),
-                correspondence: correspondence.clone(),
-                auth_config: auth_config.clone(),
-                recording: Some(recording.clone()),
-                app_handle: Some(app.handle().clone()),
-                replicated_sync: Some(replicated_sync.clone()),
-                settings: std::sync::Arc::new(std::sync::RwLock::new(mcp_settings.clone())),
-                // The slot adopts its shared registry over this placeholder.
-                approvals: std::sync::Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
-            };
-            // `setup_app` is synchronous; the start itself is quick
-            // (one bind), so hand it to the runtime and keep setup moving.
-            let slot_for_start = slot.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(error) = slot_for_start.set_enabled(true, base).await {
-                    log::warn!(target: "mcp", "could not start MCP listener: {error}");
-                }
-            });
-        }
-        app.manage(slot);
-    }
+    app_startup::setup_mcp_host(
+        app,
+        &data_dir,
+        &database,
+        &auth_config,
+        &correspondence,
+        &recording,
+        &replicated_sync,
+    );
     let storage_snapshot =
         log_failure("loading client storage", database.load_client_storage()).unwrap_or_default();
     let storage_bootstrap = commands::client_storage::bootstrap_script(
@@ -1133,148 +1073,6 @@ fn spawn_snooze_loop(database: Arc<Database>, handle: tauri::AppHandle) {
             tokio::time::sleep(sync::MIN_POLL_INTERVAL).await;
         }
     });
-}
-
-const FIRST_STORAGE_MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(3 * 60);
-const STORAGE_MAINTENANCE_INTERVAL: std::time::Duration =
-    std::time::Duration::from_secs(6 * 60 * 60);
-/// Pause between storage backfill batches so they don't starve the database
-/// mutex that normal sync and read operations also need.
-const BACKFILL_BATCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
-/// How long after launch the storage conversions wait before their first
-/// batch: longer than the account startup stagger of a typical account list.
-const STORAGE_BACKFILL_START_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// One-time, potentially slow (full file rewrite) conversion to incremental
-/// auto-vacuum, then a recurring prune of mail past the user's retention
-/// window with cheap incremental reclamation after. All off the blocking
-/// pool so a large existing mailbox doesn't stall startup or the UI thread.
-fn spawn_storage_maintenance(database: Arc<Database>, activity: sync::SyncActivity) {
-    tauri::async_runtime::spawn(async move {
-        // The inbox loads and every account runs its first sync in the launch
-        // window; one-time conversions are never urgent, so they wait it out
-        // and then pause for anything the user is doing.
-        tokio::time::sleep(STORAGE_BACKFILL_START_DELAY).await;
-        let upgrade_db = database.clone();
-        let needs_upgrade = tokio::task::spawn_blocking(move || upgrade_db.needs_vacuum_upgrade())
-            .await
-            .ok()
-            .and_then(|result| log_failure("checking auto-vacuum mode", result))
-            .unwrap_or(false);
-        if needs_upgrade {
-            let upgrade_db = database.clone();
-            if let Ok(result) =
-                tokio::task::spawn_blocking(move || upgrade_db.vacuum_to_incremental()).await
-            {
-                log_failure("converting to incremental auto-vacuum", result);
-            }
-        }
-        loop {
-            activity.wait_for_user_idle().await;
-            let backfill_db = database.clone();
-            let indexed =
-                tokio::task::spawn_blocking(move || backfill_db.backfill_co_recipients(200))
-                    .await
-                    .ok()
-                    .and_then(|result| log_failure("indexing co-recipients", result))
-                    .unwrap_or(0);
-            if indexed == 0 {
-                break;
-            }
-            tokio::time::sleep(BACKFILL_BATCH_PAUSE).await;
-        }
-        // One-time backfill: compress any message bodies left over from
-        // before body compression shipped, a batch at a time with a short
-        // pause between batches so this doesn't starve the database mutex
-        // normal sync/read operations also need. Becomes a no-op once
-        // everything has been converted.
-        loop {
-            activity.wait_for_user_idle().await;
-            let backfill_db = database.clone();
-            let converted =
-                tokio::task::spawn_blocking(move || backfill_db.compress_next_body_batch(500))
-                    .await
-                    .ok()
-                    .and_then(|result| log_failure("compressing message bodies", result))
-                    .unwrap_or(0);
-            if converted == 0 {
-                break;
-            }
-            tokio::time::sleep(BACKFILL_BATCH_PAUSE).await;
-        }
-        // Same for raw provider payloads cached before they were compressed.
-        loop {
-            activity.wait_for_user_idle().await;
-            let backfill_db = database.clone();
-            let converted =
-                tokio::task::spawn_blocking(move || backfill_db.compress_next_metadata_batch(100))
-                    .await
-                    .ok()
-                    .and_then(|result| log_failure("compressing message metadata", result))
-                    .unwrap_or(0);
-            if converted == 0 {
-                break;
-            }
-            tokio::time::sleep(BACKFILL_BATCH_PAUSE).await;
-        }
-        // Same for queued search rows and inbox previews, repairing extracted
-        // HTML text and removing quoted history the thread already contains.
-        loop {
-            activity.wait_for_user_idle().await;
-            let backfill_db = database.clone();
-            let reindexed =
-                tokio::task::spawn_blocking(move || backfill_db.reindex_next_search_batch(200))
-                    .await
-                    .ok()
-                    .and_then(|result| log_failure("reindexing search rows", result))
-                    .unwrap_or(0);
-            if reindexed == 0 {
-                break;
-            }
-            tokio::time::sleep(BACKFILL_BATCH_PAUSE).await;
-        }
-        // Stay clear of the launch window, when the inbox loads and every
-        // account runs its first sync; maintenance is never urgent.
-        tokio::time::sleep(FIRST_STORAGE_MAINTENANCE_DELAY).await;
-        loop {
-            let prune_db = database.clone();
-            let _ = tokio::task::spawn_blocking(move || run_storage_maintenance(&prune_db)).await;
-            tokio::time::sleep(STORAGE_MAINTENANCE_INTERVAL).await;
-        }
-    });
-}
-
-/// One pass of the periodic maintenance loop. Every step runs even if an
-/// earlier one fails; each failure is logged and its step name returned.
-fn run_storage_maintenance(database: &Database) -> Vec<&'static str> {
-    let mut failed = Vec::new();
-    let mut step = |name: &'static str, result: db::DbResult<()>| {
-        if log_failure(name, result).is_none() {
-            failed.push(name);
-        }
-    };
-    step(
-        "pruning expired threads",
-        database.prune_expired_threads().map(|_| ()),
-    );
-    step(
-        "pruning orphaned message metadata",
-        database.prune_orphaned_message_metadata().map(|_| ()),
-    );
-    step(
-        "pruning idle blocked senders",
-        database.prune_idle_blocked_senders().map(|_| ()),
-    );
-    step("reclaiming free pages", database.reclaim_space());
-    // Bound WAL growth, then snapshot: checkpointing first means the backup
-    // reflects the latest writes without carrying an ever-growing WAL of its
-    // own.
-    step("checkpointing the WAL", database.checkpoint_wal());
-    step(
-        "creating the periodic backup",
-        database.create_periodic_backup(),
-    );
-    failed
 }
 
 /// Brings up the profile's catalogued accounts and the built-in default

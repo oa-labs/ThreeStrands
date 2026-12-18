@@ -1,5 +1,5 @@
-use super::{force_full_resync, log_failure, run_storage_maintenance};
-use crate::db::Database;
+use super::{force_full_resync, log_failure};
+use crate::{db::Database, storage_maintenance::run_storage_maintenance};
 
 #[test]
 fn log_failure_passes_through_success_and_absorbs_errors() {
