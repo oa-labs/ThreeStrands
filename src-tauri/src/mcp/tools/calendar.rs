@@ -24,6 +24,7 @@ use crate::mcp::schema::{
     UpdateEventOut,
 };
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
+use serde::{Deserialize, Serialize};
 
 /// Status vocabulary shared by `create_event` and `update_event`.
 const STATUS_CREATED: &str = "created";
@@ -282,13 +283,17 @@ pub(crate) enum CalendarIntent {
 /// was opened. The resolve path re-fetches and compares, so an event
 /// changed underneath the sheet voids the approval instead of being
 /// updated blindly, the way sends re-check the draft revision.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CalendarSnapshot {
     pub title: String,
     pub start: String,
     pub end: String,
+    #[serde(default)]
     pub all_day: bool,
+    #[serde(default)]
     pub location: String,
+    #[serde(default)]
     pub description: String,
     pub attendees: Vec<String>,
 }
@@ -329,56 +334,217 @@ fn emails_guests(current: &[String], requested: &[String]) -> bool {
     !requested.is_empty() || !current.is_empty()
 }
 
-/// The approval sheet's metadata: the requested invitation, without
-/// bytes. The snapshot travels with an update so the resolve path can
-/// re-check the event before writing. Description text is trimmed to
-/// the reading cap for display; the snapshot keeps the exact value.
-fn create_metadata(request: &crate::models::CreateCalendarEventRequest) -> serde_json::Value {
+/// The wire shape of one invitation approval's metadata, as stored
+/// on the approval and read back by the decision path. `tool` names
+/// the write; the snapshot travels only with an update so the resolve
+/// path can re-check the event before writing.
+///
+/// `descriptionText` is a bounded display preview (trimmed to the
+/// reading cap), while the apply path reads the optional legacy
+/// `description`. Generated metadata omits `description`, so an
+/// approved invitation currently writes an empty description; that
+/// preexisting quirk is preserved here rather than fixed by adding
+/// the full text to the sheet's metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateInvitationMetadata {
+    tool: String,
+    account_id: String,
+    calendar_id: String,
+    title: String,
+    start: String,
+    end: String,
+    #[serde(default)]
+    all_day: bool,
+    #[serde(default)]
+    location: String,
+    #[serde(default)]
+    description_text: String,
+    #[serde(default)]
+    description_truncated: bool,
+    attendees: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+/// The update variant of [`CreateInvitationMetadata`]: the same
+/// fields plus the event and its snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateInvitationMetadata {
+    tool: String,
+    account_id: String,
+    calendar_id: String,
+    event_id: String,
+    title: String,
+    start: String,
+    end: String,
+    #[serde(default)]
+    all_day: bool,
+    #[serde(default)]
+    location: String,
+    #[serde(default)]
+    description_text: String,
+    #[serde(default)]
+    description_truncated: bool,
+    attendees: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot: Option<CalendarSnapshot>,
+}
+
+/// One invitation's typed metadata: built by a tool, stored as JSON
+/// on the approval, and rebuilt by the decision path. Deserialization
+/// is strict — a wrong-typed value, a mixed attendee array, or an
+/// unknown key fails closed instead of being dropped or defaulted.
+#[derive(Debug, Clone)]
+enum CalendarInvitationMetadata {
+    Create(CreateInvitationMetadata),
+    Update(UpdateInvitationMetadata),
+}
+
+impl CalendarInvitationMetadata {
+    fn title(&self) -> &str {
+        match self {
+            Self::Create(metadata) => &metadata.title,
+            Self::Update(metadata) => &metadata.title,
+        }
+    }
+
+    fn attendees(&self) -> &[String] {
+        match self {
+            Self::Create(metadata) => &metadata.attendees,
+            Self::Update(metadata) => &metadata.attendees,
+        }
+    }
+
+    fn account_id(&self) -> &str {
+        match self {
+            Self::Create(metadata) => &metadata.account_id,
+            Self::Update(metadata) => &metadata.account_id,
+        }
+    }
+
+    fn calendar_id(&self) -> &str {
+        match self {
+            Self::Create(metadata) => &metadata.calendar_id,
+            Self::Update(metadata) => &metadata.calendar_id,
+        }
+    }
+
+    fn to_value(&self) -> serde_json::Value {
+        // These owned string/bool/list fields always serialize; the
+        // fallback keeps a hypothetical failure fail-closed, since
+        // downstream parsing of `Null` yields no intent.
+        match self {
+            Self::Create(metadata) => {
+                serde_json::to_value(metadata).unwrap_or(serde_json::Value::Null)
+            }
+            Self::Update(metadata) => {
+                serde_json::to_value(metadata).unwrap_or(serde_json::Value::Null)
+            }
+        }
+    }
+
+    fn from_value(metadata: &serde_json::Value) -> Option<Self> {
+        match metadata.get("tool")?.as_str()? {
+            TOOL_CREATE => serde_json::from_value(metadata.clone())
+                .ok()
+                .map(Self::Create),
+            TOOL_UPDATE => serde_json::from_value(metadata.clone())
+                .ok()
+                .map(Self::Update),
+            _ => None,
+        }
+    }
+
+    fn into_intent(self) -> Option<CalendarIntent> {
+        fn non_blank(value: String) -> Option<String> {
+            (!value.trim().is_empty()).then_some(value)
+        }
+        match self {
+            Self::Create(metadata) => Some(CalendarIntent::Create(
+                crate::models::CreateCalendarEventRequest {
+                    account_id: non_blank(metadata.account_id)?,
+                    calendar_id: non_blank(metadata.calendar_id)?,
+                    title: metadata.title,
+                    start: metadata.start,
+                    end: metadata.end,
+                    all_day: metadata.all_day,
+                    location: metadata.location,
+                    description: metadata.description.unwrap_or_default(),
+                    attendees: metadata.attendees,
+                    source_message_id: None,
+                    source_task_id: None,
+                    source_plan_key: None,
+                },
+            )),
+            Self::Update(metadata) => Some(CalendarIntent::Update(
+                crate::models::UpdateCalendarEventRequest {
+                    account_id: non_blank(metadata.account_id)?,
+                    calendar_id: non_blank(metadata.calendar_id)?,
+                    event_id: metadata.event_id,
+                    title: metadata.title,
+                    start: metadata.start,
+                    end: metadata.end,
+                    all_day: metadata.all_day,
+                    location: metadata.location,
+                    description: metadata.description.unwrap_or_default(),
+                    attendees: metadata.attendees,
+                    scope: crate::models::EventChangeScope::Instance,
+                },
+            )),
+        }
+    }
+}
+
+/// Builds the create approval's metadata: the requested invitation,
+/// without bytes. Description text is trimmed to the reading cap for
+/// display; the full description is not carried (see the quirk on
+/// [`CreateInvitationMetadata`]).
+fn create_metadata(
+    request: &crate::models::CreateCalendarEventRequest,
+) -> CalendarInvitationMetadata {
     let (description_text, description_truncated) =
         policy::truncate_chars(&request.description, policy::MESSAGE_BODY_CHARS);
-    serde_json::json!({
-        "tool": TOOL_CREATE,
-        "accountId": request.account_id,
-        "calendarId": request.calendar_id,
-        "title": request.title,
-        "start": request.start,
-        "end": request.end,
-        "allDay": request.all_day,
-        "location": request.location,
-        "descriptionText": description_text,
-        "descriptionTruncated": description_truncated,
-        "attendees": request.attendees,
+    CalendarInvitationMetadata::Create(CreateInvitationMetadata {
+        tool: TOOL_CREATE.to_string(),
+        account_id: request.account_id.clone(),
+        calendar_id: request.calendar_id.clone(),
+        title: request.title.clone(),
+        start: request.start.clone(),
+        end: request.end.clone(),
+        all_day: request.all_day,
+        location: request.location.clone(),
+        description_text,
+        description_truncated,
+        attendees: request.attendees.clone(),
+        description: None,
     })
 }
 
 fn update_metadata(
     request: &crate::models::UpdateCalendarEventRequest,
     snapshot: &CalendarSnapshot,
-) -> serde_json::Value {
+) -> CalendarInvitationMetadata {
     let (description_text, description_truncated) =
         policy::truncate_chars(&request.description, policy::MESSAGE_BODY_CHARS);
-    serde_json::json!({
-        "tool": TOOL_UPDATE,
-        "accountId": request.account_id,
-        "calendarId": request.calendar_id,
-        "eventId": request.event_id,
-        "title": request.title,
-        "start": request.start,
-        "end": request.end,
-        "allDay": request.all_day,
-        "location": request.location,
-        "descriptionText": description_text,
-        "descriptionTruncated": description_truncated,
-        "attendees": request.attendees,
-        "snapshot": {
-            "title": snapshot.title,
-            "start": snapshot.start,
-            "end": snapshot.end,
-            "allDay": snapshot.all_day,
-            "location": snapshot.location,
-            "description": snapshot.description,
-            "attendees": snapshot.attendees,
-        },
+    CalendarInvitationMetadata::Update(UpdateInvitationMetadata {
+        tool: TOOL_UPDATE.to_string(),
+        account_id: request.account_id.clone(),
+        calendar_id: request.calendar_id.clone(),
+        event_id: request.event_id.clone(),
+        title: request.title.clone(),
+        start: request.start.clone(),
+        end: request.end.clone(),
+        all_day: request.all_day,
+        location: request.location.clone(),
+        description_text,
+        description_truncated,
+        attendees: request.attendees.clone(),
+        description: None,
+        snapshot: Some(snapshot.clone()),
     })
 }
 
@@ -386,106 +552,16 @@ fn update_metadata(
 /// metadata is malformed, which the caller treats as voided: it can
 /// never write.
 pub(crate) fn intent_from_metadata(metadata: &serde_json::Value) -> Option<CalendarIntent> {
-    fn strings(value: &serde_json::Value, key: &str) -> Option<Vec<String>> {
-        value.get(key)?.as_array().map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_string))
-                .collect()
-        })
-    }
-    fn text(metadata: &serde_json::Value, key: &str) -> Option<String> {
-        metadata
-            .get(key)
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
-    }
-    fn flag(metadata: &serde_json::Value, key: &str) -> bool {
-        metadata
-            .get(key)
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-    }
-
-    let account_id = text(metadata, "accountId").filter(|id| !id.trim().is_empty())?;
-    let calendar_id = text(metadata, "calendarId").filter(|id| !id.trim().is_empty())?;
-    match metadata.get("tool").and_then(|value| value.as_str()) {
-        Some(TOOL_CREATE) => Some(CalendarIntent::Create(
-            crate::models::CreateCalendarEventRequest {
-                account_id,
-                calendar_id,
-                title: text(metadata, "title")?,
-                start: text(metadata, "start")?,
-                end: text(metadata, "end")?,
-                all_day: flag(metadata, "allDay"),
-                location: text(metadata, "location").unwrap_or_default(),
-                description: text(metadata, "description").unwrap_or_default(),
-                attendees: strings(metadata, "attendees")?,
-                source_message_id: None,
-                source_task_id: None,
-                source_plan_key: None,
-            },
-        )),
-        Some(TOOL_UPDATE) => Some(CalendarIntent::Update(
-            crate::models::UpdateCalendarEventRequest {
-                account_id,
-                calendar_id,
-                event_id: text(metadata, "eventId")?,
-                title: text(metadata, "title")?,
-                start: text(metadata, "start")?,
-                end: text(metadata, "end")?,
-                all_day: flag(metadata, "allDay"),
-                location: text(metadata, "location").unwrap_or_default(),
-                description: text(metadata, "description").unwrap_or_default(),
-                attendees: strings(metadata, "attendees")?,
-                scope: crate::models::EventChangeScope::Instance,
-            },
-        )),
-        _ => None,
-    }
+    CalendarInvitationMetadata::from_value(metadata)?.into_intent()
 }
 
 /// The update's snapshot from the approval's metadata. `None` when it
 /// is missing or malformed, which the caller treats as voided.
 pub(crate) fn snapshot_from_metadata(metadata: &serde_json::Value) -> Option<CalendarSnapshot> {
-    let snapshot = metadata.get("snapshot")?;
-    let title = snapshot.get("title")?.as_str()?;
-    let start = snapshot.get("start")?.as_str()?;
-    let end = snapshot.get("end")?.as_str()?;
-    let attendees = snapshot.get("attendees")?.as_array().map(|items| {
-        items
-            .iter()
-            .filter_map(|item| item.as_str().map(str::to_string))
-            .collect::<Vec<String>>()
-    })?;
-    Some(CalendarSnapshot {
-        title: title.to_string(),
-        start: start.to_string(),
-        end: end.to_string(),
-        all_day: snapshot
-            .get("allDay")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false),
-        location: snapshot
-            .get("location")
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        description: snapshot
-            .get("description")
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        attendees,
-    })
-}
-
-fn title_for(metadata: &serde_json::Value) -> String {
-    metadata
-        .get("title")
-        .and_then(|value| value.as_str())
-        .unwrap_or("Untitled event")
-        .to_string()
+    match CalendarInvitationMetadata::from_value(metadata)? {
+        CalendarInvitationMetadata::Update(metadata) => metadata.snapshot,
+        CalendarInvitationMetadata::Create(_) => None,
+    }
 }
 
 /// The invitation approval the sheet shows. The description stays a
@@ -495,22 +571,13 @@ fn invitation_request(
     client_version: &str,
     session_id: &str,
     tool_name: Option<&str>,
-    metadata: serde_json::Value,
+    metadata: CalendarInvitationMetadata,
 ) -> Result<ApprovalRequest, String> {
-    let (tool, noun) = match metadata.get("tool").and_then(|value| value.as_str()) {
-        Some(TOOL_UPDATE) => (TOOL_UPDATE, "change an event"),
-        _ => (TOOL_CREATE, "create an event"),
+    let noun = match &metadata {
+        CalendarInvitationMetadata::Update(_) => "change an event",
+        CalendarInvitationMetadata::Create(_) => "create an event",
     };
-    let attendees = metadata
-        .get("attendees")
-        .and_then(|value| value.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let attendees = metadata.attendees();
     let shown: String = if attendees.is_empty() {
         "(no guests)".to_string()
     } else if attendees.len() <= 10 {
@@ -522,8 +589,7 @@ fn invitation_request(
             attendees.len() - 10
         )
     };
-    let _ = tool;
-    let title = format!("Send invitation: {}", title_for(&metadata));
+    let title = format!("Send invitation: {}", metadata.title());
     let description = format!("{noun} for guest(s) {shown}.");
     ApprovalRequest::new(
         ApprovalKind::CalendarInvitation,
@@ -533,7 +599,7 @@ fn invitation_request(
         tool_name,
         &title,
         &description,
-        metadata,
+        metadata.to_value(),
     )
 }
 
@@ -895,26 +961,10 @@ fn target_calendar(
 /// built the metadata; this only raises the request and reports what
 /// the decision path recorded, so the waiting call never writes.
 /// Returns the approval id plus the outcome to report.
-fn account_of(metadata: &serde_json::Value) -> String {
-    metadata
-        .get("accountId")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default()
-        .to_string()
-}
-
-fn calendar_of(metadata: &serde_json::Value) -> String {
-    metadata
-        .get("calendarId")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default()
-        .to_string()
-}
-
 async fn wait_for_invitation(
     context: &ToolContext,
     tool: &'static str,
-    metadata: serde_json::Value,
+    metadata: CalendarInvitationMetadata,
 ) -> Result<(String, InvitationOutcome), ToolReturn> {
     let client_name = context.client_name_snapshot();
     let client_version = context
@@ -922,7 +972,8 @@ async fn wait_for_invitation(
         .read()
         .map(|version| version.clone())
         .unwrap_or_else(|_| "unknown".to_string());
-    let metadata_for_record = metadata.clone();
+    let account_id = metadata.account_id().to_string();
+    let calendar_id = metadata.calendar_id().to_string();
     let request = match invitation_request(
         &client_name,
         &client_version,
@@ -950,8 +1001,8 @@ async fn wait_for_invitation(
                 &approval_id,
                 CalendarCompletion {
                     tool: tool.to_string(),
-                    account_id: account_of(&metadata_for_record),
-                    calendar_id: calendar_of(&metadata_for_record),
+                    account_id: account_id.clone(),
+                    calendar_id: calendar_id.clone(),
                     event: None,
                     status: STATUS_DECLINED.to_string(),
                 },
@@ -964,10 +1015,56 @@ async fn wait_for_invitation(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InvitationOutcome {
     Approved,
     Declined,
     Awaiting,
+}
+
+/// Reports a waited invitation outcome for `create_event` /
+/// `update_event`. The decision path wrote the event (or did not)
+/// before answering an approval; this reporting only reads what it
+/// recorded and never writes. `make_out` builds the tool's output
+/// from the status, approval id, and event to report.
+fn report_invitation_outcome<T: Serialize>(
+    context: &ToolContext,
+    approval_id: String,
+    outcome: InvitationOutcome,
+    success_status: &str,
+    voided_message: &str,
+    not_written_message: &str,
+    account: &str,
+    make_out: impl FnOnce(String, Option<String>, Option<CalendarEventView>) -> T,
+) -> ToolReturn {
+    match outcome {
+        InvitationOutcome::Declined => ok_with_outcome(
+            make_out(STATUS_DECLINED.to_string(), Some(approval_id), None),
+            McpActivityOutcome::Declined,
+        ),
+        InvitationOutcome::Awaiting => ok_with_outcome(
+            make_out(STATUS_AWAITING.to_string(), Some(approval_id), None),
+            McpActivityOutcome::TimedOut,
+        ),
+        InvitationOutcome::Approved => match context.approvals.calendar_completion(&approval_id) {
+            Some(completion) if completion.status == success_status => ok_with_outcome(
+                make_out(
+                    success_status.to_string(),
+                    Some(approval_id),
+                    completion.event,
+                ),
+                McpActivityOutcome::Approved,
+            ),
+            Some(completion) if completion.status == STATUS_VOIDED => fail(
+                voided_message,
+                McpActivityOutcome::Refused,
+                Some(account),
+                None,
+                None,
+            ),
+            _ => service_error(not_written_message.to_string(), Some(account)),
+        },
+    }
 }
 
 fn calendar_event_view(event: crate::models::ScheduleEvent) -> CalendarEventView {
@@ -1259,49 +1356,20 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         Ok(waited) => waited,
         Err(ret) => return ret,
     };
-    match outcome {
-        InvitationOutcome::Declined => ok_with_outcome(
-            CreateEventOut {
-                status: STATUS_DECLINED.to_string(),
-                approval_id: Some(approval_id),
-                event: None,
-            },
-            McpActivityOutcome::Declined,
-        ),
-        InvitationOutcome::Awaiting => ok_with_outcome(
-            CreateEventOut {
-                status: STATUS_AWAITING.to_string(),
-                approval_id: Some(approval_id),
-                event: None,
-            },
-            McpActivityOutcome::TimedOut,
-        ),
-        InvitationOutcome::Approved => {
-            // The decision path wrote the event (or did not) before
-            // answering; this call reports that record and never writes.
-            match context.approvals.calendar_completion(&approval_id) {
-                Some(completion) if completion.status == STATUS_CREATED => ok_with_outcome(
-                    CreateEventOut {
-                        status: STATUS_CREATED.to_string(),
-                        approval_id: Some(approval_id.clone()),
-                        event: completion.event,
-                    },
-                    McpActivityOutcome::Approved,
-                ),
-                Some(completion) if completion.status == STATUS_VOIDED => fail(
-                    "the event could not be created; check the details and try again",
-                    McpActivityOutcome::Refused,
-                    Some(&account),
-                    None,
-                    None,
-                ),
-                _ => service_error(
-                    "the invitation was approved but not created".to_string(),
-                    Some(&account),
-                ),
-            }
-        }
-    }
+    report_invitation_outcome(
+        context,
+        approval_id,
+        outcome,
+        STATUS_CREATED,
+        "the event could not be created; check the details and try again",
+        "the invitation was approved but not created",
+        &account,
+        |status, approval_id, event| CreateEventOut {
+            status,
+            approval_id,
+            event,
+        },
+    )
 }
 
 // ---- update_event ----------------------------------------------------------
@@ -1407,45 +1475,20 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         Ok(waited) => waited,
         Err(ret) => return ret,
     };
-    match outcome {
-        InvitationOutcome::Declined => ok_with_outcome(
-            UpdateEventOut {
-                status: STATUS_DECLINED.to_string(),
-                approval_id: Some(approval_id),
-                event: None,
-            },
-            McpActivityOutcome::Declined,
-        ),
-        InvitationOutcome::Awaiting => ok_with_outcome(
-            UpdateEventOut {
-                status: STATUS_AWAITING.to_string(),
-                approval_id: Some(approval_id),
-                event: None,
-            },
-            McpActivityOutcome::TimedOut,
-        ),
-        InvitationOutcome::Approved => match context.approvals.calendar_completion(&approval_id) {
-            Some(completion) if completion.status == STATUS_UPDATED => ok_with_outcome(
-                UpdateEventOut {
-                    status: STATUS_UPDATED.to_string(),
-                    approval_id: Some(approval_id.clone()),
-                    event: completion.event,
-                },
-                McpActivityOutcome::Approved,
-            ),
-            Some(completion) if completion.status == STATUS_VOIDED => fail(
-                "the event changed after the approval was opened; nothing was updated",
-                McpActivityOutcome::Refused,
-                Some(&account),
-                None,
-                None,
-            ),
-            _ => service_error(
-                "the invitation was approved but not updated".to_string(),
-                Some(&account),
-            ),
+    report_invitation_outcome(
+        context,
+        approval_id,
+        outcome,
+        STATUS_UPDATED,
+        "the event changed after the approval was opened; nothing was updated",
+        "the invitation was approved but not updated",
+        &account,
+        |status, approval_id, event| UpdateEventOut {
+            status,
+            approval_id,
+            event,
         },
-    }
+    )
 }
 
 // ---- respond_to_event ------------------------------------------------------
@@ -1564,12 +1607,17 @@ mod tests {
 
     #[test]
     fn intents_round_trip_through_metadata_and_reject_junk() {
-        let create = create_metadata(&create_request(vec!["jane@example.com".into()]));
+        let create = create_metadata(&create_request(vec!["jane@example.com".into()])).to_value();
         match intent_from_metadata(&create).unwrap() {
             CalendarIntent::Create(request) => {
                 assert_eq!(request.title, "Roadmap review");
                 assert_eq!(request.attendees, vec!["jane@example.com".to_string()]);
                 assert!(!request.all_day);
+                // Preexisting quirk, preserved: generated metadata
+                // carries only the bounded `descriptionText` preview,
+                // so the rebuilt intent's description is empty even
+                // though the request had one.
+                assert_eq!(request.description, "");
             }
             other => panic!("expected a create intent, got {other:?}"),
         }
@@ -1587,7 +1635,7 @@ mod tests {
             scope: crate::models::EventChangeScope::Instance,
         };
         let snapshot = snapshot_of(&event(vec!["jane@example.com".into()]));
-        let update = super::update_metadata(&update_request, &snapshot);
+        let update = super::update_metadata(&update_request, &snapshot).to_value();
         match intent_from_metadata(&update).unwrap() {
             CalendarIntent::Update(request) => {
                 assert_eq!(request.event_id, "primary:abc");
@@ -1653,16 +1701,15 @@ mod tests {
         let mut request = create_request(vec!["jane@example.com".into()]);
         request.description = "x".repeat(20_001);
         let metadata = create_metadata(&request);
-        assert_eq!(metadata["tool"], TOOL_CREATE);
+        let value = metadata.to_value();
+        assert_eq!(value["tool"], TOOL_CREATE);
         assert_eq!(
-            metadata["descriptionText"]
-                .as_str()
-                .unwrap()
-                .chars()
-                .count(),
+            value["descriptionText"].as_str().unwrap().chars().count(),
             20_000
         );
-        assert_eq!(metadata["descriptionTruncated"], true);
+        assert_eq!(value["descriptionTruncated"], true);
+        // The full description never enters the sheet's metadata.
+        assert!(value.get("description").is_none());
         let request =
             invitation_request("Cursor", "1.0", "session-1", Some(TOOL_CREATE), metadata).unwrap();
         assert_eq!(
@@ -1706,5 +1753,92 @@ mod tests {
         let snapshot = snapshot_of(&with_text);
         assert_eq!(snapshot.description.chars().count(), 30_000);
         assert!(snapshot_matches(&snapshot, &with_text));
+    }
+
+    fn create_value() -> serde_json::Value {
+        create_metadata(&create_request(vec!["jane@example.com".into()])).to_value()
+    }
+
+    fn update_value() -> serde_json::Value {
+        let update_request = UpdateCalendarEventRequest {
+            account_id: "you@example.com".into(),
+            calendar_id: "primary".into(),
+            event_id: "primary:abc".into(),
+            title: "Roadmap review v2".into(),
+            start: "2026-09-21T14:00:00Z".into(),
+            end: "2026-09-21T15:00:00Z".into(),
+            all_day: false,
+            location: String::new(),
+            description: String::new(),
+            attendees: vec![],
+            scope: crate::models::EventChangeScope::Instance,
+        };
+        super::update_metadata(&update_request, &snapshot_of(&event(vec![]))).to_value()
+    }
+
+    #[test]
+    fn malformed_invitation_metadata_fails_closed() {
+        // A mixed attendee array rejects instead of dropping the
+        // non-string entry and writing anyway.
+        let mut value = create_value();
+        value["attendees"] = serde_json::json!(["jane@example.com", 42]);
+        assert!(intent_from_metadata(&value).is_none());
+
+        // Wrong-typed optional fields reject instead of defaulting.
+        let mut value = create_value();
+        value["allDay"] = serde_json::json!("yes");
+        assert!(intent_from_metadata(&value).is_none());
+        let mut value = create_value();
+        value["location"] = serde_json::json!(42);
+        assert!(intent_from_metadata(&value).is_none());
+
+        // Unknown keys reject.
+        let mut value = create_value();
+        value["unknownKey"] = serde_json::json!(true);
+        assert!(intent_from_metadata(&value).is_none());
+
+        // Blank account/calendar still reject.
+        let mut value = create_value();
+        value["accountId"] = serde_json::json!("  ");
+        assert!(intent_from_metadata(&value).is_none());
+        let mut value = create_value();
+        value["calendarId"] = serde_json::json!("");
+        assert!(intent_from_metadata(&value).is_none());
+    }
+
+    #[test]
+    fn legacy_description_still_applies_when_present() {
+        let mut value = create_value();
+        value["description"] = serde_json::json!("Bring the deck");
+        match intent_from_metadata(&value).unwrap() {
+            CalendarIntent::Create(request) => {
+                assert_eq!(request.description, "Bring the deck");
+            }
+            other => panic!("expected a create intent, got {other:?}"),
+        }
+        // A wrong-typed legacy description rejects instead of defaulting.
+        value["description"] = serde_json::json!(42);
+        assert!(intent_from_metadata(&value).is_none());
+    }
+
+    #[test]
+    fn malformed_snapshots_fail_closed() {
+        let mut value = update_value();
+        value["snapshot"]["attendees"] = serde_json::json!(["jane@example.com", null]);
+        assert!(snapshot_from_metadata(&value).is_none());
+        assert!(intent_from_metadata(&value).is_none());
+
+        let mut value = update_value();
+        value["snapshot"]["extra"] = serde_json::json!(true);
+        assert!(snapshot_from_metadata(&value).is_none());
+
+        // A missing snapshot description keeps the prior tolerance
+        // and reads as empty.
+        let mut value = update_value();
+        value["snapshot"]
+            .as_object_mut()
+            .unwrap()
+            .remove("description");
+        assert_eq!(snapshot_from_metadata(&value).unwrap().description, "");
     }
 }
