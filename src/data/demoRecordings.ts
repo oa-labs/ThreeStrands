@@ -1,9 +1,38 @@
 import type {
   AudioInputDevice, MeetingRecap, MeetingRecording, MicrophonePermission, RecapTimeRange,
-  RecordingCapabilities, RecordingReviewContext, RecordingStartRequest, RecordingStatus,
+  RecordingCapabilities, RecordingReviewContext, RecordingSettings, RecordingStartRequest, RecordingStatus,
   RecordingTranscript, TranscriptionModelName, TranscriptionModelStatus,
 } from "../domain";
 import { noteReferenceKey, type NoteReference } from "../noteEntities";
+import type { MailClient } from "./clientTypes";
+
+/** Matches `RecordingSettings::default()` in Rust. */
+const DEFAULT_RECORDING_SETTINGS: RecordingSettings = {
+  recordMeetings: false,
+  microphoneDeviceUid: null,
+  transcriptionEngine: "auto",
+  transcriptionModel: "fast",
+  transcriptionLanguage: null,
+  transcribeDuringMeetings: true,
+  keepAudio: "days7",
+  offerToRecord: true,
+  showUpcomingMeetingsInTray: true,
+  trayNextMeetingTitle: "titleAndTime",
+  remindToTell: true,
+  summarizeWithAi: false,
+  includeMyNotes: false,
+  attachTranscript: false,
+  consentAcknowledged: false,
+  customVocabulary: [],
+  cloudTranscriptionEnabled: false,
+  cloudTranscriptionDisclosureAcknowledged: false,
+  cloudTranscriptionDefault: false,
+  cloudTranscriptionProvider: null,
+  cloudTranscriptionModel: "microsoft/mai-transcribe-2",
+  cloudTranscriptionEndpoint: null,
+  cloudTranscriptionCustomEndpointId: null,
+  cloudTranscriptionDiarize: true,
+};
 
 /** What the browser preview records into: in memory, with a fixed 1.4 MB per second of audio so Settings has sizes to show. */
 const AUDIO_BYTES_PER_MS = 1.4;
@@ -317,4 +346,24 @@ export function createDemoRecordings(options: {
     async confirmRecordingQuit() { await api.stopRecording(); },
   };
   return api;
+}
+
+/** Recording operations and settings for one browser-preview client. */
+export function createDemoRecordingClient(seed: NoteReference[]) {
+  let recordingSettings: RecordingSettings = { ...DEFAULT_RECORDING_SETTINGS };
+  const settings: Pick<MailClient, "recordingSettings" | "setRecordingSettings"> = {
+    async recordingSettings() {
+      return { ...recordingSettings };
+    },
+    async setRecordingSettings(settings) {
+      recordingSettings = { ...DEFAULT_RECORDING_SETTINGS, ...settings };
+    },
+  };
+  return {
+    ...settings,
+    ...createDemoRecordings({
+      chosenModel: () => recordingSettings.transcriptionModel,
+      seed,
+    }),
+  };
 }

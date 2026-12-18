@@ -4,10 +4,10 @@ import { createDemoInboxAgents } from "./demoInboxAgents";
 import { previewScheduleChoices } from "../scheduleTimes";
 import { earliestMeetingSuggestion } from "../scheduling";
 import { isHolidayCalendar } from "../calendarAvailability";
-import type { FindAvailabilityRequest, RecordingSettings } from "../domain";
+import type { FindAvailabilityRequest } from "../domain";
 import type { CreatedScheduleEvent, SentInRange } from "../domain";
 import { demoSignatureClient } from "./demoSignatures";
-import { createDemoRecordings } from "./demoRecordings";
+import { createDemoRecordingClient } from "./demoRecordings";
 import { createDemoNotes } from "./demoNotes";
 import { createDemoMeetings } from "./demoMeetings";
 import { createDemoPlans } from "./demoPlans";
@@ -93,34 +93,6 @@ export { DEMO_ACCOUNT_ID };
 export { createDemoSharingClient, demoSharingClient } from "./demoSharing";
 
 /** Builds an in-memory browser-preview client that starts from its own copy of `dataset`. */
-/** Matches `RecordingSettings::default()` in Rust. */
-const DEFAULT_RECORDING_SETTINGS: RecordingSettings = {
-  recordMeetings: false,
-  microphoneDeviceUid: null,
-  transcriptionEngine: "auto",
-  transcriptionModel: "fast",
-  transcriptionLanguage: null,
-  transcribeDuringMeetings: true,
-  keepAudio: "days7",
-  offerToRecord: true,
-  showUpcomingMeetingsInTray: true,
-  trayNextMeetingTitle: "titleAndTime",
-  remindToTell: true,
-  summarizeWithAi: false,
-  includeMyNotes: false,
-  attachTranscript: false,
-  consentAcknowledged: false,
-  customVocabulary: [],
-  cloudTranscriptionEnabled: false,
-  cloudTranscriptionDisclosureAcknowledged: false,
-  cloudTranscriptionDefault: false,
-  cloudTranscriptionProvider: null,
-  cloudTranscriptionModel: "microsoft/mai-transcribe-2",
-  cloudTranscriptionEndpoint: null,
-  cloudTranscriptionCustomEndpointId: null,
-  cloudTranscriptionDiarize: true,
-};
-
 export function createDemoClient(dataset: DemoDataset): MailClient {
   const seed = structuredClone(dataset);
   let accounts = seed.accounts;
@@ -162,7 +134,6 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
   };
   const snoozes = new Map<string, import("../domain").ConversationSnooze>();
   let snippets = seed.snippets;
-  let recordingSettings: RecordingSettings = { ...DEFAULT_RECORDING_SETTINGS };
   let contacts = seed.contacts;
   const suppressedContacts = new Set<string>();
   /** A saved profile for `id`, saving a `derived:<email>` contact first. */
@@ -2616,18 +2587,12 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       const items = visibleSplitInbox(splitInboxId);
       return threadPage(items, offset, limit, filters);
     },
-    async recordingSettings() {
-      return { ...recordingSettings };
-    },
-    async setRecordingSettings(settings) {
-      recordingSettings = { ...DEFAULT_RECORDING_SETTINGS, ...settings };
-    },
     ...demoSignatureClient,
-    ...createDemoRecordings({
-      chosenModel: () => recordingSettings.transcriptionModel,
-      usingSpeechAnalyzer: () => recordingSettings.transcriptionEngine !== "whisper" && false,
-      seed: import.meta.env.VITE_DEMO_DATASET === "showcase" ? [{ version: 1, kind: "event", id: "one-on-one-prev", account: SHOWCASE_WORK_ACCOUNT, calendar: SHOWCASE_WORK_ACCOUNT, series: "series-one-on-one" }] : [],
-    }),
+    ...createDemoRecordingClient(
+      import.meta.env.VITE_DEMO_DATASET === "showcase"
+        ? [{ version: 1, kind: "event", id: "one-on-one-prev", account: SHOWCASE_WORK_ACCOUNT, calendar: SHOWCASE_WORK_ACCOUNT, series: "series-one-on-one" }]
+        : [],
+    ),
     ...demoNotes,
     ...createDemoPlans({ tasks: () => tasks, goals: () => goals, contacts: () => client.listContactProfiles("", 5000), notes: demoNotes, threads: () => threads, latestMessageId: (id) => { const thread = threads.find((candidate) => candidate.id === id); return thread ? messagesFor(thread).at(-1)?.id ?? null : null; }, events: connectedEvents, promises: (accountId) => client.listOpenPromises(accountId) }),
     ...createDemoMeetings({
