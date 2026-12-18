@@ -50,6 +50,7 @@ pub(crate) mod mcp;
 mod meeting_excerpt;
 mod meeting_follow_through;
 mod meeting_policy;
+mod meeting_prep_sources;
 #[cfg(target_os = "android")]
 mod mobile;
 mod models;
