@@ -4,7 +4,7 @@
 //! out when the decision arrives — by `mcp_resolve_approval` in
 //! `commands::mcp` for a late decision, and by the waiting tool call
 //! otherwise. Both paths go through the existing Correspondence
-//! `Queue`/`Schedule` requests, so the 10-second undo window,
+//! `queue`/`schedule` methods, so the 10-second undo window,
 //! archive-on-send, and reconciliation behave as for a user send. No
 //! outbox row exists until **Send** is pressed.
 
@@ -200,10 +200,8 @@ pub(crate) async fn execute_send(
     correspondence: &Correspondence,
     intent: &SendIntent,
 ) -> Result<OutboxItem, SendError> {
-    let value = correspondence
-        .request(Request::GetDraft {
-            id: intent.draft_id.clone(),
-        })
+    let draft = correspondence
+        .get_draft(&intent.draft_id)
         .await
         .map_err(|message| {
             if message.to_ascii_lowercase().contains("not found") {
@@ -214,8 +212,6 @@ pub(crate) async fn execute_send(
                 SendError::Failed(message)
             }
         })?;
-    let draft: Draft =
-        serde_json::from_value(value).map_err(|error| SendError::Failed(error.to_string()))?;
     if draft.revision != intent.revision {
         return Err(SendError::Voided(
             "the draft changed after the approval was opened; nothing was queued".to_string(),
@@ -226,26 +222,25 @@ pub(crate) async fn execute_send(
             "the draft has no recipients; nothing was queued".to_string(),
         ));
     }
-    let request = match &intent.schedule {
-        Some(selection) => Request::Schedule {
-            id: intent.draft_id.clone(),
-            revision: intent.revision,
-            selection: selection.clone(),
-        },
-        None => Request::Queue {
-            id: intent.draft_id.clone(),
-            revision: intent.revision,
-            archive_on_send: intent.archive_on_send,
-        },
+    let queued = match &intent.schedule {
+        Some(selection) => {
+            correspondence
+                .schedule(&intent.draft_id, intent.revision, selection)
+                .await
+        }
+        None => {
+            correspondence
+                .queue(&intent.draft_id, intent.revision, intent.archive_on_send)
+                .await
+        }
     };
-    let value = correspondence.request(request).await.map_err(|message| {
+    queued.map_err(|message| {
         if is_changed_error(&message) {
             SendError::Voided("the draft changed while preparing the send".to_string())
         } else {
             SendError::Failed(message)
         }
-    })?;
-    serde_json::from_value(value).map_err(|error| SendError::Failed(error.to_string()))
+    })
 }
 
 /// Maps an outbox row's state to the tool's status vocabulary.
@@ -529,22 +524,8 @@ async fn draft_or_refuse(context: &ToolContext, draft_id: &str) -> Result<Draft,
     if let Err(ret) = check_id("draftId", draft_id) {
         return Err(ret);
     }
-    let value = context
-        .correspondence
-        .request(Request::GetDraft {
-            id: draft_id.to_string(),
-        })
-        .await;
-    match value {
-        Ok(value) => serde_json::from_value(value).map_err(|error| {
-            fail(
-                format!("draft response failed: {error}"),
-                McpActivityOutcome::Error,
-                None,
-                None,
-                Some(draft_id),
-            )
-        }),
+    match context.correspondence.get_draft(draft_id).await {
+        Ok(draft) => Ok(draft),
         Err(message) => {
             let not_found = message.to_ascii_lowercase().contains("not found");
             Err(fail(

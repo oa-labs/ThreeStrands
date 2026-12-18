@@ -274,6 +274,19 @@ async fn correspondence_draft(
     }
 }
 
+async fn correspondence_get_draft(
+    context: &ToolContext,
+    draft_id: &str,
+) -> Result<Draft, ToolReturn> {
+    match context.correspondence.get_draft(draft_id).await {
+        Ok(draft) => Ok(draft),
+        Err(message) => {
+            let (message, outcome) = corr_error(message);
+            Err(fail(message, outcome, None, None, Some(draft_id)))
+        }
+    }
+}
+
 fn validate_draft_lengths(
     to: &Option<String>,
     cc: &Option<String>,
@@ -942,17 +955,7 @@ async fn update_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
             Some(&input.draft_id),
         );
     }
-    let mut draft = match correspondence_draft(
-        context,
-        Request::GetDraft {
-            id: input.draft_id.clone(),
-        },
-        None,
-        Some(&input.draft_id),
-        None,
-    )
-    .await
-    {
+    let mut draft = match correspondence_get_draft(context, &input.draft_id).await {
         Ok(draft) => draft,
         Err(ret) => return ret,
     };
@@ -1044,17 +1047,7 @@ async fn discard_draft(context: &ToolContext, arguments: Option<JsonObject>) -> 
     if let Err(ret) = check_id("draft_id", &input.draft_id) {
         return ret;
     }
-    let draft = match correspondence_draft(
-        context,
-        Request::GetDraft {
-            id: input.draft_id.clone(),
-        },
-        None,
-        Some(&input.draft_id),
-        None,
-    )
-    .await
-    {
+    let draft = match correspondence_get_draft(context, &input.draft_id).await {
         Ok(draft) => draft,
         Err(ret) => return ret,
     };

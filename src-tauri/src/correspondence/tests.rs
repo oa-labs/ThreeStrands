@@ -4422,6 +4422,11 @@ async fn summary_and_detail_reads_do_not_wait_for_compose_edits() {
             .unwrap();
         assert!(!response.is_null());
     }
+    let typed = tokio::time::timeout(Duration::from_secs(1), service.get_draft(&draft.id))
+        .await
+        .expect("typed reads bypass edits")
+        .unwrap();
+    assert_eq!(typed.body, draft.body);
     let detail = service
         .request(Request::GetDraft {
             id: draft.id.clone(),

@@ -298,12 +298,180 @@ impl Correspondence {
         crate::rekey_placeholder_account(&self.accounts, &identity).await;
         Ok(identity)
     }
+    /// Reads one draft with its server-copy status, off the async runtime
+    /// and without the compose edit lock, exactly as the `GetDraft` request
+    /// always has. MCP reads drafts through here instead of round-tripping
+    /// JSON through [`Request::GetDraft`].
+    pub async fn get_draft(&self, id: &str) -> Result<Draft, String> {
+        let service = self.clone();
+        let id = id.to_string();
+        crate::run_database_task(move || -> Result<Draft, String> {
+            let mut draft = service.database.draft(&id)?;
+            draft.server_draft = service.database.server_draft_status(&draft)?;
+            Ok(draft)
+        })
+        .await
+        .map_err(String::from)
+    }
+
+    /// Queues a draft for sending under the compose edit lock, exactly as
+    /// the `Queue` request does. Re-queuing a draft already in the outbox
+    /// at this revision returns the existing item.
+    pub async fn queue(
+        &self,
+        id: &str,
+        revision: i64,
+        archive_on_send: bool,
+    ) -> Result<OutboxItem, String> {
+        let _edits = self.edits.lock().await;
+        self.queue_locked(id, revision, archive_on_send).await
+    }
+
+    async fn queue_locked(
+        &self,
+        id: &str,
+        revision: i64,
+        archive_on_send: bool,
+    ) -> Result<OutboxItem, String> {
+        // Idempotent re-queue: if this draft is already in the outbox
+        // (its editable row removed), return the existing item without
+        // touching the provider — mirrors `Database::queue`'s own
+        // early return, and avoids `draft(&id)` erroring on a draft
+        // that was already consumed.
+        if let Some(item) = self
+            .database
+            .outbox()?
+            .into_iter()
+            .find(|o| o.draft.id == id && o.draft.revision == revision)
+        {
+            return Ok(item);
+        }
+        // Resolve the account's sending identities and the Message-ID
+        // domain from the provider BEFORE building the MIME, so the
+        // From is validated against the current identity list and the
+        // Message-ID carries the sender's domain (IMAP) or stays
+        // `threestrands.local` (Gmail, the provider default). Both come
+        // from the draft's own account's provider, not the active one.
+        let draft = self.database.draft(id)?;
+        let provider = self.provider_for(&draft.account).await?;
+        let identities = provider.identities(&draft.account).await.map_err(error)?;
+        let message_id_domain = provider
+            .message_id_domain(draft.sender_address())
+            .map_err(error)?;
+        self.database.queue(
+            id,
+            revision,
+            archive_on_send,
+            &identities,
+            message_id_domain.as_deref(),
+            &self.root,
+        )
+    }
+
+    /// Schedules a draft under the scheduling lock, then the compose edit
+    /// lock — the same order the `Schedule` request uses — authorizing the
+    /// schedule owner before the body runs. Re-scheduling a draft already
+    /// in the outbox at this revision returns the existing item.
+    pub async fn schedule(
+        &self,
+        id: &str,
+        revision: i64,
+        selection: &crate::scheduled_send::Selection,
+    ) -> Result<OutboxItem, String> {
+        let _scheduling = self.scheduling.lock().await;
+        let owner = self.schedule_owner_for(id, Some(revision)).await?;
+        let _edits = self.edits.lock().await;
+        self.schedule_locked(id, revision, selection, &owner).await
+    }
+
+    async fn schedule_locked(
+        &self,
+        id: &str,
+        revision: i64,
+        selection: &crate::scheduled_send::Selection,
+        owner: &str,
+    ) -> Result<OutboxItem, String> {
+        if let Some(item) = self
+            .database
+            .outbox()?
+            .into_iter()
+            .find(|o| o.draft.id == id && o.draft.revision == revision)
+        {
+            return Ok(item);
+        }
+        let draft = self.database.draft(id)?;
+        let provider = self.provider_for(&draft.account).await?;
+        if !provider.capabilities().send_supported {
+            return Err("Scheduled sending is not supported for this account yet".into());
+        }
+        let identities = provider.identities(&draft.account).await.map_err(error)?;
+        let message_id_domain = provider
+            .message_id_domain(draft.sender_address())
+            .map_err(error)?;
+        self.database.schedule_draft(
+            id,
+            revision,
+            selection,
+            owner,
+            &identities,
+            message_id_domain.as_deref(),
+            &self.root,
+            unix_millis(),
+        )
+    }
+
+    /// The schedule owner a scheduling edit by `id` must commit under:
+    /// with `revision`, the owner of the outbox item already holding that
+    /// draft revision, or a first-time identity when none does; without
+    /// one, the owner authorized for the outbox item `id`. Runs on the
+    /// database task; callers hold the scheduling lock.
+    async fn schedule_owner_for(&self, id: &str, revision: Option<i64>) -> Result<String, String> {
+        let service = self.clone();
+        let id = id.to_string();
+        crate::run_database_task(move || {
+            if let Some(revision) = revision {
+                if let Some(item) = service
+                    .database
+                    .outbox()?
+                    .into_iter()
+                    .find(|o| o.draft.id == id && o.draft.revision == revision)
+                {
+                    return service.authorize_schedule(&item.id);
+                }
+                service.schedule_owner(true)
+            } else {
+                service.authorize_schedule(&id)
+            }
+        })
+        .await
+        .map_err(String::from)
+    }
+
     pub async fn request(&self, request: Request) -> Result<serde_json::Value, String> {
         use Request::*;
         // Reads and reconciliation do not edit browser-owned drafts. In particular,
         // a slow or locked keychain during polling must not stall create/save.
         match &request {
-            ListDraftSummaries | ListOutboxSummaries | GetDraft { .. } | GetOutboxItem { .. } => {
+            GetDraft { id } => {
+                return serde_json::to_value(self.get_draft(id).await?).map_err(error);
+            }
+            Queue {
+                id,
+                revision,
+                archive_on_send,
+            } => {
+                return serde_json::to_value(self.queue(id, *revision, *archive_on_send).await?)
+                    .map_err(error);
+            }
+            Schedule {
+                id,
+                revision,
+                selection,
+            } => {
+                return serde_json::to_value(self.schedule(id, *revision, selection).await?)
+                    .map_err(error);
+            }
+            ListDraftSummaries | ListOutboxSummaries | GetOutboxItem { .. } => {
                 let service = self.clone();
                 return crate::run_database_task(move || match request {
                     ListDraftSummaries => {
@@ -318,11 +486,6 @@ impl Correspondence {
                         serde_json::to_value(drafts).map_err(error)
                     }
                     ListOutboxSummaries => service.listed_outbox_summaries(),
-                    GetDraft { id } => {
-                        let mut draft = service.database.draft(&id)?;
-                        draft.server_draft = service.database.server_draft_status(&draft)?;
-                        serde_json::to_value(draft).map_err(error)
-                    }
                     GetOutboxItem { id } => {
                         serde_json::to_value(service.database.outbox_item(&id)?).map_err(error)
                     }
@@ -380,11 +543,10 @@ impl Correspondence {
             Vec::new()
         };
         let schedule_target = match &request {
-            Schedule { id, revision, .. } => Some((id.clone(), Some(*revision))),
             Reschedule { id, .. }
             | SendScheduledNow { id, .. }
             | Cancel { id }
-            | Recover { id } => Some((id.clone(), None)),
+            | Recover { id } => Some(id.clone()),
             _ => None,
         };
         // Keep first-time identity creation serialized through the schedule commit.
@@ -395,35 +557,14 @@ impl Correspondence {
         } else {
             None
         };
-        let schedule_owner = if let Some((id, revision)) = schedule_target {
-            let service = self.clone();
-            crate::run_database_task(move || {
-                if let Some(revision) = revision {
-                    if let Some(item) = service
-                        .database
-                        .outbox()?
-                        .into_iter()
-                        .find(|o| o.draft.id == id && o.draft.revision == revision)
-                    {
-                        return service.authorize_schedule(&item.id);
-                    }
-                    service.schedule_owner(true)
-                } else {
-                    service.authorize_schedule(&id)
-                }
-            })
-            .await?
+        let schedule_owner = if let Some(id) = schedule_target {
+            self.schedule_owner_for(&id, None).await?
         } else {
             String::new()
         };
         let _edits = self.edits.lock().await;
         match request {
-            Identity => {
-                let identity = self.database.compose_identity().map_err(|_| {
-                    "Sender identity unavailable. Connect and refresh Gmail first.".to_string()
-                });
-                Ok(serde_json::to_value(identity?).map_err(error)?)
-            }
+            Identity => serde_json::to_value(self.compose_identity()?).map_err(error),
             ListDraftSummaries
             | ListOutboxSummaries
             | GetDraft { .. }
@@ -432,26 +573,10 @@ impl Correspondence {
             | ListOutbox
             | ListScheduledSummaries
             | Reconcile { .. }
-            | PushDraft { .. } => unreachable!("handled before the compose lock"),
-            SchedulingInfo => {
-                let label = self
-                    .database
-                    .device_roster()
-                    .map_err(error)?
-                    .into_iter()
-                    .find(|d| d.is_self)
-                    .and_then(|d| d.label)
-                    .unwrap_or_else(|| {
-                        gethostname::gethostname()
-                            .to_string_lossy()
-                            .chars()
-                            .take(60)
-                            .collect()
-                    });
-                Ok(
-                    serde_json::json!({"deviceName":label,"sharing":self.database.cross_device_sync_enrolled().map_err(error)?}),
-                )
-            }
+            | PushDraft { .. }
+            | Queue { .. }
+            | Schedule { .. } => unreachable!("handled before the compose lock"),
+            SchedulingInfo => self.scheduling_info(),
             ScheduleChoices {
                 local_time,
                 time_zone,
@@ -459,92 +584,24 @@ impl Correspondence {
                 serde_json::to_value(crate::scheduled_send::choices(&local_time, &time_zone)?)
                     .map_err(error)?,
             ),
-            Schedule {
-                id,
-                revision,
-                selection,
-            } => {
-                if let Some(item) = self
-                    .database
-                    .outbox()?
-                    .into_iter()
-                    .find(|o| o.draft.id == id && o.draft.revision == revision)
-                {
-                    return serde_json::to_value(item).map_err(error);
-                }
-                let draft = self.database.draft(&id)?;
-                let provider = self.provider_for(&draft.account).await?;
-                if !provider.capabilities().send_supported {
-                    return Err("Scheduled sending is not supported for this account yet".into());
-                }
-                let identities = provider.identities(&draft.account).await.map_err(error)?;
-                let message_id_domain = provider
-                    .message_id_domain(draft.sender_address())
-                    .map_err(error)?;
-                let owner = schedule_owner;
-                Ok(serde_json::to_value(self.database.schedule_draft(
-                    &id,
-                    revision,
-                    &selection,
-                    &owner,
-                    &identities,
-                    message_id_domain.as_deref(),
-                    &self.root,
-                    unix_millis(),
-                )?)
-                .map_err(error)?)
-            }
             Reschedule {
                 id,
                 revision,
                 selection,
             } => {
-                let owner = schedule_owner;
-                self.database.manage_schedule(
-                    &id,
-                    revision,
-                    Some(&selection),
-                    false,
-                    &owner,
-                    unix_millis(),
-                )?;
+                self.reschedule(&id, revision, &selection, &schedule_owner)?;
                 Ok(serde_json::Value::Null)
             }
             SendScheduledNow { id, revision } => {
-                let owner = schedule_owner;
-                self.database
-                    .manage_schedule(&id, revision, None, true, &owner, unix_millis())?;
+                self.send_scheduled_now(&id, revision, &schedule_owner)?;
                 Ok(serde_json::Value::Null)
             }
             Create {
                 mode,
                 source_id,
                 account,
-            } => {
-                let resolved_account = match account {
-                    Some(account) => account,
-                    None if mode == "new" => {
-                        if self.database.compose_identity().is_err() {
-                            self.refresh_identity().await?;
-                        }
-                        self.database.compose_identity()?
-                    }
-                    None => return Err("Reopen the thread before replying".into()),
-                };
-                if let Some(id) = &source_id {
-                    self.ensure_source_metadata(id, &resolved_account).await?;
-                }
-                // Keep new-message defaults and addressed-alias replies local,
-                // including while the provider or keychain is unavailable.
-                let identities = self.source_identities(&resolved_account).await;
-                let draft =
-                    self.database
-                        .create_draft(&mode, source_id, &resolved_account, &identities)?;
-                if mode == "new" {
-                    let _ = self.database.set_compose_identity(&resolved_account);
-                }
-                Ok(serde_json::to_value(draft).map_err(error)?)
-            }
+            } => serde_json::to_value(self.create_draft(mode, source_id, account).await?)
+                .map_err(error),
             Handoff {
                 handoff_id,
                 account,
@@ -564,22 +621,14 @@ impl Correspondence {
                 let handoff = self
                     .open_handoff(&handoff_id, &account, &mode, source_id, seed)
                     .await?;
-                Ok(serde_json::to_value(handoff).map_err(error)?)
+                serde_json::to_value(handoff).map_err(error)
             }
             HandoffStatus { handoff_id } => {
-                uuid::Uuid::parse_str(&handoff_id).map_err(|_| "Invalid handoff id")?;
-                Ok(
-                    serde_json::to_value(self.database.draft_handoff_status(&handoff_id)?)
-                        .map_err(error)?,
-                )
+                serde_json::to_value(self.handoff_status(&handoff_id)?).map_err(error)
             }
             CreateFromSent { source_id, account } => {
-                self.ensure_source_metadata(&source_id, &account).await?;
-                let identities = self.source_identities(&account).await;
-                let draft =
-                    self.database
-                        .create_draft_from_sent(&source_id, &account, &identities)?;
-                Ok(serde_json::to_value(draft).map_err(error)?)
+                serde_json::to_value(self.create_from_sent(&source_id, &account).await?)
+                    .map_err(error)
             }
             SetAccount { id, account } => Ok(serde_json::to_value(
                 self.database.set_draft_account(&id, &account)?,
@@ -593,306 +642,394 @@ impl Correspondence {
                 self.database.set_draft_from(&id, from.as_deref())?,
             )
             .map_err(error)?),
-            Save { draft } => {
-                let mut saved = self.database.save_draft(*draft)?;
-                saved.server_draft = self.database.server_draft_status(&saved)?;
-                Ok(serde_json::to_value(saved).map_err(error)?)
-            }
+            Save { draft } => serde_json::to_value(self.save_draft(*draft)?).map_err(error),
             ResolveConflict { id, keep_server } => Ok(serde_json::to_value(
                 self.database.resolve_draft_conflict(&id, keep_server)?,
             )
             .map_err(error)?),
-            RestoreDraft { id } => {
-                let mut restored = self.database.restore_discarded_draft(&id)?;
-                restored.server_draft = self.database.server_draft_status(&restored)?;
-                Ok(serde_json::to_value(restored).map_err(error)?)
-            }
+            RestoreDraft { id } => serde_json::to_value(self.restore_draft(&id)?).map_err(error),
             Discard { id } => {
-                self.database.discard_draft(&id)?;
-                self.cleanup()?;
+                self.discard_draft(&id)?;
                 Ok(serde_json::Value::Null)
             }
-            Queue {
-                id,
-                revision,
-                archive_on_send,
-            } => {
-                // Idempotent re-queue: if this draft is already in the outbox
-                // (its editable row removed), return the existing item without
-                // touching the provider — mirrors `Database::queue`'s own
-                // early return, and avoids `draft(&id)` erroring on a draft
-                // that was already consumed.
-                if let Some(item) = self
-                    .database
-                    .outbox()?
-                    .into_iter()
-                    .find(|o| o.draft.id == id && o.draft.revision == revision)
-                {
-                    return serde_json::to_value(item).map_err(error);
-                }
-                // Resolve the account's sending identities and the Message-ID
-                // domain from the provider BEFORE building the MIME, so the
-                // From is validated against the current identity list and the
-                // Message-ID carries the sender's domain (IMAP) or stays
-                // `threestrands.local` (Gmail, the provider default). Both come
-                // from the draft's own account's provider, not the active one.
-                let draft = self.database.draft(&id)?;
-                let provider = self.provider_for(&draft.account).await?;
-                let identities = provider.identities(&draft.account).await.map_err(error)?;
-                let message_id_domain = provider
-                    .message_id_domain(draft.sender_address())
-                    .map_err(error)?;
-                Ok(serde_json::to_value(self.database.queue(
-                    &id,
-                    revision,
-                    archive_on_send,
-                    &identities,
-                    message_id_domain.as_deref(),
-                    &self.root,
-                )?)
-                .map_err(error)?)
-            }
             Cancel { id } => {
-                Ok(serde_json::to_value(self.database.cancel_send(&id, false)?).map_err(error)?)
+                serde_json::to_value(self.cancel_or_recover(&id, false)?).map_err(error)
             }
             Recover { id } => {
-                Ok(serde_json::to_value(self.database.cancel_send(&id, true)?).map_err(error)?)
+                serde_json::to_value(self.cancel_or_recover(&id, true)?).map_err(error)
             }
             #[cfg(mobile)]
             Attach { .. } => Err("Mail attachment selection is unavailable on mobile".into()),
             #[cfg(desktop)]
             Attach { id } => {
-                let mut d = self.database.draft(&id)?;
-                if selected_files.is_empty() {
-                    return serde_json::to_value(d).map_err(error);
-                }
-                let mut copied = Vec::new();
-                let result = (|| -> Result<Draft, String> {
-                    for file in selected_files {
-                        let metadata = std::fs::metadata(file.path()).map_err(error)?;
-                        if !metadata.is_file() {
-                            return Err("Choose a regular file".into());
-                        }
-                        let size = metadata.len();
-                        if size + d.attachments.iter().map(|a| a.size).sum::<u64>()
-                            > MAX_ATTACHMENT_BYTES as u64
-                        {
-                            return Err("Attachments exceed the 18 MB local limit".into());
-                        }
-                        let attachment = Attachment {
-                            id: Uuid::new_v4().to_string(),
-                            name: file.file_name(),
-                            size,
-                            mime: "application/octet-stream".into(),
-                            ready: true,
-                            message_id: None,
-                            provider_id: None,
-                            inline: false,
-                            content_id: None,
-                        };
-                        let target = self.root.join(&attachment.id);
-                        copied.push(target.clone());
-                        // Limit the read even if the source grows after the metadata check.
-                        use std::io::Read;
-                        let mut bytes = Vec::new();
-                        std::fs::File::open(file.path())
-                            .map_err(error)?
-                            .take((MAX_ATTACHMENT_BYTES + 1) as u64)
-                            .read_to_end(&mut bytes)
-                            .map_err(error)?;
-                        if bytes.len() as u64 != size {
-                            return Err("File changed while attaching; select it again".into());
-                        }
-                        std::fs::write(target, bytes).map_err(error)?;
-                        d.attachments.push(attachment);
-                    }
-                    self.database.save_attachment_draft(d)
-                })();
-                if result.is_err() {
-                    for path in copied {
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
-                serde_json::to_value(result?).map_err(error)
+                serde_json::to_value(self.attach_files(&id, selected_files).await?).map_err(error)
             }
             AttachInline {
                 id,
                 name,
                 mime,
                 data,
-            } => {
-                let mime = mime.to_ascii_lowercase();
-                if !crate::image_format::is_supported_raster_mime(&mime) {
-                    return Err("Paste a supported image format".into());
+            } => serde_json::to_value(self.attach_inline(&id, &name, &mime, &data)?).map_err(error),
+            ReadInline { id, attachment_id } => Ok(serde_json::Value::String(
+                self.read_inline(&id, &attachment_id)?,
+            )),
+            RemoveAttachment { id, attachment_id } => {
+                serde_json::to_value(self.remove_attachment(&id, &attachment_id)?).map_err(error)
+            }
+            FetchAttachment { id, attachment_id } => {
+                serde_json::to_value(self.fetch_attachment(&id, &attachment_id).await?)
+                    .map_err(error)
+            }
+        }
+    }
+    fn compose_identity(&self) -> Result<String, String> {
+        self.database.compose_identity().map_err(|_| {
+            "Sender identity unavailable. Connect and refresh Gmail first.".to_string()
+        })
+    }
+
+    async fn create_draft(
+        &self,
+        mode: String,
+        source_id: Option<String>,
+        account: Option<String>,
+    ) -> Result<Draft, String> {
+        let resolved_account = match account {
+            Some(account) => account,
+            None if mode == "new" => {
+                if self.database.compose_identity().is_err() {
+                    self.refresh_identity().await?;
                 }
-                let bytes = STANDARD
-                    .decode(data)
-                    .map_err(|_| "Pasted image data is invalid")?;
-                if bytes.is_empty() {
-                    return Err("Pasted image is empty".into());
+                self.database.compose_identity()?
+            }
+            None => return Err("Reopen the thread before replying".into()),
+        };
+        if let Some(id) = &source_id {
+            self.ensure_source_metadata(id, &resolved_account).await?;
+        }
+        // Keep new-message defaults and addressed-alias replies local,
+        // including while the provider or keychain is unavailable.
+        let identities = self.source_identities(&resolved_account).await;
+        let draft = self
+            .database
+            .create_draft(&mode, source_id, &resolved_account, &identities)?;
+        if mode == "new" {
+            let _ = self.database.set_compose_identity(&resolved_account);
+        }
+        Ok(draft)
+    }
+
+    async fn create_from_sent(&self, source_id: &str, account: &str) -> Result<Draft, String> {
+        self.ensure_source_metadata(source_id, account).await?;
+        let identities = self.source_identities(account).await;
+        self.database
+            .create_draft_from_sent(source_id, account, &identities)
+    }
+
+    fn save_draft(&self, draft: Draft) -> Result<Draft, String> {
+        let mut saved = self.database.save_draft(draft)?;
+        saved.server_draft = self.database.server_draft_status(&saved)?;
+        Ok(saved)
+    }
+
+    fn restore_draft(&self, id: &str) -> Result<Draft, String> {
+        let mut restored = self.database.restore_discarded_draft(id)?;
+        restored.server_draft = self.database.server_draft_status(&restored)?;
+        Ok(restored)
+    }
+
+    fn discard_draft(&self, id: &str) -> Result<(), String> {
+        self.database.discard_draft(id)?;
+        self.cleanup()
+    }
+
+    fn handoff_status(&self, handoff_id: &str) -> Result<Option<crate::db::DraftHandoff>, String> {
+        uuid::Uuid::parse_str(handoff_id).map_err(|_| "Invalid handoff id")?;
+        Ok(self.database.draft_handoff_status(handoff_id)?)
+    }
+
+    fn scheduling_info(&self) -> Result<serde_json::Value, String> {
+        let label = self
+            .database
+            .device_roster()
+            .map_err(error)?
+            .into_iter()
+            .find(|d| d.is_self)
+            .and_then(|d| d.label)
+            .unwrap_or_else(|| {
+                gethostname::gethostname()
+                    .to_string_lossy()
+                    .chars()
+                    .take(60)
+                    .collect()
+            });
+        Ok(
+            serde_json::json!({"deviceName":label,"sharing":self.database.cross_device_sync_enrolled().map_err(error)?}),
+        )
+    }
+
+    fn reschedule(
+        &self,
+        id: &str,
+        revision: i64,
+        selection: &crate::scheduled_send::Selection,
+        owner: &str,
+    ) -> Result<(), String> {
+        self.database.manage_schedule(
+            id,
+            revision,
+            Some(selection),
+            false,
+            owner,
+            unix_millis(),
+        )?;
+        Ok(())
+    }
+
+    fn send_scheduled_now(&self, id: &str, revision: i64, owner: &str) -> Result<(), String> {
+        self.database
+            .manage_schedule(id, revision, None, true, owner, unix_millis())?;
+        Ok(())
+    }
+
+    fn cancel_or_recover(&self, id: &str, recover: bool) -> Result<Draft, String> {
+        Ok(self.database.cancel_send(id, recover)?)
+    }
+
+    #[cfg(desktop)]
+    async fn attach_files(
+        &self,
+        id: &str,
+        selected_files: Vec<rfd::FileHandle>,
+    ) -> Result<Draft, String> {
+        let mut d = self.database.draft(id)?;
+        if selected_files.is_empty() {
+            return Ok(d);
+        }
+        let mut copied = Vec::new();
+        let result = (|| -> Result<Draft, String> {
+            for file in selected_files {
+                let metadata = std::fs::metadata(file.path()).map_err(error)?;
+                if !metadata.is_file() {
+                    return Err("Choose a regular file".into());
                 }
-                let mut d = self.database.draft(&id)?;
-                if bytes.len() as u64
-                    + d.attachments
-                        .iter()
-                        .map(|attachment| attachment.size)
-                        .sum::<u64>()
+                let size = metadata.len();
+                if size + d.attachments.iter().map(|a| a.size).sum::<u64>()
                     > MAX_ATTACHMENT_BYTES as u64
                 {
                     return Err("Attachments exceed the 18 MB local limit".into());
                 }
-                let attachment_id = Uuid::new_v4().to_string();
-                let content_id = format!("{attachment_id}@threestrands.local");
-                let safe_name = Path::new(&name)
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
-                    .unwrap_or("pasted-image")
-                    .to_string();
                 let attachment = Attachment {
-                    id: attachment_id.clone(),
-                    name: safe_name,
-                    size: bytes.len() as u64,
-                    mime,
+                    id: Uuid::new_v4().to_string(),
+                    name: file.file_name(),
+                    size,
+                    mime: "application/octet-stream".into(),
                     ready: true,
                     message_id: None,
                     provider_id: None,
-                    inline: true,
-                    content_id: Some(content_id),
+                    inline: false,
+                    content_id: None,
                 };
-                let target = self.root.join(&attachment_id);
-                std::fs::write(&target, bytes).map_err(error)?;
+                let target = self.root.join(&attachment.id);
+                copied.push(target.clone());
+                // Limit the read even if the source grows after the metadata check.
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                std::fs::File::open(file.path())
+                    .map_err(error)?
+                    .take((MAX_ATTACHMENT_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(error)?;
+                if bytes.len() as u64 != size {
+                    return Err("File changed while attaching; select it again".into());
+                }
+                std::fs::write(target, bytes).map_err(error)?;
                 d.attachments.push(attachment);
-                match self.database.save_attachment_draft(d) {
-                    Ok(saved) => serde_json::to_value(saved).map_err(error),
-                    Err(error) => {
-                        let _ = std::fs::remove_file(target);
-                        Err(error)
-                    }
-                }
             }
-            ReadInline { id, attachment_id } => {
-                // Queueing removes the editable draft row, but the UI keeps
-                // rendering its reply optimistically during undo/delivery.
-                // Resolve inline images from the outbox payload in that gap.
-                let d = match self.database.draft(&id) {
-                    Ok(draft) => draft,
-                    Err(draft_error) => self
-                        .database
-                        .outbox()?
-                        .into_iter()
-                        .find(|item| item.draft.id == id && item.state != "canceled")
-                        .map(|item| item.draft)
-                        .ok_or(draft_error)?,
-                };
-                let attachment = d
-                    .attachments
-                    .iter()
-                    .find(|attachment| attachment.id == attachment_id && attachment.inline)
-                    .ok_or("Inline image not found")?;
-                if !attachment.ready {
-                    return Err("Inline image is unavailable".into());
-                }
-                let bytes = std::fs::read(self.root.join(&attachment.id))
-                    .map_err(|_| "Inline image data is unavailable")?;
-                if bytes.len() as u64 != attachment.size {
-                    return Err("Inline image data is incomplete".into());
-                }
-                Ok(serde_json::Value::String(format!(
-                    "data:{};base64,{}",
-                    attachment.mime,
-                    STANDARD.encode(bytes)
-                )))
+            self.database.save_attachment_draft(d)
+        })();
+        if result.is_err() {
+            for path in copied {
+                let _ = std::fs::remove_file(path);
             }
-            RemoveAttachment { id, attachment_id } => {
-                let mut d = self.database.draft(&id)?;
-                d.attachments.retain(|a| a.id != attachment_id);
-                let d = self.database.save_attachment_draft(d)?;
-                self.cleanup()?;
-                Ok(serde_json::to_value(d).map_err(error)?)
-            }
-            FetchAttachment { id, attachment_id } => {
-                let mut d = self.database.draft(&id)?;
-                let a = d
-                    .attachments
-                    .iter_mut()
-                    .find(|a| a.id == attachment_id)
-                    .ok_or("Attachment not found")?;
-                let message = a.message_id.as_ref().ok_or("No attachment source")?;
-                // A sent local copy has all attachment bytes in its prepared MIME.
-                // It must never be fetched using its synthetic ID at the provider.
-                let local_source = if message.starts_with("outbox-") {
-                    self.ensure_source_metadata(message, &d.account).await?;
-                    Some(
-                        serde_json::from_str::<crate::mime::RawMessage>(
-                            &self
-                                .database
-                                .message_metadata(message)?
-                                .ok_or("Attachment source unavailable")?,
-                        )
-                        .map_err(error)?,
-                    )
-                } else {
-                    None
-                };
-                let provider = if local_source.is_none() {
-                    let provider = self.provider_for(&d.account).await?;
-                    if provider.sender_identity().await.map_err(error)? != d.account {
-                        return Err("Reconnect the draft's account".into());
-                    }
-                    Some(provider)
-                } else {
-                    None
-                };
-                let data = if let (Some(provider), Some(provider_id)) = (&provider, &a.provider_id)
-                {
-                    provider
-                        .attachment_bytes(message, provider_id)
-                        .await
-                        .map_err(error)?
-                } else {
-                    let source = match local_source {
-                        Some(source) => source,
-                        None => provider
-                            .as_ref()
-                            .ok_or("Attachment source unavailable")?
-                            .fetch_message(message)
-                            .await
-                            .map_err(error)?,
-                    };
-                    fn find(part: &MimePart, attachment: &Attachment) -> Option<String> {
-                        let matches = if let Some(content_id) = &attachment.content_id {
-                            header(part, "Content-ID")
-                                .trim()
-                                .trim_matches(['<', '>'])
-                                .eq_ignore_ascii_case(content_id)
-                        } else {
-                            crate::attachment_security::normalize_filename(&part.filename)
-                                == attachment.name
-                        };
-                        if matches {
-                            return part.body.data.clone();
-                        }
-                        part.parts.iter().find_map(|p| find(p, attachment))
-                    }
-                    URL_SAFE_NO_PAD
-                        .decode(
-                            find(&source.payload, a)
-                                .ok_or("Attachment content unavailable")?
-                                .trim_end_matches('='),
-                        )
-                        .map_err(error)?
-                };
-                if data.len() > MAX_ATTACHMENT_BYTES {
-                    return Err("Attachment exceeds the 18 MB local limit".into());
-                }
-                std::fs::write(self.root.join(&a.id), &data).map_err(error)?;
-                a.ready = true;
-                a.size = data.len() as u64;
-                Ok(serde_json::to_value(self.database.save_attachment_draft(d)?).map_err(error)?)
+        }
+        result
+    }
+
+    fn attach_inline(&self, id: &str, name: &str, mime: &str, data: &str) -> Result<Draft, String> {
+        let mime = mime.to_ascii_lowercase();
+        if !crate::image_format::is_supported_raster_mime(&mime) {
+            return Err("Paste a supported image format".into());
+        }
+        let bytes = STANDARD
+            .decode(data)
+            .map_err(|_| "Pasted image data is invalid")?;
+        if bytes.is_empty() {
+            return Err("Pasted image is empty".into());
+        }
+        let mut d = self.database.draft(id)?;
+        if bytes.len() as u64
+            + d.attachments
+                .iter()
+                .map(|attachment| attachment.size)
+                .sum::<u64>()
+            > MAX_ATTACHMENT_BYTES as u64
+        {
+            return Err("Attachments exceed the 18 MB local limit".into());
+        }
+        let attachment_id = Uuid::new_v4().to_string();
+        let content_id = format!("{attachment_id}@threestrands.local");
+        let safe_name = Path::new(name)
+            .file_name()
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
+            .unwrap_or("pasted-image")
+            .to_string();
+        let attachment = Attachment {
+            id: attachment_id.clone(),
+            name: safe_name,
+            size: bytes.len() as u64,
+            mime,
+            ready: true,
+            message_id: None,
+            provider_id: None,
+            inline: true,
+            content_id: Some(content_id),
+        };
+        let target = self.root.join(&attachment_id);
+        std::fs::write(&target, bytes).map_err(error)?;
+        d.attachments.push(attachment);
+        match self.database.save_attachment_draft(d) {
+            Ok(saved) => Ok(saved),
+            Err(error) => {
+                let _ = std::fs::remove_file(target);
+                Err(error)
             }
         }
     }
+
+    fn read_inline(&self, id: &str, attachment_id: &str) -> Result<String, String> {
+        // Queueing removes the editable draft row, but the UI keeps
+        // rendering its reply optimistically during undo/delivery.
+        // Resolve inline images from the outbox payload in that gap.
+        let d = match self.database.draft(id) {
+            Ok(draft) => draft,
+            Err(draft_error) => self
+                .database
+                .outbox()?
+                .into_iter()
+                .find(|item| item.draft.id == id && item.state != "canceled")
+                .map(|item| item.draft)
+                .ok_or(draft_error)?,
+        };
+        let attachment = d
+            .attachments
+            .iter()
+            .find(|attachment| attachment.id == attachment_id && attachment.inline)
+            .ok_or("Inline image not found")?;
+        if !attachment.ready {
+            return Err("Inline image is unavailable".into());
+        }
+        let bytes = std::fs::read(self.root.join(&attachment.id))
+            .map_err(|_| "Inline image data is unavailable")?;
+        if bytes.len() as u64 != attachment.size {
+            return Err("Inline image data is incomplete".into());
+        }
+        Ok(format!(
+            "data:{};base64,{}",
+            attachment.mime,
+            STANDARD.encode(bytes)
+        ))
+    }
+
+    fn remove_attachment(&self, id: &str, attachment_id: &str) -> Result<Draft, String> {
+        let mut d = self.database.draft(id)?;
+        d.attachments.retain(|a| a.id != attachment_id);
+        let d = self.database.save_attachment_draft(d)?;
+        self.cleanup()?;
+        Ok(d)
+    }
+
+    async fn fetch_attachment(&self, id: &str, attachment_id: &str) -> Result<Draft, String> {
+        let mut d = self.database.draft(id)?;
+        let a = d
+            .attachments
+            .iter_mut()
+            .find(|a| a.id == attachment_id)
+            .ok_or("Attachment not found")?;
+        let message = a.message_id.as_ref().ok_or("No attachment source")?;
+        // A sent local copy has all attachment bytes in its prepared MIME.
+        // It must never be fetched using its synthetic ID at the provider.
+        let local_source = if message.starts_with("outbox-") {
+            self.ensure_source_metadata(message, &d.account).await?;
+            Some(
+                serde_json::from_str::<crate::mime::RawMessage>(
+                    &self
+                        .database
+                        .message_metadata(message)?
+                        .ok_or("Attachment source unavailable")?,
+                )
+                .map_err(error)?,
+            )
+        } else {
+            None
+        };
+        let provider = if local_source.is_none() {
+            let provider = self.provider_for(&d.account).await?;
+            if provider.sender_identity().await.map_err(error)? != d.account {
+                return Err("Reconnect the draft's account".into());
+            }
+            Some(provider)
+        } else {
+            None
+        };
+        let data = if let (Some(provider), Some(provider_id)) = (&provider, &a.provider_id) {
+            provider
+                .attachment_bytes(message, provider_id)
+                .await
+                .map_err(error)?
+        } else {
+            let source = match local_source {
+                Some(source) => source,
+                None => provider
+                    .as_ref()
+                    .ok_or("Attachment source unavailable")?
+                    .fetch_message(message)
+                    .await
+                    .map_err(error)?,
+            };
+            fn find(part: &MimePart, attachment: &Attachment) -> Option<String> {
+                let matches = if let Some(content_id) = &attachment.content_id {
+                    header(part, "Content-ID")
+                        .trim()
+                        .trim_matches(['<', '>'])
+                        .eq_ignore_ascii_case(content_id)
+                } else {
+                    crate::attachment_security::normalize_filename(&part.filename)
+                        == attachment.name
+                };
+                if matches {
+                    return part.body.data.clone();
+                }
+                part.parts.iter().find_map(|p| find(p, attachment))
+            }
+            URL_SAFE_NO_PAD
+                .decode(
+                    find(&source.payload, a)
+                        .ok_or("Attachment content unavailable")?
+                        .trim_end_matches('='),
+                )
+                .map_err(error)?
+        };
+        if data.len() > MAX_ATTACHMENT_BYTES {
+            return Err("Attachment exceeds the 18 MB local limit".into());
+        }
+        std::fs::write(self.root.join(&a.id), &data).map_err(error)?;
+        a.ready = true;
+        a.size = data.len() as u64;
+        self.database.save_attachment_draft(d)
+    }
+
     /// The draft of a follow-up handoff. The first request creates it with
     /// the reviewed values, together with the handoff's record; every later
     /// one, including a retry after a lost response, finds that record and
