@@ -9,6 +9,8 @@ import { normalizeContactAddress, noteReferenceKey } from "./noteEntities";
 
 export { MAX_READINESS_EVENTS } from "./meetingReadinessPolicy";
 
+export type MailAccountChoice = { email: string; label: string };
+
 /** The meeting's line as Add Note would write it without changes: the
  * event's title and its other attendees, named from contacts. */
 export async function defaultMeetingEntry(event: ScheduleEvent, ownAddresses: readonly string[]): Promise<MeetingEntry> {

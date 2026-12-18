@@ -32,7 +32,7 @@ const AI_BUTTONS: { file: string; label: string }[] = [
   { file: "RecipientSections.tsx", label: "/>Re-read" },
   { file: "FindTimesCard.tsx", label: "Adjust</button>" },
   { file: "MeetingPrepBrief.tsx", label: `"Generate Agenda"` },
-  { file: "MeetingFollowThroughDialog.tsx", label: `"Summarize"` },
+  { file: "FollowThroughSummarySection.tsx", label: `"Summarize"` },
   { file: "TranscriptDialog.tsx", label: "Re-transcribe with Cloud" },
   { file: "AssistantThreadPreview.tsx", label: `"Summarize Thread"` },
 ];
