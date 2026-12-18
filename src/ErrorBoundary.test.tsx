@@ -106,27 +106,34 @@ describe("ErrorBoundary", () => {
 });
 
 describe("app error boundaries", () => {
-  const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
-  const main = readFileSync(resolve(process.cwd(), "src/main.tsx"), "utf8");
+  const readSource = (filename: string) => readFileSync(resolve(process.cwd(), "src", filename), "utf8");
+  const app = readSource("App.tsx");
+  const main = readSource("main.tsx");
+  const mail = readSource("MailWorkspace.tsx");
+  const sidePanel = readSource("MailSidePanel.tsx");
+  const overlays = readSource("AppOverlays.tsx");
 
   /** The source between a boundary's opening tag for `area` and its closing tag. */
-  function boundaryAround(area: string): string {
-    const start = app.indexOf(`<ErrorBoundary area="${area}"`);
+  function boundaryAround(source: string, area: string): string {
+    const start = source.indexOf(`<ErrorBoundary area="${area}"`);
     expect(start, area).toBeGreaterThan(-1);
-    return app.slice(start, app.indexOf("</ErrorBoundary>", start));
+    return source.slice(start, source.indexOf("</ErrorBoundary>", start));
   }
 
   it("gives every main area its own boundary so one failure cannot blank the window", () => {
-    expect(boundaryAround("the inbox")).toContain("<ThreadList");
-    expect(boundaryAround("this conversation")).toContain("renderComposer");
-    expect(boundaryAround("the context panel")).toContain("<ContextPanel");
-    expect(boundaryAround("this draft's context")).toContain("<ComposeContext");
-    expect(boundaryAround("Tasks")).toContain("<TaskSidebar");
-    expect(boundaryAround("Files")).toContain("<FilesWorkspace");
-    expect(boundaryAround("Contacts")).toContain("<ContactsWorkspace");
-    expect(boundaryAround("Settings")).toContain("<Settings");
+    for (const component of ["MailWorkspace", "MailSidePanel", "AppOverlays"]) {
+      expect(app).toContain(`<${component}`);
+    }
+    expect(boundaryAround(mail, "the inbox")).toContain("<ThreadList");
+    expect(boundaryAround(mail, "this conversation")).toContain("renderComposer");
+    expect(boundaryAround(sidePanel, "the context panel")).toContain("<ContextPanel");
+    expect(boundaryAround(sidePanel, "this draft's context")).toContain("<ComposeContext");
+    expect(boundaryAround(app, "Tasks")).toContain("<TaskSidebar");
+    expect(boundaryAround(app, "Files")).toContain("<FilesWorkspace");
+    expect(boundaryAround(app, "Contacts")).toContain("<ContactsWorkspace");
+    expect(boundaryAround(overlays, "Settings")).toContain("<Settings");
     expect(app).toMatch(/<ErrorBoundary area="the calendar" variant="side">\s*<Suspense fallback=\{null\}>\s*<CalendarWeekView/);
-    expect(app).toMatch(/<ErrorBoundary area="the calendar" variant="side">\s*<CalendarSidebar/);
+    expect(sidePanel).toMatch(/<ErrorBoundary area="the calendar" variant="side">\s*<CalendarSidebar/);
   });
 
   it("keeps a last-resort boundary around the whole app", () => {
