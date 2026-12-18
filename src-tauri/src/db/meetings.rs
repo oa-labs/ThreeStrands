@@ -1785,49 +1785,179 @@ fn note_excluded_from_ai(c: &Connection, note_id: &str) -> DbResult<bool> {
     .unwrap_or(false))
 }
 
-fn thread_ai_excerpt(c: &Connection, thread_id: &str) -> DbResult<(String, String, bool)> {
+/// One cached message read for a thread AI excerpt. Rows are read newest
+/// first; `assemble_thread_excerpt` turns them around.
+struct ThreadMessageRow {
+    id: String,
+    sender: String,
+    sent_at: String,
+    body: String,
+}
+
+fn thread_messages(c: &Connection, thread_id: &str) -> DbResult<Vec<ThreadMessageRow>> {
     let mut q = c.prepare(
         "SELECT id, sender, sent_at, body_text, body_text_z FROM messages
          WHERE thread_id=?1 ORDER BY sent_at DESC, id DESC LIMIT ?2",
     )?;
-    let mut rows: Vec<(String, String, String, String)> = Vec::new();
-    let mut latest_rev = String::new();
-    for row in q.query_map(
+    let rows = q.query_map(
         params![thread_id, policy::MAX_AI_PREP_THREAD_MESSAGES as i64],
         |r| {
-            let id: String = r.get(0)?;
-            let sender: String = r.get(1)?;
-            let sent_at: String = r.get(2)?;
             let body = resolve_body(1, r.get(3)?, r.get(4)?)
                 .map(readable_body_text)
                 .unwrap_or_default();
-            Ok((id, sender, sent_at, body))
+            Ok(ThreadMessageRow {
+                id: r.get(0)?,
+                sender: r.get(1)?,
+                sent_at: r.get(2)?,
+                body,
+            })
         },
-    )? {
-        let (id, sender, sent_at, body) = row?;
+    )?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(DatabaseError::from)
+}
+
+/// The bounded excerpt for one conversation, assembled from its read rows.
+#[derive(Debug, Clone, PartialEq)]
+struct ThreadAiExcerpt {
+    text: String,
+    revision: String,
+    truncated: bool,
+}
+
+/// Purely formats newest-first rows into the chronological bounded excerpt.
+/// The revision names the newest message even when its own text is empty,
+/// so a later edit to that message still changes the revision.
+fn assemble_thread_excerpt(rows: Vec<ThreadMessageRow>) -> ThreadAiExcerpt {
+    let mut latest_rev = String::new();
+    let mut parts: Vec<String> = Vec::new();
+    for row in rows {
         if latest_rev.is_empty() {
-            latest_rev = format!("{sent_at}:{id}");
+            latest_rev = format!("{}:{}", row.sent_at, row.id);
         }
-        let own_len = ThreadHistory::default().preview_text_len(&body);
-        let own = body[..own_len].trim().to_string();
+        let own_len = ThreadHistory::default().preview_text_len(&row.body);
+        let own = row.body[..own_len].trim();
         if !own.is_empty() {
-            rows.push((id, sender, sent_at, own));
+            parts.push(format!("From {} ({}):\n{own}", row.sender, row.sent_at));
         }
     }
-    rows.reverse();
-    let combined = rows
-        .into_iter()
-        .map(|(_, sender, sent_at, own)| format!("From {sender} ({sent_at}):\n{own}"))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let (bounded, truncated) = bound_chars(&combined, policy::MAX_AI_PREP_THREAD_CHARS);
-    Ok((bounded, latest_rev, truncated))
+    parts.reverse();
+    let combined = parts.join("\n\n");
+    let (text, truncated) = bound_chars(&combined, policy::MAX_AI_PREP_THREAD_CHARS);
+    ThreadAiExcerpt {
+        text,
+        revision: latest_rev,
+        truncated,
+    }
+}
+
+/// Note candidates for the AI preview in source order, each `note_id` once:
+/// the first section that lists a note supplies its label and default.
+/// Related notes default to selected only for the first three.
+fn note_candidates<'a>(
+    ctx: &'a MeetingContext,
+) -> Vec<(&'a MeetingNoteSource, &'static str, bool)> {
+    fn push<'a>(
+        candidates: &mut Vec<(&'a MeetingNoteSource, &'static str, bool)>,
+        seen: &mut HashSet<String>,
+        item: &'a MeetingNoteSource,
+        label: &'static str,
+        default_pick: bool,
+    ) {
+        if seen.insert(item.note_id.clone()) {
+            candidates.push((item, label, default_pick));
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    for item in &ctx.this_meeting.items {
+        push(&mut candidates, &mut seen, item, "This meeting", true);
+    }
+    for occurrence in &ctx.previous_meetings.items {
+        for item in &occurrence.sources {
+            push(&mut candidates, &mut seen, item, "Previous meeting", true);
+        }
+    }
+    for item in &ctx.series_notes.items {
+        push(&mut candidates, &mut seen, item, "Series note", true);
+    }
+    for (idx, item) in ctx.related_notes.items.iter().enumerate() {
+        push(&mut candidates, &mut seen, item, "Related note", idx < 3);
+    }
+    candidates
+}
+
+/// The SQLite-supplied facts the pure preview assembly needs: which notes
+/// are excluded from AI, and one excerpt per conversation in
+/// `ctx.conversations.items`, in the same order.
+struct AiPreviewInputs {
+    excluded_note_ids: HashSet<String>,
+    thread_excerpts: Vec<ThreadAiExcerpt>,
+}
+
+fn note_excluded_cached(
+    c: &Connection,
+    queried: &mut HashSet<String>,
+    excluded_note_ids: &mut HashSet<String>,
+    note_id: &str,
+) -> DbResult<bool> {
+    if !queried.insert(note_id.to_string()) {
+        return Ok(excluded_note_ids.contains(note_id));
+    }
+    let excluded = note_excluded_from_ai(c, note_id)?;
+    if excluded {
+        excluded_note_ids.insert(note_id.to_string());
+    }
+    Ok(excluded)
+}
+
+/// Reads only what `assemble_meeting_source_preview` cannot derive from the
+/// context: `exclude_from_ai` per relevant note and each conversation's
+/// messages. Reads run in preview source order — notes, conversations,
+/// commitments, then files — and commitments and files only within the
+/// counts the preview takes.
+fn read_ai_preview_inputs(c: &Connection, ctx: &MeetingContext) -> DbResult<AiPreviewInputs> {
+    let mut queried = HashSet::new();
+    let mut excluded_note_ids = HashSet::new();
+    for (note_src, _, _) in note_candidates(ctx) {
+        note_excluded_cached(c, &mut queried, &mut excluded_note_ids, &note_src.note_id)?;
+    }
+    let mut thread_excerpts = Vec::with_capacity(ctx.conversations.items.len());
+    for conv in &ctx.conversations.items {
+        thread_excerpts.push(assemble_thread_excerpt(thread_messages(
+            c,
+            &conv.thread_id,
+        )?));
+    }
+    for commitment in ctx
+        .commitments
+        .items
+        .iter()
+        .take(policy::MAX_AI_PREP_COMMITMENTS)
+    {
+        if let Some(note_id) = commitment.note_id.as_deref() {
+            note_excluded_cached(c, &mut queried, &mut excluded_note_ids, note_id)?;
+        }
+    }
+    for file in ctx.files.items.iter().take(policy::MAX_AI_PREP_FILES) {
+        if let Some(note_id) = file.note_id.as_deref() {
+            note_excluded_cached(c, &mut queried, &mut excluded_note_ids, note_id)?;
+        }
+    }
+    Ok(AiPreviewInputs {
+        excluded_note_ids,
+        thread_excerpts,
+    })
 }
 
 impl Database {
     /// Builds the bounded native preview and exact outbound AI payload for one
     /// meeting occurrence. Notes with `exclude_from_ai = true` are always
     /// excluded natively even if named in `selection`.
+    ///
+    /// SQLite reads (the context, per-note exclusions, and thread messages)
+    /// happen here; `assemble_meeting_source_preview` then purely selects
+    /// sources, accounts for the budget, and serializes the exact payload.
     pub fn meeting_source_preview(
         &self,
         reference: &NoteReference,
@@ -1853,301 +1983,323 @@ impl Database {
                     "This meeting isn't in this device's calendar cache, so an agenda can't be prepared.",
                 )
             })?;
-            let explicit_notes: Option<HashSet<&str>> = selection
-                .and_then(|sel| sel.note_ids.as_ref())
-                .map(|ids| ids.iter().map(String::as_str).collect());
-            let explicit_threads: Option<HashSet<&str>> = selection
-                .and_then(|sel| sel.thread_ids.as_ref())
-                .map(|ids| ids.iter().map(String::as_str).collect());
-            let include_desc = selection
-                .and_then(|sel| sel.include_invite_description)
-                .unwrap_or(true);
-            let include_commitments = selection
-                .and_then(|sel| sel.include_commitments)
-                .unwrap_or(true);
-            let include_promises = selection
-                .and_then(|sel| sel.include_promises)
-                .unwrap_or(true);
-            let include_files = selection.and_then(|sel| sel.include_files).unwrap_or(true);
-
-            let mut sources: Vec<MeetingPrepSourceItem> = Vec::new();
-            let mut excluded_note_titles: Vec<String> = Vec::new();
-            let mut payload_sources: Vec<serde_json::Value> = Vec::new();
-            let mut total_chars: usize = 0;
-
-            // 1. Invite description (if present).
-            if let Some(description) = snapshot.description.as_deref().filter(|d| !d.is_empty()) {
-                let chars = description.chars().count();
-                let selected = include_desc;
-                let source_id = "event:description".to_string();
-                let revision = format!("{}:{}", snapshot.start, snapshot.end);
-                sources.push(MeetingPrepSourceItem {
-                    source_id: source_id.clone(),
-                    kind: "event".into(),
-                    id: reference.id.clone(),
-                    title: "Calendar invite description".into(),
-                    detail: None,
-                    revision: revision.clone(),
-                    characters: chars,
-                    truncated: false,
-                    selected,
-                    excluded_by_note_setting: false,
-                });
-                if selected {
-                    total_chars += chars;
-                    payload_sources.push(serde_json::json!({
-                        "sourceId": source_id,
-                        "kind": "event",
-                        "title": snapshot.title,
-                        "text": description,
-                    }));
-                }
-            }
-
-            // 2. Candidate notes (this meeting, previous meetings, series notes, related notes).
-            let mut seen_notes = HashSet::new();
-            let mut note_candidates: Vec<(&MeetingNoteSource, &'static str, bool)> = Vec::new();
-            for item in &ctx.this_meeting.items {
-                note_candidates.push((item, "This meeting", true));
-            }
-            for occ in &ctx.previous_meetings.items {
-                for item in &occ.sources {
-                    note_candidates.push((item, "Previous meeting", true));
-                }
-            }
-            for item in &ctx.series_notes.items {
-                note_candidates.push((item, "Series note", true));
-            }
-            for (idx, item) in ctx.related_notes.items.iter().enumerate() {
-                note_candidates.push((item, "Related note", idx < 3));
-            }
-            let mut selected_notes = 0usize;
-            for (note_src, label, default_pick) in note_candidates {
-                if !seen_notes.insert(note_src.note_id.clone()) {
-                    continue;
-                }
-                let excluded = note_excluded_from_ai(c, &note_src.note_id)?;
-                let (text, truncated) = bound_chars(&note_src.text, policy::MAX_AI_PREP_NOTE_CHARS);
-                let chars = text.chars().count();
-                if excluded {
-                    excluded_note_titles.push(note_src.title.clone());
-                }
-                let want = if excluded {
-                    false
-                } else if let Some(explicit) = &explicit_notes {
-                    explicit.contains(note_src.note_id.as_str())
-                } else {
-                    default_pick
-                        && selected_notes < policy::MAX_AI_PREP_NOTES
-                        && total_chars + chars <= policy::MAX_AI_PREP_TOTAL_CHARS
-                };
-                let source_id = format!("note:{}", note_src.note_id);
-                sources.push(MeetingPrepSourceItem {
-                    source_id: source_id.clone(),
-                    kind: "note".into(),
-                    id: note_src.note_id.clone(),
-                    title: note_src.daily_date.clone().unwrap_or_else(|| note_src.title.clone()),
-                    detail: Some(label.into()),
-                    revision: note_src.revision.clone(),
-                    characters: chars,
-                    truncated: truncated || note_src.truncated,
-                    selected: want,
-                    excluded_by_note_setting: excluded,
-                });
-                if want {
-                    selected_notes += 1;
-                    total_chars += chars;
-                    payload_sources.push(serde_json::json!({
-                        "sourceId": source_id,
-                        "kind": "note",
-                        "category": label,
-                        "title": note_src.title,
-                        "dailyDate": note_src.daily_date,
-                        "text": text,
-                    }));
-                }
-            }
-
-            // 3. Candidate conversations (related first, fallback to top 5 recent attendee threads).
-            let any_related = ctx.conversations.items.iter().any(|item| item.related);
-            let mut selected_threads = 0usize;
-            for (idx, conv) in ctx.conversations.items.iter().enumerate() {
-                let (body, rev, truncated) = thread_ai_excerpt(c, &conv.thread_id)?;
-                let text = if body.is_empty() {
-                    conv.snippet.clone().unwrap_or_default()
-                } else {
-                    body
-                };
-                let chars = text.chars().count();
-                let default_pick = if any_related { conv.related } else { idx < 5 };
-                let want = if let Some(explicit) = &explicit_threads {
-                    explicit.contains(conv.thread_id.as_str())
-                } else {
-                    default_pick
-                        && selected_threads < policy::MAX_AI_PREP_THREADS
-                        && total_chars + chars <= policy::MAX_AI_PREP_TOTAL_CHARS
-                };
-                let source_id = format!("thread:{}", conv.thread_id);
-                sources.push(MeetingPrepSourceItem {
-                    source_id: source_id.clone(),
-                    kind: "conversation".into(),
-                    id: conv.thread_id.clone(),
-                    title: if conv.subject.trim().is_empty() {
-                        "(No subject)".into()
-                    } else {
-                        conv.subject.clone()
-                    },
-                    detail: Some(conv.last_message_at.clone()),
-                    revision: if rev.is_empty() {
-                        conv.last_message_at.clone()
-                    } else {
-                        rev
-                    },
-                    characters: chars,
-                    truncated,
-                    selected: want,
-                    excluded_by_note_setting: false,
-                });
-                if want {
-                    selected_threads += 1;
-                    total_chars += chars;
-                    payload_sources.push(serde_json::json!({
-                        "sourceId": source_id,
-                        "kind": "conversation",
-                        "subject": conv.subject,
-                        "lastMessageAt": conv.last_message_at,
-                        "attendees": conv.attendees,
-                        "text": text,
-                    }));
-                }
-            }
-
-            // 4. Open email promises.
-            for promise in ctx.promises.items.iter().take(policy::MAX_AI_PREP_PROMISES) {
-                let chars = promise.excerpt.chars().count();
-                let source_id = format!("promise:{}", promise.thread_id);
-                sources.push(MeetingPrepSourceItem {
-                    source_id: source_id.clone(),
-                    kind: "promise".into(),
-                    id: promise.thread_id.clone(),
-                    title: promise.excerpt.clone(),
-                    detail: Some(promise.subject.clone()),
-                    revision: promise.sent_at.clone(),
-                    characters: chars,
-                    truncated: false,
-                    selected: include_promises,
-                    excluded_by_note_setting: false,
-                });
-                if include_promises {
-                    total_chars += chars;
-                    payload_sources.push(serde_json::json!({
-                        "sourceId": source_id,
-                        "kind": "promise",
-                        "subject": promise.subject,
-                        "sentAt": promise.sent_at,
-                        "text": promise.excerpt,
-                    }));
-                }
-            }
-
-            // 5. Open commitments (excluding those sourced solely from an excluded note).
-            for commitment in ctx.commitments.items.iter().take(policy::MAX_AI_PREP_COMMITMENTS) {
-                let excluded = match commitment.note_id.as_deref() {
-                    Some(note_id) => note_excluded_from_ai(c, note_id)?,
-                    None => false,
-                };
-                let want = include_commitments && !excluded;
-                let chars = commitment.title.chars().count();
-                let source_id = format!("task:{}", commitment.id);
-                sources.push(MeetingPrepSourceItem {
-                    source_id: source_id.clone(),
-                    kind: "commitment".into(),
-                    id: commitment.id.clone(),
-                    title: commitment.title.clone(),
-                    detail: Some(commitment.kind.clone()),
-                    revision: commitment.status.clone(),
-                    characters: chars,
-                    truncated: false,
-                    selected: want,
-                    excluded_by_note_setting: excluded,
-                });
-                if want {
-                    total_chars += chars;
-                    payload_sources.push(serde_json::json!({
-                        "sourceId": source_id,
-                        "kind": "commitment",
-                        "taskKind": commitment.kind,
-                        "candidate": commitment.candidate,
-                        "text": commitment.title,
-                    }));
-                }
-            }
-
-            // 6. File names & metadata only (never attachment bytes).
-            for file in ctx.files.items.iter().take(policy::MAX_AI_PREP_FILES) {
-                let excluded = match file.note_id.as_deref() {
-                    Some(note_id) => note_excluded_from_ai(c, note_id)?,
-                    None => false,
-                };
-                let want = include_files && !excluded;
-                let summary = format!("{} ({})", file.filename, file.context_label);
-                let chars = summary.chars().count();
-                let source_id = format!("file:{}:{}", file.source, file.attachment_id);
-                sources.push(MeetingPrepSourceItem {
-                    source_id: source_id.clone(),
-                    kind: "file".into(),
-                    id: file.attachment_id.clone(),
-                    title: file.filename.clone(),
-                    detail: Some(file.context_label.clone()),
-                    revision: file.sent_at.clone(),
-                    characters: chars,
-                    truncated: false,
-                    selected: want,
-                    excluded_by_note_setting: excluded,
-                });
-                if want {
-                    total_chars += chars;
-                    payload_sources.push(serde_json::json!({
-                        "sourceId": source_id,
-                        "kind": "file",
-                        "filename": file.filename,
-                        "contextLabel": file.context_label,
-                        "sentAt": file.sent_at,
-                    }));
-                }
-            }
-
-            let payload = serde_json::to_string(&serde_json::json!({
-                "meeting": {
-                    "title": snapshot.title,
-                    "start": snapshot.start,
-                    "end": snapshot.end,
-                    "attendees": snapshot.attendees,
-                },
-                "sources": payload_sources,
-            }))
-            .map_err(super::serialization_error)?;
-            let prepared = PreparedContext::new(
-                &payload,
-                SourceScope {
-                    account_ids: ctx.mail_scope.clone(),
-                    record_id: Some(reference.id.clone()),
-                    revision: None,
-                },
-            )
-            .map_err(DatabaseError::invalid)?;
-            let preview = MeetingSourcePreview {
-                payload_revision: prepared.manifest.payload_revision.clone(),
-                sources,
-                excluded_note_titles,
-                total_selected_characters: total_chars,
-                budget_characters: policy::MAX_AI_PREP_TOTAL_CHARS,
-                over_budget: total_chars > policy::MAX_AI_PREP_TOTAL_CHARS,
-            };
+            let inputs = read_ai_preview_inputs(c, &ctx)?;
+            let (preview, prepared) = assemble_meeting_source_preview(
+                reference,
+                &snapshot,
+                &ctx,
+                &inputs,
+                selection,
+            )?;
             Ok((preview, prepared, snapshot))
         })
     }
+}
 
+/// Purely selects the meeting AI sources from the read context and inputs,
+/// accounts for the character budget, and serializes the exact outbound
+/// payload. Source order is invite description, notes, conversations,
+/// promises, commitments, then files. An explicit note/thread selection
+/// replaces the defaults and is not capped by count or budget — the
+/// preview still reports the over-budget total — but a note with
+/// `exclude_from_ai` is never selected, and neither is a commitment or
+/// file sourced from such a note.
+fn assemble_meeting_source_preview(
+    reference: &NoteReference,
+    snapshot: &MeetingEventSnapshot,
+    ctx: &MeetingContext,
+    inputs: &AiPreviewInputs,
+    selection: Option<&MeetingPrepSelection>,
+) -> DbResult<(MeetingSourcePreview, PreparedContext)> {
+    let explicit_notes: Option<HashSet<&str>> = selection
+        .and_then(|sel| sel.note_ids.as_ref())
+        .map(|ids| ids.iter().map(String::as_str).collect());
+    let explicit_threads: Option<HashSet<&str>> = selection
+        .and_then(|sel| sel.thread_ids.as_ref())
+        .map(|ids| ids.iter().map(String::as_str).collect());
+    let include_desc = selection
+        .and_then(|sel| sel.include_invite_description)
+        .unwrap_or(true);
+    let include_commitments = selection
+        .and_then(|sel| sel.include_commitments)
+        .unwrap_or(true);
+    let include_promises = selection
+        .and_then(|sel| sel.include_promises)
+        .unwrap_or(true);
+    let include_files = selection.and_then(|sel| sel.include_files).unwrap_or(true);
+
+    let mut sources: Vec<MeetingPrepSourceItem> = Vec::new();
+    let mut excluded_note_titles: Vec<String> = Vec::new();
+    let mut payload_sources: Vec<serde_json::Value> = Vec::new();
+    let mut total_chars: usize = 0;
+
+    // 1. Invite description (if present).
+    if let Some(description) = snapshot.description.as_deref().filter(|d| !d.is_empty()) {
+        let chars = description.chars().count();
+        let selected = include_desc;
+        let source_id = "event:description".to_string();
+        let revision = format!("{}:{}", snapshot.start, snapshot.end);
+        sources.push(MeetingPrepSourceItem {
+            source_id: source_id.clone(),
+            kind: "event".into(),
+            id: reference.id.clone(),
+            title: "Calendar invite description".into(),
+            detail: None,
+            revision: revision.clone(),
+            characters: chars,
+            truncated: false,
+            selected,
+            excluded_by_note_setting: false,
+        });
+        if selected {
+            total_chars += chars;
+            payload_sources.push(serde_json::json!({
+                "sourceId": source_id,
+                "kind": "event",
+                "title": snapshot.title,
+                "text": description,
+            }));
+        }
+    }
+
+    // 2. Candidate notes (this meeting, previous meetings, series notes, related notes).
+    let mut selected_notes = 0usize;
+    for (note_src, label, default_pick) in note_candidates(ctx) {
+        let excluded = inputs.excluded_note_ids.contains(&note_src.note_id);
+        let (text, truncated) = bound_chars(&note_src.text, policy::MAX_AI_PREP_NOTE_CHARS);
+        let chars = text.chars().count();
+        if excluded {
+            excluded_note_titles.push(note_src.title.clone());
+        }
+        let want = if excluded {
+            false
+        } else if let Some(explicit) = &explicit_notes {
+            explicit.contains(note_src.note_id.as_str())
+        } else {
+            default_pick
+                && selected_notes < policy::MAX_AI_PREP_NOTES
+                && total_chars + chars <= policy::MAX_AI_PREP_TOTAL_CHARS
+        };
+        let source_id = format!("note:{}", note_src.note_id);
+        sources.push(MeetingPrepSourceItem {
+            source_id: source_id.clone(),
+            kind: "note".into(),
+            id: note_src.note_id.clone(),
+            title: note_src
+                .daily_date
+                .clone()
+                .unwrap_or_else(|| note_src.title.clone()),
+            detail: Some(label.into()),
+            revision: note_src.revision.clone(),
+            characters: chars,
+            truncated: truncated || note_src.truncated,
+            selected: want,
+            excluded_by_note_setting: excluded,
+        });
+        if want {
+            selected_notes += 1;
+            total_chars += chars;
+            payload_sources.push(serde_json::json!({
+                "sourceId": source_id,
+                "kind": "note",
+                "category": label,
+                "title": note_src.title,
+                "dailyDate": note_src.daily_date,
+                "text": text,
+            }));
+        }
+    }
+
+    // 3. Candidate conversations (related first, fallback to top 5 recent attendee threads).
+    let any_related = ctx.conversations.items.iter().any(|item| item.related);
+    let mut selected_threads = 0usize;
+    for (idx, (conv, excerpt)) in ctx
+        .conversations
+        .items
+        .iter()
+        .zip(&inputs.thread_excerpts)
+        .enumerate()
+    {
+        let text = if excerpt.text.is_empty() {
+            conv.snippet.clone().unwrap_or_default()
+        } else {
+            excerpt.text.clone()
+        };
+        let chars = text.chars().count();
+        let default_pick = if any_related { conv.related } else { idx < 5 };
+        let want = if let Some(explicit) = &explicit_threads {
+            explicit.contains(conv.thread_id.as_str())
+        } else {
+            default_pick
+                && selected_threads < policy::MAX_AI_PREP_THREADS
+                && total_chars + chars <= policy::MAX_AI_PREP_TOTAL_CHARS
+        };
+        let source_id = format!("thread:{}", conv.thread_id);
+        sources.push(MeetingPrepSourceItem {
+            source_id: source_id.clone(),
+            kind: "conversation".into(),
+            id: conv.thread_id.clone(),
+            title: if conv.subject.trim().is_empty() {
+                "(No subject)".into()
+            } else {
+                conv.subject.clone()
+            },
+            detail: Some(conv.last_message_at.clone()),
+            revision: if excerpt.revision.is_empty() {
+                conv.last_message_at.clone()
+            } else {
+                excerpt.revision.clone()
+            },
+            characters: chars,
+            truncated: excerpt.truncated,
+            selected: want,
+            excluded_by_note_setting: false,
+        });
+        if want {
+            selected_threads += 1;
+            total_chars += chars;
+            payload_sources.push(serde_json::json!({
+                "sourceId": source_id,
+                "kind": "conversation",
+                "subject": conv.subject,
+                "lastMessageAt": conv.last_message_at,
+                "attendees": conv.attendees,
+                "text": text,
+            }));
+        }
+    }
+
+    // 4. Open email promises.
+    for promise in ctx.promises.items.iter().take(policy::MAX_AI_PREP_PROMISES) {
+        let chars = promise.excerpt.chars().count();
+        let source_id = format!("promise:{}", promise.thread_id);
+        sources.push(MeetingPrepSourceItem {
+            source_id: source_id.clone(),
+            kind: "promise".into(),
+            id: promise.thread_id.clone(),
+            title: promise.excerpt.clone(),
+            detail: Some(promise.subject.clone()),
+            revision: promise.sent_at.clone(),
+            characters: chars,
+            truncated: false,
+            selected: include_promises,
+            excluded_by_note_setting: false,
+        });
+        if include_promises {
+            total_chars += chars;
+            payload_sources.push(serde_json::json!({
+                "sourceId": source_id,
+                "kind": "promise",
+                "subject": promise.subject,
+                "sentAt": promise.sent_at,
+                "text": promise.excerpt,
+            }));
+        }
+    }
+
+    // 5. Open commitments (excluding those sourced solely from an excluded note).
+    for commitment in ctx
+        .commitments
+        .items
+        .iter()
+        .take(policy::MAX_AI_PREP_COMMITMENTS)
+    {
+        let excluded = commitment
+            .note_id
+            .as_deref()
+            .is_some_and(|note_id| inputs.excluded_note_ids.contains(note_id));
+        let want = include_commitments && !excluded;
+        let chars = commitment.title.chars().count();
+        let source_id = format!("task:{}", commitment.id);
+        sources.push(MeetingPrepSourceItem {
+            source_id: source_id.clone(),
+            kind: "commitment".into(),
+            id: commitment.id.clone(),
+            title: commitment.title.clone(),
+            detail: Some(commitment.kind.clone()),
+            revision: commitment.status.clone(),
+            characters: chars,
+            truncated: false,
+            selected: want,
+            excluded_by_note_setting: excluded,
+        });
+        if want {
+            total_chars += chars;
+            payload_sources.push(serde_json::json!({
+                "sourceId": source_id,
+                "kind": "commitment",
+                "taskKind": commitment.kind,
+                "candidate": commitment.candidate,
+                "text": commitment.title,
+            }));
+        }
+    }
+
+    // 6. File names & metadata only (never attachment bytes).
+    for file in ctx.files.items.iter().take(policy::MAX_AI_PREP_FILES) {
+        let excluded = file
+            .note_id
+            .as_deref()
+            .is_some_and(|note_id| inputs.excluded_note_ids.contains(note_id));
+        let want = include_files && !excluded;
+        let summary = format!("{} ({})", file.filename, file.context_label);
+        let chars = summary.chars().count();
+        let source_id = format!("file:{}:{}", file.source, file.attachment_id);
+        sources.push(MeetingPrepSourceItem {
+            source_id: source_id.clone(),
+            kind: "file".into(),
+            id: file.attachment_id.clone(),
+            title: file.filename.clone(),
+            detail: Some(file.context_label.clone()),
+            revision: file.sent_at.clone(),
+            characters: chars,
+            truncated: false,
+            selected: want,
+            excluded_by_note_setting: excluded,
+        });
+        if want {
+            total_chars += chars;
+            payload_sources.push(serde_json::json!({
+                "sourceId": source_id,
+                "kind": "file",
+                "filename": file.filename,
+                "contextLabel": file.context_label,
+                "sentAt": file.sent_at,
+            }));
+        }
+    }
+
+    let payload = serde_json::to_string(&serde_json::json!({
+        "meeting": {
+            "title": snapshot.title,
+            "start": snapshot.start,
+            "end": snapshot.end,
+            "attendees": snapshot.attendees,
+        },
+        "sources": payload_sources,
+    }))
+    .map_err(super::serialization_error)?;
+    let prepared = PreparedContext::new(
+        &payload,
+        SourceScope {
+            account_ids: ctx.mail_scope.clone(),
+            record_id: Some(reference.id.clone()),
+            revision: None,
+        },
+    )
+    .map_err(DatabaseError::invalid)?;
+    let preview = MeetingSourcePreview {
+        payload_revision: prepared.manifest.payload_revision.clone(),
+        sources,
+        excluded_note_titles,
+        total_selected_characters: total_chars,
+        budget_characters: policy::MAX_AI_PREP_TOTAL_CHARS,
+        over_budget: total_chars > policy::MAX_AI_PREP_TOTAL_CHARS,
+    };
+    Ok((preview, prepared))
+}
+
+impl Database {
     /// Counts for up to [`policy::MAX_READINESS_EVENTS`] meetings, such as a
     /// day's. Each event uses its calendar's own mail account unless
     /// `mail_scope` names accounts. One meeting that can't be read reports

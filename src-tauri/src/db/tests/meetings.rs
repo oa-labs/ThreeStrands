@@ -1035,6 +1035,370 @@ fn meeting_source_preview_enforces_exclude_from_ai_natively_even_when_explicitly
     assert!(prepared.payload.contains("Public Q4 plan"));
 }
 
+fn ai_preview_section<T>(items: Vec<T>) -> MeetingSection<T> {
+    MeetingSection {
+        status: SectionStatus::Ready,
+        items,
+        omitted: 0,
+        message: None,
+    }
+}
+
+fn ai_preview_note(id: &str, title: &str, text: &str) -> MeetingNoteSource {
+    MeetingNoteSource {
+        note_id: id.into(),
+        title: title.into(),
+        daily_date: None,
+        revision: format!("rev-{id}"),
+        kind: MeetingSourceKind::Excerpt,
+        text: text.into(),
+        truncated: false,
+        start: 0,
+        end: text.len(),
+    }
+}
+
+#[test]
+fn assemble_thread_excerpt_reverses_rows_and_revises_by_the_newest_message() {
+    let excerpt = assemble_thread_excerpt(vec![
+        ThreadMessageRow {
+            id: "m3".into(),
+            sender: "bo@example.org".into(),
+            sent_at: "2026-11-15T11:00:00Z".into(),
+            body: String::new(),
+        },
+        ThreadMessageRow {
+            id: "m2".into(),
+            sender: "ann@example.org".into(),
+            sent_at: "2026-11-15T10:00:00Z".into(),
+            body: "Second point".into(),
+        },
+        ThreadMessageRow {
+            id: "m1".into(),
+            sender: "ann@example.org".into(),
+            sent_at: "2026-11-15T09:00:00Z".into(),
+            body: "First point".into(),
+        },
+    ]);
+    // The newest message has no text of its own, so it adds no excerpt part,
+    // but it still supplies the revision.
+    assert_eq!(
+        excerpt,
+        ThreadAiExcerpt {
+            text: "From ann@example.org (2026-11-15T09:00:00Z):\nFirst point\n\n\
+                   From ann@example.org (2026-11-15T10:00:00Z):\nSecond point"
+                .into(),
+            revision: "2026-11-15T11:00:00Z:m3".into(),
+            truncated: false,
+        }
+    );
+}
+
+#[test]
+fn assemble_meeting_source_preview_preserves_order_defaults_fallbacks_and_note_derived_exclusions()
+{
+    let snapshot = MeetingEventSnapshot {
+        title: "Marketing Power Hour".into(),
+        start: "2026-11-16T14:00:00Z".into(),
+        end: "2026-11-16T15:00:00Z".into(),
+        all_day: false,
+        series_id: Some("series-1".into()),
+        attendees: vec!["taylor@example.org".into()],
+        attendees_omitted: 0,
+        source_message_id: None,
+        response_status: None,
+        description: Some("Bring the deck".into()),
+    };
+    let mut note_a = ai_preview_note("note-a", "Shared plan", "Public Q4 plan");
+    note_a.daily_date = Some("2026-11-16".into());
+    let ctx = MeetingContext {
+        reference: occurrence("evt-ai", Some("series-1")),
+        event: Some(snapshot.clone()),
+        mail_scope: vec![ME.into()],
+        this_meeting: ai_preview_section(vec![
+            note_a.clone(),
+            ai_preview_note("note-b", "Private notes", "Confidential salary info"),
+        ]),
+        previous_meetings: ai_preview_section(vec![MeetingOccurrence {
+            reference: occurrence("evt-prev", Some("series-1")),
+            start: Some("2026-11-09T14:00:00Z".into()),
+            date: None,
+            // The same note as this meeting's: listed once, with the first
+            // section's label and text.
+            sources: vec![
+                ai_preview_note("note-a", "Shared plan", "Old mention"),
+                ai_preview_note("note-prev", "Earlier plan", "Agreed last week"),
+            ],
+        }]),
+        series_notes: ai_preview_section(vec![ai_preview_note(
+            "note-series",
+            "Series context",
+            "Series background",
+        )]),
+        related_notes: ai_preview_section(vec![
+            ai_preview_note("note-r1", "Related one", "Related text one"),
+            ai_preview_note("note-r2", "Related two", "Related text two"),
+            ai_preview_note("note-r3", "Related three", "Related text three"),
+            ai_preview_note("note-r4", "Related four", "Related text four"),
+        ]),
+        conversations: ai_preview_section(vec![
+            MeetingConversation {
+                thread_id: "thread-rel".into(),
+                account_id: ME.into(),
+                subject: "Marketing Power Hour invites".into(),
+                last_message_at: "2026-11-15T10:00:00Z".into(),
+                reason: ConversationReason::Title,
+                attendees: vec!["taylor@example.org".into()],
+                related: true,
+                snippet: Some("Snippet fallback text".into()),
+                unread: false,
+            },
+            MeetingConversation {
+                thread_id: "thread-other".into(),
+                account_id: ME.into(),
+                subject: "Other thread".into(),
+                last_message_at: "2026-11-14T09:00:00Z".into(),
+                reason: ConversationReason::Attendees,
+                attendees: vec!["taylor@example.org".into()],
+                related: false,
+                snippet: Some("Other snippet".into()),
+                unread: false,
+            },
+        ]),
+        commitments: ai_preview_section(vec![
+            MeetingCommitment {
+                id: "task-a".into(),
+                title: "Send the deck".into(),
+                status: "open".into(),
+                kind: "action".into(),
+                note_id: Some("note-a".into()),
+                thread_id: None,
+                account_id: None,
+                origin: CommitmentOrigin::MeetingNote,
+                candidate: false,
+            },
+            MeetingCommitment {
+                id: "task-b".into(),
+                title: "Private action".into(),
+                status: "open".into(),
+                kind: "action".into(),
+                note_id: Some("note-b".into()),
+                thread_id: None,
+                account_id: None,
+                origin: CommitmentOrigin::MeetingNote,
+                candidate: false,
+            },
+            MeetingCommitment {
+                id: "task-mail".into(),
+                title: "Email follow-up".into(),
+                status: "open".into(),
+                kind: "waiting_for".into(),
+                note_id: None,
+                thread_id: Some("thread-other".into()),
+                account_id: Some(ME.into()),
+                origin: CommitmentOrigin::AttendeeConversation,
+                candidate: true,
+            },
+        ]),
+        promises: ai_preview_section(vec![MeetingPromise {
+            message_id: "msg-promise".into(),
+            thread_id: "thread-promise".into(),
+            account_id: ME.into(),
+            subject: "Numbers".into(),
+            recipients: vec!["taylor@example.org".into()],
+            excerpt: "I will send numbers".into(),
+            sent_at: "2026-11-15T12:00:00Z".into(),
+        }]),
+        files: ai_preview_section(vec![
+            MeetingFile {
+                source: "note".into(),
+                account_id: None,
+                thread_id: None,
+                message_id: None,
+                note_id: Some("note-b".into()),
+                attachment_id: "file-b".into(),
+                filename: "secret.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size: 10,
+                sent_at: "2026-11-10T10:00:00Z".into(),
+                starred: false,
+                context_label: "Private notes".into(),
+            },
+            MeetingFile {
+                source: "mail".into(),
+                account_id: Some(ME.into()),
+                thread_id: Some("thread-rel".into()),
+                message_id: Some("msg-1".into()),
+                note_id: None,
+                attachment_id: "file-mail".into(),
+                filename: "deck.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size: 20,
+                sent_at: "2026-11-15T10:00:00Z".into(),
+                starred: false,
+                context_label: "Marketing Power Hour invites".into(),
+            },
+        ]),
+        follow_through: ai_preview_section(vec![]),
+        limits: policy::LIMITS,
+    };
+    let inputs = AiPreviewInputs {
+        excluded_note_ids: HashSet::from(["note-b".to_string()]),
+        thread_excerpts: vec![
+            // Empty excerpt: the conversation falls back to its snippet and
+            // its revision to the last message time.
+            ThreadAiExcerpt {
+                text: String::new(),
+                revision: String::new(),
+                truncated: false,
+            },
+            ThreadAiExcerpt {
+                text: "Other thread body".into(),
+                revision: "2026-11-14T09:00:00Z:msg-other".into(),
+                truncated: false,
+            },
+        ],
+    };
+    let (preview, prepared) = assemble_meeting_source_preview(
+        &occurrence("evt-ai", None),
+        &snapshot,
+        &ctx,
+        &inputs,
+        None,
+    )
+    .unwrap();
+
+    let order: Vec<String> = preview
+        .sources
+        .iter()
+        .map(|item| format!("{}:{}", item.kind, item.id))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "event:evt-ai",
+            "note:note-a",
+            "note:note-b",
+            "note:note-prev",
+            "note:note-series",
+            "note:note-r1",
+            "note:note-r2",
+            "note:note-r3",
+            "note:note-r4",
+            "conversation:thread-rel",
+            "conversation:thread-other",
+            "promise:thread-promise",
+            "commitment:task-a",
+            "commitment:task-b",
+            "commitment:task-mail",
+            "file:file-b",
+            "file:file-mail",
+        ]
+    );
+    let item = |id: &str| {
+        preview
+            .sources
+            .iter()
+            .find(|item| item.id == id)
+            .expect("source listed")
+    };
+    // Defaults: the first three related notes, related conversations only.
+    assert!(item("evt-ai").selected);
+    assert!(item("note-a").selected);
+    assert!(item("note-prev").selected);
+    assert!(item("note-r3").selected);
+    assert!(!item("note-r4").selected);
+    assert!(item("thread-rel").selected);
+    assert!(!item("thread-other").selected);
+    assert!(item("task-mail").selected);
+    // Note-derived exclusions: the note, its task, and its file stay out.
+    for id in ["note-b", "task-b", "file-b"] {
+        assert!(item(id).excluded_by_note_setting, "{id}");
+        assert!(!item(id).selected, "{id}");
+    }
+    assert_eq!(preview.excluded_note_titles, ["Private notes"]);
+    // A daily note's preview title is its date; the payload keeps both.
+    assert_eq!(item("note-a").title, "2026-11-16");
+    assert_eq!(item("note-a").detail.as_deref(), Some("This meeting"));
+    // Snippet fallback and revision fallback for the empty excerpt.
+    assert_eq!(item("thread-rel").revision, "2026-11-15T10:00:00Z");
+    assert_eq!(
+        item("thread-rel").characters,
+        "Snippet fallback text".chars().count()
+    );
+    assert_eq!(
+        item("thread-other").revision,
+        "2026-11-14T09:00:00Z:msg-other"
+    );
+    assert_eq!(
+        preview.total_selected_characters,
+        preview
+            .sources
+            .iter()
+            .filter(|item| item.selected)
+            .map(|item| item.characters)
+            .sum::<usize>()
+    );
+    assert_eq!(preview.budget_characters, policy::MAX_AI_PREP_TOTAL_CHARS);
+    assert!(!preview.over_budget);
+
+    let expected = serde_json::json!({
+        "meeting": {
+            "title": "Marketing Power Hour",
+            "start": "2026-11-16T14:00:00Z",
+            "end": "2026-11-16T15:00:00Z",
+            "attendees": ["taylor@example.org"],
+        },
+        "sources": [
+            {"sourceId": "event:description", "kind": "event",
+             "title": "Marketing Power Hour", "text": "Bring the deck"},
+            {"sourceId": "note:note-a", "kind": "note", "category": "This meeting",
+             "title": "Shared plan", "dailyDate": "2026-11-16", "text": "Public Q4 plan"},
+            {"sourceId": "note:note-prev", "kind": "note", "category": "Previous meeting",
+             "title": "Earlier plan", "dailyDate": serde_json::Value::Null,
+             "text": "Agreed last week"},
+            {"sourceId": "note:note-series", "kind": "note", "category": "Series note",
+             "title": "Series context", "dailyDate": serde_json::Value::Null,
+             "text": "Series background"},
+            {"sourceId": "note:note-r1", "kind": "note", "category": "Related note",
+             "title": "Related one", "dailyDate": serde_json::Value::Null,
+             "text": "Related text one"},
+            {"sourceId": "note:note-r2", "kind": "note", "category": "Related note",
+             "title": "Related two", "dailyDate": serde_json::Value::Null,
+             "text": "Related text two"},
+            {"sourceId": "note:note-r3", "kind": "note", "category": "Related note",
+             "title": "Related three", "dailyDate": serde_json::Value::Null,
+             "text": "Related text three"},
+            {"sourceId": "thread:thread-rel", "kind": "conversation",
+             "subject": "Marketing Power Hour invites",
+             "lastMessageAt": "2026-11-15T10:00:00Z",
+             "attendees": ["taylor@example.org"], "text": "Snippet fallback text"},
+            {"sourceId": "promise:thread-promise", "kind": "promise",
+             "subject": "Numbers", "sentAt": "2026-11-15T12:00:00Z",
+             "text": "I will send numbers"},
+            {"sourceId": "task:task-a", "kind": "commitment", "taskKind": "action",
+             "candidate": false, "text": "Send the deck"},
+            {"sourceId": "task:task-mail", "kind": "commitment",
+             "taskKind": "waiting_for", "candidate": true, "text": "Email follow-up"},
+            {"sourceId": "file:mail:file-mail", "kind": "file",
+             "filename": "deck.pdf", "contextLabel": "Marketing Power Hour invites",
+             "sentAt": "2026-11-15T10:00:00Z"},
+        ],
+    });
+    assert_eq!(prepared.payload, serde_json::to_string(&expected).unwrap());
+    assert_eq!(preview.payload_revision, prepared.manifest.payload_revision);
+    for absent in [
+        "Confidential salary info",
+        "Old mention",
+        "Related text four",
+        "Other thread body",
+        "Private action",
+        "secret.pdf",
+    ] {
+        assert!(!prepared.payload.contains(absent), "{absent}");
+    }
+}
+
 #[test]
 fn an_attendee_is_found_in_headers_only_as_a_whole_address() {
     assert!(mentions_address("ann <ann@example.org>", "ann@example.org"));
