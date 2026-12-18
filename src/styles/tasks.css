@@ -1,0 +1,100 @@
+.tasks-sidebar-header {
+  min-height: 90px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--pane-header-padding);
+  border-bottom: 1px solid var(--border);
+}
+.tasks-sidebar-header-actions,
+.contacts-header-actions { display: flex; flex-shrink: 0; align-items: center; gap: var(--space-2); }
+.tasks-board-pane { min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; border-right: 1px solid var(--border); }
+.tasks-board-pane .task-view-nav { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; }
+.task-board { min-height: 0; flex: 1; display: grid; grid-template-columns: repeat(var(--task-board-columns, 3), minmax(190px, 1fr)); gap: var(--space-3); padding: var(--space-4); overflow-x: auto; }
+.task-board-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); transition: border-color var(--duration-base) ease, background var(--duration-base) ease; }
+.task-board-column.drop-target { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+.task-board-column > header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-1-5); }
+.task-board-column h3 { margin: 0; color: var(--text); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
+.task-board-cards { min-height: 0; flex: 1; overflow-y: auto; padding: var(--space-0-5) var(--space-2) var(--space-2-5); }
+.tasks-workspace .task-board .task-card { min-height: 0; margin: var(--space-1-5) 0; }
+.task-board-empty { margin: var(--space-1-5) 0; padding: var(--space-4) var(--space-2-5); border: 1px dashed var(--border); border-radius: var(--radius-md); color: var(--muted); font-size: var(--text-meta); text-align: center; }
+.task-board-older { align-self: flex-start; margin: var(--space-1) var(--space-0-5); }
+.tasks-workspace .task-board .task-card { flex-direction: column; gap: 0; }
+/* Board cards are the only place a title appears, so let it wrap instead of truncating. */
+.task-board .task-card-main strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-height: var(--leading-snug); white-space: normal; overflow-wrap: anywhere; }
+.task-card-head { display: flex; align-items: flex-start; gap: var(--space-0-5); padding-left: var(--space-1); }
+.task-card-body { --task-card-text-inset: var(--space-1); display: grid; flex: 1; min-width: 0; }
+.task-card-head .task-card-main { padding-left: var(--task-card-text-inset); }
+.task-status-menu .more-actions-menu { left: 0; right: auto; }
+.task-board-status { margin-top: var(--space-2); color: var(--muted); }
+.task-board-status.task-board-status-in_progress { color: var(--accent); }
+.task-board-footer { display: flex; padding: 0 var(--space-2-5) var(--space-2); }
+.task-card-body > .task-card-note { justify-self: start; margin: 0 var(--space-2-5) var(--space-2) var(--task-card-text-inset); overflow-wrap: anywhere; }
+.task-board-footer .task-follow-up-button { margin: 0; }
+.task-card-main .task-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2-5); width: auto; overflow: visible; }
+.task-card-main .task-card-meta .sr-only { width: 1px; }
+.tasks-workspace .task-board .task-card-main { cursor: grab; }
+.task-insertion-line { height: 2px; margin: 0 var(--space-1); border-radius: var(--radius-sm); background: var(--accent); pointer-events: none; }
+.task-card.dragging { opacity: var(--opacity-dragging); }
+.task-drag-preview { position: fixed; z-index: var(--z-local-popover); padding: var(--space-3) var(--space-4); border: 1px solid var(--accent); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-floating); color: var(--text); font-size: var(--text-body); pointer-events: none; cursor: grabbing; transform: rotate(1.5deg); }
+.task-drag-preview strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-height: var(--leading-snug); overflow-wrap: anywhere; }
+.tasks-workspace:has(.task-drag-preview) { cursor: grabbing; user-select: none; }
+.task-card.task-card-overdue, .task-card.task-card-overdue.selected { border-left: 3px solid var(--error); }
+.task-card-main small.task-card-kind { padding: 0 var(--space-1-5); border-radius: var(--radius-pill); background: var(--hover); }
+.task-card-main .task-progress-badge { width: auto; padding: var(--space-0-5) var(--space-2); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); font-size: var(--text-micro); font-weight: var(--weight-semibold); }
+.tasks-error { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin: var(--space-2-5) var(--space-4) 0; }
+.tasks-status { margin: var(--space-4) var(--space-4); color: var(--muted); font-size: var(--text-body); line-height: var(--leading-normal); }
+.tasks-list { min-height: 0; overflow-y: auto; padding: var(--space-3) var(--space-3) var(--space-5); }
+.tasks-list section + section { margin-top: var(--space-4); }
+.tasks-list h3 { margin: 0 var(--space-1) var(--space-1-5); color: var(--muted); }
+.task-card { display: flex; align-items: stretch; gap: var(--space-0-5); margin: var(--space-1) 0; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--raised); }
+.task-card:hover { border-color: var(--border-strong); }
+.task-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.task-card.task-completed { opacity: var(--opacity-dimmed); }
+.task-card-main { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-2-5); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.task-card-main strong { overflow: hidden; width: 100%; font-size: var(--text-body); text-overflow: ellipsis; white-space: nowrap; }
+.task-card-main span { overflow: hidden; width: 100%; color: var(--muted); font-size: var(--text-meta); text-overflow: ellipsis; white-space: nowrap; }
+.task-card-main small { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--secondary); font-size: var(--text-meta); }
+.task-card-main small.task-due-overdue { color: var(--error); font-weight: var(--weight-semibold); }
+.task-complete-toast { gap: var(--space-2-5); }
+.task-status-button { align-self: center; margin-right: var(--space-1); }
+.task-follow-up-button { align-self: center; margin-right: var(--space-1); }
+/* In a narrow window (NARROW_LAYOUT_QUERY in useMediaQuery.ts) the reader keeps
+   the room, and Mail's right column slides over it as a drawer. */
+@media (max-width: 1359px) {
+  .app-shell:not(.agents-open):not(.tasks-open):not(.notes-open):not(.contacts-open):not(.week-open):not(.files-open):not(.today-open) {
+    grid-template-columns: 58px minmax(240px, var(--inbox-width, 400px)) minmax(0, 1fr);
+  }
+  .app-shell > :is(.context-panel, .calendar-sidebar, .pane-error.side) {
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: var(--z-drawer);
+    width: min(360px, calc(100vw - 58px));
+    box-shadow: var(--shadow-drawer);
+    transform: translateX(100%);
+    visibility: hidden;
+    /* Visibility flips after the slide out, and before the slide in so focus can land. */
+    transition: transform var(--duration-entrance) ease, visibility var(--duration-entrance) step-end;
+  }
+  .app-shell.side-drawer-open > :is(.context-panel, .calendar-sidebar, .pane-error.side) {
+    transform: none;
+    visibility: visible;
+    transition-timing-function: ease, step-start;
+  }
+}
+/* The drawer covers the reader's Show button, so its own close sits on its left edge. */
+.app-shell > .tooltip-anchor:has(> .side-drawer-close) {
+  position: fixed;
+  top: var(--space-3);
+  right: calc(min(360px, 100vw - 58px) + var(--space-2));
+  z-index: var(--z-drawer);
+}
+.side-drawer-close { border: 1px solid var(--border); background: var(--raised); box-shadow: var(--shadow-raised); }
+@media (max-width: 1100px) {
+  .app-shell.contacts-open { grid-template-columns:58px minmax(0,1fr); }
+  .calendar-week { grid-template-columns: minmax(0, 1fr); }
+  .calendar-week-side { display: none; }
+}
+@media (hover: none) {
+  .contact-sidebar-email-copy { opacity:1; }
+}

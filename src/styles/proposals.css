@@ -1,0 +1,164 @@
+.action-analysis-error { margin-top: var(--space-2); padding: var(--space-2) var(--space-2-5); border: 1px solid var(--warning); border-radius: var(--radius-sm); background: var(--input); font-size: var(--text-secondary); }
+.action-analysis-error p { margin: 0; color: var(--text); }
+.action-analysis-error-actions { display: flex; align-items: center; gap: var(--space-2-5); margin-top: var(--space-1-5); }
+.action-analysis-error-details { color: var(--muted); font-size: var(--text-meta); }
+.action-analysis-error-details p { margin: var(--space-1) 0 0; color: var(--muted); }
+.action-proposals { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--space-2); margin-top: var(--space-2); }
+.action-proposal-card { display: grid; min-width: 0; gap: var(--space-1-5); padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--input); font-size: var(--text-secondary); overflow-wrap: anywhere; }
+.action-proposal-card-header { display: flex; justify-content: space-between; color: var(--muted); }
+.proposal-kind { color: var(--accent); }
+.action-proposal-card-top { display: flex; align-items: center; gap: var(--space-1-5); }
+.action-proposal-card-top .action-proposal-card-header { flex: 1; min-width: 0; }
+/* Names what the AI may have wrong, with the way to check it right beside it. */
+.proposal-uncertain { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); margin: 0; color: var(--warning); font-size: var(--text-meta); }
+.proposal-uncertain svg { flex-shrink: 0; }
+.proposal-uncertain .btn-link { font-size: inherit; }
+.proposal-time-language { color: var(--muted); font-style: italic; }
+.proposal-time-language::before { content: "\201C"; }
+.proposal-time-language::after { content: "\201D"; }
+.meeting-scheduler { display: grid; gap: var(--space-1-5); margin-top: var(--space-1); padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--input); font-size: var(--text-meta); }
+.meeting-slot { margin: 0; color: var(--text); font-weight: var(--weight-semibold); }
+.meeting-slot-status { display: inline-flex; align-items: center; gap: var(--space-1); margin: 0; color: var(--muted); }
+.meeting-slot-free, .meeting-slot-added { color: var(--success); }
+.meeting-slot-conflicting { color: var(--error); }
+.meeting-slots { display: grid; gap: var(--space-1); }
+.meeting-slot-option { display: flex; align-items: center; gap: var(--space-1-5); padding: var(--space-1-5) var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--secondary); background: var(--surface); font: inherit; text-align: left; cursor: pointer; }
+.meeting-slot-option[aria-pressed="true"] { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.meeting-slot-option small { color: var(--muted); }
+.meeting-slot-option > svg { flex: none; color: var(--accent); }
+/* An offered time: a checkbox to include it, and the rest of the row opens its day. */
+.meeting-slot-item { display: grid; gap: var(--space-1); }
+.meeting-slot-row { display: flex; align-items: stretch; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--secondary); background: var(--surface); }
+.meeting-slot-row-checked { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+/* A divider marks the checkbox as its own control, apart from the part that opens the day. */
+.meeting-slot-check { display: flex; flex: none; align-items: center; padding-inline: var(--space-2); border-inline-end: 1px solid var(--border); cursor: pointer; }
+.meeting-slot-row-checked .meeting-slot-check { border-inline-end-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.meeting-slot-check input[type="checkbox"] { width: var(--check-size); height: var(--check-size); margin: 0; accent-color: var(--accent); cursor: pointer; }
+.meeting-slot-check:has(input:disabled),
+.meeting-slot-check input[type="checkbox"]:disabled { cursor: default; }
+.meeting-slot-day { display: flex; flex: 1; align-items: center; gap: var(--space-1-5); min-width: 0; padding: var(--space-1-5) var(--space-2); border: 0; color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.meeting-slot-day:hover { background: var(--hover); }
+.meeting-slot-day > span:first-child { flex: 1; min-width: 0; }
+.meeting-slot-when { display: grid; grid-template-columns: 6.75em minmax(0, 1fr); column-gap: var(--space-2); }
+.meeting-slot-date { white-space: nowrap; }
+.meeting-slot-day-static { cursor: default; }
+.meeting-slot-day-static:hover { background: transparent; }
+.meeting-slot-warning { flex: none; padding: 0 var(--space-1-5); border-radius: var(--radius-pill); color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); font-size: var(--text-meta); white-space: nowrap; }
+.meeting-slot-chevron { flex: none; color: var(--muted); transition: transform var(--duration-fast) ease; }
+.meeting-slot-day[aria-expanded="true"] .meeting-slot-chevron { transform: rotate(180deg); }
+/* The day around an offered time, indented under its row: each meeting a card
+   tinted with its calendar's color, as in the week, and the free time between
+   them a connector rather than a card. */
+.slot-day-preview { display: grid; gap: var(--space-1); margin-inline-start: var(--space-3); padding-block: var(--space-1); font-size: var(--text-secondary); }
+.slot-day-preview > .btn-link { justify-self: start; }
+.slot-day-rows { display: grid; gap: var(--space-1); margin: 0; padding: 0; font-size: var(--text-secondary); list-style: none; }
+.slot-day-row { display: grid; gap: var(--space-0-5); min-width: 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); line-height: var(--leading-snug); }
+.slot-day-event { border: 1px solid color-mix(in srgb, var(--calendar-color, var(--accent)) 25%, transparent); border-inline-start: 3px solid var(--calendar-color, var(--border-strong)); color: var(--text); background: color-mix(in srgb, var(--calendar-color, var(--accent)) 18%, var(--raised)); }
+.slot-day-event-interactive { padding: 0; }
+.slot-day-event-button { display: grid; gap: var(--space-0-5); min-width: 0; width: 100%; padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-xs); color: inherit; background: transparent; font: inherit; text-align: start; cursor: pointer; }
+.slot-day-event-button:hover { background: var(--hover); }
+.slot-day-event-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-2) var(--space-1); }
+.slot-day-title { font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.slot-day-meta { overflow: hidden; color: var(--secondary); font-size: var(--text-meta); text-overflow: ellipsis; white-space: nowrap; }
+.slot-day-meta-with-response { display: flex; }
+.slot-day-meta-content { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.slot-day-response { flex: 0 0 auto; color: var(--accent); font-weight: var(--weight-semibold); white-space: pre; }
+.slot-day-detail { color: var(--secondary); font-size: var(--text-meta); overflow-wrap: anywhere; }
+.slot-day-detail-conflict { color: var(--error); }
+.slot-day-proposed { border: 1px dashed var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
+.slot-day-proposed .slot-day-title { color: var(--accent); }
+.slot-day-break { margin-inline-start: var(--space-2); padding: var(--space-0-5) var(--space-2); border-inline-start: 1px dashed var(--border-strong); color: var(--muted); font-size: var(--text-meta); font-style: italic; }
+.slot-day-break-tight { border-inline-start-color: var(--warning); color: var(--warning); font-style: normal; }
+.meeting-scheduler-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1-5); }
+.meeting-scheduler-error p { margin: 0 0 var(--space-1); color: var(--text); }
+.meeting-scheduler-note { margin: 0; color: var(--muted); font-size: var(--text-meta); }
+.meeting-scheduler-range { display: flex; align-items: center; gap: var(--space-1); color: var(--muted); }
+.meeting-scheduler-range p { flex: 1; min-width: 0; margin: 0; text-align: center; }
+.meeting-scheduler-length { height: var(--control-h-xs); padding-inline: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--surface); font: inherit; font-size: var(--text-control); cursor: pointer; }
+.meeting-scheduler-adjust { display: grid; gap: var(--space-1-5); }
+.meeting-scheduler-when { display: flex; align-items: center; gap: var(--space-1-5); }
+.meeting-scheduler-when .meeting-scheduler-length { flex: none; height: auto; align-self: stretch; }
+.meeting-scheduler-hours { display: flex; flex: 1; min-width: 0; }
+.meeting-scheduler-hours .segment { flex: 1; }
+.find-times-reason { margin: 0 0 var(--space-1-5); color: var(--text); font-size: var(--text-meta); }
+.find-times-reason .btn-link, .compose-availability .context-status .btn-link { font-size: inherit; }
+.find-times-reread { display: inline-flex; align-items: center; gap: var(--space-0-5); vertical-align: baseline; }
+.find-times-coworkers { display: grid; gap: var(--space-1); margin: 0 0 var(--space-2); padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); min-width: 0; }
+.find-times-coworkers legend { color: var(--text-secondary); font-size: var(--text-body); }
+.find-times-coworkers label { display: flex; align-items: baseline; gap: var(--space-1); font-size: var(--text-body); overflow-wrap: anywhere; }
+.find-times-coworkers input { flex: none; accent-color: var(--accent); }
+.find-times-adjust { display: flex; gap: var(--space-1); }
+.find-times-adjust input { flex: 1; width: 100%; min-width: 0; height: var(--control-h-sm); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font-size: var(--text-body); }
+.ai-usage { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
+.ai-request-controls.settings-section { width: 100%; min-width: 0; gap: var(--space-3); margin-top: var(--space-4); }
+.ai-budget-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2) var(--space-3); max-width: 100%; }
+.ai-budget-row .settings-field { width: 15rem; max-width: 100%; }
+.ai-request-history { width: 100%; min-width: 0; }
+.ai-request-history ul { display: grid; gap: var(--space-3); margin: 0; padding-inline-start: var(--space-5); overflow-wrap: anywhere; }
+.ai-activity { display: grid; width: 100%; min-width: 0; gap: var(--space-3); margin-top: var(--space-4); }
+.ai-activity h3 { margin: 0; }
+.ai-activity .settings-hint { margin: 0; }
+.ai-activity-scroll { min-width: 0; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ai-activity-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ai-activity-table { width: 100%; min-width: 680px; table-layout: fixed; border-collapse: collapse; font-size: var(--text-secondary); line-height: var(--leading-normal); }
+.ai-activity-table th, .ai-activity-table td { padding: var(--space-2-5) var(--space-3); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.ai-activity-table th { color: var(--muted); background: var(--input); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
+.ai-activity-table th:first-child { width: 28%; }
+.ai-activity-table th:nth-child(2) { width: 20%; }
+.ai-activity-table th:nth-child(3) { width: 30%; }
+.ai-activity-table th:nth-child(4) { width: 12%; }
+.ai-activity-table th:nth-child(5) { width: 10%; }
+.ai-activity-table td { border-top: 1px solid var(--border); color: var(--muted); }
+.ai-activity-table strong { display: block; color: var(--text); font-size: var(--text-body); }
+.ai-activity-subject { display: block; margin-top: var(--space-0-5); color: var(--secondary); }
+.ai-activity-provider { display: block; color: var(--secondary); }
+.ai-activity-model { display: block; margin-top: var(--space-0-5); font-size: var(--text-meta); }
+.ai-activity-table .ai-activity-number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ai-activity > .btn-link { justify-self: start; }
+.ai-usage h3 { margin: var(--space-2) 0 0; }
+.ai-usage { width: 100%; }
+/* Same size and label column as the settings form rows above it. */
+.ai-usage-totals { display: grid; gap: var(--space-1-5); margin: 0; font-size: var(--text-body); }
+.ai-usage-totals div { display: grid; grid-template-columns: var(--settings-label-width) minmax(0, 1fr); gap: var(--settings-label-gap); }
+.ai-usage-totals dt { color: var(--muted); }
+.ai-usage-totals dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+.ai-usage-prices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2-5); }
+.ai-usage-prices label { display: grid; gap: var(--space-1); color: var(--muted); font-size: var(--text-meta); }
+.ai-usage-prices input { min-width: 0; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font: inherit; }
+.action-proposal-card p { margin: 0; color: var(--muted); }
+.action-proposal-card[hidden] { display: none; }
+/* The sentence reads first, with its check beside it in the glyph column, so its text starts at the edge the Brief and rows use; the actions sit below, lined up with the words. */
+.proposal-on-calendar { display: grid; grid-template-columns: var(--context-glyph-column) minmax(0, 1fr); align-items: start; gap: var(--space-1) 0; margin: 0; color: var(--muted); font-size: var(--text-secondary); overflow-wrap: anywhere; }
+.proposal-on-calendar > svg { margin-top: 0.2em; color: var(--success); }
+.proposal-on-calendar strong { color: var(--text); font-weight: var(--weight-semibold); }
+.proposal-on-calendar-actions { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.proposal-on-calendar .btn-link, .proposal-on-calendar-join { display: inline-flex; align-items: center; gap: var(--space-1); }
+.proposal-evidence { color: var(--muted); font-size: var(--text-meta); }
+.proposal-evidence > summary { display: inline-flex; align-items: center; gap: var(--space-1); list-style: none; cursor: pointer; }
+.proposal-evidence > summary::-webkit-details-marker { display: none; }
+.proposal-evidence-chevron { flex-shrink: 0; transition: transform var(--duration-base) ease; }
+.proposal-evidence[open] .proposal-evidence-chevron { transform: rotate(90deg); }
+.proposal-evidence blockquote { margin: var(--space-1) 0; padding-left: var(--space-2); border-left: 2px solid var(--border-strong); color: var(--text); }
+.proposal-evidence small { overflow-wrap: anywhere; }
+.proposal-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
+.proposal-detail { display: flex; align-items: flex-start; gap: var(--space-1); }
+.proposal-detail svg { flex-shrink: 0; margin-top: var(--space-0-5); }
+/* Places and join links read as the app's links, like Edit, not the browser's default blue. */
+.proposal-detail a { color: var(--accent); text-decoration: none; }
+.proposal-detail a:hover { text-decoration: underline; }
+/* A suggestion card already frames its scheduler; a rule separates them instead of a second box. */
+.action-proposal-card .meeting-scheduler { margin-top: 0; padding: var(--space-2) 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; }
+.more-actions { position: relative; }
+.more-actions-menu { position: absolute; z-index: var(--z-local-popover); top: calc(100% + var(--space-1)); right: 0; width: max-content; padding: var(--space-1); }
+.more-actions-item { display: flex; align-items: center; width: 100%; min-height: var(--control-h); padding: var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--text); background: transparent; font-size: var(--text-control); text-align: left; cursor: pointer; }
+.more-actions-item:hover, .more-actions-item:focus-visible { background: var(--hover); }
+.availability-windows { display: grid; gap: var(--space-1-5); }
+.availability-window { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: start; gap: var(--space-1-5); font-size: var(--text-secondary); }
+.availability-window > label { display: flex; min-height: var(--control-h); align-items: center; gap: var(--space-1); }
+.availability-window > .settings-hint { align-self: center; }
+.availability-slots { display: grid; justify-items: start; gap: var(--space-1-5); }
+.availability-slot { display: grid; grid-template-columns: 92px auto 92px var(--control-h-xs) var(--control-h-xs); align-items: center; gap: var(--space-1-5); }
+.availability-window input[type="time"] { min-width: 0; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); background: var(--input); color: var(--text); font: inherit; font-size: var(--text-control); }
+.settings-field-fixed { flex-wrap: nowrap; justify-content: flex-start; }
+.settings-field-fixed > span { flex: 0 0 150px; white-space: nowrap; }
+.settings-field-fixed.settings-field-inline select { flex: 0 0 auto; width: 200px; }

@@ -1,0 +1,160 @@
+/* Shared buttons. Workspace headers use only these, so 1-4 look alike. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  box-sizing: border-box;
+  height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--hover);
+  font: inherit;
+  font-size: var(--text-control);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn:hover { border-color: var(--accent); }
+.btn:disabled { opacity: var(--opacity-disabled); cursor: default; }
+.btn-sm { height: var(--control-h-sm); padding: 0 var(--space-2); }
+/* The sparkles mark on any AI button, in one color everywhere; a primary button keeps its own text color. */
+.btn:not(.btn-primary) > .lucide-sparkles { color:var(--accent); }
+/* One primary look everywhere: the solid --primary fill with --primary-text, never the raw accent,
+ * whose lighter dark-mode shades cannot carry white text. */
+.btn-primary { border-color: var(--primary-border); background: var(--primary); color: var(--primary-text); font-weight: var(--weight-semibold); }
+.btn-primary:hover:not(:disabled) { border-color: var(--primary-border); background: color-mix(in srgb, var(--primary) 90%, var(--text)); }
+.btn-danger { border-color: color-mix(in srgb, var(--error) 50%, var(--border-strong)); color: var(--error); }
+.btn-danger:hover { border-color: var(--error); }
+/* Solid, highest-emphasis destructive action — reserved for the broadest blast
+ * radius (e.g. "remove on all devices") so it reads as heavier than the outline
+ * .btn-danger sitting beside it, not by color alone. */
+.btn-danger-strong { border-color: var(--error); background: var(--error); color: var(--error-contrast); font-weight: var(--weight-semibold); }
+.btn-danger-strong:hover { border-color: var(--error-strong); background: var(--error-strong); }
+.btn-danger-strong:disabled { background: var(--error); }
+/* Borderless text button for low-emphasis actions in dense rows. */
+.btn-ghost { border-color: transparent; background: transparent; color: var(--secondary); }
+.btn-ghost:hover { border-color: transparent; background: var(--hover); color: var(--text); }
+/* Grows to fit text that may wrap, such as a suggested address. */
+.btn-wrap { height: auto; min-height: var(--control-h-sm); padding-block: var(--space-1); white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.btn-icon {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: var(--control-h);
+  height: var(--control-h);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+.btn-icon:hover { color: var(--text); background: var(--hover); }
+.btn-icon:disabled { opacity: var(--opacity-disabled); cursor: default; }
+.btn-icon-sm { width: var(--control-h-xs); height: var(--control-h-xs); }
+.btn-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 0;
+  border: 0;
+  color: var(--link);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-control);
+  text-align: left;
+  cursor: pointer;
+}
+.btn-link:hover { text-decoration: underline; }
+.btn-link:disabled { opacity: var(--opacity-disabled); cursor: default; text-decoration: none; }
+.segmented {
+  display: inline-flex;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.segment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  box-sizing: border-box;
+  height: var(--control-h-sm);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-control);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.segment:hover { color: var(--text); background: var(--hover); }
+.segment[aria-pressed="true"],
+.segment[aria-selected="true"] { color: var(--text); background: color-mix(in srgb, var(--accent) 13%, var(--surface)); }
+
+.tooltip-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.hover-tooltip {
+  position: absolute;
+  z-index: var(--z-tooltip);
+  display: flex;
+  min-width: max-content;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--text);
+  font-size: var(--text-secondary);
+  /* A tooltip inside a section label must not inherit its uppercase, weight, or tracking. */
+  font-weight: var(--weight-regular);
+  letter-spacing: normal;
+  text-transform: none;
+  line-height: var(--leading-tight);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity var(--duration-base) ease, visibility var(--duration-base) ease;
+}
+
+.tooltip-right .hover-tooltip {
+  top: 50%;
+  left: calc(100% + 10px);
+  transform: translateY(-50%);
+}
+
+.tooltip-bottom .hover-tooltip {
+  top: calc(100% + 8px);
+  right: 0;
+}
+
+.tooltip-bottom-start .hover-tooltip {
+  top: calc(100% + 8px);
+  left: 0;
+  min-width: 0;
+  width: max-content;
+  max-width: min(220px, calc(100vw - var(--space-8)));
+  white-space: normal;
+}
+
+.tooltip-anchor:hover .hover-tooltip,
+.tooltip-anchor:focus-within .hover-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+.hover-tooltip kbd {
+  color: var(--muted);
+}

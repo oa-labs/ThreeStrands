@@ -1,0 +1,36 @@
+/* Motion. Short, compositor-only (opacity/transform) entrances that make
+   state changes read as responses rather than jumps. Fill is `backwards`
+   only, so no animated value lingers after an entrance to affect layout,
+   stacking, or author CSS. Everything is disabled under reduced motion. */
+@keyframes motion-fade-in { from { opacity: 0; } }
+@keyframes motion-rise-in { from { opacity: 0; transform: translateY(4px); } }
+@keyframes motion-drop-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes motion-toast-in { from { opacity: 0; transform: translateY(10px); } }
+@keyframes motion-modal-in { from { opacity: 0; transform: translateY(-6px) scale(0.98); } }
+
+/* Opening a conversation: cards settle in instead of popping. */
+.message-card { animation: motion-rise-in var(--duration-entrance) ease-out backwards; }
+/* Most conversations open faster than this delay, so the loading text only
+   appears (softly) when a load is genuinely slow, instead of flashing. */
+.reader-empty[role="status"] { animation: motion-fade-in var(--duration-entrance) ease-out var(--duration-slow) backwards; }
+
+.toast, .send-notice, .compose-notice, .exit-notice { animation: motion-toast-in var(--duration-slow) var(--ease-emphasized) backwards; }
+.modal-backdrop { animation: motion-fade-in var(--duration-base) ease-out backwards; }
+.modal { animation: motion-modal-in var(--duration-entrance) var(--ease-emphasized) backwards; }
+.folder-menu, .filters-menu, .calendar-color-menu, .recipient-suggestions, .font-picker-popover { animation: motion-drop-in var(--duration-base) ease-out backwards; }
+
+/* Immediate press feedback, even while the work behind a click is still in
+   flight. */
+.nav-button, .btn, .btn-icon, .attachment-download { transition: transform var(--duration-fast) ease; }
+.nav-button:active, .btn:active, .btn-icon:active, .attachment-download:active { transform: scale(0.94); }
+.unread-dot { transition: background-color var(--duration-slow) ease; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

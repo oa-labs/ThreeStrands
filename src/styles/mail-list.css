@@ -1,0 +1,446 @@
+.thread-column {
+  min-height: 0;
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.reader-header {
+  min-height: 90px;
+  display: flex;
+  /* Anchor the action icons to the TOP of the left column (the account
+     email line) rather than vertically centering them. Centering made the
+     icons drift to the middle of a tall, multi-line subject, aligning them
+     with nothing; top alignment pins them to the first header line and keeps
+     them in a consistent spot regardless of subject length. */
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: var(--pane-header-padding);
+}
+
+/* Keep the four primary workspace titles anchored to the same top-left inset. */
+.thread-header,
+.calendar-week-header,
+.tasks-workspace .tasks-sidebar-header,
+.contacts-header {
+  min-height: 90px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: var(--pane-header-padding);
+}
+.thread-header h1,
+.calendar-week-header h1,
+.tasks-workspace .tasks-sidebar-header h1,
+.contacts-header h1,
+.settings-page-header h2 {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-page-title);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+}
+.calendar-week-controls,
+.tasks-workspace .tasks-sidebar-header-actions,
+.contacts-header-actions { align-self: center; }
+
+.thread-header-title { display: flex; align-items: center; gap: var(--space-3); }
+.thread-header > .thread-header-title { flex: 1 1 auto; min-width: 0; }
+.mailbox-heading { flex: 1 1 auto; min-width: 0; }
+/* The count and the list's actions share one row; tabs, when there are splits, sit below. */
+.mailbox-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.mailbox-title-row h1 { min-width: 0; }
+.mailbox-header-actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-1); margin-top: var(--space-1); }
+.mailbox-heading-context { display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--muted); font-size: var(--text-meta); }
+.mailbox-heading-context .eyebrow-account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Undoes a jump from the context panel, Tasks, or Contacts; a long subject
+   truncates. Capped at half the reader panel width (50cqw, measured against
+   the .reader inline-size container) so a long origin label can never grow
+   past the content panel's midpoint and shove the action icons off-screen. */
+.reader-back { max-width:50cqw; margin-bottom:var(--space-1); font-size:var(--text-meta); }
+.reader-back-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.reader-account-scope { display: block; margin-bottom: var(--space-1); color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
+.select-all { display: flex; }
+.select-all input { width: var(--check-size); height: var(--check-size); cursor: pointer; }
+
+.batch-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  width: 100%;
+}
+.batch-toolbar .batch-count {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-h);
+  font-size: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+  color: var(--muted);
+  white-space: nowrap;
+}
+/* Always two even rows, right-aligned against the header edge. */
+.batch-actions {
+  min-width: 0;
+  margin-left: auto;
+  display: grid;
+  grid-template-columns: repeat(var(--batch-columns, 4), 1fr);
+  justify-items: center;
+  justify-content: end;
+  gap: var(--space-1);
+}
+
+.eyebrow {
+  display: block;
+  color: var(--muted);
+}
+.eyebrow:has(.account-scope-chip) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* Section labels: small uppercase headings over a group. Add a selector here
+   (or use .eyebrow) instead of uppercasing text anywhere else. */
+.eyebrow,
+.filters-menu-title,
+.calendar-status,
+.action-proposal-card-header,
+.goals-pane-header h2,
+.tasks-list h3,
+.contact-list-group h2,
+.contact-suggestion-field,
+.contact-suggestion-evidence > span,
+.contact-sidebar-notes h3,
+.context-section-header h3,
+.getting-started-optional-group h4,
+.command-item > span:first-child small,
+.shortcut-help-groups h3,
+.settings-nav-group-label,
+.settings-section h3,
+.imap-setup legend,
+.imap-server-editor legend {
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+/* Field labels: the same label at regular weight, because they wrap inputs
+   that inherit their weight. */
+.contact-editor-grid label,
+.contact-editor-grid .contact-multi-value-field,
+.contact-read-field-label {
+  font-size: var(--text-label);
+  font-weight: var(--weight-regular);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+.eyebrow-account {
+  font-weight: var(--weight-medium);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.folder-switcher { position: relative; width: max-content; }
+.folder-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.folder-trigger:hover, .folder-trigger[aria-expanded="true"] { color: var(--text); }
+.folder-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: var(--z-popover);
+  min-width: 220px;
+  padding: var(--space-1-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+}
+.folder-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.folder-menu-item:hover { background: var(--hover); }
+.folder-menu-item.active { color: var(--accent); }
+.folder-menu-label, .folder-menu-meta { display: flex; align-items: center; gap: var(--space-2); }
+.folder-menu-check { display: grid; place-items: center; width: var(--check-size); height: var(--check-size); }
+.folder-menu-meta { color: var(--muted); font-size: var(--text-secondary); }
+.mailbox-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-1-5);
+}
+.mailbox-tab-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+.mailbox-tab {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mailbox-tab:hover { color: var(--text); }
+.mailbox-tab.active { color: var(--text); font-weight: var(--weight-bold); }
+.mailbox-tab + .mailbox-tab::before {
+  content: "·";
+  margin-right: var(--space-1-5);
+  color: var(--border);
+  font-weight: var(--weight-regular);
+}
+
+h1, h2 { margin: var(--space-1) 0 0; line-height: var(--leading-tight); }
+h1 { font-size: var(--text-page-title); }
+h2 { font-size: var(--text-pane-title); }
+h3 { font-size: var(--text-card-title); }
+h4 { font-size: var(--text-body); }
+h1, h2, h3, h4 { font-weight: var(--weight-semibold); }
+
+.list-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--list-gutter) var(--space-3) var(--pane-inset);
+}
+.list-toolbar .search-field { flex: 1; min-width: 0; }
+.list-toolbar .search-box { flex: 1; min-width: 0; margin: 0; }
+.search-field { display: flex; align-items: center; gap: var(--space-1); }
+.search-input-area { position: relative; flex: 1; min-width: 0; }
+.search-input-actions, .search-actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-0-5); }
+.search-box.idle .search-input-actions { width: var(--control-h-xs); justify-content: center; }
+.search-actions .btn-icon, .search-box > svg { flex-shrink: 0; }
+/* Shared surface of every floating menu, suggestion list and picker panel;
+   each rule below adds only its own position and size. */
+.search-suggestions,
+.more-actions-menu,
+.font-picker-popover,
+.recipient-suggestions,
+.compose-send-menu,
+.date-picker-panel,
+.calendar-go-to-date,
+.time-picker-options,
+.note-autocomplete-popup,
+.recording-popover {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+}
+.search-suggestions { position: absolute; z-index: var(--z-local-popover); top: 100%; left: 0; right: 0; margin: var(--space-1) 0 0; padding: var(--space-1); list-style: none; max-height: 320px; overflow: auto; }
+.search-suggestion-list { list-style: none; margin: 0; padding: 0; }
+.search-suggestions-heading { margin: 0; padding: var(--space-2); color: var(--muted); font-size: var(--text-meta); }
+.search-suggestions li { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-sm); color: var(--text); font-size: var(--text-body); cursor: pointer; }
+.search-suggestions li > svg { flex-shrink: 0; color: var(--muted); }
+.search-suggestions li.active, .search-suggestions li:hover { background: var(--hover); }
+.search-suggestion-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-suggestions small { flex-shrink: 0; margin-left: auto; color: var(--muted); font-size: var(--text-meta); }
+
+.search-box {
+  height: var(--control-h);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-1) 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--hover);
+  color: var(--muted);
+}
+.search-box:focus-within { border-color: var(--accent); box-shadow: var(--focus-ring); }
+/* The shared wrapper draws the field, including when WebKit gives type=search a native rounded bezel. */
+.search-box input { appearance: none; -webkit-appearance: none; border-radius: 0; }
+/* One trailing slot: idle shows the / hint, swapping to Close on hover. */
+.search-box.idle .search-close { display: none; }
+.search-box.idle:hover .search-close { display: grid; }
+.search-box.idle:hover kbd { display: none; }
+.search-box input, .palette-search input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  color: var(--text);
+  background: transparent;
+}
+.search-toggle:hover { color: var(--text); background: var(--selected); }
+.search-toggle.active {
+  color: var(--accent);
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.filters-anchor { position: relative; flex: 0 0 auto; }
+/* The tooltip would cover the menu it opens. */
+.filters-anchor:has(.filters-menu) .hover-tooltip { display: none; }
+.filters-trigger { position: relative; }
+.filters-trigger.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--hover)); }
+/* Active-filter count rides the icon's corner so the button stays icon-sized. */
+.filters-trigger .filters-badge { position: absolute; top: calc(-1 * var(--space-1)); right: calc(-1 * var(--space-1)); }
+.filters-badge {
+  display: grid;
+  place-items: center;
+  min-width: var(--badge-size);
+  height: var(--badge-size);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-md);
+  color: var(--accent-contrast);
+  background: var(--accent);
+  font-size: var(--text-micro);
+  font-weight: var(--weight-bold);
+}
+.filters-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--z-popover);
+  min-width: 210px;
+  padding: var(--space-1-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+}
+.filters-menu-title {
+  padding: var(--space-1-5) var(--space-2);
+  color: var(--muted);
+}
+.filters-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.filters-menu-item:hover { background: var(--hover); }
+.filters-menu-item.active { color: var(--accent); }
+.filters-menu-item-label { display: flex; align-items: center; gap: var(--space-2); }
+.filters-menu-item-check {
+  display: grid;
+  place-items: center;
+  width: var(--check-size);
+  height: var(--check-size);
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--accent);
+}
+.filters-menu-item.active .filters-menu-item-check { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.filters-menu-item-keys { display: flex; gap: var(--space-1); }
+kbd {
+  padding: var(--space-0-5) var(--space-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--secondary);
+  background: var(--input);
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  white-space: nowrap;
+}
+
+.thread-list { min-height: 0; flex: 1; overflow-y: auto; padding: 0 var(--list-gutter) var(--space-4); }
+.row-leading {
+  display: flex;
+  flex: 0 0 var(--check-size);
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+}
+.row-check {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  margin-top: var(--space-0-5);
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--duration-base) ease;
+}
+.thread-attachment { flex: 0 0 auto; color: var(--muted); }
+.thread-task-indicator { flex: 0 0 auto; color: var(--accent); }
+.thread-location-tag { flex: 0 0 auto; padding: 0 var(--space-1-5); border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--muted); font-size: var(--text-meta); }
+.row-check:hover, .row-check.checked { color: var(--accent); }
+:where(.thread-list:not([data-input-mode="keyboard"])) .thread-row:hover .row-check,
+.thread-row:focus-within .row-check,
+.row-check.checked { opacity: 1; }
+.thread-list:has(.row-check.checked) .row-check { opacity: 1; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: calc(var(--space-0-5) * -1);
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.thread-row {
+  position: relative;
+  width: 100%;
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  padding: var(--space-3) var(--list-row-inset);
+  padding-inline-start: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 72px;
+}
+/* A parked pointer must not compete with the keyboard selection. */
+:where(.thread-list:not([data-input-mode="keyboard"])) .thread-row:hover { background: var(--hover); }
+.thread-row.selected { background: var(--selected); box-shadow: inset 2px 0 var(--accent); }
+.unread-dot { width: var(--dot-size); height: var(--dot-size); flex: 0 0 auto; margin-top: var(--space-1-5); border-radius: var(--radius-circle); }
+.unread-dot.visible { background: var(--unread); }
+.thread-content { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: var(--space-1); }
+.thread-meta { display: flex; justify-content: space-between; gap: var(--space-2); font-size: var(--text-body); }
+.thread-meta-trailing { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-1-5); }
+.thread-meta-trailing .account-dot { width: var(--dot-size); height: var(--dot-size); }
+.thread-meta time { flex: 0 0 auto; color: var(--muted); font-size: var(--text-meta); }
+.thread-sender { display: flex; align-items: center; gap: var(--space-1-5); min-width: 0; overflow: hidden; }
+.thread-sender strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-subject { overflow: hidden; font-size: var(--text-body); font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.thread-snippet { overflow: hidden; color: var(--muted); font-size: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.thread-snippet mark { color: var(--text); background: color-mix(in srgb, var(--accent) 30%, transparent); border-radius: var(--radius-xs); }
+.starred { color: var(--star); }
+.empty { color: var(--muted); text-align: center; padding: var(--space-8); }
+.load-more { width: calc(100% - 20px); margin: var(--space-1-5) var(--space-2-5) 0; }

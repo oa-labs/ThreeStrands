@@ -1,0 +1,108 @@
+/* Event dates use an app-styled calendar; times remain directly editable. */
+.event-date-time-field { min-width: 0; margin: 0; padding: 0; border: 0; }
+.event-date-time-field legend { margin-bottom: var(--space-1); padding: 0; color: var(--muted); font-size: var(--text-meta); }
+.event-date-time-inputs { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: var(--space-1); }
+.event-date-time-all-day .event-date-time-inputs { grid-template-columns: minmax(0, 1fr); }
+.date-picker-field { position: relative; min-width: 0; }
+.modal-form .date-picker-field input { height: var(--control-h); padding-right: var(--control-h-sm); font-variant-numeric: tabular-nums; }
+.date-picker-trigger { position: absolute; right: 0; top: 0; width: var(--control-h-sm); height: var(--control-h); color: var(--muted); }
+.date-picker-panel { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--z-local-popover); width: 280px; max-width: calc(100vw - var(--dialog-edge) - 2 * var(--dialog-inset)); box-sizing: border-box; padding: var(--space-2); color: var(--text); }
+.event-date-time-field:last-child .date-picker-panel { left: auto; right: 0; }
+.date-picker-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); font-size: var(--text-body); font-weight: var(--weight-semibold); }
+.calendar-go-to-date { position: absolute; left: 0; top: calc(100% + var(--space-1)); z-index: var(--z-local-popover); width: var(--popover-w); max-width: calc(100vw - var(--dialog-edge) - 2 * var(--dialog-inset)); box-sizing: border-box; padding: var(--space-3); color: var(--text); }
+.calendar-go-to-date-field { display: block; margin-bottom: var(--space-3); }
+.calendar-go-to-date-field input { box-sizing: border-box; width: 100%; min-width: 0; height: var(--control-h); padding: 0 var(--space-2-5); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font-size: var(--text-body); }
+.month-grid { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.month-grid th { padding-bottom: var(--space-1); color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-medium); text-align: center; }
+.month-grid td { padding: var(--space-0-5); text-align: center; }
+.month-grid-day { position: relative; display: grid; place-items: center; width: 100%; height: var(--control-h); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: var(--text-body); font-variant-numeric: tabular-nums; cursor: pointer; }
+.month-grid-day:hover { background: var(--hover); }
+/* Days of the neighbouring months recede well behind the month's own. */
+.month-grid-day.month-grid-outside-month { color: var(--muted); opacity: var(--opacity-dimmed); }
+/* Today is a quiet ring around its number, so it never looks chosen; only the chosen day is filled. */
+.month-grid-day[aria-current="date"] { font-weight: var(--weight-semibold); box-shadow: inset 0 0 0 1px var(--border); }
+.month-grid-day.month-grid-day-selected { background: var(--primary); color: var(--primary-text); }
+/* A marked day, such as one with a written daily note, gets a dot under its number. */
+.month-grid-day.month-grid-day-marked::after { content: ""; position: absolute; bottom: 3px; left: 0; right: 0; width: 4px; height: 4px; margin-inline: auto; border-radius: var(--radius-pill); background: var(--muted); opacity: var(--opacity-dimmed); }
+.month-grid-day.month-grid-day-selected.month-grid-day-marked::after { background: var(--primary-text); }
+.date-picker-today { width: 100%; margin-top: var(--space-2); }
+
+.notes-import-problems { margin-top: var(--space-2); font-size: var(--text-meta); color: var(--muted); }
+.notes-import-problems summary { cursor: pointer; }
+.notes-import-problems ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); max-height: 12rem; overflow-y: auto; }
+.notes-import-problems li + li { margin-top: var(--space-1); }
+.notes-import-problems code { overflow-wrap: anywhere; }
+
+/* Note task controls retain native checkbox semantics, with a distinct round shape. */
+.note-round-checkbox { appearance: none; inline-size: var(--space-4); block-size: var(--space-4); border: 1px solid var(--muted); border-radius: var(--radius-circle); background: var(--surface); cursor: pointer; }
+.note-round-checkbox:checked { background: var(--accent); box-shadow: inset 0 0 0 var(--space-1) var(--surface); }
+.task-search { display: block; margin-bottom: var(--space-2); }
+.task-search input { box-sizing: border-box; width: 100%; }
+/* Search and view chips share one wrapping row. */
+.tasks-workspace .task-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-4); border-bottom: 1px solid var(--border); }
+.tasks-workspace .task-toolbar .task-search { flex: 0 1 280px; min-width: 160px; margin: 0; }
+.tasks-workspace .task-toolbar .task-search input { height: var(--control-h); padding: 0 var(--space-2-5); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font-size: var(--text-body); }
+.tasks-workspace .task-toolbar .task-view-nav { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: var(--space-1); padding: 0; border: 0; overflow: visible; }
+
+/* Event editing keeps scheduling actions and their context together. The title
+ * has no side padding, so its text starts on the dialog gutter with the heading. */
+.modal-form input.calendar-event-title-input { height: var(--control-h); font-size: var(--text-pane-title); font-weight: var(--weight-semibold); padding: var(--space-2) 0; border: 0; border-bottom: 1px solid var(--border-strong); border-radius: 0; background: transparent; }
+.modal-form input.calendar-event-title-input:focus-visible { border-bottom-color: var(--accent); }
+/* Details on the left (3fr), guests on the right (2fr); one column when the
+ * modal cannot fit two columns of about 28rem. DOM order keeps the right
+ * column after the details when stacked. */
+.calendar-event-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-5); align-items: start; }
+@container (max-width: 920px) { .calendar-event-columns { grid-template-columns: minmax(0, 1fr); } }
+.calendar-event-main, .calendar-event-side { display: grid; gap: var(--space-4); min-width: 0; align-content: start; }
+.calendar-event-field-row { display: grid; grid-template-columns: var(--space-5) minmax(0, 1fr); gap: var(--space-2-5); align-items: start; min-width: 0; }
+.calendar-event-field-icon { margin-top: var(--space-1-5); color: var(--muted); }
+.calendar-event-conference { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.calendar-event-conference-text { display: grid; min-width: 0; }
+.calendar-event-conference-host { overflow: hidden; color: var(--muted); font-size: var(--text-meta); text-overflow: ellipsis; white-space: nowrap; }
+.calendar-event-availability { min-width: 0; }
+/* Help text sits --space-1 from its control (the group gap less --space-2). */
+.calendar-event-group { display: grid; gap: var(--space-3); min-width: 0; }
+.calendar-event-group > .modal-form-context { margin-top: calc(var(--space-2) * -1); }
+.calendar-event-time-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.calendar-event-time-line .calendar-event-all-day-field { min-height: 0; }
+.calendar-event-find-time { margin-inline-start: auto; }
+/* Quiet meta text in the time line, beside All Day and the zone. */
+.calendar-event-duration { margin: 0; color: var(--secondary); font-size: var(--text-meta); }
+.calendar-event-zone-row { display: flex; align-items: end; gap: var(--space-3); flex-wrap: wrap; }
+.calendar-event-zone-row > label { flex: 1; min-width: 0; }
+.calendar-event-zone-row select { max-width: 100%; }
+.calendar-event-scope { margin: 0; color: var(--secondary); font-size: var(--text-meta); line-height: var(--leading-normal); }
+.calendar-event-recurrence { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--secondary); font-size: var(--text-secondary); line-height: var(--leading-normal); }
+/* Labelled like Going?: the question, then its segments, on one line. */
+.calendar-event-scope-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); color: var(--secondary); font-size: var(--text-body); }
+.calendar-event-scope-hint { white-space: normal; overflow: visible; }
+/* The guest column heads its list, keeps the invite field's label visible,
+ * and scrolls the rows inside the column instead of collapsing them. */
+.event-guest-column { display: grid; gap: var(--space-3); min-width: 0; align-content: start; }
+.event-guest-heading { margin: 0; }
+.event-guest-summary { margin: 0; color: var(--secondary); font-size: var(--text-meta); line-height: var(--leading-normal); }
+.event-guest-column .contact-multi-value-box { max-height: 14rem; overflow-y: auto; }
+.event-guest-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; max-height: 14rem; overflow-y: auto; min-width: 0; }
+.event-guest-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.event-guest-row.invalid .event-guest-name { color: var(--error); }
+.event-guest-row-text { display: grid; flex: 1; min-width: 0; }
+.event-guest-name-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
+.event-guest-name { color: var(--text); font-size: var(--text-body); overflow-wrap: anywhere; }
+.event-guest-organizer-tag { color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
+.event-guest-address { color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
+.event-guest-response { flex: none; color: var(--muted); font-size: var(--text-meta); }
+.event-guest-response:is([data-response-status="tentative"], [data-response-status="needsAction"]) { color: var(--text); }
+.event-guest-response[data-response-status="declined"] { color: var(--warning); }
+.event-guest-remove { flex: none; }
+.event-guest-remove-slot { flex: none; width: var(--control-h-xs); }
+.calendar-event-save-actions { flex-wrap: wrap; align-items: center; }
+.calendar-event-save-context { flex: 1; display: grid; gap: var(--space-2); min-width: 0; }
+.time-picker-field { position: relative; min-width: 0; }
+.time-picker-field input { font-variant-numeric: tabular-nums; }
+.time-picker-options { position: absolute; top: calc(100% + var(--space-1)); left: 0; right: 0; z-index: var(--z-local-popover); max-height: 14rem; overflow-y: auto; padding: var(--space-1); color: var(--text); }
+.time-picker-options [role="option"] { padding: var(--space-2); border-radius: var(--radius-sm); font-size: var(--text-body); cursor: pointer; white-space: nowrap; }
+.time-picker-options [data-active="true"], .time-picker-options [role="option"]:hover { background: var(--hover); }
+.time-picker-options [aria-selected="true"] { color: var(--accent); font-weight: var(--weight-semibold); }
+
+.pull-refresh-status { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-3); font-size: var(--text-secondary); }
+.calendar-hidden-events { border: 1px solid var(--border); background: var(--raised); box-shadow: var(--shadow-control); color: var(--text); font-size: var(--text-meta); }

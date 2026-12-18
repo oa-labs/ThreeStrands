@@ -1,0 +1,273 @@
+/* Notes: the note list, the open note, and its context rail. */
+.app-shell.notes-open { grid-template-columns: 58px minmax(0, 1fr); }
+.notes-workspace { grid-column: 2; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--background); font-size: var(--text-body); }
+.notes-header { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4); padding: var(--pane-header-padding); border-bottom: 1px solid var(--border); }
+.notes-header h1 { margin: 0; font-size: var(--text-page-title); }
+.notes-header-actions { display: flex; align-items: center; gap: var(--space-2); }
+.notes-workspace-body { position: relative; min-height: 0; flex: 1; display: grid; grid-template-columns: var(--notes-list-width, 280px) minmax(0, 1fr) auto; }
+/* The list scrolls, so its handle sits on the body at the list's edge rather than inside it. */
+.notes-workspace-body > .panel-resizer { right: auto; left: calc(var(--notes-list-width, 280px) - 4px); }
+.notes-list-pane { min-width: 0; min-height: 0; overflow: auto; padding: var(--space-3) var(--list-gutter) var(--pane-end-padding); border-right: 1px solid var(--border); }
+.notes-search { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
+.notes-search label { flex: 1; min-width: 0; }
+.notes-tabs { margin-bottom: var(--space-3); padding-inline-start: var(--list-row-inset); }
+.notes-list-item { position: relative; }
+.notes-list-star { position: absolute; right: var(--space-1); top: var(--space-1); }
+.notes-list-item:has(.notes-list-star) .notes-list-title-line { padding-right: var(--space-6); }
+.notes-list { display: grid; gap: var(--space-0-5); }
+.notes-list-select { box-sizing: border-box; display: grid; gap: var(--space-0-5); width: 100%; padding: var(--space-2) var(--list-row-inset); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); text-align: left; font: inherit; font-size: var(--text-body); line-height: var(--leading-normal); cursor: pointer; }
+.notes-list-select:hover { background: var(--hover); }
+.notes-list-item.selected .notes-list-select { background: var(--selected); }
+.notes-list-title-line { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.notes-list-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--weight-medium); }
+.notes-list-date { flex: none; color: var(--muted); font-size: var(--text-meta); font-variant-numeric: tabular-nums; }
+.notes-list-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-secondary); }
+.notes-list-detail mark { color: var(--text); background: color-mix(in srgb, var(--accent) 30%, transparent); border-radius: var(--radius-xs); }
+.notes-list-pane > .context-status { padding: var(--space-3) var(--list-row-inset); }
+/* The note body keeps the editor's gutter for its block handles; the heading lines up with the text inside it. */
+.notes-editor-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.notes-editor-pane { --note-gutter: 3.5rem; min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4) var(--pane-inset) var(--pane-end-padding); overflow: auto; }
+.notes-format-note { flex-shrink: 0; padding: var(--space-3) var(--pane-inset); border-top: 1px solid var(--border); color: var(--muted); font-size: var(--text-meta); container-type: inline-size; }
+.notes-editor-title { margin: 0; font-size: var(--text-pane-title); font-weight: var(--weight-semibold); line-height: var(--leading-tight); }
+input.notes-editor-title { box-sizing: border-box; width: 100%; height: auto; padding: 0; border: 0; background: transparent; color: var(--text); font-family: inherit; }
+input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-xs); }
+.note-editor-body { box-sizing: border-box; flex: 1; display: flex; flex-direction: column; width: 100%; min-height: 240px; color: var(--text); font-family: inherit; font-size: var(--text-reading); line-height: var(--leading-relaxed); }
+/* The editor library reads its colors and fonts from these; its own sheet sits in a lower cascade layer. */
+.note-editor-surface {
+  --meowdown-text: var(--text); --meowdown-heading: var(--text); --meowdown-muted: var(--muted); --meowdown-placeholder: var(--muted);
+  --meowdown-accent: var(--accent); --meowdown-caret: var(--accent); --meowdown-border: var(--border); --meowdown-hr: var(--border);
+  --meowdown-code-bg: var(--code); --meowdown-font-mono: var(--font-mono); --meowdown-blockquote-border: var(--border-strong);
+  --meowdown-table-border: var(--border); --meowdown-table-header-bg: var(--surface); --meowdown-popover-bg: var(--surface); --meowdown-popover-hover-bg: var(--hover);
+  --meowdown-selection: color-mix(in srgb, var(--accent) 25%, transparent); --meowdown-danger: var(--error);
+  flex: 1; min-height: 0;
+}
+.note-editor-surface .ProseMirror { min-height: 100%; outline: none; font-size: var(--text-reading); line-height: var(--leading-relaxed); }
+.note-autocomplete-positioner { z-index: var(--z-local-popover); max-width: min(440px, calc(100vw - var(--space-6))); }
+/* The popup is a custom element, which is inline by default; an inline box
+   split around its block rows draws empty strips of its frame above and below
+   them, and ignores max-height. */
+.note-autocomplete-popup { display: block; max-height: 320px; overflow: auto; padding: var(--space-1); color: var(--text); }
+.note-autocomplete-heading { margin: 0; padding: var(--space-2); color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
+.note-autocomplete-item { display: flex; align-items: start; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-sm); cursor: pointer; }
+.note-autocomplete-item[data-highlighted], .note-autocomplete-item:hover { background: var(--selected); }
+.note-autocomplete-icon { display: flex; align-items: center; flex: none; height: calc(var(--text-body) * var(--leading-normal)); color: var(--muted); }
+.note-autocomplete-text { display: grid; gap: var(--space-0-5); min-width: 0; font-size: var(--text-body); line-height: var(--leading-normal); }
+.note-autocomplete-text > span { overflow-wrap: anywhere; }
+.note-autocomplete-text > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-meta); }
+.note-autocomplete-status { padding: var(--space-2); color: var(--muted); font-size: var(--text-secondary); }
+/* Link to… results: the autocomplete's row layout in a scrolling list, so long
+   titles and sender lists stay one row each and the dialog never clips them. */
+.note-link-picker-list { max-height: min(360px, 40vh); margin: 0; padding: var(--space-1); overflow: auto; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.note-link-picker-option { display: flex; align-items: start; gap: var(--space-2); width: 100%; padding: var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--text); background: none; font: inherit; text-align: left; cursor: pointer; }
+.note-link-picker-option:hover:not(:disabled), .note-link-picker-option:focus-visible { background: var(--selected); }
+.note-link-picker-option:disabled { opacity: var(--opacity-disabled); cursor: default; }
+.modal-form .note-autocomplete-status { margin: 0; }
+/* Block spacing close to Reflect's: list items sit just apart, paragraphs a
+   little more, and a heading gets room above and stays near what follows.
+   The editor library spaces every block, list items included, 0.85em apart. */
+.note-editor-surface .ProseMirror > * + * { margin-top: var(--space-2); }
+.note-editor-surface .ProseMirror .prosemirror-flat-list + .prosemirror-flat-list,
+.note-editor-surface .ProseMirror .prosemirror-flat-list > .list-content > * + * { margin-top: var(--space-1-5); }
+.note-editor-surface .ProseMirror > * + :is(h1, h2, h3, h4, h5, h6) { margin-top: var(--space-4); }
+.note-editor-surface .ProseMirror > :is(h1, h2, h3, h4, h5, h6) + * { margin-top: var(--space-1-5); }
+.note-editor-surface .ProseMirror li { margin-top: 0; }
+.note-editor-surface .ProseMirror :is(p, h1, h2, h3, h4, h5, h6) { margin-bottom: 0; }
+.note-editor-surface .ProseMirror .list-content > :first-child { margin-top: 0; }
+/* The editor's menus sit in browser popovers that stay open while closed
+   (data-state="closed"), so the browser's own popover box (a bordered,
+   centered rectangle) would show with nothing in it. Closed menus are hidden,
+   and the browser's border and padding never apply to the menus' frames. */
+.note-editor-body [popover]:is(prosekit-autocomplete-positioner, prosekit-menu-positioner, prosekit-popover-positioner, prosekit-inline-popover-positioner, prosekit-tooltip-positioner, prosekit-block-handle-positioner) { border: 0; padding: 0; }
+.note-editor-body [popover][data-state="closed"]:is(prosekit-autocomplete-positioner, prosekit-menu-positioner, prosekit-popover-positioner, prosekit-inline-popover-positioner, prosekit-tooltip-positioner, prosekit-block-handle-positioner) { display: none; }
+.note-editor-surface .ProseMirror[contenteditable="false"], input.notes-editor-title[readonly] { color: var(--muted); }
+/* Reserve the Trash button's height even for an empty daily note, so saving or switching notes cannot shift the title and body. */
+.note-publishing-attachments { min-inline-size: 0; margin: 0; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.note-publishing.settings-section { width: 100%; align-items: stretch; gap: var(--space-3); }
+.note-publishing-card { width: 100%; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.note-publishing-card-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2-5) var(--space-3); }
+.note-publishing-settings-form { display: grid; gap: var(--space-2-5); width: 100%; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.note-publishing-group { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; margin-top: var(--space-1); }
+.note-publishing-group-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; }
+.note-publishing-group-header h4 { display: inline-flex; align-items: center; gap: var(--space-1-5); margin: 0; font-size: var(--text-body); font-weight: var(--weight-semibold); color: var(--text); }
+.note-publishing-count { color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-regular); font-variant-numeric: tabular-nums; }
+.note-publication-list { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; margin: 0; padding: 0; list-style: none; }
+.note-publishing-item { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; padding: var(--space-2-5) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); transition: border-color var(--duration-base) ease; }
+.note-publishing-item:hover { border-color: var(--border-strong); }
+.note-publishing-item--inactive { background: var(--surface); }
+.note-publishing-item--inactive .note-publishing-filename { color: var(--muted); font-weight: var(--weight-medium); }
+.note-publishing-item-row { display: flex; align-items: center; gap: var(--space-2-5); min-width: 0; }
+.note-publishing-file-icon { display: inline-flex; flex-shrink: 0; align-items: center; color: var(--muted); }
+.note-publishing-item-main { display: flex; flex: 1; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.note-publishing-item-title { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.note-publishing-folder { min-inline-size: 0; color: var(--text); font-size: var(--text-body); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.note-publishing-filename { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--text-body); font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.note-publishing-item-meta { min-width: 0; color: var(--muted); font-size: var(--text-secondary); overflow-wrap: anywhere; }
+.note-publishing-item-actions { display: flex; flex-shrink: 0; align-items: center; gap: var(--space-1-5); }
+.note-publishing-copied { border-color: color-mix(in srgb, var(--success) 50%, var(--border-strong)); color: var(--success); }
+.note-publishing-badge { display: inline-flex; flex-shrink: 0; align-items: center; padding: var(--space-0-5) var(--space-2); border-radius: var(--radius-pill); color: var(--muted); background: var(--hover); font-size: var(--text-meta); font-weight: var(--weight-medium); white-space: nowrap; }
+.note-publishing-badge--ready { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
+.note-publishing-badge--warning { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
+.note-publishing-badge--error { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); }
+.note-publishing-badge--neutral { color: var(--muted); background: var(--hover); }
+.settings-section p.note-publishing-notice { width: 100%; padding: var(--space-2) var(--space-2-5); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--secondary); font-size: var(--text-secondary); line-height: var(--leading-normal); }
+.settings-section p.note-publishing-notice--error { border-color: color-mix(in srgb, var(--error) 40%, var(--border)); background: color-mix(in srgb, var(--error) 12%, transparent); color: var(--error); }
+.note-publishing-past > summary { color: var(--muted); font-size: var(--text-secondary); font-weight: var(--weight-medium); }
+.note-publishing-past > summary:hover { color: var(--text); }
+.notes-editor-heading { display: flex; flex-shrink: 0; align-items: center; min-height: var(--control-h); gap: var(--space-2); padding-inline: var(--note-gutter); }
+.note-editor-surface { --meowdown-gutter: var(--note-gutter); }
+/* The pane's gap alone separates the title from the text; the editor's own top padding made them read as unrelated. */
+.note-editor-surface .meowdown-content { padding-top: 0; }
+/* A checked item stays readable; only its checkbox shows it's done. */
+.note-editor-surface .ProseMirror .prosemirror-flat-list[data-list-kind="task"][data-list-checked] { opacity: 1; }
+.notes-relink-notice { margin: 0; padding-inline: var(--note-gutter); color: var(--muted); font-size: var(--text-meta); line-height: var(--leading-normal); }
+.notes-editor-heading .notes-editor-title { flex: 1; min-width: 0; }
+/* A daily note's date, with the day arrows right after it rather than at the far edge. */
+.notes-day-title { display: flex; flex: 1; align-items: center; gap: var(--space-1); min-width: 0; }
+.notes-day-title .notes-editor-title { flex: 0 1 auto; margin-right: var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notes-day-title .btn-icon { flex: none; color: var(--muted); }
+/* The rail's month sits on the rows' inset, with days sized like small controls. */
+.notes-calendar .month-grid { width: calc(100% - 2 * var(--context-row-inset)); margin: var(--space-1) var(--context-row-inset) 0; }
+.notes-calendar .month-grid th { padding-bottom: var(--space-0-5); }
+.notes-calendar .month-grid td { padding: var(--space-0-5); }
+.notes-calendar .month-grid-day { height: var(--control-h-xs); font-size: var(--text-meta); }
+.notes-list-heading { margin: 0 0 var(--space-2); padding-inline: var(--list-row-inset); }
+.notes-list-conflict { flex: none; display: inline-flex; color: var(--warning); }
+.notes-list-footer { margin-top: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--border); }
+.notes-trash-count { margin-left: var(--space-1); color: var(--muted); font-variant-numeric: tabular-nums; }
+.notes-trashed, .notes-conflict { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.notes-conflict { border-color: var(--warning); background: color-mix(in srgb, var(--warning) 8%, var(--surface)); }
+.notes-trashed p, .notes-conflict p { margin: 0; font-size: var(--text-secondary); line-height: var(--leading-normal); }
+.notes-conflict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.notes-conflict-pick { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-secondary); }
+.notes-conflict-compare { display: grid; gap: var(--space-2); }
+.notes-conflict > h3 { margin: 0; font-size: var(--text-reading); }
+.notes-conflict-toggle { justify-self: start; }
+.notes-conflict-passages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--space-2);
+  max-height: 320px;
+  overflow: auto;
+}
+.notes-conflict-passages > section {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  overflow-wrap: anywhere;
+}
+.notes-conflict-passages h4 { margin: 0 0 var(--space-2); font-size: var(--text-secondary); }
+.notes-conflict-excerpt + .notes-conflict-excerpt { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--border); }
+.notes-conflict-excerpt > :first-child { margin-top: 0; }
+.notes-conflict-excerpt > :last-child { margin-bottom: 0; }
+.notes-conflict-excerpt pre { white-space: pre-wrap; }
+.notes-conflict-excerpt table { width: 100%; table-layout: fixed; }
+.sync-note-conflict { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; }
+.sync-note-conflict p { margin: 0; }
+.notes-save-status { flex: none; margin: 0; color: var(--muted); font-size: var(--text-meta); white-space: nowrap; }
+
+.notes-stale { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--warning); border-radius: var(--radius-md); background: color-mix(in srgb, var(--warning) 8%, var(--surface)); }
+.notes-stale p { margin: 0; font-size: var(--text-secondary); line-height: var(--leading-normal); }
+.notes-stale-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.notes-editor-pane > .context-status, .notes-editor-pane > .form-error { margin: 0; }
+.notes-workspace .workspace-context-rail { font-size: var(--text-body); line-height: var(--leading-normal); }
+.notes-workspace .workspace-context-rail > .context-section { padding-block: var(--space-2); border-bottom: 0; }
+.notes-workspace .workspace-context-rail > .note-links:has(> div[hidden]) + .note-backlinks { padding-block-start: 0; }
+.note-links-empty { padding: var(--space-1) var(--context-row-inset); }
+.note-links-empty > .btn-link { display: flex; align-items: baseline; text-align: left; font-size: var(--text-secondary); }
+.note-links-empty .context-row-glyph { align-self: center; }
+.note-item .context-row-main { padding-block: var(--space-2); }
+.note-item .context-row-control { margin-top: var(--space-2); }
+.note-item .context-row-trailing { align-self: start; padding-top: var(--space-1); }
+.note-item .context-row-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.note-item-expanded .context-row-title { -webkit-line-clamp: unset; }
+.note-completed { margin-top: var(--space-2); }
+.note-completed-toggle { display: flex; align-items: center; padding-inline: var(--context-row-inset); color: var(--muted); font-size: var(--text-meta); }
+/* The glyph column already includes the icon-to-text spacing used by checklist rows. */
+.note-links-empty > .btn-link, .note-completed-toggle { gap: 0; }
+.notes-ai-exclusion { padding: var(--space-2) var(--context-row-inset) 0 calc(var(--context-row-inset) + var(--context-glyph-column)); }
+.notes-ai-exclusion-toggle { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--secondary); font-size: var(--text-meta); cursor: pointer; }
+.notes-ai-exclusion-toggle input[type="checkbox"] { width: var(--check-size); height: var(--check-size); margin: 0; accent-color: var(--accent); cursor: pointer; }
+.notes-timestamps { flex: none; margin-block-start: auto; padding-block-start: var(--space-3); }
+.notes-details { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-1) var(--space-3); margin: 0; padding: var(--space-2) var(--context-row-inset) 0; border-block-start: 1px solid var(--border); color: var(--muted); font-size: var(--text-meta); font-style: italic; }
+.notes-details > div { display: flex; align-items: baseline; gap: 0.3em; min-width: 0; }
+.notes-details > .notes-detail-trashed { flex-basis: 100%; justify-content: center; }
+.notes-details dt { color: var(--muted); font-size: var(--text-meta); }
+/* The dash is decoration; keeping it out of the text leaves the label as just "Updated" or "Trashed". */
+.notes-details > div:not(:first-child) > dt::before { content: "- "; content: "- " / ""; }
+.notes-details dd { min-width: 0; margin: 0; }
+.notes-workspace .workspace-context-rail > .context-status { padding-inline: calc(var(--context-row-inset) + var(--context-glyph-column)); }
+.new-note-modal { width: min(var(--dialog-w-sm), calc(100vw - var(--dialog-edge))); }
+.add-to-note-modal { width: min(var(--dialog-w-md), calc(100vw - var(--dialog-edge))); overflow-y: auto; }
+.add-to-note-picker { display: grid; gap: var(--space-1); }
+.modal-form .add-to-note-picker > label { color: var(--muted); font-size: var(--text-meta); }
+.add-to-note-options { display: grid; max-height: 200px; margin: 0; padding: var(--space-1); overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); list-style: none; }
+.add-to-note-option { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); min-height: var(--control-h); padding: var(--space-1-5) var(--space-2); border-radius: var(--radius-sm); color: var(--text); font-size: var(--text-body); cursor: pointer; }
+.add-to-note-option > span { min-width: 0; overflow-wrap: anywhere; }
+.add-to-note-option > small { flex: 0 0 auto; color: var(--muted); font-size: var(--text-meta); }
+.add-to-note-option.active { background: var(--hover); }
+.add-to-note-option[aria-selected="true"] > span { font-weight: var(--weight-semibold); }
+.add-to-note-option[aria-disabled="true"] { cursor: default; opacity: var(--opacity-disabled); }
+.add-to-note-adding { display: grid; gap: var(--space-2); }
+.add-to-note-back { padding: var(--space-3) var(--dialog-inset) 0; }
+.add-to-note-back > .btn-link { display: inline-flex; align-items: center; gap: var(--space-1); }
+.add-to-note-draft-modal > header { padding-top: var(--space-1); }
+.add-to-note-draft-modal .modal-form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-local-front);
+  flex-wrap: wrap;
+  margin: 0 calc(var(--dialog-inset) * -1) calc(var(--space-4) * -1);
+  padding: var(--space-3) var(--dialog-inset);
+  border-top: 1px solid var(--border);
+  background: var(--raised);
+}
+.add-to-note-draft-status { display: inline-flex; align-items: center; gap: var(--space-2); margin-inline-end: auto; color: var(--muted); font-size: var(--text-secondary); }
+.add-to-note-draft-status:empty { position: absolute; }
+.add-to-note-save-options {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.add-to-note-save-options legend { padding: 0 var(--space-1); color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
+.add-to-note-draft-field { display: grid; gap: var(--space-1); min-width: 0; }
+.add-to-note-field-label { color: var(--muted); font-size: var(--text-meta); }
+.add-to-note-draft-field .note-editor-body {
+  min-height: 10rem;
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--input);
+}
+.add-to-note-draft-field .note-editor-body:focus-within { outline: none; box-shadow: var(--focus-ring); }
+.add-to-note-draft-field .note-editor-surface { --meowdown-gutter: var(--space-5); }
+.add-to-note-draft-field .ProseMirror { overflow-wrap: anywhere; font-size: var(--text-body); }
+.add-to-note-adding h3, .add-to-note-files legend { margin: 0; padding: 0; color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
+.add-to-note-quote { max-height: 120px; margin: 0; padding: var(--space-2) var(--space-2-5); overflow: auto; border-left: 2px solid var(--border-strong); background: var(--input); color: var(--text); font-size: var(--text-body); white-space: pre-wrap; overflow-wrap: anywhere; }
+.add-to-note-files { display: grid; gap: var(--space-1-5); min-width: 0; margin: 0; padding: 0; border: 0; }
+.add-to-note-files .modal-form-check { flex-wrap: wrap; }
+.add-to-note-files .modal-form-check > span { min-width: 0; overflow-wrap: anywhere; }
+.add-to-note-files .modal-form-check > small { color: var(--muted); font-size: var(--text-meta); }
+.file-star-control { display: inline-flex; align-items: center; }
+.file-star-control [aria-pressed="true"] { color: var(--accent); }
+.file-star-control .form-error { font-size: var(--text-meta); }
+@media (max-width: 900px) {
+  .tasks-workspace-body, .calendar-week, .files-workspace-body { grid-template-columns: minmax(0, 1fr) 36px; }
+  .notes-workspace-body { grid-template-columns: minmax(160px, 220px) minmax(0, 1fr) 36px; }
+  .notes-workspace-body > .panel-resizer { display: none; }
+  .workspace-context-container:not(.collapsed) { position: absolute; right: 0; top: 0; bottom: 0; z-index: var(--z-local-panel); width: min(var(--workspace-context-width, 340px), calc(100% - 36px)); box-shadow: var(--shadow-floating); }
+  .workspace-context-container.collapsed { grid-column: 2; }
+  .workspace-context-container .panel-resizer { display: none; }
+  .workspace-context-close { display: inline-flex; }
+  /* There, the rail's first heading, direct or inside its first section, clears the absolutely placed close button. */
+  .workspace-context-rail > .context-section-header:first-child,
+  .workspace-context-rail > :first-child > .context-section-header:first-child,
+  .workspace-context-rail > .notes-meeting-preparation > .meeting-preparation > .context-section-header:first-child { padding-right: var(--space-8); }
+  .workspace-calendar-navigation { display: block; }
+  .workspace-goals-drawer, .workspace-calendar-navigation { right: var(--space-3); z-index: var(--z-local-popover); }
+}

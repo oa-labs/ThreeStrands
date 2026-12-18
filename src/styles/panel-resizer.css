@@ -1,0 +1,25 @@
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+input::placeholder { color: var(--muted); opacity: 1; }
+
+.panel-resizer {
+  position: absolute;
+  inset-block: 0;
+  right: -4px;
+  width: 8px;
+  z-index: var(--z-local-front);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.panel-resizer::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+}
+.panel-resizer:hover::after, .panel-resizer:focus-visible::after,
+.panel-resizer.dragging::after { background: var(--accent); }
+.panel-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.app-shell:has(.panel-resizer.dragging) { cursor: col-resize; user-select: none; }

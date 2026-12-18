@@ -1,0 +1,162 @@
+:root {
+  --font-scale: 1;
+  --font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Nine type steps, all scaled by the reader preference. Components never use
+     a step directly; they pick a role below (see DESIGN.md, Typography). */
+  --type-xs: calc(10px * var(--font-scale));
+  --type-sm: calc(11px * var(--font-scale));
+  --type-caption: calc(12px * var(--font-scale));
+  --type-ui: calc(13px * var(--font-scale));
+  --type-reading: calc(15px * var(--font-scale));
+  --type-base: calc(16px * var(--font-scale));
+  --type-heading-sm: calc(18px * var(--font-scale));
+  --type-heading: calc(22px * var(--font-scale));
+  --type-display: calc(26px * var(--font-scale));
+  /* Type roles. */
+  --text-root: var(--type-base);          /* inherited default for the app shell */
+  --text-display: var(--type-display);    /* the name on a contact profile */
+  --text-page-title: var(--type-heading); /* one per workspace: Mail, Calendar, Tasks, Contacts, Settings */
+  --text-pane-title: var(--type-heading-sm); /* reader subject, dialog and composer titles, calendar sidebar */
+  --text-card-title: var(--type-reading); /* a heading inside a pane: event, person, calendar group */
+  --text-reading: var(--type-reading);    /* message and compose bodies */
+  --text-body: var(--type-ui);            /* default UI text, list item titles, form values */
+  --text-secondary: var(--type-caption);  /* snippets, descriptions, hints */
+  --text-control: var(--type-sm);         /* buttons, segments, and inline selects */
+  --text-meta: var(--type-sm);            /* timestamps, counts, and detail lines */
+  --text-label: var(--type-sm);           /* uppercase section and field labels */
+  --text-micro: var(--type-xs);           /* badges, key hints, dense calendar blocks; never prose */
+  --text-glyph: var(--type-heading);      /* a text character drawn as an icon */
+  /* Four standard weights, so any font the reader picks renders each distinctly or rounds predictably. */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --leading-none: 1;
+  --leading-tight: 1.2;
+  --leading-snug: 1.3;
+  --leading-normal: 1.45;
+  --leading-relaxed: 1.7;
+  --tracking-tight: -.01em;
+  --tracking-wide: .06em;
+  /* Four corners; pills and circles follow their shape rather than this scale. */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --radius-circle: 50%;
+  /* Shared button heights: a workspace header's buttons and its segmented
+     toggles (control-sm + 2px inset + 1px border each side) all land on --control-h. */
+  --control-h: 34px;
+  --control-h-sm: 28px;
+  --control-h-xs: 26px;
+  /* An image attachment's picture in its reader chip, in place of the kind icon. */
+  --attachment-thumbnail-size: 20px;
+  /* Spacing scale on a 4px grid, with half steps below 12px for tight
+     controls. Components pick a step or a layout role below. */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  /* Layout roles. Every pane header shares one inset, so titles line up across views. */
+  --pane-inset: var(--space-5);       /* horizontal inset of a workspace pane */
+  --side-pane-inset: var(--space-4);  /* horizontal inset of a narrow side pane */
+  --pane-header-padding: var(--space-5) var(--pane-inset) var(--space-3);
+  --pane-end-padding: var(--space-6); /* room below the last item in a scrolling pane */
+  /* A scrolling list keeps a small gutter so row highlights have room; gutter plus
+     row inset equals --pane-inset, so row text lines up with the pane title. */
+  --list-gutter: var(--space-2);
+  --list-row-inset: var(--space-3);
+  --slot-title-inset: calc(2px + var(--space-2) * 3 + var(--check-size)); /* a checkable time slot's title: row and checkbox-cell borders, the cell's padding, and the day button's */
+  /* Context panel rows: a glyph column (wide enough for a checkbox) and one text edge
+     that rows, section labels, notes, and links all share. */
+  --context-row-inset: var(--space-1);
+  --context-glyph-column: calc(var(--check-size) + var(--space-1-5));
+  /* An expanded context panel section keeps this much room under its last line, so every
+     rule has the same space above it. A small icon button sits this far inside its box,
+     so it is pulled out by the same amount to put its glyph on the dates' right edge. */
+  --context-section-pad-end: var(--space-4);
+  --context-icon-button-bleed: var(--space-1-5);
+  --follow-through-text-inset: calc(var(--space-2) + 1px); /* item editor padding plus its border */
+  --dialog-inset: var(--space-4);     /* horizontal inset of a dialog's header, body, and footer */
+  --settings-label-width: 150px;      /* the label column of a settings row */
+  --settings-label-gap: var(--space-4); /* between a settings label and its field; detail lines indent by both */
+  /* Layer stack: local content and drawers < modals < tooltips and toasts
+     < notices < page popovers < the critical exit backdrop. */
+  --z-local-event: 1;
+  --z-local-front: 2;
+  --z-local-panel: 4;
+  --z-local-popover: 5;
+  --z-drawer: 5;
+  --z-modal: 10;
+  --z-tooltip: 20;
+  --z-toast: 20;
+  --z-notice: 22;
+  --z-popover: 30;
+  --z-critical: 32;
+  /* Elevation: one shadow per kind of surface. Rings (0 0 0 …) and inset edges are not elevation. */
+  --shadow-control: 0 1px 4px var(--shadow);  /* small handles on content */
+  --shadow-raised: 0 2px 12px var(--shadow);  /* cards lifted from the pane */
+  --shadow-popover: 0 8px 24px var(--shadow); /* menus, tooltips, suggestion lists */
+  --shadow-floating: 0 12px 32px var(--shadow); /* toasts, notices, save bars, drag previews, event cards */
+  --shadow-dialog: 0 24px 80px var(--shadow); /* modals, the composer window, the lightbox */
+  --shadow-drawer: -12px 0 36px var(--shadow); /* a panel sliding over from the right */
+  --focus-ring: 0 0 0 2px var(--focus-glow);
+  /* State opacity. */
+  --opacity-disabled: .55;
+  --opacity-dimmed: .65;   /* declined events, completed tasks */
+  --opacity-dragging: .4;
+  /* Transition timing. Entrance animations are governed by motion.test.ts. */
+  --duration-fast: 80ms;   /* press feedback */
+  --duration-base: 120ms;  /* hover, focus, and state changes */
+  --duration-slow: 180ms;  /* ambient changes such as the unread dot */
+  /* Fixed colors outside the theme palette. */
+  --signature-paper: #fff; /* signature previews use a light email canvas in either app theme */
+  --on-color: #fff;        /* marks on a user-chosen account or calendar color, or a dark overlay */
+  --unread: #ff8c1a;
+  /* Component sizes. */
+  --dialog-w-sm: 440px;     /* a single short question */
+  --dialog-w-md: 560px;     /* default dialog and form */
+  --dialog-w-lg: 640px;     /* a form with two-column rows */
+  --dialog-w-xl: 720px;     /* the composer, reply assist, shortcut help */
+  --dialog-w-full: 940px;   /* Settings */
+  --dialog-w-event: 1024px; /* the event editor's two columns */
+  --dialog-edge: var(--space-10); /* room kept around a dialog on a narrow window */
+  --popover-w: 440px;       /* cards and pickers that float beside their trigger */
+  --badge-size: 18px;       /* count badges */
+  --dot-size: 8px;          /* status and color dots */
+  --check-size: 16px;       /* checkboxes and menu check marks */
+  --swatch-size: 22px;      /* color swatches */
+  --today-day-view-min: 300px; /* narrowest day view beside Today's plan */
+  --today-column-min: 280px;   /* narrowest Today column once they stack */
+  --today-done-list-height: 280px; /* stable space for finished rows across filters */
+  --today-backdrop-moon-size: 48px;
+  /* Entrance animations; motion.test.ts keeps one-shot entrances at 200ms or less. */
+  --duration-entrance: 160ms;
+  --duration-spin: 1s;
+  --duration-pop: 200ms;   /* the newly selected account avatar */
+  --duration-pulse: 500ms; /* highlight that fades out after the account in view changes */
+  --duration-recording-pulse: 1.6s; /* subtle live pulse for active recording dot */
+  --all-accounts-mark: conic-gradient(#4285F4, #34A853, #EA4335, #FBBC05, #4285F4);
+  --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1); /* surfaces that rise into place */
+  --sidebar-item-size: 34px;
+  --sidebar-item-gap: 10px;
+}
+
+:root {
+  font-family: var(--font-family);
+  color: var(--text);
+  background: var(--background);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
