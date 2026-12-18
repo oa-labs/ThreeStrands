@@ -3,13 +3,16 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
-use chrono::Utc;
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::db::profile_cleanup::collect_profile_keychain_entries;
+use crate::db::profile_cleanup::{
+    collect_profile_account_emails, collect_profile_keychain_entries,
+};
 use crate::keychain::{self, KeychainDomain, KeychainScope};
 
 pub(crate) const DEFAULT_PROFILE_ID: &str = "default";
@@ -17,6 +20,7 @@ pub(crate) const DEFAULT_PROFILE_NAME: &str = "Default";
 const REGISTRY_VERSION: u32 = 1;
 const REGISTRY_FILENAME: &str = "profiles.json";
 const LOCK_FILENAME: &str = ".profile.lock";
+const DB_FILENAME: &str = "threestrands.sqlite";
 const MAX_PROFILE_NAME_CHARS: usize = 60;
 const ENV_PROFILE: &str = "THREESTRANDS_PROFILE";
 const ENV_PROFILE_DIR: &str = "THREESTRANDS_PROFILE_DIR";
@@ -78,6 +82,11 @@ pub struct ProfileSummary {
     pub is_default: bool,
     pub is_builtin_default: bool,
     pub created_at: String,
+    pub is_open: bool,
+    /// RFC 3339 UTC, or `None` when no profile file exists yet.
+    pub last_used_at: Option<String>,
+    pub mail_accounts: Vec<String>,
+    pub calendar_accounts: Vec<String>,
 }
 
 /// Snapshot returned to **Settings → App Profiles**.
@@ -118,8 +127,18 @@ impl ProfileLock {
             .open(&lock_path)
             .map_err(|error| format!("Could not open profile lock: {error}"))?;
         lock_file_nonblocking(&file, &lock_path)?;
+        stamp_lock_file(&file);
         Ok(Self { _file: file })
     }
+}
+
+/// Rewrites the lock file after the lock is taken so its modification
+/// time records when the profile was last opened. Best-effort: write
+/// errors are ignored and never fail acquiring the lock.
+fn stamp_lock_file(mut file: &File) {
+    let _ = file.set_len(0);
+    let _ = file.seek(SeekFrom::Start(0));
+    let _ = file.write_all(format!("{}\n", std::process::id()).as_bytes());
 }
 
 #[cfg(unix)]
@@ -167,6 +186,52 @@ pub(crate) fn is_profile_locked(data_dir: &Path) -> bool {
         return true;
     };
     lock_file_nonblocking(&file, &lock_path).is_err()
+}
+
+/// Read-only details about one profile, gathered without opening the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProfileDetails {
+    pub is_open: bool,
+    /// RFC 3339 UTC, or `None` when no profile file exists yet.
+    pub last_used_at: Option<String>,
+    pub mail_accounts: Vec<String>,
+    pub calendar_accounts: Vec<String>,
+}
+
+/// Inspects `data_dir` without creating or modifying any file in it.
+///
+/// `is_open` is `true` when `is_active` (the profile this process is
+/// running); otherwise it probes [`is_profile_locked`], which briefly
+/// takes the profile lock to test it — acceptable for a read-only
+/// listing. Account addresses come from a read-only open of the
+/// profile database; a missing, unreadable, or corrupt database (or
+/// missing tables) yields empty lists, never an error or a panic.
+/// `last_used_at` is the newest modification time among the lock file,
+/// the database, and its write-ahead log; the lock file is stamped on
+/// acquire, so its time means "last opened". File contents are never
+/// parsed for the timestamp.
+pub(crate) fn inspect_profile(data_dir: &Path, is_active: bool) -> ProfileDetails {
+    let is_open = is_active || is_profile_locked(data_dir);
+    let (mail_accounts, calendar_accounts) =
+        collect_profile_account_emails(&data_dir.join(DB_FILENAME));
+    ProfileDetails {
+        is_open,
+        last_used_at: last_used_at(data_dir),
+        mail_accounts,
+        calendar_accounts,
+    }
+}
+
+fn last_used_at(data_dir: &Path) -> Option<String> {
+    let newest = [LOCK_FILENAME, DB_FILENAME, "threestrands.sqlite-wal"]
+        .iter()
+        .filter_map(|name| {
+            fs::metadata(data_dir.join(name))
+                .ok()
+                .and_then(|metadata| metadata.modified().ok())
+        })
+        .max()?;
+    Some(DateTime::<Utc>::from(newest).to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
 /// Returns the default base application data directory (`app.threestrands.mail`),
@@ -729,16 +794,23 @@ pub(crate) fn snapshot(active: &ActiveProfile) -> Result<ProfilesSnapshot, Strin
     let profiles = registry
         .profiles
         .iter()
-        .map(|record| ProfileSummary {
-            id: record.id.clone(),
-            name: record.name.clone(),
-            path: profile_data_dir(&active.base_data_dir, record)
-                .to_string_lossy()
-                .into_owned(),
-            is_active: !active.is_custom_dir && record.id == active.id,
-            is_default: record.id == registry.default_profile_id,
-            is_builtin_default: record.id == DEFAULT_PROFILE_ID,
-            created_at: record.created_at.clone(),
+        .map(|record| {
+            let data_dir = profile_data_dir(&active.base_data_dir, record);
+            let is_active = !active.is_custom_dir && record.id == active.id;
+            let details = inspect_profile(&data_dir, is_active);
+            ProfileSummary {
+                id: record.id.clone(),
+                name: record.name.clone(),
+                path: data_dir.to_string_lossy().into_owned(),
+                is_active,
+                is_default: record.id == registry.default_profile_id,
+                is_builtin_default: record.id == DEFAULT_PROFILE_ID,
+                created_at: record.created_at.clone(),
+                is_open: details.is_open,
+                last_used_at: details.last_used_at,
+                mail_accounts: details.mail_accounts,
+                calendar_accounts: details.calendar_accounts,
+            }
         })
         .collect();
     Ok(ProfilesSnapshot {
@@ -1217,5 +1289,173 @@ mod tests {
         // Deleting without delete_files keeps the folder on disk.
         let _ = delete_profile(&active, &custom_created.id, false).unwrap();
         assert!(custom.exists());
+    }
+
+    fn write_test_db(dir: &Path, mail: &[(&str, i64)], calendar: &[&str]) {
+        fs::create_dir_all(dir).unwrap();
+        let connection = rusqlite::Connection::open(dir.join("threestrands.sqlite")).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE accounts (email TEXT PRIMARY KEY, sort_order INTEGER NOT NULL); \
+                 CREATE TABLE calendar_accounts (email TEXT PRIMARY KEY);",
+            )
+            .unwrap();
+        for (email, sort_order) in mail {
+            connection
+                .execute(
+                    "INSERT INTO accounts (email, sort_order) VALUES (?1, ?2)",
+                    rusqlite::params![email, sort_order],
+                )
+                .unwrap();
+        }
+        for email in calendar {
+            connection
+                .execute(
+                    "INSERT INTO calendar_accounts (email) VALUES (?1)",
+                    rusqlite::params![email],
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn inspect_reads_accounts_from_a_real_sqlite() {
+        let temp = crate::test_util::TempDir::named("inspect-sqlite");
+        let dir = temp.path().join("profile");
+        write_test_db(
+            &dir,
+            &[("b@example.com", 0), ("a@example.com", 1)],
+            &["y@example.com", "x@example.com"],
+        );
+
+        let details = inspect_profile(&dir, false);
+        // Mail order follows sort_order, not the alphabet; calendar is
+        // ordered by address.
+        assert_eq!(
+            details.mail_accounts,
+            ["b@example.com".to_string(), "a@example.com".to_string()]
+        );
+        assert_eq!(
+            details.calendar_accounts,
+            ["x@example.com".to_string(), "y@example.com".to_string()]
+        );
+        assert!(!details.is_open);
+        assert!(details.last_used_at.is_some());
+    }
+
+    #[test]
+    fn inspect_tolerates_a_missing_database_without_creating_anything() {
+        let temp = crate::test_util::TempDir::named("inspect-missing");
+        let dir = temp.path().join("no-such-profile");
+
+        let details = inspect_profile(&dir, false);
+        assert!(details.mail_accounts.is_empty());
+        assert!(details.calendar_accounts.is_empty());
+        assert!(!details.is_open);
+        assert_eq!(details.last_used_at, None);
+        assert!(!dir.exists(), "inspect must not create the folder");
+    }
+
+    #[test]
+    fn inspect_tolerates_a_garbage_database_file() {
+        let temp = crate::test_util::TempDir::named("inspect-garbage");
+        let dir = temp.path().join("profile");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("threestrands.sqlite"),
+            b"this is not a sqlite database",
+        )
+        .unwrap();
+
+        let details = inspect_profile(&dir, false);
+        assert!(details.mail_accounts.is_empty());
+        assert!(details.calendar_accounts.is_empty());
+        assert!(details.last_used_at.is_some(), "the file exists");
+    }
+
+    #[test]
+    fn inspect_tolerates_a_database_without_the_account_tables() {
+        let temp = crate::test_util::TempDir::named("inspect-no-tables");
+        let dir = temp.path().join("profile");
+        fs::create_dir_all(&dir).unwrap();
+        let connection = rusqlite::Connection::open(dir.join("threestrands.sqlite")).unwrap();
+        connection
+            .execute_batch("CREATE TABLE something_else (id INTEGER);")
+            .unwrap();
+        drop(connection);
+
+        let details = inspect_profile(&dir, false);
+        assert!(details.mail_accounts.is_empty());
+        assert!(details.calendar_accounts.is_empty());
+    }
+
+    #[test]
+    fn inspect_marks_active_and_locked_profiles_open() {
+        let temp = crate::test_util::TempDir::named("inspect-open");
+        let dir = temp.path().join("profile");
+
+        assert!(inspect_profile(&dir, true).is_open);
+
+        let lock = ProfileLock::acquire(&dir).unwrap();
+        let held = inspect_profile(&dir, false);
+        assert!(held.is_open, "another holder has the profile lock");
+        assert!(
+            held.last_used_at.is_some(),
+            "the stamped lock file counts as used"
+        );
+        drop(lock);
+        assert!(!inspect_profile(&dir, false).is_open);
+    }
+
+    #[test]
+    fn lock_acquire_stamps_the_lock_file() {
+        let temp = crate::test_util::TempDir::named("lock-stamp");
+        let dir = temp.path().join("profile");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(LOCK_FILENAME), "stale contents to replace\n").unwrap();
+        let before = std::time::SystemTime::now();
+
+        let _lock = ProfileLock::acquire(&dir).unwrap();
+
+        let contents = fs::read_to_string(dir.join(LOCK_FILENAME)).unwrap();
+        assert_eq!(contents, format!("{}\n", std::process::id()));
+        let modified = fs::metadata(dir.join(LOCK_FILENAME))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(modified >= before, "the stamp refreshes the lock mtime");
+    }
+
+    #[test]
+    fn snapshot_includes_profile_details() {
+        let temp = crate::test_util::TempDir::named("snapshot-details");
+        let base = temp.path().join("base");
+        let active = resolve_selection(&base, None).unwrap();
+        write_test_db(&base, &[("a@example.com", 0)], &["c@example.com"]);
+
+        let snap = snapshot(&active).unwrap();
+        let default = &snap.profiles[0];
+        assert!(default.is_open, "the active profile is open");
+        assert!(default.last_used_at.is_some());
+        assert_eq!(default.mail_accounts, ["a@example.com".to_string()]);
+        assert_eq!(default.calendar_accounts, ["c@example.com".to_string()]);
+
+        let value = serde_json::to_value(default).unwrap();
+        assert_eq!(value["isOpen"], true);
+        assert_eq!(value["mailAccounts"], serde_json::json!(["a@example.com"]));
+        assert_eq!(
+            value["calendarAccounts"],
+            serde_json::json!(["c@example.com"])
+        );
+        assert!(value["lastUsedAt"].is_string());
+
+        // A profile with no database yet reports no accounts, closed,
+        // and never used.
+        let (_, snap) = create_profile(&active, "Work", None).unwrap();
+        let work = snap.profiles.iter().find(|p| p.id == "work").unwrap();
+        assert!(!work.is_open);
+        assert_eq!(work.last_used_at, None);
+        assert!(work.mail_accounts.is_empty());
+        assert!(work.calendar_accounts.is_empty());
     }
 }

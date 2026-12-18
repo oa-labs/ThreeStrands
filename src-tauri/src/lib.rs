@@ -54,6 +54,8 @@ mod org_channels;
 mod pdf_worker;
 #[cfg(desktop)]
 mod profiles;
+#[cfg(desktop)]
+mod profiles_cli;
 mod proposed_times;
 mod scheduled_send;
 mod signatures;
@@ -1127,6 +1129,15 @@ pub fn run_transcription_worker_if_requested() {
 pub fn print_cli_help_if_requested() {
     #[cfg(desktop)]
     cli_help::print_and_exit_if_requested();
+}
+
+/// Prints the profile listing and exits when the process was started as
+/// `threestrands profiles [--json]`. `main` calls this after the help
+/// check and before the MCP helper, so `threestrands profiles --help`
+/// prints help. A no-op without the desktop build, which has no command line.
+pub fn print_profiles_if_requested() {
+    #[cfg(desktop)]
+    profiles_cli::print_and_exit_if_requested();
 }
 
 /// Becomes the MCP helper and exits when the process was started as

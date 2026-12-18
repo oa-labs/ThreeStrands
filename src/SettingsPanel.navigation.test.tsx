@@ -64,6 +64,10 @@ describe("settings section navigation", () => {
                   isDefault: true,
                   isBuiltinDefault: true,
                   createdAt: "2026-01-01T00:00:00Z",
+                  isOpen: true,
+                  lastUsedAt: "2026-01-01T00:00:00Z",
+                  mailAccounts: [],
+                  calendarAccounts: [],
                 },
               ],
             };
