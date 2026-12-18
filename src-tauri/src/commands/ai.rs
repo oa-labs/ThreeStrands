@@ -14,6 +14,26 @@ use super::attachments::load_attachment;
 use crate::{ai, attachment_text, db, pdf_worker};
 use crate::{database_result, run_database_task, AppError, AppResult, AppState};
 
+/// Shared command input. Connection testing permits an omitted model, while
+/// email note drafting and note layout require an explicit reasoning choice.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AiInvocationConfig<Model = String, Reasoning = Option<ai::Reasoning>> {
+    provider: ai::AiProvider,
+    model: Model,
+    endpoint: Option<String>,
+    custom_endpoint_id: Option<String>,
+    reasoning: Reasoning,
+    control: Option<ai::requests::RequestControl>,
+}
+
+impl<Model, Reasoning> AiInvocationConfig<Model, Reasoning> {
+    fn required_api_key(&self) -> AppResult<String> {
+        ai::get_key_for(self.provider, self.custom_endpoint_id.as_deref())?
+            .ok_or_else(|| AppError::message("No AI API key configured"))
+    }
+}
+
 #[tauri::command]
 pub(crate) fn ai_api_key_configured(
     provider: Option<ai::AiProvider>,
@@ -86,19 +106,19 @@ pub(crate) async fn ai_configured_providers(
 
 #[tauri::command]
 pub(crate) async fn ai_test_connection(
-    provider: ai::AiProvider,
-    model: Option<String>,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    control: Option<ai::requests::RequestControl>,
+    config: AiInvocationConfig<Option<String>>,
 ) -> AppResult<()> {
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
     let mut purpose = ai::RequestPurpose::new("connection");
-    purpose.control = control;
+    purpose.control = config.control;
     ai::with_purpose(
         purpose,
-        ai::test_provider_connection(provider, model.as_deref(), endpoint.as_deref(), &api_key),
+        ai::test_provider_connection(
+            config.provider,
+            config.model.as_deref(),
+            config.endpoint.as_deref(),
+            &api_key,
+        ),
     )
     .await
     .map_err(AppError::from)
@@ -118,20 +138,13 @@ pub(crate) async fn ai_list_models(
         .map_err(AppError::from)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn ai_summarize_thread(
     thread_id: String,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    reasoning: Option<ai::Reasoning>,
+    config: AiInvocationConfig,
     state: State<'_, AppState>,
-    control: Option<ai::requests::RequestControl>,
 ) -> AppResult<SummaryResult> {
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
     let detail = thread_detail(&state, &thread_id).await?;
     let revision = detail.thread.last_message_at.clone();
     let user_addresses = account_addresses(&state, &detail.thread.account_id)?;
@@ -141,17 +154,17 @@ pub(crate) async fn ai_summarize_thread(
         &detail.thread.subject,
         Some(ai::sent_message_count(detail.messages.len())),
     );
-    purpose.control = control;
+    purpose.control = config.control;
     purpose.scope = ai::manifest::SourceScope {
         account_ids: vec![detail.thread.account_id.clone()],
         record_id: Some(thread_id.clone()),
         revision: Some(revision.clone()),
     };
     let request = ai::SummarizeRequest {
-        provider,
-        model,
-        endpoint,
-        reasoning: reasoning.unwrap_or_default(),
+        provider: config.provider,
+        model: config.model,
+        endpoint: config.endpoint,
+        reasoning: config.reasoning.unwrap_or_default(),
         subject: detail.thread.subject,
         messages: detail
             .messages
@@ -309,9 +322,7 @@ struct ThreadAnalysisRequest {
 async fn thread_analysis_request(
     thread_id: &str,
     user_time_zone: String,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
+    config: &AiInvocationConfig,
     state: &AppState,
 ) -> AppResult<ThreadAnalysisRequest> {
     if user_time_zone.parse::<chrono_tz::Tz>().is_err() {
@@ -342,9 +353,9 @@ async fn thread_analysis_request(
     let focus_from = brief_focus(state, &detail, &user_addresses)?;
     let user_names = account_names(state, &detail, &user_addresses)?;
     let request = ai::AnalyzeRequest {
-        provider,
-        model,
-        endpoint,
+        provider: config.provider,
+        model: config.model.clone(),
+        endpoint: config.endpoint.clone(),
         subject: detail.thread.subject,
         messages: detail
             .messages
@@ -475,29 +486,16 @@ async fn thread_detail(
     run_database_task(move || database.get_thread(&thread_id)).await
 }
 
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn ai_analyze_thread(
     thread_id: String,
     user_time_zone: String,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
+    config: AiInvocationConfig,
     state: State<'_, AppState>,
-    control: Option<ai::requests::RequestControl>,
 ) -> AppResult<ActionAnalysis> {
     let ThreadAnalysisRequest {
         revision, request, ..
-    } = thread_analysis_request(
-        &thread_id,
-        user_time_zone,
-        provider,
-        model.clone(),
-        endpoint,
-        &state,
-    )
-    .await?;
+    } = thread_analysis_request(&thread_id, user_time_zone, &config, &state).await?;
     let database = state.database.clone();
     let (lookup_id, lookup_revision) = (thread_id.clone(), revision.clone());
     let saved = run_database_task(move || {
@@ -515,8 +513,8 @@ pub(crate) async fn ai_analyze_thread(
             &tasks,
         ));
     }
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
+    let (provider, model) = (config.provider, config.model.as_str());
     log::info!(
         target: "ai_analyze_thread",
         "starting analysis for thread {thread_id} with provider {provider:?} model {model}"
@@ -527,7 +525,7 @@ pub(crate) async fn ai_analyze_thread(
         &request.subject,
         Some(ai::sent_message_count(request.messages.len())),
     );
-    purpose.control = control;
+    purpose.control = config.control;
     purpose.scope = ai::manifest::SourceScope {
         account_ids: vec![thread_detail(&state, &thread_id).await?.thread.account_id],
         record_id: Some(thread_id.clone()),
@@ -537,7 +535,7 @@ pub(crate) async fn ai_analyze_thread(
         "suggestions",
         &thread_id,
         provider,
-        &model,
+        model,
         ai::with_purpose_recorded(purpose, ai::analyze(request, &api_key)),
     )
     .await
@@ -1017,16 +1015,11 @@ mod invitation_proposal_tests {
 /// the text of any attachments the user shared for the question, and, only
 /// when `search_mailbox` is set, the best-matching other conversations from
 /// local search.
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn ai_thread_chat(
     request: ThreadChatRequest,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
+    config: AiInvocationConfig,
     state: State<'_, AppState>,
-    control: Option<ai::requests::RequestControl>,
 ) -> AppResult<ThreadChatReply> {
     let question = request.question.trim().to_string();
     if question.is_empty() {
@@ -1044,15 +1037,8 @@ pub(crate) async fn ai_thread_chat(
         revision,
         account_id,
         request: analysis_request,
-    } = thread_analysis_request(
-        &thread_id,
-        request.user_time_zone.clone(),
-        provider,
-        model.clone(),
-        endpoint.clone(),
-        &state,
-    )
-    .await?;
+    } = thread_analysis_request(&thread_id, request.user_time_zone.clone(), &config, &state)
+        .await?;
     let message_ids: Vec<&str> = analysis_request
         .messages
         .iter()
@@ -1111,9 +1097,9 @@ pub(crate) async fn ai_thread_chat(
         })
         .collect();
     let chat_request = ai::ChatRequest {
-        provider,
-        model: model.clone(),
-        endpoint,
+        provider: config.provider,
+        model: analysis_request.model,
+        endpoint: analysis_request.endpoint,
         question,
         history: request.history,
         subject: analysis_request.subject,
@@ -1142,8 +1128,8 @@ pub(crate) async fn ai_thread_chat(
         current_time: analysis_request.current_time,
         user_time_zone: analysis_request.user_time_zone,
     };
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
+    let (provider, model) = (config.provider, config.model.as_str());
     log::info!(
         target: "ai_thread_chat",
         "asking about thread {thread_id} with provider {provider:?} model {model}, {} other thread(s), {} attachment(s)",
@@ -1155,7 +1141,7 @@ pub(crate) async fn ai_thread_chat(
         &chat_request.subject,
         Some(ai::sent_message_count(chat_request.messages.len())),
     );
-    purpose.control = control;
+    purpose.control = config.control;
     purpose.scope = ai::manifest::SourceScope {
         account_ids: std::iter::once(account_id)
             .chain(searched.iter().map(|source| source.account_id.clone()))
@@ -1167,7 +1153,7 @@ pub(crate) async fn ai_thread_chat(
         "chat",
         &thread_id,
         provider,
-        &model,
+        model,
         ai::with_purpose(purpose, ai::chat(chat_request, &api_key)),
     )
     .await
@@ -1226,31 +1212,18 @@ pub(crate) fn ai_usage_summary(
 /// Summarizes the thread and extracts proposals in one provider call. Always
 /// calls the provider; the summary is persisted like `ai_summarize_thread`
 /// and the proposals replace the thread's cached analysis.
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn ai_brief_thread(
     thread_id: String,
     user_time_zone: String,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
+    config: AiInvocationConfig,
     state: State<'_, AppState>,
-    control: Option<ai::requests::RequestControl>,
 ) -> AppResult<ThreadBriefResult> {
     let ThreadAnalysisRequest {
         revision, request, ..
-    } = thread_analysis_request(
-        &thread_id,
-        user_time_zone,
-        provider,
-        model.clone(),
-        endpoint,
-        &state,
-    )
-    .await?;
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    } = thread_analysis_request(&thread_id, user_time_zone, &config, &state).await?;
+    let api_key = config.required_api_key()?;
+    let (provider, model) = (config.provider, config.model.as_str());
     log::info!(
         target: "ai_analyze_thread",
         "starting brief for thread {thread_id} with provider {provider:?} model {model}"
@@ -1261,7 +1234,7 @@ pub(crate) async fn ai_brief_thread(
         &request.subject,
         Some(ai::sent_message_count(request.messages.len())),
     );
-    purpose.control = control;
+    purpose.control = config.control;
     purpose.scope = ai::manifest::SourceScope {
         account_ids: vec![thread_detail(&state, &thread_id).await?.thread.account_id],
         record_id: Some(thread_id.clone()),
@@ -1271,7 +1244,7 @@ pub(crate) async fn ai_brief_thread(
         "brief",
         &thread_id,
         provider,
-        &model,
+        model,
         ai::with_purpose_recorded(purpose, ai::brief(request, &api_key)),
     )
     .await
@@ -1315,19 +1288,13 @@ pub(crate) async fn ai_brief_thread(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn ai_enrich_contact(
     id: String,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
+    config: AiInvocationConfig,
     empty_fields: Option<Vec<String>>,
     search_more: Option<bool>,
     account_id: Option<String>,
-    reasoning: Option<ai::Reasoning>,
     state: State<'_, AppState>,
-    control: Option<ai::requests::RequestControl>,
 ) -> AppResult<ai::ContactEnrichmentResult> {
     let profile = state
         .database
@@ -1372,23 +1339,22 @@ pub(crate) async fn ai_enrich_contact(
             }
         }
     }
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
     let mut purpose = ai::RequestPurpose {
         message_count: Some(messages.len()),
         ..ai::RequestPurpose::new("contact")
     };
-    purpose.control = control;
+    purpose.control = config.control;
     purpose.scope.account_ids = source_accounts.into_iter().collect();
     purpose.scope.record_id = Some(id);
     ai::with_purpose(
         purpose,
         ai::enrich_contact(
             ai::ContactEnrichmentRequest {
-                provider,
-                model,
-                endpoint,
-                reasoning: reasoning.unwrap_or_default(),
+                provider: config.provider,
+                model: config.model,
+                endpoint: config.endpoint,
+                reasoning: config.reasoning.unwrap_or_default(),
                 profile,
                 messages,
                 search_more: search_more.unwrap_or(false),
@@ -1446,16 +1412,11 @@ pub(crate) struct FindTimesInput {
 /// Reads when a meeting should happen from the draft's conversation and the
 /// draft itself, and returns the days and hours to search. The calendar is
 /// searched by the app afterwards; the provider never sees it.
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn ai_find_times(
     request: FindTimesInput,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
+    config: AiInvocationConfig,
     state: State<'_, AppState>,
-    control: Option<ai::requests::RequestControl>,
 ) -> AppResult<ai::find_times::TimeSearch> {
     let zone = (request.user_time_zone.chars().count() <= 100)
         .then(|| request.user_time_zone.parse::<chrono_tz::Tz>().ok())
@@ -1486,18 +1447,18 @@ pub(crate) async fn ai_find_times(
         }
         None => (request.draft_subject, Vec::new(), Vec::new()),
     };
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
+    let (provider, model) = (config.provider, config.model.as_str());
     log::info!(target: "ai_find_times", "finding times with provider {provider:?} model {model}, {} message(s)", messages.len());
     let mut purpose = ai::RequestPurpose::about("find_times", &subject, Some(messages.len()));
-    purpose.control = control;
+    purpose.control = config.control;
     ai::with_purpose(
         purpose,
         ai::find_times::find_times(
             ai::find_times::FindTimesRequest {
                 provider,
-                model,
-                endpoint,
+                model: config.model,
+                endpoint: config.endpoint,
                 subject,
                 messages,
                 draft_text: request.draft_text,
@@ -1518,19 +1479,20 @@ pub(crate) async fn ai_find_times(
 #[tauri::command]
 pub(crate) async fn ai_review_draft(
     request: ai::DraftReviewRequest,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    control: Option<ai::requests::RequestControl>,
+    config: AiInvocationConfig,
 ) -> AppResult<ai::DraftReviewResult> {
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
     let mut purpose = ai::RequestPurpose::about("draft_review", &request.subject, None);
-    purpose.control = control;
+    purpose.control = config.control;
     ai::with_purpose(
         purpose,
-        ai::review_draft(request, provider, &model, endpoint.as_deref(), &api_key),
+        ai::review_draft(
+            request,
+            config.provider,
+            &config.model,
+            config.endpoint.as_deref(),
+            &api_key,
+        ),
     )
     .await
     .map_err(AppError::from)
@@ -1539,12 +1501,7 @@ pub(crate) async fn ai_review_draft(
 #[tauri::command]
 pub(crate) async fn ai_draft_email_note(
     request: ai::email_note::EmailNoteInput,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    reasoning: ai::Reasoning,
-    control: Option<ai::requests::RequestControl>,
+    config: AiInvocationConfig<String, ai::Reasoning>,
     state: State<'_, AppState>,
 ) -> AppResult<ai::email_note::EmailNoteDraft> {
     let detail = thread_detail(&state, &request.thread_id).await?;
@@ -1553,10 +1510,9 @@ pub(crate) async fn ai_draft_email_note(
         .iter()
         .find(|message| message.id == request.message_id)
         .ok_or_else(|| AppError::message("That message isn't in this conversation."))?;
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
     let mut purpose = ai::RequestPurpose::new("email_note");
-    purpose.control = control;
+    purpose.control = config.control;
     purpose.scope = ai::manifest::SourceScope {
         account_ids: vec![detail.thread.account_id],
         record_id: Some(message.id.clone()),
@@ -1569,10 +1525,10 @@ pub(crate) async fn ai_draft_email_note(
             &detail.thread.subject,
             &message.body_text,
             &message.sent_at,
-            provider,
-            &model,
-            endpoint.as_deref(),
-            reasoning,
+            config.provider,
+            &config.model,
+            config.endpoint.as_deref(),
+            config.reasoning,
             &api_key,
         ),
     )
@@ -1584,12 +1540,7 @@ pub(crate) async fn ai_draft_email_note(
 pub(crate) async fn ai_suggest_note_layout(
     note_id: String,
     request: ai::note_cleanup::NoteCleanupRequest,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    reasoning: ai::Reasoning,
-    control: Option<ai::requests::RequestControl>,
+    config: AiInvocationConfig<String, ai::Reasoning>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<ai::note_cleanup::NoteLayoutEdit>> {
     let database = state.database.clone();
@@ -1601,18 +1552,17 @@ pub(crate) async fn ai_suggest_note_layout(
             "This note is unavailable for AI formatting.".to_string(),
         ));
     }
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
     let mut purpose = ai::RequestPurpose::new("note_cleanup");
-    purpose.control = control;
+    purpose.control = config.control;
     ai::with_purpose(
         purpose,
         ai::note_cleanup::suggest(
             request,
-            provider,
-            &model,
-            endpoint.as_deref(),
-            reasoning,
+            config.provider,
+            &config.model,
+            config.endpoint.as_deref(),
+            config.reasoning,
             &api_key,
         ),
     )
@@ -1630,21 +1580,14 @@ pub(crate) fn ai_activity(
     Ok(state.database.ai_activity(limit)?)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn ai_generate_reply(
     context: ReplyAssistContext,
     instruction: String,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    reasoning: Option<ai::Reasoning>,
+    config: AiInvocationConfig,
     profile: Option<ai::ReplyWritingProfile>,
-    control: Option<ai::requests::RequestControl>,
 ) -> AppResult<ReplyAssistResult> {
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| "No AI API key configured".to_string())?;
+    let api_key = config.required_api_key()?;
     // Re-apply the native bounds even though normal callers received this
     // context from `ai_reply_assist_context`; the webview is not trusted to
     // enforce request size or cost limits.
@@ -1664,17 +1607,17 @@ pub(crate) async fn ai_generate_reply(
     )?;
     let mut purpose =
         ai::RequestPurpose::about("reply", &bounded.subject, Some(bounded.messages.len()));
-    purpose.control = control;
+    purpose.control = config.control;
     let body = ai::with_purpose(
         purpose,
         ai::generate_reply(
             &bounded,
             &instruction,
             &profile.unwrap_or_default(),
-            provider,
-            &model,
-            endpoint.as_deref(),
-            reasoning.unwrap_or_default(),
+            config.provider,
+            &config.model,
+            config.endpoint.as_deref(),
+            config.reasoning.unwrap_or_default(),
             &api_key,
         ),
     )
@@ -1739,17 +1682,11 @@ pub(crate) fn recover_ai_requests() -> AppResult<()> {
     ai::requests::RUNTIME.recover().map_err(AppError::from)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn ai_verify_commitments(
     account_id: Option<String>,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    reasoning: Option<ai::Reasoning>,
+    config: AiInvocationConfig,
     state: State<'_, AppState>,
-    control: Option<ai::requests::RequestControl>,
 ) -> AppResult<Vec<OpenPromise>> {
     let since =
         (Utc::now() - chrono::Duration::days(crate::db::PROMISE_LOOKBACK_DAYS)).to_rfc3339();
@@ -1769,8 +1706,7 @@ pub(crate) async fn ai_verify_commitments(
     .await?;
 
     if !unverified.is_empty() {
-        let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-            .ok_or_else(|| "No AI API key configured".to_string())?;
+        let api_key = config.required_api_key()?;
         let mut account_ids: Vec<String> = Vec::new();
         for candidate in &unverified {
             if !account_ids.contains(&candidate.account_id) {
@@ -1787,7 +1723,7 @@ pub(crate) async fn ai_verify_commitments(
             })
             .collect();
         let mut purpose = ai::RequestPurpose::new("commitment_verification");
-        purpose.control = control;
+        purpose.control = config.control;
         purpose.scope = ai::manifest::SourceScope {
             account_ids,
             record_id: None,
@@ -1798,10 +1734,10 @@ pub(crate) async fn ai_verify_commitments(
             purpose,
             ai::commitment::verify(
                 &inputs,
-                provider,
-                &model,
-                endpoint.as_deref(),
-                reasoning.unwrap_or_default(),
+                config.provider,
+                &config.model,
+                config.endpoint.as_deref(),
+                config.reasoning.unwrap_or_default(),
                 &api_key,
             ),
         )
@@ -1814,7 +1750,7 @@ pub(crate) async fn ai_verify_commitments(
                 .collect();
             let verified_at = Utc::now().to_rfc3339();
             let database = state.database.clone();
-            let model_name = model.clone();
+            let model_name = config.model;
             run_database_task(move || {
                 database.save_promise_verifications(
                     &pairs,
@@ -1832,4 +1768,46 @@ pub(crate) async fn ai_verify_commitments(
         database.list_verified_open_promises(account_id.as_deref(), &since, prompt_version)
     })
     .await
+}
+
+#[cfg(test)]
+mod invocation_config_tests {
+    use super::*;
+
+    #[test]
+    fn reads_webview_invocation_options() {
+        let config: AiInvocationConfig = serde_json::from_value(serde_json::json!({
+            "provider": "custom",
+            "model": "example-model",
+            "endpoint": "https://ai.example.test",
+            "customEndpointId": "example",
+            "reasoning": "off",
+            "control": { "requestId": "example-request", "price": null }
+        }))
+        .unwrap();
+
+        assert_eq!(config.provider, ai::AiProvider::Custom);
+        assert_eq!(config.model, "example-model");
+        assert_eq!(config.endpoint.as_deref(), Some("https://ai.example.test"));
+        assert_eq!(config.custom_endpoint_id.as_deref(), Some("example"));
+        assert_eq!(config.reasoning, Some(ai::Reasoning::Off));
+        assert_eq!(config.control.unwrap().request_id, "example-request");
+    }
+
+    #[test]
+    fn preserves_command_specific_required_fields() {
+        let provider_only = serde_json::json!({ "provider": "openai" });
+        let connection: AiInvocationConfig<Option<String>> =
+            serde_json::from_value(provider_only.clone()).unwrap();
+        assert!(connection.model.is_none());
+        assert!(serde_json::from_value::<AiInvocationConfig>(provider_only).is_err());
+
+        let with_model = serde_json::json!({ "provider": "openai", "model": "example-model" });
+        let invocation: AiInvocationConfig = serde_json::from_value(with_model.clone()).unwrap();
+        assert!(invocation.reasoning.is_none());
+        assert!(
+            serde_json::from_value::<AiInvocationConfig<String, ai::Reasoning>>(with_model)
+                .is_err()
+        );
+    }
 }
