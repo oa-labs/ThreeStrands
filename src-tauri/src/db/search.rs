@@ -145,18 +145,70 @@ fn local_thread_search(
     }))
 }
 
+/// The SQL predicate for one thread-level mail filter, matching
+/// `src/messageFilters.ts`. This is the one mapping shared by local search,
+/// saved-search counts, and the paged mailbox lists, so a filter narrows
+/// every surface identically. Predicates name the `t` alias every caller
+/// uses for `threads`.
+pub(super) fn mail_filter_predicate(filter: &MailMessageFilter) -> String {
+    match filter {
+        MailMessageFilter::Unread => "t.unread = 1".into(),
+        MailMessageFilter::Starred => "t.starred = 1".into(),
+        MailMessageFilter::Important => thread_has_system_id("IMPORTANT"),
+        MailMessageFilter::NoReply => format!("NOT {}", thread_has_system_id("SENT")),
+        MailMessageFilter::HasAttachments => "t.has_attachments = 1".into(),
+    }
+}
+
+/// `filter` with every mail filter ANDed onto it, so mailbox pages apply
+/// the filters before their LIMIT/OFFSET rather than after.
+pub(super) fn with_mail_filters(filter: &str, filters: &[MailMessageFilter]) -> String {
+    let mut combined = filter.to_string();
+    for mail_filter in filters {
+        combined.push_str(" AND ");
+        combined.push_str(&mail_filter_predicate(mail_filter));
+    }
+    combined
+}
+
 impl Database {
     pub fn search_threads(
         &self,
         request: &SearchThreadsRequest,
         account_id: Option<&str>,
     ) -> DbResult<Vec<Thread>> {
+        self.search_threads_filtered(request, account_id, &[])
+    }
+
+    /// Local search narrowed by thread-level mail filters, applied with the
+    /// query before the result page, exactly as saved-search counts apply
+    /// them.
+    pub fn search_threads_filtered(
+        &self,
+        request: &SearchThreadsRequest,
+        account_id: Option<&str>,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<Vec<Thread>> {
         if request.query.trim().is_empty() {
-            return self.list_threads(account_id);
+            if filters.is_empty() {
+                return self.list_threads(account_id);
+            }
+            let mut threads = self.list_threads_filtered(account_id, filters)?;
+            let offset = request.offset.unwrap_or(0);
+            let limit = request.limit.unwrap_or(50).min(200);
+            if offset >= threads.len() {
+                return Ok(Vec::new());
+            }
+            threads.drain(..offset);
+            threads.truncate(limit);
+            return Ok(threads);
         }
         let Some(mut search) = local_thread_search(request, account_id)? else {
             return Ok(Vec::new());
         };
+        search
+            .predicates
+            .extend(filters.iter().map(mail_filter_predicate));
         let (snippet, order_by) = if search.uses_match {
             (
                 "snippet(thread_search, -1, '\u{1}', '\u{2}', '…', 12) AS match_snippet",
@@ -199,15 +251,9 @@ impl Database {
         let Some(mut search) = local_thread_search(request, account_id)? else {
             return Ok(0);
         };
-        // Match the thread-level filters in src/messageFilters.ts.
         search
             .predicates
-            .extend(filters.iter().map(|filter| match filter {
-                MailMessageFilter::Unread => "t.unread = 1".into(),
-                MailMessageFilter::Starred => "t.starred = 1".into(),
-                MailMessageFilter::Important => thread_has_system_id("IMPORTANT"),
-                MailMessageFilter::NoReply => format!("NOT {}", thread_has_system_id("SENT")),
-            }));
+            .extend(filters.iter().map(mail_filter_predicate));
         self.with_read_connection(|connection| {
             let sql = format!(
                 "SELECT COUNT(*) FROM {} WHERE {}",
