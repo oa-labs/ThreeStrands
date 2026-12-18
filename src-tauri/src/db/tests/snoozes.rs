@@ -58,6 +58,69 @@ fn snoozing_archives_through_the_queue_preserves_unread_and_lists_by_account() {
 }
 
 #[test]
+fn snoozed_page_filters_apply_before_paging() {
+    let db = database();
+    db.adopt_account(ACCOUNT).unwrap();
+    // All snoozed to the same time, so the page orders by thread id; only
+    // the last one on the unfiltered page order carries an attachment.
+    for (thread_id, attached) in [("alpha", false), ("beta", false), ("zeta", true)] {
+        let mut item = message(thread_id, thread_id, "2026-01-01T09:00:00Z", "hello");
+        item.from = "other@example.com".into();
+        if attached {
+            item.attachments = vec![crate::models::MessageAttachment {
+                id: "spec.pdf".into(),
+                filename: "spec.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size: 10,
+                content_id: None,
+                inline: false,
+            }];
+        }
+        db.upsert_thread(ACCOUNT, &[item]).unwrap();
+    }
+    let ids: Vec<String> = ["alpha", "beta", "zeta"]
+        .iter()
+        .map(|thread_id| format!("{ACCOUNT}:{thread_id}"))
+        .collect();
+    db.snooze_threads(&ids, FUTURE).unwrap();
+
+    let page_ids = |page: &crate::models::ThreadPage| {
+        page.threads
+            .iter()
+            .map(|thread| thread.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let unfiltered = db.list_snoozed_page(Some(ACCOUNT), 0, 2).unwrap();
+    assert_eq!(
+        page_ids(&unfiltered),
+        [format!("{ACCOUNT}:alpha"), format!("{ACCOUNT}:beta")]
+    );
+    assert!(unfiltered
+        .threads
+        .iter()
+        .all(|thread| !thread.has_attachments));
+
+    let filtered = db
+        .list_snoozed_page_filtered(Some(ACCOUNT), 0, 2, &[MailMessageFilter::HasAttachments])
+        .unwrap();
+    assert_eq!(page_ids(&filtered), [format!("{ACCOUNT}:zeta")]);
+    assert!(!filtered.has_more);
+    assert!(filtered.threads[0].has_attachments);
+
+    // The account scope still applies to the filtered page.
+    assert!(db
+        .list_snoozed_page_filtered(
+            Some("other@example.com"),
+            0,
+            2,
+            &[MailMessageFilter::HasAttachments],
+        )
+        .unwrap()
+        .threads
+        .is_empty());
+}
+
+#[test]
 fn returns_at_exact_time_and_catches_up_when_overdue_without_repeating() {
     for elapsed in [0, 60 * 60 * 48] {
         let db = setup();

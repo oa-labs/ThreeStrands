@@ -1,7 +1,7 @@
 use crate::db::test_support::{clear_seed_threads, database, message};
 use crate::db::threads::local_thread_id;
 use crate::db::MailViewFlags;
-use crate::models::ThreadMutation;
+use crate::models::{MailMessageFilter, ThreadMutation};
 use chrono::Utc;
 
 #[test]
@@ -421,6 +421,114 @@ fn list_threads_page_with_split_rules_pages_through_unclaimed_threads_in_order()
     let empty = database.list_threads_page(None, 0, 0).unwrap();
     assert!(empty.threads.is_empty());
     assert!(empty.has_more);
+}
+
+#[test]
+fn filtered_mailbox_pages_find_matches_beyond_the_unfiltered_first_page() {
+    let database = database();
+    clear_seed_threads(&database);
+    let claimed = "Team <team@product.example>";
+    let person = "person@example.com";
+    // Newest first. Only the two oldest carry an attachment; the newest is
+    // claimed by a split rule created below.
+    let seeds: &[(&str, &str, &[&str], bool)] = &[
+        ("t0", claimed, &["INBOX"], false),
+        ("t1", person, &["INBOX", "STARRED"], false),
+        ("t2", person, &["INBOX"], true),
+        ("t3", person, &["INBOX", "STARRED"], true),
+    ];
+    for (index, (thread_id, sender, labels, attached)) in seeds.iter().enumerate() {
+        let mut item = message(
+            &format!("{thread_id}-message"),
+            thread_id,
+            &format!("2026-01-{:02}T00:00:00Z", 28 - index),
+            "body",
+        );
+        item.from = (*sender).into();
+        item.labels = labels.iter().map(|label| (*label).into()).collect();
+        if *attached {
+            item.attachments = vec![crate::models::MessageAttachment {
+                id: "spec.pdf".into(),
+                filename: "spec.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size: 10,
+                content_id: None,
+                inline: false,
+            }];
+        }
+        database.upsert_thread("work", &[item]).unwrap();
+    }
+
+    let ids = |page: &crate::models::ThreadPage| {
+        page.threads
+            .iter()
+            .map(|thread| thread.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let attached = [MailMessageFilter::HasAttachments];
+
+    // The old unfiltered first page holds no match for the filter.
+    let unfiltered = database.list_threads_page(Some("work"), 0, 2).unwrap();
+    assert_eq!(ids(&unfiltered), ["work:t0", "work:t1"]);
+    assert!(unfiltered
+        .threads
+        .iter()
+        .all(|thread| !thread.has_attachments));
+
+    // Filtering before paging surfaces the matches beyond that page, in
+    // page order, on every mailbox scope.
+    let inbox = database
+        .list_threads_page_filtered(Some("work"), 0, 2, &attached)
+        .unwrap();
+    assert_eq!(ids(&inbox), ["work:t2", "work:t3"]);
+    assert!(!inbox.has_more);
+    assert!(inbox.threads.iter().all(|thread| thread.has_attachments));
+
+    let starred_first = database.list_starred_page(Some("work"), 0, 1).unwrap();
+    assert_eq!(ids(&starred_first), ["work:t1"]);
+    let starred = database
+        .list_starred_page_filtered(Some("work"), 0, 10, &attached)
+        .unwrap();
+    assert_eq!(ids(&starred), ["work:t3"]);
+
+    let all_mail = database
+        .list_all_mail_page_filtered(Some("work"), 0, 10, &attached)
+        .unwrap();
+    assert_eq!(ids(&all_mail), ["work:t2", "work:t3"]);
+
+    // Scopes the seeded threads do not belong to stay empty.
+    assert!(database
+        .list_trash_page_filtered(Some("work"), 0, 10, &attached)
+        .unwrap()
+        .threads
+        .is_empty());
+    assert!(database
+        .list_sent_page_filtered(Some("work"), 0, 10, &attached)
+        .unwrap()
+        .threads
+        .is_empty());
+
+    // With a split rule claiming the newest thread, the streaming inbox
+    // path filters the same way, and the split page keeps its own scope.
+    let split = database
+        .create_split_inbox("Product", "domain", "product.example", "work")
+        .unwrap();
+    let split_first = database.list_threads_page(Some("work"), 0, 1).unwrap();
+    assert_eq!(ids(&split_first), ["work:t1"]);
+    let inbox_after_split = database
+        .list_threads_page_filtered(Some("work"), 0, 10, &attached)
+        .unwrap();
+    assert_eq!(ids(&inbox_after_split), ["work:t2", "work:t3"]);
+
+    let split_page = database
+        .list_split_inbox_page_filtered(&split.id, 0, 10, &[])
+        .unwrap();
+    assert_eq!(ids(&split_page), ["work:t0"]);
+    let split_filtered = database
+        .list_split_inbox_page_filtered(&split.id, 0, 10, &attached)
+        .unwrap();
+    assert!(split_filtered.threads.is_empty());
+    assert!(!split_filtered.has_more);
 }
 
 #[test]

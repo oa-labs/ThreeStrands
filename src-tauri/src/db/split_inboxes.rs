@@ -3,7 +3,7 @@
 use super::threads::page_inbox_threads_where;
 use super::DatabaseError;
 use super::{normalize_sender, Database, DbResult};
-use crate::models::{SplitInbox, ThreadPage};
+use crate::models::{MailMessageFilter, SplitInbox, ThreadPage};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -251,6 +251,18 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
+        self.list_split_inbox_page_filtered(split_inbox_id, offset, limit, &[])
+    }
+
+    /// The split inbox page narrowed by thread-level mail filters, applied
+    /// before paging alongside the rule's own scope.
+    pub fn list_split_inbox_page_filtered(
+        &self,
+        split_inbox_id: &str,
+        offset: usize,
+        limit: usize,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<ThreadPage> {
         self.with_read_snapshot(|connection| {
             let rule = local_split_inbox_on(connection, split_inbox_id)?;
             page_inbox_threads_where(
@@ -258,6 +270,7 @@ impl Database {
                 Some(&rule.account_id),
                 offset,
                 limit,
+                filters,
                 |fields| {
                     Ok(split_inbox_matches_fields(
                         &rule,

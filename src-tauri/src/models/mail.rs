@@ -257,4 +257,5 @@ pub enum MailMessageFilter {
     Starred,
     Important,
     NoReply,
+    HasAttachments,
 }

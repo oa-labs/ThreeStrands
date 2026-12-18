@@ -94,6 +94,124 @@ fn saved_search_counts_matches_beyond_the_page_with_scope_and_filters() {
 }
 
 #[test]
+fn search_filters_apply_before_paging_and_match_saved_counts() {
+    // The wire name the frontend sends for the attachment filter.
+    assert!(matches!(
+        serde_json::from_str::<MailMessageFilter>("\"hasAttachments\"").unwrap(),
+        MailMessageFilter::HasAttachments
+    ));
+
+    let database = database();
+    // Newest first: only the two oldest work threads carry an attachment,
+    // and only the oldest of those is also unread. The home thread proves
+    // the account scope survives filtering.
+    let cases: &[(&str, &str, bool, bool)] = &[
+        ("work", "pottery-0", true, false),
+        ("work", "pottery-1", false, false),
+        ("work", "pottery-2", true, false),
+        ("work", "pottery-3", false, true),
+        ("work", "pottery-4", true, true),
+        ("home", "pottery-home", true, true),
+    ];
+    for (index, (account, id, unread, attached)) in cases.iter().enumerate() {
+        let day = 6 - (index % 5);
+        let mut thread = message(
+            id,
+            id,
+            &format!("2026-01-{day:02}T00:00:00Z"),
+            "pottery workshop",
+        );
+        thread.subject = "Pottery workshop".into();
+        thread.labels = vec!["INBOX".into()];
+        if *unread {
+            thread.labels.push("UNREAD".into());
+        }
+        if *attached {
+            thread.attachments = vec![crate::models::MessageAttachment {
+                id: "spec.pdf".into(),
+                filename: "spec.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size: 10,
+                content_id: None,
+                inline: false,
+            }];
+        }
+        database.upsert_thread(account, &[thread]).unwrap();
+    }
+
+    let request = |limit: usize, offset: usize| SearchThreadsRequest {
+        query: "subject:pottery".into(),
+        limit: Some(limit),
+        offset: Some(offset),
+        include_archived: Some(true),
+    };
+    let ids = |threads: &[Thread]| {
+        threads
+            .iter()
+            .map(|thread| thread.id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // The old unfiltered first page holds no match for the filter.
+    let unfiltered = database
+        .search_threads(&request(2, 0), Some("work"))
+        .unwrap();
+    assert_eq!(ids(&unfiltered), ["work:pottery-0", "work:pottery-1"]);
+    assert!(unfiltered.iter().all(|thread| !thread.has_attachments));
+
+    // Filtering before paging surfaces the matches beyond that page.
+    let attached = [MailMessageFilter::HasAttachments];
+    let first = database
+        .search_threads_filtered(&request(2, 0), Some("work"), &attached)
+        .unwrap();
+    assert_eq!(ids(&first), ["work:pottery-3", "work:pottery-4"]);
+    assert!(first.iter().all(|thread| thread.has_attachments));
+    let second = database
+        .search_threads_filtered(&request(1, 1), Some("work"), &attached)
+        .unwrap();
+    assert_eq!(ids(&second), ["work:pottery-4"]);
+
+    // Filters AND together, like the frontend's menu.
+    let attached_unread = [MailMessageFilter::HasAttachments, MailMessageFilter::Unread];
+    let narrowed = database
+        .search_threads_filtered(&request(10, 0), Some("work"), &attached_unread)
+        .unwrap();
+    assert_eq!(ids(&narrowed), ["work:pottery-4"]);
+
+    // Saved-search counts use the same predicates, so they agree with the
+    // filtered pages at every scope.
+    assert_eq!(
+        database
+            .count_search_threads(&request(2, 0), Some("work"), &[])
+            .unwrap(),
+        5
+    );
+    assert_eq!(
+        database
+            .count_search_threads(&request(2, 0), Some("work"), &attached)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        database
+            .count_search_threads(&request(2, 0), Some("work"), &attached_unread)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        database
+            .count_search_threads(&request(2, 0), None, &attached)
+            .unwrap(),
+        3
+    );
+    let merged = database
+        .search_threads_filtered(&request(10, 0), None, &attached)
+        .unwrap();
+    assert_eq!(merged.len(), 3);
+    assert!(merged.iter().all(|thread| thread.has_attachments));
+}
+
+#[test]
 fn search_rows_index_repeated_quoted_history_once() {
     let database = database();
     database

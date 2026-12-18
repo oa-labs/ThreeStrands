@@ -1,9 +1,10 @@
 //! Persistent conversation return schedules. Mail stays with the provider;
 //! only account/thread/message references and the chosen time replicate.
+use super::search::with_mail_filters;
 use super::{serialization_error, Database, DatabaseError, DbResult};
 use crate::{
     mime::NormalizedMessage,
-    models::{ThreadMutation, ThreadPage},
+    models::{MailMessageFilter, ThreadMutation, ThreadPage},
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension, Transaction};
@@ -269,7 +270,20 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
-        self.list_threads_page_ordered(account, "trashed=0 AND NOT EXISTS(SELECT 1 FROM json_each(t.labels_json) WHERE value='SPAM') AND EXISTS(SELECT 1 FROM conversation_snoozes s WHERE s.id=t.id AND json_extract(s.record_json,'$.state')='active')",
+        self.list_snoozed_page_filtered(account, offset, limit, &[])
+    }
+
+    /// The snoozed page narrowed by thread-level mail filters, applied
+    /// before paging.
+    pub(crate) fn list_snoozed_page_filtered(
+        &self,
+        account: Option<&str>,
+        offset: usize,
+        limit: usize,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<ThreadPage> {
+        let filter = with_mail_filters("trashed=0 AND NOT EXISTS(SELECT 1 FROM json_each(t.labels_json) WHERE value='SPAM') AND EXISTS(SELECT 1 FROM conversation_snoozes s WHERE s.id=t.id AND json_extract(s.record_json,'$.state')='active')", filters);
+        self.list_threads_page_ordered(account, &filter,
             "(SELECT json_extract(s.record_json,'$.until') FROM conversation_snoozes s WHERE s.id=t.id) ASC, t.id ASC", offset, limit)
     }
 

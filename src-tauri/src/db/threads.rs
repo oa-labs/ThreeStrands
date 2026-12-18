@@ -1,13 +1,14 @@
 //! Thread persistence.
 
 use super::messages::{current_unsubscribe, resolve_body};
+use super::search::with_mail_filters;
 use super::split_inboxes::{list_local_split_inboxes_on, split_inbox_matches_fields};
 use super::DatabaseError;
 use super::{decode_json, Database, DbResult};
 use crate::mime::{readable_body_text, UnsubscribeMetadata};
 use crate::models::{
-    BriefEvidence, MailboxUnreadCounts, Message, ReaderMessageBody, SplitInbox, Thread,
-    ThreadDetail, ThreadPage,
+    BriefEvidence, MailMessageFilter, MailboxUnreadCounts, Message, ReaderMessageBody, SplitInbox,
+    Thread, ThreadDetail, ThreadPage,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::types::ToSql;
@@ -113,11 +114,34 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
-        self.list_threads_page_where(account_id, STARRED_FILTER, offset, limit)
+        self.list_starred_page_filtered(account_id, offset, limit, &[])
+    }
+
+    /// The starred page narrowed by thread-level mail filters, applied
+    /// before paging.
+    pub fn list_starred_page_filtered(
+        &self,
+        account_id: Option<&str>,
+        offset: usize,
+        limit: usize,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<ThreadPage> {
+        let filter = with_mail_filters(STARRED_FILTER, filters);
+        self.list_threads_page_where(account_id, &filter, offset, limit)
     }
 
     pub fn list_threads(&self, account_id: Option<&str>) -> DbResult<Vec<Thread>> {
         self.list_threads_where(account_id, INBOX_FILTER)
+    }
+
+    /// The full Inbox list narrowed by thread-level mail filters.
+    pub(crate) fn list_threads_filtered(
+        &self,
+        account_id: Option<&str>,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<Vec<Thread>> {
+        let filter = with_mail_filters(INBOX_FILTER, filters);
+        self.list_threads_where(account_id, &filter)
     }
 
     pub fn list_all_mail(&self, account_id: Option<&str>) -> DbResult<Vec<Thread>> {
@@ -168,16 +192,29 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
+        self.list_threads_page_filtered(account_id, offset, limit, &[])
+    }
+
+    /// The Inbox page narrowed by thread-level mail filters, applied before
+    /// paging on both the direct and split-rules streaming paths.
+    pub fn list_threads_page_filtered(
+        &self,
+        account_id: Option<&str>,
+        offset: usize,
+        limit: usize,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<ThreadPage> {
         let started = std::time::Instant::now();
         let mut split_rules = 0;
         let mut split_excluded = 0;
         let result = self.with_read_snapshot(|connection| {
             let rules = list_local_split_inboxes_on(connection)?;
             if rules.is_empty() {
+                let filter = with_mail_filters(INBOX_FILTER, filters);
                 return list_threads_page_on(
                     connection,
                     account_id,
-                    INBOX_FILTER,
+                    &filter,
                     RECEIVED_ORDER,
                     offset,
                     limit,
@@ -188,7 +225,7 @@ impl Database {
                 Some(account) => rules.get(account).map_or(0, Vec::len),
                 None => rules.values().map(Vec::len).sum(),
             };
-            page_inbox_threads_where(connection, account_id, offset, limit, |fields| {
+            page_inbox_threads_where(connection, account_id, offset, limit, filters, |fields| {
                 let Some(rules) = rules.get(fields.account_id()?.as_str()) else {
                     return Ok(true);
                 };
@@ -235,7 +272,20 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
-        self.list_threads_page_where(account_id, "trashed = 0", offset, limit)
+        self.list_all_mail_page_filtered(account_id, offset, limit, &[])
+    }
+
+    /// The All Mail page narrowed by thread-level mail filters, applied
+    /// before paging.
+    pub fn list_all_mail_page_filtered(
+        &self,
+        account_id: Option<&str>,
+        offset: usize,
+        limit: usize,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<ThreadPage> {
+        let filter = with_mail_filters("trashed = 0", filters);
+        self.list_threads_page_where(account_id, &filter, offset, limit)
     }
 
     pub fn list_trash_page(
@@ -244,7 +294,20 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
-        self.list_threads_page_where(account_id, "trashed = 1", offset, limit)
+        self.list_trash_page_filtered(account_id, offset, limit, &[])
+    }
+
+    /// The Trash page narrowed by thread-level mail filters, applied before
+    /// paging.
+    pub fn list_trash_page_filtered(
+        &self,
+        account_id: Option<&str>,
+        offset: usize,
+        limit: usize,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<ThreadPage> {
+        let filter = with_mail_filters("trashed = 1", filters);
+        self.list_threads_page_where(account_id, &filter, offset, limit)
     }
 
     /// The Sent folder: conversations you sent in, newest activity first, so
@@ -255,7 +318,20 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> DbResult<ThreadPage> {
-        self.list_threads_page_ordered(account_id, SENT_FILTER, LATEST_ORDER, offset, limit)
+        self.list_sent_page_filtered(account_id, offset, limit, &[])
+    }
+
+    /// The Sent page narrowed by thread-level mail filters, applied before
+    /// paging.
+    pub fn list_sent_page_filtered(
+        &self,
+        account_id: Option<&str>,
+        offset: usize,
+        limit: usize,
+        filters: &[MailMessageFilter],
+    ) -> DbResult<ThreadPage> {
+        let filter = with_mail_filters(SENT_FILTER, filters);
+        self.list_threads_page_ordered(account_id, &filter, LATEST_ORDER, offset, limit)
     }
 
     /// Mailboxes that currently show any of `provider_thread_ids`.
@@ -883,21 +959,24 @@ impl<'row, 'stmt> ThreadRuleFields<'row, 'stmt> {
     }
 }
 
-/// Pages the Inbox base set, keeping the rows `keep` accepts. Rows stream in
-/// Inbox order; skipped and rejected rows are never decoded into a `Thread`,
-/// and the scan stops at the first kept row past the page.
+/// Pages the Inbox base set narrowed by `filters`, keeping the rows `keep`
+/// accepts. Filters ride in the SQL, so they apply before paging; rows still
+/// stream in Inbox order, skipped and rejected rows are never decoded into
+/// a `Thread`, and the scan stops at the first kept row past the page.
 pub(super) fn page_inbox_threads_where(
     connection: &Connection,
     account_id: Option<&str>,
     offset: usize,
     limit: usize,
+    filters: &[MailMessageFilter],
     mut keep: impl FnMut(&ThreadRuleFields<'_, '_>) -> rusqlite::Result<bool>,
 ) -> DbResult<ThreadPage> {
     let page_limit = limit.min(200);
+    let filter = with_mail_filters(INBOX_FILTER, filters);
     let mut statement = connection.prepare(&format!(
         "SELECT {THREAD_COLUMNS}
          FROM threads AS t
-         WHERE {INBOX_FILTER} AND (?1 IS NULL OR t.account_id = ?1)
+         WHERE {filter} AND (?1 IS NULL OR t.account_id = ?1)
          ORDER BY {RECEIVED_ORDER}"
     ))?;
     let mut rows = statement.query([account_id])?;

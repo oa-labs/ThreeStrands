@@ -129,11 +129,15 @@ pub(crate) async fn list_snoozed_page(
     account_id: Option<String>,
     offset: usize,
     limit: usize,
+    filters: Option<Vec<models::MailMessageFilter>>,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadPage> {
     let database = state.database.clone();
-    run_database_task(move || database.list_snoozed_page(account_id.as_deref(), offset, limit))
-        .await
+    let filters = filters.unwrap_or_default();
+    run_database_task(move || {
+        database.list_snoozed_page_filtered(account_id.as_deref(), offset, limit, &filters)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -159,11 +163,15 @@ pub(crate) async fn list_starred_page(
     account_id: Option<String>,
     offset: usize,
     limit: usize,
+    filters: Option<Vec<models::MailMessageFilter>>,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadPage> {
     let database = state.database.clone();
-    run_database_task(move || database.list_starred_page(account_id.as_deref(), offset, limit))
-        .await
+    let filters = filters.unwrap_or_default();
+    run_database_task(move || {
+        database.list_starred_page_filtered(account_id.as_deref(), offset, limit, &filters)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -171,11 +179,15 @@ pub(crate) async fn list_threads_page(
     account_id: Option<String>,
     offset: usize,
     limit: usize,
+    filters: Option<Vec<models::MailMessageFilter>>,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadPage> {
     let database = state.database.clone();
-    run_database_task(move || database.list_threads_page(account_id.as_deref(), offset, limit))
-        .await
+    let filters = filters.unwrap_or_default();
+    run_database_task(move || {
+        database.list_threads_page_filtered(account_id.as_deref(), offset, limit, &filters)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -246,11 +258,15 @@ pub(crate) async fn list_all_mail_page(
     account_id: Option<String>,
     offset: usize,
     limit: usize,
+    filters: Option<Vec<models::MailMessageFilter>>,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadPage> {
     let database = state.database.clone();
-    run_database_task(move || database.list_all_mail_page(account_id.as_deref(), offset, limit))
-        .await
+    let filters = filters.unwrap_or_default();
+    run_database_task(move || {
+        database.list_all_mail_page_filtered(account_id.as_deref(), offset, limit, &filters)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -258,10 +274,15 @@ pub(crate) async fn list_trash_page(
     account_id: Option<String>,
     offset: usize,
     limit: usize,
+    filters: Option<Vec<models::MailMessageFilter>>,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadPage> {
     let database = state.database.clone();
-    run_database_task(move || database.list_trash_page(account_id.as_deref(), offset, limit)).await
+    let filters = filters.unwrap_or_default();
+    run_database_task(move || {
+        database.list_trash_page_filtered(account_id.as_deref(), offset, limit, &filters)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -269,10 +290,15 @@ pub(crate) async fn list_sent_page(
     account_id: Option<String>,
     offset: usize,
     limit: usize,
+    filters: Option<Vec<models::MailMessageFilter>>,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadPage> {
     let database = state.database.clone();
-    run_database_task(move || database.list_sent_page(account_id.as_deref(), offset, limit)).await
+    let filters = filters.unwrap_or_default();
+    run_database_task(move || {
+        database.list_sent_page_filtered(account_id.as_deref(), offset, limit, &filters)
+    })
+    .await
 }
 
 /// Where a completed task's message is on this device, if it has synced here.
@@ -317,12 +343,17 @@ pub(crate) async fn get_reader_message_body(
 pub(crate) async fn search_threads(
     request: SearchThreadsRequest,
     account_id: Option<String>,
+    filters: Option<Vec<models::MailMessageFilter>>,
     state: State<'_, AppState>,
     activity: State<'_, sync::SyncActivity>,
 ) -> AppResult<Vec<Thread>> {
     let _user = activity.user_work();
     let database = state.database.clone();
-    run_database_task(move || database.search_threads(&request, account_id.as_deref())).await
+    let filters = filters.unwrap_or_default();
+    run_database_task(move || {
+        database.search_threads_filtered(&request, account_id.as_deref(), &filters)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -500,10 +531,15 @@ pub(crate) async fn list_split_inbox_page(
     split_inbox_id: String,
     offset: usize,
     limit: usize,
+    filters: Option<Vec<models::MailMessageFilter>>,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadPage> {
     let database = state.database.clone();
-    run_database_task(move || database.list_split_inbox_page(&split_inbox_id, offset, limit)).await
+    let filters = filters.unwrap_or_default();
+    run_database_task(move || {
+        database.list_split_inbox_page_filtered(&split_inbox_id, offset, limit, &filters)
+    })
+    .await
 }
 
 #[tauri::command]
