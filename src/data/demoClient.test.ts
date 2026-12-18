@@ -5,6 +5,41 @@ import { buildShowcaseDataset, SHOWCASE_WORK_ACCOUNT } from "./showcaseDataset";
 import { goalIsStale, goalsToReview } from "../goals";
 import type { ScheduleEvent } from "../domain";
 
+describe("demo client state", () => {
+  it("reflects account removal in Mail without changing another preview", async () => {
+    const seed = defaultDemoDataset();
+    const preview = createDemoClient(seed);
+    const other = createDemoClient(seed);
+    const originalThreads = await other.listThreads(DEMO_ACCOUNT_ID);
+    expect(originalThreads.length).toBeGreaterThan(0);
+
+    await preview.removeAccount(DEMO_ACCOUNT_ID);
+
+    expect(await preview.listThreads(DEMO_ACCOUNT_ID)).toEqual([]);
+    expect(await other.listThreads(DEMO_ACCOUNT_ID)).toEqual(originalThreads);
+  });
+
+  it("resolves new calendar events from Notes until the calendar is disconnected", async () => {
+    const seed = defaultDemoDataset();
+    const preview = createDemoClient(seed);
+    const other = createDemoClient(seed);
+    const calendar = await preview.addCalendarAccount();
+    const event = await preview.createCalendarEvent({
+      accountId: calendar.email, calendarId: calendar.email, title: "Design review",
+      start: "2026-11-17T14:00:00Z", end: "2026-11-17T14:30:00Z",
+      description: "", attendees: [],
+    });
+    const reference = {
+      version: 1, kind: "event", id: event.id, account: event.accountId, calendar: event.calendarId,
+    } as const;
+
+    expect(await preview.resolveNoteEvent(reference)).toEqual(event);
+    expect(await other.resolveNoteEvent(reference)).toBeNull();
+    await preview.removeCalendarAccount(calendar.email);
+    expect(await preview.resolveNoteEvent(reference)).toBeNull();
+  });
+});
+
 describe("demoClient recording settings", () => {
   it("starts at the native defaults and round-trips a change", async () => {
     const client = createDemoClient(defaultDemoDataset());
