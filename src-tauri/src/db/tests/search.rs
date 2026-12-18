@@ -209,6 +209,24 @@ fn search_filters_apply_before_paging_and_match_saved_counts() {
         .unwrap();
     assert_eq!(merged.len(), 3);
     assert!(merged.iter().all(|thread| thread.has_attachments));
+
+    let plain_text = SearchThreadsRequest {
+        query: "pottery workshop".into(),
+        ..request(2, 0)
+    };
+    let plain_results = database
+        .search_threads_filtered(&plain_text, Some("work"), &attached)
+        .unwrap();
+    assert_eq!(ids(&plain_results), ids(&first));
+
+    let filter_only = SearchThreadsRequest {
+        query: String::new(),
+        ..request(1, 1)
+    };
+    let filter_only_page = database
+        .search_threads_filtered(&filter_only, Some("work"), &attached)
+        .unwrap();
+    assert_eq!(ids(&filter_only_page), ids(&second));
 }
 
 #[test]

@@ -894,7 +894,10 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       };
     },
     async searchThreads({ query, limit = 50, offset = 0, includeArchived = false }, accountId, filters) {
-      if (!query.trim()) return this.listThreads(accountId);
+      if (!query.trim()) {
+        const inbox = await this.listThreads(accountId);
+        return filters?.length ? threadPage(inbox, offset, limit, filters).threads : inbox;
+      }
       return threadPage(searchMatches(query, includeArchived, accountId), offset, limit, filters).threads;
     },
     async countSearchThreads({ query, includeArchived = false }, filters, accountId) {

@@ -134,16 +134,6 @@ impl Database {
         self.list_threads_where(account_id, INBOX_FILTER)
     }
 
-    /// The full Inbox list narrowed by thread-level mail filters.
-    pub(crate) fn list_threads_filtered(
-        &self,
-        account_id: Option<&str>,
-        filters: &[MailMessageFilter],
-    ) -> DbResult<Vec<Thread>> {
-        let filter = with_mail_filters(INBOX_FILTER, filters);
-        self.list_threads_where(account_id, &filter)
-    }
-
     pub fn list_all_mail(&self, account_id: Option<&str>) -> DbResult<Vec<Thread>> {
         self.list_threads_where(account_id, "trashed = 0")
     }
@@ -399,7 +389,7 @@ impl Database {
         self.with_read_connection(|connection| list_threads_on(connection, account_id, filter))
     }
 
-    fn list_threads_page_where(
+    pub(super) fn list_threads_page_where(
         &self,
         account_id: Option<&str>,
         filter: &str,

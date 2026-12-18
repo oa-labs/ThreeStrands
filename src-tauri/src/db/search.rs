@@ -193,15 +193,15 @@ impl Database {
             if filters.is_empty() {
                 return self.list_threads(account_id);
             }
-            let mut threads = self.list_threads_filtered(account_id, filters)?;
-            let offset = request.offset.unwrap_or(0);
-            let limit = request.limit.unwrap_or(50).min(200);
-            if offset >= threads.len() {
-                return Ok(Vec::new());
-            }
-            threads.drain(..offset);
-            threads.truncate(limit);
-            return Ok(threads);
+            let filter = with_mail_filters(INBOX_FILTER, filters);
+            return self
+                .list_threads_page_where(
+                    account_id,
+                    &filter,
+                    request.offset.unwrap_or(0),
+                    request.limit.unwrap_or(50),
+                )
+                .map(|page| page.threads);
         }
         let Some(mut search) = local_thread_search(request, account_id)? else {
             return Ok(Vec::new());
@@ -506,7 +506,7 @@ fn term_predicate(
         }
         QueryTerm::State(MessageState::Unread) => "t.unread = 1".to_string(),
         QueryTerm::State(MessageState::Starred) => "t.starred = 1".to_string(),
-        QueryTerm::HasAttachment => "t.has_attachments = 1".to_string(),
+        QueryTerm::HasAttachment => mail_filter_predicate(&MailMessageFilter::HasAttachments),
         QueryTerm::Label(value) => {
             // Resolve a label NAME to the ids in `t.labels_json` through the
             // per-account cache. See `label_name_sql`. The fragment has TWO
