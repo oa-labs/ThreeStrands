@@ -24,6 +24,8 @@ use crate::replicated_sync::ReplicatedSync;
 use crate::sync::SyncActivity;
 use crate::{AppError, AppResult};
 
+pub(crate) mod calendar;
+
 /// Starts a replicated sync pass when sync is active. The one place that
 /// decides this, for commands and services alike.
 pub(crate) fn kick_if_active(db: &Database, replicated: Option<&ReplicatedSync>) {

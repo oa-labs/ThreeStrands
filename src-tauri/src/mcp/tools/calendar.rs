@@ -626,7 +626,7 @@ pub(crate) async fn resolve_calendar_decision(
     };
     let result = match (decision, &intent) {
         (ApprovalDecision::Approved, Some(CalendarIntent::Create(request))) => {
-            match crate::commands::calendar::create_calendar_event_with(
+            match crate::services::calendar::create_calendar_event_with(
                 &deps.auth_config,
                 &deps.database,
                 deps.recording_ref(),
@@ -655,7 +655,7 @@ pub(crate) async fn resolve_calendar_decision(
                 }
                 Some(snapshot) => match fetch_for_snapshot(deps, &snapshot, request).await {
                     Ok(matches) if matches => {
-                        match crate::commands::calendar::update_calendar_event_with(
+                        match crate::services::calendar::update_calendar_event_with(
                             &deps.auth_config,
                             &deps.database,
                             deps.recording_ref(),
@@ -715,7 +715,7 @@ async fn fetch_for_snapshot(
     snapshot: &CalendarSnapshot,
     request: &crate::models::UpdateCalendarEventRequest,
 ) -> Result<bool, String> {
-    let credential = crate::commands::calendar::resolve_calendar_credential(
+    let credential = crate::services::calendar::resolve_calendar_credential(
         &deps.auth_config,
         &deps.database,
         &request.account_id,
@@ -852,7 +852,7 @@ async fn first_usable_account(context: &ToolContext) -> Result<String, ToolRetur
     let database = context.database.clone();
     let auth_config = context.auth_config.clone();
     let connected = crate::run_database_task(move || {
-        crate::commands::calendar::connected_calendar_accounts(&auth_config, &database)
+        crate::services::calendar::connected_calendar_accounts(&auth_config, &database)
     })
     .await
     .map_err(|error| service_error(db_text(error), None))?;
@@ -1003,7 +1003,7 @@ async fn list_events(context: &ToolContext, arguments: Option<JsonObject>) -> To
         return ret;
     }
     let deps = CalendarDeps::from_context(context);
-    let result = crate::commands::calendar::fetch_and_cache_schedule(
+    let result = crate::services::calendar::fetch_and_cache_schedule(
         &deps.auth_config,
         &deps.database,
         deps.recording_ref(),
@@ -1155,7 +1155,7 @@ async fn find_availability(context: &ToolContext, arguments: Option<JsonObject>)
         excluded_times: Vec::new(),
     };
     let deps = CalendarDeps::from_context(context);
-    let result = crate::commands::calendar::find_availability_with(
+    let result = crate::services::calendar::find_availability_with(
         &deps.auth_config,
         &deps.database,
         request,
@@ -1221,7 +1221,7 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         source_task_id: None,
         source_plan_key: None,
     };
-    if let Err(error) = crate::commands::calendar::validate_calendar_event_request(&request) {
+    if let Err(error) = crate::services::calendar::validate_calendar_event_request(&request) {
         return fail(
             error.to_string(),
             McpActivityOutcome::Refused,
@@ -1232,7 +1232,7 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
     }
     let deps = CalendarDeps::from_context(context);
     if !invites {
-        let created = crate::commands::calendar::create_calendar_event_with(
+        let created = crate::services::calendar::create_calendar_event_with(
             &deps.auth_config,
             &deps.database,
             deps.recording_ref(),
@@ -1343,7 +1343,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         attendees: requested.clone(),
         scope: crate::models::EventChangeScope::Instance,
     };
-    if let Err(error) = crate::commands::calendar::validate_calendar_event_update(&request) {
+    if let Err(error) = crate::services::calendar::validate_calendar_event_update(&request) {
         return fail(
             error.to_string(),
             McpActivityOutcome::Refused,
@@ -1356,7 +1356,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
     // current guests plus the requested guests. Reading it needs the
     // credential; without one the call fails before any sheet.
     let deps = CalendarDeps::from_context(context);
-    let credential = match crate::commands::calendar::resolve_calendar_credential(
+    let credential = match crate::services::calendar::resolve_calendar_credential(
         &deps.auth_config,
         &deps.database,
         &request.account_id,
@@ -1377,7 +1377,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
     };
     let snapshot = snapshot_of(&current);
     if !emails_guests(&snapshot.attendees, &requested) {
-        let updated = crate::commands::calendar::update_calendar_event_with(
+        let updated = crate::services::calendar::update_calendar_event_with(
             &deps.auth_config,
             &deps.database,
             deps.recording_ref(),
@@ -1483,7 +1483,7 @@ async fn respond_to_event(context: &ToolContext, arguments: Option<JsonObject>) 
         Err(ret) => return ret,
     };
     let deps = CalendarDeps::from_context(context);
-    let responded = crate::commands::calendar::update_calendar_response_with(
+    let responded = crate::services::calendar::update_calendar_response_with(
         &deps.auth_config,
         &deps.database,
         &account,
