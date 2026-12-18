@@ -94,10 +94,7 @@ pub(crate) fn apply_calendar_selections(
     }
 }
 
-pub(crate) fn availability_calendar_ids(
-    database: &Database,
-    email: &str,
-) -> AppResult<Vec<String>> {
+fn availability_calendar_ids(database: &Database, email: &str) -> AppResult<Vec<String>> {
     // The account address identifies Google's primary calendar. Calendar-list
     // failure must not prevent its busy times from being checked.
     Ok(database
@@ -324,7 +321,7 @@ fn whole_local_days(
     ))
 }
 
-pub(crate) async fn daily_meeting_counts(
+async fn daily_meeting_counts(
     auth_config: &auth::AuthConfig,
     database: &Database,
     time_min: &str,

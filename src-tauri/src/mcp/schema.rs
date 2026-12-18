@@ -1248,9 +1248,9 @@ impl Default for CreateEventIn {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CreateEventOut {
-    /// `created`, `declined`, or `awaiting_approval` (the sheet is still
-    /// open; approval happens later through the app).
+pub struct CalendarWriteOut {
+    /// `created`, `updated`, `declined`, or `awaiting_approval`. A pending
+    /// approval can still be resolved later through the app.
     pub status: String,
     pub approval_id: Option<String>,
     pub event: Option<CalendarEventView>,
@@ -1291,16 +1291,6 @@ impl Default for UpdateEventIn {
             attendees: None,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateEventOut {
-    /// `updated`, `declined`, or `awaiting_approval` (the sheet is still
-    /// open; approval happens later through the app).
-    pub status: String,
-    pub approval_id: Option<String>,
-    pub event: Option<CalendarEventView>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

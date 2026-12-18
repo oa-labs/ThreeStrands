@@ -2339,7 +2339,7 @@ async fn create_with_attendees_waits_and_decline_creates_nothing() {
     .await
     .unwrap();
     let result = waiting.await.unwrap();
-    let out: crate::mcp::schema::CreateEventOut =
+    let out: crate::mcp::schema::CalendarWriteOut =
         serde_json::from_value(result.structured_content.unwrap()).unwrap();
     assert_eq!(out.status, "declined");
     assert!(out.event.is_none());
