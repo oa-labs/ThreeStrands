@@ -1032,6 +1032,35 @@ function formatConflict(conflict) {
   return lines.join("\n");
 }
 
+/**
+ * Possible conflicts, one line per pair, grouped under the rule that takes
+ * part in the most of them (in a move, that is the rule that moved).
+ */
+export function formatReview(conflicts) {
+  const sideKey = (side) => `${side.work.file}:${side.work.line}`;
+  const counts = new Map();
+  for (const conflict of conflicts) {
+    for (const side of [conflict.first, conflict.second]) counts.set(sideKey(side), (counts.get(sideKey(side)) ?? 0) + 1);
+  }
+  const groups = new Map();
+  for (const conflict of conflicts) {
+    const firstLeads = counts.get(sideKey(conflict.first)) >= counts.get(sideKey(conflict.second));
+    const [lead, other, otherSelector] = firstLeads
+      ? [conflict.first, conflict.second, conflict.selectorB]
+      : [conflict.second, conflict.first, conflict.selectorA];
+    const key = sideKey(lead);
+    if (!groups.has(key)) groups.set(key, { lead, partners: [] });
+    const props = conflict.properties.map((pair) => (pair.a === pair.b ? pair.a : `${pair.a} / ${pair.b}`)).join(", ");
+    groups.get(key).partners.push(`    ${otherSelector} — ${formatLocation(other.work)} (${props})`);
+  }
+  const lines = [];
+  for (const { lead, partners } of groups.values()) {
+    const moved = sideKey(lead) === `${lead.base.file}:${lead.base.line}` ? "" : `, was ${formatLocation(lead.base)}`;
+    lines.push(`  ${lead.selector} — ${formatLocation(lead.work)}${moved}; same specificity as ${partners.length} rule(s) it now orders differently against:`, ...partners);
+  }
+  return lines.join("\n");
+}
+
 function formatHuman(report, { baseRef, strict }) {
   const counts = { hard: 0, "co-occur": 0, possible: 0 };
   for (const conflict of report.conflicts) counts[conflict.tier] += 1;
@@ -1052,8 +1081,7 @@ function formatHuman(report, { baseRef, strict }) {
     for (const conflict of failing) lines.push(formatConflict(conflict), "");
   }
   if (review.length) {
-    lines.push("", "Review (possible conflicts):");
-    for (const conflict of review) lines.push(formatConflict(conflict), "");
+    lines.push("", "Review (possible conflicts: different classes, never found together in one source literal;", "check that no element carries both):", formatReview(review));
   }
   if (report.unparsed.length) {
     lines.push("", "Unparsed (skipped):");

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   compareUnits,
+  formatReview,
   expandStylesheet,
   findClassCoOccurrences,
   parseUnits,
@@ -326,6 +327,22 @@ describe("findClassCoOccurrences", () => {
     const result = compare(base, work, occurrences);
     expect(result.conflicts[0].tier).toBe("co-occur");
     expect(result.conflicts[0].evidence?.file).toBe("src/Thing.tsx");
+  });
+});
+
+describe("formatReview", () => {
+  it("groups possible conflicts under the moved rule, one line per partner", () => {
+    const base = ".moved { padding: 1px; }\n.one { padding: 2px; }\n.two { padding-left: 3px; }\n";
+    const work = ".one { padding: 2px; }\n.two { padding-left: 3px; }\n.moved { padding: 1px; }\n";
+    const result = compare(base, work);
+    expect(result.conflicts.map((conflict) => conflict.tier)).toEqual(["possible", "possible"]);
+    const lines = formatReview(result.conflicts).split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain(".moved");
+    expect(lines[0]).toContain("2 rule(s)");
+    expect(lines[1]).toContain(".one");
+    expect(lines[2]).toContain(".two");
+    expect(lines[2]).toContain("padding / padding-left");
   });
 });
 

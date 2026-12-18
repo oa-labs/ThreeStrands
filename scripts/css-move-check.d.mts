@@ -70,6 +70,9 @@ export type Comparison = {
 
 /** Specificity of one selector, or null when it cannot be parsed. */
 export function specificityOf(selector: string): Specificity | null;
+
+/** Possible conflicts, one line per pair, grouped under the rule in most of them. */
+export function formatReview(conflicts: Conflict[]): string;
 /** Whether two property names can set the same longhand under the y44.1 rules. */
 export function propertiesOverlap(a: string, b: string): boolean;
 /** Whether two selectors provably cannot match the same element (subjects only). */
