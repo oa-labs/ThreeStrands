@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
  * command the frontend invokes by name is registered.
  *
  * How names are found: string-literal first arguments of `invoke`,
- * `invokeWithPolicy` and `invokeAi` anywhere in non-test sources, and of the
+ * `invokeWithPolicy`, `invokeAi`, and `invokeAiFlat` anywhere in non-test
+ * sources, and of the
  * `read`/`complete` wrappers in `src/data/client.ts`. Calls whose first
  * argument is not a literal are only allowed inside the wrapper definitions
  * (see ALLOWED_DYNAMIC); a new dynamic call site fails the test so it cannot
@@ -55,7 +56,7 @@ function invokedCommands(files: string[], extra: Record<string, string> = {}) {
   for (const file of files) {
     const rel = relative(root, file).split(sep).join("/");
     const text = stripComments(readFileSync(file, "utf8"));
-    const pattern = invokers(["invoke", "invokeWithPolicy", "invokeAi", extra[rel] ?? ""].filter(Boolean).join("|"));
+    const pattern = invokers(["invoke", "invokeWithPolicy", "invokeAiFlat", "invokeAi", extra[rel] ?? ""].filter(Boolean).join("|"));
     for (const match of text.matchAll(pattern)) {
       const before = text.slice(Math.max(0, match.index - 20), match.index);
       if (/(function|const)\s*$/.test(before)) continue;

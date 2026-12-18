@@ -487,8 +487,8 @@ describe("ThreadAssist", () => {
       expect(cancel).toBeVisible();
       fireEvent.click(cancel);
       await act(async () => {});
-      const args = vi.mocked(invoke).mock.calls.find(([command]) => command === "ai_brief_thread")![1] as { control: { requestId: string } };
-      expect(invoke).toHaveBeenCalledWith("cancel_ai_request", { requestId: args.control.requestId });
+      const args = vi.mocked(invoke).mock.calls.find(([command]) => command === "ai_brief_thread")![1] as { config: { control: { requestId: string } } };
+      expect(invoke).toHaveBeenCalledWith("cancel_ai_request", { requestId: args.config.control.requestId });
       expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "cancel_ai_request")).toHaveLength(1);
       // The original request remains attached until native completion.
       expect(cancel).toBeVisible();

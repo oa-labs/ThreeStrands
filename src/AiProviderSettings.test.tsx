@@ -84,7 +84,7 @@ describe("AI Providers settings tab", () => {
         return undefined;
       }
       if (command === "ai_test_connection") {
-        const { provider } = args as { provider: string };
+        const { provider } = (args as { config: { provider: string } }).config;
         if (provider === "fireworks" && fireworksShouldFail) {
           throw new Error("AI provider returned 404 Not Found");
         }
@@ -128,7 +128,7 @@ describe("AI Providers settings tab", () => {
     // public-catalog providers (Straitly) pass a model ID.
     const testCalls = vi.mocked(invoke).mock.calls
       .filter(([command]) => command === "ai_test_connection")
-      .map(([, args]) => args as { provider: string; model: string | null });
+      .map(([, args]) => (args as { config: { provider: string; model: string | null } }).config);
     expect(testCalls).toContainEqual(expect.objectContaining({ provider: "fireworks", model: null }));
     expect(testCalls).toContainEqual(expect.objectContaining({ provider: "straitly", model: AI_MODEL_PLACEHOLDERS.straitly }));
   });

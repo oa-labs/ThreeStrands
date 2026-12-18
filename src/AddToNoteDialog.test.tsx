@@ -112,7 +112,7 @@ describe("AddToNoteDialog", () => {
     await waitFor(() => expect(dialog.getByRole("status")).toHaveTextContent("Drafting stopped."));
     const request = invoke.mock.calls.find(([command]) => command === "ai_draft_email_note");
     if (!request) throw new Error("Expected a native draft request");
-    const { requestId } = request[1].control as { requestId: string };
+    const { requestId } = (request[1].config as { control: { requestId: string } }).control;
     expect(invoke).toHaveBeenCalledWith("cancel_ai_request", { requestId }, undefined);
     expect(instruction).toHaveValue("Keep the equipment reservation.");
     await waitFor(() => expect(instruction).toHaveFocus());
