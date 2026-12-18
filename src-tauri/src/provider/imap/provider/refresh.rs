@@ -76,7 +76,7 @@ struct MailboxSweepFacts {
     server_exists: i64,
     server_uidnext: i64,
     server_uidvalidity: i64,
-    local_uidvalidity_pre: Option<i64>,
+    uidvalidity_changed: bool,
     backfill_incomplete: bool,
     has_expired_pins: bool,
     server_modseq: Option<i64>,
@@ -86,62 +86,33 @@ struct MailboxSweepFacts {
 /// The sweep decision for one mailbox round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MailboxSweepDecision {
-    uidvalidity_changed: bool,
-    backfill_incomplete: bool,
-    has_expired_pins: bool,
-    sweep_due: bool,
+    skip: bool,
     counters_unchanged: bool,
-    server_modseq: Option<i64>,
-    since_modseq: Option<i64>,
-    /// The caller's force request after the CONDSTORE and label-cadence
-    /// gates: with HIGHESTMODSEQ a forced sweep is replaced by the modseq
-    /// comparison, and a non-INBOX label view is forced only on its cadence.
-    force_sweep: bool,
-    /// `Some(modseq)` for a CONDSTORE incremental round (fetch only
-    /// `CHANGEDSINCE` flags); `None` for a full sweep.
+    /// CONDSTORE watermark for an incremental flag fetch.
     changed_since: Option<i64>,
     new_last_sweep_at: i64,
 }
 
-impl MailboxSweepDecision {
-    /// Whether the round is a cadence-gate no-op: nothing is owed (no reset,
-    /// no pending backfill, no expired pin, counters unchanged and no
-    /// periodic sweep due) and the server state is unchanged (the same
-    /// HIGHESTMODSEQ under CONDSTORE, or no forced sweep without it).
-    fn is_skip(&self) -> bool {
-        let nothing_owed = !self.uidvalidity_changed
-            && !self.backfill_incomplete
-            && !self.has_expired_pins
-            && self.counters_unchanged
-            && !self.sweep_due;
-        let unchanged = match self.server_modseq {
-            Some(server) => self.since_modseq == Some(server),
-            None => !self.force_sweep,
-        };
-        nothing_owed && unchanged
-    }
-
-    /// The no-op round for a skipped sweep: record the unchanged counters
-    /// WITHOUT bumping the generation, keeping `last_sweep_at` as stored.
-    /// A cadence-gate no-op still COUNTS as a visit: stamp
-    /// `last_visited_at=now` AND `visited_in_epoch=epoch` so the fair
-    /// scheduler rotates this mailbox forward and the coverage epoch counts
-    /// it as visited, even though no full sweep ran.
-    fn skip_round(&self, mailbox: &str, facts: &MailboxSweepFacts) -> SyncRoundWrite {
-        SyncRoundWrite {
-            mailbox_state: Some((
-                mailbox.to_string(),
-                facts.server_exists,
-                facts.server_uidnext,
-                facts.stored.map(|(_, _, s)| s).unwrap_or(facts.now),
-                facts.now,
-                facts.epoch,
-            )),
-            mailbox_modseq: self
-                .since_modseq
-                .map(|modseq| (facts.server_uidvalidity, modseq)),
-            ..Default::default()
-        }
+/// The no-op round for a skipped sweep: record the unchanged counters
+/// WITHOUT bumping the generation, keeping `last_sweep_at` as stored.
+/// A cadence-gate no-op still COUNTS as a visit: stamp
+/// `last_visited_at=now` AND `visited_in_epoch=epoch` so the fair
+/// scheduler rotates this mailbox forward and the coverage epoch counts
+/// it as visited, even though no full sweep ran.
+fn skipped_round(mailbox: &str, facts: &MailboxSweepFacts) -> SyncRoundWrite {
+    SyncRoundWrite {
+        mailbox_state: Some((
+            mailbox.to_string(),
+            facts.server_exists,
+            facts.server_uidnext,
+            facts.stored.map(|(_, _, s)| s).unwrap_or(facts.now),
+            facts.now,
+            facts.epoch,
+        )),
+        mailbox_modseq: facts
+            .server_modseq
+            .map(|modseq| (facts.server_uidvalidity, modseq)),
+        ..Default::default()
     }
 }
 
@@ -157,8 +128,6 @@ impl MailboxSweepDecision {
 /// it a flag change moves neither counter, so INBOX is swept every poll
 /// (`force_sweep_requested`) and other mailboxes on the periodic cadence.
 fn decide_mailbox_sweep(facts: &MailboxSweepFacts) -> MailboxSweepDecision {
-    let uidvalidity_changed =
-        matches!(facts.local_uidvalidity_pre, Some(stored) if stored != facts.server_uidvalidity);
     let sweep_due = match facts.stored {
         Some((_, _, last_sweep_at)) => policy::folder_sweep_due(last_sweep_at, facts.now),
         None => true, // never synced -> always sweep
@@ -177,7 +146,7 @@ fn decide_mailbox_sweep(facts: &MailboxSweepFacts) -> MailboxSweepDecision {
     // comparison).
     let since_modseq = match (facts.stored_modseq, facts.server_modseq) {
         (Some((uidvalidity, stored)), Some(server))
-            if !uidvalidity_changed
+            if !facts.uidvalidity_changed
                 && uidvalidity == facts.server_uidvalidity
                 && stored <= server =>
         {
@@ -204,15 +173,18 @@ fn decide_mailbox_sweep(facts: &MailboxSweepFacts) -> MailboxSweepDecision {
     } else {
         facts.stored.map(|(_, _, s)| s).unwrap_or(facts.now)
     };
+    let nothing_owed = !facts.uidvalidity_changed
+        && !facts.backfill_incomplete
+        && !facts.has_expired_pins
+        && counters_unchanged
+        && !sweep_due;
+    let unchanged = match facts.server_modseq {
+        Some(server) => since_modseq == Some(server),
+        None => !force_sweep,
+    };
     MailboxSweepDecision {
-        uidvalidity_changed,
-        backfill_incomplete: facts.backfill_incomplete,
-        has_expired_pins: facts.has_expired_pins,
-        sweep_due,
+        skip: nothing_owed && unchanged,
         counters_unchanged,
-        server_modseq: facts.server_modseq,
-        since_modseq,
-        force_sweep,
         changed_since,
         new_last_sweep_at,
     }
@@ -319,14 +291,9 @@ fn prepare_sync_round(inputs: SyncRoundInputs<'_>, ingest: IngestOutcome) -> Pre
         mailbox_modseq: inputs
             .server_modseq
             .map(|modseq| (inputs.server_uidvalidity, modseq)),
+        pin_releases: inputs.pin_releases,
         ..Default::default()
     };
-
-    // Search-pin releases decided by the caller (TTL-expired pins, or every
-    // pin of the old incarnation on a UIDVALIDITY reset), committed in this
-    // same round's transaction so a released pin never outlives its decision.
-    let mut pin_releases = inputs.pin_releases;
-    round.pin_releases.append(&mut pin_releases);
 
     // On a UIDVALIDITY reset the local UIDs are meaningless: drop every
     // location IN THIS MAILBOX only (bodies survive — keyed by stable id,
@@ -1222,12 +1189,14 @@ impl ImapProvider {
         // `advance_coverage_epoch_if_complete` changes it.
         let epoch = self.store.complete_walks().map_err(db_err)? as i64;
         let local_uidvalidity_pre = self.store.location_uidvalidity(mailbox).map_err(db_err)?;
+        let uidvalidity_changed =
+            matches!(local_uidvalidity_pre, Some(stored) if stored != server_uidvalidity);
         let stored = self.store.mailbox_sync_state(mailbox).map_err(db_err)?;
         let backfill_incomplete = is_chunked
             && policy::sent_backfill_incomplete(
                 self.store.sent_backfill_low_uid(mailbox).map_err(db_err)?,
             );
-        let has_expired_pins = !matches!(local_uidvalidity_pre, Some(stored) if stored != server_uidvalidity)
+        let has_expired_pins = !uidvalidity_changed
             && !self
                 .store
                 .expired_pins(mailbox, server_uidvalidity, policy::search_pin_cutoff(now))
@@ -1249,24 +1218,18 @@ impl ImapProvider {
             server_exists,
             server_uidnext,
             server_uidvalidity,
-            local_uidvalidity_pre,
+            uidvalidity_changed,
             backfill_incomplete,
             has_expired_pins,
             server_modseq,
             stored_modseq,
         };
         let sweep = decide_mailbox_sweep(&facts);
-        if sweep.is_skip() {
-            return self
-                .commit_sync_round(sweep.skip_round(mailbox, &facts))
-                .await;
+        if sweep.skip {
+            return self.commit_sync_round(skipped_round(mailbox, &facts)).await;
         }
         let MailboxSweepDecision {
-            uidvalidity_changed,
-            backfill_incomplete,
-            has_expired_pins,
             counters_unchanged,
-            server_modseq,
             changed_since,
             new_last_sweep_at,
             ..
@@ -2584,390 +2547,5 @@ impl MailSync for ImapProvider {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Baseline facts: counters match, modseqs match, no sweep due
-    /// (100s < the 900s folder interval), nothing owed — a skip.
-    fn sweep_facts() -> MailboxSweepFacts {
-        MailboxSweepFacts {
-            now: 1000,
-            epoch: 3,
-            is_inbox: false,
-            force_sweep_requested: false,
-            stored: Some((2, 10, 900)),
-            server_exists: 2,
-            server_uidnext: 10,
-            server_uidvalidity: 7,
-            local_uidvalidity_pre: Some(7),
-            backfill_incomplete: false,
-            has_expired_pins: false,
-            server_modseq: Some(50),
-            stored_modseq: Some((7, 50)),
-        }
-    }
-
-    #[test]
-    fn unchanged_condstore_round_is_skipped_and_records_a_visit_only() {
-        let facts = sweep_facts();
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(sweep.is_skip());
-        assert_eq!(sweep.changed_since, Some(50));
-        assert_eq!(sweep.new_last_sweep_at, 900);
-        let round = sweep.skip_round("INBOX", &facts);
-        assert_eq!(
-            round.mailbox_state,
-            Some(("INBOX".to_string(), 2, 10, 900, 1000, 3))
-        );
-        assert_eq!(round.mailbox_modseq, Some((7, 50)));
-        assert!(round.is_empty(), "a skip never bumps the generation");
-    }
-
-    #[test]
-    fn changed_condstore_modseq_is_incremental_and_keeps_the_sweep_clock() {
-        let mut facts = sweep_facts();
-        facts.stored_modseq = Some((7, 40));
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(!sweep.is_skip());
-        assert_eq!(sweep.changed_since, Some(40));
-        assert_eq!(sweep.new_last_sweep_at, 900);
-    }
-
-    #[test]
-    fn a_reset_server_modseq_gets_a_full_comparison_without_advancing_the_clock() {
-        let mut facts = sweep_facts();
-        facts.stored_modseq = Some((7, 60)); // stored ahead of the server's 50
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(!sweep.is_skip());
-        assert_eq!(sweep.since_modseq, None);
-        assert_eq!(sweep.changed_since, None);
-        assert_eq!(sweep.new_last_sweep_at, 900);
-    }
-
-    #[test]
-    fn sweep_due_forces_a_full_sweep_and_advances_the_clock() {
-        let mut facts = sweep_facts();
-        facts.stored = Some((2, 10, 0));
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(!sweep.is_skip());
-        assert!(sweep.sweep_due);
-        assert_eq!(sweep.changed_since, None);
-        assert_eq!(sweep.new_last_sweep_at, 1000);
-    }
-
-    #[test]
-    fn never_synced_always_sweeps() {
-        let mut facts = sweep_facts();
-        facts.stored = None;
-        facts.stored_modseq = None;
-        facts.local_uidvalidity_pre = None;
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(!sweep.uidvalidity_changed);
-        assert!(sweep.sweep_due);
-        assert!(!sweep.counters_unchanged);
-        assert!(!sweep.is_skip());
-        assert_eq!(sweep.new_last_sweep_at, 1000);
-    }
-
-    #[test]
-    fn a_uidvalidity_change_never_skips_and_voids_the_stored_modseq() {
-        let mut facts = sweep_facts();
-        facts.local_uidvalidity_pre = Some(6);
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(sweep.uidvalidity_changed);
-        assert_eq!(sweep.since_modseq, None);
-        assert!(!sweep.is_skip());
-    }
-
-    #[test]
-    fn backfill_incomplete_and_expired_pins_defeat_the_gate() {
-        let mut facts = sweep_facts();
-        facts.backfill_incomplete = true;
-        assert!(!decide_mailbox_sweep(&facts).is_skip());
-
-        let mut facts = sweep_facts();
-        facts.has_expired_pins = true;
-        assert!(!decide_mailbox_sweep(&facts).is_skip());
-    }
-
-    #[test]
-    fn changed_counters_never_skip() {
-        let mut facts = sweep_facts();
-        facts.server_exists = 3;
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(!sweep.counters_unchanged);
-        assert!(!sweep.is_skip());
-    }
-
-    #[test]
-    fn inbox_without_condstore_is_force_swept_every_poll() {
-        let mut facts = sweep_facts();
-        facts.is_inbox = true;
-        facts.force_sweep_requested = true;
-        facts.server_modseq = None;
-        facts.stored_modseq = None;
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(sweep.force_sweep);
-        assert!(!sweep.is_skip());
-        assert_eq!(sweep.new_last_sweep_at, 1000);
-    }
-
-    #[test]
-    fn a_label_view_force_waits_for_its_own_cadence() {
-        // 100s since the sweep: past neither cadence -> the force request
-        // lapses and the round skips.
-        let mut facts = sweep_facts();
-        facts.force_sweep_requested = true;
-        facts.server_modseq = None;
-        facts.stored_modseq = None;
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(!sweep.force_sweep);
-        assert!(sweep.is_skip());
-
-        // 400s: past the 300s label cadence, short of the 900s folder
-        // sweep -> forced full sweep, sweep clock advances.
-        let mut facts = sweep_facts();
-        facts.force_sweep_requested = true;
-        facts.server_modseq = None;
-        facts.stored_modseq = None;
-        facts.stored = Some((2, 10, 600));
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(sweep.force_sweep);
-        assert!(!sweep.sweep_due);
-        assert!(!sweep.is_skip());
-        assert_eq!(sweep.new_last_sweep_at, 1000);
-    }
-
-    #[test]
-    fn condstore_suppresses_the_forced_sweep() {
-        let mut facts = sweep_facts();
-        facts.is_inbox = true;
-        facts.force_sweep_requested = true;
-        let sweep = decide_mailbox_sweep(&facts);
-        assert!(!sweep.force_sweep);
-        assert!(sweep.is_skip());
-    }
-    #[test]
-    fn chunked_drain_keeps_the_newest_uids_below_at_and_above_the_budget() {
-        let mut uids = vec![1, 2];
-        assert_eq!(drain_chunked_acquisition(&mut uids, 100), 0);
-        assert_eq!(uids, vec![1, 2]);
-
-        let mut uids = vec![1, 2, 3];
-        assert_eq!(drain_chunked_acquisition(&mut uids, 3), 0);
-        assert_eq!(uids, vec![1, 2, 3]);
-
-        let mut uids = vec![1, 2, 3, 4, 5];
-        assert_eq!(drain_chunked_acquisition(&mut uids, 2), 3);
-        assert_eq!(uids, vec![4, 5]);
-    }
-
-    #[test]
-    fn chunked_watermark_is_the_lowest_acquired_uid_with_a_uidnext_fallback() {
-        assert_eq!(chunked_backfill_low_uid(Some(10), Some(5), 42), 5);
-        assert_eq!(chunked_backfill_low_uid(Some(3), Some(5), 42), 3);
-        assert_eq!(chunked_backfill_low_uid(None, Some(7), 42), 7);
-        assert_eq!(chunked_backfill_low_uid(Some(9), None, 42), 9);
-        assert_eq!(chunked_backfill_low_uid(None, None, 42), 42);
-        assert_eq!(chunked_backfill_low_uid(None, None, 0), 1);
-    }
-
-    fn location_row(
-        uidvalidity: i64,
-        uid: i64,
-        message_id: &str,
-        labels: Option<Vec<String>>,
-    ) -> MailboxLocation {
-        MailboxLocation {
-            location: ImapLocation {
-                mailbox: "INBOX".to_string(),
-                uidvalidity,
-                uid,
-                message_id: message_id.to_string(),
-                flags_json: "[]".to_string(),
-                modseq: None,
-            },
-            labels,
-        }
-    }
-
-    fn rows_by_uid<'a>(
-        rows: &'a [MailboxLocation],
-        server_uidvalidity: i64,
-    ) -> HashMap<u32, &'a MailboxLocation> {
-        rows.iter()
-            .filter(|row| row.location.uidvalidity == server_uidvalidity)
-            .map(|row| (row.location.uid as u32, row))
-            .collect()
-    }
-
-    fn ingest_fixture() -> IngestOutcome {
-        IngestOutcome {
-            label_snapshots: vec![("m9".to_string(), vec!["INBOX".to_string()])],
-            gmail_threads: vec![("m9".to_string(), "t9".to_string())],
-            locations: vec![ImapLocation {
-                mailbox: "INBOX".to_string(),
-                uidvalidity: 7,
-                uid: 9,
-                message_id: "m9".to_string(),
-                flags_json: "[]".to_string(),
-                modseq: None,
-            }],
-            threading_inputs: vec![ThreadingInput {
-                message_id: "m9".to_string(),
-                message_id_header: None,
-                in_reply_to: None,
-                references: None,
-            }],
-            new_message_ids: vec!["m9".to_string()],
-        }
-    }
-
-    #[test]
-    fn prepare_folds_labels_ingest_flags_deletions_and_pin_releases_in_order() {
-        let rows = vec![
-            location_row(7, 1, "m1", Some(vec!["INBOX".to_string()])),
-            location_row(7, 2, "m2", Some(vec!["INBOX".to_string()])),
-            location_row(7, 3, "m3", Some(vec!["INBOX".to_string()])),
-        ];
-        let delta = MailboxDelta {
-            uidvalidity_reset: false,
-            new_uids: vec![9],
-            flag_changed_uids: vec![2],
-            deleted_uids: vec![3],
-            beyond_window: 0,
-        };
-        let server_flags: BTreeMap<u32, Vec<String>> =
-            BTreeMap::from([(2, vec!["\\Seen".to_string()])]);
-        let server_labels: BTreeMap<u32, Vec<String>> = BTreeMap::from([
-            (1, vec!["INBOX".to_string(), "Clients".to_string()]),
-            (2, vec!["INBOX".to_string()]),
-        ]);
-        let effective_pins: BTreeSet<u32> = BTreeSet::from([3]);
-        let prepared = prepare_sync_round(
-            SyncRoundInputs {
-                mailbox: "INBOX",
-                server_uidvalidity: 7,
-                server_exists: 3,
-                server_uidnext: 10,
-                new_last_sweep_at: 1000,
-                now: 1000,
-                epoch: 3,
-                sent_backfill_low_uid: Some(None),
-                server_modseq: Some(50),
-                pin_releases: vec![("INBOX".to_string(), 7, 99)],
-                delta: &delta,
-                local_locations: &rows,
-                by_uid: &rows_by_uid(&rows, 7),
-                server_flags: &server_flags,
-                server_labels,
-                effective_pins: &effective_pins,
-            },
-            ingest_fixture(),
-        );
-        let round = prepared.round;
-        assert_eq!(
-            round.mailbox_state,
-            Some(("INBOX".to_string(), 3, 10, 1000, 1000, 3))
-        );
-        assert_eq!(round.sent_backfill_low_uid, Some(None));
-        assert_eq!(round.mailbox_modseq, Some((7, 50)));
-        // Server-observed snapshot (m1 changed; m2 unchanged) before ingest's.
-        assert_eq!(
-            round.label_snapshots,
-            vec![
-                (
-                    "m1".to_string(),
-                    vec!["INBOX".to_string(), "Clients".to_string()]
-                ),
-                ("m9".to_string(), vec!["INBOX".to_string()]),
-            ]
-        );
-        // Ingest location first, then the flag-change location.
-        let location_uids: Vec<i64> = round.locations.iter().map(|l| l.uid).collect();
-        assert_eq!(location_uids, vec![9, 2]);
-        assert!(round.locations[1].flags_json.contains("Seen"));
-        assert_eq!(round.deletions, vec![("INBOX".to_string(), 7, 3)]);
-        // The caller's release precedes the pinned deletion's release.
-        assert_eq!(
-            round.pin_releases,
-            vec![("INBOX".to_string(), 7, 99), ("INBOX".to_string(), 7, 3),]
-        );
-        assert_eq!(
-            prepared.changed_message_ids,
-            vec![
-                "m1".to_string(),
-                "m9".to_string(),
-                "m2".to_string(),
-                "m3".to_string()
-            ]
-        );
-        assert!(prepared.dropped_message_ids.is_empty());
-        assert_eq!(
-            prepared.gmail_threads,
-            vec![("m9".to_string(), "t9".to_string())]
-        );
-        assert_eq!(prepared.new_message_ids, vec!["m9".to_string()]);
-        assert_eq!(prepared.threading_inputs.len(), 1);
-    }
-
-    #[test]
-    fn prepare_on_a_reset_drops_old_locations_and_ignores_server_labels() {
-        let rows = vec![
-            location_row(6, 1, "m1", None),
-            location_row(6, 2, "m2", None),
-        ];
-        let delta = MailboxDelta {
-            uidvalidity_reset: true,
-            new_uids: vec![9],
-            flag_changed_uids: vec![],
-            deleted_uids: vec![],
-            beyond_window: 0,
-        };
-        let server_labels: BTreeMap<u32, Vec<String>> =
-            BTreeMap::from([(1, vec!["INBOX".to_string()])]);
-        let prepared = prepare_sync_round(
-            SyncRoundInputs {
-                mailbox: "INBOX",
-                server_uidvalidity: 7,
-                server_exists: 2,
-                server_uidnext: 10,
-                new_last_sweep_at: 1000,
-                now: 1000,
-                epoch: 3,
-                sent_backfill_low_uid: Some(Some(5)),
-                server_modseq: None,
-                pin_releases: vec![("INBOX".to_string(), 6, 1), ("INBOX".to_string(), 6, 2)],
-                delta: &delta,
-                local_locations: &rows,
-                by_uid: &rows_by_uid(&rows, 7),
-                server_flags: &BTreeMap::new(),
-                server_labels,
-                effective_pins: &BTreeSet::new(),
-            },
-            ingest_fixture(),
-        );
-        let round = prepared.round;
-        assert_eq!(round.sent_backfill_low_uid, Some(Some(5)));
-        assert_eq!(round.mailbox_modseq, None);
-        assert_eq!(
-            round.deletions,
-            vec![("INBOX".to_string(), 6, 1), ("INBOX".to_string(), 6, 2),]
-        );
-        assert_eq!(
-            prepared.dropped_message_ids,
-            vec!["m1".to_string(), "m2".to_string()]
-        );
-        // Only the ingest snapshot survives a reset; server labels are void.
-        assert_eq!(
-            round.label_snapshots,
-            vec![("m9".to_string(), vec!["INBOX".to_string()])]
-        );
-        assert_eq!(round.locations.len(), 1);
-        assert_eq!(
-            round.pin_releases,
-            vec![("INBOX".to_string(), 6, 1), ("INBOX".to_string(), 6, 2),]
-        );
-        assert_eq!(prepared.changed_message_ids, vec!["m9".to_string()]);
-    }
-}
+#[path = "tests/refresh_round.rs"]
+mod tests;
