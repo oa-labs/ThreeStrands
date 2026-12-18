@@ -1412,18 +1412,26 @@ mod tests {
         let temp = crate::test_util::TempDir::named("lock-stamp");
         let dir = temp.path().join("profile");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(LOCK_FILENAME), "stale contents to replace\n").unwrap();
-        let before = std::time::SystemTime::now();
+        let lock_path = dir.join(LOCK_FILENAME);
+        fs::write(&lock_path, "stale contents to replace\n").unwrap();
+        let stale_time = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        OpenOptions::new()
+            .write(true)
+            .open(&lock_path)
+            .unwrap()
+            .set_modified(stale_time)
+            .unwrap();
+        let stale_modified = fs::metadata(&lock_path).unwrap().modified().unwrap();
 
         let _lock = ProfileLock::acquire(&dir).unwrap();
 
-        let contents = fs::read_to_string(dir.join(LOCK_FILENAME)).unwrap();
+        let contents = fs::read_to_string(&lock_path).unwrap();
         assert_eq!(contents, format!("{}\n", std::process::id()));
-        let modified = fs::metadata(dir.join(LOCK_FILENAME))
-            .unwrap()
-            .modified()
-            .unwrap();
-        assert!(modified >= before, "the stamp refreshes the lock mtime");
+        let modified = fs::metadata(&lock_path).unwrap().modified().unwrap();
+        assert!(
+            modified > stale_modified,
+            "the stamp refreshes the lock mtime"
+        );
     }
 
     #[test]
