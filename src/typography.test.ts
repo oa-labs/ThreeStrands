@@ -83,11 +83,11 @@ describe("component typography", () => {
   it("gives Agents body text a larger size than its hints, and hints larger than its badges", () => {
     const px = (selector: string) => rolePx(sizeOf(selector)!);
     const body = px(".agents-workspace");
-    for (const selector of [".assistant-filter-btn", ".assistant-config-head strong", ".assistant-card-headline", ".assistant-takeaways"]) expect(px(selector), selector).toBe(body);
+    for (const selector of [".assistant-config-head strong", ".assistant-card-headline", ".assistant-takeaways"]) expect(px(selector), selector).toBe(body);
     const secondary = px(".agent-hint");
     expect(secondary).toBeLessThan(body);
     for (const selector of [".assistant-proposal-subline", ".assistant-card-reason", ".assistant-card-preview"]) expect(px(selector), selector).toBe(secondary);
-    for (const selector of [".assistant-count-badge", ".assistant-status-pill", ".assistant-config-meta", ".assistant-kind-badge", ".assistant-deadline-badge"]) expect(px(selector), selector).toBeLessThan(secondary);
+    for (const selector of [".assistant-count-badge", ".assistant-kind-badge", ".assistant-deadline-badge"]) expect(px(selector), selector).toBeLessThan(secondary);
   });
 
   it("sizes text only by role, never by a raw value or size step", () => {
