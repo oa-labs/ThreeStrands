@@ -7,6 +7,7 @@ import { mailClient } from "./data/client";
 import { expectPrimaryActionLast, expectSharedButtons } from "./test/sharedButtons";
 import type { Goal, ThreadTask } from "./domain";
 import { formatPeriod, periodFor, shiftPeriod } from "./goals";
+import { runWorkspaceCommand, workspaceCommandAvailable } from "./workspaceCommands";
 
 vi.mock("./refreshSyncedData", () => ({ refreshSyncedData: vi.fn(async () => {}) }));
 
@@ -561,8 +562,7 @@ describe("TaskSidebar", () => {
       workspaceTask("stale", { title: "Old errand", status: "completed", completedAt: "2020-01-01T00:00:00Z" }),
     ];
     vi.spyOn(mailClient, "listTasks").mockResolvedValue(tasks);
-    const onLayoutChange = vi.fn();
-    render(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} onLayoutChange={onLayoutChange} />);
+    render(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
 
     const todo = await screen.findByRole("region", { name: "To Do" });
     const doing = screen.getByRole("region", { name: "In Progress" });
@@ -572,12 +572,10 @@ describe("TaskSidebar", () => {
     expect(done).toHaveTextContent("Book venue");
     expect(done).not.toHaveTextContent("Old errand");
     expect(screen.getByRole("button", { name: "Board" })).toHaveAttribute("aria-pressed", "true");
-    expect(onLayoutChange).toHaveBeenLastCalledWith("board");
     expect(within(todo).queryByRole("button", { name: /Move Draft agenda to To Do/ })).not.toBeInTheDocument();
     expect(within(done).queryByRole("button", { name: /Move Book venue to Done/ })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "List" }));
-    expect(onLayoutChange).toHaveBeenLastCalledWith("list");
     expect(screen.queryByRole("region", { name: "To Do" })).not.toBeInTheDocument();
     expect(screen.getByText("In progress")).toBeInTheDocument();
     expect(localStorage.getItem("threestrands.tasks.layout")).toBe("list");
@@ -585,6 +583,63 @@ describe("TaskSidebar", () => {
     cleanup();
     render(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
     expect(await screen.findByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("registers task commands for the selected task and layout", async () => {
+    const tasks = [
+      workspaceTask("todo", { title: "Draft agenda", threadId: "thread-1" }),
+      workspaceTask("doing", { title: "Write proposal", status: "in_progress" }),
+      workspaceTask("done", { title: "Book venue", status: "completed", completedAt: new Date().toISOString() }),
+    ];
+    vi.spyOn(mailClient, "listTasks").mockResolvedValue(tasks);
+    const onOpenThread = vi.fn();
+    render(<TaskSidebar accountId="you@example.com" onOpenThread={onOpenThread} />);
+    await screen.findByRole("region", { name: "To Do" });
+
+    // The first board task is selected: open, with a conversation.
+    await waitFor(() => expect(workspaceCommandAvailable("tasks.openSelected")).toBe(true));
+    expect(workspaceCommandAvailable("tasks.next")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.previous")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.openDetails")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.openSelected")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.completeSelected")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.reopenSelected")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.moveForward")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.moveBack")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.moveUpInColumn")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.moveDownInColumn")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.nextColumn")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.previousColumn")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.toggleLayout")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.nextView")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.previousView")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.focusGoals")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.linkGoal")).toBe(true);
+
+    act(() => { runWorkspaceCommand("tasks.openSelected"); });
+    expect(onOpenThread).toHaveBeenCalledWith("thread-1");
+
+    // Selecting the completed task (no conversation) swaps the conditional set.
+    fireEvent.click(await screen.findByText("Book venue", { selector: "strong" }));
+    await waitFor(() => expect(workspaceCommandAvailable("tasks.reopenSelected")).toBe(true));
+    expect(workspaceCommandAvailable("tasks.completeSelected")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.openSelected")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.moveForward")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.moveBack")).toBe(true);
+    expect(workspaceCommandAvailable("tasks.moveUpInColumn")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.linkGoal")).toBe(true);
+
+    // The list layout drops the board-only registrations.
+    act(() => { runWorkspaceCommand("tasks.toggleLayout"); });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "To Do" })).not.toBeInTheDocument());
+    expect(workspaceCommandAvailable("tasks.nextColumn")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.previousColumn")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.moveUpInColumn")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.next")).toBe(true);
+    // All in list layout holds only active tasks, so selection lands back on
+    // the first open task and its conditional set returns with it.
+    expect(workspaceCommandAvailable("tasks.reopenSelected")).toBe(false);
+    expect(workspaceCommandAvailable("tasks.completeSelected")).toBe(true);
   });
 
   it("shows task details beside the board using the shared context rail", async () => {

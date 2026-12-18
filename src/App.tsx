@@ -686,8 +686,7 @@ export function App() {
     updateActionProposal, removeActionProposal,
   });
   const {
-    draftFollowUp, taskWorkspaceRef, setSelectedTaskStatus, setTaskLayout,
-    setSelectedTaskHasThread, setSelectedTaskIsNote, taskEditor, setTaskEditor, taskEditorAccountId, taskEditorGoals, closeTaskEditor, createTaskInEditor,
+    draftFollowUp, taskWorkspaceRef, taskEditor, setTaskEditor, taskEditorAccountId, taskEditorGoals, closeTaskEditor, createTaskInEditor,
     submitTaskEditor, newTask, createWorkspaceTask,
   } = tasks;
   const {
@@ -2465,12 +2464,6 @@ export function App() {
           onDraftFollowUp={(task) => void draftFollowUp(task)}
           refreshKey={taskRevision}
           onCreateTask={createWorkspaceTask}
-          onLayoutChange={setTaskLayout}
-          onSelectedTaskChange={(task) => {
-            setSelectedTaskStatus(task?.status ?? null);
-            setSelectedTaskHasThread(Boolean(task?.threadId));
-            setSelectedTaskIsNote(Boolean(task?.noteSource));
-          }}
         />
         </ErrorBoundary>
       ) : null}

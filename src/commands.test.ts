@@ -55,24 +55,7 @@ function noopContext(): CommandContext {
     undoSend: () => {},
     selectNext: () => {},
     selectPrevious: () => {},
-    selectNextTask: () => {},
-    selectPreviousTask: () => {},
-    openSelectedTask: () => {},
-    openTaskDetails: () => {},
-    focusGoals: () => {},
-    linkTaskToGoal: () => {},
-    completeSelectedTask: () => {},
-    reopenSelectedTask: () => {},
-    selectedTaskStatus: null,
-    moveSelectedTask: () => {},
-    moveSelectedTaskInColumn: () => {},
-    selectAdjacentTaskColumn: () => {},
-    toggleTaskLayout: () => {},
-    cycleTaskView: () => {},
-    cycleContactsView: () => {},
-    taskBoardActive: false,
     calendarWeekActive: false,
-    selectedTaskHasThread: false,
     selectNextMessage: () => {},
     selectPreviousMessage: () => {},
     archiveSelected: async () => ({}),
@@ -122,6 +105,14 @@ function noopContext(): CommandContext {
     switchAccount: () => {},
     toggleMessageFilter: () => {},
   };
+}
+
+/** Records the workspace commands a command run dispatches, in order. */
+function dispatchedWorkspaceCommands(): { events: string[]; stop(): void } {
+  const events: string[] = [];
+  const listen = (event: Event) => { if (event instanceof CustomEvent) events.push(String(event.detail)); };
+  window.addEventListener("threestrands:workspace-command", listen);
+  return { events, stop: () => window.removeEventListener("threestrands:workspace-command", listen) };
 }
 
 describe("command registry", () => {
@@ -360,18 +351,17 @@ describe("command registry", () => {
       escape: ["today.clearSelection", "meetings.closePrepare", "navigation.back", "search.close"],
     });
 
+    // Task selection state no longer lives in the context: conditional task
+    // commands are off here because no Tasks workspace is mounted, and the
+    // mounted-workspace registration rules are covered in TaskSidebar tests.
     for (const focusedPane of ["mail", "tasks", "notes", "contacts", "files", "calendar", "agents", "today"] as const) {
-      for (const selectedTaskStatus of ["open", "in_progress", "completed", "cancelled"] as const) {
-        for (const [selectedArchived, taskBoardActive] of [[false, false], [true, false], [false, true], [true, true]] as const) {
-          for (const mailbox of ["inbox", "drafts"] as const) {
-            for (const composerActive of [false, true]) {
-              for (const canNavigateMessages of [false, true]) {
-                for (const selectedTaskHasThread of [false, true]) {
-                  const context = { ...noopContext(), focusedPane, selectedId: "thread-1", selectedArchived, taskBoardActive, selectedTaskStatus, mailbox, composerActive, canNavigateMessages, selectedTaskHasThread };
-                  for (const ids of [...owners.values()].filter((candidateIds) => candidateIds.length > 1)) {
-                    expect(ids.filter((id) => commands.find((command) => command.id === id)?.enabled(context)).length).toBeLessThanOrEqual(1);
-                  }
-                }
+      for (const selectedArchived of [false, true]) {
+        for (const mailbox of ["inbox", "drafts"] as const) {
+          for (const composerActive of [false, true]) {
+            for (const canNavigateMessages of [false, true]) {
+              const context = { ...noopContext(), focusedPane, selectedId: "thread-1", selectedArchived, mailbox, composerActive, canNavigateMessages };
+              for (const ids of [...owners.values()].filter((candidateIds) => candidateIds.length > 1)) {
+                expect(ids.filter((id) => commands.find((command) => command.id === id)?.enabled(context)).length).toBeLessThanOrEqual(1);
               }
             }
           }
@@ -415,37 +405,40 @@ describe("command registry", () => {
     expect(commands.find((command) => command.id === "tasks.focusGoals")?.enabled(taskContext)).toBe(true);
     expect(commands.find((command) => command.id === "tasks.focusGoals")?.enabled(noopContext())).toBe(false);
     expect(commands.find((command) => command.id === "tasks.linkGoal")?.keys).toEqual(["Shift+g"]);
-    expect(commands.find((command) => command.id === "tasks.linkGoal")?.enabled({ ...taskContext, selectedTaskStatus: "open" })).toBe(true);
+    // Conditional task commands stay off until the mounted Tasks workspace
+    // registers them for the selected task (covered in TaskSidebar tests).
     expect(commands.find((command) => command.id === "tasks.linkGoal")?.enabled(taskContext)).toBe(false);
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "G", shiftKey: true }), "Shift+g")).toBe(true);
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "G", shiftKey: true }), "g")).toBe(false);
     expect(commands.find((command) => command.id === "tasks.completeSelected")?.keys).toEqual(["e"]);
     expect(commands.find((command) => command.id === "tasks.reopenSelected")?.keys).toEqual(["Shift+e"]);
-    expect(commands.find((command) => command.id === "tasks.reopenSelected")?.enabled({ ...taskContext, selectedTaskStatus: "cancelled" })).toBe(true);
+    expect(commands.find((command) => command.id === "tasks.reopenSelected")?.enabled(taskContext)).toBe(false);
   });
 
-  it("moves the selected task between board columns and only navigates columns on the board", () => {
-    const enabled = (id: string, context: ReturnType<typeof noopContext>) => commands.find((command) => command.id === id)?.enabled(context);
+  it("moves the selected task between board columns and only navigates columns on the board", async () => {
     const taskContext = { ...noopContext(), focusedPane: "tasks" as const };
     expect(commands.find((command) => command.id === "tasks.moveForward")?.keys).toEqual(["]", "Shift+ArrowRight"]);
     expect(commands.find((command) => command.id === "tasks.moveBack")?.keys).toEqual(["[", "Shift+ArrowLeft"]);
-    expect(enabled("tasks.moveForward", { ...taskContext, selectedTaskStatus: "open" })).toBe(true);
-    expect(enabled("tasks.moveBack", { ...taskContext, selectedTaskStatus: "open" })).toBe(false);
-    expect(enabled("tasks.moveForward", { ...taskContext, selectedTaskStatus: "completed" })).toBe(false);
-    expect(enabled("tasks.moveBack", { ...taskContext, selectedTaskStatus: "completed" })).toBe(true);
-    expect(enabled("tasks.completeSelected", { ...taskContext, selectedTaskStatus: "in_progress" })).toBe(true);
-    expect(enabled("tasks.reopenSelected", { ...taskContext, selectedTaskStatus: "in_progress" })).toBe(false);
-    expect(enabled("tasks.moveForward", { ...noopContext(), selectedTaskStatus: "open" })).toBe(false);
-    expect(enabled("tasks.nextColumn", taskContext)).toBe(false);
-    expect(enabled("tasks.nextColumn", { ...taskContext, taskBoardActive: true })).toBe(true);
-    expect(enabled("tasks.toggleLayout", taskContext)).toBe(true);
+    // No Tasks workspace is mounted here, so the selection-dependent
+    // commands are unregistered and stay off; their registration rules for
+    // each selected-task status are covered in TaskSidebar tests.
+    for (const id of ["tasks.moveForward", "tasks.moveBack", "tasks.completeSelected", "tasks.reopenSelected", "tasks.nextColumn", "tasks.previousColumn"]) {
+      expect(commands.find((command) => command.id === id)?.enabled(taskContext)).toBe(false);
+      expect(commands.find((command) => command.id === id)?.enabled(noopContext())).toBe(false);
+    }
+    expect(commands.find((command) => command.id === "tasks.toggleLayout")?.enabled(taskContext)).toBe(true);
 
-    const moveSelectedTask = vi.fn();
-    void commands.find((command) => command.id === "tasks.moveBack")?.run({ ...taskContext, moveSelectedTask });
-    expect(moveSelectedTask).toHaveBeenCalledWith(-1);
+    const dispatched = dispatchedWorkspaceCommands();
+    try {
+      await commands.find((command) => command.id === "tasks.moveBack")?.run(taskContext);
+      await commands.find((command) => command.id === "tasks.moveForward")?.run(taskContext);
+    } finally {
+      dispatched.stop();
+    }
+    expect(dispatched.events).toEqual(["tasks.moveBack", "tasks.moveForward"]);
   });
 
-  it("moves board cards within a column with Alt+Arrow, only for a selected To Do or In Progress task", () => {
+  it("moves board cards within a column with Alt+Arrow, only for a selected To Do or In Progress task", async () => {
     const up = commands.find((command) => command.id === "tasks.moveUpInColumn")!;
     const down = commands.find((command) => command.id === "tasks.moveDownInColumn")!;
     expect(up.keys).toEqual(["Alt+ArrowUp"]);
@@ -453,19 +446,22 @@ describe("command registry", () => {
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true }), "Alt+ArrowUp")).toBe(true);
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "ArrowUp" }), "Alt+ArrowUp")).toBe(false);
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true }), "ArrowUp")).toBe(false);
-    const board = { ...noopContext(), focusedPane: "tasks" as const, taskBoardActive: true, selectedTaskStatus: "open" as const };
+    // Registration-gated: off until the mounted board workspace registers
+    // them for a selected active non-note task (see TaskSidebar tests).
+    const board = { ...noopContext(), focusedPane: "tasks" as const };
     for (const command of [up, down]) {
-      expect(command.enabled(board)).toBe(true);
-      expect(command.enabled({ ...board, selectedTaskStatus: "in_progress" })).toBe(true);
-      expect(command.enabled({ ...board, selectedTaskStatus: "completed" })).toBe(false);
-      expect(command.enabled({ ...board, selectedTaskIsNote: true })).toBe(false);
-      expect(command.enabled({ ...board, taskBoardActive: false })).toBe(false);
+      expect(command.enabled(board)).toBe(false);
+      expect(command.enabled({ ...board, composerActive: true })).toBe(false);
       expect(command.enabled({ ...board, focusedPane: "mail" as const })).toBe(false);
     }
-    const moveSelectedTaskInColumn = vi.fn();
-    void up.run({ ...board, moveSelectedTaskInColumn });
-    void down.run({ ...board, moveSelectedTaskInColumn });
-    expect(moveSelectedTaskInColumn.mock.calls).toEqual([[-1], [1]]);
+    const dispatched = dispatchedWorkspaceCommands();
+    try {
+      await up.run(board);
+      await down.run(board);
+    } finally {
+      dispatched.stop();
+    }
+    expect(dispatched.events).toEqual(["tasks.moveUpInColumn", "tasks.moveDownInColumn"]);
   });
 
   it("disables mail and task arrow-key navigation while the Contacts pane is focused", () => {
@@ -946,7 +942,7 @@ describe("command registry", () => {
     expect(previous?.enabled({ ...context, calendarWeekActive: true })).toBe(false);
   });
 
-  it("cycles task views with Tab/Shift+Tab only while the Tasks pane is focused", () => {
+  it("cycles task views with Tab/Shift+Tab only while the Tasks pane is focused", async () => {
     const next = commands.find((command) => command.id === "tasks.nextView");
     const previous = commands.find((command) => command.id === "tasks.previousView");
     expect(next?.keys).toEqual(["Tab"]);
@@ -958,13 +954,17 @@ describe("command registry", () => {
     expect(next?.enabled({ ...taskContext, composerActive: true })).toBe(false);
     expect(next?.enabled({ ...taskContext, focusedPane: "mail" })).toBe(false);
 
-    const cycleTaskView = vi.fn();
-    void next?.run({ ...taskContext, cycleTaskView });
-    void previous?.run({ ...taskContext, cycleTaskView });
-    expect(cycleTaskView.mock.calls).toEqual([[1], [-1]]);
+    const dispatched = dispatchedWorkspaceCommands();
+    try {
+      await next?.run(taskContext);
+      await previous?.run(taskContext);
+    } finally {
+      dispatched.stop();
+    }
+    expect(dispatched.events).toEqual(["tasks.nextView", "tasks.previousView"]);
   });
 
-  it("alternates contact views with Tab/Shift+Tab only while the Contacts pane is focused", () => {
+  it("alternates contact views with Tab/Shift+Tab only while the Contacts pane is focused", async () => {
     const next = commands.find((command) => command.id === "contacts.nextView");
     const previous = commands.find((command) => command.id === "contacts.previousView");
     expect(next?.keys).toEqual(["Tab"]);
@@ -977,10 +977,14 @@ describe("command registry", () => {
     expect(next?.enabled({ ...contactsContext, focusedPane: "mail" })).toBe(false);
     expect(next?.enabled({ ...contactsContext, focusedPane: "tasks" })).toBe(false);
 
-    const cycleContactsView = vi.fn();
-    void next?.run({ ...contactsContext, cycleContactsView });
-    void previous?.run({ ...contactsContext, cycleContactsView });
-    expect(cycleContactsView.mock.calls).toEqual([[1], [-1]]);
+    const dispatched = dispatchedWorkspaceCommands();
+    try {
+      await next?.run(contactsContext);
+      await previous?.run(contactsContext);
+    } finally {
+      dispatched.stop();
+    }
+    expect(dispatched.events).toEqual(["contacts.nextView", "contacts.previousView"]);
   });
 
   it("splits sequential shortcuts into independently matchable steps", () => {

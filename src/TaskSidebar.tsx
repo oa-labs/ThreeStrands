@@ -29,6 +29,7 @@ import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, forma
 import { ICON_SIZE } from "./iconSizes";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
 import { submitOnModEnter } from "./submitOnModEnter";
+import { useWorkspaceCommands } from "./workspaceCommands";
 
 export type TaskLayout = "board" | "list";
 const TASK_LAYOUT_KEY = "threestrands.tasks.layout";
@@ -130,8 +131,6 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   onUndoableCompletion?(result: CommandResult): () => void;
   onDraftFollowUp?(task: ThreadTask): void;
   onCreateTask?(title: string, accountId?: string, goalId?: string): Promise<ThreadTask>;
-  onSelectedTaskChange?(task: ThreadTask | null): void;
-  onLayoutChange?(layout: TaskLayout): void;
   refreshKey?: number;
 }>(function TaskSidebar({
   accountId,
@@ -143,8 +142,6 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   onUndoableCompletion,
   onDraftFollowUp,
   onCreateTask,
-  onSelectedTaskChange,
-  onLayoutChange,
   refreshKey = 0,
 }, ref) {
   const sessionKey=accountId ?? "all";
@@ -307,8 +304,6 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     if (selectedTaskId) taskCards.current.get(selectedTaskId)?.scrollIntoView?.({ block: "nearest" });
   }, [selectedTaskId]);
 
-  useEffect(() => { onSelectedTaskChange?.(selectedTask); }, [onSelectedTaskChange, selectedTask]);
-  useEffect(() => { onLayoutChange?.(layout); }, [layout, onLayoutChange]);
   useEffect(() => { if (board && view === "Completed") setView("All"); }, [board, view, setView]);
 
   const changeLayout = setLayout;
@@ -517,50 +512,91 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     void setStatus(task, taskBoardColumnStatus(drag.over));
   };
 
+  const openSelectedTask = useCallback(() => {
+    if (selectedTask?.threadId) onOpenThread(selectedTask.threadId);
+  }, [onOpenThread, selectedTask]);
+  const openSelectedDetails = useCallback(() => { if (selectedTask) openDetails(selectedTask.id); }, [openDetails, selectedTask]);
+  const completeSelectedTask = useCallback(() => { if (selectedTask && isActiveTaskStatus(selectedTask.status)) void setStatus(selectedTask, "completed"); }, [selectedTask, setStatus]);
+  const reopenSelectedTask = useCallback(() => { if (selectedTask && !isActiveTaskStatus(selectedTask.status)) void setStatus(selectedTask, "open"); }, [selectedTask, setStatus]);
+  const moveSelectedTask = useCallback((direction: -1 | 1) => {
+    const next = selectedTask ? selectedTask.noteSource ? direction === 1 && selectedTask.status === "open" ? "completed" : direction === -1 && selectedTask.status === "completed" ? "open" : null : adjacentTaskStatus(selectedTask.status, direction) : null;
+    if (selectedTask && next) void setStatus(selectedTask, next);
+  }, [selectedTask, setStatus]);
+  const moveSelectedTaskInColumn = useCallback((direction: -1 | 1) => {
+    if (!board || !selectedTask || selectedTask.noteSource || !isActiveTaskStatus(selectedTask.status)) return;
+    const column = taskBoardColumn(selectedTask.status) as "To Do" | "In Progress";
+    const visible = boardColumns.find((candidate) => candidate.name === column)?.tasks ?? [];
+    const position = visible.findIndex((candidate) => candidate.id === selectedTask.id);
+    const target = position + direction;
+    if (position === -1 || target < 0 || target >= visible.length) return;
+    void placeOnBoard(selectedTask, column, target);
+  }, [board, boardColumns, placeOnBoard, selectedTask]);
+  const selectAdjacentTaskColumn = useCallback((direction: -1 | 1) => {
+    if (!board) return;
+    const from = selectedTask ? TASK_BOARD_COLUMNS.indexOf(taskBoardColumn(selectedTask.status)) : 0;
+    const row = selectedTask ? boardColumns[from].tasks.indexOf(selectedTask) : 0;
+    for (let index = from + direction; index >= 0 && index < boardColumns.length; index += direction) {
+      const target = boardColumns[index].tasks;
+      if (target.length > 0) {
+        setSelectedTaskId(target[Math.min(row, target.length - 1)].id);
+        return;
+      }
+    }
+  }, [board, boardColumns, selectedTask]);
+  const toggleTaskLayout = useCallback(() => changeLayout(layout === "board" ? "list" : "board"), [changeLayout, layout]);
+  const focusGoals = useCallback(() => { setGoalsOpen(true); requestAnimationFrame(() => goalsPane.current?.focus()); }, []);
+  const linkSelectedToGoal = useCallback(() => { if (selectedTask && !selectedTask.noteSource) setGoalLinkTaskId(selectedTask.id); }, [selectedTask]);
+  const cycleTaskView = useCallback((direction: -1 | 1) => {
+    const views: readonly TaskView[] = board ? BOARD_TASK_VIEWS : TASK_VIEWS;
+    setView((current) => views[(Math.max(0, views.indexOf(current)) + direction + views.length) % views.length]);
+  }, [board, setView]);
+
+  // The handle stays for cross-workspace callers (new-task and open-task
+  // routing) and existing tests; keyboard, palette and menu reach the same
+  // actions through the workspace registry.
   useImperativeHandle(ref, () => ({
     startNew,
     selectNext: () => moveSelection(1),
     selectPrevious: () => moveSelection(-1),
-    openSelected: () => {
-      if (selectedTask?.threadId) onOpenThread(selectedTask.threadId);
-    },
-    openDetails: () => { if (selectedTask) openDetails(selectedTask.id); },
+    openSelected: openSelectedTask,
+    openDetails: openSelectedDetails,
     openTask: (id) => { setGoalFilter(null); setTaskQuery(""); setShowOlderDone(true); setRequestedTaskId(id); },
-    completeSelected: () => { if (selectedTask && isActiveTaskStatus(selectedTask.status)) void setStatus(selectedTask, "completed"); },
-    reopenSelected: () => { if (selectedTask && !isActiveTaskStatus(selectedTask.status)) void setStatus(selectedTask, "open"); },
-    moveSelected: (direction) => {
-      const next = selectedTask ? selectedTask.noteSource ? direction === 1 && selectedTask.status === "open" ? "completed" : direction === -1 && selectedTask.status === "completed" ? "open" : null : adjacentTaskStatus(selectedTask.status, direction) : null;
-      if (selectedTask && next) void setStatus(selectedTask, next);
-    },
-    moveSelectedInColumn: (direction) => {
-      if (!board || !selectedTask || selectedTask.noteSource || !isActiveTaskStatus(selectedTask.status)) return;
-      const column = taskBoardColumn(selectedTask.status) as "To Do" | "In Progress";
-      const visible = boardColumns.find((candidate) => candidate.name === column)?.tasks ?? [];
-      const position = visible.findIndex((candidate) => candidate.id === selectedTask.id);
-      const target = position + direction;
-      if (position === -1 || target < 0 || target >= visible.length) return;
-      void placeOnBoard(selectedTask, column, target);
-    },
-    selectAdjacentColumn: (direction) => {
-      if (!board) return;
-      const from = selectedTask ? TASK_BOARD_COLUMNS.indexOf(taskBoardColumn(selectedTask.status)) : 0;
-      const row = selectedTask ? boardColumns[from].tasks.indexOf(selectedTask) : 0;
-      for (let index = from + direction; index >= 0 && index < boardColumns.length; index += direction) {
-        const target = boardColumns[index].tasks;
-        if (target.length > 0) {
-          setSelectedTaskId(target[Math.min(row, target.length - 1)].id);
-          return;
-        }
-      }
-    },
-    toggleLayout: () => changeLayout(layout === "board" ? "list" : "board"),
-    focusGoals: () => { setGoalsOpen(true); requestAnimationFrame(() => goalsPane.current?.focus()); },
-    linkSelectedToGoal: () => { if (selectedTask && !selectedTask.noteSource) setGoalLinkTaskId(selectedTask.id); },
-    cycleView: (direction) => {
-      const views: readonly TaskView[] = board ? BOARD_TASK_VIEWS : TASK_VIEWS;
-      setView((current) => views[(Math.max(0, views.indexOf(current)) + direction + views.length) % views.length]);
-    },
-  }), [board, boardColumns, changeLayout, layout, moveSelection, onOpenThread, openDetails, placeOnBoard, selectedTask, setStatus, startNew, setView]);
+    completeSelected: completeSelectedTask,
+    reopenSelected: reopenSelectedTask,
+    moveSelected: moveSelectedTask,
+    moveSelectedInColumn: moveSelectedTaskInColumn,
+    selectAdjacentColumn: selectAdjacentTaskColumn,
+    toggleLayout: toggleTaskLayout,
+    focusGoals,
+    linkSelectedToGoal,
+    cycleView: cycleTaskView,
+  }), [completeSelectedTask, cycleTaskView, focusGoals, linkSelectedToGoal, moveSelectedTask, moveSelectedTaskInColumn, moveSelection, openSelectedDetails, openSelectedTask, reopenSelectedTask, selectAdjacentTaskColumn, startNew, toggleTaskLayout]);
+
+  // Conditional registration encodes the old enabled rules: the palette and
+  // menu offer an action only while this workspace registers it.
+  useWorkspaceCommands({
+    "tasks.next": () => moveSelection(1),
+    "tasks.previous": () => moveSelection(-1),
+    "tasks.openDetails": openSelectedDetails,
+    ...(selectedTask?.threadId ? { "tasks.openSelected": openSelectedTask } : {}),
+    ...(selectedTask && isActiveTaskStatus(selectedTask.status) ? { "tasks.completeSelected": completeSelectedTask } : {}),
+    ...(selectedTask && !isActiveTaskStatus(selectedTask.status) ? { "tasks.reopenSelected": reopenSelectedTask } : {}),
+    ...(selectedTask && adjacentTaskStatus(selectedTask.status, 1) !== null ? { "tasks.moveForward": () => moveSelectedTask(1) } : {}),
+    ...(selectedTask && adjacentTaskStatus(selectedTask.status, -1) !== null ? { "tasks.moveBack": () => moveSelectedTask(-1) } : {}),
+    ...(board && selectedTask && !selectedTask.noteSource && isActiveTaskStatus(selectedTask.status) ? {
+      "tasks.moveUpInColumn": () => moveSelectedTaskInColumn(-1),
+      "tasks.moveDownInColumn": () => moveSelectedTaskInColumn(1),
+    } : {}),
+    ...(board ? {
+      "tasks.nextColumn": () => selectAdjacentTaskColumn(1),
+      "tasks.previousColumn": () => selectAdjacentTaskColumn(-1),
+    } : {}),
+    "tasks.toggleLayout": toggleTaskLayout,
+    "tasks.nextView": () => cycleTaskView(1),
+    "tasks.previousView": () => cycleTaskView(-1),
+    "tasks.focusGoals": focusGoals,
+    ...(selectedTask && !selectedTask.noteSource ? { "tasks.linkGoal": linkSelectedToGoal } : {}),
+  });
 
   const renderCard = (task: ThreadTask) => {
     const active = isActiveTaskStatus(task.status);

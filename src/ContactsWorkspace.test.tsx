@@ -454,6 +454,29 @@ describe("ContactsWorkspace",()=>{
     expect(workspaceCommandAvailable("contacts.save")).toBe(false);
   });
 
+  it("cycles views through workspace commands, asking the app when controlled",async()=>{
+    const onViewChange=vi.fn();
+    render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} view="all" onViewChange={onViewChange}/>);
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    expect(workspaceCommandAvailable("contacts.nextView")).toBe(true);
+    expect(workspaceCommandAvailable("contacts.previousView")).toBe(true);
+    act(()=>runWorkspaceCommand("contacts.nextView"));
+    expect(onViewChange).toHaveBeenCalledWith("keepInTouch");
+    act(()=>runWorkspaceCommand("contacts.previousView"));
+    expect(onViewChange).toHaveBeenCalledWith("groups");
+    // The controlled prop still owns the view until the app moves it.
+    expect(screen.getByRole("tab",{name:"All Contacts"})).toHaveAttribute("aria-selected","true");
+  });
+
+  it("cycles views locally when uncontrolled",async()=>{
+    render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+    await screen.findByRole("heading",{name:"Jane Doe"});
+    act(()=>runWorkspaceCommand("contacts.nextView"));
+    expect(screen.getByRole("tab",{name:/Keep in Touch/})).toHaveAttribute("aria-selected","true");
+    act(()=>runWorkspaceCommand("contacts.previousView"));
+    expect(screen.getByRole("tab",{name:"All Contacts"})).toHaveAttribute("aria-selected","true");
+  });
+
   it("does not offer Save for a favorite change, which saves on its own",async()=>{
     vi.mocked(mailClient.saveContactProfile).mockImplementation(async request=>({...jane,favorite:request.favorite}));
     render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
